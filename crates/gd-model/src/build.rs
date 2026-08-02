@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::charsheet::{self, CharConfig, Sheet};
 use crate::damage::{self, N_TYPES, TargetProfile};
-use crate::items::{Item, ItemDb, SLOTS, Slot};
+use crate::items::{self, Item, ItemDb, SLOTS, Slot};
 use crate::skills::{ClassTree, Skill};
 use crate::vocab::{SparseStat, StatVocab};
 
@@ -106,6 +106,24 @@ pub struct Evaluator<'a> {
 }
 
 impl<'a> Evaluator<'a> {
+    /// Fold stats attached to one equipped slot. `defensiveBonusProtection`
+    /// is local armor and therefore uses the same region weighting as the
+    /// base armor piece (belt applies to every region); all other stats retain
+    /// their ordinary global semantics.
+    pub fn fold_slot_stats(&self, base: &mut [f32], stats: &[SparseStat], slot: Slot) {
+        let bonus_armor = self.vocab.get("defensiveBonusProtection");
+        let armor = self.vocab.get("defensiveProtection");
+        for &(idx, value) in stats {
+            if Some(idx) == bonus_armor {
+                if let (Some(armor_idx), Some(weight)) = (armor, items::armor_slot_weight(slot)) {
+                    base[armor_idx as usize] += value * weight;
+                }
+            } else {
+                base[idx as usize] += value;
+            }
+        }
+    }
+
     /// Build the skill path index + stat references (call once after
     /// construction).
     pub fn build_index(&mut self) {
@@ -241,11 +259,24 @@ impl<'a> Evaluator<'a> {
                         item.path, item.skill_bonuses
                     );
                 }
-                for (sp, lvl) in &item.skill_bonuses {
-                    if sp == skill_path {
-                        bonus += lvl;
-                    }
+                bonus = bonus.saturating_add(skill_bonus_for(item, skill_path));
+            }
+            for affix_map in [&build.gear.prefix, &build.gear.suffix] {
+                if let Some(path) = affix_map.get(slot)
+                    && let Some(affix) = self.find_affix(path)
+                {
+                    bonus = bonus.saturating_add(skill_bonus_for(affix, skill_path));
                 }
+            }
+            if let Some(path) = build.gear.augment.get(slot)
+                && let Some(augment) = self.items.augments.iter().find(|a| a.path == *path)
+            {
+                bonus = bonus.saturating_add(skill_bonus_for(augment, skill_path));
+            }
+            if let Some(path) = build.gear.component.get(slot)
+                && let Some(component) = self.items.components.iter().find(|a| a.path == *path)
+            {
+                bonus = bonus.saturating_add(skill_bonus_for(component, skill_path));
             }
         }
         bonus
@@ -421,9 +452,7 @@ impl<'a> Evaluator<'a> {
                 .get(path)
                 .and_then(|&id| self.items.items.get(id as usize))
             {
-                for &(i, v) in &item.stats {
-                    base[i as usize] += v;
-                }
+                self.fold_slot_stats(base, &item.stats, *slot);
                 if std::env::var("GDMM_DEBUG").is_ok() {
                     let life: f32 = item
                         .stats
@@ -440,24 +469,18 @@ impl<'a> Evaluator<'a> {
                 if let Some(apath) = affix_slot.get(slot)
                     && let Some(affix) = self.find_affix(apath)
                 {
-                    for &(i, v) in &affix.stats {
-                        base[i as usize] += v;
-                    }
+                    self.fold_slot_stats(base, &affix.stats, *slot);
                 }
             }
             if let Some(apath) = build.gear.augment.get(slot)
                 && let Some(aug) = self.items.augments.iter().find(|a| a.path == *apath)
             {
-                for &(i, v) in &aug.stats {
-                    base[i as usize] += v;
-                }
+                self.fold_slot_stats(base, &aug.stats, *slot);
             }
             if let Some(cpath) = build.gear.component.get(slot)
                 && let Some(comp) = self.items.components.iter().find(|c| c.path == *cpath)
             {
-                for &(i, v) in &comp.stats {
-                    base[i as usize] += v;
-                }
+                self.fold_slot_stats(base, &comp.stats, *slot);
             }
         }
     }
@@ -534,6 +557,30 @@ impl<'a> Evaluator<'a> {
         target: &TargetProfile,
         external_pct: &[f32; N_TYPES],
     ) -> BuildResult {
+        self.score_target_inner(base, build, target, external_pct, false)
+    }
+
+    /// Fast score for a base that already has exact set stat tiers folded.
+    /// Unlike [`score_target`](Self::score_target), this also applies the
+    /// equipped set's current conversion tier.
+    pub fn score_target_with_sets(
+        &self,
+        base: &[f32],
+        build: &Build,
+        target: &TargetProfile,
+        external_pct: &[f32; N_TYPES],
+    ) -> BuildResult {
+        self.score_target_inner(base, build, target, external_pct, true)
+    }
+
+    fn score_target_inner(
+        &self,
+        base: &[f32],
+        build: &Build,
+        target: &TargetProfile,
+        external_pct: &[f32; N_TYPES],
+        include_set_conversions: bool,
+    ) -> BuildResult {
         let sheet = charsheet::compute_sheet_refs(base, &self.sheet_refs);
         let mut dps = 0.0;
         let mut rate = None;
@@ -550,7 +597,7 @@ impl<'a> Evaluator<'a> {
         {
             let context = DpsContext {
                 target,
-                include_set_bonuses: false,
+                include_set_bonuses: include_set_conversions,
                 external_pct,
             };
             let (d, cost, r) = self.main_skill_dps(base, &sheet, build, skill, context);
@@ -990,10 +1037,26 @@ impl<'a> Evaluator<'a> {
                 // The main-hand weapon's own conversions (incl. pierce ratio)
                 // are already applied to the weapon damage only; applying them
                 // again to the whole hit would double-count.
-                if *slot == Slot::MainHand {
-                    continue;
+                if *slot != Slot::MainHand {
+                    out.extend(item.conversions.iter().copied());
                 }
-                out.extend(item.conversions.iter().copied());
+            }
+            for affix_map in [&build.gear.prefix, &build.gear.suffix] {
+                if let Some(path) = affix_map.get(slot)
+                    && let Some(affix) = self.find_affix(path)
+                {
+                    out.extend(affix.conversions.iter().copied());
+                }
+            }
+            if let Some(path) = build.gear.augment.get(slot)
+                && let Some(addon) = self.items.augments.iter().find(|a| a.path == *path)
+            {
+                out.extend(addon.conversions.iter().copied());
+            }
+            if let Some(path) = build.gear.component.get(slot)
+                && let Some(addon) = self.items.components.iter().find(|a| a.path == *path)
+            {
+                out.extend(addon.conversions.iter().copied());
             }
         }
         if include_sets {
@@ -1012,6 +1075,14 @@ impl<'a> Evaluator<'a> {
         }
         out
     }
+}
+
+fn skill_bonus_for(item: &Item, skill_path: &str) -> u8 {
+    item.skill_bonuses
+        .iter()
+        .filter(|(path, _)| path == skill_path)
+        .map(|(_, level)| *level)
+        .fold(0u8, u8::saturating_add)
 }
 
 pub struct BuildResult {
@@ -1062,7 +1133,7 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::items::{ItemDb, SetRecord, Slot};
+    use crate::items::{Classification, Item, ItemDb, SetRecord, Slot};
     use crate::skills::{ClassTree, Skill};
     use crate::vocab::StatVocab;
 
@@ -1094,6 +1165,33 @@ mod tests {
             suffixes: Vec::new(),
             by_slot: std::array::from_fn(|_| Vec::new()),
             sets: HashMap::new(),
+        }
+    }
+
+    fn item(path: &str, slot: Slot, conversions: Vec<(u8, u8, f32)>) -> Item {
+        Item {
+            id: 0,
+            path: path.to_string(),
+            type_name: String::new(),
+            name: path.to_string(),
+            slot,
+            level: 0,
+            attribute_scale: 0.0,
+            classification: Classification::Common,
+            stats: Vec::new(),
+            conversions,
+            skill_bonuses: Vec::new(),
+            pierce_ratio: 0.0,
+            augment_slots: Vec::new(),
+            links: Vec::new(),
+            base_attack_speed: 0.0,
+            attack_speed_tag: None,
+            reqs: [0; 4],
+            set: None,
+            armor: 0.0,
+            block: 0.0,
+            block_chance: 0.0,
+            two_hand: false,
         }
     }
 
@@ -1231,6 +1329,98 @@ mod tests {
     }
 
     #[test]
+    fn gear_conversions_include_components_and_augments() {
+        let mut vocab = StatVocab::new();
+        vocab.intern("characterLife");
+        let sets = HashMap::new();
+        let mut items = empty_items();
+        items.items.push(item("head", Slot::Head, vec![]));
+        items.by_path.insert("head".to_string(), 0);
+        items.augments.push(item(
+            "augment",
+            Slot::Head,
+            vec![(damage::FIRE, damage::COLD, 20.0)],
+        ));
+        items.components.push(item(
+            "component",
+            Slot::Head,
+            vec![(damage::COLD, damage::LIGHTNING, 30.0)],
+        ));
+        let trees = [tree0()];
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Head, "head".to_string());
+        build.gear.augment.insert(Slot::Head, "augment".to_string());
+        build
+            .gear
+            .component
+            .insert(Slot::Head, "component".to_string());
+
+        let conversions = ev.gear_conversions(&build, false);
+        assert!(conversions.contains(&(damage::FIRE, damage::COLD, 20.0)));
+        assert!(conversions.contains(&(damage::COLD, damage::LIGHTNING, 30.0)));
+    }
+
+    #[test]
+    fn local_bonus_armor_is_region_weighted_and_belt_armor_is_global() {
+        let mut vocab = StatVocab::new();
+        let armor = vocab.intern("defensiveProtection");
+        let bonus = vocab.intern("defensiveBonusProtection");
+        let sets = HashMap::new();
+        let items = empty_items();
+        let trees = [tree0()];
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let stats = vec![(bonus, 100.0)];
+
+        let mut head = vec![0.0; vocab.len()];
+        ev.fold_slot_stats(&mut head, &stats, Slot::Head);
+        assert!((head[armor as usize] - 15.0).abs() < 1e-5);
+
+        let mut belt = vec![0.0; vocab.len()];
+        ev.fold_slot_stats(&mut belt, &stats, Slot::Waist);
+        assert_eq!(belt[armor as usize], 100.0);
+
+        let mut amulet = vec![0.0; vocab.len()];
+        ev.fold_slot_stats(&mut amulet, &stats, Slot::Amulet);
+        assert_eq!(amulet[armor as usize], 0.0);
+    }
+
+    #[test]
+    fn gear_skill_bonus_includes_affixes_augments_and_components() {
+        let mut vocab = StatVocab::new();
+        vocab.intern("characterLife");
+        let sets = HashMap::new();
+        let mut items = empty_items();
+        let skill = "records/skills/test.dbr";
+        let mut base_item = item("head", Slot::Head, vec![]);
+        base_item.skill_bonuses.push((skill.to_string(), 1));
+        items.items.push(base_item);
+        items.by_path.insert("head".to_string(), 0);
+        let mut prefix = item("prefix", Slot::Head, vec![]);
+        prefix.skill_bonuses.push((skill.to_string(), 2));
+        items.prefixes.push(prefix);
+        let mut augment = item("augment", Slot::Head, vec![]);
+        augment.skill_bonuses.push((skill.to_string(), 3));
+        items.augments.push(augment);
+        let mut component = item("component", Slot::Head, vec![]);
+        component.skill_bonuses.push((skill.to_string(), 4));
+        items.components.push(component);
+
+        let trees = [tree0()];
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Head, "head".to_string());
+        build.gear.prefix.insert(Slot::Head, "prefix".to_string());
+        build.gear.augment.insert(Slot::Head, "augment".to_string());
+        build
+            .gear
+            .component
+            .insert(Slot::Head, "component".to_string());
+
+        assert_eq!(ev.gear_skill_bonus(&build, skill), 10);
+    }
+
+    #[test]
     fn evaluate_folds_set_bonus_in_full_evaluation() {
         let mut vocab = StatVocab::new();
         let life = vocab.intern("characterLife");
@@ -1260,10 +1450,10 @@ mod tests {
 
         let cfg = CharConfig::default();
         let res = ev.evaluate(&build, None, &[0.0; N_TYPES], &cfg);
-        // Base life at level 100 (default CharConfig, no physique):
-        // 125 + 9.34*99 = 1049.66; the 3-piece set adds +50 exactly once.
+        // Base life at level 100 and the base 50 attributes is
+        // 250 + 9.34*99 = 1174.66; the 3-piece set adds +50 exactly once.
         assert!(
-            (res.sheet.life - (1049.66 + 50.0)).abs() < 1e-3,
+            (res.sheet.life - (1174.66 + 50.0)).abs() < 1e-3,
             "life was {}",
             res.sheet.life
         );

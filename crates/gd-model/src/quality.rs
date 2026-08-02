@@ -1,0 +1,332 @@
+//! Build viability constraints and difficulty-adjusted defensive quality.
+//!
+//! Search should maximize damage only after a build satisfies this layer.
+//! Keeping the constraints separate from the damage objective avoids hiding
+//! an unusable build behind an arbitrary weighted DPS/defense sum.
+
+use crate::build::BuildResult;
+use crate::charsheet::{CONSTRAINT_RESISTS, Sheet};
+use crate::damage::{self, N_TYPES};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Difficulty {
+    Normal,
+    Elite,
+    Ultimate,
+}
+
+impl Difficulty {
+    /// Player resistance adjustments for the current game database.
+    ///
+    /// Source: `records/game/balancingadjustment_mp+difficulty_players01.dbr`.
+    /// Its twelve values are four player-count entries per difficulty. The
+    /// values within each difficulty are identical.
+    pub fn resistance_adjustment(self) -> [f32; N_TYPES] {
+        let mut out = [0.0; N_TYPES];
+        match self {
+            Self::Normal => {}
+            Self::Elite => {
+                for t in [
+                    damage::PIERCE,
+                    damage::FIRE,
+                    damage::COLD,
+                    damage::LIGHTNING,
+                    damage::POISON,
+                ] {
+                    out[t as usize] = -25.0;
+                }
+            }
+            Self::Ultimate => {
+                for t in [
+                    damage::PIERCE,
+                    damage::FIRE,
+                    damage::COLD,
+                    damage::LIGHTNING,
+                    damage::POISON,
+                ] {
+                    out[t as usize] = -50.0;
+                }
+                for t in [
+                    damage::AETHER,
+                    damage::CHAOS,
+                    damage::VITALITY,
+                    damage::BLEEDING,
+                ] {
+                    out[t as usize] = -25.0;
+                }
+            }
+        }
+        out
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct BuildConstraints {
+    pub difficulty: Difficulty,
+    /// Required effective, uncapped resistance after the difficulty penalty.
+    pub min_resists: [f32; N_TYPES],
+    /// Required uncapped resistance above the character's current maximum.
+    /// Zero disables the overcap requirement for that damage type.
+    pub min_overcap: [f32; N_TYPES],
+    pub min_life: f32,
+    pub min_da: f32,
+    pub min_armor: f32,
+    pub min_absorption: f32,
+    /// Maximum energy consumed per second beyond passive regeneration.
+    /// `None` disables the sustain constraint.
+    pub max_energy_deficit_per_second: Option<f32>,
+}
+
+impl BuildConstraints {
+    pub fn ultimate() -> Self {
+        let mut min_resists = [0.0; N_TYPES];
+        for &t in &CONSTRAINT_RESISTS {
+            min_resists[t as usize] = 80.0;
+        }
+        Self {
+            difficulty: Difficulty::Ultimate,
+            min_resists,
+            min_overcap: [0.0; N_TYPES],
+            // Boss-specific thresholds must be supplied by the caller. There
+            // is no universally correct life/DA/armor number for every boss.
+            min_life: 0.0,
+            min_da: 0.0,
+            min_armor: 0.0,
+            min_absorption: 0.0,
+            max_energy_deficit_per_second: None,
+        }
+    }
+
+    pub fn effective_resists(&self, sheet: &Sheet) -> [f32; N_TYPES] {
+        let adjustment = self.difficulty.resistance_adjustment();
+        std::array::from_fn(|t| sheet.resists[t] + adjustment[t])
+    }
+
+    pub fn evaluate(&self, result: &BuildResult) -> ConstraintReport {
+        self.evaluate_sheet(&result.sheet, result.energy_cost_per_sec)
+    }
+
+    pub fn evaluate_sheet(&self, sheet: &Sheet, energy_per_sec: f32) -> ConstraintReport {
+        let effective_resists = self.effective_resists(sheet);
+        let mut resistance_deficits = [0.0; N_TYPES];
+        let mut total_normalized_deficit = 0.0;
+        let mut violation_count = 0u16;
+        let mut minimum_margin = f32::INFINITY;
+
+        for &t in &CONSTRAINT_RESISTS {
+            let t = t as usize;
+            let required = if self.min_overcap[t] > 0.0 {
+                self.min_resists[t].max(sheet.max_resists[t] + self.min_overcap[t])
+            } else {
+                self.min_resists[t]
+            };
+            if required <= 0.0 {
+                continue;
+            }
+            let delta = effective_resists[t] - required;
+            minimum_margin = minimum_margin.min(delta / required.max(1.0));
+            if delta < 0.0 {
+                resistance_deficits[t] = -delta;
+                total_normalized_deficit += -delta / required.max(1.0);
+                violation_count += 1;
+            }
+        }
+
+        let mut scalar_deficit = |actual: f32, required: f32| {
+            if required <= 0.0 {
+                return 0.0;
+            }
+            let delta = actual - required;
+            minimum_margin = minimum_margin.min(delta / required.max(1.0));
+            if delta < 0.0 {
+                total_normalized_deficit += -delta / required.max(1.0);
+                violation_count += 1;
+                -delta
+            } else {
+                0.0
+            }
+        };
+
+        let life_deficit = scalar_deficit(sheet.life, self.min_life);
+        let da_deficit = scalar_deficit(sheet.da, self.min_da);
+        let armor_deficit = scalar_deficit(sheet.armor, self.min_armor);
+        let absorption_deficit = scalar_deficit(sheet.absorption, self.min_absorption);
+
+        let energy_deficit = self
+            .max_energy_deficit_per_second
+            .map(|allowed| {
+                let excess = (energy_per_sec - sheet.energy_regen - allowed).max(0.0);
+                let target = (energy_per_sec - allowed).max(1.0);
+                let margin = sheet.energy_regen + allowed - energy_per_sec;
+                minimum_margin = minimum_margin.min(margin / target);
+                if excess > 0.0 {
+                    total_normalized_deficit += excess / target;
+                    violation_count += 1;
+                }
+                excess
+            })
+            .unwrap_or(0.0);
+
+        ConstraintReport {
+            feasible: violation_count == 0,
+            violation_count,
+            total_normalized_deficit,
+            minimum_normalized_margin: if minimum_margin.is_finite() {
+                minimum_margin
+            } else {
+                0.0
+            },
+            effective_resists,
+            resistance_deficits,
+            life_deficit,
+            da_deficit,
+            armor_deficit,
+            absorption_deficit,
+            energy_deficit,
+        }
+    }
+}
+
+impl Default for BuildConstraints {
+    fn default() -> Self {
+        Self::ultimate()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ConstraintReport {
+    pub feasible: bool,
+    pub violation_count: u16,
+    pub total_normalized_deficit: f32,
+    pub minimum_normalized_margin: f32,
+    pub effective_resists: [f32; N_TYPES],
+    pub resistance_deficits: [f32; N_TYPES],
+    pub life_deficit: f32,
+    pub da_deficit: f32,
+    pub armor_deficit: f32,
+    pub absorption_deficit: f32,
+    pub energy_deficit: f32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::BuildResult;
+
+    fn result_with_raw_resists(raw: [f32; N_TYPES]) -> BuildResult {
+        BuildResult {
+            sheet: Sheet {
+                resists: raw,
+                max_resists: [80.0; N_TYPES],
+                ..Sheet::default()
+            },
+            dps: 0.0,
+            rate: 0.0,
+            dmg_breakdown: [0.0; N_TYPES],
+            skill_points: 0,
+            devotion_points: 0,
+            energy_cost_per_sec: 0.0,
+            resists_ok: false,
+        }
+    }
+
+    #[test]
+    fn ultimate_adjustments_match_player_attribute_pack() {
+        let p = Difficulty::Ultimate.resistance_adjustment();
+        assert_eq!(p[damage::PHYS as usize], 0.0);
+        for t in [
+            damage::PIERCE,
+            damage::FIRE,
+            damage::COLD,
+            damage::LIGHTNING,
+            damage::POISON,
+        ] {
+            assert_eq!(p[t as usize], -50.0);
+        }
+        for t in [
+            damage::AETHER,
+            damage::CHAOS,
+            damage::VITALITY,
+            damage::BLEEDING,
+        ] {
+            assert_eq!(p[t as usize], -25.0);
+        }
+    }
+
+    #[test]
+    fn raw_eighty_is_not_capped_in_ultimate() {
+        let result = result_with_raw_resists([80.0; N_TYPES]);
+        let report = BuildConstraints::ultimate().evaluate(&result);
+        assert!(!report.feasible);
+        assert_eq!(report.violation_count, 9);
+        assert_eq!(report.effective_resists[damage::FIRE as usize], 30.0);
+        assert_eq!(report.effective_resists[damage::AETHER as usize], 55.0);
+    }
+
+    #[test]
+    fn ultimate_raw_requirements_are_type_specific() {
+        let mut raw = [0.0; N_TYPES];
+        for t in [
+            damage::PIERCE,
+            damage::FIRE,
+            damage::COLD,
+            damage::LIGHTNING,
+            damage::POISON,
+        ] {
+            raw[t as usize] = 130.0;
+        }
+        for t in [
+            damage::AETHER,
+            damage::CHAOS,
+            damage::VITALITY,
+            damage::BLEEDING,
+        ] {
+            raw[t as usize] = 105.0;
+        }
+        assert!(
+            BuildConstraints::ultimate()
+                .evaluate(&result_with_raw_resists(raw))
+                .feasible
+        );
+    }
+
+    #[test]
+    fn life_da_absorption_and_energy_are_real_constraints() {
+        let mut constraints = BuildConstraints::ultimate();
+        constraints.min_resists = [0.0; N_TYPES];
+        constraints.min_life = 12_000.0;
+        constraints.min_da = 2_800.0;
+        constraints.min_absorption = 90.0;
+        constraints.max_energy_deficit_per_second = Some(5.0);
+
+        let sheet = Sheet {
+            life: 11_500.0,
+            da: 2_700.0,
+            absorption: 70.0,
+            energy_regen: 20.0,
+            ..Sheet::default()
+        };
+        let report = constraints.evaluate_sheet(&sheet, 30.0);
+        assert!(!report.feasible);
+        assert_eq!(report.life_deficit, 500.0);
+        assert_eq!(report.da_deficit, 100.0);
+        assert_eq!(report.absorption_deficit, 20.0);
+        assert_eq!(report.energy_deficit, 5.0);
+    }
+
+    #[test]
+    fn overcap_is_measured_above_current_maximum() {
+        let mut constraints = BuildConstraints::ultimate();
+        constraints.min_resists = [0.0; N_TYPES];
+        constraints.min_resists[damage::FIRE as usize] = 80.0;
+        constraints.min_overcap[damage::FIRE as usize] = 20.0;
+        let mut sheet = Sheet {
+            max_resists: [80.0; N_TYPES],
+            ..Sheet::default()
+        };
+        sheet.max_resists[damage::FIRE as usize] = 83.0;
+        sheet.resists[damage::FIRE as usize] = 152.0; // 102 after Ultimate.
+        let report = constraints.evaluate_sheet(&sheet, 0.0);
+        assert_eq!(report.resistance_deficits[damage::FIRE as usize], 1.0);
+    }
+}

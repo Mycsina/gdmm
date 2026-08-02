@@ -80,7 +80,7 @@ enum Command {
         /// Main skill: name fragment or record path.
         #[arg(long)]
         skill: Option<String>,
-        /// Objective: dps or dpsperphysres.
+        /// Damage objective optimized after build constraints are satisfied.
         #[arg(long, default_value = "dps")]
         objective: String,
         /// Wall-clock budget in seconds.
@@ -108,6 +108,26 @@ enum Command {
         /// Target absorption percent (0-100) for physical mitigation (default 0).
         #[arg(long, default_value_t = 0.0)]
         enemy_absorption: f32,
+        /// Difficulty used for player resistance penalties.
+        #[arg(long, default_value = "ultimate")]
+        difficulty: String,
+        /// Minimum effective value for each non-physical primary resistance.
+        #[arg(long, default_value_t = 80.0)]
+        min_resist: f32,
+        /// Required uncapped resistance above each resistance's current cap.
+        #[arg(long, default_value_t = 0.0)]
+        min_overcap: f32,
+        #[arg(long, default_value_t = 0.0)]
+        min_life: f32,
+        #[arg(long, default_value_t = 0.0)]
+        min_da: f32,
+        #[arg(long, default_value_t = 0.0)]
+        min_armor: f32,
+        #[arg(long, default_value_t = 0.0)]
+        min_absorption: f32,
+        /// Maximum skill energy use per second beyond passive regeneration.
+        #[arg(long)]
+        max_energy_deficit: Option<f32>,
     },
 }
 
@@ -308,6 +328,14 @@ fn main() -> Result<()> {
             enemy_da,
             enemy_armor,
             enemy_absorption,
+            difficulty,
+            min_resist,
+            min_overcap,
+            min_life,
+            min_da,
+            min_armor,
+            min_absorption,
+            max_energy_deficit,
         } => {
             let mut er = [0.0; gd_model::damage::N_TYPES];
             if let Some(s) = enemy_resists.as_deref() {
@@ -343,6 +371,14 @@ fn main() -> Result<()> {
                 enemy_da,
                 enemy_armor,
                 enemy_absorption,
+                &difficulty,
+                min_resist,
+                min_overcap,
+                min_life,
+                min_da,
+                min_armor,
+                min_absorption,
+                max_energy_deficit,
             )?;
         }
     }
@@ -516,6 +552,14 @@ fn search(
     enemy_da: f32,
     enemy_armor: f32,
     enemy_absorption: f32,
+    difficulty: &str,
+    min_resist: f32,
+    min_overcap: f32,
+    min_life: f32,
+    min_da: f32,
+    min_armor: f32,
+    min_absorption: f32,
+    max_energy_deficit: Option<f32>,
 ) -> Result<()> {
     use gd_model::search::{Objective, SearchConfig, SearchEngine};
 
@@ -567,13 +611,47 @@ fn search(
 
     let objective_enum = match objective {
         "dps" => Objective::Dps,
-        "dpsperphysres" => Objective::DpsPerPhysRes,
-        _ => bail!("objective must be dps or dpsperphysres"),
+        _ => bail!("objective must be dps; survivability belongs in build constraints"),
     };
+    for (name, value) in [
+        ("min-resist", min_resist),
+        ("min-overcap", min_overcap),
+        ("min-life", min_life),
+        ("min-da", min_da),
+        ("min-armor", min_armor),
+        ("min-absorption", min_absorption),
+    ] {
+        if !value.is_finite() || value < 0.0 {
+            bail!("--{name} must be a finite non-negative number");
+        }
+    }
+    if max_energy_deficit.is_some_and(|v| !v.is_finite() || v < 0.0) {
+        bail!("--max-energy-deficit must be a finite non-negative number");
+    }
+    let difficulty = match difficulty.to_ascii_lowercase().as_str() {
+        "normal" => gd_model::quality::Difficulty::Normal,
+        "elite" => gd_model::quality::Difficulty::Elite,
+        "ultimate" => gd_model::quality::Difficulty::Ultimate,
+        _ => bail!("difficulty must be normal, elite, or ultimate"),
+    };
+    let mut constraints = gd_model::quality::BuildConstraints::ultimate();
+    constraints.difficulty = difficulty;
+    constraints.min_resists = [0.0; gd_model::damage::N_TYPES];
+    constraints.min_overcap = [0.0; gd_model::damage::N_TYPES];
+    for &t in &gd_model::charsheet::CONSTRAINT_RESISTS {
+        constraints.min_resists[t as usize] = min_resist;
+        constraints.min_overcap[t as usize] = min_overcap;
+    }
+    constraints.min_life = min_life;
+    constraints.min_da = min_da;
+    constraints.min_armor = min_armor;
+    constraints.min_absorption = min_absorption;
+    constraints.max_energy_deficit_per_second = max_energy_deficit;
     let cfg = SearchConfig {
         classes: [c1, c2],
         main_skill: main_skill.clone(),
         objective: objective_enum,
+        constraints,
         level: 100,
         enemy_resist: target.resists,
         enemy_da: target.da,
@@ -645,6 +723,16 @@ fn search(
         "target: resists {:?}, DA {}, armor {}, absorption {}",
         target.resists, target.da, target.armor, target.absorption
     );
+    println!(
+        "constraints: {:?}, effective resists >= {:.0}, overcap >= {:.0}, life >= {:.0}, DA >= {:.0}, armor >= {:.0}, absorption >= {:.0}",
+        engine.cfg.constraints.difficulty,
+        min_resist,
+        min_overcap,
+        min_life,
+        min_da,
+        min_armor,
+        min_absorption,
+    );
     let outcome = engine.run(&items);
     println!(
         "search done in {:.1}s ({} evals)",
@@ -655,7 +743,7 @@ fn search(
         // The search engine scored every candidate and evaluated each reported
         // build against the full target profile (resists + DA + armor +
         // absorption), so these results and their fitness are target-aware.
-        println!("\n===== build #{} fitness {f:.0} =====", rank + 1);
+        println!("\n===== build #{} objective DPS {f:.0} =====", rank + 1);
         let tree_a = trees.iter().find(|t| t.id == build.classes[0]).unwrap();
         let tree_b = trees.iter().find(|t| t.id == build.classes[1]).unwrap();
         println!(
@@ -710,6 +798,23 @@ fn search(
             );
         }
         gd_model::build::print_result(&vocab, result);
+        let report = engine.cfg.constraints.evaluate(result);
+        let effective: Vec<String> = gd_model::charsheet::CONSTRAINT_RESISTS
+            .iter()
+            .map(|&t| {
+                format!(
+                    "{} {:.0}%",
+                    gd_model::damage::TYPE_NAMES[t as usize],
+                    report.effective_resists[t as usize]
+                )
+            })
+            .collect();
+        println!(
+            "build_viable: {}  constraint_violations: {}  effective_resists: {}",
+            report.feasible,
+            report.violation_count,
+            effective.join(", ")
+        );
     }
     if let Some(path) = save
         && let Some((_, build, _)) = outcome.builds.first()
@@ -999,13 +1104,7 @@ fn tooltip(
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
     };
     ev.build_index();
-    let char_cfg = CharConfig {
-        level: 100,
-        physique: 50.0,
-        cunning: 50.0,
-        spirit: 25.0,
-        mastery: [50.0, 50.0],
-    };
+    let char_cfg = CharConfig::from_allocations(100, [0; 3], [50, 50]);
     println!("{:<5} {:>10} {:>10}", "lvl", "per_hit", "dps");
     let mut first_breakdown = None;
     for level in 1..=max_level {
@@ -1340,6 +1439,18 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
     }
 
     let main_skill = spec["main_skill"].as_str().map(resolve_skill).transpose()?;
+    build.main_skill = main_skill.clone();
+    let validator =
+        gd_model::validation::BuildValidator::new(&trees, &items, &devotions.constellations);
+    let violations = validator.validate(&build);
+    let errors: Vec<String> = violations
+        .iter()
+        .filter(|v| v.severity == gd_model::validation::Severity::Error)
+        .map(ToString::to_string)
+        .collect();
+    if !errors.is_empty() {
+        bail!("invalid build:\n  {}", errors.join("\n  "));
+    }
 
     let enemy_resists = if spec.get("enemy_resists").is_none() {
         [0.0; gd_model::damage::N_TYPES]
@@ -1375,13 +1486,7 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
     // arrays and are folded separately by the evaluator's `fold_skills`; adding
     // them to the CharConfig here (as this code previously did) double-counted
     // them against the sheet.
-    let char_cfg = CharConfig {
-        level: 100,
-        physique: 50.0 + attributes[0] as f32,
-        cunning: 50.0 + attributes[1] as f32,
-        spirit: 25.0 + attributes[2] as f32,
-        mastery: [mastery[0] as f32, mastery[1] as f32],
-    };
+    let char_cfg = CharConfig::from_allocations(100, attributes, mastery);
 
     if std::env::var("GDMM_DEBUG").is_ok() {
         for it in items.items.iter().filter(|i| i.path.contains("d104_gun2h")) {
@@ -1456,14 +1561,8 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
         attributes: [0, 0, 0],
         ..Default::default()
     };
-    let cfg = gd_model::charsheet::CharConfig {
-        level: 100,
-        // Mastery attributes are folded from the two mastery records.
-        physique: 50.0,
-        cunning: 50.0,
-        spirit: 25.0,
-        mastery: [50.0, 50.0],
-    };
+    // Mastery attributes are folded from the two mastery records.
+    let cfg = gd_model::charsheet::CharConfig::from_allocations(100, [0; 3], [50, 50]);
     let mut evaluator = gd_model::build::Evaluator {
         trees: &trees,
         items: &items,
@@ -1559,13 +1658,7 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
             .insert(gd_model::items::Slot::MainHand, sword.path.clone());
     }
 
-    let cfg = gd_model::charsheet::CharConfig {
-        level: 100,
-        physique: 50.0 + build.attributes[0] as f32,
-        cunning: 50.0 + build.attributes[1] as f32,
-        spirit: 25.0 + build.attributes[2] as f32,
-        mastery: [50.0, 0.0],
-    };
+    let cfg = gd_model::charsheet::CharConfig::from_allocations(100, build.attributes, [50, 0]);
     let mut evaluator = gd_model::build::Evaluator {
         trees: &trees,
         items: &items,
@@ -1685,15 +1778,15 @@ mod tests {
     #[test]
     fn parse_attributes_validates_shape_and_budget() {
         assert_eq!(
-            parse_attributes(&serde_json::json!({ "attributes": [48, 0, 0] })).unwrap(),
-            [48, 0, 0]
+            parse_attributes(&serde_json::json!({ "attributes": [109, 0, 0] })).unwrap(),
+            [109, 0, 0]
         );
         assert!(parse_attributes(&serde_json::json!({ "attributes": [1, 2] })).is_err());
         assert!(parse_attributes(&serde_json::json!({ "attributes": [1, 2, 3, 4] })).is_err());
         assert!(parse_attributes(&serde_json::json!({ "attributes": [-1, 0, 0] })).is_err());
         assert!(parse_attributes(&serde_json::json!({ "attributes": [1.5, 0, 0] })).is_err());
-        // 49 > 48 points at level 100.
-        assert!(parse_attributes(&serde_json::json!({ "attributes": [49, 0, 0] })).is_err());
+        // 110 > 109 points at level 100.
+        assert!(parse_attributes(&serde_json::json!({ "attributes": [110, 0, 0] })).is_err());
         assert_eq!(parse_attributes(&serde_json::json!({})).unwrap(), [0, 0, 0]);
     }
 

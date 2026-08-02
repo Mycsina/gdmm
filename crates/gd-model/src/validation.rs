@@ -1,0 +1,1242 @@
+//! Centralized structural validation of [`Build`]s.
+//!
+//! [`BuildValidator`] checks a [`Build`] against the parsed model — class
+//! trees, the item db, and devotion constellations — and returns structured
+//! [`BuildViolation`] values instead of panicking. Search and the CLI can call
+//! [`BuildValidator::validate`] on any [`Build`]; the method never panics,
+//! never touches the raw game-data store, and never folds/evaluates stats.
+//!
+//! # Checks implemented
+//!
+//! - **Classes**: both masteries must be known (a parsed class id) and
+//!   distinct.
+//! - **Mastery**: each mastery bar is capped at [`MASTERY_CAP`] (50).
+//! - **Skill points**: the sum of mastery + invested skill points must fit
+//!   [`charsheet::skill_points_total`] for the build's level.
+//! - **Attributes**: the sum of invested attribute points must fit
+//!   [`charsheet::attribute_points_total`] for the build's level.
+//! - **Skills**: every invested (`> 0`) skill path must be a known skill of a
+//!   *selected* class, must respect its hard cap (`max_level`), and must meet
+//!   its mastery prerequisite (`mastery_req`) in that class's bar. Zero-point
+//!   entries are ignored (the search engine keeps them in the map).
+//! - **Devotions**: no duplicate constellations, every constellation path must
+//!   be known, and the total point cost (star count, or the explicit
+//!   `points_spent` when nonzero) must fit [`DEVOTION_POINT_BUDGET`] (55).
+//! - **Gear**: every equipped item path must resolve in the item db and be
+//!   slot-compatible. Ring items ([`crate::items::fill_slots`]) may go into
+//!   either ring slot; everything else must match its exact slot.
+//! - **Handedness**: a two-handed main-hand weapon cannot share the loadout
+//!   with an offhand item.
+//! - **Addons**: prefix/suffix/augment/component paths must resolve; each addon
+//!   may only be set on an equipped slot; augments/components must apply to
+//!   the actual base-item subtype and meet their level requirement.
+//! - **Main skill** (warning only): a configured `main_skill` that does not
+//!   resolve to a known skill of a selected class would silently produce no
+//!   DPS, so it is reported as [`ViolationCode::MainSkillUnresolved`].
+//!
+//! # Known gaps — deliberately not implemented
+//!
+//! These rules are real in Grim Dawn but are NOT validated here, either
+//! because the parsed model cannot express them or because no reusable public
+//! helper exists yet. They are documented rather than faked:
+//!
+//! - **Dual-wield / handedness beyond 2H+offhand**: the model has no reliable
+//!   per-item handedness beyond the 2H flag, so only the two-handed
+//!   main-hand + offhand conflict is checked.
+//! - **Unicity**: the game forbids equipping the same unique item twice (and
+//!   two identical rings). The parsed item records do not track unicity, so
+//!   this is not checked.
+//! - **Devotion affinity**: constellations have parsed affinity given/required
+//!   tables (`DevotionDb::affinity`), but the game's affinity-gating rules are
+//!   not validated here.
+//! - **Item level/stat requirements**: gear requirements (level, strength,
+//!   dexterity, intelligence) depend on the fully folded character
+//!   (attributes + mastery + devotions), which is out of scope for a purely
+//!   structural validator.
+
+use std::collections::HashMap;
+
+use crate::build::Build;
+use crate::charsheet;
+use crate::items::{self, Item, ItemDb, Slot, fill_slots};
+use crate::skills::ClassTree;
+
+/// Hard per-mastery cap (Grim Dawn: 50 points per mastery bar).
+pub const MASTERY_CAP: u16 = 50;
+
+/// Maximum devotion points at endgame (VALIDATED: 55 from quests).
+pub const DEVOTION_POINT_BUDGET: u32 = 55;
+
+/// How badly a violated rule affects the build.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// The build cannot be realized in the game: unknown record paths, missing
+    /// prerequisites, or impossible slot assignments.
+    Error,
+    /// The build is playable but suboptimal or outside the model's guarantees
+    /// (e.g. an unresolvable `main_skill` that would silently skip DPS).
+    Warning,
+}
+
+/// Stable machine-readable identifier for a violated rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViolationCode {
+    /// A mastery id in `classes` is not a parsed class.
+    UnknownClass,
+    /// Both `classes` entries are the same mastery.
+    DuplicateClass,
+    /// A mastery bar exceeds [`MASTERY_CAP`].
+    MasteryOverCap,
+    /// Mastery + skill points exceed the level's skill-point budget.
+    SkillBudgetExceeded,
+    /// Attribute points exceed the level's attribute budget.
+    AttributeBudgetExceeded,
+    /// An invested skill path is not a known skill in any parsed tree.
+    UnknownSkill,
+    /// An invested skill belongs to a class that is not selected.
+    SkillFromUnselectedClass,
+    /// An invested skill exceeds its hard cap (`max_level`).
+    SkillOverHardCap,
+    /// An invested skill's mastery prerequisite is unmet.
+    SkillMasteryRequirement,
+    /// A devotion path is not a known constellation.
+    UnknownDevotion,
+    /// A constellation is selected more than once.
+    DuplicateDevotion,
+    /// Devotion points exceed [`DEVOTION_POINT_BUDGET`].
+    DevotionBudgetExceeded,
+    /// An equipped item path does not resolve in the item db.
+    UnknownItem,
+    /// An item is equipped in a slot it does not fill.
+    ItemSlotMismatch,
+    /// A two-handed main-hand weapon shares the loadout with an offhand.
+    TwoHandWithOffhand,
+    /// A prefix/suffix path does not resolve.
+    UnknownAffix,
+    /// An augment/component path does not resolve.
+    UnknownAddon,
+    /// An addon is set on a slot with no base item equipped.
+    AddonOnEmptySlot,
+    /// An augment/component cannot be applied to the actual equipped item.
+    AddonSlotInapplicable,
+    /// An augment/component requires a higher character level.
+    AddonLevelRequirement,
+    /// A prefix/suffix requires a higher character level.
+    AffixLevelRequirement,
+    /// `main_skill` does not resolve to a known skill of a selected class.
+    MainSkillUnresolved,
+}
+
+/// One structured rule violation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildViolation {
+    pub severity: Severity,
+    pub code: ViolationCode,
+    pub message: String,
+}
+
+impl std::fmt::Display for BuildViolation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "[{:?}] {:?}: {}", self.severity, self.code, self.message)
+    }
+}
+
+/// Structural validator over the parsed model.
+///
+/// Construct once with the same `trees`/`items`/`constellations` the
+/// evaluator uses, then call [`validate`](BuildValidator::validate) on any
+/// [`Build`]. All lookup tables are built up front so validation is a set of
+/// cheap map lookups with no evaluator and no panics.
+pub struct BuildValidator<'a> {
+    trees: &'a [ClassTree],
+    items: &'a ItemDb,
+    /// constellation path -> ordered star skill paths
+    constellations: &'a HashMap<String, Vec<String>>,
+    /// class id -> tree index
+    class_index: HashMap<u8, usize>,
+    /// skill path -> (tree index, skill index). Mastery/training records are
+    /// intentionally excluded: investing points in them via `skills.points` is
+    /// meaningless (the model only reads `build.mastery`) and is flagged as an
+    /// unknown skill.
+    skill_index: HashMap<String, (usize, usize)>,
+}
+
+impl<'a> BuildValidator<'a> {
+    pub fn new(
+        trees: &'a [ClassTree],
+        items: &'a ItemDb,
+        constellations: &'a HashMap<String, Vec<String>>,
+    ) -> Self {
+        let mut class_index = HashMap::new();
+        let mut skill_index = HashMap::new();
+        for (ti, tree) in trees.iter().enumerate() {
+            class_index.insert(tree.id, ti);
+            for (si, skill) in tree.skills.iter().enumerate() {
+                skill_index.insert(skill.path.clone(), (ti, si));
+            }
+        }
+        Self {
+            trees,
+            items,
+            constellations,
+            class_index,
+            skill_index,
+        }
+    }
+
+    /// Validate every domain and return all violations in a stable order
+    /// (classes, mastery, skills, attributes, devotions, gear, addons,
+    /// main skill). Never panics.
+    pub fn validate(&self, build: &Build) -> Vec<BuildViolation> {
+        let mut out = Vec::new();
+        out.extend(self.validate_classes(build));
+        out.extend(self.validate_mastery(build));
+        out.extend(self.validate_skills(build));
+        out.extend(self.validate_attributes(build));
+        out.extend(self.validate_devotions(build));
+        out.extend(self.validate_gear(build));
+        out.extend(self.validate_addons(build));
+        out.extend(self.validate_main_skill(build));
+        out
+    }
+
+    /// True iff the build has no [`Severity::Error`] violations.
+    pub fn is_valid(&self, build: &Build) -> bool {
+        self.validate(build)
+            .iter()
+            .all(|v| v.severity != Severity::Error)
+    }
+
+    /// True iff the build has no violations at all (including warnings).
+    pub fn is_clean(&self, build: &Build) -> bool {
+        self.validate(build).is_empty()
+    }
+
+    /// Class rules: known and distinct masteries.
+    pub fn validate_classes(&self, build: &Build) -> Vec<BuildViolation> {
+        let mut out = Vec::new();
+        if build.classes[0] == build.classes[1] {
+            out.push(violation(
+                Severity::Error,
+                ViolationCode::DuplicateClass,
+                format!(
+                    "classes {} and {} are the same mastery; pick two distinct masteries",
+                    build.classes[0], build.classes[1]
+                ),
+            ));
+        }
+        let known: Vec<u8> = self.trees.iter().map(|t| t.id).collect();
+        for &class in &build.classes {
+            if !self.class_index.contains_key(&class) {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::UnknownClass,
+                    format!("class {class} is not a known mastery (parsed class ids: {known:?})"),
+                ));
+            }
+        }
+        out
+    }
+
+    /// Mastery bars must stay at or below [`MASTERY_CAP`].
+    pub fn validate_mastery(&self, build: &Build) -> Vec<BuildViolation> {
+        let mut out = Vec::new();
+        for (i, &pts) in build.mastery.iter().enumerate() {
+            if pts > MASTERY_CAP {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::MasteryOverCap,
+                    format!(
+                        "mastery {} has {pts} points, above the {MASTERY_CAP}-point cap",
+                        i + 1
+                    ),
+                ));
+            }
+        }
+        out
+    }
+
+    /// Skill point budget, hard caps, class membership, and mastery
+    /// prerequisites for every invested skill.
+    pub fn validate_skills(&self, build: &Build) -> Vec<BuildViolation> {
+        let mut out = Vec::new();
+
+        let budget = charsheet::skill_points_total(build.level);
+        let spent: u32 = build.mastery.iter().map(|&m| u32::from(m)).sum::<u32>()
+            + build
+                .skills
+                .points
+                .values()
+                .map(|&p| u32::from(p))
+                .sum::<u32>();
+        if spent > budget {
+            out.push(violation(
+                Severity::Error,
+                ViolationCode::SkillBudgetExceeded,
+                format!(
+                    "build spends {spent} mastery + skill points, above the {budget}-point \
+                     budget at level {}",
+                    build.level
+                ),
+            ));
+        }
+
+        for (path, &pts) in &build.skills.points {
+            if pts == 0 {
+                continue;
+            }
+            let Some(&(ti, si)) = self.skill_index.get(path) else {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::UnknownSkill,
+                    format!(
+                        "skill {path:?} ({pts} pts) is not a known skill in any parsed class tree"
+                    ),
+                ));
+                continue;
+            };
+            let tree = &self.trees[ti];
+            let skill = &tree.skills[si];
+            let Some(ci) = build.classes.iter().position(|&c| c == tree.id) else {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::SkillFromUnselectedClass,
+                    format!(
+                        "skill {} ({pts} pts) belongs to {} (class {}), which is not a selected \
+                         mastery",
+                        skill.name, tree.name, tree.id
+                    ),
+                ));
+                continue;
+            };
+            if pts > skill.max_level {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::SkillOverHardCap,
+                    format!(
+                        "skill {} ({pts} pts) exceeds its hard cap of {}",
+                        skill.name, skill.max_level
+                    ),
+                ));
+            }
+            let req = u16::from(skill.mastery_req);
+            if build.mastery[ci] < req {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::SkillMasteryRequirement,
+                    format!(
+                        "skill {} ({pts} pts) requires {req} {} points, but the build has {}",
+                        skill.name, tree.name, build.mastery[ci]
+                    ),
+                ));
+            }
+        }
+        out
+    }
+
+    /// Invested attribute points must fit the level's attribute budget.
+    pub fn validate_attributes(&self, build: &Build) -> Vec<BuildViolation> {
+        let mut out = Vec::new();
+        let budget = charsheet::attribute_points_total(build.level);
+        let spent: u32 = build.attributes.iter().map(|&a| u32::from(a)).sum();
+        if spent > budget {
+            out.push(violation(
+                Severity::Error,
+                ViolationCode::AttributeBudgetExceeded,
+                format!(
+                    "build invests {spent} attribute points (phys/cunning/spirit {:?}), above the \
+                     {budget}-point budget at level {}",
+                    build.attributes, build.level
+                ),
+            ));
+        }
+        out
+    }
+
+    /// Devotions: no duplicates, known constellations, and the point cost must
+    /// fit [`DEVOTION_POINT_BUDGET`]. The cost is the sum of star counts, or
+    /// the explicit `points_spent` when nonzero (which overrides the star
+    /// count, mirroring `DevotionSet`'s "defaults to star count if 0").
+    pub fn validate_devotions(&self, build: &Build) -> Vec<BuildViolation> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut star_cost: u32 = 0;
+        for path in &build.devotions.constellations {
+            if !seen.insert(path.as_str()) {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::DuplicateDevotion,
+                    format!("devotion {path:?} is selected more than once"),
+                ));
+            }
+            match self.constellations.get(path) {
+                Some(stars) => star_cost += stars.len() as u32,
+                None => out.push(violation(
+                    Severity::Error,
+                    ViolationCode::UnknownDevotion,
+                    format!("devotion {path:?} is not a known constellation"),
+                )),
+            }
+        }
+        let cost = if build.devotions.points_spent > 0 {
+            build.devotions.points_spent
+        } else {
+            star_cost
+        };
+        if cost > DEVOTION_POINT_BUDGET {
+            out.push(violation(
+                Severity::Error,
+                ViolationCode::DevotionBudgetExceeded,
+                format!(
+                    "devotions cost {cost} points, above the {DEVOTION_POINT_BUDGET}-point budget"
+                ),
+            ));
+        }
+        out
+    }
+
+    /// Gear: item path existence, slot compatibility (rings fit either ring
+    /// slot), and the two-handed main-hand + offhand conflict.
+    pub fn validate_gear(&self, build: &Build) -> Vec<BuildViolation> {
+        let mut out = Vec::new();
+        for (slot, path) in &build.gear.items {
+            let Some(&id) = self.items.by_path.get(path) else {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::UnknownItem,
+                    format!(
+                        "item {path:?} equipped in {} is not a known gear record",
+                        slot.name()
+                    ),
+                ));
+                continue;
+            };
+            let Some(item) = self.items.items.get(id as usize) else {
+                // Defensive: `by_path` must index into `items`; never panic.
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::UnknownItem,
+                    format!(
+                        "item {path:?} in {} resolved to an out-of-range record id {id}",
+                        slot.name()
+                    ),
+                ));
+                continue;
+            };
+            if !fill_slots(item.slot).contains(slot) {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::ItemSlotMismatch,
+                    format!(
+                        "item {} ({}) cannot be equipped in {} (it fills {:?})",
+                        item.name,
+                        item.path,
+                        slot.name(),
+                        fill_slots(item.slot)
+                    ),
+                ));
+            }
+        }
+        if build.gear.items.contains_key(&Slot::OffHand)
+            && let Some(path) = build.gear.items.get(&Slot::MainHand)
+            && let Some(&id) = self.items.by_path.get(path)
+            && let Some(item) = self.items.items.get(id as usize)
+            && item.two_hand
+        {
+            out.push(violation(
+                Severity::Error,
+                ViolationCode::TwoHandWithOffhand,
+                format!(
+                    "item {} is two-handed and cannot be combined with an offhand item",
+                    item.path
+                ),
+            ));
+        }
+        out
+    }
+
+    /// Addons (prefix/suffix/augment/component): path existence, equipped-slot
+    /// presence, actual base-item applicability, and level requirements.
+    pub fn validate_addons(&self, build: &Build) -> Vec<BuildViolation> {
+        let mut out = Vec::new();
+        self.check_affix_list(
+            &mut out,
+            build.level,
+            "prefix",
+            &build.gear.prefix,
+            &self.items.prefixes,
+        );
+        self.check_affix_list(
+            &mut out,
+            build.level,
+            "suffix",
+            &build.gear.suffix,
+            &self.items.suffixes,
+        );
+        self.check_addon_list(
+            &mut out,
+            "augment",
+            &build.gear.augment,
+            &self.items.augments,
+        );
+        self.check_addon_list(
+            &mut out,
+            "component",
+            &build.gear.component,
+            &self.items.components,
+        );
+        self.check_socketed_addons(
+            &mut out,
+            build,
+            "augment",
+            &build.gear.augment,
+            &self.items.augments,
+        );
+        self.check_socketed_addons(
+            &mut out,
+            build,
+            "component",
+            &build.gear.component,
+            &self.items.components,
+        );
+
+        for (label, map) in [
+            ("prefix", &build.gear.prefix),
+            ("suffix", &build.gear.suffix),
+            ("augment", &build.gear.augment),
+            ("component", &build.gear.component),
+        ] {
+            for (slot, path) in map {
+                if path.is_empty() {
+                    continue;
+                }
+                if !build.gear.items.contains_key(slot) {
+                    out.push(violation(
+                        Severity::Error,
+                        ViolationCode::AddonOnEmptySlot,
+                        format!(
+                            "{label} {path:?} is set on {}, which has no base item equipped",
+                            slot.name()
+                        ),
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    fn check_socketed_addons(
+        &self,
+        out: &mut Vec<BuildViolation>,
+        build: &Build,
+        label: &str,
+        selections: &HashMap<Slot, String>,
+        addons: &[Item],
+    ) {
+        for (slot, path) in selections {
+            if path.is_empty() {
+                continue;
+            }
+            let Some(addon) = addons.iter().find(|a| a.path == *path) else {
+                continue; // UnknownAddon is emitted by check_addon_list.
+            };
+            let Some(base_path) = build.gear.items.get(slot) else {
+                continue; // AddonOnEmptySlot is emitted below.
+            };
+            let Some(base) = self
+                .items
+                .by_path
+                .get(base_path)
+                .and_then(|&id| self.items.items.get(id as usize))
+            else {
+                continue; // UnknownItem is emitted by validate_gear.
+            };
+            if !items::addon_matches_item(addon, base) {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::AddonSlotInapplicable,
+                    format!(
+                        "{label} {} cannot be applied to {} ({}) in {}",
+                        addon.path,
+                        base.name,
+                        base.type_name,
+                        slot.name()
+                    ),
+                ));
+            }
+            if addon.reqs[0] > build.level {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::AddonLevelRequirement,
+                    format!(
+                        "{label} {} requires level {}, but the build is level {}",
+                        addon.path, addon.reqs[0], build.level
+                    ),
+                ));
+            }
+        }
+    }
+
+    /// A configured `main_skill` that cannot be resolved to a known skill of a
+    /// selected class would silently produce no DPS. Reported as a warning:
+    /// the build still evaluates, just without a main-skill DPS number.
+    pub fn validate_main_skill(&self, build: &Build) -> Vec<BuildViolation> {
+        let mut out = Vec::new();
+        let Some(ms) = build.main_skill.as_deref() else {
+            return out;
+        };
+        let known = self.skill_index.get(ms).map(|&(ti, si)| {
+            let tree = &self.trees[ti];
+            (tree.id, tree.skills[si].name.as_str())
+        });
+        let ok = known
+            .map(|(class_id, _)| build.classes.contains(&class_id))
+            .unwrap_or(false);
+        if !ok {
+            out.push(violation(
+                Severity::Warning,
+                ViolationCode::MainSkillUnresolved,
+                format!(
+                    "main_skill {ms:?} does not resolve to a known skill of a selected class \
+                     ({:?}); no main-skill DPS will be computed",
+                    build.classes
+                ),
+            ));
+        }
+        out
+    }
+
+    fn check_affix_list(
+        &self,
+        out: &mut Vec<BuildViolation>,
+        build_level: u32,
+        label: &str,
+        paths: &HashMap<Slot, String>,
+        db: &[Item],
+    ) {
+        for path in paths.values() {
+            if path.is_empty() {
+                continue;
+            }
+            let Some(affix) = db.iter().find(|a| a.path == *path) else {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::UnknownAffix,
+                    format!("{label} {path:?} is not a known affix record"),
+                ));
+                continue;
+            };
+            if affix.reqs[0] > build_level {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::AffixLevelRequirement,
+                    format!(
+                        "{label} {} requires level {}, but the build is level {}",
+                        affix.path, affix.reqs[0], build_level
+                    ),
+                ));
+            }
+        }
+    }
+
+    fn check_addon_list(
+        &self,
+        out: &mut Vec<BuildViolation>,
+        label: &str,
+        paths: &HashMap<Slot, String>,
+        db: &[Item],
+    ) {
+        for path in paths.values() {
+            if path.is_empty() {
+                continue;
+            }
+            if !db.iter().any(|a| a.path == *path) {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::UnknownAddon,
+                    format!("{label} {path:?} is not a known record"),
+                ));
+            }
+        }
+    }
+}
+
+fn violation(severity: Severity, code: ViolationCode, message: String) -> BuildViolation {
+    BuildViolation {
+        severity,
+        code,
+        message,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::Build;
+    use crate::items::Classification;
+    use crate::skills::{ClassTree, Skill};
+
+    fn skill(path: &str, max_level: u8, mastery_req: u8) -> Skill {
+        Skill {
+            path: path.to_string(),
+            type_name: "Skill_Active".to_string(),
+            name: path.to_string(),
+            tier: 0,
+            mastery_req,
+            max_level,
+            ultimate: max_level,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![Vec::new()],
+            pet_debuff: None,
+            name_tag: None,
+        }
+    }
+
+    fn tree(id: u8, name: &str, skills: Vec<Skill>) -> ClassTree {
+        ClassTree {
+            id,
+            name: name.to_string(),
+            mastery: skill("", 50, 0),
+            skills,
+        }
+    }
+
+    fn gear_item(path: &str, slot: Slot, two_hand: bool) -> Item {
+        Item {
+            id: 0,
+            path: path.to_string(),
+            type_name: String::new(),
+            name: path.to_string(),
+            slot,
+            level: 0,
+            attribute_scale: 0.0,
+            classification: Classification::Common,
+            stats: Vec::new(),
+            conversions: Vec::new(),
+            skill_bonuses: Vec::new(),
+            pierce_ratio: 0.0,
+            augment_slots: Vec::new(),
+            links: Vec::new(),
+            base_attack_speed: 0.0,
+            attack_speed_tag: None,
+            reqs: [0; 4],
+            set: None,
+            armor: 0.0,
+            block: 0.0,
+            block_chance: 0.0,
+            two_hand,
+        }
+    }
+
+    fn addon(path: &str, flags: Vec<(&str, bool)>) -> Item {
+        let mut it = gear_item(path, Slot::Amulet, false);
+        it.augment_slots = flags.into_iter().map(|(f, b)| (f.to_string(), b)).collect();
+        it
+    }
+
+    fn base_trees() -> Vec<ClassTree> {
+        vec![
+            tree(
+                1,
+                "Soldier",
+                vec![skill("soldier/a", 16, 10), skill("soldier/b", 22, 0)],
+            ),
+            tree(2, "Demo", vec![skill("demo/a", 26, 15)]),
+            tree(3, "Arcanist", vec![skill("arc/a", 12, 5)]),
+        ]
+    }
+
+    fn base_db() -> ItemDb {
+        let items = vec![
+            gear_item("head-a", Slot::Head, false),
+            gear_item("ring-a", Slot::Ring1, false),
+            gear_item("ring-b", Slot::Ring1, false),
+            gear_item("sword", Slot::MainHand, false),
+            gear_item("bigsword", Slot::MainHand, true),
+            gear_item("shield", Slot::OffHand, false),
+        ];
+        let mut db = ItemDb {
+            items,
+            by_path: HashMap::new(),
+            augments: vec![addon("aug-head", vec![("head", true)])],
+            components: vec![addon("comp-head", vec![("head", true)])],
+            prefixes: vec![gear_item("prefix-foo", Slot::Amulet, false)],
+            suffixes: vec![gear_item("suffix-bar", Slot::Amulet, false)],
+            by_slot: std::array::from_fn(|_| Vec::new()),
+            sets: HashMap::new(),
+        };
+        for (i, it) in db.items.iter_mut().enumerate() {
+            it.id = i as u32;
+        }
+        for it in &db.items {
+            db.by_path.insert(it.path.clone(), it.id);
+        }
+        db
+    }
+
+    fn base_constellations() -> HashMap<String, Vec<String>> {
+        HashMap::from([
+            (
+                "records/devo_a".to_string(),
+                vec![
+                    "star/a1".to_string(),
+                    "star/a2".to_string(),
+                    "star/a3".to_string(),
+                ],
+            ),
+            (
+                "records/devo_b".to_string(),
+                vec!["star/b1".to_string(), "star/b2".to_string()],
+            ),
+        ])
+    }
+
+    fn validator<'a>(
+        trees: &'a [ClassTree],
+        db: &'a ItemDb,
+        constellations: &'a HashMap<String, Vec<String>>,
+    ) -> BuildValidator<'a> {
+        BuildValidator::new(trees, db, constellations)
+    }
+
+    /// A fully legal level-100 build. Ring items are distinct; the sword is
+    /// one-handed so no offhand conflict; devotions are empty.
+    fn clean_build() -> Build {
+        let mut b = Build {
+            level: 100,
+            classes: [1, 2],
+            mastery: [40, 40],
+            attributes: [20, 10, 10],
+            ..Default::default()
+        };
+        b.skills.points.insert("soldier/b".to_string(), 10);
+        b.skills.points.insert("demo/a".to_string(), 20);
+        b.gear.items.insert(Slot::Head, "head-a".to_string());
+        b.gear.items.insert(Slot::Ring1, "ring-a".to_string());
+        b.gear.items.insert(Slot::Ring2, "ring-b".to_string());
+        b.gear.items.insert(Slot::MainHand, "sword".to_string());
+        b.gear.augment.insert(Slot::Head, "aug-head".to_string());
+        b.gear.component.insert(Slot::Head, "comp-head".to_string());
+        b
+    }
+
+    fn codes(build: &Build, val: &BuildValidator) -> Vec<ViolationCode> {
+        val.validate(build).iter().map(|v| v.code).collect()
+    }
+
+    #[test]
+    fn clean_build_has_no_violations() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+        let b = clean_build();
+        assert!(val.validate(&b).is_empty(), "{:?}", val.validate(&b));
+        assert!(val.is_valid(&b));
+        assert!(val.is_clean(&b));
+    }
+
+    #[test]
+    fn addon_applicability_and_level_are_validated_against_base_item() {
+        let trees = base_trees();
+        let mut db = base_db();
+        db.augments.push(addon("aug-sword", vec![("sword", true)]));
+        let mut high = addon("aug-head-high", vec![("head", true)]);
+        high.reqs[0] = 101;
+        db.augments.push(high);
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        let mut wrong_item = clean_build();
+        wrong_item
+            .gear
+            .augment
+            .insert(Slot::Head, "aug-sword".to_string());
+        assert!(codes(&wrong_item, &val).contains(&ViolationCode::AddonSlotInapplicable));
+
+        let mut too_low = clean_build();
+        too_low
+            .gear
+            .augment
+            .insert(Slot::Head, "aug-head-high".to_string());
+        assert!(codes(&too_low, &val).contains(&ViolationCode::AddonLevelRequirement));
+    }
+
+    #[test]
+    fn unknown_and_duplicate_classes_are_flagged() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        let mut b = clean_build();
+        b.classes = [1, 9];
+        let c = codes(&b, &val);
+        assert!(c.contains(&ViolationCode::UnknownClass));
+
+        let mut b = clean_build();
+        b.classes = [2, 2];
+        let c = codes(&b, &val);
+        assert!(c.contains(&ViolationCode::DuplicateClass));
+        assert!(!c.contains(&ViolationCode::UnknownClass));
+
+        // A default build (classes [0, 0]) is unknown and duplicate but must
+        // not panic.
+        let c = codes(&Build::default(), &val);
+        assert!(c.contains(&ViolationCode::UnknownClass));
+        assert!(c.contains(&ViolationCode::DuplicateClass));
+    }
+
+    #[test]
+    fn mastery_over_cap_is_flagged() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+        let mut b = clean_build();
+        b.mastery = [51, 40];
+        let c = codes(&b, &val);
+        assert!(c.contains(&ViolationCode::MasteryOverCap));
+        // Exactly at the cap is fine.
+        b.mastery = [50, 40];
+        assert!(!codes(&b, &val).contains(&ViolationCode::MasteryOverCap));
+    }
+
+    #[test]
+    fn skill_budget_is_level_appropriate() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+        // Level 10 gives 3 * 9 level points plus 13 assumed quest rewards;
+        // the clean build spends 110.
+        let mut b = clean_build();
+        b.level = 10;
+        assert!(codes(&b, &val).contains(&ViolationCode::SkillBudgetExceeded));
+        // Level 100 has a 250-point budget; the clean build spends 110.
+        let b = clean_build();
+        assert!(!codes(&b, &val).contains(&ViolationCode::SkillBudgetExceeded));
+    }
+
+    #[test]
+    fn attribute_budget_is_flagged() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+        let mut b = clean_build();
+        // 109 points are available at level 100.
+        b.attributes = [110, 0, 0];
+        assert!(codes(&b, &val).contains(&ViolationCode::AttributeBudgetExceeded));
+        b.attributes = [109, 0, 0];
+        assert!(!codes(&b, &val).contains(&ViolationCode::AttributeBudgetExceeded));
+    }
+
+    #[test]
+    fn unknown_skill_is_flagged_and_zero_points_are_ignored() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        let mut b = clean_build();
+        b.skills.points.insert("nope".to_string(), 5);
+        assert!(codes(&b, &val).contains(&ViolationCode::UnknownSkill));
+
+        // A zero-point entry for an unknown skill is treated as "not invested".
+        let mut b = clean_build();
+        b.skills.points.insert("nope".to_string(), 0);
+        assert!(!codes(&b, &val).contains(&ViolationCode::UnknownSkill));
+    }
+
+    #[test]
+    fn skill_from_unselected_class_is_flagged() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+        let mut b = clean_build();
+        // arc/a belongs to class 3 (Arcanist), which is not selected.
+        b.skills.points.insert("arc/a".to_string(), 5);
+        assert!(codes(&b, &val).contains(&ViolationCode::SkillFromUnselectedClass));
+    }
+
+    #[test]
+    fn skill_over_hard_cap_is_flagged() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+        let mut b = clean_build();
+        // soldier/a has a hard cap of 16.
+        b.skills.points.insert("soldier/a".to_string(), 17);
+        assert!(codes(&b, &val).contains(&ViolationCode::SkillOverHardCap));
+        b.skills.points.insert("soldier/a".to_string(), 16);
+        assert!(!codes(&b, &val).contains(&ViolationCode::SkillOverHardCap));
+    }
+
+    #[test]
+    fn skill_mastery_requirement_is_flagged() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+        let mut b = clean_build();
+        // soldier/a requires 10 Soldier points; the build has 40.
+        b.skills.points.insert("soldier/a".to_string(), 1);
+        assert!(!codes(&b, &val).contains(&ViolationCode::SkillMasteryRequirement));
+        // Drop Soldier mastery below the requirement.
+        b.mastery[0] = 5;
+        assert!(codes(&b, &val).contains(&ViolationCode::SkillMasteryRequirement));
+    }
+
+    #[test]
+    fn unknown_and_duplicate_devotions_are_flagged() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        let mut b = clean_build();
+        b.devotions.constellations =
+            vec!["records/devo_a".to_string(), "records/devo_a".to_string()];
+        let c = codes(&b, &val);
+        assert!(c.contains(&ViolationCode::DuplicateDevotion));
+
+        let mut b = clean_build();
+        b.devotions.constellations = vec!["records/devo_zzz".to_string()];
+        assert!(codes(&b, &val).contains(&ViolationCode::UnknownDevotion));
+    }
+
+    #[test]
+    fn devotion_budget_uses_stars_or_explicit_points_spent() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        // devo_a is 3 stars + devo_b is 2 stars = 5 points: within budget.
+        let mut b = clean_build();
+        b.devotions.constellations =
+            vec!["records/devo_a".to_string(), "records/devo_b".to_string()];
+        assert!(!codes(&b, &val).contains(&ViolationCode::DevotionBudgetExceeded));
+
+        // A nonzero points_spent overrides the star count.
+        let mut b = clean_build();
+        b.devotions.points_spent = DEVOTION_POINT_BUDGET + 1;
+        assert!(codes(&b, &val).contains(&ViolationCode::DevotionBudgetExceeded));
+        b.devotions.points_spent = DEVOTION_POINT_BUDGET;
+        assert!(!codes(&b, &val).contains(&ViolationCode::DevotionBudgetExceeded));
+    }
+
+    #[test]
+    fn unknown_item_and_slot_mismatch_are_flagged() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        let mut b = clean_build();
+        b.gear.items.insert(Slot::Head, "head-zzz".to_string());
+        let c = codes(&b, &val);
+        assert!(c.contains(&ViolationCode::UnknownItem));
+
+        // A head item cannot be equipped in the main hand.
+        let mut b = clean_build();
+        b.gear.items.insert(Slot::MainHand, "head-a".to_string());
+        assert!(codes(&b, &val).contains(&ViolationCode::ItemSlotMismatch));
+    }
+
+    #[test]
+    fn rings_fit_either_ring_slot() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        let mut b = clean_build();
+        b.gear.items.insert(Slot::Ring1, "ring-a".to_string());
+        b.gear.items.insert(Slot::Ring2, "ring-b".to_string());
+        assert!(!codes(&b, &val).contains(&ViolationCode::ItemSlotMismatch));
+
+        // The reverse assignment is also legal for a ring item.
+        let mut b = clean_build();
+        b.gear.items.insert(Slot::Ring2, "ring-a".to_string());
+        assert!(!codes(&b, &val).contains(&ViolationCode::ItemSlotMismatch));
+    }
+
+    #[test]
+    fn two_hand_with_offhand_is_flagged() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        let mut b = clean_build();
+        b.gear.items.insert(Slot::MainHand, "bigsword".to_string());
+        b.gear.items.insert(Slot::OffHand, "shield".to_string());
+        assert!(codes(&b, &val).contains(&ViolationCode::TwoHandWithOffhand));
+
+        // One-handed + offhand is legal.
+        let mut b = clean_build();
+        b.gear.items.insert(Slot::MainHand, "sword".to_string());
+        b.gear.items.insert(Slot::OffHand, "shield".to_string());
+        assert!(!codes(&b, &val).contains(&ViolationCode::TwoHandWithOffhand));
+    }
+
+    #[test]
+    fn unknown_affix_and_addon_are_flagged() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        let mut b = clean_build();
+        b.gear.prefix.insert(Slot::Head, "prefix-zzz".to_string());
+        let c = codes(&b, &val);
+        assert!(c.contains(&ViolationCode::UnknownAffix));
+
+        let mut b = clean_build();
+        b.gear.augment.insert(Slot::Head, "aug-zzz".to_string());
+        assert!(codes(&b, &val).contains(&ViolationCode::UnknownAddon));
+
+        let mut b = clean_build();
+        b.gear.component.insert(Slot::Head, "comp-zzz".to_string());
+        assert!(codes(&b, &val).contains(&ViolationCode::UnknownAddon));
+
+        // Empty addon entries (the search engine's "leave empty" sentinel)
+        // are ignored, not flagged.
+        let mut b = clean_build();
+        b.gear.augment.insert(Slot::Head, String::new());
+        assert!(!codes(&b, &val).contains(&ViolationCode::UnknownAddon));
+    }
+
+    #[test]
+    fn affix_level_requirement_is_enforced() {
+        let trees = base_trees();
+        let mut db = base_db();
+        db.prefixes[0].reqs[0] = 101;
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+        let mut b = clean_build();
+        b.gear.prefix.insert(Slot::Head, "prefix-foo".to_string());
+        assert!(codes(&b, &val).contains(&ViolationCode::AffixLevelRequirement));
+    }
+
+    #[test]
+    fn addon_on_empty_slot_is_flagged() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        // Medal has no base item in the clean build, so its component is dead.
+        let mut b = clean_build();
+        b.gear
+            .component
+            .insert(Slot::Medal, "comp-head".to_string());
+        assert!(codes(&b, &val).contains(&ViolationCode::AddonOnEmptySlot));
+
+        // The same component on an equipped slot is fine.
+        let b = clean_build();
+        assert!(!codes(&b, &val).contains(&ViolationCode::AddonOnEmptySlot));
+    }
+
+    #[test]
+    fn main_skill_resolution_warns_when_unresolvable() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        // Known skill of a selected class: no warning.
+        let mut b = clean_build();
+        b.main_skill = Some("demo/a".to_string());
+        assert!(!codes(&b, &val).contains(&ViolationCode::MainSkillUnresolved));
+
+        // Known skill of an UNselected class: warning.
+        let mut b = clean_build();
+        b.main_skill = Some("arc/a".to_string());
+        let c = codes(&b, &val);
+        assert!(c.contains(&ViolationCode::MainSkillUnresolved));
+
+        // Unknown skill path: warning.
+        let mut b = clean_build();
+        b.main_skill = Some("nope".to_string());
+        assert!(codes(&b, &val).contains(&ViolationCode::MainSkillUnresolved));
+    }
+
+    #[test]
+    fn validate_never_panics_on_extreme_inputs() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        let mut b = clean_build();
+        b.level = u32::MAX;
+        b.mastery = [u16::MAX, u16::MAX];
+        b.attributes = [u16::MAX, u16::MAX, u16::MAX];
+        b.skills.points.insert("x".to_string(), u8::MAX);
+        b.devotions.points_spent = u32::MAX;
+        b.devotions.constellations = vec!["records/devo_a".to_string(); 3];
+        for slot in crate::items::SLOTS {
+            b.gear.items.insert(*slot, "missing".to_string());
+            b.gear.augment.insert(*slot, "missing".to_string());
+            b.gear.component.insert(*slot, "missing".to_string());
+        }
+        // Any code is acceptable; the contract is that validate does not panic.
+        let _ = val.validate(&b);
+    }
+
+    #[test]
+    fn severity_and_display_are_structured() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+        let b = clean_build();
+        assert!(val.is_valid(&b));
+        // A bare build with no skills/gear isolates the class rule, so no
+        // other code can fire.
+        let bad = Build {
+            classes: [9, 9],
+            ..Default::default()
+        };
+        let v = val.validate(&bad);
+        assert!(!v.is_empty());
+        assert!(
+            v.iter().all(|x| x.code == ViolationCode::UnknownClass
+                || x.code == ViolationCode::DuplicateClass)
+        );
+        assert!(v.iter().all(|x| x.severity == Severity::Error));
+        // Display renders code + message without panic.
+        for x in &v {
+            assert!(x.to_string().contains("class 9") || x.to_string().contains("same mastery"));
+        }
+    }
+
+    #[test]
+    fn per_domain_validators_are_public_and_aggregate() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+        let b = clean_build();
+        assert!(val.validate_classes(&b).is_empty());
+        assert!(val.validate_mastery(&b).is_empty());
+        assert!(val.validate_skills(&b).is_empty());
+        assert!(val.validate_attributes(&b).is_empty());
+        assert!(val.validate_devotions(&b).is_empty());
+        assert!(val.validate_gear(&b).is_empty());
+        assert!(val.validate_addons(&b).is_empty());
+        assert!(val.validate_main_skill(&b).is_empty());
+
+        let mut bad = b.clone();
+        bad.mastery = [51, 0];
+        let v = val.validate(&bad);
+        assert!(v.contains(&val.validate_mastery(&bad)[0]));
+    }
+}

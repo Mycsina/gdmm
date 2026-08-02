@@ -4,10 +4,13 @@
 [Grim Dawn](https://www.grimdawn.com). It parses the game's binary data files
 (`.arz` databases and `.arc` localization archives), builds a typed model of
 class skill trees, items, devotions, augments, components, and sets, and uses
-that model to predict per-hit damage and DPS and to search for high-DPS
-builds.
+that model to predict build performance and search for viable high-quality
+builds. Damage is optimized inside defensive and legality constraints; it is
+not the sole definition of build quality.
 
-> **Status:** early, active development. The workspace has no commits yet.
+> **Status:** early, active development. The current implementation is a
+> correctness-oriented foundation, not yet a complete optimizer for every
+> Grim Dawn mechanic.
 
 ## Layout
 
@@ -57,8 +60,8 @@ cargo test
 Integration tests in `crates/gd-data/tests/real_data.rs` run against the real
 game data and are skipped (with a note) when the game is not installed at the
 auto-discovered location. The exact record/string counts they assert pin the
-currently installed game version (v1.2.1.x including Fangs of Asterkarn); if
-the game updates, those numbers must be refreshed deliberately.
+currently installed game-data snapshot (including Fangs of Asterkarn); if the
+game updates, those numbers must be refreshed deliberately.
 
 The release profile enables full-fat LTO (`lto = "fat"`) and single
 codegen-unit compilation, so release builds are slow to compile but fast to
@@ -126,7 +129,7 @@ Options: `--type-name <TYPE>` (e.g. `WeaponMelee_Sword1h`), `--show` (print
 the full field dump for exactly-matching records), `--limit <N>` (default
 `20`). An exact record-path match prints the record's fields directly.
 
-### `search` — minmax build search
+### `search` — build optimization search
 
 Run the minmax search for a class combination and main skill. The search
 engine uses beam search over gear, simulated annealing over skills and
@@ -140,22 +143,60 @@ cargo run -- search 1 4 --skill cadence
 cargo run -- search soldier nightblade --skill cadence --seconds 30 --top 5 \
   --save best.json
 
-# dpsperphysres objective, target resists, and a seeded run
-cargo run -- search 1 4 --skill cadence --objective dpsperphysres \
+# Ultimate-ready constraints, target resists, and a seeded run
+cargo run -- search 1 4 --skill cadence --difficulty ultimate \
+  --min-resist 80 --min-overcap 20 --min-life 12000 --min-da 2800 \
   --enemy-resists 30,30,30,30,30,30,30,30,30,30 --seed 7
 ```
 
-Options: `--skill <SKILL>` (name fragment or record path), `--objective <OBJ>`
-(`dps` or `dpsperphysres`, default `dps`), `--seconds <N>` (wall-clock budget,
-default `60`), `--enemy-resists <LIST>` (10 comma-separated percents, default
-all `0`), `--top <N>` (builds reported, default `3`), `--beam <N>` (beam
-width), `--seed <N>` (RNG seed), `--save <PATH>` (write the best build as a
-JSON spec), `--enemy-da <N>`, `--enemy-armor <N>`, `--enemy-absorption <N>`.
+Options: `--skill <SKILL>` (name fragment or record path), `--objective dps`
+(damage is optimized only within the feasible build set), `--seconds <N>`
+(wall-clock budget, default `60`), `--enemy-resists <LIST>` (10 comma-separated
+percents, default all `0`), `--top <N>` (builds reported, default `3`),
+`--beam <N>` (beam width), `--seed <N>` (RNG seed), `--save <PATH>` (write the
+best build as a JSON spec), `--enemy-da <N>`, `--enemy-armor <N>`, and
+`--enemy-absorption <N>`.
 
-The search enforces the 80% resist cap on the 9 constrained resist types
-(fire, cold, lightning, poison, pierce, aether, chaos, vitality, bleeding);
-physical resist is reported but not constrained. Capped builds always rank
-above uncapped ones.
+Build constraints are configured with `--difficulty normal|elite|ultimate`
+(default `ultimate`), `--min-resist <N>` (default `80`), `--min-overcap <N>`,
+`--min-life <N>`, `--min-da <N>`, `--min-armor <N>`,
+`--min-absorption <N>`, and `--max-energy-deficit <N>`. Life, DA, armor,
+absorption, overcap, and sustain default to disabled (`0`, or unset for energy)
+because their correct thresholds depend on the target boss and build style.
+The optimizer ranks every feasible build above every infeasible one; among
+infeasible builds it closes constraint violations before considering damage.
+
+The optimizer treats legality and user-selected survivability requirements as
+constraints, then maximizes damage among feasible builds. The resistance
+constraint covers the 9 primary non-physical types (fire, cold, lightning,
+poison, pierce, aether, chaos, vitality, bleeding); physical resistance is a
+separate defensive measure rather than an 80%-cap requirement. Components and
+augments are part of the equipped build and must both apply to the actual base
+item in their slot.
+
+Difficulty penalties are applied before checking resistance feasibility. In
+the current game data, Ultimate applies -50 to fire/cold/lightning/poison/
+pierce, -25 to aether/chaos/vitality/bleeding, and no penalty to physical
+resistance. Thus a raw fire resistance of 80 is only 30 effective in Ultimate.
+
+## Optimization progression
+
+Correct build semantics come before throughput tuning. If profiling later
+shows that search throughput is the limiting factor on the target PC, the
+planned progression is:
+
+1. Replace repeated path/name lookups in hot loops with stable numeric IDs and
+   fixed slot arrays.
+2. Replace sparse skill/devotion membership checks with indexed vectors and
+   bitsets.
+3. Intern remaining repeated strings in long-lived model and search state.
+4. Only if measured peak memory still requires it, construct the model through
+   a streaming/consuming pipeline instead of retaining intermediate records.
+
+Each step should be benchmarked against the same deterministic search fixture,
+including elapsed time, evaluations per second, peak resident memory, and the
+quality/feasibility of the returned build. An optimization is accepted only if
+it preserves build validation and final ranking for that fixture.
 
 ## Build spec (JSON)
 
@@ -194,8 +235,9 @@ Field meanings:
   `[2, 5]` (Demolitionist + Arcanist).
 - `mastery` — mastery points per class (`[50, 50]` default).
 - `attributes` — invested attribute points as `[physique, cunning, spirit]`
-  (`[0, 0, 0]` default). Total attribute budget at level 100 is 48
-  (33 from leveling + 15 from quests).
+  (`[0, 0, 0]` default). Total attribute budget at level 100 is 109
+  (99 from leveling + 10 from quests), and each point grants 8 of the chosen
+  attribute.
 - `skills` — map of skill name/path fragment to points invested.
 - `devotions` — list of devotion name fragments.
 - `gear` — map of slot name (e.g. `Head`, `Main Hand`, `Relic`, `Ring 1`) to

@@ -31,34 +31,62 @@ pub struct CharConfig {
     pub mastery: [f32; 2],
 }
 
-/// Total skill points available at a level (VALIDATED at level 100 = 247):
-/// root `playerlevels.dbr` grants 3 points/level for levels 2-50 and
-/// 2 points/level for levels 51-100 (the level-100 entry is not granted).
-pub fn skill_points_total(level: u32) -> u32 {
+/// Base value of all three player attributes in Grim Dawn 1.3.0.0.
+pub const BASE_ATTRIBUTE: f32 = 50.0;
+/// Physique/cunning/spirit gained by spending one attribute point.
+pub const ATTRIBUTE_PER_POINT: f32 = 8.0;
+/// Maximum permanent rewards currently available from quests.
+pub const QUEST_SKILL_POINTS: u32 = 13;
+pub const QUEST_ATTRIBUTE_POINTS: u32 = 10;
+
+/// Skill points granted by level-ups. `playerlevels.dbr` grants 3 per level
+/// for levels 2-50, 2 per level for 51-90, and 1 per level for 91-100.
+pub fn skill_points_from_levels(level: u32) -> u32 {
     let lvl = level.clamp(1, 100);
     if lvl <= 50 {
         3 * (lvl - 1)
-    } else {
+    } else if lvl <= 90 {
         3 * 49 + 2 * (lvl - 50)
+    } else {
+        3 * 49 + 2 * 40 + (lvl - 90)
     }
 }
 
-/// Total attribute points available at a level: 33 from leveling
-/// (1/level, levels 10-42) + 15 from quests.
+/// Maximum skill-point budget at a level, assuming all permanent quest
+/// rewards have been collected. At level 100 this is 237 + 13 = 250.
+pub fn skill_points_total(level: u32) -> u32 {
+    skill_points_from_levels(level) + QUEST_SKILL_POINTS
+}
+
+/// Attribute points granted by level-ups: one per level after level 1.
+pub fn attribute_points_from_levels(level: u32) -> u32 {
+    level.clamp(1, 100) - 1
+}
+
+/// Maximum attribute-point budget at a level, assuming all permanent quest
+/// rewards have been collected. At level 100 this is 99 + 10 = 109.
 pub fn attribute_points_total(level: u32) -> u32 {
-    let lvl = level.clamp(1, 100);
-    lvl.saturating_sub(9).min(33) + 15
+    attribute_points_from_levels(level) + QUEST_ATTRIBUTE_POINTS
+}
+
+impl CharConfig {
+    /// Construct character inputs from allocated point counts. Mastery
+    /// attribute bonuses are intentionally not included here; they are folded
+    /// from the mastery records together with item and devotion bonuses.
+    pub fn from_allocations(level: u32, attributes: [u16; 3], mastery: [u16; 2]) -> Self {
+        Self {
+            level,
+            physique: BASE_ATTRIBUTE + ATTRIBUTE_PER_POINT * attributes[0] as f32,
+            cunning: BASE_ATTRIBUTE + ATTRIBUTE_PER_POINT * attributes[1] as f32,
+            spirit: BASE_ATTRIBUTE + ATTRIBUTE_PER_POINT * attributes[2] as f32,
+            mastery: [mastery[0] as f32, mastery[1] as f32],
+        }
+    }
 }
 
 impl Default for CharConfig {
     fn default() -> Self {
-        Self {
-            level: 100,
-            physique: 0.0,
-            cunning: 0.0,
-            spirit: 0.0,
-            mastery: [0.0; 2],
-        }
+        Self::from_allocations(100, [0; 3], [0; 2])
     }
 }
 
@@ -96,17 +124,22 @@ pub fn fold_character(base: &mut [f32], vocab: &StatVocab, cfg: &CharConfig) {
 
     // VALIDATED 2026-08 against TWO characters (level 100 Demo+Arcanist
     // max masteries + a fresh level-1 char; all exact with round-half-up):
-    //   base attributes flat: phys 50, cunn 50, spir 25
-    //   life   = 125 + 9.34*(level-1) + 2.5*phys   (250 / 3962)
-    //   energy = 250 + 8.08*(level-1)              (250 / 2750; spirit: 0)
-    //   OA     = 117.5 + 12*level + 0.5*cunning    (155 / 1505)
-    //   DA     = 117.5 + 12*level + 0.5*physique   (155 / 1480)
-    //   hregen = (level-1)/9                       (0 / 11)
-    //   eregen = 6.5 + 4*(level-1)/99              (6.5 / 10.5)
-    let base_life = 125.0 + 9.34 * (lvl - 1.0) + 2.5 * cfg.physique;
+    //   base attributes flat: phys 50, cunn 50, spir 50
+    //   life   = 250 + 9.34*(level-1) + 2.5*(phys-50)
+    //            + 1.0*(cunn-50) + 1.5*(spir-50)
+    //   energy = 250 + 8.08*(level-1) + 2.0*(spir-50)
+    //   OA     = (65 + 12*level + flat OA + 0.5*cunning) * OA% + 53
+    //   DA     = (65 + 12*level + flat DA + 0.5*physique) * DA% + 53
+    //   hregen = 0.04*(physique-50) + flat_regen*regen%
+    //   eregen = 6.5 + 0.01*(spirit-50)
+    //            + flat_regen*regen%*(1 + spirit/384)
+    // Attribute-derived life/energy/OA/DA is applied in `compute_sheet_refs`
+    // after all mastery, item, devotion, and percentage attribute bonuses are
+    // known. These are the level-derived values at the base 50 attributes.
+    let base_life = 250.0 + 9.34 * (lvl - 1.0);
     let base_energy = 250.0 + 8.08 * (lvl - 1.0);
-    let base_oa = 117.5 + 12.0 * lvl + 0.5 * cfg.cunning;
-    let base_da = 117.5 + 12.0 * lvl + 0.5 * cfg.physique;
+    let base_oa = 65.0 + 12.0 * lvl;
+    let base_da = 65.0 + 12.0 * lvl;
 
     if let Some(i) = vocab.get("characterLife") {
         base[i as usize] += base_life;
@@ -137,13 +170,19 @@ pub fn fold_character(base: &mut [f32], vocab: &StatVocab, cfg: &CharConfig) {
         base[i as usize] += (lvl - 1.0) / 9.0;
     }
     if let Some(i) = vocab.get("characterManaRegen") {
-        base[i as usize] += 6.5 + 4.0 * (lvl - 1.0) / 99.0;
+        base[i as usize] += 4.0 * (lvl - 1.0) / 99.0;
     }
 }
 
 /// Precomputed indices for the fast sheet path.
 #[derive(Default)]
 pub struct SheetRefs {
+    pub physique: u16,
+    pub physique_mod: u16,
+    pub cunning: u16,
+    pub cunning_mod: u16,
+    pub spirit: u16,
+    pub spirit_mod: u16,
     pub life: u16,
     pub life_mod: u16,
     pub life_regen: u16,
@@ -159,6 +198,7 @@ pub struct SheetRefs {
     pub armor: u16,
     pub armor_mod: u16,
     pub absorption: u16,
+    pub absorption_mod: u16,
     pub all_max: u16,
     pub resists: [u16; N_TYPES],
     pub resists_mod: [u16; N_TYPES],
@@ -177,6 +217,12 @@ pub struct SheetRefs {
 pub fn sheet_refs(vocab: &StatVocab) -> SheetRefs {
     let g = |n: &str| vocab.get(n).unwrap_or(u16::MAX);
     let mut refs = SheetRefs {
+        physique: g("characterStrength"),
+        physique_mod: g("characterStrengthModifier"),
+        cunning: g("characterDexterity"),
+        cunning_mod: g("characterDexterityModifier"),
+        spirit: g("characterIntelligence"),
+        spirit_mod: g("characterIntelligenceModifier"),
         life: g("characterLife"),
         life_mod: g("characterLifeModifier"),
         life_regen: g("characterLifeRegen"),
@@ -192,6 +238,7 @@ pub fn sheet_refs(vocab: &StatVocab) -> SheetRefs {
         armor: g("defensiveProtection"),
         armor_mod: g("defensiveProtectionModifier"),
         absorption: g("defensiveAbsorption"),
+        absorption_mod: g("defensiveAbsorptionModifier"),
         all_max: g("defensiveAllMaxResist"),
         resists: [0; N_TYPES],
         resists_mod: [0; N_TYPES],
@@ -221,14 +268,31 @@ fn gv(base: &[f32], idx: u16) -> f32 {
     }
 }
 
+fn gv_or(base: &[f32], idx: u16, default: f32) -> f32 {
+    if idx == u16::MAX {
+        default
+    } else {
+        base[idx as usize]
+    }
+}
+
 /// Fast sheet computation with precomputed indices.
 pub fn compute_sheet_refs(base: &[f32], r: &SheetRefs) -> Sheet {
-    let life = gv(base, r.life) * (1.0 + gv(base, r.life_mod) / 100.0);
-    let energy = gv(base, r.mana) * (1.0 + gv(base, r.mana_mod) / 100.0);
-    let oa = gv(base, r.oa) * (1.0 + gv(base, r.oa_mod) / 100.0);
-    let da = gv(base, r.da) * (1.0 + gv(base, r.da_mod) / 100.0);
+    let physique =
+        gv_or(base, r.physique, BASE_ATTRIBUTE) * (1.0 + gv(base, r.physique_mod) / 100.0);
+    let cunning = gv_or(base, r.cunning, BASE_ATTRIBUTE) * (1.0 + gv(base, r.cunning_mod) / 100.0);
+    let spirit = gv_or(base, r.spirit, BASE_ATTRIBUTE) * (1.0 + gv(base, r.spirit_mod) / 100.0);
+    let life_from_attributes = 2.5 * (physique - BASE_ATTRIBUTE)
+        + (cunning - BASE_ATTRIBUTE)
+        + 1.5 * (spirit - BASE_ATTRIBUTE);
+    let energy_from_spirit = 2.0 * (spirit - BASE_ATTRIBUTE);
+    let life = (gv(base, r.life) + life_from_attributes) * (1.0 + gv(base, r.life_mod) / 100.0);
+    let energy = (gv(base, r.mana) + energy_from_spirit) * (1.0 + gv(base, r.mana_mod) / 100.0);
+    let oa = (gv(base, r.oa) + 0.5 * cunning) * (1.0 + gv(base, r.oa_mod) / 100.0) + 53.0;
+    let da = (gv(base, r.da) + 0.5 * physique) * (1.0 + gv(base, r.da_mod) / 100.0) + 53.0;
     let armor = gv(base, r.armor) * (1.0 + gv(base, r.armor_mod) / 100.0);
-    let absorption = gv(base, r.absorption).clamp(0.0, 100.0);
+    let absorption =
+        (gv(base, r.absorption) * (1.0 + gv(base, r.absorption_mod) / 100.0)).clamp(0.0, 100.0);
     let all_max = gv(base, r.all_max);
     let mut resists = [0.0; N_TYPES];
     let mut max_resists = [0.0; N_TYPES];
@@ -252,9 +316,14 @@ pub fn compute_sheet_refs(base: &[f32], r: &SheetRefs) -> Sheet {
     let crit_mult = damage::crit_mult(oa, da, crit_damage_pct);
     Sheet {
         life,
-        life_regen: gv(base, r.life_regen) * (1.0 + gv(base, r.life_regen_mod) / 100.0),
+        life_regen: 0.04 * (physique - BASE_ATTRIBUTE)
+            + gv(base, r.life_regen) * (1.0 + gv(base, r.life_regen_mod) / 100.0),
         energy,
-        energy_regen: gv(base, r.mana_regen) * (1.0 + gv(base, r.mana_regen_mod) / 100.0),
+        energy_regen: 6.5
+            + 0.01 * (spirit - BASE_ATTRIBUTE)
+            + gv(base, r.mana_regen)
+                * (1.0 + gv(base, r.mana_regen_mod) / 100.0)
+                * (1.0 + spirit / 384.0),
         oa,
         da,
         armor,
@@ -284,6 +353,58 @@ pub fn compute_sheet(base: &[f32], vocab: &StatVocab) -> Sheet {
 mod tests {
     use super::*;
 
+    #[test]
+    fn level_100_progression_matches_live_game_data() {
+        assert_eq!(skill_points_from_levels(100), 237);
+        assert_eq!(skill_points_total(100), 250);
+        assert_eq!(attribute_points_from_levels(100), 99);
+        assert_eq!(attribute_points_total(100), 109);
+    }
+
+    #[test]
+    fn grim_tools_attribute_allocations_use_eight_stats_per_point() {
+        // User acceptance character: 50 physique, 15 cunning, 44 spirit
+        // points. Grim Tools reports 450 / 170 / 402 with no unspent points.
+        let cfg = CharConfig::from_allocations(100, [50, 15, 44], [50, 50]);
+        assert_eq!(cfg.physique, 450.0);
+        assert_eq!(cfg.cunning, 170.0);
+        assert_eq!(cfg.spirit, 402.0);
+        assert_eq!(50 + 15 + 44, attribute_points_total(100));
+    }
+
+    #[test]
+    fn final_attributes_drive_life_energy_oa_and_da() {
+        let mut vocab = StatVocab::new();
+        for name in [
+            "characterLife",
+            "characterMana",
+            "characterOffensiveAbility",
+            "characterDefensiveAbility",
+            "characterStrength",
+            "characterDexterity",
+            "characterIntelligence",
+        ] {
+            vocab.intern(name);
+        }
+        let mut base = vec![0.0; vocab.len()];
+        let mut set = |name: &str, value: f32| base[vocab.get(name).unwrap() as usize] = value;
+        set("characterLife", 1000.0);
+        set("characterMana", 500.0);
+        set("characterOffensiveAbility", 1500.0);
+        set("characterDefensiveAbility", 1400.0);
+        set("characterStrength", 58.0);
+        set("characterDexterity", 66.0);
+        set("characterIntelligence", 74.0);
+
+        let sheet = compute_sheet(&base, &vocab);
+        assert_eq!(sheet.life, 1072.0); // 8*2.5 + 16*1 + 24*1.5
+        assert_eq!(sheet.energy, 548.0); // 24*2
+        assert_eq!(sheet.oa, 1586.0); // 1500 + 66*0.5 + 53
+        assert_eq!(sheet.da, 1482.0); // 1400 + 58*0.5 + 53
+        assert!((sheet.life_regen - 0.32).abs() < 1e-6);
+        assert!((sheet.energy_regen - 6.74).abs() < 1e-6);
+    }
+
     /// The name-based convenience path must agree with the precomputed-index
     /// path, including elemental/all-resist folding and the armor field.
     #[test]
@@ -294,6 +415,12 @@ mod tests {
             "characterLifeModifier",
             "characterMana",
             "characterManaModifier",
+            "characterStrength",
+            "characterStrengthModifier",
+            "characterDexterity",
+            "characterDexterityModifier",
+            "characterIntelligence",
+            "characterIntelligenceModifier",
             "characterOffensiveAbility",
             "characterOffensiveAbilityModifier",
             "characterDefensiveAbility",
@@ -301,6 +428,7 @@ mod tests {
             "defensiveProtection",
             "defensiveProtectionModifier",
             "defensiveAbsorption",
+            "defensiveAbsorptionModifier",
             "defensiveAllMaxResist",
             "offensiveCritDamageModifier",
             "characterLifeRegen",
@@ -332,12 +460,16 @@ mod tests {
         set("characterLife", 1000.0);
         set("characterLifeModifier", 10.0);
         set("characterMana", 500.0);
+        set("characterStrength", 50.0);
+        set("characterDexterity", 50.0);
+        set("characterIntelligence", 50.0);
         set("characterOffensiveAbility", 1500.0);
         set("characterOffensiveAbilityModifier", 5.0);
         set("characterDefensiveAbility", 1450.0);
         set("defensiveProtection", 200.0);
         set("defensiveProtectionModifier", 25.0);
         set("defensiveAbsorption", 70.0);
+        set("defensiveAbsorptionModifier", 12.0);
         set("defensiveAllMaxResist", 2.0);
         set("offensiveCritDamageModifier", 30.0);
         set("defensiveElementalResistance", 12.0);
@@ -356,6 +488,7 @@ mod tests {
         assert_eq!(a.da, b.da);
         assert_eq!(a.armor, b.armor);
         assert_eq!(a.absorption, b.absorption);
+        assert!((b.absorption - 78.4).abs() < 1e-5);
         assert_eq!(a.resists, b.resists);
         assert_eq!(a.max_resists, b.max_resists);
         assert_eq!(a.attack_speed_pct, b.attack_speed_pct);

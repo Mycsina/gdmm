@@ -38,6 +38,22 @@ pub const SLOTS: &[Slot] = &[
     Slot::Relic,
 ];
 
+/// Contribution of a slot's local armor to the character-sheet average.
+/// Waist armor is added to every hit region; the six protective slots are
+/// weighted by the installed combat-region chances (which sum to 100%).
+pub fn armor_slot_weight(slot: Slot) -> Option<f32> {
+    Some(match slot {
+        Slot::Head => 0.15,
+        Slot::Shoulders => 0.15,
+        Slot::Chest => 0.26,
+        Slot::Hands => 0.12,
+        Slot::Legs => 0.20,
+        Slot::Feet => 0.12,
+        Slot::Waist => 1.0,
+        _ => return None,
+    })
+}
+
 impl Slot {
     pub fn name(&self) -> &'static str {
         match self {
@@ -59,7 +75,165 @@ impl Slot {
     }
 }
 
-fn slot_for_type(t: &str) -> Option<Slot> {
+/// Slot-applicability flags declared by augments (`ItemEnchantment`) and
+/// components (`ItemRelic` crafting materials) to select which equipment they
+/// socket into. Verified against the installed base + GDX1-3 data on
+/// 2026-08-02:
+///
+/// * armor/jewelry: `head`, `shoulders`, `chest`, `hands`, `legs`, `waist`,
+///   `feet`, `amulet`, `medal`, `ring`.
+/// * melee weapons use `sword`/`axe`/`mace`/`dagger`/`scepter` and a `2h`
+///   variant for two-handers (`sword2h`/`axe2h`/`mace2h`/`spear2h`); there is
+///   no plain `spear` flag.
+/// * ranged weapons use `ranged1h`/`ranged2h` — `gun1h`/`gun2h` never occur
+///   in the data (kept below as accepted aliases for mods).
+/// * offhands use `shield` (`WeaponArmor_Shield`) and `offhand`
+///   (`WeaponArmor_Offhand`, i.e. foci/caster offhands); there is no `focus`
+///   flag in the data (kept as an accepted alias).
+/// * `bracelet` exists as a field on every addon but is always 0 in base/DLC
+///   data; kept as an alias for the ring slots. `relic` likewise never
+///   occurs (relics accept no addons in the current data).
+pub const SLOT_FLAGS: &[&str] = &[
+    "head",
+    "shoulders",
+    "chest",
+    "hands",
+    "legs",
+    "waist",
+    "feet",
+    "amulet",
+    "medal",
+    "ring",
+    "bracelet",
+    "sword",
+    "sword2h",
+    "axe",
+    "axe2h",
+    "mace",
+    "mace2h",
+    "dagger",
+    "scepter",
+    "spear2h",
+    "ranged1h",
+    "ranged2h",
+    "gun1h",
+    "gun2h",
+    "shield",
+    "offhand",
+    "focus",
+    "relic",
+];
+
+/// Is `name` a recognized slot-applicability flag (a member of [`SLOT_FLAGS`])?
+///
+/// Used when parsing addon records so that non-flag fields that happen to be
+/// set to 1.0 (e.g. `craftingMaterial`, `physicsMass`, `scale`,
+/// `levelRequirement`) are never mistaken for applicability flags.
+pub fn is_slot_flag(name: &str) -> bool {
+    SLOT_FLAGS.contains(&name)
+}
+
+/// The equipment slot(s) a slot-applicability flag covers. Weapon flags all
+/// cover the main-hand slot; per-subtype applicability is resolved against the
+/// equipped item by [`flag_applies_to_item`]. Ring flags cover *both* ring
+/// slots so a ring augment/component is offered to either.
+pub fn flag_slots(flag: &str) -> &'static [Slot] {
+    match flag {
+        "head" => &[Slot::Head],
+        "shoulders" => &[Slot::Shoulders],
+        "chest" => &[Slot::Chest],
+        "hands" => &[Slot::Hands],
+        "legs" => &[Slot::Legs],
+        "waist" => &[Slot::Waist],
+        "feet" => &[Slot::Feet],
+        "amulet" => &[Slot::Amulet],
+        "medal" => &[Slot::Medal],
+        "ring" | "bracelet" => &[Slot::Ring1, Slot::Ring2],
+        "sword" | "sword2h" | "axe" | "axe2h" | "mace" | "mace2h" | "dagger" | "scepter"
+        | "spear2h" | "ranged1h" | "ranged2h" | "gun1h" | "gun2h" => &[Slot::MainHand],
+        "shield" | "offhand" | "focus" => &[Slot::OffHand],
+        "relic" => &[Slot::Relic],
+        _ => &[],
+    }
+}
+
+/// Does a slot-applicability flag apply to the given equipment slot? Ring
+/// flags cover both ring slots; weapon flags cover the main-hand slot
+/// regardless of subtype (the subtype is matched per item by
+/// [`flag_applies_to_item`]).
+pub fn flag_matches_slot(flag: &str, slot: Slot) -> bool {
+    flag_slots(flag).contains(&slot)
+}
+
+/// The slot-applicability flags accepted by a weapon record, derived from its
+/// `type_name` and the parsed `two_hand` flag. Two-hand variants are selected
+/// by `two_hand` rather than by name suffix so that any record (e.g. from a
+/// mod) whose name omits the `2h` marker still resolves to the correct flags.
+pub fn weapon_flags(type_name: &str, two_hand: bool) -> &'static [&'static str] {
+    match type_name {
+        "WeaponMelee_Sword" | "WeaponMelee_Sword2h" if two_hand => &["sword2h"],
+        "WeaponMelee_Sword" | "WeaponMelee_Sword2h" => &["sword"],
+        "WeaponMelee_Axe" | "WeaponMelee_Axe2h" if two_hand => &["axe2h"],
+        "WeaponMelee_Axe" | "WeaponMelee_Axe2h" => &["axe"],
+        "WeaponMelee_Mace" | "WeaponMelee_Mace2h" if two_hand => &["mace2h"],
+        "WeaponMelee_Mace" | "WeaponMelee_Mace2h" => &["mace"],
+        "WeaponMelee_Dagger" => &["dagger"],
+        "WeaponMelee_Scepter" => &["scepter"],
+        "WeaponMelee_Spear2h" => &["spear2h"],
+        "WeaponHunting_Ranged1h" => &["ranged1h"],
+        "WeaponHunting_Ranged2h" => &["ranged2h"],
+        // Staffs accept no known addon flag in the current data.
+        "WeaponMagical_Staff" => &[],
+        "WeaponArmor_Shield" => &["shield"],
+        "WeaponArmor_Offhand" => &["offhand"],
+        _ => &[],
+    }
+}
+
+/// The slot-applicability flags an equipped item accepts: an augment or
+/// component may be applied to this item iff it declares at least one of the
+/// returned flags. Armor/jewelry/relic flags come from the equipment slot;
+/// weapon flags come from the item's real `type_name` and `two_hand`, so a
+/// `sword` augment is only offered to swords and a `ranged1h` augment only to
+/// one-handed guns — never the whole main-hand pool.
+pub fn flags_for_item(item: &Item) -> &'static [&'static str] {
+    match item.slot {
+        Slot::Head => &["head"],
+        Slot::Shoulders => &["shoulders"],
+        Slot::Chest => &["chest"],
+        Slot::Hands => &["hands"],
+        Slot::Legs => &["legs"],
+        Slot::Waist => &["waist"],
+        Slot::Feet => &["feet"],
+        Slot::Amulet => &["amulet"],
+        Slot::Medal => &["medal"],
+        Slot::Ring1 | Slot::Ring2 => &["ring", "bracelet"],
+        Slot::Relic => &["relic"],
+        Slot::MainHand | Slot::OffHand => weapon_flags(&item.type_name, item.two_hand),
+    }
+}
+
+/// Does a slot-applicability flag apply to this specific equipment item?
+pub fn flag_applies_to_item(flag: &str, item: &Item) -> bool {
+    flags_for_item(item).contains(&flag)
+}
+
+/// Can this augment/component (whose `augment_slots` list declares its
+/// enabled flags) be applied to the given equipment item? True iff the addon
+/// declares at least one flag the item accepts.
+pub fn addon_matches_item(addon: &Item, item: &Item) -> bool {
+    addon
+        .augment_slots
+        .iter()
+        .any(|(flag, enabled)| *enabled && flag_applies_to_item(flag, item))
+}
+
+/// The equipment slot an item record fills, or `None` if the record is not
+/// gear. Only genuine weapon/armor/jewelry/relic records map to a slot;
+/// records that merely share the `Weapon` prefix with gear (e.g.
+/// `WeaponEnchantmentPak`, `WeaponTrail` — weapon FX/animation records) are
+/// rejected so they never pollute the search pool.
+pub fn slot_for_type(t: &str) -> Option<Slot> {
     Some(match t {
         "ArmorProtective_Head" => Slot::Head,
         "ArmorProtective_Shoulders" => Slot::Shoulders,
@@ -71,10 +245,20 @@ fn slot_for_type(t: &str) -> Option<Slot> {
         "ArmorJewelry_Amulet" => Slot::Amulet,
         "ArmorJewelry_Medal" => Slot::Medal,
         "ArmorJewelry_Ring" => Slot::Ring1,
-        "ItemRelic" => Slot::Relic,
-        "ItemArtifact" => Slot::Relic,
+        "ItemRelic" | "ItemArtifact" => Slot::Relic,
         "WeaponArmor_Offhand" | "WeaponArmor_Shield" => Slot::OffHand,
-        _ if t.starts_with("Weapon") => Slot::MainHand,
+        "WeaponMelee_Sword"
+        | "WeaponMelee_Sword2h"
+        | "WeaponMelee_Axe"
+        | "WeaponMelee_Axe2h"
+        | "WeaponMelee_Mace"
+        | "WeaponMelee_Mace2h"
+        | "WeaponMelee_Dagger"
+        | "WeaponMelee_Scepter"
+        | "WeaponMelee_Spear2h"
+        | "WeaponHunting_Ranged1h"
+        | "WeaponHunting_Ranged2h"
+        | "WeaponMagical_Staff" => Slot::MainHand,
         _ => return None,
     })
 }
@@ -360,7 +544,7 @@ pub fn extract_stats(rec: &Record, _store: &Store, vocab: &mut StatVocab) -> Ext
 /// Parse a gear item record.
 pub fn parse_item(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<Item> {
     let slot = slot_for_type(&rec.type_name)?;
-    let (stats, conversions, links, skill_bonuses) = extract_stats(rec, store, vocab);
+    let (mut stats, conversions, links, skill_bonuses) = extract_stats(rec, store, vocab);
     let name_tag = str_first(rec, "itemNameTag").map(|s| s.to_string());
     let name = name_tag
         .as_ref()
@@ -385,6 +569,21 @@ pub fn parse_item(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<
     };
     let two_hand = rec.type_name.ends_with("2h") || rec.type_name == "WeaponHunting_Ranged2h";
     let set = str_first(rec, "itemSetName").map(|s| s.to_string());
+    let armor = armor_slot_weight(slot)
+        .map(|_| float_last(rec, "defensiveProtection"))
+        .unwrap_or(0.0);
+    // A protective item's `defensiveProtection` is local to its hit region,
+    // except belt armor which applies to every region. Store the weighted
+    // sheet-average contribution in the normal stat vector so both the full
+    // evaluator and search fast path use the same value; keep the raw value in
+    // `Item::armor` for inspection.
+    if let Some(weight) = armor_slot_weight(slot) {
+        let armor_idx = vocab.intern("defensiveProtection");
+        stats.retain(|(idx, _)| *idx != armor_idx);
+        if armor != 0.0 {
+            stats.push((armor_idx, armor * weight));
+        }
+    }
     Some(Item {
         id: 0, // assigned by the db
         path: rec.path.clone(),
@@ -411,7 +610,7 @@ pub fn parse_item(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<
         pierce_ratio: float_last(rec, "offensivePierceRatioMin")
             .max(float_last(rec, "offensivePierceRatioMax"))
             .min(100.0),
-        armor: float_last(rec, "armor"),
+        armor,
         block: float_last(rec, "defensiveBlock"),
         block_chance: float_last(rec, "defensiveBlockChance"),
         two_hand,
@@ -460,41 +659,14 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
     for rec in store.records.values() {
         let t = rec.type_name.as_str();
         if t == "ItemEnchantment" {
-            let (stats, conversions, links, _) = extract_stats(rec, store, vocab);
+            let (stats, conversions, links, skill_bonuses) = extract_stats(rec, store, vocab);
             let mut flags = Vec::new();
             for f in &rec.fields {
-                if f.values.iter().find_map(as_float) == Some(1.0)
-                    && [
-                        "head",
-                        "shoulders",
-                        "chest",
-                        "hands",
-                        "legs",
-                        "waist",
-                        "feet",
-                        "amulet",
-                        "medal",
-                        "ring",
-                        "bracelet",
-                        "axe",
-                        "axe2h",
-                        "dagger",
-                        "mace",
-                        "mace2h",
-                        "scepter",
-                        "spear2h",
-                        "sword",
-                        "sword2h",
-                        "gun1h",
-                        "gun2h",
-                        "focus",
-                        "shield",
-                        "offhand",
-                        "relic",
-                        "totalArmor",
-                    ]
-                    .contains(&f.name.as_str())
-                {
+                // Only recognized slot-applicability flags that are actually
+                // enabled; other 1.0 fields (itemLevel, soulbound, physicsMass,
+                // ...) are not applicability flags. This is what picks up
+                // `ranged1h`/`ranged2h` (guns) — the pre-hardcoding missed them.
+                if is_slot_flag(&f.name) && f.values.iter().find_map(as_float) == Some(1.0) {
                     flags.push((f.name.clone(), true));
                 }
             }
@@ -509,7 +681,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
             db.augments.push(Item {
                 attribute_scale: 0.0,
                 pierce_ratio: 0.0,
-                skill_bonuses: vec![],
+                skill_bonuses,
                 id: 0,
                 path: rec.path.clone(),
                 type_name: t.to_string(),
@@ -523,7 +695,10 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 links,
                 base_attack_speed: 0.0,
                 attack_speed_tag: None,
-                reqs: [0; 4],
+                // Augments are level-gated in-game ("Requires Level X"); the
+                // requirement field was previously dropped. itemLevel remains
+                // in `level`; reqs[0] keeps the actual gating requirement.
+                reqs: [float_last(rec, "levelRequirement") as u32, 0, 0, 0],
                 set: None,
                 armor: 0.0,
                 block: 0.0,
@@ -533,10 +708,15 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
             continue;
         }
         if t == "ItemRelic" && float_last(rec, "craftingMaterial") == 1.0 {
-            let (stats, conversions, links, _) = extract_stats(rec, store, vocab);
+            let (stats, conversions, links, skill_bonuses) = extract_stats(rec, store, vocab);
             let mut flags = Vec::new();
             for f in &rec.fields {
-                if f.values.iter().find_map(as_float) == Some(1.0) && f.name.len() < 24 {
+                // The previous `f.name.len() < 24` heuristic captured junk
+                // fields set to 1.0 (physicsMass, scale, craftingMaterial,
+                // completedRelicLevel, itemLevel, levelRequirement, ...) as
+                // "flags"; restrict to the real slot-applicability vocabulary,
+                // which also picks up `ranged1h`/`ranged2h` for guns.
+                if is_slot_flag(&f.name) && f.values.iter().find_map(as_float) == Some(1.0) {
                     flags.push((f.name.clone(), true));
                 }
             }
@@ -558,7 +738,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
             db.components.push(Item {
                 attribute_scale: 0.0,
                 pierce_ratio: 0.0,
-                skill_bonuses: vec![],
+                skill_bonuses,
                 id: 0,
                 path: rec.path.clone(),
                 type_name: t.to_string(),
@@ -572,7 +752,8 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 links,
                 base_attack_speed: 0.0,
                 attack_speed_tag: None,
-                reqs: [0; 4],
+                // Components are level-gated in-game; retain the requirement.
+                reqs: [float_last(rec, "levelRequirement") as u32, 0, 0, 0],
                 set: None,
                 armor: 0.0,
                 block: 0.0,
@@ -582,7 +763,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
             continue;
         }
         if t == "LootRandomizer" {
-            let (stats, conversions, links, _) = extract_stats(rec, store, vocab);
+            let (stats, conversions, links, skill_bonuses) = extract_stats(rec, store, vocab);
             let name_tag = str_first(rec, "lootRandomizerName").map(|s| s.to_string());
             let name = name_tag
                 .as_ref()
@@ -600,7 +781,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 id: 0,
                 attribute_scale: 0.0,
                 pierce_ratio: 0.0,
-                skill_bonuses: vec![],
+                skill_bonuses,
                 path: rec.path.clone(),
                 type_name: t.to_string(),
                 name,
@@ -613,7 +794,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 links,
                 base_attack_speed: 0.0,
                 attack_speed_tag: None,
-                reqs: [0; 4],
+                reqs: [float_last(rec, "levelRequirement") as u32, 0, 0, 0],
                 set: None,
                 armor: 0.0,
                 block: 0.0,
@@ -723,6 +904,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn armor_region_weights_match_combat_formula_and_belt_is_global() {
+        let regions = [
+            Slot::Head,
+            Slot::Shoulders,
+            Slot::Chest,
+            Slot::Hands,
+            Slot::Legs,
+            Slot::Feet,
+        ];
+        let total: f32 = regions
+            .iter()
+            .map(|&slot| armor_slot_weight(slot).unwrap())
+            .sum();
+        assert!((total - 1.0).abs() < 1e-6);
+        assert_eq!(armor_slot_weight(Slot::Waist), Some(1.0));
+        assert_eq!(armor_slot_weight(Slot::Amulet), None);
+    }
+
+    #[test]
     fn rings_fill_both_ring_slots() {
         assert_eq!(fill_slots(Slot::Ring1), &[Slot::Ring1, Slot::Ring2]);
         // Ring2 is only reachable through the Ring1 rule above; a direct
@@ -751,5 +951,512 @@ mod tests {
         // Two-handers and offhands occupy separate slots.
         assert_eq!(slot_index(Slot::MainHand), 11);
         assert_eq!(slot_index(Slot::OffHand), 12);
+    }
+
+    fn gear_item(path: &str, type_name: &str, slot: Slot, two_hand: bool) -> Item {
+        Item {
+            id: 0,
+            path: path.to_string(),
+            type_name: type_name.to_string(),
+            name: path.to_string(),
+            slot,
+            level: 0,
+            attribute_scale: 0.0,
+            classification: Classification::Common,
+            stats: Vec::new(),
+            conversions: Vec::new(),
+            skill_bonuses: Vec::new(),
+            pierce_ratio: 0.0,
+            augment_slots: Vec::new(),
+            links: Vec::new(),
+            base_attack_speed: 0.0,
+            attack_speed_tag: None,
+            reqs: [0; 4],
+            set: None,
+            armor: 0.0,
+            block: 0.0,
+            block_chance: 0.0,
+            two_hand,
+        }
+    }
+
+    fn addon(path: &str, flags: &[&str]) -> Item {
+        let mut it = gear_item(path, "ItemEnchantment", Slot::Amulet, false);
+        it.augment_slots = flags.iter().map(|f| (f.to_string(), true)).collect();
+        it
+    }
+
+    #[test]
+    fn slot_for_type_covers_every_gear_type_and_rejects_fx_records() {
+        // Every genuine gear type maps to its slot.
+        assert_eq!(slot_for_type("ArmorProtective_Head"), Some(Slot::Head));
+        assert_eq!(
+            slot_for_type("ArmorProtective_Shoulders"),
+            Some(Slot::Shoulders)
+        );
+        assert_eq!(slot_for_type("ArmorProtective_Chest"), Some(Slot::Chest));
+        assert_eq!(slot_for_type("ArmorProtective_Hands"), Some(Slot::Hands));
+        assert_eq!(slot_for_type("ArmorProtective_Legs"), Some(Slot::Legs));
+        assert_eq!(slot_for_type("ArmorProtective_Waist"), Some(Slot::Waist));
+        assert_eq!(slot_for_type("ArmorProtective_Feet"), Some(Slot::Feet));
+        assert_eq!(slot_for_type("ArmorJewelry_Amulet"), Some(Slot::Amulet));
+        assert_eq!(slot_for_type("ArmorJewelry_Medal"), Some(Slot::Medal));
+        assert_eq!(slot_for_type("ArmorJewelry_Ring"), Some(Slot::Ring1));
+        assert_eq!(slot_for_type("ItemRelic"), Some(Slot::Relic));
+        assert_eq!(slot_for_type("ItemArtifact"), Some(Slot::Relic));
+        assert_eq!(slot_for_type("WeaponArmor_Shield"), Some(Slot::OffHand));
+        assert_eq!(slot_for_type("WeaponArmor_Offhand"), Some(Slot::OffHand));
+
+        // All real weapon subtypes are main-hand gear.
+        for t in [
+            "WeaponMelee_Sword",
+            "WeaponMelee_Sword2h",
+            "WeaponMelee_Axe",
+            "WeaponMelee_Axe2h",
+            "WeaponMelee_Mace",
+            "WeaponMelee_Mace2h",
+            "WeaponMelee_Dagger",
+            "WeaponMelee_Scepter",
+            "WeaponMelee_Spear2h",
+            "WeaponHunting_Ranged1h",
+            "WeaponHunting_Ranged2h",
+            "WeaponMagical_Staff",
+        ] {
+            assert_eq!(slot_for_type(t), Some(Slot::MainHand), "{t}");
+        }
+
+        // Records sharing the Weapon prefix that are NOT gear (FX/animation)
+        // must be rejected so they never enter the search pool.
+        assert_eq!(slot_for_type("WeaponEnchantmentPak"), None);
+        assert_eq!(slot_for_type("WeaponTrail"), None);
+        assert!(!is_gear_type("WeaponEnchantmentPak"));
+        assert!(!is_gear_type("WeaponTrail"));
+    }
+
+    #[test]
+    fn flag_slots_cover_all_equipment_slots_and_preserve_both_rings() {
+        assert_eq!(flag_slots("head"), &[Slot::Head]);
+        assert_eq!(flag_slots("shoulders"), &[Slot::Shoulders]);
+        assert_eq!(flag_slots("chest"), &[Slot::Chest]);
+        assert_eq!(flag_slots("hands"), &[Slot::Hands]);
+        assert_eq!(flag_slots("legs"), &[Slot::Legs]);
+        assert_eq!(flag_slots("waist"), &[Slot::Waist]);
+        assert_eq!(flag_slots("feet"), &[Slot::Feet]);
+        assert_eq!(flag_slots("amulet"), &[Slot::Amulet]);
+        assert_eq!(flag_slots("medal"), &[Slot::Medal]);
+        // Ring flags cover both ring slots (preserved), and bracelet is an
+        // accepted alias for the same slots.
+        assert_eq!(flag_slots("ring"), &[Slot::Ring1, Slot::Ring2]);
+        assert_eq!(flag_slots("bracelet"), &[Slot::Ring1, Slot::Ring2]);
+        assert_eq!(flag_slots("relic"), &[Slot::Relic]);
+
+        // Every weapon flag covers the main hand; subtype is per-item.
+        for f in [
+            "sword", "sword2h", "axe", "axe2h", "mace", "mace2h", "dagger", "scepter", "spear2h",
+            "ranged1h", "ranged2h",
+        ] {
+            assert_eq!(flag_slots(f), &[Slot::MainHand], "{f}");
+        }
+        for f in ["shield", "offhand"] {
+            assert_eq!(flag_slots(f), &[Slot::OffHand], "{f}");
+        }
+        assert_eq!(flag_slots("nonsense"), &[]);
+    }
+
+    #[test]
+    fn flag_matches_slot_round_trips_flag_slots() {
+        // Round-trips the slot-level mapping used to build addon pools.
+        for slot in SLOTS {
+            for &flag in SLOT_FLAGS {
+                assert_eq!(
+                    flag_matches_slot(flag, *slot),
+                    flag_slots(flag).contains(slot),
+                    "flag {flag} slot {slot:?}"
+                );
+            }
+        }
+        // Sanity anchors (incl. the real gun flags that the old hardcoding
+        // and search::flag_matches_slot missed).
+        assert!(flag_matches_slot("head", Slot::Head));
+        assert!(!flag_matches_slot("head", Slot::Chest));
+        assert!(flag_matches_slot("ring", Slot::Ring1));
+        assert!(flag_matches_slot("ring", Slot::Ring2));
+        assert!(!flag_matches_slot("ring", Slot::Amulet));
+        assert!(flag_matches_slot("sword2h", Slot::MainHand));
+        assert!(flag_matches_slot("ranged1h", Slot::MainHand));
+        assert!(flag_matches_slot("ranged2h", Slot::MainHand));
+        assert!(!flag_matches_slot("shield", Slot::MainHand));
+        assert!(flag_matches_slot("shield", Slot::OffHand));
+        assert!(flag_matches_slot("offhand", Slot::OffHand));
+        assert!(flag_matches_slot("relic", Slot::Relic));
+    }
+
+    #[test]
+    fn weapon_flags_cover_melee_ranged_and_offhand_subtypes() {
+        // One-handed melee by type, two-handed by the two_hand flag (not by
+        // name suffix alone).
+        assert_eq!(weapon_flags("WeaponMelee_Sword", false), &["sword"]);
+        assert_eq!(weapon_flags("WeaponMelee_Sword2h", true), &["sword2h"]);
+        assert_eq!(weapon_flags("WeaponMelee_Sword2h", false), &["sword"]);
+        assert_eq!(weapon_flags("WeaponMelee_Axe", false), &["axe"]);
+        assert_eq!(weapon_flags("WeaponMelee_Axe2h", true), &["axe2h"]);
+        assert_eq!(weapon_flags("WeaponMelee_Mace", false), &["mace"]);
+        assert_eq!(weapon_flags("WeaponMelee_Mace2h", true), &["mace2h"]);
+        assert_eq!(weapon_flags("WeaponMelee_Dagger", false), &["dagger"]);
+        assert_eq!(weapon_flags("WeaponMelee_Scepter", false), &["scepter"]);
+        assert_eq!(weapon_flags("WeaponMelee_Spear2h", true), &["spear2h"]);
+        // Guns use the real ranged flags, not gun1h/gun2h.
+        assert_eq!(weapon_flags("WeaponHunting_Ranged1h", false), &["ranged1h"]);
+        assert_eq!(weapon_flags("WeaponHunting_Ranged2h", true), &["ranged2h"]);
+        // Offhand subtypes.
+        assert_eq!(weapon_flags("WeaponArmor_Shield", false), &["shield"]);
+        assert_eq!(weapon_flags("WeaponArmor_Offhand", false), &["offhand"]);
+        // Staffs / unknown types accept no known flag.
+        assert!(weapon_flags("WeaponMagical_Staff", false).is_empty());
+        assert!(weapon_flags("WeaponEnchantmentPak", false).is_empty());
+        assert!(weapon_flags("WeaponTrail", false).is_empty());
+    }
+
+    #[test]
+    fn flags_for_item_uses_type_name_and_two_hand_for_weapons() {
+        let sword = gear_item("sword", "WeaponMelee_Sword", Slot::MainHand, false);
+        assert_eq!(flags_for_item(&sword), &["sword"]);
+        assert!(!flags_for_item(&sword).contains(&"sword2h"));
+        assert!(!flags_for_item(&sword).contains(&"axe"));
+
+        let bigsword = gear_item("bigsword", "WeaponMelee_Sword2h", Slot::MainHand, true);
+        assert_eq!(flags_for_item(&bigsword), &["sword2h"]);
+
+        let gun = gear_item("gun", "WeaponHunting_Ranged1h", Slot::MainHand, false);
+        assert_eq!(flags_for_item(&gun), &["ranged1h"]);
+
+        let biggun = gear_item("biggun", "WeaponHunting_Ranged2h", Slot::MainHand, true);
+        assert_eq!(flags_for_item(&biggun), &["ranged2h"]);
+
+        // An axe augment must NOT apply to a sword even though both are
+        // main-hand items.
+        let axe = gear_item("axe", "WeaponMelee_Axe", Slot::MainHand, false);
+        assert_eq!(flags_for_item(&axe), &["axe"]);
+    }
+
+    #[test]
+    fn flags_for_item_covers_armor_jewelry_and_relic_slots() {
+        let head = gear_item("head", "ArmorProtective_Head", Slot::Head, false);
+        assert_eq!(flags_for_item(&head), &["head"]);
+        let chest = gear_item("chest", "ArmorProtective_Chest", Slot::Chest, false);
+        assert_eq!(flags_for_item(&chest), &["chest"]);
+        let amulet = gear_item("amulet", "ArmorJewelry_Amulet", Slot::Amulet, false);
+        assert_eq!(flags_for_item(&amulet), &["amulet"]);
+        let medal = gear_item("medal", "ArmorJewelry_Medal", Slot::Medal, false);
+        assert_eq!(flags_for_item(&medal), &["medal"]);
+        // Ring items in either ring slot accept the ring (and bracelet) flag.
+        let ring = gear_item("ring", "ArmorJewelry_Ring", Slot::Ring1, false);
+        assert!(flags_for_item(&ring).contains(&"ring"));
+        let ring2 = gear_item("ring2", "ArmorJewelry_Ring", Slot::Ring2, false);
+        assert!(flags_for_item(&ring2).contains(&"ring"));
+        let relic = gear_item("relic", "ItemArtifact", Slot::Relic, false);
+        assert_eq!(flags_for_item(&relic), &["relic"]);
+        let shield = gear_item("shield", "WeaponArmor_Shield", Slot::OffHand, false);
+        assert_eq!(flags_for_item(&shield), &["shield"]);
+        let focus = gear_item("focus", "WeaponArmor_Offhand", Slot::OffHand, false);
+        assert_eq!(flags_for_item(&focus), &["offhand"]);
+    }
+
+    #[test]
+    fn addon_matches_item_matches_subtype_not_just_slot() {
+        let sword = gear_item("sword", "WeaponMelee_Sword", Slot::MainHand, false);
+        let bigsword = gear_item("bigsword", "WeaponMelee_Sword2h", Slot::MainHand, true);
+        let gun = gear_item("gun", "WeaponHunting_Ranged1h", Slot::MainHand, false);
+        let head = gear_item("head", "ArmorProtective_Head", Slot::Head, false);
+
+        let sword_aug = addon("sword-aug", &["sword"]);
+        let sword2h_aug = addon("sword2h-aug", &["sword2h"]);
+        let axe_aug = addon("axe-aug", &["axe"]);
+        let gun_aug = addon("gun-aug", &["ranged1h"]);
+        let head_aug = addon("head-aug", &["head"]);
+
+        assert!(addon_matches_item(&sword_aug, &sword));
+        assert!(
+            !addon_matches_item(&axe_aug, &sword),
+            "axe augment on a sword"
+        );
+        assert!(
+            !addon_matches_item(&sword2h_aug, &sword),
+            "2h augment on a 1h sword"
+        );
+        assert!(
+            !addon_matches_item(&sword_aug, &bigsword),
+            "1h augment on a 2h sword"
+        );
+        assert!(addon_matches_item(&sword2h_aug, &bigsword));
+        assert!(
+            !addon_matches_item(&gun_aug, &sword),
+            "gun augment on a sword"
+        );
+        assert!(addon_matches_item(&gun_aug, &gun));
+        assert!(!addon_matches_item(&head_aug, &sword));
+        assert!(addon_matches_item(&head_aug, &head));
+        assert!(!addon_matches_item(&head_aug, &chest()));
+    }
+
+    fn chest() -> Item {
+        gear_item("chest", "ArmorProtective_Chest", Slot::Chest, false)
+    }
+
+    #[test]
+    fn addon_matches_item_preserves_both_ring_slots() {
+        let ring1 = gear_item("ring-a", "ArmorJewelry_Ring", Slot::Ring1, false);
+        let ring2 = gear_item("ring-b", "ArmorJewelry_Ring", Slot::Ring2, false);
+        let ring_aug = addon("ring-aug", &["ring"]);
+        assert!(addon_matches_item(&ring_aug, &ring1));
+        assert!(addon_matches_item(&ring_aug, &ring2));
+        let bracelet_aug = addon("bracelet-aug", &["bracelet"]);
+        assert!(addon_matches_item(&bracelet_aug, &ring1));
+        assert!(addon_matches_item(&bracelet_aug, &ring2));
+    }
+
+    #[test]
+    fn addon_matches_item_ignores_disabled_flags() {
+        let sword = gear_item("sword", "WeaponMelee_Sword", Slot::MainHand, false);
+        let mut it = addon("off-sword", &["sword"]);
+        it.augment_slots = vec![("sword".to_string(), false)];
+        assert!(!addon_matches_item(&it, &sword));
+        // An addon with no enabled flags matches nothing.
+        let empty = addon("empty", &[]);
+        assert!(!addon_matches_item(&empty, &sword));
+    }
+
+    fn field(name: &str, values: &[f32]) -> gd_data::record::Field {
+        gd_data::record::Field {
+            name: name.to_string(),
+            values: values
+                .iter()
+                .map(|&v| gd_data::record::FieldValue::Float(v))
+                .collect(),
+        }
+    }
+
+    fn string_field(name: &str, value: &str) -> gd_data::record::Field {
+        gd_data::record::Field {
+            name: name.to_string(),
+            values: vec![gd_data::record::FieldValue::Str(value.to_string())],
+        }
+    }
+
+    fn record(
+        path: &str,
+        type_name: &str,
+        fields: Vec<gd_data::record::Field>,
+    ) -> gd_data::record::Record {
+        gd_data::record::Record {
+            path: path.to_string(),
+            type_name: type_name.to_string(),
+            fields,
+        }
+    }
+
+    fn store_with(recs: Vec<gd_data::record::Record>) -> crate::store::Store {
+        crate::store::Store {
+            records: recs.into_iter().map(|r| (r.path.clone(), r)).collect(),
+            tags: Default::default(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+        }
+    }
+
+    #[test]
+    fn protective_item_keeps_raw_armor_and_folds_weighted_average() {
+        let path = "records/items/gearhead/test.dbr";
+        let store = store_with(vec![record(
+            path,
+            "ArmorProtective_Head",
+            vec![field("defensiveProtection", &[1000.0])],
+        )]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let item = parse_item(store.get(path).unwrap(), &store, &mut vocab).unwrap();
+        let armor = vocab.get("defensiveProtection").unwrap();
+        assert_eq!(item.armor, 1000.0);
+        assert_eq!(
+            item.stats
+                .iter()
+                .find(|(idx, _)| *idx == armor)
+                .map(|(_, value)| *value),
+            Some(150.0)
+        );
+    }
+
+    #[test]
+    fn augment_parsing_captures_only_real_slot_flags() {
+        let store = store_with(vec![record(
+            "records/items/enchantments/aug.dbr",
+            "ItemEnchantment",
+            vec![
+                // Enabled slot flags (incl. the ranged gun flags).
+                field("sword", &[1.0]),
+                field("ranged1h", &[1.0]),
+                field("ranged2h", &[1.0]),
+                field("head", &[1.0]),
+                // Disabled slot flags (value 0) are not captured.
+                field("axe", &[0.0]),
+                // Non-flag fields set to 1.0 must not become flags.
+                field("physicsMass", &[1.0]),
+                field("scale", &[1.0]),
+                field("itemLevel", &[50.0]),
+                field("soulbound", &[1.0]),
+                field("levelRequirement", &[33.0]),
+                string_field("augmentSkillName1", "records/skills/test.dbr"),
+                field("augmentSkillLevel1", &[2.0]),
+            ],
+        )]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        assert_eq!(db.augments.len(), 1);
+        let aug = &db.augments[0];
+        let mut flags: Vec<&str> = aug
+            .augment_slots
+            .iter()
+            .filter(|(_, e)| *e)
+            .map(|(f, _)| f.as_str())
+            .collect();
+        flags.sort();
+        assert_eq!(flags, vec!["head", "ranged1h", "ranged2h", "sword"]);
+        // itemLevel stays the item level; levelRequirement is retained.
+        assert_eq!(aug.level, 50);
+        assert_eq!(aug.reqs[0], 33);
+        assert_eq!(
+            aug.skill_bonuses,
+            vec![("records/skills/test.dbr".to_string(), 2)]
+        );
+    }
+
+    #[test]
+    fn component_parsing_captures_only_slot_flags_and_retains_level_req() {
+        let store = store_with(vec![record(
+            "records/items/components/comp.dbr",
+            "ItemRelic",
+            vec![
+                field("craftingMaterial", &[1.0]),
+                field("sword2h", &[1.0]),
+                field("ranged1h", &[1.0]),
+                field("shield", &[1.0]),
+                // Junk fields the old len<24 heuristic wrongly captured.
+                field("physicsMass", &[1.0]),
+                field("physicsFriction", &[1.0]),
+                field("scale", &[1.0]),
+                field("completedRelicLevel", &[1.0]),
+                field("craftingMaterial", &[1.0]),
+                field("itemLevel", &[30.0]),
+                field("levelRequirement", &[24.0]),
+            ],
+        )]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        assert_eq!(db.components.len(), 1);
+        let comp = &db.components[0];
+        let mut flags: Vec<&str> = comp
+            .augment_slots
+            .iter()
+            .filter(|(_, e)| *e)
+            .map(|(f, _)| f.as_str())
+            .collect();
+        flags.sort();
+        assert_eq!(flags, vec!["ranged1h", "shield", "sword2h"]);
+        assert_eq!(comp.level, 30);
+        assert_eq!(comp.reqs[0], 24);
+    }
+
+    #[test]
+    fn affix_parsing_retains_level_requirement_and_skill_bonus() {
+        let store = store_with(vec![record(
+            "records/items/lootaffixes/prefix/test.dbr",
+            "LootRandomizer",
+            vec![
+                field("levelRequirement", &[75.0]),
+                string_field("augmentSkillName1", "records/skills/test.dbr"),
+                field("augmentSkillLevel1", &[3.0]),
+            ],
+        )]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        assert_eq!(db.prefixes.len(), 1);
+        assert_eq!(db.prefixes[0].reqs[0], 75);
+        assert_eq!(
+            db.prefixes[0].skill_bonuses,
+            vec![("records/skills/test.dbr".to_string(), 3)]
+        );
+    }
+
+    #[test]
+    fn addon_level_requirements_are_retained_on_parsing() {
+        let store = store_with(vec![
+            record(
+                "records/items/enchantments/a70.dbr",
+                "ItemEnchantment",
+                vec![
+                    field("levelRequirement", &[70.0]),
+                    field("itemLevel", &[90.0]),
+                ],
+            ),
+            record(
+                "records/items/enchantments/a0.dbr",
+                "ItemEnchantment",
+                vec![field("itemLevel", &[1.0])],
+            ),
+            record(
+                "records/items/components/c40.dbr",
+                "ItemRelic",
+                vec![
+                    field("craftingMaterial", &[1.0]),
+                    field("levelRequirement", &[40.0]),
+                    field("itemLevel", &[50.0]),
+                ],
+            ),
+        ]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        let aug70 = db
+            .augments
+            .iter()
+            .find(|a| a.path.ends_with("a70.dbr"))
+            .unwrap();
+        assert_eq!(aug70.level, 90);
+        assert_eq!(aug70.reqs[0], 70);
+        let aug0 = db
+            .augments
+            .iter()
+            .find(|a| a.path.ends_with("a0.dbr"))
+            .unwrap();
+        assert_eq!(aug0.reqs[0], 0, "no levelRequirement -> 0");
+        let comp40 = db
+            .components
+            .iter()
+            .find(|c| c.path.ends_with("c40.dbr"))
+            .unwrap();
+        assert_eq!(comp40.level, 50);
+        assert_eq!(comp40.reqs[0], 40);
+    }
+
+    #[test]
+    fn build_pools_exclude_non_gear_weapon_fx_records() {
+        // parse_item on an FX record is rejected by the strict slot_for_type.
+        let store = store_with(vec![
+            record(
+                "records/fx/skillclass08/soulharvest_weaponfx.dbr",
+                "WeaponEnchantmentPak",
+                vec![field("weaponTintAlpha", &[1.0])],
+            ),
+            record(
+                "records/fx/fxtrails/trail.dbr",
+                "WeaponTrail",
+                vec![field("FadeAlpha", &[1.0])],
+            ),
+        ]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        assert!(
+            db.items.is_empty(),
+            "FX records must not enter the gear pool, got {}",
+            db.items.len()
+        );
     }
 }

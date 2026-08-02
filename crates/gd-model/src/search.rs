@@ -9,15 +9,18 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 use crate::charsheet::{self, CharConfig};
-use crate::damage::{self, N_TYPES, TargetProfile};
-use crate::items::{ItemDb, SLOTS, Slot};
+#[cfg(test)]
+use crate::damage;
+use crate::damage::{N_TYPES, TargetProfile};
+use crate::items::{self, ItemDb, SLOTS, SetRecord, Slot};
+use crate::quality::BuildConstraints;
 use crate::skills::ClassTree;
+use crate::validation::BuildValidator;
 
 use super::build::{Build, BuildResult, Evaluator};
 
 pub enum Objective {
     Dps,
-    DpsPerPhysRes,
 }
 
 pub struct SearchConfig {
@@ -25,6 +28,9 @@ pub struct SearchConfig {
     /// Path of the main skill (damage source).
     pub main_skill: Option<String>,
     pub objective: Objective,
+    /// Build viability requirements. The damage objective is considered only
+    /// after these constraints are satisfied.
+    pub constraints: BuildConstraints,
     pub level: u32,
     pub enemy_resist: [f32; N_TYPES],
     pub enemy_da: f32,
@@ -42,6 +48,7 @@ impl Default for SearchConfig {
             classes: [1, 2],
             main_skill: None,
             objective: Objective::Dps,
+            constraints: BuildConstraints::default(),
             level: 100,
             enemy_resist: [0.0; N_TYPES],
             enemy_da: 0.0,
@@ -77,14 +84,32 @@ pub struct SearchOutcome {
     pub elapsed: Duration,
 }
 
-type BeamState = (Build, Vec<f32>, HashMap<String, u8>, [f32; N_TYPES]);
-type ScoredBeamState = (
-    (u8, f32),
+/// Equipped set piece counts per set record path, tracked by each partial
+/// beam state so the exact `SetRecord` tier can be folded when a piece that
+/// belongs to a set is added (replacing the previous tier, never accumulating).
+type SetCounts = HashMap<String, u32>;
+
+type BeamState = (
     Build,
     Vec<f32>,
+    SetCounts,
     HashMap<String, u8>,
     [f32; N_TYPES],
 );
+type ScoredBeamState = (
+    RankKey,
+    Build,
+    Vec<f32>,
+    SetCounts,
+    HashMap<String, u8>,
+    [f32; N_TYPES],
+);
+
+/// Feasibility is lexicographically dominant. For infeasible builds the next
+/// keys minimize violation count and normalized deficit; for feasible builds
+/// they maximize the configured objective and use defensive margin only as a
+/// deterministic tie-breaker.
+type RankKey = (u8, f32, f32, f32);
 
 impl<'a> SearchEngine<'a> {
     pub fn new(ev: Evaluator<'a>, cfg: SearchConfig) -> Self {
@@ -108,91 +133,96 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
-    /// Missing resist points below the 80% floor (0 when capped).
-    fn missing_resists(&self, result: &BuildResult) -> f32 {
-        charsheet::CONSTRAINT_RESISTS
-            .iter()
-            .map(|&t| (80.0 - result.sheet.resists[t as usize]).max(0.0))
-            .sum()
-    }
-
     /// Raw objective value (unconstrained).
     fn objective(&self, result: &BuildResult) -> f32 {
         match self.cfg.objective {
             Objective::Dps => result.dps,
-            Objective::DpsPerPhysRes => {
-                result.dps / (1.0 + result.sheet.resists[damage::PHYS as usize] / 100.0)
-            }
         }
     }
 
-    /// Rank key: capped builds always beat uncapped ones (hard constraint);
-    /// within a class, higher fitness wins. Within uncapped builds a soft
-    /// exponential deficit keeps a gradient toward the cap.
-    fn rank(&self, result: &BuildResult) -> (u8, f32) {
-        let base = self.objective(result);
-        if result.resists_ok {
-            (1, base)
+    fn rank(&self, result: &BuildResult) -> RankKey {
+        let report = self.cfg.constraints.evaluate(result);
+        if report.feasible {
+            (
+                1,
+                self.objective(result),
+                report.minimum_normalized_margin,
+                0.0,
+            )
         } else {
-            let missing = self.missing_resists(result);
-            (0, base * (-missing / 60.0).exp())
+            (
+                0,
+                -(report.violation_count as f32),
+                -report.total_normalized_deficit,
+                self.objective(result),
+            )
         }
     }
 
+    /// Scalar landscape used only by simulated annealing. Feasible states are
+    /// always positive; infeasible states are always negative and improve by
+    /// closing constraint deficits, never by trading them for more DPS.
     fn fitness(&self, result: &BuildResult) -> f32 {
-        self.rank(result).1
+        let report = self.cfg.constraints.evaluate(result);
+        if report.feasible {
+            self.objective(result)
+        } else {
+            -(report.violation_count as f32) - report.total_normalized_deficit
+        }
     }
 
     pub fn run(&mut self, items: &ItemDb) -> SearchOutcome {
         let pools = self.build_pools(items);
+        let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.ev.constellations);
         let start = Instant::now();
+        let deadline = start + self.cfg.timeout;
         let mut evals = 0u64;
         let top_n = self.cfg.top_n.max(1);
         // Distinct top builds across restarts, kept sorted by the full rank
         // tuple (capped flag first, then fitness) and trimmed to top_n.
-        let mut top: Vec<((u8, f32), Build, BuildResult)> = Vec::new();
+        let mut top: Vec<(RankKey, Build, BuildResult)> = Vec::new();
 
         let mut restart = 0u32;
-        while start.elapsed() < self.cfg.timeout {
+        while Instant::now() < deadline {
             let mut build = self.random_init(restart);
             // Iterated coordinate descent with restarts.
             for pass in 0..3 {
-                if start.elapsed() >= self.cfg.timeout {
+                if Instant::now() >= deadline {
                     break;
                 }
-                self.gear_beam(&mut build, &pools, &mut evals);
+                self.gear_beam(&mut build, &pools, &mut evals, deadline);
                 if std::env::var("GDMM_DEBUG").is_ok() {
                     eprintln!(
                         "[search] restart {restart} pass {pass} gear done, evals {evals}, elapsed {:.1}s",
                         start.elapsed().as_secs_f64()
                     );
                 }
-                if start.elapsed() >= self.cfg.timeout {
+                if Instant::now() >= deadline {
                     break;
                 }
-                self.skills_sa(&mut build, &mut evals);
+                self.skills_sa(&mut build, &mut evals, deadline);
                 if std::env::var("GDMM_DEBUG").is_ok() {
                     eprintln!("[search] skills done");
                 }
-                if start.elapsed() >= self.cfg.timeout {
+                if Instant::now() >= deadline {
                     break;
                 }
-                self.devotions_beam(&mut build, &mut evals);
+                self.devotions_beam(&mut build, &mut evals, deadline);
                 if std::env::var("GDMM_DEBUG").is_ok() {
                     eprintln!("[search] devotions done");
                 }
-                if start.elapsed() >= self.cfg.timeout {
+                if Instant::now() >= deadline {
                     break;
                 }
-                self.attributes_sa(&mut build, &mut evals);
-                if start.elapsed() >= self.cfg.timeout {
+                self.attributes_sa(&mut build, &mut evals, deadline);
+                if Instant::now() >= deadline {
                     break;
                 }
-                self.set_repair(&mut build, &pools, items, &mut evals);
-                if start.elapsed() >= self.cfg.timeout {
+                self.set_repair(&mut build, &pools, items, &mut evals, deadline);
+                if Instant::now() >= deadline {
                     break;
                 }
-                self.gear_beam(&mut build, &pools, &mut evals);
+                self.gear_beam(&mut build, &pools, &mut evals, deadline);
             }
             // Final full evaluation.
             let cfg = self.char_config(&build);
@@ -203,6 +233,10 @@ impl<'a> SearchEngine<'a> {
                 &cfg,
             );
             let r = self.rank(&result);
+            if !validator.is_valid(&build) {
+                restart += 1;
+                continue;
+            }
             if !top.iter().any(|(_, b, _)| builds_equal(b, &build)) {
                 top.push((r, build, result));
                 top.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
@@ -211,8 +245,10 @@ impl<'a> SearchEngine<'a> {
             restart += 1;
         }
 
-        let builds: Vec<(f32, Build, BuildResult)> =
-            top.into_iter().map(|(r, b, res)| (r.1, b, res)).collect();
+        let builds: Vec<(f32, Build, BuildResult)> = top
+            .into_iter()
+            .map(|(_, b, res)| (self.objective(&res), b, res))
+            .collect();
         SearchOutcome {
             builds,
             evals,
@@ -221,13 +257,7 @@ impl<'a> SearchEngine<'a> {
     }
 
     fn char_config(&self, build: &Build) -> CharConfig {
-        CharConfig {
-            level: self.cfg.level,
-            physique: 50.0 + build.attributes[0] as f32,
-            cunning: 50.0 + build.attributes[1] as f32,
-            spirit: 25.0 + build.attributes[2] as f32,
-            mastery: [build.mastery[0] as f32, build.mastery[1] as f32],
-        }
+        CharConfig::from_allocations(self.cfg.level, build.attributes, build.mastery)
     }
 
     fn random_init(&mut self, seed_shift: u32) -> Build {
@@ -306,9 +336,24 @@ impl<'a> SearchEngine<'a> {
 
     /// Beam search over gear slots. Sets couple slots, so we keep a beam of
     /// partial builds and evaluate each slot's candidates against the beam.
-    fn gear_beam(&mut self, build: &mut Build, pools: &Pools, evals: &mut u64) {
+    ///
+    /// Set handling is exact: every beam state tracks the equipped piece count
+    /// per set, and each candidate's score folds the *current* tier
+    /// (`SetRecord::stats[count - 1]`) for every equipped set. A piece that
+    /// raises a count to a higher tier replaces the lower tier rather than
+    /// accumulating it, so a narrow beam can keep individually weak pieces
+    /// whose completed set wins.
+    ///
+    /// The fast path folds the set stat tier into its score base and calls the
+    /// set-aware evaluator entry point, so the matching conversion tier is
+    /// included as well.
+    fn gear_beam(&mut self, build: &mut Build, pools: &Pools, evals: &mut u64, deadline: Instant) {
         use rayon::prelude::*;
         let eval_count = std::sync::atomic::AtomicU64::new(0);
+        // Set by the first worker that observes the deadline mid-scan, so the
+        // whole per-slot scan stops together instead of only the prefix that
+        // tripped it. Leaving it unset keeps the scan fully deterministic.
+        let stop = std::sync::atomic::AtomicBool::new(false);
         let cfg = self.char_config(build);
         // Base dense stats without any gear.
         let mut base0 = vec![0.0; self.ev.vocab.len()];
@@ -352,11 +397,36 @@ impl<'a> SearchEngine<'a> {
         build.gear.augment.clear();
         build.gear.component.clear();
 
-        // Beam of (build, base, folded skill bonuses, external skill damage-%)
-        // — we only track base + gear here.
-        let mut beam: Vec<BeamState> = vec![(build.clone(), base0, HashMap::new(), external_pct)];
+        // item path -> the set(s) it belongs to, in deterministic order, so a
+        // beam state can update its set piece counts when a slot is filled.
+        let mut item_sets: HashMap<&str, Vec<&str>> = HashMap::new();
+        let mut set_paths: Vec<&String> = self.ev.sets.keys().collect();
+        set_paths.sort();
+        for sp in set_paths {
+            for member in &self.ev.sets[sp].members {
+                item_sets
+                    .entry(member.as_str())
+                    .or_default()
+                    .push(sp.as_str());
+            }
+        }
+
+        // Beam of (build, base WITHOUT set bonuses, set piece counts, folded
+        // skill bonuses, external skill damage-%). Set tiers are folded per
+        // candidate from the exact counts (see fold_set_tiers), so the stored
+        // base never accumulates set bonuses across slots.
+        let mut beam: Vec<BeamState> = vec![(
+            build.clone(),
+            base0,
+            HashMap::new(),
+            HashMap::new(),
+            external_pct,
+        )];
 
         for (slot_idx, slot) in SLOTS.iter().enumerate() {
+            if Instant::now() >= deadline {
+                break;
+            }
             let pool = &pools.items[slot_idx];
             if pool.is_empty() {
                 continue;
@@ -367,7 +437,7 @@ impl<'a> SearchEngine<'a> {
             let beam_cfg = self.cfg.beam_width;
             let scored_prefixes: Vec<Vec<ScoredBeamState>> = beam
                 .par_iter()
-                .map(|(b, base, folded, ext)| {
+                .map(|(b, base, counts, folded, ext)| {
                     // Per-slot exhaustive scan with the beam prefix fixed.
                     let mut scored: Vec<ScoredBeamState> =
                         Vec::with_capacity(pool.len() + usize::from(*slot == Slot::OffHand));
@@ -376,16 +446,29 @@ impl<'a> SearchEngine<'a> {
                     // entire beam prefix when every offhand item is illegal.
                     if *slot == Slot::OffHand {
                         eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let result = ev.score_target(base, b, &target, ext);
+                        let mut score_base = base.clone();
+                        fold_set_tiers(&mut score_base, counts, ev.sets);
+                        let result = ev.score_target_with_sets(&score_base, b, &target, ext);
                         scored.push((
                             self.rank(&result),
                             b.clone(),
                             base.clone(),
+                            counts.clone(),
                             folded.clone(),
                             *ext,
                         ));
                     }
-                    for &item_id in pool {
+                    for (item_idx, &item_id) in pool.iter().enumerate() {
+                        if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
+                        // Periodically check the wall clock so the scan stops at
+                        // a fine granularity; per-item checks would otherwise be
+                        // pure overhead relative to the (cheap) atomic read.
+                        if item_idx & 255 == 0 && Instant::now() >= deadline {
+                            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                            break;
+                        }
                         let item = &ev.items.items[item_id as usize];
                         if !item_requirements_met(item, base, ev.vocab, self.cfg.level) {
                             continue;
@@ -400,8 +483,16 @@ impl<'a> SearchEngine<'a> {
                         let mut cand = b.clone();
                         cand.gear.items = gear;
                         let mut base_c = base.clone();
-                        for &(i, v) in &item.stats {
-                            base_c[i as usize] += v;
+                        ev.fold_slot_stats(&mut base_c, &item.stats, *slot);
+                        // Update the equipped piece counts for the set(s) this
+                        // item belongs to (`item_sets` is built from the db's
+                        // set records, so every listed set path is valid).
+                        let mut counts_c = counts.clone();
+                        if let Some(sets) = item_sets.get(item.path.as_str()) {
+                            for &sp in sets {
+                                let n = counts_c.get(sp).copied().unwrap_or(0) + 1;
+                                counts_c.insert(sp.to_string(), n);
+                            }
                         }
                         // Fold the +skill deltas of the candidate item for the
                         // main skill and its modifiers (their flat/% stats are
@@ -430,42 +521,65 @@ impl<'a> SearchEngine<'a> {
                             }
                             new_folded.insert(sp.clone(), new_bonus);
                         }
+                        // The score folds each set's *current* tier exactly once
+                        // (see fold_set_tiers): a piece that raises the count to
+                        // a higher tier replaces the lower tier. The stored
+                        // `base_c` stays free of set bonuses so the next slot's
+                        // candidates never double-count them.
+                        let mut score_base = base_c.clone();
+                        fold_set_tiers(&mut score_base, &counts_c, ev.sets);
                         eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let result = ev.score_target(&base_c, &cand, &target, ext);
-                        scored.push((self.rank(&result), cand, base_c, new_folded, *ext));
+                        let result = ev.score_target_with_sets(&score_base, &cand, &target, ext);
+                        scored.push((self.rank(&result), cand, base_c, counts_c, new_folded, *ext));
                     }
                     scored.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
                     scored.into_iter().take(beam_cfg).collect()
                 })
                 .collect();
             for scored in scored_prefixes {
-                for (_, cand, base_c, folded_c, ext) in scored {
-                    next.push((cand, base_c, folded_c, ext));
+                for (_, cand, base_c, counts_c, folded_c, ext) in scored {
+                    next.push((cand, base_c, counts_c, folded_c, ext));
                 }
             }
-            // Trim the beam to width.
-            next.sort_by(|a, b| {
-                let target = self.target();
-                let ra = self.rank(&self.ev.score_target(&a.1, &a.0, &target, &a.3));
-                let rb = self.rank(&self.ev.score_target(&b.1, &b.0, &target, &b.3));
-                rb.partial_cmp(&ra).unwrap()
-            });
-            next.truncate(self.cfg.beam_width);
-            beam = next;
+            // Trim the beam to width. Each surviving prefix is re-scored with
+            // its exact set tiers folded, so set bonuses drive retention (a
+            // completed set must be able to outrank the piece-by-piece sums).
+            let target = self.target();
+            let mut scored_next: Vec<(RankKey, BeamState)> = next
+                .into_iter()
+                .map(|st| {
+                    let mut score_base = st.1.clone();
+                    fold_set_tiers(&mut score_base, &st.2, self.ev.sets);
+                    let rank = self.rank(&self.ev.score_target_with_sets(
+                        &score_base,
+                        &st.0,
+                        &target,
+                        &st.4,
+                    ));
+                    (rank, st)
+                })
+                .collect();
+            scored_next.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+            scored_next.truncate(self.cfg.beam_width);
+            beam = scored_next.into_iter().map(|(_, st)| st).collect();
         }
         // Best beam build back into `build`.
-        if let Some((b, _, _, _)) = beam.first() {
+        if let Some((b, _, _, _, _)) = beam.first() {
             *build = b.clone();
         }
         *evals += eval_count.load(std::sync::atomic::Ordering::Relaxed);
         // Per-slot augment/component optimization: independent given gear.
         for (slot_idx, slot) in SLOTS.iter().enumerate() {
+            if Instant::now() >= deadline {
+                break;
+            }
             self.pick_addons(
                 *slot,
                 &pools.augments[slot_idx],
                 &pools.components[slot_idx],
                 build,
                 evals,
+                deadline,
             );
         }
     }
@@ -494,69 +608,103 @@ impl<'a> SearchEngine<'a> {
         comp_pool: &[u32],
         build: &mut Build,
         evals: &mut u64,
+        deadline: Instant,
     ) {
+        let Some(equipped_item) = build
+            .gear
+            .items
+            .get(&slot)
+            .and_then(|path| self.ev.items.by_path.get(path))
+            .and_then(|&id| self.ev.items.items.get(id as usize))
+        else {
+            build.gear.augment.remove(&slot);
+            build.gear.component.remove(&slot);
+            return;
+        };
+        // Slot pools are a coarse index. Weapon addons must additionally
+        // match the equipped weapon subtype, and all addons must meet their
+        // own level requirement.
+        let aug_pool = applicable_addon_ids(
+            aug_pool,
+            &self.ev.items.augments,
+            equipped_item,
+            self.cfg.level,
+        );
+        let comp_pool = applicable_addon_ids(
+            comp_pool,
+            &self.ev.items.components,
+            equipped_item,
+            self.cfg.level,
+        );
+
+        // Re-optimization across coordinate-descent passes must not retain the
+        // old addon stats and then add each candidate on top a second time.
+        build.gear.augment.remove(&slot);
+        build.gear.component.remove(&slot);
         let cfg = self.char_config(build);
         let mut base = vec![0.0; self.ev.vocab.len()];
         charsheet::fold_character(&mut base, self.ev.vocab, &cfg);
         self.ev.fold_skills(&mut base, build);
         self.ev.fold_devotions(&mut base, build);
         self.ev.fold_gear(&mut base, build);
+        // Set stat tiers fold once so augment/component selection scores the
+        // same bonuses the beam (and the final full evaluation) see.
+        self.ev.fold_sets(&mut base, build);
 
         let mut best_f = f32::MIN;
         let mut best: (Option<usize>, Option<usize>) = (None, None);
-        for (aug, comp) in addon_candidates(aug_pool, comp_pool) {
+        for (aug, comp) in addon_candidates(&aug_pool, &comp_pool) {
+            if Instant::now() >= deadline {
+                break;
+            }
             let mut b = base.clone();
             if let Some(a) = aug.and_then(|i| self.ev.items.augments.get(i)) {
-                for &(i, v) in &a.stats {
-                    b[i as usize] += v;
-                }
+                self.ev.fold_slot_stats(&mut b, &a.stats, slot);
             }
             if let Some(c) = comp.and_then(|i| self.ev.items.components.get(i)) {
-                for &(i, v) in &c.stats {
-                    b[i as usize] += v;
-                }
+                self.ev.fold_slot_stats(&mut b, &c.stats, slot);
             }
             let mut cand = build.clone();
-            cand.gear.augment.insert(
-                slot,
-                aug.and_then(|i| self.ev.items.augments.get(i))
-                    .map(|a| a.path.clone())
-                    .unwrap_or_default(),
-            );
-            cand.gear.component.insert(
-                slot,
-                comp.and_then(|i| self.ev.items.components.get(i))
-                    .map(|c| c.path.clone())
-                    .unwrap_or_default(),
-            );
+            if let Some(path) = aug
+                .and_then(|i| self.ev.items.augments.get(i))
+                .map(|a| a.path.clone())
+            {
+                cand.gear.augment.insert(slot, path);
+            }
+            if let Some(path) = comp
+                .and_then(|i| self.ev.items.components.get(i))
+                .map(|c| c.path.clone())
+            {
+                cand.gear.component.insert(slot, path);
+            }
             *evals += 1;
             let result = self
                 .ev
-                .score_target(&b, &cand, &self.target(), &[0.0; N_TYPES]);
+                .score_target_with_sets(&b, &cand, &self.target(), &[0.0; N_TYPES]);
             let f = self.fitness(&result);
             if f > best_f {
                 best_f = f;
                 best = (aug, comp);
             }
         }
-        build.gear.augment.insert(
-            slot,
-            best.0
-                .and_then(|i| self.ev.items.augments.get(i))
-                .map(|a| a.path.clone())
-                .unwrap_or_default(),
-        );
-        build.gear.component.insert(
-            slot,
-            best.1
-                .and_then(|i| self.ev.items.components.get(i))
-                .map(|c| c.path.clone())
-                .unwrap_or_default(),
-        );
+        if let Some(path) = best
+            .0
+            .and_then(|i| self.ev.items.augments.get(i))
+            .map(|a| a.path.clone())
+        {
+            build.gear.augment.insert(slot, path);
+        }
+        if let Some(path) = best
+            .1
+            .and_then(|i| self.ev.items.components.get(i))
+            .map(|c| c.path.clone())
+        {
+            build.gear.component.insert(slot, path);
+        }
     }
 
     /// Simulated annealing over skill points + mastery.
-    fn skills_sa(&mut self, build: &mut Build, evals: &mut u64) {
+    fn skills_sa(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
         let total = charsheet::skill_points_total(self.cfg.level);
         let mut best = build.clone();
         let mut best_f = self.fitness(&self.eval(build));
@@ -565,6 +713,9 @@ impl<'a> SearchEngine<'a> {
         let temp = 1.0f32;
         let steps = 4000u32;
         for step in 0..steps {
+            if Instant::now() >= deadline {
+                break;
+            }
             let mut cand = cur.clone();
             self.mutate_skills(&mut cand, total, step % 3 == 0);
             let spent: u32 = cand.skills.points.values().map(|&p| p as u32).sum();
@@ -712,7 +863,7 @@ impl<'a> SearchEngine<'a> {
     }
 
     /// Beam search over devotion constellations (affinity + point budget).
-    fn devotions_beam(&mut self, build: &mut Build, evals: &mut u64) {
+    fn devotions_beam(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
         const MAX_PTS: u32 = 55;
         // Carry over the build's existing constellations with their true
         // point cost and affinity totals.
@@ -734,10 +885,19 @@ impl<'a> SearchEngine<'a> {
         constellation_paths.sort();
         // Each round adds at least one star, so the point budget bounds the
         // number of rounds; we stop as soon as no constellation fits.
-        for _round in 0..MAX_PTS {
+        'round: for _round in 0..MAX_PTS {
+            if Instant::now() >= deadline {
+                break;
+            }
             let mut next: Vec<(Build, [f32; 5], u32)> = Vec::new();
             for (b, aff, pts) in &beam {
+                if Instant::now() >= deadline {
+                    break 'round;
+                }
                 for path in &constellation_paths {
+                    if Instant::now() >= deadline {
+                        break 'round;
+                    }
                     let stars = self.ev.constellations.get(*path).unwrap().len() as u32;
                     if pts + stars > MAX_PTS {
                         continue;
@@ -774,6 +934,9 @@ impl<'a> SearchEngine<'a> {
                     next.push((cand, aff2, pts + stars));
                 }
             }
+            if Instant::now() >= deadline {
+                break;
+            }
             next.sort_by(|a, b| {
                 let ra = self.rank(&self.eval(&a.0));
                 let rb = self.rank(&self.eval(&b.0));
@@ -790,13 +953,16 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
-    fn attributes_sa(&mut self, build: &mut Build, evals: &mut u64) {
+    fn attributes_sa(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
         let total = charsheet::attribute_points_total(self.cfg.level);
         let mut cur = build.clone();
         let mut cur_f = self.fitness(&self.eval(&cur));
         let mut best = cur.clone();
         let mut best_f = cur_f;
         for _ in 0..800 {
+            if Instant::now() >= deadline {
+                break;
+            }
             let mut cand = cur.clone();
             // Move one point between attributes.
             let from = self.rng.gen_range(0..3);
@@ -828,7 +994,14 @@ impl<'a> SearchEngine<'a> {
 
     /// Try completing sets present in the build (1-piece sets get their other
     /// members swapped in when the target slots are free).
-    fn set_repair(&mut self, build: &mut Build, pools: &Pools, items: &ItemDb, evals: &mut u64) {
+    fn set_repair(
+        &mut self,
+        build: &mut Build,
+        pools: &Pools,
+        items: &ItemDb,
+        evals: &mut u64,
+        deadline: Instant,
+    ) {
         let _ = pools;
         // Link through SetRecord.members. Item.itemSetName is a display/tag
         // field in some records and is not guaranteed to equal the set DBR
@@ -854,6 +1027,9 @@ impl<'a> SearchEngine<'a> {
         // For each set with members, find which slots they occupy and try
         // equipping missing members.
         for (set, members) in set_counts {
+            if Instant::now() >= deadline {
+                break;
+            }
             let set_rec = self.ev.sets.get(set);
             let Some(set_rec) = set_rec else { continue };
             let mut cand = build.clone();
@@ -925,38 +1101,6 @@ impl<'a> SearchEngine<'a> {
     }
 }
 
-/// Does an augment/component slot flag apply to the given equipment slot?
-fn flag_matches_slot(flag: &str, slot: Slot) -> bool {
-    match slot {
-        Slot::Head => flag == "head",
-        Slot::Shoulders => flag == "shoulders",
-        Slot::Chest => flag == "chest",
-        Slot::Hands => flag == "hands",
-        Slot::Legs => flag == "legs",
-        Slot::Waist => flag == "waist",
-        Slot::Feet => flag == "feet",
-        Slot::Amulet => flag == "amulet",
-        Slot::Medal => flag == "medal",
-        Slot::Ring1 | Slot::Ring2 => flag == "ring" || flag == "bracelet",
-        Slot::MainHand => matches!(
-            flag,
-            "axe"
-                | "axe2h"
-                | "dagger"
-                | "mace"
-                | "mace2h"
-                | "scepter"
-                | "spear2h"
-                | "sword"
-                | "sword2h"
-                | "gun1h"
-                | "gun2h"
-        ),
-        Slot::OffHand => matches!(flag, "shield" | "offhand" | "focus"),
-        Slot::Relic => flag == "relic",
-    }
-}
-
 /// Build the per-slot candidate pools from the item db.
 ///
 /// `augments`/`components` hold indices into the db's own `augments` and
@@ -974,7 +1118,7 @@ fn build_pools(items: &ItemDb) -> Pools {
             if aug
                 .augment_slots
                 .iter()
-                .any(|(flag, _)| flag_matches_slot(flag, *slot))
+                .any(|(flag, enabled)| *enabled && items::flag_matches_slot(flag, *slot))
             {
                 pools.augments[slot_idx].push(id as u32);
             }
@@ -983,13 +1127,29 @@ fn build_pools(items: &ItemDb) -> Pools {
             if comp
                 .augment_slots
                 .iter()
-                .any(|(flag, _)| flag_matches_slot(flag, *slot))
+                .any(|(flag, enabled)| *enabled && items::flag_matches_slot(flag, *slot))
             {
                 pools.components[slot_idx].push(id as u32);
             }
         }
     }
     pools
+}
+
+fn applicable_addon_ids(
+    pool: &[u32],
+    addons: &[crate::items::Item],
+    equipped_item: &crate::items::Item,
+    level: u32,
+) -> Vec<u32> {
+    pool.iter()
+        .copied()
+        .filter(|&id| {
+            addons.get(id as usize).is_some_and(|addon| {
+                addon.reqs[0] <= level && items::addon_matches_item(addon, equipped_item)
+            })
+        })
+        .collect()
 }
 
 /// Every (augment, component) combination for one slot, including "leave
@@ -1041,6 +1201,34 @@ fn item_requirements_met(
         && stat("characterIntelligence") >= item.reqs[3] as f32
 }
 
+/// Fold the exact set tier for every equipped set into `base`: each set
+/// contributes `SetRecord::stats[count - 1]` exactly once. Folding from the
+/// current piece count means a piece that reaches a higher tier *replaces*
+/// the lower tier rather than accumulating it, matching the full evaluator's
+/// `fold_sets`. Sets are iterated in sorted order for determinism.
+fn fold_set_tiers(
+    base: &mut [f32],
+    counts: &HashMap<String, u32>,
+    sets: &HashMap<String, SetRecord>,
+) {
+    let mut paths: Vec<&String> = counts.keys().collect();
+    paths.sort();
+    for sp in paths {
+        let count = counts[sp];
+        if count == 0 {
+            continue;
+        }
+        let Some(rec) = sets.get(sp) else {
+            continue;
+        };
+        if let Some(tier) = rec.stats.get((count as usize).saturating_sub(1)) {
+            for &(i, v) in tier {
+                base[i as usize] += v;
+            }
+        }
+    }
+}
+
 /// Two builds are the same loadout+skills if every searchable field matches.
 fn builds_equal(a: &Build, b: &Build) -> bool {
     a.classes == b.classes
@@ -1057,7 +1245,9 @@ fn builds_equal(a: &Build, b: &Build) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::items::{Classification, Item, slot_index};
+    use crate::items::{Classification, Item, SetRecord, fill_slots, slot_index};
+    use crate::skills::{ClassTree, Skill};
+    use crate::vocab::{SparseStat, StatVocab};
 
     fn empty_db() -> ItemDb {
         ItemDb {
@@ -1105,6 +1295,149 @@ mod tests {
         it
     }
 
+    fn empty_skill() -> Skill {
+        Skill {
+            path: String::new(),
+            type_name: String::new(),
+            name: String::new(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 0,
+            ultimate: 0,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![Vec::new()],
+            pet_debuff: None,
+            name_tag: None,
+        }
+    }
+
+    /// A synthetic main skill dealing 100 flat physical damage at level 1.
+    fn main_skill(vocab: &mut StatVocab) -> Skill {
+        let flat_min = vocab.intern("offensivePhysicalMin");
+        let flat_max = vocab.intern("offensivePhysicalMax");
+        Skill {
+            path: "main".to_string(),
+            type_name: "Skill_Targeted".to_string(),
+            name: "Main".to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![vec![(flat_min, 100.0), (flat_max, 100.0)]],
+            pet_debuff: None,
+            name_tag: None,
+        }
+    }
+
+    fn evaluator<'a>(
+        trees: &'a [ClassTree],
+        vocab: &'a StatVocab,
+        sets: &'a HashMap<String, SetRecord>,
+        items: &'a ItemDb,
+    ) -> Evaluator<'a> {
+        let mut ev = Evaluator {
+            trees,
+            items,
+            vocab,
+            constellations: Box::leak(Box::new(HashMap::<String, Vec<String>>::new())),
+            star_stats: Box::leak(Box::new(HashMap::<String, Vec<SparseStat>>::new())),
+            affinity: Box::leak(Box::new(HashMap::<String, [(f32, f32); 5]>::new())),
+            sets,
+            skill_index: HashMap::new(),
+            refs: crate::build::StatRefs::default(),
+            sheet_refs: charsheet::SheetRefs::default(),
+        };
+        ev.build_index();
+        ev
+    }
+
+    fn db_with(items: Vec<Item>, sets: HashMap<String, SetRecord>) -> ItemDb {
+        let mut db = ItemDb {
+            items,
+            by_path: HashMap::new(),
+            augments: vec![],
+            components: vec![],
+            prefixes: vec![],
+            suffixes: vec![],
+            by_slot: std::array::from_fn(|_| Vec::new()),
+            sets,
+        };
+        for (i, it) in db.items.iter_mut().enumerate() {
+            it.id = i as u32;
+        }
+        for (i, it) in db.items.iter().enumerate() {
+            db.by_path.insert(it.path.clone(), i as u32);
+            for &s in fill_slots(it.slot) {
+                db.by_slot[slot_index(s)].push(i as u32);
+            }
+        }
+        db
+    }
+
+    fn stat_item(path: &str, slot: Slot, stats: Vec<SparseStat>) -> Item {
+        let mut it = gear_item(path, slot, false);
+        it.stats = stats;
+        it
+    }
+
+    fn result_with(dps: f32, resists: [f32; N_TYPES]) -> BuildResult {
+        BuildResult {
+            sheet: crate::charsheet::Sheet {
+                resists,
+                max_resists: [80.0; N_TYPES],
+                ..Default::default()
+            },
+            dps,
+            rate: 1.0,
+            dmg_breakdown: [0.0; N_TYPES],
+            skill_points: 0,
+            devotion_points: 0,
+            energy_cost_per_sec: 0.0,
+            resists_ok: false,
+        }
+    }
+
+    #[test]
+    fn feasible_build_always_outranks_infeasible_dps_spike() {
+        let vocab = StatVocab::new();
+        let sets = HashMap::new();
+        let db = empty_db();
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![],
+        }];
+        let engine = SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), Default::default());
+
+        let mut viable_raw = [0.0; N_TYPES];
+        for t in [
+            damage::PIERCE,
+            damage::FIRE,
+            damage::COLD,
+            damage::LIGHTNING,
+            damage::POISON,
+        ] {
+            viable_raw[t as usize] = 130.0;
+        }
+        for t in [
+            damage::AETHER,
+            damage::CHAOS,
+            damage::VITALITY,
+            damage::BLEEDING,
+        ] {
+            viable_raw[t as usize] = 105.0;
+        }
+        let viable = result_with(1.0, viable_raw);
+        let impossible_glass_cannon = result_with(1_000_000_000.0, [0.0; N_TYPES]);
+        assert!(engine.rank(&viable) > engine.rank(&impossible_glass_cannon));
+    }
+
     #[test]
     fn ring_items_fill_both_ring_pools() {
         let mut db = empty_db();
@@ -1134,6 +1467,7 @@ mod tests {
             addon("aug-head", vec![("head", true)]),
             addon("aug-ring", vec![("ring", true)]),
             addon("aug-none", vec![]),
+            addon("aug-gun", vec![("ranged1h", true)]),
         ];
         db.components = vec![addon("comp-shield", vec![("shield", true)])];
 
@@ -1141,11 +1475,29 @@ mod tests {
         assert_eq!(pools.augments[slot_index(Slot::Head)], vec![0]);
         assert_eq!(pools.augments[slot_index(Slot::Ring1)], vec![1]);
         assert_eq!(pools.augments[slot_index(Slot::Ring2)], vec![1]);
-        assert!(pools.augments[slot_index(Slot::MainHand)].is_empty());
+        assert_eq!(pools.augments[slot_index(Slot::MainHand)], vec![3]);
         assert_eq!(pools.components[slot_index(Slot::OffHand)], vec![0]);
         assert!(pools.components[slot_index(Slot::Head)].is_empty());
         // Augments and components live in separate pools/collections.
         assert!(pools.components[slot_index(Slot::Ring1)].is_empty());
+    }
+
+    #[test]
+    fn addon_filter_uses_actual_weapon_subtype_and_level() {
+        let addons = vec![
+            addon("sword-only", vec![("sword", true)]),
+            addon("gun-only", vec![("ranged1h", true)]),
+            addon("sword-too-high", vec![("sword", true)]),
+        ];
+        let mut addons = addons;
+        addons[2].reqs[0] = 101;
+        let mut sword = gear_item("sword", Slot::MainHand, false);
+        sword.type_name = "WeaponMelee_Sword".to_string();
+
+        assert_eq!(
+            applicable_addon_ids(&[0, 1, 2], &addons, &sword, 100),
+            vec![0]
+        );
     }
 
     #[test]
@@ -1221,16 +1573,315 @@ mod tests {
 
     #[test]
     fn slot_flags_match_expected_slots() {
-        assert!(flag_matches_slot("head", Slot::Head));
-        assert!(!flag_matches_slot("head", Slot::Chest));
-        assert!(flag_matches_slot("ring", Slot::Ring1));
-        assert!(flag_matches_slot("bracelet", Slot::Ring2));
-        assert!(!flag_matches_slot("ring", Slot::Amulet));
-        assert!(flag_matches_slot("sword2h", Slot::MainHand));
-        assert!(flag_matches_slot("gun1h", Slot::MainHand));
-        assert!(!flag_matches_slot("shield", Slot::MainHand));
-        assert!(flag_matches_slot("shield", Slot::OffHand));
-        assert!(flag_matches_slot("focus", Slot::OffHand));
-        assert!(!flag_matches_slot("offhand", Slot::MainHand));
+        assert!(items::flag_matches_slot("head", Slot::Head));
+        assert!(!items::flag_matches_slot("head", Slot::Chest));
+        assert!(items::flag_matches_slot("ring", Slot::Ring1));
+        assert!(items::flag_matches_slot("bracelet", Slot::Ring2));
+        assert!(!items::flag_matches_slot("ring", Slot::Amulet));
+        assert!(items::flag_matches_slot("sword2h", Slot::MainHand));
+        assert!(items::flag_matches_slot("ranged1h", Slot::MainHand));
+        assert!(!items::flag_matches_slot("shield", Slot::MainHand));
+        assert!(items::flag_matches_slot("shield", Slot::OffHand));
+        assert!(items::flag_matches_slot("focus", Slot::OffHand));
+        assert!(!items::flag_matches_slot("offhand", Slot::MainHand));
+    }
+
+    #[test]
+    fn fold_set_tiers_replaces_lower_tier_when_count_rises() {
+        let mut vocab = StatVocab::new();
+        let life = vocab.intern("characterLife");
+        let mut sets = HashMap::new();
+        sets.insert(
+            "set_a".to_string(),
+            SetRecord {
+                path: "set_a".to_string(),
+                name: "Set A".to_string(),
+                members: vec!["i1".to_string(), "i2".to_string(), "i3".to_string()],
+                stats: vec![vec![(life, 10.0)], vec![(life, 25.0)], vec![(life, 50.0)]],
+                conversions: vec![],
+            },
+        );
+
+        let fold = |count: u32| {
+            let mut base = vec![0.0; vocab.len()];
+            let mut counts = HashMap::new();
+            counts.insert("set_a".to_string(), count);
+            fold_set_tiers(&mut base, &counts, &sets);
+            base[life as usize]
+        };
+        assert_eq!(fold(1), 10.0, "1 piece -> the 1-piece tier");
+        assert_eq!(
+            fold(2),
+            25.0,
+            "2 pieces REPLACE the 1-piece tier, not 10 + 25"
+        );
+        assert_eq!(
+            fold(3),
+            50.0,
+            "3 pieces REPLACE the 2-piece tier, not 10 + 25 + 50"
+        );
+    }
+
+    #[test]
+    fn fold_set_tiers_leaves_sets_untouched_when_no_pieces_equipped() {
+        let mut vocab = StatVocab::new();
+        let life = vocab.intern("characterLife");
+        let mut sets = HashMap::new();
+        sets.insert(
+            "set_a".to_string(),
+            SetRecord {
+                path: "set_a".to_string(),
+                name: "Set A".to_string(),
+                members: vec!["i1".to_string()],
+                stats: vec![vec![(life, 10.0)]],
+                conversions: vec![],
+            },
+        );
+        let mut base = vec![0.0; vocab.len()];
+        let counts = HashMap::new();
+        fold_set_tiers(&mut base, &counts, &sets);
+        assert_eq!(base[life as usize], 0.0, "no equipped set, no tier folded");
+    }
+
+    #[test]
+    fn narrow_beam_retains_weak_set_pieces_whose_completed_set_wins() {
+        let mut vocab = StatVocab::new();
+        let flat = vocab.intern("offensivePhysical");
+        let phys_pct = vocab.intern("offensivePhysicalModifier");
+        // The completed set's 3-piece tier caps every constrained resist so the
+        // finished build flips the hard resists_ok gate (rank tier 1).
+        let mut tier3 = vec![(phys_pct, 200.0)];
+        for &t in &charsheet::CONSTRAINT_RESISTS {
+            tier3.push((
+                vocab.intern(&format!("defensive{}", damage::field_name(t))),
+                80.0,
+            ));
+        }
+        let mut sets = HashMap::new();
+        sets.insert(
+            "set_a".to_string(),
+            SetRecord {
+                path: "set_a".to_string(),
+                name: "Set A".to_string(),
+                members: vec![
+                    "item1".to_string(),
+                    "item2".to_string(),
+                    "item3".to_string(),
+                ],
+                // 1 piece: nothing (individually weak); 2 pieces: +100%
+                // physical; 3 pieces: +200% physical AND capped resists.
+                stats: vec![vec![], vec![(phys_pct, 100.0)], tier3],
+                conversions: vec![],
+            },
+        );
+
+        let items = vec![
+            stat_item("item1", Slot::Head, vec![]),
+            stat_item("item2", Slot::Chest, vec![]),
+            stat_item("item3", Slot::Legs, vec![]),
+            stat_item("strong-head", Slot::Head, vec![(flat, 10.0)]),
+            stat_item("strong-chest", Slot::Chest, vec![(flat, 10.0)]),
+            stat_item("strong-legs", Slot::Legs, vec![(flat, 10.0)]),
+        ];
+        let db = db_with(items, sets.clone());
+
+        let main = main_skill(&mut vocab);
+        let tree = ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main],
+        };
+        let trees = [tree];
+        let ev = evaluator(&trees, &vocab, &sets, &db);
+
+        let cfg = SearchConfig {
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            beam_width: 2, // narrow: weak pieces must be retained to win.
+            ..Default::default()
+        };
+        let mut engine = SearchEngine::new(ev, cfg);
+
+        let mut build = Build {
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        let pools = engine.build_pools(&db);
+        let mut evals = 0u64;
+        engine.gear_beam(
+            &mut build,
+            &pools,
+            &mut evals,
+            Instant::now() + Duration::from_secs(3600),
+        );
+        assert!(evals > 0);
+
+        let gear = &build.gear.items;
+        assert_eq!(
+            gear.get(&Slot::Head).map(String::as_str),
+            Some("item1"),
+            "beam must retain the weak set head piece"
+        );
+        assert_eq!(
+            gear.get(&Slot::Chest).map(String::as_str),
+            Some("item2"),
+            "beam must retain the weak set chest piece"
+        );
+        assert_eq!(
+            gear.get(&Slot::Legs).map(String::as_str),
+            Some("item3"),
+            "beam must retain the weak set legs piece"
+        );
+
+        // The completed set beats the all-strong alternative on DPS and is the
+        // only loadout that satisfies the 80% resist constraint.
+        let complete = build.clone();
+        let mut all_strong = build.clone();
+        all_strong
+            .gear
+            .items
+            .insert(Slot::Head, "strong-head".to_string());
+        all_strong
+            .gear
+            .items
+            .insert(Slot::Chest, "strong-chest".to_string());
+        all_strong
+            .gear
+            .items
+            .insert(Slot::Legs, "strong-legs".to_string());
+        let r_complete = engine.eval(&complete);
+        let r_strong = engine.eval(&all_strong);
+        assert!(
+            r_complete.dps > r_strong.dps,
+            "completed set DPS {} must beat all-strong {}",
+            r_complete.dps,
+            r_strong.dps
+        );
+        assert!(
+            r_complete.resists_ok,
+            "completed set caps all constrained resists"
+        );
+        assert!(
+            !r_strong.resists_ok,
+            "all-strong gear leaves resists uncapped"
+        );
+    }
+
+    /// One item per head/chest/legs slot (all members of `set_a`) so
+    /// gear_beam and set_repair have real pools and sets to process.
+    fn deadline_fixture_setup() -> (Vec<Item>, HashMap<String, SetRecord>, SearchConfig) {
+        let mut sets = HashMap::new();
+        sets.insert(
+            "set_a".to_string(),
+            SetRecord {
+                path: "set_a".to_string(),
+                name: "Set A".to_string(),
+                members: vec![
+                    "head-a".to_string(),
+                    "chest-a".to_string(),
+                    "legs-a".to_string(),
+                ],
+                stats: vec![vec![], vec![], vec![]],
+                conversions: vec![],
+            },
+        );
+        let items = vec![
+            stat_item("head-a", Slot::Head, vec![]),
+            stat_item("chest-a", Slot::Chest, vec![]),
+            stat_item("legs-a", Slot::Legs, vec![]),
+        ];
+        let cfg = SearchConfig {
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        (items, sets, cfg)
+    }
+
+    #[test]
+    fn expired_deadline_bounds_work_in_every_phase() {
+        let mut vocab = StatVocab::new();
+        let main = main_skill(&mut vocab);
+        let tree = ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main],
+        };
+        let trees = [tree];
+        let (items, sets, cfg) = deadline_fixture_setup();
+        let db = db_with(items, sets.clone());
+        let ev = evaluator(&trees, &vocab, &sets, &db);
+        let mut engine = SearchEngine::new(ev, cfg);
+        let pools = engine.build_pools(&db);
+        // An already-passed deadline must be hit before any candidate
+        // evaluation, so every phase is bounded to its (uncounted) warm-up.
+        let deadline = Instant::now() - Duration::from_secs(1);
+
+        let mut build = Build {
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        let mut evals = 0u64;
+        engine.gear_beam(&mut build, &pools, &mut evals, deadline);
+        assert_eq!(evals, 0, "gear_beam must stop before scanning any slot");
+
+        let mut evals = 0u64;
+        engine.skills_sa(&mut build, &mut evals, deadline);
+        assert_eq!(evals, 0, "skills_sa must stop before the SA step loop");
+
+        let mut evals = 0u64;
+        engine.devotions_beam(&mut build, &mut evals, deadline);
+        assert_eq!(evals, 0, "devotions_beam must stop before any round");
+
+        let mut evals = 0u64;
+        engine.attributes_sa(&mut build, &mut evals, deadline);
+        assert_eq!(evals, 0, "attributes_sa must stop before the SA step loop");
+
+        // gear_beam cleared the loadout; give set_repair a set member equipped
+        // so its loop would have real work if the deadline were not honored.
+        build.gear.items.insert(Slot::Head, "head-a".to_string());
+        let mut evals = 0u64;
+        engine.set_repair(&mut build, &pools, &db, &mut evals, deadline);
+        assert_eq!(evals, 0, "set_repair must stop before any set attempt");
+    }
+
+    #[test]
+    fn distant_deadline_leaves_phase_output_deterministic() {
+        let mut vocab = StatVocab::new();
+        let main = main_skill(&mut vocab);
+        let tree = ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main],
+        };
+        let trees = [tree];
+        let (items, sets, cfg) = deadline_fixture_setup();
+        let db = db_with(items, sets.clone());
+        let ev = evaluator(&trees, &vocab, &sets, &db);
+        let mut engine = SearchEngine::new(ev, cfg);
+        let pools = engine.build_pools(&db);
+        let mut build_a = Build {
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        let mut build_b = build_a.clone();
+        // A far-future deadline must never trip, so two runs with the same
+        // seed produce identical evals and identical gear.
+        let deadline = Instant::now() + Duration::from_secs(3600);
+
+        let mut evals_a = 0u64;
+        engine.gear_beam(&mut build_a, &pools, &mut evals_a, deadline);
+        let mut evals_b = 0u64;
+        engine.gear_beam(&mut build_b, &pools, &mut evals_b, deadline);
+
+        assert!(evals_a > 0, "distant deadline must still run the scan");
+        assert_eq!(evals_a, evals_b);
+        assert_eq!(build_a.gear.items, build_b.gear.items);
     }
 }
