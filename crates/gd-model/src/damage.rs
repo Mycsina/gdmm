@@ -1,0 +1,283 @@
+//! Damage-type tables and the sheet-grade damage model.
+
+pub const N_TYPES: usize = 10;
+
+/// Damage type indices (order matters: must match `type_name`).
+pub const PHYS: u8 = 0;
+pub const PIERCE: u8 = 1;
+pub const FIRE: u8 = 2;
+pub const COLD: u8 = 3;
+pub const LIGHTNING: u8 = 4;
+pub const AETHER: u8 = 5;
+pub const CHAOS: u8 = 6;
+pub const VITALITY: u8 = 7;
+pub const POISON: u8 = 8;
+pub const BLEEDING: u8 = 9;
+
+pub const TYPE_NAMES: [&str; N_TYPES] = [
+    "Physical",
+    "Pierce",
+    "Fire",
+    "Cold",
+    "Lightning",
+    "Aether",
+    "Chaos",
+    "Vitality",
+    "Poison",
+    "Bleeding",
+];
+
+pub fn type_index(name: &str) -> Option<u8> {
+    TYPE_NAMES.iter().position(|&t| t == name).map(|i| i as u8)
+}
+
+pub fn type_name(i: u8) -> &'static str {
+    TYPE_NAMES[i as usize]
+}
+
+/// Field-name spelling of a type: the data spells vitality as "Life"
+/// (display name is "Vitality" via tags).
+pub fn field_name(i: u8) -> &'static str {
+    if i == VITALITY { "Life" } else { type_name(i) }
+}
+
+/// Field prefix for flat damage of a type: `offensive{Type}`.
+pub fn flat_field(i: u8) -> String {
+    format!("offensive{}", field_name(i))
+}
+
+/// Field prefix for % damage of a type: `offensive{Type}Modifier`.
+pub fn pct_field(i: u8) -> String {
+    format!("offensive{}Modifier", field_name(i))
+}
+
+/// Resist field: `defensive{Type}` (flat %) and `defensive{Type}Modifier`.
+pub fn resist_field(i: u8) -> String {
+    format!("defensive{}", field_name(i))
+}
+
+pub fn max_resist_field(i: u8) -> String {
+    format!("defensive{}MaxResist", field_name(i))
+}
+
+/// The target a build is attacking: resists plus the target's defensive
+/// stats (DA, armor, absorption).
+///
+/// The resists-only evaluator entry points (`Evaluator::evaluate`,
+/// `Evaluator::score`) use `TargetProfile::from_resists`, i.e. a target with
+/// zero DA and zero armor, so outgoing crits use the character's OA against
+/// no defense and physical hits are unmitigated.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TargetProfile {
+    pub resists: [f32; N_TYPES],
+    /// Target defensive ability, used for outgoing crit/hit rolls.
+    pub da: f32,
+    /// Target armor value, used for physical mitigation.
+    pub armor: f32,
+    /// Target absorption percent (0-100), used for physical mitigation.
+    pub absorption: f32,
+}
+
+impl Default for TargetProfile {
+    fn default() -> Self {
+        Self {
+            resists: [0.0; N_TYPES],
+            da: 0.0,
+            armor: 0.0,
+            absorption: 0.0,
+        }
+    }
+}
+
+impl TargetProfile {
+    /// A resists-only target with explicit zero DA, zero armor, and zero
+    /// absorption defaults.
+    pub fn from_resists(resists: &[f32; N_TYPES]) -> Self {
+        Self {
+            resists: *resists,
+            ..Self::default()
+        }
+    }
+}
+
+/// PTH (percent to hit) from OA/DA, per the community-verified formula.
+pub fn pth(oa: f32, da: f32) -> f32 {
+    (315.0 * oa) / (da + 3.5 * oa) + (oa - da) / 43.956 + 20.0
+}
+
+/// Crit chance of an outgoing attack: character OA against the target's DA.
+/// PTH above 100 adds roll weight rather than being clamped, so sufficiently
+/// high OA can make critical hits more reliable than 50%.
+pub fn crit_chance(oa: f32, target_da: f32) -> f32 {
+    let p = pth(oa, target_da).max(55.0);
+    (p - 89.0).max(0.0) / p.max(100.0)
+}
+
+/// Expected outgoing damage multiplier including misses, the reduced-damage
+/// band below 70 PTH, and the game's 1.1x through 1.5x critical tiers.
+pub fn crit_mult(oa: f32, target_da: f32, crit_damage_pct: f32) -> f32 {
+    let p = pth(oa, target_da).max(55.0);
+    if p < 70.0 {
+        return (p / 100.0) * (p / 70.0);
+    }
+    let total_weight = p.max(100.0);
+    let normal = p.min(89.0);
+    let tier = |start: f32, end: f32| (p.min(end) - start).max(0.0);
+    let bonus = crit_damage_pct / 100.0;
+    let weighted_damage = normal
+        + tier(89.0, 104.0) * (1.1 + bonus)
+        + tier(104.0, 119.0) * (1.2 + bonus)
+        + tier(119.0, 129.0) * (1.3 + bonus)
+        + tier(129.0, 134.0) * (1.4 + bonus)
+        + (p - 134.0).max(0.0) * (1.5 + bonus);
+    weighted_damage / total_weight
+}
+
+/// Effective resist after % and flat resistance reduction, capped at 80%.
+/// Negative resistance is intentionally preserved because it amplifies damage.
+pub fn effective_resist(enemy_resist: f32, rr_pct: f32, rr_flat: f32) -> f32 {
+    let base = enemy_resist * (1.0 - rr_pct / 100.0) - rr_flat;
+    (base / 100.0).min(0.8)
+}
+
+/// Physical damage factor from armor. The portion of a hit covered by armor is
+/// reduced by `absorption`; damage above the armor value passes through.
+pub fn armor_factor(armor: f32, absorption: f32, hit: f32) -> f32 {
+    if hit <= 0.0 {
+        return 1.0;
+    }
+    let covered = armor.max(0.0).min(hit);
+    let absorbed = covered * absorption.clamp(0.0, 1.0);
+    1.0 - absorbed / hit
+}
+
+/// Base attacks-per-second for a weapon speed tag.
+/// Baseline attacks-per-second factor for a weapon speed tag.
+///
+/// VALIDATED against the in-game sheet (user measurements, 2026-08-01):
+/// the sheet's "Attack Speed %" is the weapon's speed factor relative to a
+/// 1.5 baseline, and sheet APS = 1.5 * factor. Measured factors:
+///   - unarmed: 1.5 APS (sheet, no weapon)
+///   - a12_sword001 "Cutlass" (tagAttackSpeedFast, offset -0.04):
+///     AS% 96% -> 1.44 APS  => Fast contributes 0.0
+///   - a12_axe001 "Cleaver" (tagAttackSpeedAverage, offset -0.10):
+///     AS% 90% -> 1.35 APS  => Average contributes 0.0
+///   - 2H sword (offset -0.14): AS% 86%  => Slow contributes 0.0
+///   - 2H sword sheet (1.17) + tooltip (1.54): factor ~0.78 with
+///     VerySlow -0.16  => VerySlow contributes ~-0.06 (provisional; its AS%
+///     line read 86% instead of 78% - one of the readings was stale)
+///
+/// The weapon tooltip shows sheet APS * 21/16 (constant, unexplained).
+/// TODO(validate): VeryFast and VerySlow tags are provisional (VeryFast is
+/// not craftable, so it cannot be measured this way).
+pub fn base_aps(tag: &str) -> f32 {
+    match tag {
+        "tagAttackSpeedVerySlow" => 1.5 * 0.94,
+        "tagAttackSpeedSlow" => 1.5 * 1.00,
+        "tagAttackSpeedAverage" => 1.5 * 1.00,
+        "tagAttackSpeedFast" => 1.5 * 1.00,
+        "tagAttackSpeedVeryFast" => 1.5 * 1.00,
+        "CharacterAttackSpeedVerySlow" => 1.5 * 0.94,
+        "CharacterAttackSpeedSlow" => 1.5 * 1.00,
+        "CharacterAttackSpeedAverage" => 1.5 * 1.00,
+        "CharacterAttackSpeedFast" => 1.5 * 1.00,
+        "CharacterAttackSpeedVeryFast" => 1.5 * 1.00,
+        _ => 1.5 * 1.00,
+    }
+}
+
+/// Base attacks-per-second for an equipped weapon.
+///
+/// The record's `characterBaseAttackSpeed` offset is a *fractional factor on
+/// the 1.5 baseline*, not a raw APS addition: sheet APS =
+/// `1.5 * (tag_factor + offset)`. VALIDATED against the in-game sheet:
+///   - Fast offset -0.04 -> 1.5 * 0.96 = 1.44
+///   - Average offset -0.10 -> 1.5 * 0.90 = 1.35
+///   - Slow offset -0.14 -> 1.5 * 0.86 = 1.29
+///   - VerySlow offset -0.16 -> 1.5 * 0.78 = 1.17
+pub fn weapon_aps(tag: Option<&str>, offset: f32) -> f32 {
+    tag.map(base_aps).unwrap_or(1.5) + 1.5 * offset
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weapon_aps_offset_is_fractional_factor_on_baseline() {
+        // Validated measurements (see weapon_aps doc).
+        let cases: [(&str, f32, f32); 4] = [
+            ("tagAttackSpeedFast", -0.04, 1.44),
+            ("tagAttackSpeedAverage", -0.10, 1.35),
+            ("tagAttackSpeedSlow", -0.14, 1.29),
+            ("tagAttackSpeedVerySlow", -0.16, 1.17),
+        ];
+        for (tag, offset, expected) in cases {
+            assert!(
+                (weapon_aps(Some(tag), offset) - expected).abs() < 1e-6,
+                "{tag} offset {offset}: got {}, want {}",
+                weapon_aps(Some(tag), offset),
+                expected
+            );
+        }
+        // No weapon / no tag: bare 1.5 baseline.
+        assert!((weapon_aps(None, 0.0) - 1.5).abs() < 1e-6);
+        // A positive offset must scale the baseline too, not be added raw.
+        assert!((weapon_aps(None, 0.05) - 1.5 * 1.05).abs() < 1e-6);
+    }
+
+    #[test]
+    fn target_profile_from_resists_uses_zero_defense() {
+        let resists = [10.0; N_TYPES];
+        let t = TargetProfile::from_resists(&resists);
+        assert_eq!(t.resists, resists);
+        assert_eq!(t.da, 0.0);
+        assert_eq!(t.armor, 0.0);
+        assert_eq!(t.absorption, 0.0);
+        let d = TargetProfile::default();
+        assert_eq!(d, TargetProfile::from_resists(&[0.0; N_TYPES]));
+    }
+
+    #[test]
+    fn crit_chance_uses_oa_against_target_da() {
+        // OA == target DA -> 90 PTH: one critical roll-weight out of 100.
+        assert!((crit_chance(1500.0, 1500.0) - 0.01).abs() < 1e-6);
+        // OA above target DA -> positive crit chance.
+        let c = crit_chance(1500.0, 1400.0);
+        assert!(c > 0.01 && c < 1.0);
+        // Large OA gaps can make crits more than 50% reliable.
+        assert!(crit_chance(5000.0, 0.0) > 0.5);
+        // OA far below target DA -> no crit chance.
+        assert!((crit_chance(0.0, 5000.0) - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn crit_mult_scales_with_crit_damage() {
+        let base = crit_mult(1500.0, 1400.0, 0.0);
+        let boosted = crit_mult(1500.0, 1400.0, 50.0);
+        assert!(boosted > base);
+        assert!(crit_mult(1500.0, 1500.0, 100.0) > crit_mult(1500.0, 1500.0, 0.0));
+    }
+
+    #[test]
+    fn expected_hit_multiplier_follows_pth_tiers() {
+        // Equal OA/DA gives exactly 90 PTH: 89 normal weights and one 1.1x
+        // critical weight out of 100.
+        assert!((pth(1500.0, 1500.0) - 90.0).abs() < 1e-6);
+        assert!((crit_mult(1500.0, 1500.0, 0.0) - 0.901).abs() < 1e-6);
+    }
+
+    #[test]
+    fn resistance_reduction_can_drive_resistance_negative() {
+        assert!((effective_resist(20.0, 0.0, 35.0) + 0.15).abs() < 1e-6);
+        assert!((effective_resist(100.0, 0.0, 0.0) - 0.8).abs() < 1e-6);
+    }
+
+    #[test]
+    fn armor_absorption_applies_to_the_covered_part_of_the_hit() {
+        assert!((armor_factor(1_000.0, 0.7, 500.0) - 0.3).abs() < 1e-6);
+        assert!((armor_factor(1_000.0, 0.7, 1_000.0) - 0.3).abs() < 1e-6);
+        assert!((armor_factor(1_000.0, 0.7, 1_400.0) - 0.5).abs() < 1e-6);
+        assert_eq!(armor_factor(1_000.0, 0.7, 0.0), 1.0);
+    }
+}

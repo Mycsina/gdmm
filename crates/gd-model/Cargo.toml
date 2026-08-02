@@ -1,0 +1,10 @@
+[package]
+name = "gd-model"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gd-data = { path = "../gd-data" }
+rand = "0.8"
+rayon = "1.10"
+anyhow = { workspace = true }
