@@ -768,7 +768,8 @@ impl<'a> Evaluator<'a> {
                 continue;
             }
             if let Some(m) = self.find_skill(mod_path) {
-                stats.extend_from_slice(self.skill_at(m, *pts));
+                let level = (*pts + self.gear_skill_bonus(build, mod_path)).min(m.ultimate);
+                stats.extend_from_slice(self.skill_at(m, level));
                 skill_conversions.extend(m.conversions.iter().copied());
             }
         }
@@ -1003,11 +1004,11 @@ impl<'a> Evaluator<'a> {
             .map(|(_, v)| *v)
             .unwrap_or(0.0);
         let rate = if is_weapon_skill {
-            base_aps * (1.0 + sheet.attack_speed_pct / 100.0)
+            base_aps * sheet.attack_speed_pct / 100.0
         } else if cooldown > 0.0 {
             1.0 / cooldown
         } else {
-            1.0 * (1.0 + sheet.cast_speed_pct / 100.0)
+            sheet.cast_speed_pct / 100.0
         };
 
         // Outgoing crit roll: character OA against the target's DA, never the
@@ -1418,6 +1419,98 @@ mod tests {
             .insert(Slot::Head, "component".to_string());
 
         assert_eq!(ev.gear_skill_bonus(&build, skill), 10);
+    }
+
+    #[test]
+    fn main_skill_damage_uses_gear_bonus_on_modifier_level() {
+        let mut vocab = StatVocab::new();
+        let fire_min = vocab.intern("offensiveFireMin");
+        let fire_max = vocab.intern("offensiveFireMax");
+        let lightning_min = vocab.intern("offensiveLightningMin");
+        let lightning_max = vocab.intern("offensiveLightningMax");
+        let main_path = "records/skills/main.dbr";
+        let modifier_path = "records/skills/modifier.dbr";
+        let main = Skill {
+            path: main_path.to_string(),
+            type_name: "Skill_Targeted".to_string(),
+            name: "Main".to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: vec![modifier_path.to_string()],
+            conversions: Vec::new(),
+            level_stats: vec![vec![(fire_min, 100.0), (fire_max, 100.0)]],
+            pet_debuff: None,
+            name_tag: None,
+        };
+        let modifier = Skill {
+            path: modifier_path.to_string(),
+            type_name: "Skill_Modifier".to_string(),
+            name: "Modifier".to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 2,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![
+                vec![(lightning_min, 10.0), (lightning_max, 10.0)],
+                vec![(lightning_min, 100.0), (lightning_max, 100.0)],
+            ],
+            pet_debuff: None,
+            name_tag: None,
+        };
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main, modifier],
+        }];
+        let sets = HashMap::new();
+        let mut items = empty_items();
+        let mut helm = item("modifier-helm", Slot::Head, vec![]);
+        helm.skill_bonuses.push((modifier_path.to_string(), 1));
+        items.items.push(helm);
+        items.by_path.insert("modifier-helm".to_string(), 0);
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let main = ev.find_skill(main_path).unwrap();
+        let target = TargetProfile::from_resists(&[0.0; N_TYPES]);
+        let base = vec![0.0; vocab.len()];
+        let sheet = Sheet {
+            oa: 2_000.0,
+            attack_speed_pct: 100.0,
+            ..Sheet::default()
+        };
+        let mut build = Build::default();
+        build.skills.points.insert(main_path.to_string(), 1);
+        build.skills.points.insert(modifier_path.to_string(), 1);
+
+        let score = |build: &Build| {
+            ev.main_skill_dps(
+                &base,
+                &sheet,
+                build,
+                main,
+                DpsContext {
+                    target: &target,
+                    include_set_bonuses: false,
+                    external_pct: &[0.0; N_TYPES],
+                },
+            )
+        };
+        let without_bonus = score(&build);
+        build
+            .gear
+            .items
+            .insert(Slot::Head, "modifier-helm".to_string());
+        let with_bonus = score(&build);
+
+        assert_eq!(without_bonus.0.1[damage::LIGHTNING as usize], 10.0);
+        assert_eq!(with_bonus.0.1[damage::LIGHTNING as usize], 100.0);
+        assert!(with_bonus.0.0 > without_bonus.0.0);
     }
 
     #[test]

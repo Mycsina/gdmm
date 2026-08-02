@@ -642,27 +642,12 @@ impl<'a> SearchEngine<'a> {
         build.gear.augment.remove(&slot);
         build.gear.component.remove(&slot);
         let cfg = self.char_config(build);
-        let mut base = vec![0.0; self.ev.vocab.len()];
-        charsheet::fold_character(&mut base, self.ev.vocab, &cfg);
-        self.ev.fold_skills(&mut base, build);
-        self.ev.fold_devotions(&mut base, build);
-        self.ev.fold_gear(&mut base, build);
-        // Set stat tiers fold once so augment/component selection scores the
-        // same bonuses the beam (and the final full evaluation) see.
-        self.ev.fold_sets(&mut base, build);
 
-        let mut best_f = f32::MIN;
+        let mut best_rank: Option<RankKey> = None;
         let mut best: (Option<usize>, Option<usize>) = (None, None);
         for (aug, comp) in addon_candidates(&aug_pool, &comp_pool) {
             if Instant::now() >= deadline {
                 break;
-            }
-            let mut b = base.clone();
-            if let Some(a) = aug.and_then(|i| self.ev.items.augments.get(i)) {
-                self.ev.fold_slot_stats(&mut b, &a.stats, slot);
-            }
-            if let Some(c) = comp.and_then(|i| self.ev.items.components.get(i)) {
-                self.ev.fold_slot_stats(&mut b, &c.stats, slot);
             }
             let mut cand = build.clone();
             if let Some(path) = aug
@@ -678,12 +663,21 @@ impl<'a> SearchEngine<'a> {
                 cand.gear.component.insert(slot, path);
             }
             *evals += 1;
-            let result = self
-                .ev
-                .score_target_with_sets(&b, &cand, &self.target(), &[0.0; N_TYPES]);
-            let f = self.fitness(&result);
-            if f > best_f {
-                best_f = f;
+            // Addons can carry more than raw sheet stats: they can grant
+            // skill levels and conversions.  Re-run the full evaluator so a
+            // candidate's +skill bonus changes every affected passive/buff
+            // and the main skill itself before it is ranked.  The old fast
+            // path folded only `stats`, making such addons invisible here
+            // even though the final evaluator understood them.
+            let result = self.ev.evaluate_target(
+                &cand,
+                self.cfg.main_skill.as_deref(),
+                &self.target(),
+                &cfg,
+            );
+            let rank = self.rank(&result);
+            if best_rank.is_none_or(|current| rank > current) {
+                best_rank = Some(rank);
                 best = (aug, comp);
             }
         }
@@ -1512,6 +1506,163 @@ mod tests {
         assert!(cands.contains(&(None, Some(9))));
         assert!(cands.contains(&(Some(3), Some(9))));
         assert!(cands.contains(&(Some(7), Some(9))));
+    }
+
+    #[test]
+    fn addon_search_scores_granted_skill_levels() {
+        let mut vocab = StatVocab::new();
+        let flat_min = vocab.intern("offensivePhysicalMin");
+        let flat_max = vocab.intern("offensivePhysicalMax");
+        let skill = Skill {
+            path: "main".to_string(),
+            type_name: "Skill_Targeted".to_string(),
+            name: "Main".to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 2,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![
+                vec![(flat_min, 100.0), (flat_max, 100.0)],
+                vec![(flat_min, 1_000.0), (flat_max, 1_000.0)],
+            ],
+            pet_debuff: None,
+            name_tag: None,
+        };
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Damage".to_string(),
+                mastery: empty_skill(),
+                skills: vec![skill],
+            },
+            ClassTree {
+                id: 1,
+                name: "Support".to_string(),
+                mastery: empty_skill(),
+                skills: vec![],
+            },
+        ];
+        let sets = HashMap::new();
+        let mut db = db_with(vec![gear_item("head", Slot::Head, false)], sets);
+        let plain = addon("plain", vec![("head", true)]);
+        let mut skilled = addon("skilled", vec![("head", true)]);
+        skilled.skill_bonuses.push(("main".to_string(), 1));
+        db.augments = vec![plain, skilled];
+
+        let mut constraints = BuildConstraints::ultimate();
+        constraints.min_resists = [0.0; N_TYPES];
+        let cfg = SearchConfig {
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            constraints,
+            ..Default::default()
+        };
+        let mut engine = SearchEngine::new(evaluator(&trees, &vocab, &db.sets, &db), cfg);
+        let mut build = Build {
+            level: 100,
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        build.skills.points.insert("main".to_string(), 1);
+        build.gear.items.insert(Slot::Head, "head".to_string());
+
+        let mut evals = 0;
+        engine.pick_addons(
+            Slot::Head,
+            &[0, 1],
+            &[],
+            &mut build,
+            &mut evals,
+            Instant::now() + Duration::from_secs(1),
+        );
+
+        assert_eq!(
+            build.gear.augment.get(&Slot::Head).map(String::as_str),
+            Some("skilled")
+        );
+    }
+
+    #[test]
+    fn addon_search_uses_constraint_first_rank_not_damage_alone() {
+        let mut vocab = StatVocab::new();
+        let fire_resist = vocab.intern("defensiveFire");
+        let physical_pct = vocab.intern("offensivePhysicalModifier");
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Damage".to_string(),
+                mastery: empty_skill(),
+                skills: vec![main_skill(&mut vocab)],
+            },
+            ClassTree {
+                id: 1,
+                name: "Support".to_string(),
+                mastery: empty_skill(),
+                skills: vec![],
+            },
+        ];
+        let sets = HashMap::new();
+        let mut db = db_with(vec![gear_item("head", Slot::Head, false)], sets);
+        let mut glass_cannon = addon("glass-cannon", vec![("head", true)]);
+        glass_cannon.stats.push((physical_pct, 10_000.0));
+        let mut viable = addon("viable", vec![("head", true)]);
+        viable.stats.push((fire_resist, 80.0));
+        db.augments = vec![glass_cannon, viable];
+
+        let mut constraints = BuildConstraints::ultimate();
+        constraints.difficulty = crate::quality::Difficulty::Normal;
+        constraints.min_resists = [0.0; N_TYPES];
+        constraints.min_resists[damage::FIRE as usize] = 80.0;
+        let cfg = SearchConfig {
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            constraints,
+            ..Default::default()
+        };
+        let mut engine = SearchEngine::new(evaluator(&trees, &vocab, &db.sets, &db), cfg);
+        let mut build = Build {
+            level: 100,
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        build.skills.points.insert("main".to_string(), 1);
+        build.gear.items.insert(Slot::Head, "head".to_string());
+
+        let mut glass_build = build.clone();
+        glass_build
+            .gear
+            .augment
+            .insert(Slot::Head, "glass-cannon".to_string());
+        let mut viable_build = build.clone();
+        viable_build
+            .gear
+            .augment
+            .insert(Slot::Head, "viable".to_string());
+        let glass_result = engine.eval(&glass_build);
+        let viable_result = engine.eval(&viable_build);
+        assert!(glass_result.dps > viable_result.dps);
+        assert!(!engine.cfg.constraints.evaluate(&glass_result).feasible);
+        assert!(engine.cfg.constraints.evaluate(&viable_result).feasible);
+
+        let mut evals = 0;
+        engine.pick_addons(
+            Slot::Head,
+            &[0, 1],
+            &[],
+            &mut build,
+            &mut evals,
+            Instant::now() + Duration::from_secs(1),
+        );
+
+        assert_eq!(
+            build.gear.augment.get(&Slot::Head).map(String::as_str),
+            Some("viable")
+        );
     }
 
     #[test]

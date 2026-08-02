@@ -143,8 +143,8 @@ cargo run -- search 1 4 --skill cadence
 cargo run -- search soldier nightblade --skill cadence --seconds 30 --top 5 \
   --save best.json
 
-# Ultimate-ready constraints, target resists, and a seeded run
-cargo run -- search 1 4 --skill cadence --difficulty ultimate \
+# Ascendant-ready constraints, target resists, and a seeded run
+cargo run -- search 1 4 --skill cadence --difficulty ascendant \
   --min-resist 80 --min-overcap 20 --min-life 12000 --min-da 2800 \
   --enemy-resists 30,30,30,30,30,30,30,30,30,30 --seed 7
 ```
@@ -157,8 +157,9 @@ percents, default all `0`), `--top <N>` (builds reported, default `3`),
 best build as a JSON spec), `--enemy-da <N>`, `--enemy-armor <N>`, and
 `--enemy-absorption <N>`.
 
-Build constraints are configured with `--difficulty normal|elite|ultimate`
-(default `ultimate`), `--min-resist <N>` (default `80`), `--min-overcap <N>`,
+Build constraints are configured with
+`--difficulty normal|elite|ultimate|ascendant` (default `ascendant`),
+`--min-resist <N>` (default `80`), `--min-overcap <N>`,
 `--min-life <N>`, `--min-da <N>`, `--min-armor <N>`,
 `--min-absorption <N>`, and `--max-energy-deficit <N>`. Life, DA, armor,
 absorption, overcap, and sustain default to disabled (`0`, or unset for energy)
@@ -178,6 +179,9 @@ Difficulty penalties are applied before checking resistance feasibility. In
 the current game data, Ultimate applies -50 to fire/cold/lightning/poison/
 pierce, -25 to aether/chaos/vitality/bleeding, and no penalty to physical
 resistance. Thus a raw fire resistance of 80 is only 30 effective in Ultimate.
+Ascendant mode retains these Ultimate player-resistance penalties; its enemy
+scaling and encounter modifiers are not represented by the difficulty enum and
+must be handled by the target profile and explicit build constraints.
 
 ## Optimization progression
 

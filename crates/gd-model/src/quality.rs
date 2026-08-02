@@ -13,6 +13,10 @@ pub enum Difficulty {
     Normal,
     Elite,
     Ultimate,
+    /// Fangs of Asterkarn's Ascendant mode. For resistance feasibility it uses
+    /// the same player penalties as Ultimate. Enemy scaling and Ascendant
+    /// modifiers are separate from this resistance-only difficulty model.
+    Ascendant,
 }
 
 impl Difficulty {
@@ -36,7 +40,7 @@ impl Difficulty {
                     out[t as usize] = -25.0;
                 }
             }
-            Self::Ultimate => {
+            Self::Ultimate | Self::Ascendant => {
                 for t in [
                     damage::PIERCE,
                     damage::FIRE,
@@ -94,6 +98,16 @@ impl BuildConstraints {
             min_armor: 0.0,
             min_absorption: 0.0,
             max_energy_deficit_per_second: None,
+        }
+    }
+
+    /// Current optimizer baseline: Ascendant mode's player resistance
+    /// penalties, with all other survivability requirements supplied by the
+    /// caller for the target encounter.
+    pub fn ascendant() -> Self {
+        Self {
+            difficulty: Difficulty::Ascendant,
+            ..Self::ultimate()
         }
     }
 
@@ -189,7 +203,7 @@ impl BuildConstraints {
 
 impl Default for BuildConstraints {
     fn default() -> Self {
-        Self::ultimate()
+        Self::ascendant()
     }
 }
 
@@ -251,6 +265,18 @@ mod tests {
         ] {
             assert_eq!(p[t as usize], -25.0);
         }
+    }
+
+    #[test]
+    fn ascendant_retains_ultimate_player_resistance_penalties() {
+        assert_eq!(
+            Difficulty::Ascendant.resistance_adjustment(),
+            Difficulty::Ultimate.resistance_adjustment()
+        );
+        assert_eq!(
+            BuildConstraints::default().difficulty,
+            Difficulty::Ascendant
+        );
     }
 
     #[test]

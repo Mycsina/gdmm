@@ -52,6 +52,18 @@ Correctness progression in this working checkpoint:
     and augments. Their skill bonuses now participate in effective skill level,
     and affix conversions are included alongside base-item and socketed-addon
     conversions during evaluation.
+14. Corrected sheet attack/cast speed representation to include the displayed
+    100% baseline while preserving the same effective attack/cast rates in the
+    damage pipeline. This makes a +55% attack-speed build report 155%, matching
+    the in-game panel, rather than the internal bonus-only 55%.
+15. Made augment/component selection use full evaluation and the same
+    feasibility-first lexicographic rank as gear and final results. Addon-granted
+    skill levels and conversions now affect selection, and a feasible defensive
+    addon always outranks a higher-DPS addon that violates constraints.
+16. Applied gear-granted levels to main-skill modifier nodes in the explicit
+    damage path. Previously the general stat fold used the effective modifier
+    level while main-skill DPS reread the hard-point level, producing internally
+    inconsistent modifier damage.
 
 First real acceptance character:
 
@@ -66,6 +78,26 @@ First real acceptance character:
   those allocations consume all 109 available points.
 - It spends 247 of the available 250 skill points and reports 3 unspent,
   independently confirming the corrected skill budget.
+- The in-game acceptance capture was taken in **Ascendant** difficulty. The
+  player reports that Ascendant uses the same player resistance penalty as
+  Ultimate; until a distinct installed Ascendant adjustment record is found,
+  the optimizer models Ascendant with the Ultimate resistance adjustment and
+  labels that equivalence explicitly. This does not imply that enemy health,
+  damage, DA, armor, or encounter behavior are equivalent.
+- Captured sheet targets (permanent/toggled build state, no armor tooltip):
+  physique 904, cunning 514, spirit 1184, life 12119, energy 6118, OA 2909,
+  DA 2455, displayed armor 1779, attack speed 155%, cast speed 178%, critical
+  damage +7%, run speed 145%, health regeneration 1454.44, energy regeneration
+  113.41, cooldown reduction 28%, skill energy cost -5%, and sheet DPS 160642.
+  Primary effective resistances are 80/80/80/80/80/80/83/80/80 for
+  fire/cold/lightning/poison/pierce/bleeding/vitality/aether/chaos; physical
+  resistance is 17%.
+- Armor validation is currently **assumption-backed, not acceptance-validated**:
+  the armor tooltip could not be captured. The model continues to use the
+  installed/default 70% base absorption, multiplicative absorption modifiers,
+  and the documented hit-region weights 15/15/26/12/20/12 with belt armor
+  applied globally. The displayed total 1779 can be compared, but absorption
+  and individual regions must not be reported as exact parity until measured.
 - Next validation step: import/map the Grim Tools IDs to local record paths,
   evaluate the build, and compare the resulting sheet with Grim Tools and the
   in-game character panel. Record every mismatch and its resolved game rule.
@@ -73,18 +105,28 @@ First real acceptance character:
 Remaining correctness stages:
 
 1. Grim Tools/build-save import and a checked-in normalized acceptance fixture.
+   Grim Tools aliases must be mapped using record identity tags plus icon,
+   level, and type disambiguation; name-only mapping is not sufficient.
 2. Boss/threat profiles so life, DA, armor, absorption, healing, and incoming
    damage can be constrained from a named encounter rather than manual generic
    thresholds.
 3. Exact prefix/suffix reachability through the game's randomizer-table graph,
    plus search over legal affix pairs. The evaluator folds affixes, but the
    optimizer must not invent impossible item/affix combinations.
-4. Devotion affinity/path legality and remaining equipment unicity/dual-wield
-   rules.
+4. Exact selected-star devotion representation/import, affinity/path legality,
+   and remaining equipment unicity/dual-wield rules. The acceptance build has
+   55 selected devotion stars; treating every touched constellation as complete
+   would add stats the character did not select.
 5. Proc, buff uptime, cooldown, sustain, crowd-control resistance, circuit
    breaker, healing, and other mechanics needed for encounter-grade scoring.
 6. Deterministic regression comparisons against the acceptance character and
    additional archetypes before throughput optimization.
+7. Relic completion bonuses. The acceptance relic links through a completion
+   bonus table with ten legal randomizer leaves, but `GearChoice` does not yet
+   represent the selected leaf. Correct support must retain those leaves,
+   resolve the relic's reachable table graph, validate membership, and fold the
+   selected leaf's stats/skill bonuses/conversions. The Grim Tools `bta195`
+   alias must be identity/stat-matched rather than guessed by table position.
 
 The performance progression and required benchmark measurements are documented
 in the README's **Optimization progression** section.
@@ -104,7 +146,13 @@ requested search budget 5 seconds, top 1, installed base + GDX1-3 data.
   bytes; peak memory footprint 2,468,006,408 bytes. The wall-clock search
   budget is now honored to one in-flight work chunk rather than overrunning by
   an entire phase.
-- Result was constraint-feasible under the default Ultimate resistance profile,
+- After correctness-complete addon evaluation and Ascendant defaulting:
+  136,693 evaluations; search-reported elapsed time 5.0 seconds; process wall
+  time 6.76 seconds (including model load); maximum resident set size
+  2,799,452,160 bytes; peak memory footprint 2,545,895,944 bytes. Full addon
+  evaluation costs about 4.7% of evaluations in this fixture, while preserving
+  the requested deadline and essentially unchanged peak RSS.
+- Result was constraint-feasible under the default Ascendant resistance profile,
   but this short run is a runtime smoke test rather than a build-quality
   baseline. Repeat after deadline enforcement and after acceptance-fixture
   import before treating evaluations/second as comparable.

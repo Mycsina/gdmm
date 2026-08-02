@@ -2,7 +2,7 @@
 //! CrossOver bottle. Skipped (with a note) when the game is not installed.
 //!
 //! Exact counts pin the currently installed game version
-//! (v1.2.1.x, includes Fangs of Asterkarn = gdx3). If the game updates,
+//! (v1.3.0.0, includes Fangs of Asterkarn = gdx3). If the game updates,
 //! re-extract and refresh these numbers deliberately.
 
 use std::path::PathBuf;
@@ -34,10 +34,10 @@ fn parses_all_databases() {
         return;
     };
     let cases = [
-        ("database/database.arz", 34_114, 82_688),
-        ("gdx1/database/GDX1.arz", 18_447, 57_204),
-        ("gdx2/database/GDX2.arz", 16_451, 56_686),
-        ("gdx3/database/GDX3.arz", 24_179, 70_278),
+        ("database/database.arz", 34_117, 82_700),
+        ("gdx1/database/GDX1.arz", 18_449, 57_206),
+        ("gdx2/database/GDX2.arz", 16_454, 56_690),
+        ("gdx3/database/GDX3.arz", 24_283, 70_543),
     ];
     for (rel, records, strings) in cases {
         let (db, ms) = parse_arz(&game, rel);

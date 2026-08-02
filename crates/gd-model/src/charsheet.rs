@@ -38,6 +38,10 @@ pub const ATTRIBUTE_PER_POINT: f32 = 8.0;
 /// Maximum permanent rewards currently available from quests.
 pub const QUEST_SKILL_POINTS: u32 = 13;
 pub const QUEST_ATTRIBUTE_POINTS: u32 = 10;
+/// Character-sheet attack and cast speed are displayed relative to a 100%
+/// baseline. The underlying `*Modifier` fields contain only the bonus (or
+/// penalty), so sheet values add this baseline after folding all sources.
+pub const BASE_SPEED_PERCENT: f32 = 100.0;
 
 /// Skill points granted by level-ups. `playerlevels.dbr` grants 3 per level
 /// for levels 2-50, 2 per level for 51-90, and 1 per level for 91-100.
@@ -330,10 +334,11 @@ pub fn compute_sheet_refs(base: &[f32], r: &SheetRefs) -> Sheet {
         absorption,
         resists,
         max_resists,
-        attack_speed_pct: gv(base, r.atk_speed)
+        attack_speed_pct: BASE_SPEED_PERCENT
+            + gv(base, r.atk_speed)
             + gv(base, r.total_speed)
             + gv(base, r.atk_speed_flat),
-        cast_speed_pct: gv(base, r.cast_speed) + gv(base, r.total_speed),
+        cast_speed_pct: BASE_SPEED_PERCENT + gv(base, r.cast_speed) + gv(base, r.total_speed),
         crit_damage_pct,
         pth,
         crit_chance,
@@ -474,6 +479,10 @@ mod tests {
         set("offensiveCritDamageModifier", 30.0);
         set("defensiveElementalResistance", 12.0);
         set("defensiveAllResistance", 8.0);
+        set("characterAttackSpeedModifier", 35.0);
+        set("characterTotalSpeedModifier", 5.0);
+        set("characterAttackSpeed", 2.0);
+        set("characterSpellCastSpeedModifier", 23.0);
         for t in 0..N_TYPES {
             let tn = damage::field_name(t as u8);
             set(&format!("defensive{tn}"), 5.0);
@@ -493,6 +502,8 @@ mod tests {
         assert_eq!(a.max_resists, b.max_resists);
         assert_eq!(a.attack_speed_pct, b.attack_speed_pct);
         assert_eq!(a.cast_speed_pct, b.cast_speed_pct);
+        assert_eq!(b.attack_speed_pct, 142.0);
+        assert_eq!(b.cast_speed_pct, 128.0);
         assert_eq!(a.crit_chance, b.crit_chance);
         assert_eq!(a.crit_mult, b.crit_mult);
         assert_eq!(a.pth, b.pth);

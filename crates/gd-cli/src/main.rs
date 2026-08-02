@@ -109,7 +109,7 @@ enum Command {
         #[arg(long, default_value_t = 0.0)]
         enemy_absorption: f32,
         /// Difficulty used for player resistance penalties.
-        #[arg(long, default_value = "ultimate")]
+        #[arg(long, default_value = "ascendant")]
         difficulty: String,
         /// Minimum effective value for each non-physical primary resistance.
         #[arg(long, default_value_t = 80.0)]
@@ -632,9 +632,10 @@ fn search(
         "normal" => gd_model::quality::Difficulty::Normal,
         "elite" => gd_model::quality::Difficulty::Elite,
         "ultimate" => gd_model::quality::Difficulty::Ultimate,
-        _ => bail!("difficulty must be normal, elite, or ultimate"),
+        "ascendant" => gd_model::quality::Difficulty::Ascendant,
+        _ => bail!("difficulty must be normal, elite, ultimate, or ascendant"),
     };
-    let mut constraints = gd_model::quality::BuildConstraints::ultimate();
+    let mut constraints = gd_model::quality::BuildConstraints::ascendant();
     constraints.difficulty = difficulty;
     constraints.min_resists = [0.0; gd_model::damage::N_TYPES];
     constraints.min_overcap = [0.0; gd_model::damage::N_TYPES];
@@ -1131,7 +1132,7 @@ fn tooltip(
             gd_model::damage::crit_mult(res.sheet.oa, target.da, res.sheet.crit_damage_pct);
         let per_hit = res.dps / (crit_mult * res.rate);
         let rate = if weapon_path.is_none() {
-            aps * (1.0 + res.sheet.attack_speed_pct / 100.0)
+            aps * res.sheet.attack_speed_pct / 100.0
         } else {
             res.rate
         };
@@ -1729,6 +1730,27 @@ mod tests {
             tags,
             duplicate_paths: 0,
             parse_errors: 0,
+        }
+    }
+
+    #[test]
+    fn search_defaults_to_ascendant_and_accepts_it_explicitly() {
+        for args in [
+            vec!["gdmm", "search", "demo", "arcanist"],
+            vec![
+                "gdmm",
+                "search",
+                "demo",
+                "arcanist",
+                "--difficulty",
+                "ascendant",
+            ],
+        ] {
+            let cli = Cli::try_parse_from(args).unwrap();
+            let Command::Search { difficulty, .. } = cli.cmd else {
+                panic!("expected search command");
+            };
+            assert_eq!(difficulty, "ascendant");
         }
     }
 
