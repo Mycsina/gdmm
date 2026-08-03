@@ -3,6 +3,7 @@
 //! iterated coordinate descent with restarts.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use rand::rngs::StdRng;
@@ -19,8 +20,43 @@ use crate::validation::BuildValidator;
 
 use super::build::{Build, BuildResult, Evaluator};
 
+/// Baseline sheet/dps values the `Balanced` objective normalizes against.
+/// The natural choice is the player's own build, so the combined score is
+/// "how much better is this build than mine" — 1.0 means equal, >1 better.
+#[derive(Debug, Clone, Copy)]
+pub struct Baseline {
+    pub dps: f32,
+    pub life: f32,
+    pub da: f32,
+    pub armor: f32,
+    pub absorption: f32,
+}
+
+impl Default for Baseline {
+    fn default() -> Self {
+        // Model-side values of the acceptance build (the user's Sorcerer).
+        Self {
+            dps: 107_931.0,
+            life: 12_006.0,
+            da: 2_446.0,
+            armor: 1_779.0,
+            absorption: 78.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 pub enum Objective {
     Dps,
+    /// Weighted product of the DPS ratio and the survivability ratio, both
+    /// normalized against the `SearchConfig::baseline` build. Equal to the
+    /// geometric mean when both weights are 1. The survival ratio is the
+    /// geometric mean of the life, DA, and effective-armor (armor x
+    /// absorption) ratios.
+    Balanced {
+        dps_weight: f32,
+        survival_weight: f32,
+    },
 }
 
 pub struct SearchConfig {
@@ -28,6 +64,8 @@ pub struct SearchConfig {
     /// Path of the main skill (damage source).
     pub main_skill: Option<String>,
     pub objective: Objective,
+    /// Baseline used by the `Balanced` objective (ignored otherwise).
+    pub baseline: Baseline,
     /// Build viability requirements. The damage objective is considered only
     /// after these constraints are satisfied.
     pub constraints: BuildConstraints,
@@ -48,6 +86,7 @@ impl Default for SearchConfig {
             classes: [1, 2],
             main_skill: None,
             objective: Objective::Dps,
+            baseline: Baseline::default(),
             constraints: BuildConstraints::default(),
             level: 100,
             enemy_resist: [0.0; N_TYPES],
@@ -66,6 +105,88 @@ pub struct SearchEngine<'a> {
     pub ev: Evaluator<'a>,
     pub cfg: SearchConfig,
     pub rng: StdRng,
+    /// Per-vocab-id weights for the cheap gear pre-score. Each item's score
+    /// is a weighted stat sum approximating its value to the sheet/DPS; the
+    /// per-slot pools are truncated to the top-K before the expensive exact
+    /// evaluation. Set members, conversions, and main-skill bonuses are
+    /// exempt and always survive.
+    approx_weights: Vec<f32>,
+    /// Paths of set members whose set has a meaningful tier bonus (any tier
+    /// beyond the first with stats/conversions/skill bonuses). Only these
+    /// members are exempt from the pre-score: completing such a set can win
+    /// even when its pieces are individually weak. Members of sets with no
+    /// tier bonus are scored like any item.
+    set_members: std::collections::HashSet<String>,
+}
+
+/// Approximate per-point weight of a vocab-named stat in the cheap gear
+/// pre-score. Coarse but stable: a strong flat/% bonus, life, resists, DA,
+/// CDR, or +speed always outranks weak filler. `0.0` means "no value in the
+/// pre-score" (such stats neither help nor hurt survival of the top-K).
+fn approx_stat_weight(name: &str) -> f32 {
+    if name.is_empty() {
+        return 0.0;
+    }
+    // Flat damage: offensive{Type}Min/Max for any type.
+    if let Some(rest) = name.strip_prefix("offensive")
+        && (rest.ends_with("Min") || rest.ends_with("Max"))
+    {
+        return 1.0;
+    }
+    // Weapon base damage (offensivePhysical) feeds only the small
+    // weapon-damage portion of the hit; keep a token weight so strong
+    // weapons still surface.
+    if name == "offensivePhysical" {
+        return 0.05;
+    }
+    if name.ends_with("Modifier") {
+        if name.starts_with("offensive") {
+            return match name {
+                "offensiveDamageMultModifier" => 2_000.0,
+                "offensiveTotalDamageModifier" => 40.0,
+                "offensiveDamageModifier" => 30.0,
+                "offensiveElementalModifier" => 25.0,
+                "offensiveTotalResistance" => 300.0,
+                _ => 20.0,
+            };
+        }
+        return match name {
+            "characterLifeModifier" => 100.0,
+            "characterLifeRegenModifier" => 100.0,
+            "characterAttackSpeedModifier"
+            | "characterSpellCastSpeedModifier"
+            | "characterTotalSpeedModifier"
+            | "characterRunSpeedModifier" => 300.0,
+            "characterDefensiveAbilityModifier" => 300.0,
+            _ => 0.0,
+        };
+    }
+    match name {
+        "characterLife" | "characterLifeRegen" => 1.0,
+        "characterOffensiveAbility" | "characterDefensiveAbility" => 3.0,
+        "skillCooldownReduction" => 300.0,
+        "skillManaCostReduction" => 100.0,
+        "defensiveAbsorption" => 20.0,
+        "defensiveAllResistance" => 120.0,
+        "defensiveElementalResistance" => 90.0,
+        "defensiveAllMaxResist" => 500.0,
+        _ => {
+            if name.starts_with("defensiveProtection") {
+                // Armor: defensiveProtection (flat) and Modifier (percent).
+                return if name.ends_with("Modifier") {
+                    300.0
+                } else {
+                    0.5
+                };
+            }
+            if name.starts_with("defensive") && !name.ends_with("Modifier") && !name.contains("Max")
+            {
+                // Per-type resists.
+                return 15.0;
+            }
+            0.0
+        }
+    }
 }
 
 /// Per-slot candidate pools.
@@ -89,20 +210,25 @@ pub struct SearchOutcome {
 /// belongs to a set is added (replacing the previous tier, never accumulating).
 type SetCounts = HashMap<String, u32>;
 
+// The beam state carries the expensive maps behind `Arc`: the per-candidate
+// hot loop bumps refcounts instead of cloning HashMaps, and only a candidate
+// that actually changes a map (equips a set piece, gains a skill level)
+// pays the clone (via make_mut). The `Build` is cloned once per kept
+// candidate, not per evaluated item.
 type BeamState = (
     Build,
     Vec<f32>,
-    SetCounts,
-    HashMap<String, u8>,
-    Vec<crate::vocab::SparseStat>,
+    Arc<SetCounts>,
+    Arc<HashMap<String, u8>>,
+    Arc<Vec<crate::vocab::SparseStat>>,
 );
 type ScoredBeamState = (
     RankKey,
     Build,
     Vec<f32>,
-    SetCounts,
-    HashMap<String, u8>,
-    Vec<crate::vocab::SparseStat>,
+    Arc<SetCounts>,
+    Arc<HashMap<String, u8>>,
+    Arc<Vec<crate::vocab::SparseStat>>,
 );
 
 /// Feasibility is lexicographically dominant. For infeasible builds the next
@@ -113,10 +239,28 @@ type RankKey = (u8, f32, f32, f32);
 
 impl<'a> SearchEngine<'a> {
     pub fn new(ev: Evaluator<'a>, cfg: SearchConfig) -> Self {
+        let approx_weights = (0..ev.vocab.len())
+            .map(|i| approx_stat_weight(ev.vocab.name(i as u16)))
+            .collect();
+        let mut set_members = std::collections::HashSet::new();
+        for set in ev.sets.values() {
+            let interesting = set.stats.iter().skip(1).any(|tier| !tier.is_empty())
+                || set.conversions.iter().skip(1).any(|c| *c != (0, 0, 0.0))
+                || set
+                    .skill_bonuses
+                    .iter()
+                    .skip(1)
+                    .any(|tier| !tier.is_empty());
+            if interesting {
+                set_members.extend(set.members.iter().cloned());
+            }
+        }
         Self {
             ev,
             cfg,
             rng: StdRng::seed_from_u64(0),
+            approx_weights,
+            set_members,
         }
     }
 
@@ -133,10 +277,29 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
+    /// Survivability ratio vs the baseline: geometric mean of the life,
+    /// DA, and effective-armor (armor x absorption) ratios.
+    pub fn survival_ratio(&self, result: &BuildResult) -> f32 {
+        let b = self.cfg.baseline;
+        let armor_eff = result.sheet.armor * (result.sheet.absorption / 100.0);
+        let base_armor_eff = b.armor * (b.absorption / 100.0);
+        let life_r = result.sheet.life / b.life;
+        let da_r = result.sheet.da / b.da;
+        let armor_r = armor_eff / base_armor_eff;
+        (life_r * da_r * armor_r).powf(1.0 / 3.0)
+    }
+
     /// Raw objective value (unconstrained).
     fn objective(&self, result: &BuildResult) -> f32 {
         match self.cfg.objective {
             Objective::Dps => result.dps,
+            Objective::Balanced {
+                dps_weight,
+                survival_weight,
+            } => {
+                let dps_ratio = result.dps / self.cfg.baseline.dps;
+                dps_ratio.powf(dps_weight) * self.survival_ratio(result).powf(survival_weight)
+            }
         }
     }
 
@@ -183,15 +346,33 @@ impl<'a> SearchEngine<'a> {
         let mut top: Vec<(RankKey, Build, BuildResult)> = Vec::new();
 
         let mut restart = 0u32;
+        let debug = std::env::var("GDMM_DEBUG").is_ok();
         while Instant::now() < deadline {
             let mut build = self.random_init(restart);
-            // Iterated coordinate descent with restarts.
+            let pass_start = Instant::now();
+            // Iterated coordinate descent with restarts. Global phases
+            // (skills, devotions, attributes) are cheap while the build has
+            // no gear, and the expensive gear beam refolds everything anyway,
+            // so they run first: each gear pass then works on an already
+            // well-specified build instead of a stat-poor skeleton.
             for pass in 0..3 {
                 if Instant::now() >= deadline {
                     break;
                 }
+                self.skills_sa(&mut build, &mut evals, deadline);
+                if Instant::now() >= deadline {
+                    break;
+                }
+                self.devotions_beam(&mut build, &mut evals, deadline);
+                if Instant::now() >= deadline {
+                    break;
+                }
+                self.attributes_sa(&mut build, &mut evals, deadline);
+                if Instant::now() >= deadline {
+                    break;
+                }
                 self.gear_beam(&mut build, &pools, &mut evals, deadline);
-                if std::env::var("GDMM_DEBUG").is_ok() {
+                if debug {
                     eprintln!(
                         "[search] restart {restart} pass {pass} gear done, evals {evals}, elapsed {:.1}s",
                         start.elapsed().as_secs_f64()
@@ -200,31 +381,20 @@ impl<'a> SearchEngine<'a> {
                 if Instant::now() >= deadline {
                     break;
                 }
-                self.skills_sa(&mut build, &mut evals, deadline);
-                if std::env::var("GDMM_DEBUG").is_ok() {
-                    eprintln!("[search] skills done");
-                }
-                if Instant::now() >= deadline {
-                    break;
-                }
-                self.devotions_beam(&mut build, &mut evals, deadline);
-                if std::env::var("GDMM_DEBUG").is_ok() {
-                    eprintln!("[search] devotions done");
-                }
-                if Instant::now() >= deadline {
-                    break;
-                }
-                self.attributes_sa(&mut build, &mut evals, deadline);
-                if Instant::now() >= deadline {
-                    break;
-                }
                 self.set_repair(&mut build, &pools, items, &mut evals, deadline);
                 if Instant::now() >= deadline {
                     break;
                 }
-                self.gear_beam(&mut build, &pools, &mut evals, deadline);
+                self.spend_remaining(&mut build);
+                if debug {
+                    eprintln!(
+                        "[search] restart {restart} pass {pass} done, pass took {:.1}s",
+                        pass_start.elapsed().as_secs_f64()
+                    );
+                }
             }
             // Final full evaluation.
+            self.spend_remaining(&mut build);
             let cfg = self.char_config(&build);
             let result = self.ev.evaluate_target(
                 &build,
@@ -233,6 +403,15 @@ impl<'a> SearchEngine<'a> {
                 &cfg,
             );
             let r = self.rank(&result);
+            if debug {
+                eprintln!(
+                    "[search] restart {restart} final: dps {:.0}, pts {} sk / {} dev, took {:.1}s",
+                    result.dps,
+                    result.skill_points,
+                    result.devotion_points,
+                    pass_start.elapsed().as_secs_f64()
+                );
+            }
             if !validator.is_valid(&build) {
                 restart += 1;
                 continue;
@@ -349,6 +528,8 @@ impl<'a> SearchEngine<'a> {
     /// included as well.
     fn gear_beam(&mut self, build: &mut Build, pools: &Pools, evals: &mut u64, deadline: Instant) {
         use rayon::prelude::*;
+        let phase_start = Instant::now();
+        let debug = std::env::var("GDMM_DEBUG").is_ok();
         let eval_count = std::sync::atomic::AtomicU64::new(0);
         // Set by the first worker that observes the deadline mid-scan, so the
         // whole per-slot scan stops together instead of only the prefix that
@@ -386,9 +567,9 @@ impl<'a> SearchEngine<'a> {
         let mut beam: Vec<BeamState> = vec![(
             build.clone(),
             base0,
-            HashMap::new(),
-            HashMap::new(),
-            skill_fold.combat_stats,
+            Arc::new(HashMap::new()),
+            Arc::new(HashMap::new()),
+            Arc::new(skill_fold.combat_stats),
         )];
 
         for (slot_idx, slot) in SLOTS.iter().enumerate() {
@@ -399,28 +580,66 @@ impl<'a> SearchEngine<'a> {
             if pool.is_empty() {
                 continue;
             }
+            // Eager pre-filter: keep the top-K cheap-scored items plus
+            // set/conversion/+skill exempts. Cuts pool size before the
+            // expensive exact evaluations.
+            let pool = slot_candidates(self, self.ev.items, pool);
+            if std::env::var("GDMM_DEBUG").is_ok() {
+                let exempts = pool
+                    .iter()
+                    .filter(|&&id| {
+                        let item = &self.ev.items.items[id as usize];
+                        self.set_members.contains(&item.path)
+                            || !item.conversions.is_empty()
+                            || item
+                                .skill_bonuses
+                                .iter()
+                                .any(|(p, _)| self.is_main_skill_or_mod(p))
+                    })
+                    .count();
+                eprintln!(
+                    "[search] slot {slot:?}: raw {} prefiltered {} ({} exempt)",
+                    pools.items[slot_idx].len(),
+                    pool.len(),
+                    exempts
+                );
+            }
             let mut next: Vec<BeamState> = Vec::new();
             let target = self.target();
             let ev = &self.ev;
             let beam_cfg = self.cfg.beam_width;
+            let slot_start = Instant::now();
             let scored_prefixes: Vec<Vec<ScoredBeamState>> = beam
                 .par_iter()
-                .map(|(b, base, counts, folded, ext)| {
+                .enumerate()
+                .map(|(task_idx, (b, base, counts, folded, ext))| {
+                    let task_start = Instant::now();
                     // Per-slot exhaustive scan with the beam prefix fixed.
                     let mut scored: Vec<ScoredBeamState> =
                         Vec::with_capacity(pool.len() + usize::from(*slot == Slot::OffHand));
+                    // One scratch buffer per prefix for the per-candidate
+                    // set-tier fold: the candidate's base is copied into it
+                    // (memcpy, no allocation) instead of cloned per item.
+                    let mut base_work: Vec<f32> = vec![0.0; base.len()];
+                    let mut scratch: Vec<f32> = vec![0.0; base.len()];
+                    // The candidate build is the prefix build with this item
+                    // equipped. It is cloned ONCE per prefix and the gear map
+                    // is swapped in place per item (scoring only reads it);
+                    // kept candidates are cloned when pushed to the state.
+                    let mut cand = b.clone();
                     // A legal two-handed loadout has no offhand. Keep that
                     // state as an explicit candidate instead of dropping the
                     // entire beam prefix when every offhand item is illegal.
                     if *slot == Slot::OffHand {
                         eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let mut score_base = base.clone();
-                        fold_set_tiers(&mut score_base, counts, ev.sets);
-                        let result = ev.score_target_with_sets(&score_base, b, &target, ext);
+                        base_work.copy_from_slice(base);
+                        scratch.copy_from_slice(&base_work);
+                        fold_set_tiers(&mut scratch, counts, ev.sets);
+                        let result = ev.score_target_with_sets(&scratch, b, &target, ext);
                         scored.push((
                             self.rank(&result),
                             b.clone(),
-                            base.clone(),
+                            base_work.clone(),
                             counts.clone(),
                             folded.clone(),
                             ext.clone(),
@@ -443,29 +662,34 @@ impl<'a> SearchEngine<'a> {
                         }
                         // Basic loadout legality: a two-handed main-hand weapon
                         // cannot share the loadout with an offhand item.
-                        let mut gear = b.gear.items.clone();
-                        gear.insert(*slot, item.path.clone());
-                        if !loadout_legal(ev.items, &gear) {
+                        cand.gear.items.insert(*slot, item.path.clone());
+                        if !loadout_legal(ev.items, &cand.gear.items) {
+                            cand.gear.items.remove(slot);
                             continue;
                         }
-                        let mut cand = b.clone();
-                        cand.gear.items = gear;
-                        let mut base_c = base.clone();
-                        ev.fold_slot_stats(&mut base_c, &item.stats, *slot);
+                        // The candidate base (set-free) is built in the
+                        // per-prefix scratch with plain memcpys, so the hot
+                        // loop performs no per-item allocations; kept
+                        // candidates clone the scratch when pushed.
+                        base_work.copy_from_slice(base);
+                        ev.fold_slot_stats(&mut base_work, &item.stats, *slot);
                         // Update the equipped piece counts for the set(s) this
                         // item belongs to (`item_sets` is built from the db's
                         // set records, so every listed set path is valid).
+                        // Only a candidate that actually equips a set piece
+                        // pays for a map clone; everything else bumps the Arc.
                         let mut counts_c = counts.clone();
                         if let Some(sets) = item_sets.get(item.path.as_str()) {
+                            let owned = Arc::make_mut(&mut counts_c);
                             for &sp in sets {
-                                let n = counts_c.get(sp).copied().unwrap_or(0) + 1;
-                                counts_c.insert(sp.to_string(), n);
+                                let n = owned.get(sp).copied().unwrap_or(0) + 1;
+                                owned.insert(sp.to_string(), n);
                             }
                         }
                         // Fold the +skill deltas of the candidate item for the
                         // main skill and its modifiers (their flat/% stats are
                         // level-dependent and drive the DPS ranking).
-                        let mut new_folded = folded.clone();
+                        let mut folded_c = folded.clone();
                         for (sp, lvl) in &item.skill_bonuses {
                             if !self.is_main_skill_or_mod(sp) {
                                 continue;
@@ -477,37 +701,45 @@ impl<'a> SearchEngine<'a> {
                             if pts == 0 {
                                 continue;
                             }
-                            let old_bonus = new_folded.get(sp).copied().unwrap_or(0);
+                            let old_bonus = folded_c.get(sp).copied().unwrap_or(0);
                             let new_bonus = old_bonus + lvl;
                             let old_lvl = (pts + old_bonus).min(sk.ultimate);
                             let new_lvl = (pts + new_bonus).min(sk.ultimate);
                             for &(i, v) in ev.skill_at(sk, old_lvl) {
-                                base_c[i as usize] -= v;
+                                base_work[i as usize] -= v;
                             }
                             for &(i, v) in ev.skill_at(sk, new_lvl) {
-                                base_c[i as usize] += v;
+                                base_work[i as usize] += v;
                             }
-                            new_folded.insert(sp.clone(), new_bonus);
+                            Arc::make_mut(&mut folded_c).insert(sp.clone(), new_bonus);
                         }
                         // The score folds each set's *current* tier exactly once
                         // (see fold_set_tiers): a piece that raises the count to
                         // a higher tier replaces the lower tier. The stored
-                        // `base_c` stays free of set bonuses so the next slot's
-                        // candidates never double-count them.
-                        let mut score_base = base_c.clone();
-                        fold_set_tiers(&mut score_base, &counts_c, ev.sets);
+                        // `base_work` stays free of set bonuses so the next
+                        // slot's candidates never double-count them.
+                        scratch.copy_from_slice(&base_work);
+                        fold_set_tiers(&mut scratch, &counts_c, ev.sets);
                         eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let result = ev.score_target_with_sets(&score_base, &cand, &target, ext);
+                        let result = ev.score_target_with_sets(&scratch, &cand, &target, ext);
                         scored.push((
                             self.rank(&result),
-                            cand,
-                            base_c,
+                            cand.clone(),
+                            base_work.clone(),
                             counts_c,
-                            new_folded,
+                            folded_c,
                             ext.clone(),
                         ));
+                        cand.gear.items.remove(slot);
                     }
                     scored.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
+                    if debug {
+                        eprintln!(
+                            "[search] slot {slot:?} task {task_idx} gear {} done in {:.2}s",
+                            b.gear.items.len(),
+                            task_start.elapsed().as_secs_f64()
+                        );
+                    }
                     scored.into_iter().take(beam_cfg).collect()
                 })
                 .collect();
@@ -537,24 +769,57 @@ impl<'a> SearchEngine<'a> {
             scored_next.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
             scored_next.truncate(self.cfg.beam_width);
             beam = scored_next.into_iter().map(|(_, st)| st).collect();
+            if debug {
+                eprintln!(
+                    "[search] slot {slot:?} scan took {:.1}s",
+                    slot_start.elapsed().as_secs_f64()
+                );
+            }
         }
         // Best beam build back into `build`.
         if let Some((b, _, _, _, _)) = beam.first() {
             *build = b.clone();
         }
         *evals += eval_count.load(std::sync::atomic::Ordering::Relaxed);
-        // Per-slot augment/component optimization: independent given gear.
-        for (slot_idx, slot) in SLOTS.iter().enumerate() {
-            if Instant::now() >= deadline {
-                break;
-            }
-            self.pick_addons(
-                *slot,
-                &pools.augments[slot_idx],
-                &pools.components[slot_idx],
-                build,
-                evals,
-                deadline,
+        // Per-slot augment/component optimization: independent given gear, so
+        // the 13 slots scan in parallel (the full-eval addon scan used to be
+        // the serial hot spot; see the profile note in pick_addon_best).
+        let addon_evals = std::sync::atomic::AtomicU64::new(0);
+        let picks: Vec<(Slot, Option<String>, Option<String>)> = SLOTS
+            .par_iter()
+            .enumerate()
+            .filter_map(|(slot_idx, slot)| {
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                let best = self.pick_addon_best(
+                    *slot,
+                    &pools.augments[slot_idx],
+                    &pools.components[slot_idx],
+                    build,
+                    &addon_evals,
+                    deadline,
+                );
+                Some((*slot, best.0, best.1))
+            })
+            .collect();
+        *evals += addon_evals.load(std::sync::atomic::Ordering::Relaxed);
+        for (slot, aug, comp) in picks {
+            match aug {
+                Some(path) => build.gear.augment.insert(slot, path),
+                None => build.gear.augment.remove(&slot),
+            };
+            match comp {
+                Some(path) => build.gear.component.insert(slot, path),
+                None => build.gear.component.remove(&slot),
+            };
+        }
+        if debug {
+            eprintln!(
+                "[search] gear_beam took {:.1}s ({:.0} evals/s)",
+                phase_start.elapsed().as_secs_f64(),
+                eval_count.load(std::sync::atomic::Ordering::Relaxed) as f64
+                    / phase_start.elapsed().as_secs_f64()
             );
         }
     }
@@ -576,15 +841,25 @@ impl<'a> SearchEngine<'a> {
     /// Pick augment + component per slot (independent given items). The
     /// pools hold indices into the item db's own `augments`/`components`
     /// collections respectively; `None` means "leave the slot empty".
-    fn pick_addons(
-        &mut self,
+    ///
+    /// Read-only on the build (the caller applies the picks afterwards), so
+    /// all slots scan in parallel. The candidate build is cloned once per
+    /// slot and its addon maps swapped in place (evaluation only reads).
+    /// Addons can carry more than raw sheet stats: they can grant skill
+    /// levels and conversions, so the full evaluator is used — a candidate's
+    /// +skill bonus must change every affected passive/buff and the main
+    /// skill itself before it is ranked. This is the serial hot spot from
+    /// the profile (evaluate_target -> fold_skills_scoped ->
+    /// gear_skill_bonus -> set_piece_counts), so it runs on all cores now.
+    fn pick_addon_best(
+        &self,
         slot: Slot,
         aug_pool: &[u32],
         comp_pool: &[u32],
-        build: &mut Build,
-        evals: &mut u64,
+        build: &Build,
+        evals: &std::sync::atomic::AtomicU64,
         deadline: Instant,
-    ) {
+    ) -> (Option<String>, Option<String>) {
         let Some(equipped_item) = build
             .gear
             .items
@@ -592,9 +867,7 @@ impl<'a> SearchEngine<'a> {
             .and_then(|path| self.ev.items.by_path.get(path))
             .and_then(|&id| self.ev.items.items.get(id as usize))
         else {
-            build.gear.augment.remove(&slot);
-            build.gear.component.remove(&slot);
-            return;
+            return (None, None);
         };
         // Slot pools are a coarse index. Weapon addons must additionally
         // match the equipped weapon subtype, and all addons must meet their
@@ -611,20 +884,20 @@ impl<'a> SearchEngine<'a> {
             equipped_item,
             self.cfg.level,
         );
-
-        // Re-optimization across coordinate-descent passes must not retain the
-        // old addon stats and then add each candidate on top a second time.
-        build.gear.augment.remove(&slot);
-        build.gear.component.remove(&slot);
         let cfg = self.char_config(build);
-
+        // Re-optimization across coordinate-descent passes must not retain the
+        // old addon stats and then add each candidate on top a second time:
+        // the candidate starts from the build's gear but without this slot's
+        // own addons (the build itself is shared read-only across slots).
+        let mut cand = build.clone();
+        cand.gear.augment.remove(&slot);
+        cand.gear.component.remove(&slot);
         let mut best_rank: Option<RankKey> = None;
         let mut best: (Option<usize>, Option<usize>) = (None, None);
         for (aug, comp) in addon_candidates(&aug_pool, &comp_pool) {
             if Instant::now() >= deadline {
                 break;
             }
-            let mut cand = build.clone();
             if let Some(path) = aug
                 .and_then(|i| self.ev.items.augments.get(i))
                 .map(|a| a.path.clone())
@@ -637,13 +910,7 @@ impl<'a> SearchEngine<'a> {
             {
                 cand.gear.component.insert(slot, path);
             }
-            *evals += 1;
-            // Addons can carry more than raw sheet stats: they can grant
-            // skill levels and conversions.  Re-run the full evaluator so a
-            // candidate's +skill bonus changes every affected passive/buff
-            // and the main skill itself before it is ranked.  The old fast
-            // path folded only `stats`, making such addons invisible here
-            // even though the final evaluator understood them.
+            evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let result = self.ev.evaluate_target(
                 &cand,
                 self.cfg.main_skill.as_deref(),
@@ -655,21 +922,17 @@ impl<'a> SearchEngine<'a> {
                 best_rank = Some(rank);
                 best = (aug, comp);
             }
+            cand.gear.augment.remove(&slot);
+            cand.gear.component.remove(&slot);
         }
-        if let Some(path) = best
-            .0
-            .and_then(|i| self.ev.items.augments.get(i))
-            .map(|a| a.path.clone())
-        {
-            build.gear.augment.insert(slot, path);
-        }
-        if let Some(path) = best
-            .1
-            .and_then(|i| self.ev.items.components.get(i))
-            .map(|c| c.path.clone())
-        {
-            build.gear.component.insert(slot, path);
-        }
+        (
+            best.0
+                .and_then(|i| self.ev.items.augments.get(i))
+                .map(|a| a.path.clone()),
+            best.1
+                .and_then(|i| self.ev.items.components.get(i))
+                .map(|c| c.path.clone()),
+        )
     }
 
     /// Simulated annealing over skill points + mastery.
@@ -915,6 +1178,15 @@ impl<'a> SearchEngine<'a> {
             if next.is_empty() {
                 break;
             }
+            if std::env::var("GDMM_DEBUG").is_ok() {
+                eprintln!(
+                    "[search] devotion round {}: {} candidates, beam {}, top pts {}",
+                    _round,
+                    next.len(),
+                    next.len().min(self.cfg.beam_width),
+                    next.first().map_or(0, |s| s.2)
+                );
+            }
             beam = next;
         }
         if let Some((b, _, _)) = beam.first() {
@@ -1068,6 +1340,177 @@ impl<'a> SearchEngine<'a> {
                 })
         })
     }
+
+    /// The search never reports a build with unspent points: skill/mastery
+    /// points are dumped deterministically (main skill tree first, then the
+    /// remaining learnable skills, then mastery bars) and devotions are
+    /// filled to the budget with any legal constellation. Attributes are
+    /// always fully allocated by construction, so they need no fill.
+    pub fn spend_remaining(&mut self, build: &mut Build) {
+        self.fill_skills(build);
+        self.fill_devotions(build);
+    }
+
+    fn fill_skills(&mut self, build: &mut Build) {
+        let total = charsheet::skill_points_total(self.cfg.level);
+        fn spent(b: &Build) -> u32 {
+            u32::from(b.mastery[0])
+                + u32::from(b.mastery[1])
+                + b.skills.points.values().map(|&p| u32::from(p)).sum::<u32>()
+        }
+        // (priority, tree index, path, cap, mastery requirement). The main
+        // skill and its modifiers first (they drive the damage), then every
+        // learnable skill in deterministic order, then the mastery bars.
+        let mut candidates: Vec<(u8, usize, String, u8, u8)> = Vec::new();
+        if let Some(ms) = &self.cfg.main_skill
+            && let Some(sk) = self.ev.find_skill(ms)
+        {
+            candidates.push((0, 0, ms.clone(), sk.max_level, sk.mastery_req));
+            for m in &sk.modifiers {
+                if let Some(s) = self.ev.find_skill(m) {
+                    candidates.push((1, 0, m.clone(), s.max_level, s.mastery_req));
+                }
+            }
+        }
+        for (ci, class) in self.cfg.classes.iter().enumerate() {
+            let tree = self.ev.tree(*class);
+            for skill in &tree.skills {
+                candidates.push((
+                    2,
+                    ci,
+                    skill.path.clone(),
+                    skill.max_level,
+                    skill.mastery_req,
+                ));
+            }
+            candidates.push((
+                3,
+                ci,
+                format!("\u{0}mastery{ci}"),
+                tree.mastery.max_level,
+                0,
+            ));
+        }
+        candidates.sort_by(|a, b| {
+            (a.0, a.3, &a.2)
+                .cmp(&(b.0, b.3, &b.2))
+                .then_with(|| a.1.cmp(&b.1))
+        });
+        loop {
+            if spent(build) >= total {
+                break;
+            }
+            let mut added = false;
+            for (_, ci, path, cap, req) in &candidates {
+                if path.starts_with('\u{0}') {
+                    if build.mastery[*ci] < u16::from(*cap) {
+                        build.mastery[*ci] += 1;
+                        added = true;
+                        break;
+                    }
+                    continue;
+                }
+                if build.mastery[*ci] < u16::from(*req) {
+                    continue;
+                }
+                let pts = build.skills.points.entry(path.clone()).or_insert(0);
+                if *pts < *cap {
+                    *pts += 1;
+                    added = true;
+                    break;
+                }
+            }
+            if !added {
+                break;
+            }
+        }
+    }
+
+    fn fill_devotions(&mut self, build: &mut Build) {
+        const MAX_PTS: u32 = 55;
+        let mut aff = [0.0f32; 5];
+        let mut pts = 0u32;
+        for path in &build.devotions.constellations {
+            if let Some(stars) = self.ev.constellations.get(path) {
+                pts += stars.len() as u32;
+            }
+            if let Some(a) = self.ev.affinity.get(path) {
+                for k in 0..5 {
+                    aff[k] += a[k].0;
+                }
+            }
+        }
+        let mut paths: Vec<&String> = self.ev.constellations.keys().collect();
+        paths.sort();
+        loop {
+            if pts >= MAX_PTS {
+                break;
+            }
+            let mut added = false;
+            for path in &paths {
+                if build.devotions.constellations.iter().any(|p| p == *path) {
+                    continue;
+                }
+                let stars = self.ev.constellations.get(*path).unwrap().len() as u32;
+                if pts + stars > MAX_PTS {
+                    continue;
+                }
+                let Some(a) = self.ev.affinity.get(*path) else {
+                    continue;
+                };
+                if (0..5).any(|k| a[k].1 > aff[k]) {
+                    continue;
+                }
+                build.devotions.constellations.push((*path).clone());
+                for k in 0..5 {
+                    aff[k] += a[k].0;
+                }
+                pts += stars;
+                added = true;
+                break;
+            }
+            if !added {
+                break;
+            }
+        }
+        build.devotions.points_spent = pts;
+    }
+}
+
+/// Eager gear pre-filter. The per-candidate evaluation (sheet + target DPS)
+/// is the search's hot loop; per slot we keep only the top-K items by a
+/// cheap weighted stat sum (K = 8x beam), plus every item that can matter
+/// for reasons the approximation cannot see: set members (weak pieces can
+/// complete a set), conversions, and main-skill tree bonuses.
+fn slot_candidates(engine: &SearchEngine, items: &ItemDb, pool: &[u32]) -> Vec<u32> {
+    let k = (engine.cfg.beam_width * 8).max(64);
+    let mut scored: Vec<(f32, u32)> = Vec::with_capacity(pool.len());
+    let mut exempt: Vec<u32> = Vec::new();
+    for &id in pool {
+        let item = &items.items[id as usize];
+        if engine.set_members.contains(&item.path)
+            || !item.conversions.is_empty()
+            || item
+                .skill_bonuses
+                .iter()
+                .any(|(p, _)| engine.is_main_skill_or_mod(p))
+        {
+            exempt.push(id);
+            continue;
+        }
+        let mut score = 0.0f32;
+        for &(i, v) in &item.stats {
+            score += v * engine
+                .approx_weights
+                .get(i as usize)
+                .copied()
+                .unwrap_or(0.0);
+        }
+        scored.push((score, id));
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.truncate(k);
+    scored.into_iter().map(|(_, id)| id).chain(exempt).collect()
 }
 
 /// Build the per-slot candidate pools from the item db.
@@ -1208,6 +1651,7 @@ fn builds_equal(a: &Build, b: &Build) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::charsheet::Sheet;
     use crate::items::{Classification, Item, SetRecord, fill_slots, slot_index};
     use crate::skills::{ClassTree, Skill};
     use crate::vocab::{SparseStat, StatVocab};
@@ -1316,6 +1760,7 @@ mod tests {
             affinity: Box::leak(Box::new(HashMap::<String, [(f32, f32); 5]>::new())),
             sets,
             skill_index: HashMap::new(),
+            item_sets: HashMap::new(),
             refs: crate::build::StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
         };
@@ -1537,7 +1982,7 @@ mod tests {
             constraints,
             ..Default::default()
         };
-        let mut engine = SearchEngine::new(evaluator(&trees, &vocab, &db.sets, &db), cfg);
+        let engine = SearchEngine::new(evaluator(&trees, &vocab, &db.sets, &db), cfg);
         let mut build = Build {
             level: 100,
             classes: [0, 1],
@@ -1547,15 +1992,19 @@ mod tests {
         build.skills.points.insert("main".to_string(), 1);
         build.gear.items.insert(Slot::Head, "head".to_string());
 
-        let mut evals = 0;
-        engine.pick_addons(
+        let addon_evals = std::sync::atomic::AtomicU64::new(0);
+        let (aug, _) = engine.pick_addon_best(
             Slot::Head,
             &[0, 1],
             &[],
-            &mut build,
-            &mut evals,
+            &build,
+            &addon_evals,
             Instant::now() + Duration::from_secs(1),
         );
+        build.gear.augment.remove(&Slot::Head);
+        if let Some(path) = aug {
+            build.gear.augment.insert(Slot::Head, path);
+        }
 
         assert_eq!(
             build.gear.augment.get(&Slot::Head).map(String::as_str),
@@ -1600,7 +2049,7 @@ mod tests {
             constraints,
             ..Default::default()
         };
-        let mut engine = SearchEngine::new(evaluator(&trees, &vocab, &db.sets, &db), cfg);
+        let engine = SearchEngine::new(evaluator(&trees, &vocab, &db.sets, &db), cfg);
         let mut build = Build {
             level: 100,
             classes: [0, 1],
@@ -1626,15 +2075,18 @@ mod tests {
         assert!(!engine.cfg.constraints.evaluate(&glass_result).feasible);
         assert!(engine.cfg.constraints.evaluate(&viable_result).feasible);
 
-        let mut evals = 0;
-        engine.pick_addons(
+        let (aug, _) = engine.pick_addon_best(
             Slot::Head,
             &[0, 1],
             &[],
-            &mut build,
-            &mut evals,
+            &build,
+            &std::sync::atomic::AtomicU64::new(0),
             Instant::now() + Duration::from_secs(1),
         );
+        build.gear.augment.remove(&Slot::Head);
+        if let Some(path) = aug {
+            build.gear.augment.insert(Slot::Head, path);
+        }
 
         assert_eq!(
             build.gear.augment.get(&Slot::Head).map(String::as_str),
@@ -2035,5 +2487,246 @@ mod tests {
         assert!(evals_a > 0, "distant deadline must still run the scan");
         assert_eq!(evals_a, evals_b);
         assert_eq!(build_a.gear.items, build_b.gear.items);
+    }
+
+    fn result_with_sheet(sheet: Sheet, dps: f32) -> BuildResult {
+        BuildResult {
+            sheet,
+            dps,
+            rate: 0.0,
+            dmg_breakdown: [0.0; N_TYPES],
+            skill_points: 0,
+            devotion_points: 0,
+            energy_cost_per_use: 0.0,
+            energy_cost_per_sec: 0.0,
+            main_skill_cooldown: 0.0,
+            resists_ok: true,
+        }
+    }
+
+    #[test]
+    fn balanced_objective_trades_dps_for_tankiness() {
+        let mut vocab = StatVocab::new();
+        let tree = ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main_skill(&mut vocab)],
+        };
+        let trees = [tree];
+        let (items, sets, _) = deadline_fixture_setup();
+        let db = db_with(items, sets.clone());
+        // Baseline: the user's Sorcerer (model values).
+        let baseline = Baseline {
+            dps: 100_000.0,
+            life: 12_000.0,
+            da: 2_400.0,
+            armor: 1_700.0,
+            absorption: 80.0,
+        };
+        // Squishy glass cannon: +30% DPS, -20% life, -10% DA, -15% armor.
+        let glass = result_with_sheet(
+            Sheet {
+                life: 9_600.0,
+                da: 2_160.0,
+                armor: 1_445.0,
+                absorption: 80.0,
+                ..Sheet::default()
+            },
+            130_000.0,
+        );
+        // Tanky: -10% DPS, +40% life, +15% DA, +20% armor.
+        let tank = result_with_sheet(
+            Sheet {
+                life: 16_800.0,
+                da: 2_760.0,
+                armor: 2_040.0,
+                absorption: 80.0,
+                ..Sheet::default()
+            },
+            90_000.0,
+        );
+
+        let mk = |objective| SearchConfig {
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            objective,
+            baseline,
+            ..SearchConfig::default()
+        };
+
+        // Pure DPS prefers the glass cannon.
+        let engine = SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), mk(Objective::Dps));
+        assert!(engine.objective(&glass) > engine.objective(&tank));
+
+        // Balanced (1:1) prefers the tanky build.
+        let engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &db),
+            mk(Objective::Balanced {
+                dps_weight: 1.0,
+                survival_weight: 1.0,
+            }),
+        );
+        assert!(
+            engine.objective(&tank) > engine.objective(&glass),
+            "balanced must prefer the tankier build: tank {:.3} vs glass {:.3}",
+            engine.objective(&tank),
+            engine.objective(&glass)
+        );
+
+        // Heavy DPS weight (10:1) flips back to the glass cannon.
+        let engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &db),
+            mk(Objective::Balanced {
+                dps_weight: 10.0,
+                survival_weight: 1.0,
+            }),
+        );
+        assert!(engine.objective(&glass) > engine.objective(&tank));
+    }
+
+    #[test]
+    fn spend_remaining_fills_every_pool() {
+        let mut vocab = StatVocab::new();
+        let main = main_skill(&mut vocab);
+        let mut secondary = empty_skill();
+        secondary.path = "secondary".to_string();
+        secondary.max_level = 12;
+        secondary.mastery_req = 1;
+        let mut mastery = empty_skill();
+        mastery.max_level = 50;
+        // Enough learnable capacity to absorb a full 250-point budget.
+        let mut fillers: Vec<Skill> = Vec::new();
+        for i in 0..5 {
+            let mut s = empty_skill();
+            s.path = format!("filler{i}");
+            s.max_level = 30;
+            s.mastery_req = 1;
+            fillers.push(s);
+        }
+        let tree = ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery,
+            skills: std::iter::once(main)
+                .chain(std::iter::once(secondary))
+                .chain(fillers)
+                .collect(),
+        };
+        let trees = [tree];
+        let (items, sets, _) = deadline_fixture_setup();
+        let db = db_with(items, sets.clone());
+        let ev = evaluator(&trees, &vocab, &sets, &db);
+        let cfg = SearchConfig {
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            ..SearchConfig::default()
+        };
+        let mut engine = SearchEngine::new(ev, cfg);
+        let mut build = Build {
+            level: 100,
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        // No skills, mastery 10/10: everything spendable.
+        build.mastery = [10, 10];
+        engine.spend_remaining(&mut build);
+        let total = charsheet::skill_points_total(100);
+        let spent: u32 = u32::from(build.mastery[0])
+            + u32::from(build.mastery[1])
+            + build
+                .skills
+                .points
+                .values()
+                .map(|&p| u32::from(p))
+                .sum::<u32>();
+        assert_eq!(spent, total, "all skill points must be spent");
+        assert_eq!(
+            build.skills.points.get("main"),
+            Some(&1),
+            "the main skill is maxed before anything else"
+        );
+        // This synthetic db has no constellations, so devotions stay at 0;
+        // with the real db the beam fills them to 55 (covered by the search
+        // acceptance runs). What must hold here is that the fill never
+        // fabricates constellations.
+        assert_eq!(build.devotions.points_spent, 0);
+        assert!(build.devotions.constellations.is_empty());
+    }
+
+    #[test]
+    fn slot_prefilter_keeps_strong_items_and_exempts() {
+        let mut vocab = StatVocab::new();
+        let flat = vocab.intern("offensiveLightningMin");
+        let phys_pct = vocab.intern("offensivePhysicalModifier");
+        let tree = ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main_skill(&mut vocab)],
+        };
+        let trees = [tree];
+        let (_, mut sets, _) = deadline_fixture_setup();
+        // Give the fixture set a real tier-2 bonus so its members count as
+        // "interesting" (set completion can win) and are exempt.
+        let life = vocab.intern("characterLife");
+        sets.get_mut("set_a")
+            .unwrap()
+            .stats
+            .get_mut(1)
+            .unwrap()
+            .push((life, 500.0));
+        // "mem" joins the existing set so the set-member exemption applies.
+        sets.get_mut("set_a")
+            .unwrap()
+            .members
+            .push("mem".to_string());
+        // Weak filler (junk stats), a strong lightning item, a set member,
+        // a conversion item, and an 80-strong filler crowd that would push
+        // everything out of the top-K by score alone.
+        let mut items: Vec<Item> = Vec::new();
+        let mut junk = gear_item("junk", Slot::Amulet, false);
+        junk.stats = vec![(phys_pct, 1.0)];
+        items.push(junk);
+        let mut lightning = gear_item("lightning", Slot::Amulet, false);
+        lightning.stats = vec![(flat, 500.0), (phys_pct, 60.0)];
+        items.push(lightning);
+        let mut converter = gear_item("converter", Slot::Amulet, false);
+        converter.conversions = vec![(0, 2, 50.0)];
+        items.push(converter);
+        let mem = gear_item("mem", Slot::Amulet, false);
+        items.push(mem);
+        let mut skilled = gear_item("skilled", Slot::Amulet, false);
+        skilled.skill_bonuses.push(("main".to_string(), 1));
+        items.push(skilled);
+        for i in 0..80 {
+            let mut f = gear_item(&format!("filler{i}"), Slot::Amulet, false);
+            f.stats = vec![(life, 100.0)];
+            items.push(f);
+        }
+        let db = db_with(items, sets.clone());
+        let ev = evaluator(&trees, &vocab, &sets, &db);
+        let cfg = SearchConfig {
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            beam_width: 8,
+            ..SearchConfig::default()
+        };
+        let engine = SearchEngine::new(ev, cfg);
+        let pool: Vec<u32> = (0..db.items.len() as u32).collect();
+        let kept = slot_candidates(&engine, &db, &pool);
+        let paths: Vec<&str> = kept
+            .iter()
+            .map(|&id| db.items[id as usize].path.as_str())
+            .collect();
+        assert!(paths.contains(&"lightning"), "strong item survives");
+        assert!(paths.contains(&"converter"), "conversion item survives");
+        assert!(paths.contains(&"mem"), "set member survives");
+        assert!(paths.contains(&"skilled"), "+skill item survives");
+        assert!(
+            !paths.contains(&"junk"),
+            "weak junk is cut by the top-K (scores below 80 fillers)"
+        );
     }
 }

@@ -81,8 +81,33 @@ enum Command {
         #[arg(long)]
         skill: Option<String>,
         /// Damage objective optimized after build constraints are satisfied.
+        /// "balanced" optimizes the weighted product of the DPS ratio and the
+        /// survivability ratio vs the baseline build.
         #[arg(long, default_value = "dps")]
         objective: String,
+        /// DPS weight of the balanced objective.
+        #[arg(long, default_value_t = 1.0)]
+        dps_weight: f32,
+        /// Survivability weight of the balanced objective (life, DA, armor x
+        /// absorption geometric mean).
+        #[arg(long, default_value_t = 1.0)]
+        survival_weight: f32,
+        /// Baseline DPS for the balanced objective (default: your Sorcerer,
+        /// model values).
+        #[arg(long, default_value_t = 107_931.0)]
+        baseline_dps: f32,
+        /// Baseline life for the balanced objective.
+        #[arg(long, default_value_t = 12_006.0)]
+        baseline_life: f32,
+        /// Baseline defensive ability for the balanced objective.
+        #[arg(long, default_value_t = 2_446.0)]
+        baseline_da: f32,
+        /// Baseline armor for the balanced objective.
+        #[arg(long, default_value_t = 1_779.0)]
+        baseline_armor: f32,
+        /// Baseline absorption percent for the balanced objective.
+        #[arg(long, default_value_t = 78.0)]
+        baseline_absorption: f32,
         /// Wall-clock budget in seconds.
         #[arg(long, default_value = "60")]
         seconds: u64,
@@ -319,6 +344,13 @@ fn main() -> Result<()> {
             class2,
             skill,
             objective,
+            dps_weight,
+            survival_weight,
+            baseline_dps,
+            baseline_life,
+            baseline_da,
+            baseline_armor,
+            baseline_absorption,
             seconds,
             top,
             beam,
@@ -362,6 +394,15 @@ fn main() -> Result<()> {
                 &class2,
                 skill.as_deref(),
                 &objective,
+                dps_weight,
+                survival_weight,
+                gd_model::search::Baseline {
+                    dps: baseline_dps,
+                    life: baseline_life,
+                    da: baseline_da,
+                    armor: baseline_armor,
+                    absorption: baseline_absorption,
+                },
                 seconds,
                 top,
                 beam,
@@ -559,6 +600,9 @@ fn search(
     class2: &str,
     skill: Option<&str>,
     objective: &str,
+    dps_weight: f32,
+    survival_weight: f32,
+    baseline: gd_model::search::Baseline,
     seconds: u64,
     top: usize,
     beam: Option<usize>,
@@ -627,8 +671,35 @@ fn search(
 
     let objective_enum = match objective {
         "dps" => Objective::Dps,
-        _ => bail!("objective must be dps; survivability belongs in build constraints"),
+        "balanced" => Objective::Balanced {
+            dps_weight,
+            survival_weight,
+        },
+        _ => {
+            bail!("objective must be dps or balanced (survivability belongs in build constraints)")
+        }
     };
+    for (name, value) in [
+        ("dps-weight", dps_weight),
+        ("survival-weight", survival_weight),
+        ("baseline-dps", baseline.dps),
+        ("baseline-life", baseline.life),
+        ("baseline-da", baseline.da),
+        ("baseline-armor", baseline.armor),
+        ("baseline-absorption", baseline.absorption),
+    ] {
+        if !value.is_finite() || value < 0.0 {
+            bail!("--{name} must be a finite non-negative number");
+        }
+    }
+    if matches!(objective_enum, Objective::Balanced { .. })
+        && (baseline.dps == 0.0
+            || baseline.life == 0.0
+            || baseline.da == 0.0
+            || baseline.armor == 0.0)
+    {
+        bail!("balanced objective needs a positive baseline (--baseline-*)");
+    }
     for (name, value) in [
         ("min-resist", min_resist),
         ("min-overcap", min_overcap),
@@ -668,6 +739,7 @@ fn search(
         classes: [c1, c2],
         main_skill: main_skill.clone(),
         objective: objective_enum,
+        baseline,
         constraints,
         level: 100,
         enemy_resist: target.resists,
@@ -688,6 +760,7 @@ fn search(
         affinity: &devotions.affinity,
         sets: &items.sets,
         skill_index: Default::default(),
+        item_sets: Default::default(),
         refs: gd_model::build::StatRefs {
             flat: [0; 10],
             flat_min: [0; 10],
@@ -740,6 +813,12 @@ fn search(
         seconds,
         beam.unwrap_or(32),
     );
+    if matches!(objective_enum, Objective::Balanced { .. }) {
+        println!(
+            "balanced objective: score = (dps/{:.0})^({dps_weight:.2}) * surv^({survival_weight:.2}), surv = geometric mean of (life/{:.0}, da/{:.0}, armor*abs/({:.0}*{:.0}))",
+            baseline.dps, baseline.life, baseline.da, baseline.armor, baseline.absorption
+        );
+    }
     println!(
         "target: resists {:?}, DA {}, armor {}, absorption {}",
         target.resists, target.da, target.armor, target.absorption
@@ -764,7 +843,23 @@ fn search(
         // The search engine scored every candidate and evaluated each reported
         // build against the full target profile (resists + DA + armor +
         // absorption), so these results and their fitness are target-aware.
-        println!("\n===== build #{} objective DPS {f:.0} =====", rank + 1);
+        match engine.cfg.objective {
+            Objective::Balanced {
+                dps_weight: _,
+                survival_weight: _,
+            } => {
+                let surv = engine.survival_ratio(result);
+                println!(
+                    "\n===== build #{} score {f:.3} (DPS {:.0}, survival {:.3}) =====",
+                    rank + 1,
+                    result.dps,
+                    surv
+                );
+            }
+            Objective::Dps => {
+                println!("\n===== build #{} objective DPS {f:.0} =====", rank + 1);
+            }
+        }
         let tree_a = trees.iter().find(|t| t.id == build.classes[0]).unwrap();
         let tree_b = trees.iter().find(|t| t.id == build.classes[1]).unwrap();
         println!(
@@ -1115,6 +1210,7 @@ fn tooltip(
         affinity: &devotions.affinity,
         sets: &items.sets,
         skill_index: Default::default(),
+        item_sets: Default::default(),
         refs: StatRefs {
             flat: [0; 10],
             flat_min: [0; 10],
@@ -1359,12 +1455,12 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
     }
 
     if let Some(stars_value) = spec.get("devotion_stars") {
-        if !build.devotions.constellations.is_empty() {
-            bail!("build spec cannot contain both devotions and devotion_stars");
-        }
         let list = stars_value
             .as_array()
             .ok_or_else(|| anyhow::anyhow!("build spec devotion_stars must be an array"))?;
+        if !build.devotions.constellations.is_empty() && !list.is_empty() {
+            bail!("build spec cannot contain both devotions and devotion_stars");
+        }
         let known_stars: std::collections::HashSet<&str> = devotions
             .constellations
             .values()
@@ -1634,6 +1730,7 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
         affinity: &devotions.affinity,
         sets: &items.sets,
         skill_index: Default::default(),
+        item_sets: Default::default(),
         refs: StatRefs {
             flat: [0; 10],
             flat_min: [0; 10],
@@ -1724,6 +1821,7 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
         affinity: &devotions.affinity,
         sets: &items.sets,
         skill_index: Default::default(),
+        item_sets: Default::default(),
         refs: gd_model::build::StatRefs {
             flat: [0; 10],
             flat_min: [0; 10],
@@ -1824,6 +1922,7 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
         affinity: &devotions.affinity,
         sets: &items.sets,
         skill_index: Default::default(),
+        item_sets: Default::default(),
         refs: gd_model::build::StatRefs {
             flat: [0; 10],
             flat_min: [0; 10],

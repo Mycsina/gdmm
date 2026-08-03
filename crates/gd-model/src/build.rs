@@ -120,6 +120,10 @@ pub struct Evaluator<'a> {
     pub sets: &'a std::collections::HashMap<String, crate::items::SetRecord>,
     /// skill path -> &Skill (built lazily by `build_index`).
     pub skill_index: HashMap<String, usize>,
+    /// item record path -> set paths the item belongs to, built once from
+    /// the sets' member lists. Keeps `set_piece_counts` at O(equipped slots)
+    /// instead of scanning every set per evaluation.
+    pub item_sets: HashMap<String, Vec<String>>,
     /// Precomputed stat indices for the damage pipeline.
     pub refs: StatRefs,
     /// Precomputed sheet indices.
@@ -181,6 +185,16 @@ impl<'a> Evaluator<'a> {
             }
         }
         self.skill_index = map;
+        let mut item_sets: HashMap<String, Vec<String>> = HashMap::new();
+        for (set_path, rec) in self.sets.iter() {
+            for member in &rec.members {
+                item_sets
+                    .entry(member.clone())
+                    .or_default()
+                    .push(set_path.clone());
+            }
+        }
+        self.item_sets = item_sets;
         let i = |name: &str| self.vocab.get(name).unwrap_or(u16::MAX);
         let mut refs = StatRefs {
             flat: [0; N_TYPES],
@@ -882,16 +896,15 @@ impl<'a> Evaluator<'a> {
     /// Equipped piece count per set record path. A piece is matched to a set
     /// via the set's member list (an item belongs to a set iff its record path
     /// appears in that set's `members`), so sets are counted exactly once each.
-    fn set_piece_counts(&self, build: &Build) -> HashMap<&'a str, u32> {
+    fn set_piece_counts(&self, build: &Build) -> HashMap<&str, u32> {
         let mut counts: HashMap<&str, u32> = HashMap::new();
         for slot in SLOTS {
             let Some(path) = build.gear.items.get(slot) else {
                 continue;
             };
-            for (set_path, rec) in self.sets.iter() {
-                if rec.members.iter().any(|m| m == path) {
-                    *counts.entry(set_path.as_str()).or_insert(0) += 1;
-                    break;
+            if let Some(sets) = self.item_sets.get(path) {
+                for sp in sets {
+                    *counts.entry(sp.as_str()).or_insert(0) += 1;
                 }
             }
         }
@@ -1818,6 +1831,7 @@ mod tests {
             affinity: Box::leak(Box::new(HashMap::<String, [(f32, f32); 5]>::new())),
             sets,
             skill_index: HashMap::new(),
+            item_sets: HashMap::new(),
             refs: StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
         };
@@ -2543,6 +2557,7 @@ mod tests {
             affinity: &affinity,
             sets: &sets,
             skill_index: HashMap::new(),
+            item_sets: HashMap::new(),
             refs: StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
         };
