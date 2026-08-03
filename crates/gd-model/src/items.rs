@@ -288,6 +288,35 @@ pub fn fill_slots(slot: Slot) -> &'static [Slot] {
     }
 }
 
+/// Weapon family relevant to Grim Dawn's separate melee/ranged dual-wield
+/// permissions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OneHandWeaponKind {
+    Melee,
+    Ranged,
+}
+
+/// Return the dual-wield family for an actual one-handed weapon record.
+pub fn one_hand_weapon_kind(item: &Item) -> Option<OneHandWeaponKind> {
+    Some(match item.type_name.as_str() {
+        "WeaponHunting_Ranged1h" => OneHandWeaponKind::Ranged,
+        "WeaponMelee_Sword"
+        | "WeaponMelee_Axe"
+        | "WeaponMelee_Mace"
+        | "WeaponMelee_Dagger"
+        | "WeaponMelee_Scepter" => OneHandWeaponKind::Melee,
+        _ => return None,
+    })
+}
+
+/// Item-aware slot compatibility. One-handed weapons are represented by the
+/// database as main-hand records, but may occupy OffHand when a whole build
+/// has the matching dual-wield permission.
+pub fn item_fills_slot(item: &Item, slot: Slot) -> bool {
+    fill_slots(item.slot).contains(&slot)
+        || (slot == Slot::OffHand && one_hand_weapon_kind(item).is_some())
+}
+
 /// True for dev/sandbox/test records that must not appear in the search pool.
 pub fn is_dev_record(path: &str) -> bool {
     path.starts_with("records/sandbox/")
@@ -316,6 +345,19 @@ pub enum Classification {
 }
 
 #[derive(Debug, Clone)]
+pub struct ItemSkillModifier {
+    /// Skill record whose behavior this modifier changes.
+    pub modified_skill: String,
+    /// Modifier record retained for inspection/debugging.
+    pub modifier_skill: String,
+    /// Stats contributed only while evaluating `modified_skill` (or a main
+    /// skill whose modifier scope contains it).
+    pub stats: Vec<SparseStat>,
+    /// Skill-local damage conversions: (in type, out type, percent).
+    pub conversions: Vec<(u8, u8, f32)>,
+}
+
+#[derive(Debug, Clone)]
 pub struct Item {
     pub id: u32,
     pub path: String,
@@ -334,6 +376,12 @@ pub struct Item {
     /// Skill bonuses from gear: (skill record path, bonus levels), from
     /// augmentSkillName1/2 + augmentSkillLevel1/2.
     pub skill_bonuses: Vec<(String, u8)>,
+    /// Mastery-wide skill bonuses: (mastery record path, bonus levels), from
+    /// augmentMasteryName1/2 + augmentMasteryLevel1/2.
+    pub mastery_bonuses: Vec<(String, u8)>,
+    /// `modifiedSkillNameN` + `modifierSkillNameN` pairs resolved through the
+    /// referenced Skill_Modifier record. These are never global gear stats.
+    pub skill_modifiers: Vec<ItemSkillModifier>,
     /// Armor piercing percent (weapon phys -> pierce conversion of the
     /// weapon-damage pool). Verified on the official forums: converts the
     /// weapon-damage component (weapon + flat phys added to attacks), NOT
@@ -459,6 +507,7 @@ pub type ExtractedStats = (
     Vec<(u8, u8, f32)>,
     Vec<(String, String)>,
     Vec<(String, u8)>,
+    Vec<(String, u8)>,
 );
 
 /// Extract a sparse stat vector + conversions + links from any item-like record.
@@ -467,6 +516,7 @@ pub fn extract_stats(rec: &Record, _store: &Store, vocab: &mut StatVocab) -> Ext
     let mut conversions = Vec::new();
     let mut links = Vec::new();
     let mut skill_bonuses = Vec::new();
+    let mut mastery_bonuses = Vec::new();
 
     for f in &rec.fields {
         let name = f.name.as_str();
@@ -490,8 +540,40 @@ pub fn extract_stats(rec: &Record, _store: &Store, vocab: &mut StatVocab) -> Ext
                 }
             }
         }
+        if let Some(mastery) = name.strip_prefix("augmentMasteryName")
+            && mastery.parse::<u32>().is_ok()
+        {
+            let lvl = float_last(rec, &format!("augmentMasteryLevel{mastery}")).round() as u8;
+            for v in &f.values {
+                if let FieldValue::Str(s) = v {
+                    mastery_bonuses.push((s.clone(), lvl));
+                }
+            }
+        }
+        // String links to other records must be retained even when the field
+        // has no numeric values. These include relic bonus tables and
+        // item-granted/modified skill records.
+        for v in &f.values {
+            if let FieldValue::Str(s) = v
+                && s.ends_with(".dbr")
+                && !s.starts_with("records/fx/")
+                && !s.starts_with("records/sounds/")
+                && !s.starts_with("ui/")
+            {
+                links.push((name.to_string(), s.clone()));
+            }
+        }
         let values: Vec<f32> = f.values.iter().filter_map(as_float).collect();
         if values.is_empty() {
+            continue;
+        }
+        // A paired chance field makes this a proc payload (for example,
+        // Gildam Arcanum's 4% chance of 70% cooldown reduction), not a
+        // permanent character-sheet stat. Chance-based resets/reductions are
+        // retained as raw record data but deliberately excluded from the
+        // deterministic baseline until proc modeling exists.
+        if name == "skillCooldownReduction" && float_last(rec, "skillCooldownReductionChance") > 0.0
+        {
             continue;
         }
         // MI base damage: offensiveBase{X} is added on top of offensive{X}.
@@ -522,29 +604,171 @@ pub fn extract_stats(rec: &Record, _store: &Store, vocab: &mut StatVocab) -> Ext
             }
         }
 
-        // String links to other records.
-        for v in &f.values {
-            if let FieldValue::Str(s) = v
-                && s.ends_with(".dbr")
-                && !s.starts_with("records/fx/")
-                && !s.starts_with("records/sounds/")
-                && !s.starts_with("ui/")
-            {
-                links.push((name.to_string(), s.clone()));
-            }
-        }
         let idx = vocab.intern(name);
         for v in values {
             builder.add(idx, v);
         }
     }
-    (builder.build(), conversions, links, skill_bonuses)
+    (
+        builder.build(),
+        conversions,
+        links,
+        skill_bonuses,
+        mastery_bonuses,
+    )
+}
+
+/// Resolve the numbered skill-modifier pairs present on item-like records.
+///
+/// Grim Dawn stores the target skill on the item, while the actual added
+/// damage/conversion lives in a separate `Skill_Modifier` record. Keeping the
+/// pair typed prevents these bonuses from leaking into the global sheet.
+fn extract_skill_modifiers(
+    rec: &Record,
+    store: &Store,
+    vocab: &mut StatVocab,
+) -> Vec<ItemSkillModifier> {
+    let mut out = Vec::new();
+    for field in &rec.fields {
+        let Some(suffix) = field.name.strip_prefix("modifiedSkillName") else {
+            continue;
+        };
+        if suffix.parse::<u32>().is_err() {
+            continue;
+        }
+        let Some(modified_skill) = field.values.iter().find_map(|value| match value {
+            FieldValue::Str(path) => Some(path.clone()),
+            _ => None,
+        }) else {
+            continue;
+        };
+        let Some(modifier_skill) = str_first(rec, &format!("modifierSkillName{suffix}")) else {
+            continue;
+        };
+        let Some(modifier_record) = store.get(modifier_skill) else {
+            continue;
+        };
+        let parsed = crate::skills::parse_skill(modifier_record, store, vocab);
+        out.push(ItemSkillModifier {
+            modified_skill,
+            modifier_skill: modifier_skill.to_string(),
+            stats: parsed.level_stats.first().cloned().unwrap_or_default(),
+            conversions: parsed.conversions,
+        });
+    }
+    out
+}
+
+fn number_at(rec: &Record, field_name: &str, index: usize) -> Option<f32> {
+    rec.fields
+        .iter()
+        .find(|field| field.name == field_name)
+        .and_then(|field| field.values.get(index))
+        .and_then(as_float)
+}
+
+/// Extract per-piece tiers from a scalar `augment*NameN` path and its parallel
+/// `*LevelN` tier array. Set records store the identity once; only the level is
+/// indexed by piece count. Values never carry forward because the active tier
+/// replaces (rather than accumulates) the prior tier in the engine.
+fn extract_set_tier_bonuses(
+    rec: &Record,
+    name_prefix: &str,
+    level_prefix: &str,
+    tier_count: usize,
+) -> Vec<Vec<(String, u8)>> {
+    let mut out = vec![Vec::new(); tier_count];
+    for field in &rec.fields {
+        let Some(suffix) = field.name.strip_prefix(name_prefix) else {
+            continue;
+        };
+        if !suffix.is_empty() && suffix.parse::<u32>().is_err() {
+            continue;
+        }
+        let level_field = format!("{level_prefix}{suffix}");
+        let Some(path) = str_first(rec, &field.name) else {
+            continue;
+        };
+        for (tier, bonuses) in out.iter_mut().enumerate() {
+            let level = number_at(rec, &level_field, tier).unwrap_or(0.0).round() as u8;
+            if level != 0 {
+                bonuses.push((path.to_string(), level));
+            }
+        }
+    }
+    out
+}
+
+fn extract_set_tier_modifiers(
+    rec: &Record,
+    store: &Store,
+    vocab: &mut StatVocab,
+    tier_count: usize,
+) -> Vec<Vec<ItemSkillModifier>> {
+    let mut out = vec![Vec::new(); tier_count];
+    for field in &rec.fields {
+        let Some(suffix) = field.name.strip_prefix("modifiedSkillName") else {
+            continue;
+        };
+        if suffix.parse::<u32>().is_err() {
+            continue;
+        }
+        let modifier_field = format!("modifierSkillName{suffix}");
+        let (Some(modified_skill), Some(modifier_skill)) =
+            (str_first(rec, &field.name), str_first(rec, &modifier_field))
+        else {
+            continue;
+        };
+        let Some(modifier_record) = store.get(modifier_skill) else {
+            continue;
+        };
+        let parsed = crate::skills::parse_skill(modifier_record, store, vocab);
+        for (tier, modifiers) in out.iter_mut().enumerate() {
+            if number_at(rec, "itemSkillModifierControl", tier).unwrap_or(0.0) <= 0.0 {
+                continue;
+            }
+            modifiers.push(ItemSkillModifier {
+                modified_skill: modified_skill.to_string(),
+                modifier_skill: modifier_skill.to_string(),
+                stats: parsed.level_stats.first().cloned().unwrap_or_default(),
+                conversions: parsed.conversions.clone(),
+            });
+        }
+    }
+    out
+}
+
+fn extract_set_tier_granted_skills(rec: &Record, tier_count: usize) -> Vec<Vec<String>> {
+    let mut out = vec![Vec::new(); tier_count];
+    for field in &rec.fields {
+        let Some(suffix) = field.name.strip_prefix("itemSkillName") else {
+            continue;
+        };
+        // Unlike augmentSkillNameN, the granted-skill field is commonly the
+        // unnumbered `itemSkillName` parallel array (for example Barrelsmith's
+        // two-piece item_duelist grant). Mods may also use numbered variants.
+        if !suffix.is_empty() && suffix.parse::<u32>().is_err() {
+            continue;
+        }
+        let Some(path) = str_first(rec, &field.name) else {
+            continue;
+        };
+        let level_field = format!("itemSkillLevel{suffix}");
+        for (tier, skills) in out.iter_mut().enumerate() {
+            if number_at(rec, &level_field, tier).unwrap_or(0.0) > 0.0 {
+                skills.push(path.to_string());
+            }
+        }
+    }
+    out
 }
 
 /// Parse a gear item record.
 pub fn parse_item(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<Item> {
     let slot = slot_for_type(&rec.type_name)?;
-    let (mut stats, conversions, links, skill_bonuses) = extract_stats(rec, store, vocab);
+    let (mut stats, conversions, links, skill_bonuses, mastery_bonuses) =
+        extract_stats(rec, store, vocab);
+    let skill_modifiers = extract_skill_modifiers(rec, store, vocab);
     let name_tag = str_first(rec, "itemNameTag").map(|s| s.to_string());
     let name = name_tag
         .as_ref()
@@ -596,6 +820,8 @@ pub fn parse_item(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<
         stats,
         conversions,
         skill_bonuses,
+        mastery_bonuses,
+        skill_modifiers,
         augment_slots: vec![],
         links,
         base_attack_speed: float_last(rec, "characterBaseAttackSpeed"),
@@ -626,6 +852,17 @@ pub struct SetRecord {
     /// stats indexed by piece count (index 0 = 1 piece)
     pub stats: Vec<Vec<SparseStat>>,
     pub conversions: Vec<(u8, u8, f32)>,
+    /// Skill bonuses indexed by active piece-count tier.
+    pub skill_bonuses: Vec<Vec<(String, u8)>>,
+    /// Mastery-wide skill bonuses indexed by active piece-count tier.
+    pub mastery_bonuses: Vec<Vec<(String, u8)>>,
+    /// Targeted skill modifiers indexed by active piece-count tier.
+    pub skill_modifiers: Vec<Vec<ItemSkillModifier>>,
+    /// Item-granted skill record paths indexed by active piece-count tier.
+    pub granted_skills: Vec<Vec<String>>,
+    /// Exact-tier grants of the engine's melee/ranged dual-wield capability.
+    pub dual_wield_melee: Vec<bool>,
+    pub dual_wield_ranged: Vec<bool>,
 }
 
 pub struct ItemDb {
@@ -638,10 +875,85 @@ pub struct ItemDb {
     /// Affixes: (prefix, stats, conversions, name).
     pub prefixes: Vec<Item>,
     pub suffixes: Vec<Item>,
+    /// Legal relic completion-bonus leaves (`LootRandomizer` records).
+    pub relic_bonuses: Vec<Item>,
+    /// Completion-bonus table path -> recursively reachable bonus leaf paths.
+    pub relic_bonus_tables: std::collections::HashMap<String, Vec<String>>,
     /// Items by slot (base gear only).
     pub by_slot: [Vec<u32>; 14],
     /// Set records by path.
     pub sets: std::collections::HashMap<String, SetRecord>,
+}
+
+/// Whether `bonus_path` is a legal completion bonus for this exact relic.
+pub fn relic_bonus_matches_item(db: &ItemDb, bonus_path: &str, base: &Item) -> bool {
+    if base.slot != Slot::Relic {
+        return false;
+    }
+    base.links
+        .iter()
+        .filter(|(field, _)| field == "bonusTableName")
+        .any(|(_, table)| {
+            db.relic_bonus_tables
+                .get(table)
+                .is_some_and(|leaves| leaves.iter().any(|leaf| leaf == bonus_path))
+        })
+}
+
+/// Validate the relationship between main-hand and offhand base items. Shields
+/// and caster offhands need no grant. A second one-handed weapon requires a
+/// matching exact-tier set grant; this covers data-backed set enablers such as
+/// Barrelsmith's item_duelist skill without allowing arbitrary offhand guns.
+pub fn loadout_legal(db: &ItemDb, gear: &std::collections::HashMap<Slot, String>) -> bool {
+    let Some(main) = gear
+        .get(&Slot::MainHand)
+        .and_then(|path| db.by_path.get(path))
+        .and_then(|&id| db.items.get(id as usize))
+    else {
+        // Partial optimizer states may visit OffHand before/without a main
+        // hand; defer the relationship check until both sides are present.
+        return true;
+    };
+    let Some(off) = gear
+        .get(&Slot::OffHand)
+        .and_then(|path| db.by_path.get(path))
+        .and_then(|&id| db.items.get(id as usize))
+    else {
+        return true;
+    };
+    if main.two_hand {
+        return false;
+    }
+    let Some(off_kind) = one_hand_weapon_kind(off) else {
+        return true;
+    };
+    if one_hand_weapon_kind(main) != Some(off_kind) {
+        return false;
+    }
+
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for path in gear.values() {
+        let Some(item) = db
+            .by_path
+            .get(path)
+            .and_then(|&id| db.items.get(id as usize))
+        else {
+            continue;
+        };
+        if let Some(set) = item.set.as_deref() {
+            *counts.entry(set).or_default() += 1;
+        }
+    }
+    counts.into_iter().any(|(path, count)| {
+        let Some(set) = db.sets.get(path) else {
+            return false;
+        };
+        let tier = count.saturating_sub(1);
+        match off_kind {
+            OneHandWeaponKind::Melee => set.dual_wield_melee.get(tier).copied().unwrap_or(false),
+            OneHandWeaponKind::Ranged => set.dual_wield_ranged.get(tier).copied().unwrap_or(false),
+        }
+    })
 }
 
 pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
@@ -652,6 +964,8 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
         components: Vec::new(),
         prefixes: Vec::new(),
         suffixes: Vec::new(),
+        relic_bonuses: Vec::new(),
+        relic_bonus_tables: std::collections::HashMap::new(),
         by_slot: std::array::from_fn(|_| Vec::new()),
         sets: std::collections::HashMap::new(),
     };
@@ -659,7 +973,9 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
     for rec in store.records.values() {
         let t = rec.type_name.as_str();
         if t == "ItemEnchantment" {
-            let (stats, conversions, links, skill_bonuses) = extract_stats(rec, store, vocab);
+            let (stats, conversions, links, skill_bonuses, mastery_bonuses) =
+                extract_stats(rec, store, vocab);
+            let skill_modifiers = extract_skill_modifiers(rec, store, vocab);
             let mut flags = Vec::new();
             for f in &rec.fields {
                 // Only recognized slot-applicability flags that are actually
@@ -682,6 +998,8 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 attribute_scale: 0.0,
                 pierce_ratio: 0.0,
                 skill_bonuses,
+                mastery_bonuses,
+                skill_modifiers,
                 id: 0,
                 path: rec.path.clone(),
                 type_name: t.to_string(),
@@ -708,7 +1026,9 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
             continue;
         }
         if t == "ItemRelic" && float_last(rec, "craftingMaterial") == 1.0 {
-            let (stats, conversions, links, skill_bonuses) = extract_stats(rec, store, vocab);
+            let (stats, conversions, links, skill_bonuses, mastery_bonuses) =
+                extract_stats(rec, store, vocab);
+            let skill_modifiers = extract_skill_modifiers(rec, store, vocab);
             let mut flags = Vec::new();
             for f in &rec.fields {
                 // The previous `f.name.len() < 24` heuristic captured junk
@@ -739,6 +1059,8 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 attribute_scale: 0.0,
                 pierce_ratio: 0.0,
                 skill_bonuses,
+                mastery_bonuses,
+                skill_modifiers,
                 id: 0,
                 path: rec.path.clone(),
                 type_name: t.to_string(),
@@ -763,7 +1085,9 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
             continue;
         }
         if t == "LootRandomizer" {
-            let (stats, conversions, links, skill_bonuses) = extract_stats(rec, store, vocab);
+            let (stats, conversions, links, skill_bonuses, mastery_bonuses) =
+                extract_stats(rec, store, vocab);
+            let skill_modifiers = extract_skill_modifiers(rec, store, vocab);
             let name_tag = str_first(rec, "lootRandomizerName").map(|s| s.to_string());
             let name = name_tag
                 .as_ref()
@@ -782,6 +1106,8 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 attribute_scale: 0.0,
                 pierce_ratio: 0.0,
                 skill_bonuses,
+                mastery_bonuses,
+                skill_modifiers,
                 path: rec.path.clone(),
                 type_name: t.to_string(),
                 name,
@@ -801,7 +1127,9 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 block_chance: 0.0,
                 two_hand: false,
             };
-            if rec.path.contains("/prefix/") {
+            if rec.path.contains("/completionrelics/") {
+                db.relic_bonuses.push(item);
+            } else if rec.path.contains("/prefix/") {
                 db.prefixes.push(item);
             } else if rec.path.contains("/suffix/") {
                 db.suffixes.push(item);
@@ -814,11 +1142,60 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
             }
             item.id = db.items.len() as u32;
             db.by_path.insert(item.path.clone(), item.id);
-            for &s in fill_slots(item.slot) {
-                db.by_slot[slot_index(s)].push(item.id);
+            for &s in SLOTS {
+                if item_fills_slot(&item, s) {
+                    db.by_slot[slot_index(s)].push(item.id);
+                }
             }
             db.items.push(item);
         }
+    }
+
+    // Relic base records link to a completion-bonus randomizer table. Resolve
+    // each table recursively to its legal LootRandomizer leaves so imported
+    // bonuses can be validated against the actual relic rather than accepted
+    // as arbitrary affixes.
+    fn resolve_relic_table(
+        store: &Store,
+        path: &str,
+        visiting: &mut std::collections::HashSet<String>,
+        leaves: &mut Vec<String>,
+    ) {
+        if !visiting.insert(path.to_string()) {
+            return;
+        }
+        let Some(record) = store.get(path) else {
+            return;
+        };
+        if record.type_name == "LootRandomizer" {
+            leaves.push(path.to_string());
+            return;
+        }
+        for field in &record.fields {
+            if !field.name.starts_with("randomizerName") {
+                continue;
+            }
+            for value in &field.values {
+                if let FieldValue::Str(child) = value {
+                    resolve_relic_table(store, child, visiting, leaves);
+                }
+            }
+        }
+    }
+
+    for rec in store.records.values().filter(|record| {
+        record.type_name == "LootRandomizerTable" && record.path.contains("/completionrelics/")
+    }) {
+        let mut leaves = Vec::new();
+        resolve_relic_table(
+            store,
+            &rec.path,
+            &mut std::collections::HashSet::new(),
+            &mut leaves,
+        );
+        leaves.sort();
+        leaves.dedup();
+        db.relic_bonus_tables.insert(rec.path.clone(), leaves);
     }
 
     // Set records: records/items/lootsets/itemset_*.dbr
@@ -848,9 +1225,24 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 (!values.is_empty()).then_some((f.name.as_str(), values))
             })
             .collect::<Vec<_>>();
-        let counts = arrays.iter().map(|(_, v)| v.len()).max().unwrap_or(0);
-        let mut stats: Vec<Vec<SparseStat>> = vec![vec![]; counts.max(1)];
+        let counts = arrays
+            .iter()
+            .map(|(_, v)| v.len())
+            .max()
+            .unwrap_or(0)
+            .max(members_raw.len())
+            .max(1);
+        let mut stats: Vec<Vec<SparseStat>> = vec![vec![]; counts];
         for (name, values) in &arrays {
+            // These numbers parameterize the typed skill/mastery bonuses
+            // below; they are not ordinary character-sheet stats.
+            if name.starts_with("augmentSkillLevel")
+                || name.starts_with("augmentMasteryLevel")
+                || name.starts_with("itemSkillLevel")
+                || *name == "itemSkillModifierControl"
+            {
+                continue;
+            }
             let idx = vocab.intern(name);
             for (i, v) in values.iter().enumerate() {
                 if *v != 0.0 {
@@ -869,6 +1261,26 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
             }
         }
         let members = members_raw.iter().map(|s| s.to_string()).collect();
+        let skill_bonuses =
+            extract_set_tier_bonuses(rec, "augmentSkillName", "augmentSkillLevel", counts);
+        let mastery_bonuses =
+            extract_set_tier_bonuses(rec, "augmentMasteryName", "augmentMasteryLevel", counts);
+        let skill_modifiers = extract_set_tier_modifiers(rec, store, vocab, counts);
+        let granted_skills = extract_set_tier_granted_skills(rec, counts);
+        // A granted skill restricted to dual-ranged/dual-melee is the data
+        // signal used by set tiers that enable that loadout. Barrelsmith's
+        // 2-piece tier grants item_duelist.dbr (dualRangedOnly=1).
+        let mut dual_wield_melee = vec![false; counts];
+        let mut dual_wield_ranged = vec![false; counts];
+        for (tier, grants) in granted_skills.iter().enumerate() {
+            for path in grants {
+                let Some(skill) = store.get(path) else {
+                    continue;
+                };
+                dual_wield_ranged[tier] |= float_last(skill, "dualRangedOnly") != 0.0;
+                dual_wield_melee[tier] |= float_last(skill, "dualWieldOnly") != 0.0;
+            }
+        }
         db.sets.insert(
             rec.path.clone(),
             SetRecord {
@@ -877,6 +1289,12 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 members,
                 stats,
                 conversions,
+                skill_bonuses,
+                mastery_bonuses,
+                skill_modifiers,
+                granted_skills,
+                dual_wield_melee,
+                dual_wield_ranged,
             },
         );
     }
@@ -966,6 +1384,8 @@ mod tests {
             stats: Vec::new(),
             conversions: Vec::new(),
             skill_bonuses: Vec::new(),
+            mastery_bonuses: Vec::new(),
+            skill_modifiers: Vec::new(),
             pierce_ratio: 0.0,
             augment_slots: Vec::new(),
             links: Vec::new(),
@@ -1243,6 +1663,16 @@ mod tests {
         }
     }
 
+    fn string_array_field(name: &str, values: &[&str]) -> gd_data::record::Field {
+        gd_data::record::Field {
+            name: name.to_string(),
+            values: values
+                .iter()
+                .map(|value| gd_data::record::FieldValue::Str((*value).to_string()))
+                .collect(),
+        }
+    }
+
     fn record(
         path: &str,
         type_name: &str,
@@ -1286,6 +1716,119 @@ mod tests {
     }
 
     #[test]
+    fn item_skill_modifier_resolves_target_and_modifier_stats() {
+        let item_path = "records/items/upgraded/gearweapons/guns1h/d009_gun1h.dbr";
+        let grenado = "records/skills/playerclass02/grenado1.dbr";
+        let modifier =
+            "records/skills/itemskillsgdx1/skillmodifiers/upgradedgdx1/gun1h_d009_grenado.dbr";
+        let store = store_with(vec![
+            record(
+                item_path,
+                "WeaponHunting_Ranged1h",
+                vec![
+                    string_field("modifiedSkillName1", grenado),
+                    string_field("modifierSkillName1", modifier),
+                ],
+            ),
+            record(
+                modifier,
+                "Skill_Modifier",
+                vec![field("offensiveLightningMin", &[240.0])],
+            ),
+            record(
+                "records/skills/itemskills/item_duelist.dbr",
+                "Skill_WPAttack_BasicAttack",
+                vec![field("dualRangedOnly", &[1.0])],
+            ),
+        ]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let item = parse_item(store.get(item_path).unwrap(), &store, &mut vocab).unwrap();
+        let lightning = vocab.get("offensiveLightningMin").unwrap();
+
+        assert_eq!(item.skill_modifiers.len(), 1);
+        let parsed = &item.skill_modifiers[0];
+        assert_eq!(parsed.modified_skill, grenado);
+        assert_eq!(parsed.modifier_skill, modifier);
+        assert_eq!(parsed.stats, vec![(lightning, 240.0)]);
+        assert!(parsed.conversions.is_empty());
+        assert!(
+            item.stats.iter().all(|(idx, _)| *idx != lightning),
+            "skill-local modifier damage must not become a global item stat"
+        );
+    }
+
+    #[test]
+    fn chance_gated_cooldown_reduction_is_not_a_permanent_item_stat() {
+        let proc_path = "records/items/lootaffixes/suffix/chance_cdr.dbr";
+        let global_path = "records/items/lootaffixes/suffix/global_cdr.dbr";
+        let store = store_with(vec![
+            record(
+                proc_path,
+                "LootRandomizer",
+                vec![
+                    field("skillCooldownReduction", &[70.0]),
+                    field("skillCooldownReductionChance", &[4.0]),
+                ],
+            ),
+            record(
+                global_path,
+                "LootRandomizer",
+                vec![field("skillCooldownReduction", &[14.0])],
+            ),
+        ]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let (proc_stats, ..) = extract_stats(store.get(proc_path).unwrap(), &store, &mut vocab);
+        let (global_stats, ..) = extract_stats(store.get(global_path).unwrap(), &store, &mut vocab);
+        let cdr = vocab.get("skillCooldownReduction").unwrap();
+
+        assert!(proc_stats.iter().all(|(index, _)| *index != cdr));
+        assert_eq!(global_stats, vec![(cdr, 14.0)]);
+    }
+
+    #[test]
+    fn relic_completion_table_resolves_legal_leaves_recursively() {
+        let relic_path = "records/items/gearrelic/test.dbr";
+        let table = "records/items/lootaffixes/completionrelics/table.dbr";
+        let nested = "records/items/lootaffixes/completionrelics/nested.dbr";
+        let bonus = "records/items/lootaffixes/completionrelics/bonus.dbr";
+        let store = store_with(vec![
+            record(
+                relic_path,
+                "ItemArtifact",
+                vec![string_field("bonusTableName", table)],
+            ),
+            record(
+                table,
+                "LootRandomizerTable",
+                vec![string_field("randomizerName1", nested)],
+            ),
+            record(
+                nested,
+                "LootRandomizerTable",
+                vec![string_field("randomizerName1", bonus)],
+            ),
+            record(
+                bonus,
+                "LootRandomizer",
+                vec![field("characterLife", &[100.0])],
+            ),
+        ]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        let relic = db
+            .by_path
+            .get(relic_path)
+            .and_then(|&id| db.items.get(id as usize))
+            .unwrap();
+        assert_eq!(db.relic_bonuses.len(), 1);
+        assert_eq!(
+            db.relic_bonus_tables.get(table),
+            Some(&vec![bonus.to_string()])
+        );
+        assert!(relic_bonus_matches_item(&db, bonus, relic));
+    }
+
+    #[test]
     fn augment_parsing_captures_only_real_slot_flags() {
         let store = store_with(vec![record(
             "records/items/enchantments/aug.dbr",
@@ -1306,6 +1849,11 @@ mod tests {
                 field("levelRequirement", &[33.0]),
                 string_field("augmentSkillName1", "records/skills/test.dbr"),
                 field("augmentSkillLevel1", &[2.0]),
+                string_field(
+                    "augmentMasteryName1",
+                    "records/skills/playerclass02/_classtree_class02.dbr",
+                ),
+                field("augmentMasteryLevel1", &[1.0]),
             ],
         )]);
         let mut vocab = crate::vocab::StatVocab::new();
@@ -1327,6 +1875,91 @@ mod tests {
             aug.skill_bonuses,
             vec![("records/skills/test.dbr".to_string(), 2)]
         );
+        assert_eq!(
+            aug.mastery_bonuses,
+            vec![(
+                "records/skills/playerclass02/_classtree_class02.dbr".to_string(),
+                1
+            )]
+        );
+    }
+
+    #[test]
+    fn set_parser_keeps_skill_bonuses_and_modifiers_on_exact_piece_tier() {
+        let set_path = "records/items/lootsets/itemset_barrelsmith.dbr";
+        let grenado = "records/skills/playerclass02/grenado1.dbr";
+        let canister = "records/skills/playerclass02/canisterbomb1.dbr";
+        let demo = "records/skills/playerclass02/_classtree_class02.dbr";
+        let modifier = "records/skills/itemskills/barrelsmith_grenado.dbr";
+        let store = store_with(vec![
+            record(
+                set_path,
+                "ItemSet",
+                vec![
+                    string_array_field("setMembers", &["gun-a", "gun-b", "helm"]),
+                    field("skillCooldownReduction", &[0.0, 14.0, 0.0]),
+                    string_field("augmentSkillName1", grenado),
+                    field("augmentSkillLevel1", &[0.0, 3.0, 0.0]),
+                    string_field("augmentSkillName2", canister),
+                    field("augmentSkillLevel2", &[0.0, 3.0, 0.0]),
+                    string_field("augmentMasteryName1", demo),
+                    field("augmentMasteryLevel1", &[0.0, 1.0, 0.0]),
+                    string_field("modifiedSkillName1", grenado),
+                    string_field("modifierSkillName1", modifier),
+                    field("itemSkillModifierControl", &[0.0, 1.0, 0.0]),
+                    string_field(
+                        "itemSkillName",
+                        "records/skills/itemskills/item_duelist.dbr",
+                    ),
+                    field("itemSkillLevel", &[0.0, 1.0, 0.0]),
+                ],
+            ),
+            record(
+                modifier,
+                "Skill_Modifier",
+                vec![field("offensiveLightningMin", &[240.0])],
+            ),
+            record(
+                "records/skills/itemskills/item_duelist.dbr",
+                "Skill_WPAttack_BasicAttack",
+                vec![field("dualRangedOnly", &[1.0])],
+            ),
+        ]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        let set = db.sets.get(set_path).unwrap();
+        let cooldown = vocab.get("skillCooldownReduction").unwrap();
+        let lightning = vocab.get("offensiveLightningMin").unwrap();
+
+        assert!(set.skill_bonuses[0].is_empty());
+        assert_eq!(
+            set.skill_bonuses[1],
+            vec![(grenado.to_string(), 3), (canister.to_string(), 3)]
+        );
+        assert!(
+            set.skill_bonuses[2].is_empty(),
+            "tier values do not carry forward"
+        );
+        assert_eq!(set.mastery_bonuses[1], vec![(demo.to_string(), 1)]);
+        assert_eq!(set.stats[1], vec![(cooldown, 14.0)]);
+        assert!(
+            set.stats[1]
+                .iter()
+                .all(|(idx, _)| Some(*idx) != vocab.get("augmentSkillLevel1")),
+            "typed bonus levels are not global stats"
+        );
+        assert_eq!(set.skill_modifiers[1].len(), 1);
+        assert_eq!(set.skill_modifiers[1][0].modified_skill, grenado);
+        assert_eq!(set.skill_modifiers[1][0].stats, vec![(lightning, 240.0)]);
+        assert!(set.skill_modifiers[2].is_empty());
+        assert_eq!(
+            set.granted_skills[1],
+            vec!["records/skills/itemskills/item_duelist.dbr".to_string()]
+        );
+        assert!(set.granted_skills[0].is_empty());
+        assert!(set.granted_skills[2].is_empty());
+        assert_eq!(set.dual_wield_ranged, vec![false, true, false]);
+        assert_eq!(set.dual_wield_melee, vec![false, false, false]);
     }
 
     #[test]

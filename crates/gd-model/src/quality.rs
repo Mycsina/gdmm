@@ -62,6 +62,43 @@ impl Difficulty {
         }
         out
     }
+
+    /// Convert the evaluator's raw, uncapped resistance totals into the values
+    /// shown on the character sheet for this difficulty.
+    ///
+    /// This is deliberately a view over [`Sheet`]: search and overcap
+    /// constraints must continue to use the uncapped totals, since clamping
+    /// them would discard resistance available to absorb enemy reduction.
+    pub fn sheet_resistances(self, sheet: &Sheet) -> SheetResistances {
+        let adjustment = self.resistance_adjustment();
+        let effective_uncapped = std::array::from_fn(|t| sheet.resists[t] + adjustment[t]);
+        let displayed = std::array::from_fn(|t| effective_uncapped[t].min(sheet.max_resists[t]));
+        let primary_resists_capped = CONSTRAINT_RESISTS
+            .iter()
+            .all(|&t| effective_uncapped[t as usize] >= sheet.max_resists[t as usize]);
+
+        SheetResistances {
+            raw_uncapped: sheet.resists,
+            effective_uncapped,
+            displayed,
+            caps: sheet.max_resists,
+            primary_resists_capped,
+        }
+    }
+}
+
+/// Difficulty-aware resistance values for character-sheet reporting.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SheetResistances {
+    /// Total before difficulty penalties and before the display cap.
+    pub raw_uncapped: [f32; N_TYPES],
+    /// Total after difficulty penalties, retained uncapped for overcap checks.
+    pub effective_uncapped: [f32; N_TYPES],
+    /// What the character sheet displays (post-penalty and capped).
+    pub displayed: [f32; N_TYPES],
+    pub caps: [f32; N_TYPES],
+    /// Whether every primary non-physical resistance reaches its current cap.
+    pub primary_resists_capped: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -239,7 +276,9 @@ mod tests {
             dmg_breakdown: [0.0; N_TYPES],
             skill_points: 0,
             devotion_points: 0,
+            energy_cost_per_use: 0.0,
             energy_cost_per_sec: 0.0,
+            main_skill_cooldown: 0.0,
             resists_ok: false,
         }
     }
@@ -277,6 +316,42 @@ mod tests {
             BuildConstraints::default().difficulty,
             Difficulty::Ascendant
         );
+    }
+
+    #[test]
+    fn sheet_resistance_view_preserves_raw_overcap_and_caps_only_display() {
+        let mut raw = [200.0; N_TYPES];
+        raw[damage::FIRE as usize] = 145.0;
+        raw[damage::AETHER as usize] = 104.0;
+        let mut caps = [80.0; N_TYPES];
+        caps[damage::VITALITY as usize] = 83.0;
+        let sheet = Sheet {
+            resists: raw,
+            max_resists: caps,
+            ..Sheet::default()
+        };
+
+        let view = Difficulty::Ascendant.sheet_resistances(&sheet);
+        assert_eq!(view.raw_uncapped[damage::FIRE as usize], 145.0);
+        assert_eq!(view.effective_uncapped[damage::FIRE as usize], 95.0);
+        assert_eq!(view.displayed[damage::FIRE as usize], 80.0);
+        assert_eq!(view.effective_uncapped[damage::AETHER as usize], 79.0);
+        assert_eq!(view.displayed[damage::AETHER as usize], 79.0);
+        assert!(!view.primary_resists_capped);
+    }
+
+    #[test]
+    fn normal_sheet_resistance_view_has_no_penalty() {
+        let sheet = Sheet {
+            resists: [90.0; N_TYPES],
+            max_resists: [80.0; N_TYPES],
+            ..Sheet::default()
+        };
+        let view = Difficulty::Normal.sheet_resistances(&sheet);
+        assert_eq!(view.raw_uncapped, [90.0; N_TYPES]);
+        assert_eq!(view.effective_uncapped, [90.0; N_TYPES]);
+        assert_eq!(view.displayed, [80.0; N_TYPES]);
+        assert!(view.primary_resists_capped);
     }
 
     #[test]

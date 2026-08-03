@@ -113,14 +113,39 @@ fn numeric_arrays(rec: &Record) -> Vec<(&str, Vec<f32>)> {
 /// Parse one skill record into a level-indexed stat vector table.
 pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill {
     let type_name = rec.type_name.clone();
-    let tier = float_of(rec, "skillTier") as u8;
-    let mastery_req = float_of(rec, "skillMasteryLevelRequired") as u8;
-    let max_level = float_of(rec, "skillMaxLevel") as u8;
-    let ultimate = float_of(rec, "skillUltimateLevel") as u8;
-    let name_tag = string_values(rec, "skillDisplayName")
-        .into_iter()
-        .next()
-        .map(|s| s.to_string());
+    // Several class-tree entries are only activation/toggle wrappers. Their
+    // allocatable metadata and level arrays live on the record reached through
+    // `buffSkillName` (Blast Shield and Iskandra's Elemental Exchange are
+    // representative examples). Keep the tree record as the public identity,
+    // but parse the terminal buff record as its implementation.
+    let mut implementation = rec;
+    let mut chain = vec![rec];
+    let mut seen = std::collections::HashSet::from([rec.path.as_str()]);
+    while let Some(target) = string_values(implementation, "buffSkillName").first()
+        && seen.insert(target)
+        && let Some(next) = store.get(target)
+    {
+        implementation = next;
+        chain.push(next);
+    }
+
+    let metadata = |name| {
+        chain
+            .iter()
+            .map(|record| float_of(record, name))
+            .find(|value| *value != 0.0)
+            .unwrap_or(0.0)
+    };
+    let tier = metadata("skillTier") as u8;
+    let mastery_req = metadata("skillMasteryLevelRequired") as u8;
+    let max_level = metadata("skillMaxLevel") as u8;
+    let ultimate = metadata("skillUltimateLevel") as u8;
+    let name_tag = chain.iter().find_map(|record| {
+        string_values(record, "skillDisplayName")
+            .into_iter()
+            .next()
+            .map(str::to_string)
+    });
     let name = name_tag
         .as_ref()
         .and_then(|t| store.display_name(t))
@@ -135,15 +160,23 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
         });
 
     let mut links = Vec::new();
-    for f in &rec.fields {
-        for v in &f.values {
-            if let FieldValue::Str(s) = v
-                && s.ends_with(".dbr")
-                && !s.starts_with("records/fx/")
-                && !s.starts_with("records/sounds/")
-                && !s.starts_with("ui/")
-            {
-                links.push((f.name.clone(), s.clone()));
+    for record in &chain {
+        for f in &record.fields {
+            // This link has been incorporated into the parsed skill. Retaining
+            // it would make the evaluator fold the same buff a second time.
+            if f.name == "buffSkillName" {
+                continue;
+            }
+            for v in &f.values {
+                if let FieldValue::Str(s) = v
+                    && s.ends_with(".dbr")
+                    && !s.starts_with("records/fx/")
+                    && !s.starts_with("records/sounds/")
+                    && !s.starts_with("ui/")
+                    && !links.contains(&(f.name.clone(), s.clone()))
+                {
+                    links.push((f.name.clone(), s.clone()));
+                }
             }
         }
     }
@@ -154,12 +187,12 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
         let in_field = format!("conversionInType{suffix}");
         let out_field = format!("conversionOutType{suffix}");
         let pct_field = format!("conversionPercentage{suffix}");
-        if let Some(in_type) = string_values(rec, &in_field).first()
-            && let Some(out_type) = string_values(rec, &out_field).first()
+        if let Some(in_type) = string_values(implementation, &in_field).first()
+            && let Some(out_type) = string_values(implementation, &out_field).first()
             && let Some((i, o)) =
                 crate::damage::type_index(in_type).zip(crate::damage::type_index(out_type))
         {
-            let pct = rec
+            let pct = implementation
                 .fields
                 .iter()
                 .find(|f| f.name == pct_field)
@@ -179,7 +212,7 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
 
     // Build per-level sparse vectors. Array length is the level axis
     // (arrays are indexed by level); bucket count = longest array.
-    let arrays = numeric_arrays(rec);
+    let arrays = numeric_arrays(implementation);
     let buckets = arrays
         .iter()
         .map(|(_, v)| v.len())
@@ -379,15 +412,33 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
             let Some(rec) = store.get(path) else { continue };
             skills.push(parse_skill(rec, store, vocab));
         }
-        // Modifier/transmuter skills attach to the preceding main skill in
-        // tree order (their stats fold into the parent's hit).
-        let mut main: Option<usize> = None;
+        // Modifier/transmuter skills attach to the main skill they share a
+        // base name with (e.g. blastshield2 -> blastshield1, grenado2 ->
+        // grenado1, blackwater1b -> blackwater1). The tree record's field
+        // order is not stable, so the game's own naming convention is the
+        // reliable parent link.
+        let stem = |path: &str| {
+            let file = path.rsplit('/').next().unwrap_or(path);
+            let file = file.strip_suffix(".dbr").unwrap_or(file);
+            let i = file.rfind(|c: char| c.is_ascii_digit());
+            let base = match i {
+                Some(i) => &file[..i],
+                None => file,
+            };
+            base.to_string()
+        };
+        let mut mains: std::collections::HashMap<String, usize> = Default::default();
+        for (i, skill) in skills.iter().enumerate() {
+            let is_mod =
+                skill.type_name.contains("Modifier") || skill.type_name.contains("Transmuter");
+            if !is_mod {
+                mains.entry(stem(&skill.path)).or_insert(i);
+            }
+        }
         for i in 0..skills.len() {
             let is_mod = skills[i].type_name.contains("Modifier")
                 || skills[i].type_name.contains("Transmuter");
-            if !is_mod {
-                main = Some(i);
-            } else if let Some(m) = main {
+            if is_mod && let Some(&m) = mains.get(&stem(&skills[i].path)) {
                 let path = skills[i].path.clone();
                 skills[m].modifiers.push(path);
             }
@@ -420,4 +471,91 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
         });
     }
     trees
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gd_data::record::Field;
+
+    fn field(name: &str, values: Vec<FieldValue>) -> Field {
+        Field {
+            name: name.to_string(),
+            values,
+        }
+    }
+
+    fn record(path: &str, type_name: &str, fields: Vec<Field>) -> Record {
+        Record {
+            path: path.to_string(),
+            type_name: type_name.to_string(),
+            fields,
+        }
+    }
+
+    #[test]
+    fn buff_wrapper_keeps_tree_identity_and_uses_linked_metadata_and_stats_once() {
+        let wrapper_path = "records/skills/playerclass05/elementalinfusion1.dbr";
+        let buff_path = "records/skills/playerclass05/elementalinfusion1_buff.dbr";
+        let wrapper = record(
+            wrapper_path,
+            "Skill_BuffRadiusToggled",
+            vec![
+                field(
+                    "buffSkillName",
+                    vec![FieldValue::Str(buff_path.to_string())],
+                ),
+                // Wrapper numerics are activation mechanics, not a second
+                // copy of the granted buff stats.
+                field("characterLife", vec![FieldValue::Float(999.0)]),
+            ],
+        );
+        let buff = record(
+            buff_path,
+            "SkillBuff_BuffRadius",
+            vec![
+                field(
+                    "skillDisplayName",
+                    vec![FieldValue::Str("skill_name".into())],
+                ),
+                field("skillTier", vec![FieldValue::UInt(1)]),
+                field("skillMasteryLevelRequired", vec![FieldValue::UInt(0)]),
+                field("skillMaxLevel", vec![FieldValue::UInt(12)]),
+                field("skillUltimateLevel", vec![FieldValue::UInt(22)]),
+                field(
+                    "characterLife",
+                    vec![FieldValue::Float(100.0), FieldValue::Float(200.0)],
+                ),
+            ],
+        );
+        let store = Store {
+            records: HashMap::from([
+                (wrapper_path.to_string(), wrapper.clone()),
+                (buff_path.to_string(), buff),
+            ]),
+            tags: HashMap::from([("skill_name".to_string(), "Elemental Exchange".to_string())]),
+            duplicate_paths: 0,
+            parse_errors: 0,
+        };
+        let mut vocab = StatVocab::new();
+        let skill = parse_skill(&wrapper, &store, &mut vocab);
+
+        assert_eq!(skill.path, wrapper_path);
+        assert_eq!(skill.type_name, "Skill_BuffRadiusToggled");
+        assert_eq!(skill.name, "Elemental Exchange");
+        assert_eq!(skill.tier, 1);
+        assert_eq!(skill.max_level, 12);
+        assert_eq!(skill.ultimate, 22);
+        assert!(
+            skill
+                .links
+                .iter()
+                .all(|(field, _)| field != "buffSkillName"),
+            "the consumed implementation link must not be folded again"
+        );
+        let life = vocab.get("characterLife").unwrap();
+        assert_eq!(skill.level_stats.len(), 2);
+        assert_eq!(skill.level_stats[0], vec![(life, 100.0)]);
+        assert_eq!(skill.level_stats[1], vec![(life, 200.0)]);
+    }
 }

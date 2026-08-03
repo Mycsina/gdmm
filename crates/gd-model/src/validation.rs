@@ -19,9 +19,9 @@
 //!   *selected* class, must respect its hard cap (`max_level`), and must meet
 //!   its mastery prerequisite (`mastery_req`) in that class's bar. Zero-point
 //!   entries are ignored (the search engine keeps them in the map).
-//! - **Devotions**: no duplicate constellations, every constellation path must
-//!   be known, and the total point cost (star count, or the explicit
-//!   `points_spent` when nonzero) must fit [`DEVOTION_POINT_BUDGET`] (55).
+//! - **Devotions**: supports either complete constellations or exact selected
+//!   star paths, rejects mixing both representations, validates every path,
+//!   rejects duplicates, and enforces the 55-point budget.
 //! - **Gear**: every equipped item path must resolve in the item db and be
 //!   slot-compatible. Ring items ([`crate::items::fill_slots`]) may go into
 //!   either ring slot; everything else must match its exact slot.
@@ -58,7 +58,7 @@ use std::collections::HashMap;
 
 use crate::build::Build;
 use crate::charsheet;
-use crate::items::{self, Item, ItemDb, Slot, fill_slots};
+use crate::items::{self, Item, ItemDb, Slot};
 use crate::skills::ClassTree;
 
 /// Hard per-mastery cap (Grim Dawn: 50 points per mastery bar).
@@ -105,6 +105,8 @@ pub enum ViolationCode {
     DuplicateDevotion,
     /// Devotion points exceed [`DEVOTION_POINT_BUDGET`].
     DevotionBudgetExceeded,
+    /// A build mixes complete constellations with exact selected stars.
+    MixedDevotionSelection,
     /// An equipped item path does not resolve in the item db.
     UnknownItem,
     /// An item is equipped in a slot it does not fill.
@@ -123,6 +125,12 @@ pub enum ViolationCode {
     AddonLevelRequirement,
     /// A prefix/suffix requires a higher character level.
     AffixLevelRequirement,
+    /// A selected relic completion bonus is not a parsed completion leaf.
+    UnknownRelicBonus,
+    /// A relic completion bonus is selected without an equipped relic.
+    RelicBonusWithoutRelic,
+    /// The selected completion bonus is not reachable from this relic's table.
+    RelicBonusInapplicable,
     /// `main_skill` does not resolve to a known skill of a selected class.
     MainSkillUnresolved,
 }
@@ -152,6 +160,8 @@ pub struct BuildValidator<'a> {
     items: &'a ItemDb,
     /// constellation path -> ordered star skill paths
     constellations: &'a HashMap<String, Vec<String>>,
+    /// All devotion star skill paths belonging to a parsed constellation.
+    devotion_stars: std::collections::HashSet<&'a str>,
     /// class id -> tree index
     class_index: HashMap<u8, usize>,
     /// skill path -> (tree index, skill index). Mastery/training records are
@@ -175,10 +185,15 @@ impl<'a> BuildValidator<'a> {
                 skill_index.insert(skill.path.clone(), (ti, si));
             }
         }
+        let devotion_stars = constellations
+            .values()
+            .flat_map(|stars| stars.iter().map(String::as_str))
+            .collect();
         Self {
             trees,
             items,
             constellations,
+            devotion_stars,
             class_index,
             skill_index,
         }
@@ -353,12 +368,18 @@ impl<'a> BuildValidator<'a> {
         out
     }
 
-    /// Devotions: no duplicates, known constellations, and the point cost must
-    /// fit [`DEVOTION_POINT_BUDGET`]. The cost is the sum of star counts, or
-    /// the explicit `points_spent` when nonzero (which overrides the star
-    /// count, mirroring `DevotionSet`'s "defaults to star count if 0").
+    /// Devotions: either complete constellations or exact selected stars, with
+    /// no duplicates, only known paths, and a point cost within budget.
     pub fn validate_devotions(&self, build: &Build) -> Vec<BuildViolation> {
         let mut out = Vec::new();
+        if !build.devotions.constellations.is_empty() && !build.devotions.stars.is_empty() {
+            out.push(violation(
+                Severity::Error,
+                ViolationCode::MixedDevotionSelection,
+                "devotions cannot mix complete constellations with exact selected stars"
+                    .to_string(),
+            ));
+        }
         let mut seen = std::collections::HashSet::new();
         let mut star_cost: u32 = 0;
         for path in &build.devotions.constellations {
@@ -378,7 +399,30 @@ impl<'a> BuildValidator<'a> {
                 )),
             }
         }
-        let cost = if build.devotions.points_spent > 0 {
+        for path in &build.devotions.stars {
+            if !seen.insert(path.as_str()) {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::DuplicateDevotion,
+                    format!("devotion star {path:?} is selected more than once"),
+                ));
+            }
+            if self.devotion_stars.contains(path.as_str()) {
+                star_cost += 1;
+            } else {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::UnknownDevotion,
+                    format!("devotion star {path:?} is not a known constellation star"),
+                ));
+            }
+        }
+        let cost = if !build.devotions.stars.is_empty() {
+            // Exact star selections are authoritative: each known star costs
+            // one point. Do not let stale/imported metadata under-report the
+            // actual selection and bypass the budget.
+            star_cost
+        } else if build.devotions.points_spent > 0 {
             build.devotions.points_spent
         } else {
             star_cost
@@ -423,7 +467,7 @@ impl<'a> BuildValidator<'a> {
                 ));
                 continue;
             };
-            if !fill_slots(item.slot).contains(slot) {
+            if !items::item_fills_slot(item, *slot) {
                 out.push(violation(
                     Severity::Error,
                     ViolationCode::ItemSlotMismatch,
@@ -432,24 +476,16 @@ impl<'a> BuildValidator<'a> {
                         item.name,
                         item.path,
                         slot.name(),
-                        fill_slots(item.slot)
+                        item.slot
                     ),
                 ));
             }
         }
-        if build.gear.items.contains_key(&Slot::OffHand)
-            && let Some(path) = build.gear.items.get(&Slot::MainHand)
-            && let Some(&id) = self.items.by_path.get(path)
-            && let Some(item) = self.items.items.get(id as usize)
-            && item.two_hand
-        {
+        if !items::loadout_legal(self.items, &build.gear.items) {
             out.push(violation(
                 Severity::Error,
                 ViolationCode::TwoHandWithOffhand,
-                format!(
-                    "item {} is two-handed and cannot be combined with an offhand item",
-                    item.path
-                ),
+                "main-hand/offhand combination lacks the matching dual-wield grant or mixes incompatible weapon families".to_string(),
             ));
         }
         out
@@ -499,6 +535,62 @@ impl<'a> BuildValidator<'a> {
             &build.gear.component,
             &self.items.components,
         );
+
+        if let Some(path) = build.gear.relic_bonus.as_deref() {
+            let bonus = self
+                .items
+                .relic_bonuses
+                .iter()
+                .find(|candidate| candidate.path == path);
+            if bonus.is_none() {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::UnknownRelicBonus,
+                    format!("relic completion bonus {path:?} is not a known bonus leaf"),
+                ));
+            }
+            let relic = build
+                .gear
+                .items
+                .get(&Slot::Relic)
+                .and_then(|base_path| self.items.by_path.get(base_path))
+                .and_then(|&id| self.items.items.get(id as usize));
+            match relic {
+                None => out.push(violation(
+                    Severity::Error,
+                    ViolationCode::RelicBonusWithoutRelic,
+                    format!(
+                        "relic completion bonus {path:?} is selected without an equipped relic"
+                    ),
+                )),
+                Some(base)
+                    if bonus.is_some()
+                        && !items::relic_bonus_matches_item(self.items, path, base) =>
+                {
+                    out.push(violation(
+                        Severity::Error,
+                        ViolationCode::RelicBonusInapplicable,
+                        format!(
+                            "relic completion bonus {path:?} is not reachable from {} ({})",
+                            base.name, base.path
+                        ),
+                    ));
+                }
+                Some(_) => {}
+            }
+            if let Some(bonus) = bonus
+                && bonus.reqs[0] > build.level
+            {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::AddonLevelRequirement,
+                    format!(
+                        "relic completion bonus {} requires level {}, but the build is level {}",
+                        bonus.path, bonus.reqs[0], build.level
+                    ),
+                ));
+            }
+        }
 
         for (label, map) in [
             ("prefix", &build.gear.prefix),
@@ -716,6 +808,8 @@ mod tests {
             stats: Vec::new(),
             conversions: Vec::new(),
             skill_bonuses: Vec::new(),
+            mastery_bonuses: Vec::new(),
+            skill_modifiers: Vec::new(),
             pierce_ratio: 0.0,
             augment_slots: Vec::new(),
             links: Vec::new(),
@@ -764,6 +858,8 @@ mod tests {
             components: vec![addon("comp-head", vec![("head", true)])],
             prefixes: vec![gear_item("prefix-foo", Slot::Amulet, false)],
             suffixes: vec![gear_item("suffix-bar", Slot::Amulet, false)],
+            relic_bonuses: Vec::new(),
+            relic_bonus_tables: HashMap::new(),
             by_slot: std::array::from_fn(|_| Vec::new()),
             sets: HashMap::new(),
         };
@@ -1011,6 +1107,77 @@ mod tests {
     }
 
     #[test]
+    fn exact_devotion_stars_are_validated_without_completing_constellations() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        let mut exact = clean_build();
+        exact.devotions.stars = vec!["star/a1".to_string(), "star/b2".to_string()];
+        assert!(!codes(&exact, &val).contains(&ViolationCode::UnknownDevotion));
+
+        exact.devotions.stars.push("star/missing".to_string());
+        assert!(codes(&exact, &val).contains(&ViolationCode::UnknownDevotion));
+
+        let mut mixed = clean_build();
+        mixed
+            .devotions
+            .constellations
+            .push("records/devo_a".to_string());
+        mixed.devotions.stars.push("star/a1".to_string());
+        assert!(codes(&mixed, &val).contains(&ViolationCode::MixedDevotionSelection));
+    }
+
+    #[test]
+    fn exact_devotion_star_budget_cannot_be_under_reported() {
+        let trees = base_trees();
+        let db = base_db();
+        let stars: Vec<String> = (0..=DEVOTION_POINT_BUDGET)
+            .map(|index| format!("star/{index}"))
+            .collect();
+        let cons = HashMap::from([("records/too_many.dbr".to_string(), stars.clone())]);
+        let val = validator(&trees, &db, &cons);
+
+        let mut build = clean_build();
+        build.devotions.stars = stars;
+        build.devotions.points_spent = 1;
+
+        assert!(codes(&build, &val).contains(&ViolationCode::DevotionBudgetExceeded));
+    }
+
+    #[test]
+    fn relic_completion_bonus_must_be_reachable_from_equipped_relic() {
+        let trees = base_trees();
+        let mut db = base_db();
+        let mut relic = gear_item("relic", Slot::Relic, false);
+        relic.id = db.items.len() as u32;
+        relic
+            .links
+            .push(("bonusTableName".to_string(), "table/relic".to_string()));
+        db.by_path.insert(relic.path.clone(), relic.id);
+        db.items.push(relic);
+        let legal = gear_item("bonus/legal", Slot::Relic, false);
+        let illegal = gear_item("bonus/illegal", Slot::Relic, false);
+        db.relic_bonuses = vec![legal, illegal];
+        db.relic_bonus_tables
+            .insert("table/relic".to_string(), vec!["bonus/legal".to_string()]);
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        let mut build = clean_build();
+        build.gear.items.insert(Slot::Relic, "relic".to_string());
+        build.gear.relic_bonus = Some("bonus/legal".to_string());
+        assert!(!codes(&build, &val).contains(&ViolationCode::RelicBonusInapplicable));
+
+        build.gear.relic_bonus = Some("bonus/illegal".to_string());
+        assert!(codes(&build, &val).contains(&ViolationCode::RelicBonusInapplicable));
+
+        build.gear.items.remove(&Slot::Relic);
+        assert!(codes(&build, &val).contains(&ViolationCode::RelicBonusWithoutRelic));
+    }
+
+    #[test]
     fn devotion_budget_uses_stars_or_explicit_points_spent() {
         let trees = base_trees();
         let db = base_db();
@@ -1084,6 +1251,53 @@ mod tests {
         b.gear.items.insert(Slot::MainHand, "sword".to_string());
         b.gear.items.insert(Slot::OffHand, "shield".to_string());
         assert!(!codes(&b, &val).contains(&ViolationCode::TwoHandWithOffhand));
+    }
+
+    #[test]
+    fn second_gun_requires_matching_active_set_tier() {
+        let trees = base_trees();
+        let mut db = base_db();
+        let set_path = "records/items/lootsets/barrelsmith.dbr".to_string();
+        for path in ["crossfire", "salvo"] {
+            let mut gun = gear_item(path, Slot::MainHand, false);
+            gun.id = db.items.len() as u32;
+            gun.type_name = "WeaponHunting_Ranged1h".to_string();
+            gun.set = Some(set_path.clone());
+            db.by_path.insert(path.to_string(), gun.id);
+            db.items.push(gun);
+        }
+        db.sets.insert(
+            set_path.clone(),
+            crate::items::SetRecord {
+                path: set_path,
+                name: "Barrelsmith".to_string(),
+                members: vec!["crossfire".to_string(), "salvo".to_string()],
+                stats: vec![vec![], vec![]],
+                conversions: vec![],
+                skill_bonuses: vec![vec![], vec![]],
+                mastery_bonuses: vec![vec![], vec![]],
+                skill_modifiers: vec![vec![], vec![]],
+                granted_skills: vec![vec![], vec!["item_duelist".to_string()]],
+                dual_wield_melee: vec![false, false],
+                dual_wield_ranged: vec![false, true],
+            },
+        );
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        let mut legal = clean_build();
+        legal
+            .gear
+            .items
+            .insert(Slot::MainHand, "crossfire".to_string());
+        legal.gear.items.insert(Slot::OffHand, "salvo".to_string());
+        let legal_codes = codes(&legal, &val);
+        assert!(!legal_codes.contains(&ViolationCode::ItemSlotMismatch));
+        assert!(!legal_codes.contains(&ViolationCode::TwoHandWithOffhand));
+
+        db.sets.clear();
+        let val = validator(&trees, &db, &cons);
+        assert!(codes(&legal, &val).contains(&ViolationCode::TwoHandWithOffhand));
     }
 
     #[test]

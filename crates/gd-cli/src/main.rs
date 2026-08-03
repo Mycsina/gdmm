@@ -508,6 +508,22 @@ fn optional_f32(spec: &serde_json::Value, key: &str) -> Result<f32> {
     }
 }
 
+fn build_spec_difficulty(spec: &serde_json::Value) -> Result<gd_model::quality::Difficulty> {
+    let Some(value) = spec.get("difficulty") else {
+        return Ok(gd_model::quality::Difficulty::Ascendant);
+    };
+    let name = value
+        .as_str()
+        .ok_or_else(|| anyhow::anyhow!("build spec difficulty must be a string"))?;
+    match name.to_ascii_lowercase().as_str() {
+        "normal" => Ok(gd_model::quality::Difficulty::Normal),
+        "elite" => Ok(gd_model::quality::Difficulty::Elite),
+        "ultimate" => Ok(gd_model::quality::Difficulty::Ultimate),
+        "ascendant" => Ok(gd_model::quality::Difficulty::Ascendant),
+        _ => bail!("build spec difficulty must be normal, elite, ultimate, or ascendant"),
+    }
+}
+
 /// Validate a full target profile (resists + DA + armor + absorption).
 /// Absorption is a percent in 0-100; DA and armor must be non-negative.
 fn make_target(
@@ -693,7 +709,11 @@ fn search(
             weapon_damage_mult: 0,
             two_h_factor: 0,
             cooldown: 0,
+            cooldown_reduction: 0,
+            cooldown_reduction_modifier: 0,
             mana_cost: 0,
+            mana_cost_reduction: 0,
+            mana_cost_reduction_modifier: 0,
             armor: 0,
             armor_mod: 0,
             absorption: 0,
@@ -768,7 +788,14 @@ fn search(
             .iter()
             .filter_map(|p| devotions.names.get(*p).map(|n| n.as_str()))
             .collect();
-        println!("  devotions: {}", devo_names.join(", "));
+        if build.devotions.stars.is_empty() {
+            println!("  devotions: {}", devo_names.join(", "));
+        } else {
+            println!(
+                "  devotions: {} exact selected stars",
+                build.devotions.stars.len()
+            );
+        }
         let mut gear: Vec<_> = build.gear.items.iter().collect();
         gear.sort_by_key(|(slot, _)| **slot as u8);
         for (slot, path) in gear {
@@ -830,6 +857,12 @@ fn search(
             .iter()
             .map(|p| serde_json::Value::from(p.clone()))
             .collect();
+        let devotion_stars: Vec<serde_json::Value> = build
+            .devotions
+            .stars
+            .iter()
+            .map(|p| serde_json::Value::from(p.clone()))
+            .collect();
         let mut gear = serde_json::Map::new();
         for (slot, p) in &build.gear.items {
             let mut choice = serde_json::Map::new();
@@ -844,6 +877,11 @@ fn search(
                     choice.insert(kind.to_string(), serde_json::Value::from(path.clone()));
                 }
             }
+            if *slot == gd_model::items::Slot::Relic
+                && let Some(path) = build.gear.relic_bonus.as_deref()
+            {
+                choice.insert("relic_bonus".to_string(), serde_json::Value::from(path));
+            }
             gear.insert(slot.name().to_string(), serde_json::Value::Object(choice));
         }
         let ms = build
@@ -856,6 +894,8 @@ fn search(
             "attributes": build.attributes,
             "skills": skills,
             "devotions": devos,
+            "devotion_stars": devotion_stars,
+            "devotion_points_spent": build.devotions.points_spent,
             "gear": gear,
             "main_skill": ms,
             "enemy_resists": target.resists,
@@ -1096,7 +1136,11 @@ fn tooltip(
             weapon_damage_mult: 0,
             two_h_factor: 0,
             cooldown: 0,
+            cooldown_reduction: 0,
+            cooldown_reduction_modifier: 0,
             mana_cost: 0,
+            mana_cost_reduction: 0,
+            mana_cost_reduction_modifier: 0,
             armor: 0,
             armor_mod: 0,
             absorption: 0,
@@ -1167,6 +1211,7 @@ fn tooltip(
 ///   "devotions": ["Bat", "Kraken"],
 ///   "gear": { "MainHand": "records/items/...dbr" },
 ///   "main_skill": "grenado",
+///   "difficulty": "ascendant",
 ///   "enemy_resists": [0,0,0,0,0,0,0,0,0,0],
 ///   "enemy_da": 0, "enemy_armor": 0, "enemy_absorption": 0
 /// }
@@ -1176,15 +1221,15 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
 
     let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
         .with_context(|| format!("bad build spec {}", spec_path.display()))?;
+    let difficulty = build_spec_difficulty(&spec)?;
 
     let store = gd_model::store::load_model_store(game_dir)?;
     let mut vocab = gd_model::vocab::StatVocab::new();
-    let trees = gd_model::skills::class_trees(&store, &mut vocab);
+    let mut trees = gd_model::skills::class_trees(&store, &mut vocab);
     let items = gd_model::items::build_item_db(&store, &mut vocab);
     let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
 
     let [c1, c2] = parse_classes(&spec, &store)?;
-    drop(store);
     let mastery = parse_mastery(&spec)?;
     let attributes = parse_attributes(&spec)?;
 
@@ -1313,6 +1358,51 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
         }
     }
 
+    if let Some(stars_value) = spec.get("devotion_stars") {
+        if !build.devotions.constellations.is_empty() {
+            bail!("build spec cannot contain both devotions and devotion_stars");
+        }
+        let list = stars_value
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("build spec devotion_stars must be an array"))?;
+        let known_stars: std::collections::HashSet<&str> = devotions
+            .constellations
+            .values()
+            .flat_map(|stars| stars.iter().map(String::as_str))
+            .collect();
+        for value in list {
+            let path = value
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("devotion star paths must be strings"))?;
+            if !known_stars.contains(path) {
+                bail!("unknown devotion star path {path:?}");
+            }
+            if build
+                .devotions
+                .stars
+                .iter()
+                .any(|selected| selected == path)
+            {
+                bail!("duplicate devotion star {path:?}");
+            }
+            build.devotions.stars.push(path.to_string());
+        }
+    }
+    if let Some(value) = spec.get("devotion_points_spent") {
+        let points = value
+            .as_u64()
+            .ok_or_else(|| anyhow::anyhow!("devotion_points_spent must be an integer"))?;
+        if points > u64::from(gd_model::validation::DEVOTION_POINT_BUDGET) {
+            bail!(
+                "build spends {points} devotion points, above the {}-point budget",
+                gd_model::validation::DEVOTION_POINT_BUDGET
+            );
+        }
+        build.devotions.points_spent = points as u32;
+    } else if !build.devotions.stars.is_empty() {
+        build.devotions.points_spent = build.devotions.stars.len() as u32;
+    }
+
     if let Some(gear_value) = spec.get("gear") {
         let gear = gear_value
             .as_object()
@@ -1394,6 +1484,14 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
                         .find(|a| a.path == p || a.path.ends_with(&format!("/{p}.dbr")))
                         .map(|a| a.path.clone())
                         .ok_or_else(|| anyhow::anyhow!("no augment matches {p:?}"))?,
+                    "relic_bonus" if slot == gd_model::items::Slot::Relic => items
+                        .relic_bonuses
+                        .iter()
+                        .find(|bonus| bonus.path == p || bonus.path.ends_with(&format!("/{p}.dbr")))
+                        .map(|bonus| bonus.path.clone())
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("no relic completion bonus matches {p:?}")
+                        })?,
                     _ => bail!("unknown gear field {kind}"),
                 };
                 match kind {
@@ -1403,7 +1501,7 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
                             .get(&resolved)
                             .and_then(|&id| items.items.get(id as usize))
                             .expect("resolved item remains indexed");
-                        if !gd_model::items::fill_slots(item.slot).contains(&slot) {
+                        if !gd_model::items::item_fills_slot(item, slot) {
                             bail!("item {:?} cannot be equipped in {}", item.name, slot.name());
                         }
                         build.gear.items.insert(slot, resolved);
@@ -1419,6 +1517,9 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
                     }
                     "augment" => {
                         build.gear.augment.insert(slot, resolved);
+                    }
+                    "relic_bonus" => {
+                        build.gear.relic_bonus = Some(resolved);
                     }
                     _ => {}
                 }
@@ -1439,7 +1540,37 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
         bail!("a two-handed main-hand item cannot be combined with an offhand");
     }
 
-    let main_skill = spec["main_skill"].as_str().map(resolve_skill).transpose()?;
+    let main_skill = match spec["main_skill"].as_str() {
+        Some(s) => match all_skills.iter().find(|sk| {
+            sk.path == s
+                || sk.path.ends_with(&format!("/{s}.dbr"))
+                || sk
+                    .name
+                    .to_ascii_lowercase()
+                    .contains(&s.to_ascii_lowercase())
+        }) {
+            Some(sk) => Some(sk.path.clone()),
+            None => {
+                // Non-tree record path (default attack, granted item skills):
+                // synthesize a Skill from the store record so the build can
+                // evaluate it like any other main skill.
+                let rec = store
+                    .records
+                    .get(s)
+                    .ok_or_else(|| anyhow::anyhow!("no skill matches {s:?}"))?;
+                let skill = gd_model::skills::parse_skill(rec, &store, &mut vocab);
+                let path = skill.path.clone();
+                let tree = trees
+                    .iter_mut()
+                    .find(|t| t.id == c1)
+                    .expect("selected class tree exists");
+                tree.skills.push(skill);
+                Some(path)
+            }
+        },
+        None => None,
+    };
+    drop(store);
     build.main_skill = main_skill.clone();
     let validator =
         gd_model::validation::BuildValidator::new(&trees, &items, &devotions.constellations);
@@ -1524,7 +1655,11 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
             weapon_damage_mult: 0,
             two_h_factor: 0,
             cooldown: 0,
+            cooldown_reduction: 0,
+            cooldown_reduction_modifier: 0,
             mana_cost: 0,
+            mana_cost_reduction: 0,
+            mana_cost_reduction_modifier: 0,
             armor: 0,
             armor_mod: 0,
             absorption: 0,
@@ -1535,6 +1670,22 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
     ev.build_index();
     let res = ev.evaluate_target(&build, main_skill.as_deref(), &target, &char_cfg);
     gd_model::build::print_result(&vocab, &res);
+    let resistance_sheet = difficulty.sheet_resistances(&res.sheet);
+    println!("== resistance sheet ({difficulty:?}) ==");
+    for t in 0..gd_model::damage::N_TYPES {
+        println!(
+            "  {:10} raw_uncapped {:>6.1}%  post_penalty_uncapped {:>6.1}%  displayed {:>5.1}% / cap {:.0}%",
+            gd_model::damage::type_name(t as u8),
+            resistance_sheet.raw_uncapped[t],
+            resistance_sheet.effective_uncapped[t],
+            resistance_sheet.displayed[t],
+            resistance_sheet.caps[t]
+        );
+    }
+    println!(
+        "sheet_acceptance(primary resists capped after penalty): {}",
+        resistance_sheet.primary_resists_capped
+    );
     println!(
         "fitness(resists_ok, dps) = ({}, {:.0})",
         res.resists_ok, res.dps
@@ -1594,7 +1745,11 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
             weapon_damage_mult: 0,
             two_h_factor: 0,
             cooldown: 0,
+            cooldown_reduction: 0,
+            cooldown_reduction_modifier: 0,
             mana_cost: 0,
+            mana_cost_reduction: 0,
+            mana_cost_reduction_modifier: 0,
             armor: 0,
             armor_mod: 0,
             absorption: 0,
@@ -1690,7 +1845,11 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
             weapon_damage_mult: 0,
             two_h_factor: 0,
             cooldown: 0,
+            cooldown_reduction: 0,
+            cooldown_reduction_modifier: 0,
             mana_cost: 0,
+            mana_cost_reduction: 0,
+            mana_cost_reduction_modifier: 0,
             armor: 0,
             armor_mod: 0,
             absorption: 0,
@@ -1752,6 +1911,20 @@ mod tests {
             };
             assert_eq!(difficulty, "ascendant");
         }
+    }
+
+    #[test]
+    fn build_spec_difficulty_defaults_to_ascendant_and_validates_names() {
+        assert_eq!(
+            build_spec_difficulty(&serde_json::json!({})).unwrap(),
+            gd_model::quality::Difficulty::Ascendant
+        );
+        assert_eq!(
+            build_spec_difficulty(&serde_json::json!({ "difficulty": "Ultimate" })).unwrap(),
+            gd_model::quality::Difficulty::Ultimate
+        );
+        assert!(build_spec_difficulty(&serde_json::json!({ "difficulty": "hard" })).is_err());
+        assert!(build_spec_difficulty(&serde_json::json!({ "difficulty": 3 })).is_err());
     }
 
     #[test]

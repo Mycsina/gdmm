@@ -1,0 +1,345 @@
+{
+ "source": {
+  "grim_tools": "https://www.grimtools.com/calc/ZP4m7YGZ",
+  "character": "level 100 Sorcerer",
+  "captured_difficulty": "Ascendant",
+  "captured_on": "2026-08-02"
+ },
+ "classes": [
+  "demo",
+  "arcanist"
+ ],
+ "mastery": [
+  50,
+  50
+ ],
+ "attributes": [
+  50,
+  15,
+  44
+ ],
+ "skills": {
+  "records/skills/playerclass02/passive2.dbr": 10,
+  "records/skills/playerclass02/canisterbomb2.dbr": 1,
+  "records/skills/playerclass02/canisterbomb1b.dbr": 3,
+  "records/skills/playerclass02/canisterbomb1.dbr": 3,
+  "records/skills/playerclass02/thermitemines1.dbr": 16,
+  "records/skills/playerclass02/vindictiveflame2.dbr": 1,
+  "records/skills/playerclass02/vindictiveflame1.dbr": 16,
+  "records/skills/playerclass02/grenado1.dbr": 12,
+  "records/skills/playerclass02/passive1.dbr": 1,
+  "records/skills/playerclass02/flashbang2.dbr": 1,
+  "records/skills/playerclass02/flashbang1.dbr": 1,
+  "records/skills/playerclass02/grenado3.dbr": 12,
+  "records/skills/playerclass02/grenado2.dbr": 12,
+  "records/skills/playerclass02/grenado1b.dbr": 1,
+  "records/skills/playerclass02/blastshield1.dbr": 12,
+  "records/skills/playerclass02/blastshield2.dbr": 1,
+  "records/skills/playerclass05/arcaneshield.dbr": 1,
+  "records/skills/playerclass05/elementalinfusion1.dbr": 1,
+  "records/skills/playerclass05/sphereofprotection1.dbr": 12,
+  "records/skills/playerclass05/nullification.dbr": 1,
+  "records/skills/playerclass05/sphereofprotection2.dbr": 1,
+  "records/skills/playerclass05/mindovermatter2.dbr": 12,
+  "records/skills/playerclass05/passive01.dbr": 12,
+  "records/skills/playerclass05/passive02.dbr": 1,
+  "records/skills/playerclass05/passive03.dbr": 1,
+  "records/skills/playerclass05/elementalinfusion2.dbr": 1,
+  "records/skills/playerclass05/elementalinfusion3.dbr": 1
+ },
+ "devotion_stars": [
+  "records/skills/devotion/tier1_25a.dbr",
+  "records/skills/devotion/tier1_25b.dbr",
+  "records/skills/devotion/tier1_25c.dbr",
+  "records/skills/devotion/tier1_25d.dbr",
+  "records/skills/devotion/tier1_25e_skill.dbr",
+  "records/skills/devotion/tier1_29a.dbr",
+  "records/skills/devotion/tier1_29b.dbr",
+  "records/skills/devotion/tier1_29c.dbr",
+  "records/skills/devotion/tier1_29d.dbr",
+  "records/skills/devotion/tier1_29e_skill.dbr",
+  "records/skills/devotion/tier2_09a.dbr",
+  "records/skills/devotion/tier2_09b.dbr",
+  "records/skills/devotion/tier2_09c.dbr",
+  "records/skills/devotion/tier2_09d.dbr",
+  "records/skills/devotion/tier2_09e.dbr",
+  "records/skills/devotion/tier2_09f_skill.dbr",
+  "records/skills/devotion/tier2_13a.dbr",
+  "records/skills/devotion/tier2_13b.dbr",
+  "records/skills/devotion/tier2_13c.dbr",
+  "records/skills/devotion/tier2_13d.dbr",
+  "records/skills/devotion/tier2_13e.dbr",
+  "records/skills/devotion/tier2_13f.dbr",
+  "records/skills/devotion/tier2_13g_skill.dbr",
+  "records/skills/devotion/tier2_17a.dbr",
+  "records/skills/devotion/tier2_17b.dbr",
+  "records/skills/devotion/tier2_17c_skill.dbr",
+  "records/skills/devotion/tier2_17d.dbr",
+  "records/skills/devotion/tier2_17e.dbr",
+  "records/skills/devotion/tier2_22a.dbr",
+  "records/skills/devotion/tier2_22b.dbr",
+  "records/skills/devotion/tier2_22c.dbr",
+  "records/skills/devotion/tier2_22d.dbr",
+  "records/skills/devotion/tier2_22e.dbr",
+  "records/skills/devotion/tier2_22f.dbr",
+  "records/skills/devotion/tier2_28a.dbr",
+  "records/skills/devotion/tier2_28b.dbr",
+  "records/skills/devotion/tier2_28c.dbr",
+  "records/skills/devotion/tier2_28d.dbr",
+  "records/skills/devotion/tier2_28e.dbr",
+  "records/skills/devotion/tier2_28f_skill.dbr",
+  "records/skills/devotion/tier2_31a.dbr",
+  "records/skills/devotion/tier2_31b.dbr",
+  "records/skills/devotion/tier2_31c.dbr",
+  "records/skills/devotion/tier2_31d.dbr",
+  "records/skills/devotion/tier2_31e.dbr",
+  "records/skills/devotion/tier2_31f.dbr",
+  "records/skills/devotion/tier3_14a.dbr",
+  "records/skills/devotion/tier3_14b.dbr",
+  "records/skills/devotion/tier3_14d.dbr",
+  "records/skills/devotion/tier3_14e.dbr",
+  "records/skills/devotion/tier3_14f_skill.dbr",
+  "records/skills/devotion/tier1_46a.dbr",
+  "records/skills/devotion/tier1_46b.dbr",
+  "records/skills/devotion/tier1_46c.dbr",
+  "records/skills/devotion/tier1_46d.dbr"
+ ],
+ "devotion_points_spent": 55,
+ "gear": {
+  "Main Hand": {
+   "item": "records/items/upgraded/gearweapons/guns1h/d009_gun1h.dbr",
+   "component": "records/items/materia/compa_sealresonance.dbr",
+   "augment": "records/items/enchants/b221a_enchant.dbr"
+  },
+  "Off Hand": {
+   "item": "records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr",
+   "component": "records/items/materia/compa_sealcorruption.dbr",
+   "augment": "records/items/enchants/b221a_enchant.dbr"
+  },
+  "Head": {
+   "item": "records/items/gearhead/c211_head.dbr",
+   "component": "records/items/materia/compb_arcanediamond.dbr",
+   "augment": "records/items/enchants/c17a_enchant.dbr"
+  },
+  "Amulet": {
+   "item": "records/items/gearaccessories/necklaces/a08_necklace02.dbr",
+   "prefix": "records/items/lootaffixes/prefix/b_ar020_je_f.dbr",
+   "suffix": "records/items/lootaffixes/suffix/b_ar040_ar_f.dbr",
+   "component": "records/items/materia/compa_soulshard.dbr",
+   "augment": "records/items/enchants/a18a_enchant.dbr"
+  },
+  "Chest": {
+   "item": "records/items/geartorso/d107_torso.dbr",
+   "component": "records/items/materia/compb_sacredplating.dbr"
+  },
+  "Legs": {
+   "item": "records/items/upgraded/gearlegs/d012_legs.dbr",
+   "component": "records/items/materia/compa_silkswatch.dbr"
+  },
+  "Feet": {
+   "item": "records/items/gearfeet/d110_feet.dbr",
+   "component": "records/items/materia/compb_markofmogdrogen.dbr"
+  },
+  "Hands": {
+   "item": "records/items/gearhands/d110_hands.dbr",
+   "component": "records/items/materia/compa_moltenskin.dbr"
+  },
+  "Ring 1": {
+   "item": "records/items/gearaccessories/rings/a006_ring03.dbr",
+   "prefix": "records/items/lootaffixes/prefix/ad009b_res_piercepoison_05.dbr",
+   "suffix": "records/items/lootaffixes/suffix/b_ar009_je_c.dbr",
+   "component": "records/items/materia/compa_soulshard.dbr",
+   "augment": "records/items/enchants/a18a_enchant.dbr"
+  },
+  "Ring 2": {
+   "item": "records/items/gearaccessories/rings/d115_ring.dbr",
+   "augment": "records/items/enchants/a18a_enchant.dbr"
+  },
+  "Waist": {
+   "item": "records/items/gearaccessories/waist/d010_waist.dbr",
+   "component": "records/items/materia/compa_moltenskin.dbr",
+   "augment": "records/items/enchants/c17a_enchant.dbr"
+  },
+  "Shoulders": {
+   "item": "records/items/upgraded/gearshoulders/d019_shoulder.dbr",
+   "component": "records/items/materia/compa_silkswatch.dbr",
+   "augment": "records/items/enchants/c17a_enchant.dbr"
+  },
+  "Medal": {
+   "item": "records/items/gearaccessories/medals/b004d_medal.dbr",
+   "prefix": "records/items/lootaffixes/prefix/ad018b_res_aether_04.dbr",
+   "suffix": "records/items/lootaffixes/suffix/a031b_off_dmg%lightning_09_je.dbr",
+   "component": "records/items/materia/compa_wardstone.dbr",
+   "augment": "records/items/enchants/runes/c214_rune.dbr"
+  },
+  "Relic": {
+   "item": "records/items/gearrelic/d008_relic.dbr",
+   "relic_bonus": "records/items/lootaffixes/completionrelics/ademo_18a.dbr"
+  }
+ },
+ "main_skill": "records/skills/playerclass02/grenado1.dbr",
+ "enemy_resists": [
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0,
+  0
+ ],
+ "enemy_da": 0,
+ "enemy_armor": 0,
+ "enemy_absorption": 0,
+ "expected_sheet": {
+  "physique": 904,
+  "cunning": 514,
+  "spirit": 1184,
+  "health": 12119,
+  "energy": 6118,
+  "offensive_ability": 2909,
+  "defensive_ability": 2455,
+  "damage_per_second": 160642,
+  "armor_rating": 1779,
+  "resistances": {
+   "fire": 80,
+   "cold": 80,
+   "lightning": 80,
+   "poison_acid": 80,
+   "pierce": 80,
+   "bleeding": 80,
+   "vitality": 83,
+   "aether": 80,
+   "chaos": 80,
+   "physical": 17
+  },
+  "grenado_damage_per_hit": [
+   173641,
+   196478
+  ],
+  "weapon_damage": [
+   5929,
+   9906
+  ],
+  "attacks_per_second": 2.33,
+  "attack_speed_percent": 155,
+  "cast_speed_percent": 178,
+  "critical_damage_percent": 7,
+  "run_speed_percent": 145,
+  "health_regeneration": 1454.44,
+  "energy_regeneration": 113.41,
+  "cooldown_reduction_percent": 28,
+  "skill_energy_cost_percent": -5,
+  "grenado_breakdown_per_hit": {
+   "fire": [
+    3542,
+    3558
+   ],
+   "aether": 226,
+   "lightning": [
+    151665,
+    174485
+   ],
+   "electrocute_dot": 18209,
+   "weapon_damage": 906
+  },
+  "weapon_damage_per_hand": {
+   "main_hand": [
+    6246,
+    9906
+   ],
+   "off_hand": [
+    5929,
+    9165
+   ]
+  },
+  "weapon_attack_dps": 27284,
+  "armor_regions": {
+   "head": {
+    "weight_pct": 15,
+    "armor": 1706
+   },
+   "shoulders": {
+    "weight_pct": 15,
+    "armor": 1740
+   },
+   "chest": {
+    "weight_pct": 26,
+    "armor": 1813
+   },
+   "arms": {
+    "weight_pct": 12,
+    "armor": 1494
+   },
+   "legs": {
+    "weight_pct": 20,
+    "armor": 1952
+   },
+   "feet": {
+    "weight_pct": 12,
+    "armor": 1845
+   }
+  },
+  "armor_absorption_percent": 78,
+  "grenado_tooltip": {
+   "current_level": "12 + 14",
+   "energy_cost": 40,
+   "charges": 3,
+   "skill_recharge_seconds": 1.2,
+   "radius_meters": 5.3,
+   "lightning_damage": [
+    110893,
+    132400
+   ],
+   "knockdown": "100% for 4s",
+   "celestial_arcanebomb": {
+    "chance": "65% on attack",
+    "level": "20/20",
+    "lightning": 3999,
+    "aether": 1704,
+    "oa": 95,
+    "lightning_res": 35,
+    "aether_rr": -40
+   }
+  },
+  "sheet_lightning_damage_percent": 2607,
+  "sheet_damage_bonuses_percent": {
+   "fire": 1410,
+   "cold": 664,
+   "lightning": 2607,
+   "acid": 81,
+   "vitality": 105,
+   "aether": 414,
+   "chaos": 81,
+   "burn": 1424,
+   "frostburn": 51,
+   "electrocute": 2409,
+   "poison": 0,
+   "vitality_decay": 0
+  },
+  "sheet_flat_damage": {
+   "fire": [
+    179,
+    193
+   ],
+   "cold": [
+    178,
+    211
+   ],
+   "lightning": [
+    5176,
+    8747
+   ]
+  }
+ },
+ "assumptions": {
+  "difficulty": "Ascendant is currently modeled with the Ultimate resistance penalty only.",
+  "armor": "The armor tooltip was unavailable. Compare displayed armor rating 1779 using assumed base 70% absorption, multiplicative armor modifier, protective-region weights 15/15/26/12/20/12, and belt armor applied globally; exact region values and absorption are not acceptance targets yet.",
+  "temporary_buffs": "Screenshot values are treated as the stable build state represented by the Grim Tools link; short-duration combat procs are not assumed active unless encoded as permanent/toggled skills.",
+  "capture_state": "2026-08-03 fresh capture, in town, Vindictive Flame 0 charges; GI overlay: grenado per-hit 173641-196478, weapon attack DPS 27284, APS 2.33",
+  "grenado_effective_level": "12 hard + 14 gear = 26 (game tooltip 'Current Level: 12 + 14'); model level 26 is correct",
+  "damage_bonus_sources": "captured 2026-08-03; model now folds %Elemental (+170) into fire/cold/lightning; remaining deltas: light 233, fire 194, cold 38, aether 45, vit 6, acid 81, chaos 81 (source unlocated in local data)"
+ }
+}

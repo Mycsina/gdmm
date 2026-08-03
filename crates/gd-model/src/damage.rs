@@ -199,6 +199,60 @@ pub fn weapon_aps(tag: Option<&str>, offset: f32) -> f32 {
     tag.map(base_aps).unwrap_or(1.5) + 1.5 * offset
 }
 
+/// Grim Tools' animation-rate constants. They are used as a ratio to fold
+/// the equipped weapon offset into the displayed attack-speed percentage;
+/// they are not the character sheet's attacks-per-second baseline.
+const GT_RANGED_APS: f32 = 1.973_684_3;
+const GT_MELEE_APS: f32 = 1.785_714_3;
+const GT_DUAL_MELEE_THIRD_APS: f32 = 2.349_624;
+
+/// Weapon inputs needed by Grim Tools' `getWeaponsAPS` normalization.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeaponSpeedInput {
+    pub ranged: bool,
+    pub base_speed_offset: f32,
+}
+
+/// Equipped-weapon multiplier for the displayed attack-speed percentage.
+///
+/// This mirrors the ratio `getWeaponsAPS / getBaseAPSForCalc` in Grim Tools.
+/// A shield/focus is represented by `None` and therefore does not create a
+/// dual-wield profile. The resulting display percentage is later converted to
+/// actual sheet APS with the game's 1.5 APS baseline; multiplying by a weapon
+/// APS again would apply this factor twice.
+pub fn displayed_attack_speed_factor(
+    main: Option<WeaponSpeedInput>,
+    off: Option<WeaponSpeedInput>,
+) -> f32 {
+    let Some(main) = main else {
+        // Grim Tools falls back to a valid off-hand weapon if no main hand is
+        // present. This is unusual in a legal build but makes the helper
+        // faithful and useful for partially assembled search candidates.
+        return off
+            .map(|weapon| 1.0 + weapon.base_speed_offset)
+            .unwrap_or(1.0);
+    };
+    let Some(off) = off else {
+        return 1.0 + main.base_speed_offset;
+    };
+
+    let weapons_aps = if main.ranged {
+        // The three dual-ranged animation terms simplify algebraically to
+        // the average of the two offsets, but retaining the formula's meaning
+        // here makes the provenance explicit.
+        GT_RANGED_APS * (1.0 + (main.base_speed_offset + off.base_speed_offset) / 2.0)
+    } else {
+        (GT_MELEE_APS * (1.0 + main.base_speed_offset)
+            + GT_MELEE_APS * (1.0 + off.base_speed_offset)
+            + GT_DUAL_MELEE_THIRD_APS
+                * (1.0 + 1.76 * (main.base_speed_offset + off.base_speed_offset)))
+            / 3.0
+    };
+    // Grim Tools uses the ranged dual-wield animation baseline for both its
+    // dual-ranged and dual-melee `getBaseAPSForCalc` branches.
+    weapons_aps / GT_RANGED_APS
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,5 +333,35 @@ mod tests {
         assert!((armor_factor(1_000.0, 0.7, 1_000.0) - 0.3).abs() < 1e-6);
         assert!((armor_factor(1_000.0, 0.7, 1_400.0) - 0.5).abs() < 1e-6);
         assert_eq!(armor_factor(1_000.0, 0.7, 0.0), 1.0);
+    }
+
+    #[test]
+    fn displayed_speed_factor_handles_unarmed_single_and_dual_ranged() {
+        let gun = WeaponSpeedInput {
+            ranged: true,
+            base_speed_offset: -0.04,
+        };
+        assert_eq!(displayed_attack_speed_factor(None, None), 1.0);
+        assert!((displayed_attack_speed_factor(Some(gun), None) - 0.96).abs() < 1e-6);
+        assert!((displayed_attack_speed_factor(Some(gun), Some(gun)) - 0.96).abs() < 1e-6);
+    }
+
+    #[test]
+    fn displayed_speed_factor_handles_dual_melee_and_offhand_only() {
+        let main = WeaponSpeedInput {
+            ranged: false,
+            base_speed_offset: -0.10,
+        };
+        let off = WeaponSpeedInput {
+            ranged: false,
+            base_speed_offset: -0.04,
+        };
+        let expected = (GT_MELEE_APS * 0.90
+            + GT_MELEE_APS * 0.96
+            + GT_DUAL_MELEE_THIRD_APS * (1.0 + 1.76 * -0.14))
+            / 3.0
+            / GT_RANGED_APS;
+        assert!((displayed_attack_speed_factor(Some(main), Some(off)) - expected).abs() < 1e-6);
+        assert!((displayed_attack_speed_factor(None, Some(off)) - 0.96).abs() < 1e-6);
     }
 }

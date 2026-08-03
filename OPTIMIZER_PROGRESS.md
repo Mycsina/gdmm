@@ -64,6 +64,16 @@ Correctness progression in this working checkpoint:
     damage path. Previously the general stat fold used the effective modifier
     level while main-skill DPS reread the hard-point level, producing internally
     inconsistent modifier damage.
+17. Removed inferred per-level flat health, energy, health-regeneration, and
+    energy-regeneration injections after the acceptance build showed that they
+    double-count progression already represented by attributes and mastery
+    records. The character base is 250 health and 250 energy; final attributes
+    still supply health, energy, OA, DA, and their derived regeneration terms.
+18. Applied the installed sheet speed caps: attack and cast speed cap at 200%,
+    run speed caps at 135%, and the corresponding `*MaxModifier` stats raise
+    those limits. This lets selected devotion stars raise the acceptance
+    character's run-speed cap to its observed 145% instead of reporting raw
+    uncapped movement speed.
 
 First real acceptance character:
 
@@ -117,8 +127,13 @@ Remaining correctness stages:
    and remaining equipment unicity/dual-wield rules. The acceptance build has
    55 selected devotion stars; treating every touched constellation as complete
    would add stats the character did not select.
-5. Proc, buff uptime, cooldown, sustain, crowd-control resistance, circuit
-   breaker, healing, and other mechanics needed for encounter-grade scoring.
+5. Proc, buff uptime, sustain, crowd-control resistance, circuit breaker,
+   healing, and other mechanics needed for encounter-grade scoring.
+   Deterministic cooldown and energy-cost evaluation now applies global
+   sheet reduction separately from skill-targeted flat/percent modifiers.
+   Chance-based cooldown resets/reduction and multi-charge recharge behavior
+   remain explicitly unsupported; they are not approximated as guaranteed
+   cooldown reduction.
 6. Deterministic regression comparisons against the acceptance character and
    additional archetypes before throughput optimization.
 7. Relic completion bonuses. The acceptance relic links through a completion

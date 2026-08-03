@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::charsheet::{self, CharConfig, Sheet};
 use crate::damage::{self, N_TYPES, TargetProfile};
-use crate::items::{self, Item, ItemDb, SLOTS, Slot};
+use crate::items::{self, Item, ItemDb, ItemSkillModifier, SLOTS, Slot};
 use crate::skills::{ClassTree, Skill};
 use crate::vocab::{SparseStat, StatVocab};
 
@@ -16,8 +16,13 @@ pub struct SkillPoints {
 
 #[derive(Debug, Clone, Default)]
 pub struct DevotionSet {
+    /// Fully selected constellations, used by optimizer-generated builds.
     pub constellations: Vec<String>,
-    /// points spent (defaults to star count if 0)
+    /// Exact selected devotion star skill paths, used by imported/manual
+    /// builds. This representation is mutually exclusive with
+    /// `constellations`; validation rejects builds that populate both.
+    pub stars: Vec<String>,
+    /// Points spent (defaults to the selected star count if 0).
     pub points_spent: u32,
 }
 
@@ -32,6 +37,8 @@ pub struct GearChoice {
     pub augment: HashMap<Slot, String>,
     /// component path per slot
     pub component: HashMap<Slot, String>,
+    /// Selected relic completion-bonus LootRandomizer leaf.
+    pub relic_bonus: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -50,7 +57,17 @@ pub struct Build {
 struct DpsContext<'a> {
     target: &'a TargetProfile,
     include_set_bonuses: bool,
-    external_pct: &'a [f32; N_TYPES],
+}
+
+/// Typed result of folding allocated class skills.
+///
+/// `combat_stats` contains only target-side effects that are active during a
+/// modeled engagement (currently resolved pet debuffs). It must never be
+/// passed to character-sheet derivation.
+#[derive(Debug, Clone, Default)]
+pub struct SkillFold {
+    pub points_spent: u32,
+    pub combat_stats: Vec<SparseStat>,
 }
 
 /// All stat indices the sheet/DPS pipeline reads, resolved once.
@@ -78,7 +95,11 @@ pub struct StatRefs {
     pub weapon_damage_mult: u16,
     pub two_h_factor: u16,
     pub cooldown: u16,
+    pub cooldown_reduction: u16,
+    pub cooldown_reduction_modifier: u16,
     pub mana_cost: u16,
+    pub mana_cost_reduction: u16,
+    pub mana_cost_reduction_modifier: u16,
     pub armor: u16,
     pub armor_mod: u16,
     pub absorption: u16,
@@ -113,7 +134,33 @@ impl<'a> Evaluator<'a> {
     pub fn fold_slot_stats(&self, base: &mut [f32], stats: &[SparseStat], slot: Slot) {
         let bonus_armor = self.vocab.get("defensiveBonusProtection");
         let armor = self.vocab.get("defensiveProtection");
+        let dbg = std::env::var("GDMM_DEBUG").is_ok();
+        let spd_names = [
+            "characterRunSpeedModifier",
+            "characterTotalSpeedModifier",
+            "characterAttackSpeedModifier",
+            "characterSpellCastSpeedModifier",
+        ];
         for &(idx, value) in stats {
+            if dbg && value.abs() > 0.0 && spd_names.contains(&self.vocab.name(idx)) {
+                println!(
+                    "DEBUG spd write slot {:?} {} += {}",
+                    slot,
+                    self.vocab.name(idx),
+                    value
+                );
+            }
+            if dbg && value.abs() > 0.0 {
+                let n = self.vocab.name(idx);
+                if n == "offensiveLightningModifier"
+                    || n == "offensiveFireModifier"
+                    || n == "offensiveDamageModifier"
+                    || n == "offensiveDamageMultModifier"
+                    || n == "offensiveTotalDamageModifier"
+                {
+                    println!("DEBUG pct slot {:?} {} += {}", slot, n, value);
+                }
+            }
             if Some(idx) == bonus_armor {
                 if let (Some(armor_idx), Some(weight)) = (armor, items::armor_slot_weight(slot)) {
                     base[armor_idx as usize] += value * weight;
@@ -156,7 +203,11 @@ impl<'a> Evaluator<'a> {
             weapon_damage_mult: i("weaponDamageMultiplier"),
             two_h_factor: i("2hWeaponDamageFactor"),
             cooldown: i("skillCooldownTime"),
+            cooldown_reduction: i("skillCooldownReduction"),
+            cooldown_reduction_modifier: i("skillCooldownReductionModifier"),
             mana_cost: i("skillManaCost"),
+            mana_cost_reduction: i("skillManaCostReduction"),
+            mana_cost_reduction_modifier: i("skillManaCostReductionModifier"),
             armor: i("defensiveProtection"),
             armor_mod: i("defensiveProtectionModifier"),
             absorption: i("defensiveAbsorption"),
@@ -259,44 +310,106 @@ impl<'a> Evaluator<'a> {
                         item.path, item.skill_bonuses
                     );
                 }
-                bonus = bonus.saturating_add(skill_bonus_for(item, skill_path));
+                bonus = bonus.saturating_add(self.item_skill_bonus(item, skill_path));
             }
             for affix_map in [&build.gear.prefix, &build.gear.suffix] {
                 if let Some(path) = affix_map.get(slot)
                     && let Some(affix) = self.find_affix(path)
                 {
-                    bonus = bonus.saturating_add(skill_bonus_for(affix, skill_path));
+                    bonus = bonus.saturating_add(self.item_skill_bonus(affix, skill_path));
                 }
             }
             if let Some(path) = build.gear.augment.get(slot)
                 && let Some(augment) = self.items.augments.iter().find(|a| a.path == *path)
             {
-                bonus = bonus.saturating_add(skill_bonus_for(augment, skill_path));
+                bonus = bonus.saturating_add(self.item_skill_bonus(augment, skill_path));
             }
             if let Some(path) = build.gear.component.get(slot)
                 && let Some(component) = self.items.components.iter().find(|a| a.path == *path)
             {
-                bonus = bonus.saturating_add(skill_bonus_for(component, skill_path));
+                bonus = bonus.saturating_add(self.item_skill_bonus(component, skill_path));
+            }
+        }
+        if let Some(path) = build.gear.relic_bonus.as_deref()
+            && let Some(bonus_item) = self
+                .items
+                .relic_bonuses
+                .iter()
+                .find(|bonus| bonus.path == path)
+        {
+            bonus = bonus.saturating_add(self.item_skill_bonus(bonus_item, skill_path));
+        }
+        for (set_path, count) in self.set_piece_counts(build) {
+            let Some(set) = self.sets.get(set_path) else {
+                continue;
+            };
+            let tier = (count as usize).saturating_sub(1);
+            if let Some(skill_bonuses) = set.skill_bonuses.get(tier) {
+                bonus = bonus.saturating_add(skill_bonus_from_pairs(skill_bonuses, skill_path));
+            }
+            if let Some(mastery_bonuses) = set.mastery_bonuses.get(tier) {
+                bonus = bonus.saturating_add(self.mastery_bonus(mastery_bonuses, skill_path));
             }
         }
         bonus
     }
 
-    pub fn fold_skills(&self, base: &mut [f32], build: &Build) -> u32 {
-        self.fold_skills_scoped(base, build, &[], None).0
+    fn item_skill_bonus(&self, item: &Item, skill_path: &str) -> u8 {
+        skill_bonus_from_pairs(&item.skill_bonuses, skill_path)
+            .saturating_add(self.mastery_bonus(&item.mastery_bonuses, skill_path))
     }
 
-    /// Scoped variant used by the main-skill DPS path.
-    pub fn fold_skills_scoped(
-        &self,
-        base: &mut [f32],
-        build: &Build,
-        in_scope: &[&str],
-        external_out: Option<&mut [f32; N_TYPES]>,
-    ) -> (u32, [f32; N_TYPES], f32, [f32; N_TYPES]) {
-        let mut external = [0.0f32; N_TYPES];
-        let mut external_crit = 0.0f32;
-        let mut external_flat = [0.0f32; N_TYPES];
+    fn mastery_bonus(&self, bonuses: &[(String, u8)], skill_path: &str) -> u8 {
+        let Some(tree) = self
+            .trees
+            .iter()
+            .find(|tree| tree.skills.iter().any(|skill| skill.path == skill_path))
+        else {
+            return 0;
+        };
+        // `augmentMasteryNameN` points at the class-tree record, whereas the
+        // modeled mastery bar is the separate `_classtraining_*` record.
+        // Accept the latter too for data/mod compatibility.
+        let tree_path = format!(
+            "records/skills/playerclass{:02}/_classtree_class{:02}.dbr",
+            tree.id, tree.id
+        );
+        bonuses
+            .iter()
+            .filter(|(path, _)| path == &tree_path || path == &tree.mastery.path)
+            .map(|(_, level)| *level)
+            .fold(0u8, u8::saturating_add)
+    }
+
+    pub fn fold_skills(&self, base: &mut [f32], build: &Build) -> u32 {
+        self.fold_skills_scoped(base, build).points_spent
+    }
+
+    /// Whether an allocated skill contributes to the full-health, no-procs
+    /// character-sheet baseline.
+    ///
+    /// `Skill_PassiveOnLifeBuffSelf` records (notably Arcane Will and Blast
+    /// Shield) describe a buff that is activated only after crossing a life
+    /// threshold. Their allocated points still count, but neither the trigger
+    /// record nor its linked buff is active while the character is at full
+    /// health.
+    fn is_permanent_sheet_skill(skill: &Skill) -> bool {
+        skill.type_name == "Skill_Passive"
+            || skill.type_name.starts_with("Skill_Buff")
+            || skill.type_name.starts_with("Skill_Disguise")
+            || skill.type_name.starts_with("Skill_OnHit")
+    }
+
+    /// Fold only unconditional, always-on skill contributions into the
+    /// character sheet and retain active combat payloads in a typed side
+    /// channel for the DPS evaluator.
+    ///
+    /// Main-skill and modifier records are evaluated locally by
+    /// [`main_skill_dps`](Self::main_skill_dps). Triggered passives and active
+    /// skills therefore cannot leak attack/cast speed, OA, defenses, or other
+    /// local fields into the idle character sheet.
+    pub fn fold_skills_scoped(&self, base: &mut [f32], build: &Build) -> SkillFold {
+        let mut combat = Vec::new();
         let mut spent = 0u32;
         for (ci, class) in build.classes.iter().enumerate() {
             let tree = self.tree(*class);
@@ -332,29 +445,7 @@ impl<'a> Evaluator<'a> {
                 // lets gear push a skill past its hard cap toward ultimate).
                 let level = (pts + self.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
                 let stats = self.skill_at(skill, level);
-                // Passives and buffs/auras grant GLOBAL bonuses; modifiers and
-                // other skills' damage-% are skill-specific.
-                let global_skill = skill.type_name.starts_with("Skill_Passive")
-                    || skill.type_name.starts_with("Skill_Buff")
-                    || skill.type_name.starts_with("Skill_Disguise");
-                let in_scope = in_scope.contains(&skill.path.as_str()) || global_skill;
-                if !in_scope {
-                    for &(i, v) in stats {
-                        for t in 0..N_TYPES {
-                            if i == self.refs.pct[t] {
-                                external[t] += v;
-                            } else if i == self.refs.flat[t]
-                                || i == self.refs.flat_min[t]
-                                || i == self.refs.flat_max[t]
-                            {
-                                external_flat[t] += v;
-                            }
-                        }
-                        if i == self.refs.crit_dmg {
-                            external_crit += v;
-                        }
-                    }
-                }
+                let sheet_skill = Self::is_permanent_sheet_skill(skill);
                 if std::env::var("GDMM_DEBUG").is_ok() {
                     let life: f32 = stats
                         .iter()
@@ -368,18 +459,112 @@ impl<'a> Evaluator<'a> {
                         );
                     }
                 }
+                if std::env::var("GDMM_DEBUG").is_ok() {
+                    let mut line = format!(
+                        "DEBUG skill {} lvl {} sheet {} [",
+                        skill.path, level, sheet_skill
+                    );
+                    for (i, v) in stats {
+                        let n = self.vocab.name(*i);
+                        if n == "characterLifeRegen"
+                            || n == "characterLifeRegenModifier"
+                            || n == "characterDefensiveAbility"
+                            || n == "characterOffensiveAbility"
+                            || n == "characterAttackSpeedModifier"
+                            || n == "characterSpellCastSpeedModifier"
+                        {
+                            line.push_str(&format!(" {}:{}", n, v));
+                        }
+                    }
+                    if !line.ends_with('[') {
+                        println!("{line}]");
+                    }
+                }
+                if std::env::var("GDMM_DEBUG").is_ok() {
+                    let mut line = format!(
+                        "DEBUG skill {} lvl {} sheet {} [",
+                        skill.path, level, sheet_skill
+                    );
+                    for (i, v) in stats {
+                        let n = self.vocab.name(*i);
+                        if n == "characterSpellCastSpeedModifier"
+                            || n == "characterTotalSpeedModifier"
+                            || n == "characterAttackSpeedModifier"
+                        {
+                            line.push_str(&format!(" {}:{}", n, v));
+                        }
+                    }
+                    if !line.ends_with('[') {
+                        println!("{line}]");
+                    }
+                }
                 for &(i, v) in stats {
+                    if std::env::var("GDMM_DEBUG").is_ok()
+                        && (i
+                            == self
+                                .vocab
+                                .get("characterTotalSpeedModifier")
+                                .unwrap_or(u16::MAX)
+                            || i == self
+                                .vocab
+                                .get("characterRunSpeedModifier")
+                                .unwrap_or(u16::MAX)
+                            || i == self
+                                .vocab
+                                .get("characterAttackSpeedModifier")
+                                .unwrap_or(u16::MAX)
+                            || i == self
+                                .vocab
+                                .get("characterSpellCastSpeedModifier")
+                                .unwrap_or(u16::MAX))
+                    {
+                        println!(
+                            "DEBUG spd write {} {} += {} (base {})",
+                            skill.path,
+                            self.vocab.name(i),
+                            v,
+                            base[i as usize]
+                        );
+                    }
+                    if std::env::var("GDMM_DEBUG").is_ok() {
+                        let n = self.vocab.name(i);
+                        if n == "offensiveLightningModifier"
+                            || n == "offensiveFireModifier"
+                            || n == "offensiveDamageModifier"
+                            || n == "offensiveDamageMultModifier"
+                            || n == "offensiveTotalDamageModifier"
+                        {
+                            println!("DEBUG pct skill {} {} += {}", skill.path, n, v);
+                        }
+                    }
+                    if !sheet_skill {
+                        continue;
+                    }
+                    // A skill's base recharge and energy cost are properties
+                    // of that skill, not character-sheet bonuses. Likewise,
+                    // reductions on modifiers/transmuters are local to their
+                    // skill chain. Only permanent passive/toggled effects may
+                    // contribute the global reduction shown on the sheet.
+                    if i == self.refs.cooldown
+                        || i == self.refs.mana_cost
+                        || i == self.refs.cooldown_reduction_modifier
+                        || i == self.refs.mana_cost_reduction_modifier
+                    {
+                        continue;
+                    }
                     base[i as usize] += v;
                 }
-                // Pet-spawn debuff stats (e.g. Thermite Mines): fold the
-                // per-level debuff values into base (negative = RR).
+                // Pet-spawn debuffs (e.g. Thermite Mines) affect an engaged
+                // target, not the player's idle sheet. Keep them explicitly
+                // combat-scoped so DPS can consume them without sheet leakage.
                 if let Some(debuff) = &skill.pet_debuff
                     && let Some(level_stats) =
                         debuff.get((level as usize).saturating_sub(1).min(debuff.len() - 1))
                 {
-                    for &(i, v) in level_stats {
-                        base[i as usize] += v;
-                    }
+                    combat.extend_from_slice(level_stats);
+                }
+                if !sheet_skill {
+                    continue;
                 }
                 for (field, target) in &skill.links {
                     if field == "buffSkillName"
@@ -389,31 +574,51 @@ impl<'a> Evaluator<'a> {
                             (level + self.gear_skill_bonus(build, target)).min(buff.ultimate);
                         let bstats = self.skill_at(buff, buff_level);
                         for &(i, v) in bstats {
-                            base[i as usize] += v;
-                            if !in_scope {
-                                for t in 0..N_TYPES {
-                                    if i == self.refs.pct[t] {
-                                        external[t] += v;
-                                    } else if i == self.refs.flat[t]
-                                        || i == self.refs.flat_min[t]
-                                        || i == self.refs.flat_max[t]
-                                    {
-                                        external_flat[t] += v;
-                                    }
-                                }
-                                if i == self.refs.crit_dmg {
-                                    external_crit += v;
-                                }
+                            if i == self.refs.cooldown
+                                || i == self.refs.mana_cost
+                                || i == self.refs.cooldown_reduction_modifier
+                                || i == self.refs.mana_cost_reduction_modifier
+                            {
+                                continue;
                             }
+                            base[i as usize] += v;
+                        }
+                    }
+                }
+                // Modifiers of a permanent sheet skill (e.g. Temper on Flame
+                // Touched, Overload on IEE) contribute their character stats
+                // (DA/OA/armor/...) to the sheet. Damage-% stays local to the
+                // parent's hit and is excluded here to avoid double counting.
+                for mod_path in &skill.modifiers {
+                    if std::env::var("GDMM_DEBUG").is_ok() {
+                        println!("DEBUG modcheck {} has modifier {}", skill.path, mod_path);
+                    }
+                    let Some(mod_skill) = self.find_skill(mod_path) else {
+                        continue;
+                    };
+                    let mod_points = build.skills.points.get(mod_path).copied().unwrap_or(0);
+                    let mod_level = (mod_points + self.gear_skill_bonus(build, mod_path))
+                        .min(mod_skill.ultimate);
+                    let mstats = self.skill_at(mod_skill, mod_level);
+                    for &(i, v) in mstats {
+                        let n = self.vocab.name(i);
+                        if n.starts_with("character")
+                            || n.starts_with("defensive")
+                            || n == "offensiveCritDamageModifier"
+                        {
+                            if std::env::var("GDMM_DEBUG").is_ok() {
+                                println!("DEBUG mod {} {} += {}", mod_skill.path, n, v);
+                            }
+                            base[i as usize] += v;
                         }
                     }
                 }
             }
         }
-        if let Some(out) = external_out {
-            *out = external;
+        SkillFold {
+            points_spent: spent,
+            combat_stats: combat,
         }
-        (spent, external, external_crit, external_flat)
     }
 
     pub fn find_skill(&self, path: &str) -> Option<&'a Skill> {
@@ -422,6 +627,65 @@ impl<'a> Evaluator<'a> {
     }
 
     pub fn fold_devotions(&self, base: &mut [f32], build: &Build) -> u32 {
+        if !build.devotions.stars.is_empty() {
+            for star in &build.devotions.stars {
+                // Devotion UI records use an `_skill` suffix for the proc
+                // payload attached to an allocated star. The payload's stats
+                // are conditional on that proc being active and therefore do
+                // not belong on the passive, no-procs sheet. Other nodes in
+                // the constellation remain separate star records and retain
+                // their unconditional passive stats.
+                if star.ends_with("_skill.dbr") {
+                    continue;
+                }
+                if let Some(stats) = self.star_stats.get(star) {
+                    if std::env::var("GDMM_DEBUG").is_ok() {
+                        let mut line = format!("DEBUG star {star} [");
+                        for (i, v) in stats {
+                            let n = self.vocab.name(*i);
+                            if n == "characterLifeRegen"
+                                || n == "characterLifeRegenModifier"
+                                || n == "characterDefensiveAbility"
+                                || n == "characterOffensiveAbility"
+                                || n == "characterAttackSpeedModifier"
+                                || n == "characterSpellCastSpeedModifier"
+                                || n == "characterTotalSpeedModifier"
+                                || n == "characterRunSpeedModifier"
+                                || n == "offensiveLightningModifier"
+                                || n == "offensiveFireModifier"
+                                || n == "offensiveDamageModifier"
+                                || n == "offensiveDamageMultModifier"
+                                || n == "offensiveTotalDamageModifier"
+                                || n == "offensiveColdModifier"
+                                || n == "offensiveAetherModifier"
+                                || n == "offensiveElementalModifier"
+                            {
+                                line.push_str(&format!(" {}:{}", n, v));
+                            }
+                        }
+                        if !line.ends_with('[') {
+                            println!("{line}]");
+                        }
+                    }
+                    for &(i, v) in stats {
+                        if std::env::var("GDMM_DEBUG").is_ok()
+                            && i == self.vocab.get("characterLifeRegen").unwrap_or(u16::MAX)
+                        {
+                            println!(
+                                "DEBUG star regen write {} += {} (base was {})",
+                                star, v, base[i as usize]
+                            );
+                        }
+                        base[i as usize] += v;
+                    }
+                }
+            }
+            // Every selected devotion star costs exactly one point. An
+            // imported metadata count must not change the cost represented by
+            // the exact star list.
+            return build.devotions.stars.len() as u32;
+        }
+
         let mut points = 0u32;
         for c in &build.devotions.constellations {
             let stars = self.constellations.get(c);
@@ -431,8 +695,50 @@ impl<'a> Evaluator<'a> {
             };
             points += stars.len() as u32;
             for star in stars {
+                if star.ends_with("_skill.dbr") {
+                    continue;
+                }
                 if let Some(stats) = self.star_stats.get(star) {
+                    if std::env::var("GDMM_DEBUG").is_ok() {
+                        let mut line = format!("DEBUG star {star} [");
+                        for (i, v) in stats {
+                            let n = self.vocab.name(*i);
+                            if n == "characterLifeRegen"
+                                || n == "characterLifeRegenModifier"
+                                || n == "characterDefensiveAbility"
+                                || n == "characterOffensiveAbility"
+                                || n == "characterAttackSpeedModifier"
+                                || n == "characterSpellCastSpeedModifier"
+                                || n == "characterTotalSpeedModifier"
+                                || n == "characterRunSpeedModifier"
+                            {
+                                line.push_str(&format!(" {}:{}", n, v));
+                            }
+                        }
+                        if !line.ends_with('[') {
+                            println!("{line}]");
+                        }
+                    }
                     for &(i, v) in stats {
+                        if std::env::var("GDMM_DEBUG").is_ok()
+                            && i == self.vocab.get("characterLifeRegen").unwrap_or(u16::MAX)
+                        {
+                            println!(
+                                "DEBUG star regen write {} += {} (base was {})",
+                                star, v, base[i as usize]
+                            );
+                        }
+                        if std::env::var("GDMM_DEBUG").is_ok() && v.abs() > 0.0 {
+                            let n = self.vocab.name(i);
+                            if n == "offensiveLightningModifier"
+                                || n == "offensiveFireModifier"
+                                || n == "offensiveDamageModifier"
+                                || n == "offensiveDamageMultModifier"
+                                || n == "offensiveTotalDamageModifier"
+                            {
+                                println!("DEBUG pct star {} {} += {}", star, n, v);
+                            }
+                        }
                         base[i as usize] += v;
                     }
                 }
@@ -483,6 +789,15 @@ impl<'a> Evaluator<'a> {
                 self.fold_slot_stats(base, &comp.stats, *slot);
             }
         }
+        if let Some(path) = build.gear.relic_bonus.as_deref()
+            && let Some(bonus) = self
+                .items
+                .relic_bonuses
+                .iter()
+                .find(|candidate| candidate.path == path)
+        {
+            self.fold_slot_stats(base, &bonus.stats, Slot::Relic);
+        }
     }
 
     fn find_affix(&self, path: &str) -> Option<&Item> {
@@ -491,6 +806,77 @@ impl<'a> Evaluator<'a> {
             .iter()
             .chain(self.items.suffixes.iter())
             .find(|a| a.path == path)
+    }
+
+    /// Item skill modifiers equipped anywhere in the build whose target is
+    /// part of the selected main skill's scope. This includes base gear,
+    /// affixes, components, augments, and the selected relic completion bonus.
+    fn equipped_skill_modifiers<'b>(
+        &'b self,
+        build: &Build,
+        in_scope: &[&str],
+    ) -> Vec<&'b ItemSkillModifier> {
+        let mut out = Vec::new();
+        let mut collect = |item: &'b Item| {
+            out.extend(
+                item.skill_modifiers
+                    .iter()
+                    .filter(|modifier| in_scope.contains(&modifier.modified_skill.as_str())),
+            );
+        };
+        for slot in SLOTS {
+            let Some(path) = build.gear.items.get(slot) else {
+                continue;
+            };
+            if let Some(item) = self
+                .items
+                .by_path
+                .get(path)
+                .and_then(|&id| self.items.items.get(id as usize))
+            {
+                collect(item);
+            }
+            for affix_map in [&build.gear.prefix, &build.gear.suffix] {
+                if let Some(path) = affix_map.get(slot)
+                    && let Some(affix) = self.find_affix(path)
+                {
+                    collect(affix);
+                }
+            }
+            if let Some(path) = build.gear.augment.get(slot)
+                && let Some(augment) = self.items.augments.iter().find(|a| a.path == *path)
+            {
+                collect(augment);
+            }
+            if let Some(path) = build.gear.component.get(slot)
+                && let Some(component) = self.items.components.iter().find(|c| c.path == *path)
+            {
+                collect(component);
+            }
+        }
+        if let Some(path) = build.gear.relic_bonus.as_deref()
+            && let Some(bonus) = self
+                .items
+                .relic_bonuses
+                .iter()
+                .find(|candidate| candidate.path == path)
+        {
+            collect(bonus);
+        }
+        for (set_path, count) in self.set_piece_counts(build) {
+            let Some(set) = self.sets.get(set_path) else {
+                continue;
+            };
+            let tier = (count as usize).saturating_sub(1);
+            if let Some(modifiers) = set.skill_modifiers.get(tier) {
+                out.extend(
+                    modifiers
+                        .iter()
+                        .filter(|modifier| in_scope.contains(&modifier.modified_skill.as_str())),
+                );
+            }
+        }
+        out
     }
 
     /// Equipped piece count per set record path. A piece is matched to a set
@@ -523,6 +909,24 @@ impl<'a> Evaluator<'a> {
                 for &(i, v) in stats {
                     base[i as usize] += v;
                 }
+                if std::env::var("GDMM_DEBUG").is_ok() {
+                    let mut line = format!("DEBUG set {set_path} count {count} [");
+                    for (i, v) in stats {
+                        let n = self.vocab.name(*i);
+                        if n == "characterLifeRegen"
+                            || n == "characterLifeRegenModifier"
+                            || n == "characterDefensiveAbility"
+                            || n == "characterOffensiveAbility"
+                            || n == "characterAttackSpeedModifier"
+                            || n == "characterSpellCastSpeedModifier"
+                        {
+                            line.push_str(&format!(" {}:{}", n, v));
+                        }
+                    }
+                    if !line.ends_with('[') {
+                        println!("{line}]");
+                    }
+                }
             }
         }
     }
@@ -535,13 +939,13 @@ impl<'a> Evaluator<'a> {
         base: &[f32],
         build: &Build,
         enemy_resist: &[f32; N_TYPES],
-        external_pct: &[f32; N_TYPES],
+        combat_stats: &[SparseStat],
     ) -> BuildResult {
         self.score_target(
             base,
             build,
             &TargetProfile::from_resists(enemy_resist),
-            external_pct,
+            combat_stats,
         )
     }
 
@@ -555,9 +959,9 @@ impl<'a> Evaluator<'a> {
         base: &[f32],
         build: &Build,
         target: &TargetProfile,
-        external_pct: &[f32; N_TYPES],
+        combat_stats: &[SparseStat],
     ) -> BuildResult {
-        self.score_target_inner(base, build, target, external_pct, false)
+        self.score_target_inner(base, build, target, combat_stats, false)
     }
 
     /// Fast score for a base that already has exact set stat tiers folded.
@@ -568,9 +972,35 @@ impl<'a> Evaluator<'a> {
         base: &[f32],
         build: &Build,
         target: &TargetProfile,
-        external_pct: &[f32; N_TYPES],
+        combat_stats: &[SparseStat],
     ) -> BuildResult {
-        self.score_target_inner(base, build, target, external_pct, true)
+        self.score_target_inner(base, build, target, combat_stats, true)
+    }
+
+    /// Apply the equipped-weapon ratio to the displayed attack-speed percent.
+    /// Called after the DPS pipeline so the rate/APS math keeps the unarmed
+    /// (factor-free) value.
+    fn apply_attack_speed_display(&self, sheet: &mut Sheet, build: &Build) {
+        let weapon = |slot: Slot| {
+            build
+                .gear
+                .items
+                .get(&slot)
+                .and_then(|p| self.items.by_path.get(p))
+                .and_then(|&id| self.items.items.get(id as usize))
+                .filter(|i| i.attack_speed_tag.is_some())
+                .map(|i| damage::WeaponSpeedInput {
+                    ranged: i.type_name.to_ascii_lowercase().contains("ranged"),
+                    base_speed_offset: i.base_attack_speed,
+                })
+        };
+        let factor =
+            damage::displayed_attack_speed_factor(weapon(Slot::MainHand), weapon(Slot::OffHand));
+        if (factor - 1.0).abs() > 1e-4 {
+            sheet.attack_speed_pct = (sheet.attack_speed_pct * factor)
+                .round()
+                .min(sheet.attack_speed_cap_pct);
+        }
     }
 
     fn score_target_inner(
@@ -578,14 +1008,19 @@ impl<'a> Evaluator<'a> {
         base: &[f32],
         build: &Build,
         target: &TargetProfile,
-        external_pct: &[f32; N_TYPES],
+        combat_stats: &[SparseStat],
         include_set_conversions: bool,
     ) -> BuildResult {
+        // The DPS pipeline consumes the unarmed (factor-free) attack-speed
+        // percent; the weapon ratio only shapes the displayed value, so it is
+        // applied after the pipeline runs.
         let sheet = charsheet::compute_sheet_refs(base, &self.sheet_refs);
         let mut dps = 0.0;
         let mut rate = None;
         let mut dmg_breakdown = [0.0; N_TYPES];
         let mut energy_cost_per_sec = 0.0;
+        let mut energy_cost_per_use = 0.0;
+        let mut main_skill_cooldown = 0.0;
         if let Some(skill_path) = build.main_skill.as_deref().or_else(|| {
             build
                 .skills
@@ -598,17 +1033,21 @@ impl<'a> Evaluator<'a> {
             let context = DpsContext {
                 target,
                 include_set_bonuses: include_set_conversions,
-                external_pct,
             };
-            let (d, cost, r) = self.main_skill_dps(base, &sheet, build, skill, context);
+            let (d, cost, r, cooldown, cost_per_use) =
+                self.main_skill_dps(base, &sheet, build, skill, combat_stats, context);
             dps = d.0;
             rate = Some(r);
             dmg_breakdown = d.1;
             energy_cost_per_sec = cost;
+            energy_cost_per_use = cost_per_use;
+            main_skill_cooldown = cooldown;
         }
         let resists_ok = charsheet::CONSTRAINT_RESISTS
             .iter()
             .all(|&t| sheet.resists[t as usize] >= 80.0);
+        let mut sheet = sheet;
+        self.apply_attack_speed_display(&mut sheet, build);
         BuildResult {
             sheet,
             dps,
@@ -617,6 +1056,8 @@ impl<'a> Evaluator<'a> {
             skill_points: 0,
             devotion_points: 0,
             energy_cost_per_sec,
+            energy_cost_per_use,
+            main_skill_cooldown,
             resists_ok,
         }
     }
@@ -653,39 +1094,24 @@ impl<'a> Evaluator<'a> {
         // Set bonuses (by equipped piece count) fold once per set; their
         // conversions are applied in the DPS pipeline below.
         self.fold_sets(&mut base, build);
-        let mut external_pct = [0.0f32; N_TYPES];
-        let in_scope: Vec<&str> = main_skill
-            .and_then(|ms| self.find_skill(ms))
-            .map(|sk| {
-                let mut v: Vec<&str> = vec![sk.path.as_str()];
-                v.extend(sk.modifiers.iter().map(|m| m.as_str()));
-                v
-            })
-            .unwrap_or_default();
-        let (skill_points, external, external_crit, external_flat) =
-            self.fold_skills_scoped(&mut base, build, &in_scope, Some(&mut external_pct));
-        let _ = external;
-        // Skill-specific crit damage % and flat damage do not apply to the
-        // main skill's hit.
-        if self.refs.crit_dmg != u16::MAX {
-            base[self.refs.crit_dmg as usize] =
-                (base[self.refs.crit_dmg as usize] - external_crit).max(0.0);
-        }
-        for t in 0..N_TYPES {
-            if self.refs.flat[t] != u16::MAX {
-                base[self.refs.flat[t] as usize] =
-                    (base[self.refs.flat[t] as usize] - external_flat[t]).max(0.0);
-            }
-            if self.refs.flat_min[t] != u16::MAX {
-                base[self.refs.flat_min[t] as usize] =
-                    (base[self.refs.flat_min[t] as usize] - external_flat[t]).max(0.0);
-            }
-            if self.refs.flat_max[t] != u16::MAX {
-                base[self.refs.flat_max[t] as usize] =
-                    (base[self.refs.flat_max[t] as usize] - external_flat[t]).max(0.0);
-            }
-        }
+        let skill_fold = self.fold_skills_scoped(&mut base, build);
+        let skill_points = skill_fold.points_spent;
         let devotion_points = self.fold_devotions(&mut base, build);
+        if std::env::var("GDMM_DEBUG").is_ok() {
+            for name in [
+                "characterLifeRegen",
+                "characterLifeRegenModifier",
+                "characterDefensiveAbility",
+                "characterOffensiveAbility",
+                "characterAttackSpeedModifier",
+                "characterSpellCastSpeedModifier",
+                "characterTotalSpeedModifier",
+            ] {
+                if let Some(i) = self.vocab.get(name) {
+                    println!("DEBUG afterdev {name} = {}", base[i as usize]);
+                }
+            }
+        }
         let sheet = charsheet::compute_sheet_refs(&base, &self.sheet_refs);
 
         if std::env::var("GDMM_DEBUG").is_ok() {
@@ -706,25 +1132,37 @@ impl<'a> Evaluator<'a> {
         let mut rate = None;
         let mut dmg_breakdown = [0.0; N_TYPES];
         let mut energy_cost_per_sec = 0.0;
+        let mut energy_cost_per_use = 0.0;
+        let mut main_skill_cooldown = 0.0;
         if let Some(skill_path) = main_skill
             && let Some(skill) = self.find_skill(skill_path)
         {
             let context = DpsContext {
                 target,
                 include_set_bonuses: true,
-                external_pct: &external_pct,
             };
-            let (d, cost, r) = self.main_skill_dps(&base, &sheet, build, skill, context);
+            let (d, cost, r, cooldown, cost_per_use) = self.main_skill_dps(
+                &base,
+                &sheet,
+                build,
+                skill,
+                &skill_fold.combat_stats,
+                context,
+            );
             dps = d.0;
             rate = Some(r);
             dmg_breakdown = d.1;
             energy_cost_per_sec = cost;
+            energy_cost_per_use = cost_per_use;
+            main_skill_cooldown = cooldown;
         }
 
         let resists_ok = charsheet::CONSTRAINT_RESISTS
             .iter()
             .all(|&t| sheet.resists[t as usize] >= 80.0);
 
+        let mut sheet = sheet;
+        self.apply_attack_speed_display(&mut sheet, build);
         BuildResult {
             sheet,
             dps,
@@ -733,6 +1171,8 @@ impl<'a> Evaluator<'a> {
             skill_points,
             devotion_points,
             energy_cost_per_sec,
+            energy_cost_per_use,
+            main_skill_cooldown,
             resists_ok,
         }
     }
@@ -746,11 +1186,12 @@ impl<'a> Evaluator<'a> {
     fn main_skill_dps(
         &self,
         base: &[f32],
-        sheet: &Sheet,
+        _sheet: &Sheet,
         build: &Build,
         skill: &Skill,
+        combat_stats: &[SparseStat],
         context: DpsContext<'_>,
-    ) -> ((f32, [f32; N_TYPES]), f32, f32) {
+    ) -> ((f32, [f32; N_TYPES]), f32, f32, f32, f32) {
         let level = (build.skills.points.get(&skill.path).copied().unwrap_or(0)
             + self.gear_skill_bonus(build, &skill.path))
         .min(skill.ultimate)
@@ -759,7 +1200,19 @@ impl<'a> Evaluator<'a> {
         // levels (e.g. Grenado's transmuter/modifiers, Cadence's Fighting
         // Form): their flat/%-fields apply to this skill's damage only.
         let mut stats: Vec<SparseStat> = self.skill_at(skill, level).to_vec();
+        let global_cooldown_reduction = if self.refs.cooldown_reduction == u16::MAX {
+            0.0
+        } else {
+            base[self.refs.cooldown_reduction as usize]
+        };
+        let global_mana_cost_reduction = if self.refs.mana_cost_reduction == u16::MAX {
+            0.0
+        } else {
+            base[self.refs.mana_cost_reduction as usize]
+        };
         let mut skill_conversions: Vec<(u8, u8, f32)> = skill.conversions.clone();
+        let mut item_scope = vec![skill.path.as_str()];
+        item_scope.extend(skill.modifiers.iter().map(String::as_str));
         for mod_path in &skill.modifiers {
             let Some(pts) = build.skills.points.get(mod_path) else {
                 continue;
@@ -773,6 +1226,23 @@ impl<'a> Evaluator<'a> {
                 skill_conversions.extend(m.conversions.iter().copied());
             }
         }
+        // Item modifiers are evaluation-local. Their stats may alter any part
+        // of this skill's calculation, but must not appear on the global
+        // character sheet or affect another main skill.
+        let item_modifiers = self.equipped_skill_modifiers(build, &item_scope);
+        let mut skill_base = base.to_vec();
+        for &(idx, value) in combat_stats {
+            skill_base[idx as usize] += value;
+        }
+        for modifier in item_modifiers {
+            for &(idx, value) in &modifier.stats {
+                skill_base[idx as usize] += value;
+            }
+            stats.extend_from_slice(&modifier.stats);
+            skill_conversions.extend(modifier.conversions.iter().copied());
+        }
+        let base = skill_base.as_slice();
+        let sheet = charsheet::compute_sheet_refs(base, &self.sheet_refs);
         let r = &self.refs;
 
         // Flat damage per type from the skill itself. A record stores either
@@ -810,7 +1280,7 @@ impl<'a> Evaluator<'a> {
             pct[t] = if r.pct[t] == u16::MAX {
                 0.0
             } else {
-                (base[r.pct[t] as usize] - context.external_pct[t]).max(0.0)
+                base[r.pct[t] as usize].max(0.0)
             };
         }
         if r.dmg_mult != u16::MAX {
@@ -818,6 +1288,15 @@ impl<'a> Evaluator<'a> {
         }
         if r.total_dmg != u16::MAX {
             global_pct += base[r.total_dmg as usize];
+        }
+        // "% Elemental Damage" folds into fire/cold/lightning on the sheet and
+        // in the damage pipeline (VALIDATED: game sheet shows +2,607% lightning
+        // vs the model's per-type sum; the 170% elemental pool was missing).
+        if let Some(ele) = self.vocab.get("offensiveElementalModifier") {
+            let v = base[ele as usize];
+            for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
+                pct[t as usize] += v;
+            }
         }
 
         // Weapon damage (avg of Min/Max) per type, if the skill uses weapons.
@@ -959,6 +1438,69 @@ impl<'a> Evaluator<'a> {
         for t in 0..N_TYPES {
             hit[t] *= 1.0 + (pct[t] + global_pct) / 100.0;
         }
+        if std::env::var("GDMM_DEBUG").is_ok() {
+            let elemental = self
+                .vocab
+                .get("offensiveElementalModifier")
+                .map(|i| base[i as usize])
+                .unwrap_or(0.0);
+            let flat_ele = self
+                .vocab
+                .get("offensiveElemental")
+                .map(|i| base[i as usize])
+                .unwrap_or(0.0);
+            print!("DEBUG dps elemental {elemental:.1} flat {flat_ele:.1} ");
+            print!("DEBUG dps pools [");
+            for t in 0..N_TYPES {
+                print!(
+                    "{} pct {:.0} flat {:.0}",
+                    damage::type_name(t as u8),
+                    pct[t],
+                    flat[t] + global_flat[t] + weapon[t] * wpct_factor
+                );
+                if t + 1 < N_TYPES {
+                    print!(", ");
+                }
+            }
+            println!(
+                "] global_pct {global_pct:.2}  pre-pct hit [{hit0}]",
+                hit0 = {
+                    let mut s = String::new();
+                    for t in 0..N_TYPES {
+                        let d = flat[t] + global_flat[t] + weapon[t] * wpct_factor;
+                        if d != 0.0 {
+                            s.push_str(&format!("{:.0}:{d:.0} ", damage::type_name(t as u8)));
+                        }
+                    }
+                    s
+                }
+            );
+            println!(
+                "DEBUG dps level {level} skill {0} stats {1} flat skill [{flat2}]",
+                skill.path,
+                stats.len(),
+                flat2 = {
+                    let mut s = String::new();
+                    for t in 0..N_TYPES {
+                        if flat[t] != 0.0 {
+                            s.push_str(&format!(
+                                "{:.0}:{:.0} ",
+                                damage::type_name(t as u8),
+                                flat[t]
+                            ));
+                        }
+                    }
+                    s
+                }
+            );
+            let mut s = String::new();
+            for t in 0..N_TYPES {
+                if hit[t] != 0.0 {
+                    s.push_str(&format!("{:.0}:{:.0} ", damage::type_name(t as u8), hit[t]));
+                }
+            }
+            println!("DEBUG dps hit post-pct [{s}]");
+        }
 
         // Enemy resists with RR from the build.
         let mut rr_pct = [0.0; N_TYPES];
@@ -998,15 +1540,30 @@ impl<'a> Evaluator<'a> {
             total += d;
         }
 
-        let cooldown = stats
+        let raw_cooldown: f32 = stats
             .iter()
-            .find(|(i, _)| *i == r.cooldown)
+            .filter(|(i, _)| *i == r.cooldown)
             .map(|(_, v)| *v)
-            .unwrap_or(0.0);
-        let rate = if is_weapon_skill {
-            base_aps * sheet.attack_speed_pct / 100.0
-        } else if cooldown > 0.0 {
+            .sum::<f32>()
+            .max(0.0);
+        let local_cooldown_reduction: f32 = stats
+            .iter()
+            .filter(|(i, _)| *i == r.cooldown_reduction || *i == r.cooldown_reduction_modifier)
+            .map(|(_, v)| *v)
+            .sum();
+        // Targeted recharge modifiers and global cooldown reduction are
+        // separate multiplicative stages. Chance-based resets and charge
+        // mechanics are intentionally outside this deterministic baseline.
+        let cooldown = raw_cooldown
+            * (1.0 - local_cooldown_reduction.clamp(0.0, 100.0) / 100.0)
+            * (1.0 - global_cooldown_reduction.clamp(0.0, 100.0) / 100.0);
+        // Cooldown takes precedence over weaponDamagePct: skills such as
+        // Grenado contain a weapon-damage component but remain recharge
+        // skills, so attack speed must not determine their use rate.
+        let rate = if cooldown > 0.0 {
             1.0 / cooldown
+        } else if is_weapon_skill {
+            base_aps * sheet.attack_speed_pct / 100.0
         } else {
             sheet.cast_speed_pct / 100.0
         };
@@ -1015,12 +1572,27 @@ impl<'a> Evaluator<'a> {
         // character's own DA.
         let crit_mult = damage::crit_mult(sheet.oa, context.target.da, sheet.crit_damage_pct);
         let dps = total * crit_mult * rate;
-        let energy_cost = stats
+        let raw_energy_cost = stats
             .iter()
-            .find(|(i, _)| *i == r.mana_cost)
+            .filter(|(i, _)| *i == r.mana_cost)
             .map(|(_, v)| *v)
-            .unwrap_or(0.0);
-        ((dps, final_per_type), energy_cost * rate, rate)
+            .sum::<f32>()
+            .max(0.0);
+        let local_mana_cost_reduction: f32 = stats
+            .iter()
+            .filter(|(i, _)| *i == r.mana_cost_reduction || *i == r.mana_cost_reduction_modifier)
+            .map(|(_, v)| *v)
+            .sum();
+        let energy_cost = raw_energy_cost
+            * (1.0 - local_mana_cost_reduction.clamp(0.0, 100.0) / 100.0)
+            * (1.0 - global_mana_cost_reduction.clamp(0.0, 100.0) / 100.0);
+        (
+            (dps, final_per_type),
+            energy_cost * rate,
+            rate,
+            cooldown,
+            energy_cost,
+        )
     }
 
     fn gear_conversions(&self, build: &Build, include_sets: bool) -> Vec<(u8, u8, f32)> {
@@ -1060,6 +1632,15 @@ impl<'a> Evaluator<'a> {
                 out.extend(addon.conversions.iter().copied());
             }
         }
+        if let Some(path) = build.gear.relic_bonus.as_deref()
+            && let Some(bonus) = self
+                .items
+                .relic_bonuses
+                .iter()
+                .find(|candidate| candidate.path == path)
+        {
+            out.extend(bonus.conversions.iter().copied());
+        }
         if include_sets {
             // Each equipped set contributes its per-piece-count conversion
             // exactly once (parallel to fold_sets).
@@ -1078,8 +1659,8 @@ impl<'a> Evaluator<'a> {
     }
 }
 
-fn skill_bonus_for(item: &Item, skill_path: &str) -> u8 {
-    item.skill_bonuses
+fn skill_bonus_from_pairs(bonuses: &[(String, u8)], skill_path: &str) -> u8 {
+    bonuses
         .iter()
         .filter(|(path, _)| path == skill_path)
         .map(|(_, level)| *level)
@@ -1094,13 +1675,23 @@ pub struct BuildResult {
     pub dmg_breakdown: [f32; N_TYPES],
     pub skill_points: u32,
     pub devotion_points: u32,
+    /// Effective energy cost of one main-skill use after local and global
+    /// deterministic reductions.
+    pub energy_cost_per_use: f32,
     pub energy_cost_per_sec: f32,
+    /// Effective main-skill cooldown after local and global deterministic
+    /// recharge reduction. Zero denotes a non-cooldown skill.
+    pub main_skill_cooldown: f32,
     pub resists_ok: bool,
 }
 
 pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
     let s = &result.sheet;
     println!("== character sheet ==");
+    println!(
+        "physique {:.0}  cunning {:.0}  spirit {:.0}",
+        s.physique, s.cunning, s.spirit
+    );
     println!(
         "life {:.0}  energy {:.0}  regen {:.1}/s  energy_regen {:.1}/s",
         s.life, s.energy, s.life_regen, s.energy_regen
@@ -1114,8 +1705,12 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
         s.crit_mult
     );
     println!(
-        "armor {:.0}  absorption {:.1}%  atk_speed {:.1}%  cast_speed {:.1}%",
-        s.armor, s.absorption, s.attack_speed_pct, s.cast_speed_pct
+        "armor {:.0}  absorption {:.1}%  atk_speed {:.1}%  cast_speed {:.1}%  run_speed {:.1}%",
+        s.armor, s.absorption, s.attack_speed_pct, s.cast_speed_pct, s.run_speed_pct
+    );
+    println!(
+        "cooldown_reduction {:.1}%  skill_energy_cost -{:.1}%",
+        s.cooldown_reduction_pct, s.energy_cost_reduction_pct
     );
     for t in 0..N_TYPES {
         let name = damage::type_name(t as u8);
@@ -1125,8 +1720,14 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
         );
     }
     println!(
-        "DPS {:.0}  energy_cost {:.1}/s  skill pts {}  devotion pts {}",
-        result.dps, result.energy_cost_per_sec, result.skill_points, result.devotion_points
+        "DPS {:.0}  rate {:.3}/s  cooldown {:.3}s  energy_cost {:.1}/use ({:.1}/s)  skill pts {}  devotion pts {}",
+        result.dps,
+        result.rate,
+        result.main_skill_cooldown,
+        result.energy_cost_per_use,
+        result.energy_cost_per_sec,
+        result.skill_points,
+        result.devotion_points
     );
     println!("resists_ok: {}", result.resists_ok);
 }
@@ -1164,6 +1765,8 @@ mod tests {
             components: Vec::new(),
             prefixes: Vec::new(),
             suffixes: Vec::new(),
+            relic_bonuses: Vec::new(),
+            relic_bonus_tables: HashMap::new(),
             by_slot: std::array::from_fn(|_| Vec::new()),
             sets: HashMap::new(),
         }
@@ -1182,6 +1785,8 @@ mod tests {
             stats: Vec::new(),
             conversions,
             skill_bonuses: Vec::new(),
+            mastery_bonuses: Vec::new(),
+            skill_modifiers: Vec::new(),
             pierce_ratio: 0.0,
             augment_slots: Vec::new(),
             links: Vec::new(),
@@ -1247,6 +1852,12 @@ mod tests {
                 // stats[i] is the bonus at i+1 pieces.
                 stats: vec![vec![(life, 10.0)], vec![(life, 25.0)], vec![(life, 50.0)]],
                 conversions: vec![],
+                skill_bonuses: vec![vec![]; 3],
+                mastery_bonuses: vec![vec![]; 3],
+                skill_modifiers: vec![vec![]; 3],
+                granted_skills: vec![vec![]; 3],
+                dual_wield_melee: vec![false; 3],
+                dual_wield_ranged: vec![false; 3],
             },
         );
         let items = empty_items();
@@ -1300,6 +1911,12 @@ mod tests {
                     (damage::PHYS, damage::PIERCE, 50.0),
                     (damage::PHYS, damage::PIERCE, 100.0),
                 ],
+                skill_bonuses: vec![vec![]; 3],
+                mastery_bonuses: vec![vec![]; 3],
+                skill_modifiers: vec![vec![]; 3],
+                granted_skills: vec![vec![]; 3],
+                dual_wield_melee: vec![false; 3],
+                dual_wield_ranged: vec![false; 3],
             },
         );
         let items = empty_items();
@@ -1406,6 +2023,9 @@ mod tests {
         let mut component = item("component", Slot::Head, vec![]);
         component.skill_bonuses.push((skill.to_string(), 4));
         items.components.push(component);
+        let mut relic_bonus = item("relic-bonus", Slot::Relic, vec![]);
+        relic_bonus.skill_bonuses.push((skill.to_string(), 1));
+        items.relic_bonuses.push(relic_bonus);
 
         let trees = [tree0()];
         let ev = evaluator(&trees, &vocab, &sets, &items);
@@ -1417,8 +2037,159 @@ mod tests {
             .gear
             .component
             .insert(Slot::Head, "component".to_string());
+        build.gear.relic_bonus = Some("relic-bonus".to_string());
 
-        assert_eq!(ev.gear_skill_bonus(&build, skill), 10);
+        assert_eq!(ev.gear_skill_bonus(&build, skill), 11);
+    }
+
+    #[test]
+    fn mastery_and_set_skill_effects_use_only_the_active_piece_tier() {
+        let mut vocab = StatVocab::new();
+        let lightning = vocab.intern("offensiveLightningMin");
+        let demo = "records/skills/playerclass02/_classtree_class02.dbr";
+        let grenado = "records/skills/playerclass02/grenado1.dbr";
+        let canister = "records/skills/playerclass02/canisterbomb1.dbr";
+        let skill = |path: &str| Skill {
+            path: path.to_string(),
+            type_name: "Skill_Targeted".to_string(),
+            name: path.to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 12,
+            ultimate: 22,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![Vec::new()],
+            pet_debuff: None,
+            name_tag: None,
+        };
+        let mut mastery = empty_skill();
+        mastery.path = "records/skills/playerclass02/_classtraining_class02.dbr".to_string();
+        let trees = [ClassTree {
+            id: 2,
+            name: "Demolitionist".to_string(),
+            mastery,
+            skills: vec![skill(grenado), skill(canister)],
+        }];
+
+        let mut items = empty_items();
+        let mut head = item("head", Slot::Head, vec![]);
+        head.mastery_bonuses.push((demo.to_string(), 1));
+        items.items.push(head);
+        items.by_path.insert("head".to_string(), 0);
+        items.items.push(item("chest", Slot::Chest, vec![]));
+        items.by_path.insert("chest".to_string(), 1);
+
+        let modifier = |value: f32| ItemSkillModifier {
+            modified_skill: grenado.to_string(),
+            modifier_skill: format!("modifier-{value}"),
+            stats: vec![(lightning, value)],
+            conversions: Vec::new(),
+        };
+        let mut sets = HashMap::new();
+        sets.insert(
+            "barrelsmith".to_string(),
+            SetRecord {
+                path: "barrelsmith".to_string(),
+                name: "Barrelsmith".to_string(),
+                members: vec!["head".to_string(), "chest".to_string()],
+                stats: vec![vec![], vec![]],
+                conversions: vec![],
+                // The 2-piece tier replaces the 1-piece tier. It must not
+                // produce 9 + 3 levels or retain modifier-1.
+                skill_bonuses: vec![
+                    vec![(grenado.to_string(), 9)],
+                    vec![(grenado.to_string(), 3), (canister.to_string(), 3)],
+                ],
+                mastery_bonuses: vec![vec![], vec![]],
+                skill_modifiers: vec![vec![modifier(1.0)], vec![modifier(14.0)]],
+                granted_skills: vec![vec![], vec![]],
+                dual_wield_melee: vec![false; 2],
+                dual_wield_ranged: vec![false; 2],
+            },
+        );
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Head, "head".to_string());
+
+        assert_eq!(ev.gear_skill_bonus(&build, grenado), 10);
+        assert_eq!(ev.gear_skill_bonus(&build, canister), 1);
+        let one_piece = ev.equipped_skill_modifiers(&build, &[grenado]);
+        assert_eq!(one_piece.len(), 1);
+        assert_eq!(one_piece[0].stats, vec![(lightning, 1.0)]);
+
+        build.gear.items.insert(Slot::Chest, "chest".to_string());
+        assert_eq!(ev.gear_skill_bonus(&build, grenado), 4);
+        assert_eq!(ev.gear_skill_bonus(&build, canister), 4);
+        let two_piece = ev.equipped_skill_modifiers(&build, &[grenado]);
+        assert_eq!(two_piece.len(), 1, "set modifiers are folded exactly once");
+        assert_eq!(two_piece[0].stats, vec![(lightning, 14.0)]);
+    }
+
+    #[test]
+    fn full_health_baseline_excludes_life_triggered_buffs_but_keeps_permanent_skills() {
+        let mut vocab = StatVocab::new();
+        let life = vocab.intern("characterLife");
+        let conditional_path = "skills/conditional.dbr";
+        let linked_buff_path = "skills/conditional_buff.dbr";
+        let passive_path = "skills/passive.dbr";
+        let toggled_path = "skills/toggled.dbr";
+        let skill = |path: &str, type_name: &str, value: f32| Skill {
+            path: path.to_string(),
+            type_name: type_name.to_string(),
+            name: path.to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![vec![(life, value)]],
+            pet_debuff: None,
+            name_tag: None,
+        };
+        let mut conditional = skill(conditional_path, "Skill_PassiveOnLifeBuffSelf", 100.0);
+        conditional
+            .links
+            .push(("buffSkillName".to_string(), linked_buff_path.to_string()));
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test A".to_string(),
+                mastery: empty_skill(),
+                skills: vec![
+                    conditional,
+                    skill(linked_buff_path, "Skill_BuffSelfDuration", 1_000.0),
+                    skill(passive_path, "Skill_Passive", 20.0),
+                    skill(toggled_path, "Skill_BuffRadiusToggled", 30.0),
+                ],
+            },
+            ClassTree {
+                id: 1,
+                name: "Test B".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let items = empty_items();
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        build.skills.points.insert(conditional_path.to_string(), 1);
+        build.skills.points.insert(passive_path.to_string(), 1);
+        build.skills.points.insert(toggled_path.to_string(), 1);
+
+        let mut base = vec![0.0; vocab.len()];
+        assert_eq!(ev.fold_skills(&mut base, &build), 3);
+        assert_eq!(
+            base[life as usize], 50.0,
+            "full-health baseline keeps permanent/toggled stats but excludes both the life trigger and its linked buff"
+        );
     }
 
     #[test]
@@ -1494,10 +2265,10 @@ mod tests {
                 &sheet,
                 build,
                 main,
+                &[],
                 DpsContext {
                     target: &target,
                     include_set_bonuses: false,
-                    external_pct: &[0.0; N_TYPES],
                 },
             )
         };
@@ -1511,6 +2282,290 @@ mod tests {
         assert_eq!(without_bonus.0.1[damage::LIGHTNING as usize], 10.0);
         assert_eq!(with_bonus.0.1[damage::LIGHTNING as usize], 100.0);
         assert!(with_bonus.0.0 > without_bonus.0.0);
+    }
+
+    #[test]
+    fn item_skill_modifiers_are_local_and_cover_all_gear_sources() {
+        let mut vocab = StatVocab::new();
+        let physical_min = vocab.intern("offensivePhysicalMin");
+        let physical_max = vocab.intern("offensivePhysicalMax");
+        let lightning_min = vocab.intern("offensiveLightningMin");
+        let main_path = "records/skills/playerclass02/grenado1.dbr";
+        let other_path = "records/skills/playerclass02/canisterbomb1.dbr";
+        let skill = |path: &str| Skill {
+            path: path.to_string(),
+            type_name: "Skill_Targeted".to_string(),
+            name: path.to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![vec![(physical_min, 100.0), (physical_max, 100.0)]],
+            pet_debuff: None,
+            name_tag: None,
+        };
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![skill(main_path), skill(other_path)],
+        }];
+        let mut items = empty_items();
+        let modifier_item = |path: &str, value: f32| {
+            let mut item = item(path, Slot::Head, Vec::new());
+            item.skill_modifiers.push(ItemSkillModifier {
+                modified_skill: main_path.to_string(),
+                modifier_skill: format!("{path}/modifier.dbr"),
+                stats: vec![(lightning_min, value)],
+                conversions: Vec::new(),
+            });
+            item
+        };
+        items.items.push(modifier_item("head", 1.0));
+        items.by_path.insert("head".to_string(), 0);
+        items.prefixes.push(modifier_item("prefix", 2.0));
+        items.suffixes.push(modifier_item("suffix", 4.0));
+        items.augments.push(modifier_item("augment", 8.0));
+        items.components.push(modifier_item("component", 16.0));
+        items.relic_bonuses.push(modifier_item("relic-bonus", 32.0));
+
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Head, "head".to_string());
+        build.gear.prefix.insert(Slot::Head, "prefix".to_string());
+        build.gear.suffix.insert(Slot::Head, "suffix".to_string());
+        build.gear.augment.insert(Slot::Head, "augment".to_string());
+        build
+            .gear
+            .component
+            .insert(Slot::Head, "component".to_string());
+        build.gear.relic_bonus = Some("relic-bonus".to_string());
+
+        let mut global = vec![0.0; vocab.len()];
+        ev.fold_gear(&mut global, &build);
+        assert_eq!(global[lightning_min as usize], 0.0);
+
+        let target = TargetProfile::from_resists(&[0.0; N_TYPES]);
+        let sheet = Sheet::default();
+        let score = |path: &str| {
+            ev.main_skill_dps(
+                &global,
+                &sheet,
+                &build,
+                ev.find_skill(path).unwrap(),
+                &[],
+                DpsContext {
+                    target: &target,
+                    include_set_bonuses: false,
+                },
+            )
+        };
+        assert_eq!(score(main_path).0.1[damage::LIGHTNING as usize], 63.0);
+        assert_eq!(score(other_path).0.1[damage::LIGHTNING as usize], 0.0);
+    }
+
+    #[test]
+    fn cooldown_and_energy_cost_keep_global_and_targeted_modifiers_separate() {
+        let mut vocab = StatVocab::new();
+        let fire_min = vocab.intern("offensiveFireMin");
+        let fire_max = vocab.intern("offensiveFireMax");
+        let weapon_damage = vocab.intern("weaponDamagePct");
+        let cooldown = vocab.intern("skillCooldownTime");
+        let cooldown_reduction = vocab.intern("skillCooldownReduction");
+        let cooldown_reduction_modifier = vocab.intern("skillCooldownReductionModifier");
+        let mana_cost = vocab.intern("skillManaCost");
+        let mana_cost_reduction = vocab.intern("skillManaCostReduction");
+        let mana_cost_reduction_modifier = vocab.intern("skillManaCostReductionModifier");
+        let main_path = "skills/cooldown_attack.dbr";
+        let passive_path = "skills/global_efficiency.dbr";
+
+        let main = Skill {
+            path: main_path.to_string(),
+            type_name: "Skill_Targeted".to_string(),
+            name: "Cooldown attack".to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![vec![
+                (fire_min, 100.0),
+                (fire_max, 100.0),
+                (weapon_damage, 50.0),
+                (cooldown, 3.0),
+                (mana_cost, 100.0),
+            ]],
+            pet_debuff: None,
+            name_tag: None,
+        };
+        let passive = Skill {
+            path: passive_path.to_string(),
+            type_name: "Skill_Passive".to_string(),
+            name: "Global efficiency".to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![vec![
+                (cooldown_reduction, 20.0),
+                (mana_cost_reduction, 10.0),
+            ]],
+            pet_debuff: None,
+            name_tag: None,
+        };
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![main, passive],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let mut items = empty_items();
+        let mut helm = item("targeted-modifier", Slot::Head, vec![]);
+        helm.skill_modifiers.push(ItemSkillModifier {
+            modified_skill: main_path.to_string(),
+            modifier_skill: "targeted-modifier/skill.dbr".to_string(),
+            stats: vec![
+                (cooldown, -1.0),
+                (cooldown_reduction_modifier, 25.0),
+                (mana_cost, -20.0),
+                (mana_cost_reduction_modifier, 25.0),
+            ],
+            conversions: Vec::new(),
+        });
+        items.items.push(helm);
+        items.by_path.insert("targeted-modifier".to_string(), 0);
+        let sets = HashMap::from([(
+            "efficiency-set".to_string(),
+            SetRecord {
+                path: "efficiency-set".to_string(),
+                name: "Efficiency set".to_string(),
+                members: vec!["targeted-modifier".to_string()],
+                stats: vec![Vec::new()],
+                conversions: Vec::new(),
+                skill_bonuses: vec![Vec::new()],
+                mastery_bonuses: vec![Vec::new()],
+                skill_modifiers: vec![vec![ItemSkillModifier {
+                    modified_skill: main_path.to_string(),
+                    modifier_skill: "efficiency-set/modifier.dbr".to_string(),
+                    stats: vec![(cooldown, -0.5), (mana_cost, -10.0)],
+                    conversions: Vec::new(),
+                }]],
+                granted_skills: vec![Vec::new()],
+                dual_wield_melee: vec![false],
+                dual_wield_ranged: vec![false],
+            },
+        )]);
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        build.main_skill = Some(main_path.to_string());
+        build.skills.points.insert(main_path.to_string(), 1);
+        build.skills.points.insert(passive_path.to_string(), 1);
+        build
+            .gear
+            .items
+            .insert(Slot::Head, "targeted-modifier".to_string());
+
+        let result = ev.evaluate(
+            &build,
+            Some(main_path),
+            &[0.0; N_TYPES],
+            &CharConfig::default(),
+        );
+
+        assert_eq!(result.sheet.cooldown_reduction_pct, 20.0);
+        assert_eq!(result.sheet.energy_cost_reduction_pct, 10.0);
+        // (3s - 1s item - 0.5s set) * 75% local * 80% global = 0.9s.
+        assert!((result.main_skill_cooldown - 0.9).abs() < 0.001);
+        assert!((result.rate - 1.0 / 0.9).abs() < 0.001);
+        // weaponDamagePct must not switch this recharge skill to attack speed.
+        assert!((result.rate - 1.5).abs() > 0.1);
+        // (100 - 20 item - 10 set) * 75% local * 90% global = 47.25.
+        assert!((result.energy_cost_per_use - 47.25).abs() < 0.001);
+        assert!((result.energy_cost_per_sec - 52.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn exact_devotion_stars_exclude_proc_payload_but_keep_passive_node() {
+        let mut vocab = StatVocab::new();
+        let life = vocab.intern("characterLife");
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: Vec::new(),
+        }];
+        let items = empty_items();
+        let sets = HashMap::new();
+        let constellations = HashMap::from([(
+            "constellation".to_string(),
+            vec![
+                "records/skills/devotion/tier1_01a.dbr".to_string(),
+                "records/skills/devotion/tier1_01b_skill.dbr".to_string(),
+            ],
+        )]);
+        let star_stats = HashMap::from([
+            (
+                "records/skills/devotion/tier1_01a.dbr".to_string(),
+                vec![(life, 100.0)],
+            ),
+            (
+                "records/skills/devotion/tier1_01b_skill.dbr".to_string(),
+                vec![(life, 900.0)],
+            ),
+        ]);
+        let affinity = HashMap::new();
+        let mut ev = Evaluator {
+            trees: &trees,
+            items: &items,
+            vocab: &vocab,
+            constellations: &constellations,
+            star_stats: &star_stats,
+            affinity: &affinity,
+            sets: &sets,
+            skill_index: HashMap::new(),
+            refs: StatRefs::default(),
+            sheet_refs: charsheet::SheetRefs::default(),
+        };
+        ev.build_index();
+
+        let mut build = Build::default();
+        build.devotions.stars = vec![
+            "records/skills/devotion/tier1_01a.dbr".to_string(),
+            "records/skills/devotion/tier1_01b_skill.dbr".to_string(),
+        ];
+        build.devotions.points_spent = 55;
+        let mut base = vec![0.0; vocab.len()];
+        assert_eq!(ev.fold_devotions(&mut base, &build), 2);
+        assert_eq!(base[life as usize], 100.0);
+
+        build.devotions.stars.clear();
+        build
+            .devotions
+            .constellations
+            .push("constellation".to_string());
+        let mut base = vec![0.0; vocab.len()];
+        assert_eq!(ev.fold_devotions(&mut base, &build), 2);
+        assert_eq!(base[life as usize], 100.0);
     }
 
     #[test]
@@ -1530,6 +2585,12 @@ mod tests {
                 ],
                 stats: vec![vec![(life, 10.0)], vec![(life, 25.0)], vec![(life, 50.0)]],
                 conversions: vec![],
+                skill_bonuses: vec![vec![]; 3],
+                mastery_bonuses: vec![vec![]; 3],
+                skill_modifiers: vec![vec![]; 3],
+                granted_skills: vec![vec![]; 3],
+                dual_wield_melee: vec![false; 3],
+                dual_wield_ranged: vec![false; 3],
             },
         );
         let items = empty_items();
@@ -1543,10 +2604,10 @@ mod tests {
 
         let cfg = CharConfig::default();
         let res = ev.evaluate(&build, None, &[0.0; N_TYPES], &cfg);
-        // Base life at level 100 and the base 50 attributes is
-        // 250 + 9.34*99 = 1174.66; the 3-piece set adds +50 exactly once.
+        // Base life is 250 at the base 50 attributes; the 3-piece set adds
+        // +50 exactly once.
         assert!(
-            (res.sheet.life - (1174.66 + 50.0)).abs() < 1e-3,
+            (res.sheet.life - 300.0).abs() < 1e-3,
             "life was {}",
             res.sheet.life
         );
@@ -1576,13 +2637,12 @@ mod tests {
         assert_eq!(a.dps, b.dps);
 
         let base = vec![0.0; vocab.len()];
-        let ext = [0.0; N_TYPES];
-        let s1 = ev.score(&base, &build, &enemy_resist, &ext);
+        let s1 = ev.score(&base, &build, &enemy_resist, &[]);
         let s2 = ev.score_target(
             &base,
             &build,
             &TargetProfile::from_resists(&enemy_resist),
-            &ext,
+            &[],
         );
         assert_eq!(s1.dps, s2.dps);
     }

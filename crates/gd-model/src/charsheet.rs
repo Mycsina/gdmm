@@ -42,6 +42,11 @@ pub const QUEST_ATTRIBUTE_POINTS: u32 = 10;
 /// baseline. The underlying `*Modifier` fields contain only the bonus (or
 /// penalty), so sheet values add this baseline after folding all sources.
 pub const BASE_SPEED_PERCENT: f32 = 100.0;
+/// Default character-sheet speed caps. Sources with the corresponding
+/// `*MaxModifier` fields raise these caps without changing the raw speed.
+pub const ATTACK_SPEED_CAP_PERCENT: f32 = 200.0;
+pub const CAST_SPEED_CAP_PERCENT: f32 = 200.0;
+pub const RUN_SPEED_CAP_PERCENT: f32 = 135.0;
 
 /// Skill points granted by level-ups. `playerlevels.dbr` grants 3 per level
 /// for levels 2-50, 2 per level for 51-90, and 1 per level for 91-100.
@@ -96,6 +101,9 @@ impl Default for CharConfig {
 
 #[derive(Debug, Clone, Default)]
 pub struct Sheet {
+    pub physique: f32,
+    pub cunning: f32,
+    pub spirit: f32,
     pub life: f32,
     pub life_regen: f32,
     pub energy: f32,
@@ -106,8 +114,20 @@ pub struct Sheet {
     pub absorption: f32,
     pub resists: [f32; N_TYPES],
     pub max_resists: [f32; N_TYPES],
+    /// Character attack-speed bonus before the equipped weapon animation
+    /// factor is applied. Kept separately because the displayed percentage
+    /// is build-dependent (single/dual wield and weapon base-speed offsets).
+    pub attack_speed_bonus_pct: f32,
+    pub attack_speed_cap_pct: f32,
     pub attack_speed_pct: f32,
     pub cast_speed_pct: f32,
+    pub run_speed_pct: f32,
+    /// Global recharge reduction applied to cooldown skills. Skill-targeted
+    /// modifiers are deliberately excluded from this sheet value.
+    pub cooldown_reduction_pct: f32,
+    /// Global skill energy-cost reduction. Skill-targeted modifiers are
+    /// applied only while evaluating their target skill.
+    pub energy_cost_reduction_pct: f32,
     pub crit_damage_pct: f32,
     pub pth: f32,
     pub crit_chance: f32,
@@ -126,12 +146,11 @@ pub fn fold(base: &mut [f32], sparse: &[SparseStat]) {
 pub fn fold_character(base: &mut [f32], vocab: &StatVocab, cfg: &CharConfig) {
     let lvl = cfg.level as f32;
 
-    // VALIDATED 2026-08 against TWO characters (level 100 Demo+Arcanist
-    // max masteries + a fresh level-1 char; all exact with round-half-up):
+    // ACCEPTANCE-CORRECTED 2026-08 against the level-100 Demo+Arcanist build:
     //   base attributes flat: phys 50, cunn 50, spir 50
-    //   life   = 250 + 9.34*(level-1) + 2.5*(phys-50)
+    //   life   = 250 + 2.5*(phys-50)
     //            + 1.0*(cunn-50) + 1.5*(spir-50)
-    //   energy = 250 + 8.08*(level-1) + 2.0*(spir-50)
+    //   energy = 250 + 2.0*(spir-50)
     //   OA     = (65 + 12*level + flat OA + 0.5*cunning) * OA% + 53
     //   DA     = (65 + 12*level + flat DA + 0.5*physique) * DA% + 53
     //   hregen = 0.04*(physique-50) + flat_regen*regen%
@@ -139,9 +158,11 @@ pub fn fold_character(base: &mut [f32], vocab: &StatVocab, cfg: &CharConfig) {
     //            + flat_regen*regen%*(1 + spirit/384)
     // Attribute-derived life/energy/OA/DA is applied in `compute_sheet_refs`
     // after all mastery, item, devotion, and percentage attribute bonuses are
-    // known. These are the level-derived values at the base 50 attributes.
-    let base_life = 250.0 + 9.34 * (lvl - 1.0);
-    let base_energy = 250.0 + 8.08 * (lvl - 1.0);
+    // known. Life and energy have a flat 250 base; level progression is
+    // already represented by attributes and mastery records, not an
+    // additional flat resource term.
+    let base_life = 250.0;
+    let base_energy = 250.0;
     let base_oa = 65.0 + 12.0 * lvl;
     let base_da = 65.0 + 12.0 * lvl;
 
@@ -169,12 +190,6 @@ pub fn fold_character(base: &mut [f32], vocab: &StatVocab, cfg: &CharConfig) {
     // TODO(validate): base absorption 70%.
     if let Some(i) = vocab.get("defensiveAbsorption") {
         base[i as usize] += 70.0;
-    }
-    if let Some(i) = vocab.get("characterLifeRegen") {
-        base[i as usize] += (lvl - 1.0) / 9.0;
-    }
-    if let Some(i) = vocab.get("characterManaRegen") {
-        base[i as usize] += 4.0 * (lvl - 1.0) / 99.0;
     }
 }
 
@@ -211,6 +226,12 @@ pub struct SheetRefs {
     pub atk_speed_flat: u16,
     pub total_speed: u16,
     pub cast_speed: u16,
+    pub run_speed: u16,
+    pub atk_speed_max_mod: u16,
+    pub cast_speed_max_mod: u16,
+    pub run_speed_max_mod: u16,
+    pub cooldown_reduction: u16,
+    pub energy_cost_reduction: u16,
     pub crit_dmg: u16,
     /// defensiveElementalResistance / defensiveAllResistance (player-side
     /// positive values; negative values are enemy debuffs = RR).
@@ -251,6 +272,12 @@ pub fn sheet_refs(vocab: &StatVocab) -> SheetRefs {
         atk_speed_flat: g("characterAttackSpeed"),
         total_speed: g("characterTotalSpeedModifier"),
         cast_speed: g("characterSpellCastSpeedModifier"),
+        run_speed: g("characterRunSpeedModifier"),
+        atk_speed_max_mod: g("characterAttackSpeedMaxModifier"),
+        cast_speed_max_mod: g("characterSpellCastSpeedMaxModifier"),
+        run_speed_max_mod: g("characterRunSpeedMaxModifier"),
+        cooldown_reduction: g("skillCooldownReduction"),
+        energy_cost_reduction: g("skillManaCostReduction"),
         crit_dmg: g("offensiveCritDamageModifier"),
         elemental_res: g("defensiveElementalResistance"),
         all_res: g("defensiveAllResistance"),
@@ -318,7 +345,26 @@ pub fn compute_sheet_refs(base: &[f32], r: &SheetRefs) -> Sheet {
     // DPS replaces the target's DA with the enemy's (build::main_skill_dps).
     let crit_chance = damage::crit_chance(oa, da);
     let crit_mult = damage::crit_mult(oa, da, crit_damage_pct);
+    if std::env::var("GDMM_DEBUG").is_ok() {
+        println!(
+            "DEBUG sheet phys {} life_regen_flat {} life_regen_mod {} as_flat {} cast_flat {} ts_flat {} oa {} da {} life {} mana {}",
+            physique,
+            gv(base, r.life_regen),
+            gv(base, r.life_regen_mod),
+            gv(base, r.atk_speed),
+            gv(base, r.cast_speed),
+            gv(base, r.total_speed),
+            oa,
+            da,
+            life,
+            energy
+        );
+    }
+    let attack_speed_bonus_pct = gv(base, r.atk_speed) + gv(base, r.total_speed);
     Sheet {
+        physique,
+        cunning,
+        spirit,
         life,
         life_regen: 0.04 * (physique - BASE_ATTRIBUTE)
             + gv(base, r.life_regen) * (1.0 + gv(base, r.life_regen_mod) / 100.0),
@@ -334,11 +380,20 @@ pub fn compute_sheet_refs(base: &[f32], r: &SheetRefs) -> Sheet {
         absorption,
         resists,
         max_resists,
-        attack_speed_pct: BASE_SPEED_PERCENT
-            + gv(base, r.atk_speed)
-            + gv(base, r.total_speed)
-            + gv(base, r.atk_speed_flat),
-        cast_speed_pct: BASE_SPEED_PERCENT + gv(base, r.cast_speed) + gv(base, r.total_speed),
+        attack_speed_bonus_pct,
+        attack_speed_cap_pct: ATTACK_SPEED_CAP_PERCENT + gv(base, r.atk_speed_max_mod),
+        // This is the unarmed value. The evaluator applies the equipped
+        // weapon factor after the otherwise context-free sheet calculation.
+        // `characterAttackSpeed` is an engine base-rate field, not a percent
+        // bonus (Grim Tools likewise uses only the Modifier fields here).
+        attack_speed_pct: (BASE_SPEED_PERCENT + attack_speed_bonus_pct)
+            .min(ATTACK_SPEED_CAP_PERCENT + gv(base, r.atk_speed_max_mod)),
+        cast_speed_pct: (BASE_SPEED_PERCENT + gv(base, r.cast_speed) + gv(base, r.total_speed))
+            .min(CAST_SPEED_CAP_PERCENT + gv(base, r.cast_speed_max_mod)),
+        run_speed_pct: (BASE_SPEED_PERCENT + gv(base, r.run_speed) + gv(base, r.total_speed))
+            .min(RUN_SPEED_CAP_PERCENT + gv(base, r.run_speed_max_mod)),
+        cooldown_reduction_pct: gv(base, r.cooldown_reduction),
+        energy_cost_reduction_pct: gv(base, r.energy_cost_reduction),
         crit_damage_pct,
         pth,
         crit_chance,
@@ -378,6 +433,26 @@ mod tests {
     }
 
     #[test]
+    fn character_resources_do_not_receive_bogus_level_flat_values() {
+        let mut vocab = StatVocab::new();
+        for name in [
+            "characterLife",
+            "characterMana",
+            "characterLifeRegen",
+            "characterManaRegen",
+        ] {
+            vocab.intern(name);
+        }
+        let mut base = vec![0.0; vocab.len()];
+        fold_character(&mut base, &vocab, &CharConfig::default());
+
+        assert_eq!(base[vocab.get("characterLife").unwrap() as usize], 250.0);
+        assert_eq!(base[vocab.get("characterMana").unwrap() as usize], 250.0);
+        assert_eq!(base[vocab.get("characterLifeRegen").unwrap() as usize], 0.0);
+        assert_eq!(base[vocab.get("characterManaRegen").unwrap() as usize], 0.0);
+    }
+
+    #[test]
     fn final_attributes_drive_life_energy_oa_and_da() {
         let mut vocab = StatVocab::new();
         for name in [
@@ -402,6 +477,9 @@ mod tests {
         set("characterIntelligence", 74.0);
 
         let sheet = compute_sheet(&base, &vocab);
+        assert_eq!(sheet.physique, 58.0);
+        assert_eq!(sheet.cunning, 66.0);
+        assert_eq!(sheet.spirit, 74.0);
         assert_eq!(sheet.life, 1072.0); // 8*2.5 + 16*1 + 24*1.5
         assert_eq!(sheet.energy, 548.0); // 24*2
         assert_eq!(sheet.oa, 1586.0); // 1500 + 66*0.5 + 53
@@ -444,6 +522,10 @@ mod tests {
             "characterTotalSpeedModifier",
             "characterAttackSpeed",
             "characterSpellCastSpeedModifier",
+            "characterRunSpeedModifier",
+            "characterAttackSpeedMaxModifier",
+            "characterSpellCastSpeedMaxModifier",
+            "characterRunSpeedMaxModifier",
             "defensiveElementalResistance",
             "defensiveAllResistance",
         ] {
@@ -483,6 +565,8 @@ mod tests {
         set("characterTotalSpeedModifier", 5.0);
         set("characterAttackSpeed", 2.0);
         set("characterSpellCastSpeedModifier", 23.0);
+        set("characterRunSpeedModifier", 40.0);
+        set("characterRunSpeedMaxModifier", 10.0);
         for t in 0..N_TYPES {
             let tn = damage::field_name(t as u8);
             set(&format!("defensive{tn}"), 5.0);
@@ -491,6 +575,9 @@ mod tests {
         let a = compute_sheet(&base, &vocab);
         let refs = sheet_refs(&vocab);
         let b = compute_sheet_refs(&base, &refs);
+        assert_eq!(a.physique, b.physique);
+        assert_eq!(a.cunning, b.cunning);
+        assert_eq!(a.spirit, b.spirit);
         assert_eq!(a.life, b.life);
         assert_eq!(a.energy, b.energy);
         assert_eq!(a.oa, b.oa);
@@ -502,13 +589,49 @@ mod tests {
         assert_eq!(a.max_resists, b.max_resists);
         assert_eq!(a.attack_speed_pct, b.attack_speed_pct);
         assert_eq!(a.cast_speed_pct, b.cast_speed_pct);
-        assert_eq!(b.attack_speed_pct, 142.0);
+        assert_eq!(a.run_speed_pct, b.run_speed_pct);
+        // `characterAttackSpeed` is an engine base-rate field, not a percent
+        // bonus (matching Grim Tools, which sums only the Modifier fields).
+        assert_eq!(b.attack_speed_pct, 140.0);
         assert_eq!(b.cast_speed_pct, 128.0);
+        assert_eq!(b.run_speed_pct, 145.0);
         assert_eq!(a.crit_chance, b.crit_chance);
         assert_eq!(a.crit_mult, b.crit_mult);
         assert_eq!(a.pth, b.pth);
         // Elemental (fire/cold/lightning) + all-res bonuses are folded in.
         let fire = b.resists[damage::FIRE as usize];
         assert!((fire - (5.0 + 12.0 + 8.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn displayed_speeds_obey_base_caps_and_cap_modifiers() {
+        let mut vocab = StatVocab::new();
+        for name in [
+            "characterAttackSpeedModifier",
+            "characterSpellCastSpeedModifier",
+            "characterRunSpeedModifier",
+            "characterAttackSpeedMaxModifier",
+            "characterSpellCastSpeedMaxModifier",
+            "characterRunSpeedMaxModifier",
+        ] {
+            vocab.intern(name);
+        }
+        let mut base = vec![0.0; vocab.len()];
+        base[vocab.get("characterAttackSpeedModifier").unwrap() as usize] = 150.0;
+        base[vocab.get("characterSpellCastSpeedModifier").unwrap() as usize] = 150.0;
+        base[vocab.get("characterRunSpeedModifier").unwrap() as usize] = 50.0;
+
+        let capped = compute_sheet(&base, &vocab);
+        assert_eq!(capped.attack_speed_pct, 200.0);
+        assert_eq!(capped.cast_speed_pct, 200.0);
+        assert_eq!(capped.run_speed_pct, 135.0);
+
+        base[vocab.get("characterAttackSpeedMaxModifier").unwrap() as usize] = 10.0;
+        base[vocab.get("characterSpellCastSpeedMaxModifier").unwrap() as usize] = 20.0;
+        base[vocab.get("characterRunSpeedMaxModifier").unwrap() as usize] = 10.0;
+        let raised = compute_sheet(&base, &vocab);
+        assert_eq!(raised.attack_speed_pct, 210.0);
+        assert_eq!(raised.cast_speed_pct, 220.0);
+        assert_eq!(raised.run_speed_pct, 145.0);
     }
 }

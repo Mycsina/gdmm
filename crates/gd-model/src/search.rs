@@ -94,7 +94,7 @@ type BeamState = (
     Vec<f32>,
     SetCounts,
     HashMap<String, u8>,
-    [f32; N_TYPES],
+    Vec<crate::vocab::SparseStat>,
 );
 type ScoredBeamState = (
     RankKey,
@@ -102,7 +102,7 @@ type ScoredBeamState = (
     Vec<f32>,
     SetCounts,
     HashMap<String, u8>,
-    [f32; N_TYPES],
+    Vec<crate::vocab::SparseStat>,
 );
 
 /// Feasibility is lexicographically dominant. For infeasible builds the next
@@ -358,39 +358,7 @@ impl<'a> SearchEngine<'a> {
         // Base dense stats without any gear.
         let mut base0 = vec![0.0; self.ev.vocab.len()];
         charsheet::fold_character(&mut base0, self.ev.vocab, &cfg);
-        let in_scope: Vec<&str> = self
-            .cfg
-            .main_skill
-            .as_deref()
-            .and_then(|ms| self.ev.find_skill(ms))
-            .map(|sk| {
-                let mut v: Vec<&str> = vec![sk.path.as_str()];
-                v.extend(sk.modifiers.iter().map(|m| m.as_str()));
-                v
-            })
-            .unwrap_or_default();
-        let mut external_pct = [0.0f32; N_TYPES];
-        let (_, _, external_crit, external_flat) =
-            self.ev
-                .fold_skills_scoped(&mut base0, build, &in_scope, Some(&mut external_pct));
-        if self.ev.refs.crit_dmg != u16::MAX {
-            base0[self.ev.refs.crit_dmg as usize] =
-                (base0[self.ev.refs.crit_dmg as usize] - external_crit).max(0.0);
-        }
-        for t in 0..N_TYPES {
-            if self.ev.refs.flat[t] != u16::MAX {
-                base0[self.ev.refs.flat[t] as usize] =
-                    (base0[self.ev.refs.flat[t] as usize] - external_flat[t]).max(0.0);
-            }
-            if self.ev.refs.flat_min[t] != u16::MAX {
-                base0[self.ev.refs.flat_min[t] as usize] =
-                    (base0[self.ev.refs.flat_min[t] as usize] - external_flat[t]).max(0.0);
-            }
-            if self.ev.refs.flat_max[t] != u16::MAX {
-                base0[self.ev.refs.flat_max[t] as usize] =
-                    (base0[self.ev.refs.flat_max[t] as usize] - external_flat[t]).max(0.0);
-            }
-        }
+        let skill_fold = self.ev.fold_skills_scoped(&mut base0, build);
         self.ev.fold_devotions(&mut base0, build);
         // Clear gear and fold nothing.
         build.gear.items.clear();
@@ -420,7 +388,7 @@ impl<'a> SearchEngine<'a> {
             base0,
             HashMap::new(),
             HashMap::new(),
-            external_pct,
+            skill_fold.combat_stats,
         )];
 
         for (slot_idx, slot) in SLOTS.iter().enumerate() {
@@ -455,7 +423,7 @@ impl<'a> SearchEngine<'a> {
                             base.clone(),
                             counts.clone(),
                             folded.clone(),
-                            *ext,
+                            ext.clone(),
                         ));
                     }
                     for (item_idx, &item_id) in pool.iter().enumerate() {
@@ -530,7 +498,14 @@ impl<'a> SearchEngine<'a> {
                         fold_set_tiers(&mut score_base, &counts_c, ev.sets);
                         eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let result = ev.score_target_with_sets(&score_base, &cand, &target, ext);
-                        scored.push((self.rank(&result), cand, base_c, counts_c, new_folded, *ext));
+                        scored.push((
+                            self.rank(&result),
+                            cand,
+                            base_c,
+                            counts_c,
+                            new_folded,
+                            ext.clone(),
+                        ));
                     }
                     scored.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
                     scored.into_iter().take(beam_cfg).collect()
@@ -1160,18 +1135,9 @@ fn addon_candidates<'a>(
     })
 }
 
-/// Basic loadout legality: a two-handed main-hand weapon cannot coexist with
-/// an offhand item.
+/// Data-backed loadout legality, including exact-tier dual-wield grants.
 fn loadout_legal(items: &ItemDb, gear: &HashMap<Slot, String>) -> bool {
-    let Some(mh) = gear.get(&Slot::MainHand) else {
-        return true;
-    };
-    let two_hand = items
-        .by_path
-        .get(mh)
-        .map(|&id| items.items[id as usize].two_hand)
-        .unwrap_or(false);
-    !(two_hand && gear.contains_key(&Slot::OffHand))
+    items::loadout_legal(items, gear)
 }
 
 /// Requirements are checked against the character and already-equipped
@@ -1230,9 +1196,12 @@ fn builds_equal(a: &Build, b: &Build) -> bool {
         && a.attributes == b.attributes
         && a.skills.points == b.skills.points
         && a.devotions.constellations == b.devotions.constellations
+        && a.devotions.stars == b.devotions.stars
+        && a.devotions.points_spent == b.devotions.points_spent
         && a.gear.items == b.gear.items
         && a.gear.augment == b.gear.augment
         && a.gear.component == b.gear.component
+        && a.gear.relic_bonus == b.gear.relic_bonus
         && a.main_skill == b.main_skill
 }
 
@@ -1251,6 +1220,8 @@ mod tests {
             components: vec![],
             prefixes: vec![],
             suffixes: vec![],
+            relic_bonuses: vec![],
+            relic_bonus_tables: HashMap::new(),
             by_slot: std::array::from_fn(|_| Vec::new()),
             sets: HashMap::new(),
         }
@@ -1269,6 +1240,8 @@ mod tests {
             stats: vec![],
             conversions: vec![],
             skill_bonuses: vec![],
+            mastery_bonuses: vec![],
+            skill_modifiers: vec![],
             pierce_ratio: 0.0,
             augment_slots: vec![],
             links: vec![],
@@ -1358,6 +1331,8 @@ mod tests {
             components: vec![],
             prefixes: vec![],
             suffixes: vec![],
+            relic_bonuses: vec![],
+            relic_bonus_tables: HashMap::new(),
             by_slot: std::array::from_fn(|_| Vec::new()),
             sets,
         };
@@ -1391,7 +1366,9 @@ mod tests {
             dmg_breakdown: [0.0; N_TYPES],
             skill_points: 0,
             devotion_points: 0,
+            energy_cost_per_use: 0.0,
             energy_cost_per_sec: 0.0,
+            main_skill_cooldown: 0.0,
             resists_ok: false,
         }
     }
@@ -1750,6 +1727,12 @@ mod tests {
                 members: vec!["i1".to_string(), "i2".to_string(), "i3".to_string()],
                 stats: vec![vec![(life, 10.0)], vec![(life, 25.0)], vec![(life, 50.0)]],
                 conversions: vec![],
+                skill_bonuses: vec![vec![]; 3],
+                mastery_bonuses: vec![vec![]; 3],
+                skill_modifiers: vec![vec![]; 3],
+                granted_skills: vec![vec![]; 3],
+                dual_wield_melee: vec![false; 3],
+                dual_wield_ranged: vec![false; 3],
             },
         );
 
@@ -1786,6 +1769,12 @@ mod tests {
                 members: vec!["i1".to_string()],
                 stats: vec![vec![(life, 10.0)]],
                 conversions: vec![],
+                skill_bonuses: vec![vec![]],
+                mastery_bonuses: vec![vec![]],
+                skill_modifiers: vec![vec![]],
+                granted_skills: vec![vec![]],
+                dual_wield_melee: vec![false],
+                dual_wield_ranged: vec![false],
             },
         );
         let mut base = vec![0.0; vocab.len()];
@@ -1823,6 +1812,12 @@ mod tests {
                 // physical; 3 pieces: +200% physical AND capped resists.
                 stats: vec![vec![], vec![(phys_pct, 100.0)], tier3],
                 conversions: vec![],
+                skill_bonuses: vec![vec![]; 3],
+                mastery_bonuses: vec![vec![]; 3],
+                skill_modifiers: vec![vec![]; 3],
+                granted_skills: vec![vec![]; 3],
+                dual_wield_melee: vec![false; 3],
+                dual_wield_ranged: vec![false; 3],
             },
         );
 
@@ -1936,6 +1931,12 @@ mod tests {
                 ],
                 stats: vec![vec![], vec![], vec![]],
                 conversions: vec![],
+                skill_bonuses: vec![vec![]; 3],
+                mastery_bonuses: vec![vec![]; 3],
+                skill_modifiers: vec![vec![]; 3],
+                granted_skills: vec![vec![]; 3],
+                dual_wield_melee: vec![false; 3],
+                dual_wield_ranged: vec![false; 3],
             },
         );
         let items = vec![
