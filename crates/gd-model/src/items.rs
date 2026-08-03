@@ -774,6 +774,7 @@ pub fn parse_item(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<
         .as_ref()
         .and_then(|t| store.display_name(t))
         .map(|s| s.to_string())
+        .or_else(|| str_first(rec, "FileDescription").map(|s| s.to_string()))
         .unwrap_or_else(|| {
             rec.path
                 .rsplit('/')
