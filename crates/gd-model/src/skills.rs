@@ -90,6 +90,24 @@ pub fn is_active_skill(type_name: &str) -> bool {
     }
 }
 
+/// Whether a skill is a toggled buff (always-on aura/stance/exclusive).
+///
+/// The reserve-eligible types are the toggled buff wrappers plus shapeshifts.
+/// Note that the data carries the actual reservation on `characterManaLimit-
+/// Reserve` regardless of type: e.g. Vindictive Flame and Counterstrike are
+/// `Skill_OnHitAttackRadius` yet reserve energy while toggled. The energy
+/// model sums reserves from the skill records directly, so this classifier is
+/// for actives-style counting and reporting only.
+pub fn is_toggle_skill(type_name: &str) -> bool {
+    matches!(
+        type_name,
+        "Skill_BuffSelfToggled"
+            | "Skill_BuffRadiusToggled"
+            | "Skill_BuffAttackRadiusToggled"
+            | "Skill_Shapeshift"
+    )
+}
+
 /// Number of allocated active skills for a build: active skills with at
 /// least one point across both class trees.
 pub fn count_active_skills(build: &crate::build::Build, trees: &[ClassTree]) -> u16 {
@@ -547,6 +565,33 @@ mod tests {
             path: path.to_string(),
             type_name: type_name.to_string(),
             fields,
+        }
+    }
+
+    #[test]
+    fn toggle_classifier_covers_toggled_buff_and_shapeshift_types() {
+        for t in [
+            "Skill_BuffSelfToggled",
+            "Skill_BuffRadiusToggled",
+            "Skill_BuffAttackRadiusToggled",
+            "Skill_Shapeshift",
+        ] {
+            assert!(is_toggle_skill(t), "{t} must classify as a toggle");
+        }
+        for t in [
+            "Skill_Attack",
+            "Skill_AttackProjectile",
+            "Skill_OnHitAttackRadius",
+            "Skill_Passive",
+            "Skill_PassiveOnLifeBuffSelf",
+            "Skill_Modifier",
+            "Skill_Transmuter",
+            "SkillSecondary_PetModifier",
+            "Skill_BuffAttackRadiusDrop",
+            "Skill_BuffSelfDuration",
+            "Skill_TargetedSpawnPet",
+        ] {
+            assert!(!is_toggle_skill(t), "{t} must not classify as a toggle");
         }
     }
 

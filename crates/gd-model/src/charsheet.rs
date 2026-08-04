@@ -232,6 +232,13 @@ pub struct SheetRefs {
     pub run_speed_max_mod: u16,
     pub cooldown_reduction: u16,
     pub energy_cost_reduction: u16,
+    /// `characterManaLimitReserve`: energy reserved while a toggled buff is
+    /// active. The fold includes every allocated skill's own reserve; the
+    /// modifier/reduction fields are % adjustments (no data sources today).
+    pub mana_limit_reserve: u16,
+    pub mana_limit_reserve_modifier: u16,
+    pub mana_limit_reserve_reduction: u16,
+    pub mana_limit_reserve_reduction_modifier: u16,
     pub crit_dmg: u16,
     /// defensiveElementalResistance / defensiveAllResistance (player-side
     /// positive values; negative values are enemy debuffs = RR).
@@ -278,6 +285,10 @@ pub fn sheet_refs(vocab: &StatVocab) -> SheetRefs {
         run_speed_max_mod: g("characterRunSpeedMaxModifier"),
         cooldown_reduction: g("skillCooldownReduction"),
         energy_cost_reduction: g("skillManaCostReduction"),
+        mana_limit_reserve: g("characterManaLimitReserve"),
+        mana_limit_reserve_modifier: g("characterManaLimitReserveModifier"),
+        mana_limit_reserve_reduction: g("characterManaLimitReserveReduction"),
+        mana_limit_reserve_reduction_modifier: g("characterManaLimitReserveReductionModifier"),
         crit_dmg: g("offensiveCritDamageModifier"),
         elemental_res: g("defensiveElementalResistance"),
         all_res: g("defensiveAllResistance"),

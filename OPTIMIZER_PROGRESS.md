@@ -5,6 +5,46 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-04 — M6: toggle reservation + sustained/burst/recovery energy verdicts
+
+- **Reserve model.** Toggles (always-on buffs, auras, stances, exclusive
+  toggles) now reserve energy. The model sums each allocated class skill's
+  per-level `characterManaLimitReserve` at its effective level (points + gear
+  skill bonuses), which is the game's own toggle marker in the data: Vindictive
+  Flame and Counterstrike are `Skill_OnHitAttackRadius` yet carry reserve
+  arrays; modifier nodes attached to a toggle (e.g. Iskandra's Elemental
+  Exchange) add their own reserve; press-to-cast skills, passives, and procs
+  reserve nothing. Global `% reserve` modifier/reduction stats fold in
+  multiplicatively (no data source carries them yet, so they contribute zero).
+  Available energy = max − reserved; **a build whose toggles reserve more than
+  the pool is infeasible** — it could never toggle everything on. This closes
+  the SYSTEM.md §8.8 "energy reserve / toggles" known limitation.
+- **Three verdicts** replace the single sustain check, computed for every
+  evaluated build:
+  - `sustained`: rotation cost/s ≤ regen + allowance. `--max-energy-deficit`
+    now gates exactly this verdict (semantics unchanged).
+  - `burst_seconds`: available / max(net burn, 0); infinite when sustainable.
+  - `recovery_seconds`: time to refill the available pool from dry to the
+    configured floor at regen; infinite when regen is zero.
+- **New flags** (search): `--burst-window` (default 14 s), `--max-burst-deficit`
+  (unset = burst verdict computed but not enforced), `--max-recovery-time`
+  (unset = not enforced), `--recovery-floor` (default 50%). With no flags, the
+  feasible set is unchanged for builds without toggles; only the
+  toggles-exceed-pool rule is unconditional.
+- **ConstraintReport** gains `energy: EnergyVerdicts`
+  (max/reserved/available, sustained cost + verdict, burst/recovery seconds),
+  `burst_deficit`, `recovery_deficit`, `reserved_deficit`. The energy block is
+  printed per evaluated build (build/search/check/validate/tooltip), including
+  under GDMM_DEBUG.
+- **Caveats.** No per-second toggle upkeep exists in the data — toggles use
+  reservation, not drain, so sustained cost is the rotation cost. The brief's
+  example toggles (Flame Touched, Star Pact) are absent from this data version
+  (FoA-era trees; Mind Over Matter is the Arcanist exclusive); the reserve
+  mechanism is verified on Vindictive Flame, Blast Shield, and Elemental
+  Infusion instead. Counterstrike reserves 25–130 per its record (it carries
+  activate/deactivate sounds and a reserve array); if in-game validation shows
+  it is a pure proc, add a type-based exclusion.
+
 ## 2026-08-04 — M1: data provenance + schema coverage
 
 Observational milestone: no evaluator or parse semantics changed. Data loads

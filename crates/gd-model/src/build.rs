@@ -122,6 +122,10 @@ pub struct StatRefs {
     pub mana_cost: u16,
     pub mana_cost_reduction: u16,
     pub mana_cost_reduction_modifier: u16,
+    pub mana_limit_reserve: u16,
+    pub mana_limit_reserve_modifier: u16,
+    pub mana_limit_reserve_reduction: u16,
+    pub mana_limit_reserve_reduction_modifier: u16,
     pub armor: u16,
     pub armor_mod: u16,
     pub absorption: u16,
@@ -256,6 +260,10 @@ impl<'a> Evaluator<'a> {
             mana_cost: i("skillManaCost"),
             mana_cost_reduction: i("skillManaCostReduction"),
             mana_cost_reduction_modifier: i("skillManaCostReductionModifier"),
+            mana_limit_reserve: i("characterManaLimitReserve"),
+            mana_limit_reserve_modifier: i("characterManaLimitReserveModifier"),
+            mana_limit_reserve_reduction: i("characterManaLimitReserveReduction"),
+            mana_limit_reserve_reduction_modifier: i("characterManaLimitReserveReductionModifier"),
             armor: i("defensiveProtection"),
             armor_mod: i("defensiveProtectionModifier"),
             absorption: i("defensiveAbsorption"),
@@ -357,6 +365,58 @@ impl<'a> Evaluator<'a> {
             .saturating_sub(1)
             .min(skill.level_stats.len() - 1);
         &skill.level_stats[lvl]
+    }
+
+    /// Energy reserved by allocated toggles: the sum of each allocated
+    /// class-tree skill's `characterManaLimitReserve` at its effective level.
+    ///
+    /// The reserve stat is the game's own toggle marker — always-on buffs,
+    /// auras, stances, and exclusive toggles carry per-level reserve arrays
+    /// (e.g. Vindictive Flame is `Skill_OnHitAttackRadius` yet reserves
+    /// 25-130); modifier nodes attached to a toggle add their own reserve
+    /// (e.g. Iskandra's Elemental Exchange modifiers). Passives, procs, and
+    /// press-to-cast skills carry zero. Global `% reserve` modifiers and
+    /// `% reserve reduction` stats from the folded base apply multiplicatively
+    /// (no data source carries them today, so they contribute zero).
+    pub fn toggle_reserved(&self, build: &Build, base: &[f32]) -> f32 {
+        if self.refs.mana_limit_reserve == u16::MAX {
+            return 0.0;
+        }
+        let mut total = 0.0f32;
+        for skill in self.trees.iter().flat_map(|t| &t.skills) {
+            let Some(&pts) = build.skills.points.get(&skill.path) else {
+                continue;
+            };
+            if pts == 0 {
+                continue;
+            }
+            let level = (pts + self.gear_skill_bonus(build, &skill.path))
+                .min(skill.ultimate)
+                .max(1);
+            total += self
+                .skill_at(skill, level)
+                .iter()
+                .filter(|(i, _)| *i == self.refs.mana_limit_reserve)
+                .map(|(_, v)| *v)
+                .sum::<f32>();
+        }
+        if total <= 0.0 {
+            return 0.0;
+        }
+        let at = |idx: u16| {
+            if idx == u16::MAX {
+                0.0
+            } else {
+                base[idx as usize]
+            }
+        };
+        let modifier = at(self.refs.mana_limit_reserve_modifier);
+        let reduction = at(self.refs.mana_limit_reserve_reduction)
+            + at(self.refs.mana_limit_reserve_reduction_modifier);
+        (total
+            * (1.0 + modifier.clamp(0.0, 100.0) / 100.0)
+            * (1.0 - reduction.clamp(0.0, 100.0) / 100.0))
+            .max(0.0)
     }
 
     /// Gather skill stats into the buffer. Returns total points spent.
@@ -1177,6 +1237,7 @@ impl<'a> Evaluator<'a> {
             devotion_points: 0,
             energy_cost_per_sec,
             energy_cost_per_use,
+            energy_reserved: self.toggle_reserved(build, base),
             main_skill_cooldown,
             active_skills: crate::skills::count_active_skills(build, self.trees),
             resists_ok,
@@ -1293,6 +1354,7 @@ impl<'a> Evaluator<'a> {
             devotion_points,
             energy_cost_per_sec,
             energy_cost_per_use,
+            energy_reserved: self.toggle_reserved(build, &base),
             main_skill_cooldown,
             active_skills: crate::skills::count_active_skills(build, self.trees),
             resists_ok,
@@ -2013,6 +2075,10 @@ pub struct BuildResult {
     /// deterministic reductions.
     pub energy_cost_per_use: f32,
     pub energy_cost_per_sec: f32,
+    /// Energy reserved by allocated toggles (`characterManaLimitReserve` at
+    /// their effective levels, after global reserve modifiers/reductions).
+    /// Available energy = sheet.energy - energy_reserved.
+    pub energy_reserved: f32,
     /// Effective main-skill cooldown after local and global deterministic
     /// recharge reduction. Zero denotes a non-cooldown skill.
     pub main_skill_cooldown: f32,
@@ -2065,6 +2131,40 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
         result.energy_cost_per_sec,
         result.skill_points,
         result.devotion_points
+    );
+    // Energy budget: toggles reserve part of the pool; the rotation can burn
+    // the rest (burst) before regen refills it (recovery). The verdicts here
+    // use the model's default 14 s burst window and 50% recovery floor; the
+    // search path prints the constraint-configured verdicts instead.
+    let max_energy = s.energy.max(0.0);
+    let available = (max_energy - result.energy_reserved).max(0.0);
+    let burn = (result.energy_cost_per_sec - s.energy_regen).max(0.0);
+    let burst = if burn > 0.0 {
+        available / burn
+    } else {
+        f32::INFINITY
+    };
+    let recovery = if s.energy_regen > 0.0 {
+        0.5 * available / s.energy_regen
+    } else {
+        f32::INFINITY
+    };
+    let secs = |v: f32| {
+        if v.is_infinite() {
+            "inf".to_string()
+        } else {
+            format!("{v:.1}")
+        }
+    };
+    println!("== energy ==");
+    println!(
+        "max {:.0}  reserved {:.0}  available {:.0}  regen {:.1}/s  sustained_cost {:.1}/s",
+        max_energy, result.energy_reserved, available, s.energy_regen, result.energy_cost_per_sec
+    );
+    println!(
+        "burst {}s (window 14s)  recovery {}s (floor 50%)",
+        secs(burst),
+        secs(recovery)
     );
     println!("resists_ok: {}", result.resists_ok);
 }
@@ -3273,6 +3373,83 @@ mod tests {
         // (100 - 20 item - 10 set) * 75% local * 90% global = 47.25.
         assert!((result.energy_cost_per_use - 47.25).abs() < 0.001);
         assert!((result.energy_cost_per_sec - 52.5).abs() < 0.001);
+    }
+
+    #[test]
+    fn toggle_reserve_sums_allocated_skill_reserves_at_effective_level() {
+        let mut vocab = StatVocab::new();
+        let reserve = vocab.intern("characterManaLimitReserve");
+        let toggle_path = "skills/toggle.dbr";
+        let proc_path = "skills/onhit.dbr";
+        let passive_path = "skills/passive.dbr";
+        let skill = |path: &str, type_name: &str, levels: Vec<Vec<SparseStat>>| Skill {
+            path: path.to_string(),
+            type_name: type_name.to_string(),
+            name: path.to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: levels.len() as u8,
+            ultimate: levels.len() as u8,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: levels,
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            name_tag: None,
+        };
+        let toggle = skill(
+            toggle_path,
+            "Skill_BuffRadiusToggled",
+            vec![
+                vec![(reserve, 100.0)],
+                vec![(reserve, 200.0)],
+                vec![(reserve, 300.0)],
+            ],
+        );
+        // Vindictive-Flame-style: an on-hit wrapper that still reserves.
+        let proc = skill(
+            proc_path,
+            "Skill_OnHitAttackRadius",
+            vec![vec![(reserve, 50.0)], vec![(reserve, 100.0)]],
+        );
+        let passive = skill(passive_path, "Skill_Passive", vec![vec![]]);
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![toggle, proc, passive],
+        }];
+        let mut items = empty_items();
+        let mut helm = item("toggle-helm", Slot::Head, vec![]);
+        helm.skill_bonuses.push((toggle_path.to_string(), 1));
+        items.items.push(helm);
+        items.by_path.insert("toggle-helm".to_string(), 0);
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+
+        let mut build = Build {
+            classes: [0, 0],
+            ..Build::default()
+        };
+        build.skills.points.insert(toggle_path.to_string(), 1);
+        build.skills.points.insert(proc_path.to_string(), 1);
+        build.skills.points.insert(passive_path.to_string(), 1);
+        build
+            .gear
+            .items
+            .insert(Slot::Head, "toggle-helm".to_string());
+
+        let mut base = vec![0.0; vocab.len()];
+        // Gear +1 raises the toggle to effective level 2 (200); the on-hit
+        // skill contributes 50 at level 1; the passive reserves nothing.
+        assert!((ev.toggle_reserved(&build, &base) - 250.0).abs() < 1e-6);
+        // Unallocated skills stop reserving.
+        build.skills.points.remove(proc_path);
+        assert!((ev.toggle_reserved(&build, &base) - 200.0).abs() < 1e-6);
+        build.skills.points.remove(toggle_path);
+        assert_eq!(ev.toggle_reserved(&build, &base), 0.0);
     }
 
     /// Charge skills normalize per-use cost by the base cooldown (engine
