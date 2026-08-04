@@ -135,6 +135,10 @@ enum Command {
         /// Target absorption percent (0-100) for physical mitigation (default 0).
         #[arg(long, default_value_t = 0.0)]
         enemy_absorption: f32,
+        /// Whether the target can be frozen. Freeze-bound debuffs (Olexra's
+        /// Flash Freeze's fire-resist reduction) apply only if set.
+        #[arg(long, default_value_t = false)]
+        enemy_freeze_eligible: bool,
         /// Difficulty used for player resistance penalties.
         #[arg(long, default_value = "ascendant")]
         difficulty: String,
@@ -372,6 +376,7 @@ fn main() -> Result<()> {
             enemy_da,
             enemy_armor,
             enemy_absorption,
+            enemy_freeze_eligible,
             difficulty,
             min_resist,
             min_overcap,
@@ -426,6 +431,7 @@ fn main() -> Result<()> {
                 enemy_da,
                 enemy_armor,
                 enemy_absorption,
+                enemy_freeze_eligible,
                 &difficulty,
                 min_resist,
                 min_overcap,
@@ -588,6 +594,7 @@ fn make_target(
     da: f32,
     armor: f32,
     absorption: f32,
+    freeze_eligible: bool,
 ) -> Result<gd_model::damage::TargetProfile> {
     if resists.iter().any(|value| !value.is_finite()) {
         bail!("enemy resists must all be finite numbers");
@@ -606,6 +613,7 @@ fn make_target(
         da,
         armor,
         absorption,
+        freeze_eligible,
     })
 }
 
@@ -628,6 +636,7 @@ fn search(
     enemy_da: f32,
     enemy_armor: f32,
     enemy_absorption: f32,
+    enemy_freeze_eligible: bool,
     difficulty: &str,
     min_resist: f32,
     min_overcap: f32,
@@ -650,7 +659,7 @@ fn search(
     if beam == Some(0) {
         bail!("--beam must be at least 1");
     }
-    let target = make_target(enemy_resists, enemy_da, enemy_armor, enemy_absorption)?;
+    let target = make_target(enemy_resists, enemy_da, enemy_armor, enemy_absorption, enemy_freeze_eligible)?;
 
     let _t = std::time::Instant::now();
     let store = gd_model::store::load_model_store(game_dir)?;
@@ -779,6 +788,7 @@ fn search(
         enemy_da: target.da,
         enemy_armor: target.armor,
         enemy_absorption: target.absorption,
+        enemy_freeze_eligible: target.freeze_eligible,
         timeout: std::time::Duration::from_secs(seconds),
         top_n: top,
         beam_width: beam.unwrap_or(64),
@@ -791,7 +801,6 @@ fn search(
         constellations: &devotions.constellations,
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
-        family: &devotions.family,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -804,6 +813,7 @@ fn search(
             resists_mod: [0; 10],
             max_resists: [0; 10],
             rr_pct: Default::default(),
+            rr_reduced: Default::default(),
             rr_flat: Default::default(),
             rr_debuff: Default::default(),
             dmg_mult: 0,
@@ -1154,6 +1164,7 @@ fn tooltip(
         enemy_da,
         enemy_armor,
         enemy_absorption,
+        false,
     )?;
     if !aps.is_finite() || aps <= 0.0 {
         bail!("APS must be a positive finite number (got {aps})");
@@ -1246,7 +1257,6 @@ fn tooltip(
         constellations: &devotions.constellations,
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
-        family: &devotions.family,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -1259,6 +1269,7 @@ fn tooltip(
             resists_mod: [0; 10],
             max_resists: [0; 10],
             rr_pct: Default::default(),
+            rr_reduced: Default::default(),
             rr_flat: Default::default(),
             rr_debuff: Default::default(),
             dmg_mult: 0,
@@ -1746,6 +1757,9 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
         optional_f32(&spec, "enemy_da")?,
         optional_f32(&spec, "enemy_armor")?,
         optional_f32(&spec, "enemy_absorption")?,
+        spec.get("enemy_freeze_eligible")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
     )?;
 
     // Character base attributes + invested attribute points only. The mastery
@@ -1767,7 +1781,6 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
         constellations: &devotions.constellations,
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
-        family: &devotions.family,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -1780,6 +1793,7 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
             resists_mod: [0; 10],
             max_resists: [0; 10],
             rr_pct: Default::default(),
+            rr_reduced: Default::default(),
             rr_flat: Default::default(),
             rr_debuff: Default::default(),
             dmg_mult: 0,
@@ -1859,7 +1873,6 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
         constellations: &devotions.constellations,
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
-        family: &devotions.family,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -1872,6 +1885,7 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
             resists_mod: [0; 10],
             max_resists: [0; 10],
             rr_pct: Default::default(),
+            rr_reduced: Default::default(),
             rr_flat: Default::default(),
             rr_debuff: Default::default(),
             dmg_mult: 0,
@@ -1961,7 +1975,6 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
         constellations: &devotions.constellations,
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
-        family: &devotions.family,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -1974,6 +1987,7 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
             resists_mod: [0; 10],
             max_resists: [0; 10],
             rr_pct: Default::default(),
+            rr_reduced: Default::default(),
             rr_flat: Default::default(),
             rr_debuff: Default::default(),
             dmg_mult: 0,
@@ -2128,16 +2142,16 @@ mod tests {
 
     #[test]
     fn make_target_validates_ranges() {
-        let t = make_target([0.0; 10], 0.0, 0.0, 0.0).unwrap();
+        let t = make_target([0.0; 10], 0.0, 0.0, 0.0, false).unwrap();
         assert_eq!(t.da, 0.0);
         assert_eq!(t.armor, 0.0);
         assert_eq!(t.absorption, 0.0);
-        assert!(make_target([0.0; 10], -1.0, 0.0, 0.0).is_err());
-        assert!(make_target([0.0; 10], 0.0, -5.0, 0.0).is_err());
-        assert!(make_target([0.0; 10], 0.0, 0.0, 101.0).is_err());
-        assert!(make_target([0.0; 10], f32::NAN, 0.0, 0.0).is_err());
-        assert!(make_target([0.0; 10], 0.0, f32::INFINITY, 0.0).is_err());
-        assert!(make_target([0.0; 10], 0.0, 0.0, 70.0).is_ok());
+        assert!(make_target([0.0; 10], -1.0, 0.0, 0.0, false).is_err());
+        assert!(make_target([0.0; 10], 0.0, -5.0, 0.0, false).is_err());
+        assert!(make_target([0.0; 10], 0.0, 0.0, 101.0, false).is_err());
+        assert!(make_target([0.0; 10], f32::NAN, 0.0, 0.0, false).is_err());
+        assert!(make_target([0.0; 10], 0.0, f32::INFINITY, 0.0, false).is_err());
+        assert!(make_target([0.0; 10], 0.0, 0.0, 70.0, false).is_ok());
     }
 
     #[test]

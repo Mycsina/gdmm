@@ -903,6 +903,7 @@ mod tests {
             level_stats: vec![Vec::new()],
             pet_debuff: None,
             exclusive: false,
+                rr_freezebound: false,
             name_tag: None,
         }
     }

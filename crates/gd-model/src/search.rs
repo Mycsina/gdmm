@@ -74,6 +74,9 @@ pub struct SearchConfig {
     pub enemy_da: f32,
     pub enemy_armor: f32,
     pub enemy_absorption: f32,
+    /// Whether the target can be frozen; freeze-bound debuff RR (Olexra's
+    /// Flash Freeze) is ignored unless set.
+    pub enemy_freeze_eligible: bool,
     pub beam_width: usize,
     pub timeout: Duration,
     pub top_n: usize,
@@ -93,6 +96,7 @@ impl Default for SearchConfig {
             enemy_da: 0.0,
             enemy_armor: 0.0,
             enemy_absorption: 0.0,
+            enemy_freeze_eligible: false,
             beam_width: 64,
             timeout: Duration::from_secs(60),
             top_n: 5,
@@ -283,6 +287,7 @@ impl<'a> SearchEngine<'a> {
             da: self.cfg.enemy_da,
             armor: self.cfg.enemy_armor,
             absorption: self.cfg.enemy_absorption,
+            freeze_eligible: self.cfg.enemy_freeze_eligible,
         }
     }
 
@@ -300,7 +305,15 @@ impl<'a> SearchEngine<'a> {
 
     /// Raw objective value (unconstrained).
     fn objective(&self, result: &BuildResult) -> f32 {
-        match self.cfg.objective {
+        self.objective_with_waste(result, 0.0)
+    }
+
+    /// Objective score discounted by the soft max-overcap waste: excess
+    /// overcap beyond the configured ceiling costs 50% of its normalized
+    /// amount in score, so the search prefers not wasting resistance budget
+    /// without ever rejecting an otherwise good build for it.
+    fn objective_with_waste(&self, result: &BuildResult, waste: f32) -> f32 {
+        let raw = match self.cfg.objective {
             Objective::Dps => result.dps,
             Objective::Balanced {
                 dps_weight,
@@ -309,7 +322,8 @@ impl<'a> SearchEngine<'a> {
                 let dps_ratio = result.dps / self.cfg.baseline.dps;
                 dps_ratio.powf(dps_weight) * self.survival_ratio(result).powf(survival_weight)
             }
-        }
+        };
+        raw * (1.0 - 0.5 * waste).max(0.05)
     }
 
     fn rank(&self, result: &BuildResult) -> RankKey {
@@ -317,7 +331,7 @@ impl<'a> SearchEngine<'a> {
         if report.feasible {
             (
                 1,
-                self.objective(result),
+                self.objective_with_waste(result, report.overcap_waste),
                 report.minimum_normalized_margin,
                 0.0,
             )
@@ -1520,17 +1534,6 @@ impl<'a> SearchEngine<'a> {
                     if !ok {
                         continue;
                     }
-                    // One pick per constellation family (the Crossroads color
-                    // variants share tagDevotion_A15 and are mutually
-                    // exclusive in-game).
-                    if let Some(fam) = self.ev.family.get(*path)
-                        && b.devotions
-                            .constellations
-                            .iter()
-                            .any(|p| self.ev.family.get(p) == Some(fam))
-                    {
-                        continue;
-                    }
                     let mut cand = b.clone();
                     if cand.devotions.constellations.iter().any(|p| p == *path) {
                         continue;
@@ -1867,16 +1870,6 @@ impl<'a> SearchEngine<'a> {
             let mut added = false;
             for path in &paths {
                 if build.devotions.constellations.iter().any(|p| p == *path) {
-                    continue;
-                }
-                // One pick per family (Crossroads color variants share a tag).
-                if let Some(fam) = self.ev.family.get(*path)
-                    && build
-                        .devotions
-                        .constellations
-                        .iter()
-                        .any(|p| self.ev.family.get(p) == Some(fam))
-                {
                     continue;
                 }
                 let stars = self.ev.constellations.get(*path).unwrap().len() as u32;
@@ -2248,6 +2241,7 @@ mod tests {
             level_stats: vec![Vec::new()],
             pet_debuff: None,
             exclusive: false,
+                rr_freezebound: false,
             name_tag: None,
         }
     }
@@ -2270,6 +2264,7 @@ mod tests {
             level_stats: vec![vec![(flat_min, 100.0), (flat_max, 100.0)]],
             pet_debuff: None,
             exclusive: false,
+                rr_freezebound: false,
             name_tag: None,
         }
     }
@@ -2287,7 +2282,6 @@ mod tests {
             constellations: Box::leak(Box::new(HashMap::<String, Vec<String>>::new())),
             star_stats: Box::leak(Box::new(HashMap::<String, Vec<SparseStat>>::new())),
             affinity: Box::leak(Box::new(HashMap::<String, [(f32, f32); 5]>::new())),
-            family: Box::leak(Box::new(HashMap::<String, String>::new())),
             sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
@@ -2483,6 +2477,7 @@ mod tests {
             ],
             pet_debuff: None,
             exclusive: false,
+                rr_freezebound: false,
             name_tag: None,
         };
         let trees = [
@@ -2937,7 +2932,7 @@ mod tests {
     }
 
     #[test]
-    fn devotion_family_variants_are_mutually_exclusive() {
+    fn crossroads_color_variants_can_be_picked_together() {
         let mut vocab = StatVocab::new();
         let life = vocab.intern("characterLife");
         let star_stats = HashMap::from([(
@@ -2962,10 +2957,6 @@ mod tests {
             ("crossroads-a".to_string(), aff_a),
             ("crossroads-b".to_string(), aff_b),
         ]);
-        let family = HashMap::from([
-            ("crossroads-a".to_string(), "tagDevotion_A15".to_string()),
-            ("crossroads-b".to_string(), "tagDevotion_A15".to_string()),
-        ]);
         let trees = [ClassTree {
             id: 0,
             name: "Test".to_string(),
@@ -2981,7 +2972,6 @@ mod tests {
             constellations: Box::leak(Box::new(constellations)),
             star_stats: Box::leak(Box::new(star_stats)),
             affinity: Box::leak(Box::new(affinity)),
-            family: Box::leak(Box::new(family)),
             sets: &sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
@@ -3001,15 +2991,16 @@ mod tests {
         );
         assert_eq!(
             build.devotions.constellations.len(),
-            1,
-            "only one Crossroads variant may be picked: {:?}",
+            2,
+            "both Crossroads color variants may be allocated: {:?}",
             build.devotions.constellations
         );
-        let picked = &build.devotions.constellations[0];
-        assert!(
-            picked == "crossroads-a" || picked == "crossroads-b",
-            "unexpected constellation {picked}"
-        );
+        for p in ["crossroads-a", "crossroads-b"] {
+            assert!(
+                build.devotions.constellations.iter().any(|c| c == p),
+                "missing Crossroads variant {p}"
+            );
+        }
     }
 
     #[test]

@@ -180,20 +180,24 @@ impl BuildConstraints {
         let effective_resists = self.effective_resists(sheet);
         let mut resistance_deficits = [0.0; N_TYPES];
         let mut total_normalized_deficit = 0.0;
+        let mut overcap_waste = 0.0;
         let mut violation_count = 0u16;
         let mut minimum_margin = f32::INFINITY;
 
         for &t in &CONSTRAINT_RESISTS {
             let t = t as usize;
             // Ceiling: overcap above the current maximum beyond max_overcap
-            // is wasted resistance budget. Checked independently of the
-            // minimum requirements so a ceiling alone can reject a build.
+            // is wasted resistance budget. This is a SOFT opportunity-cost
+            // penalty, never a legality violation: harmless surplus must not
+            // make an otherwise excellent build infeasible (a hard ceiling
+            // also creates a narrow feasible ridge that starves the gear
+            // beam). The waste is normalized per type and reported separately
+            // for the objective to discount.
             if self.max_overcap[t] > 0.0 {
                 let ceiling = sheet.max_resists[t] + self.max_overcap[t];
                 if effective_resists[t] > ceiling {
                     let excess = effective_resists[t] - ceiling;
-                    total_normalized_deficit += excess / ceiling.max(1.0);
-                    violation_count += 1;
+                    overcap_waste += excess / ceiling.max(1.0);
                 }
             }
             let required = if self.min_overcap[t] > 0.0 {
@@ -279,6 +283,7 @@ impl BuildConstraints {
             armor_deficit,
             absorption_deficit,
             energy_deficit,
+            overcap_waste,
         }
     }
 }
@@ -302,6 +307,9 @@ pub struct ConstraintReport {
     pub armor_deficit: f32,
     pub absorption_deficit: f32,
     pub energy_deficit: f32,
+    /// Normalized excess over the max-overcap ceiling (soft opportunity-cost
+    /// penalty; never makes a build infeasible).
+    pub overcap_waste: f32,
 }
 
 #[cfg(test)]
@@ -478,7 +486,7 @@ mod tests {
     }
 
     #[test]
-    fn max_overcap_rejects_excess_resistance_budget() {
+    fn max_overcap_is_a_soft_waste_penalty_not_a_violation() {
         let mut constraints = BuildConstraints::ultimate();
         constraints.min_resists = [0.0; N_TYPES];
         constraints.max_overcap[damage::FIRE as usize] = 60.0;
@@ -487,13 +495,17 @@ mod tests {
             ..Sheet::default()
         };
         sheet.resists[damage::FIRE as usize] = 80.0; // 30 after Ultimate.
-        assert!(constraints.evaluate_sheet(&sheet, 0.0, 0).feasible);
+        let report = constraints.evaluate_sheet(&sheet, 0.0, 0);
+        assert!(report.feasible);
+        assert_eq!(report.overcap_waste, 0.0);
         sheet.resists[damage::FIRE as usize] = 200.0; // 150 after Ultimate.
         let report = constraints.evaluate_sheet(&sheet, 0.0, 0);
-        assert!(!report.feasible);
-        assert_eq!(report.violation_count, 1);
-        // 10 over the 60-over-cap ceiling (ceiling 140).
-        assert!((report.total_normalized_deficit - 10.0 / 140.0).abs() < 1e-6);
+        assert!(
+            report.feasible,
+            "excess overcap never makes a build infeasible"
+        );
+        // 10 over the 60-over-cap ceiling (ceiling 140), normalized.
+        assert!((report.overcap_waste - 10.0 / 140.0).abs() < 1e-6);
     }
 
     #[test]

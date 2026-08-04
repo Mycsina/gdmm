@@ -52,6 +52,11 @@ pub struct Skill {
     /// one exclusive may be active at a time in-game; the evaluator folds
     /// the stats of at most one (the one with the most points).
     pub exclusive: bool,
+    /// Whether the skill's debuff RR only applies to frozen targets (its
+    /// terminal buff record is `SkillBuff_DebufFreeze`, e.g. Olexra's Flash
+    /// Freeze). Ordinary bosses resist freeze, so their fire-resist debuff
+    /// must not count against them unless the target is freeze-eligible.
+    pub rr_freezebound: bool,
     /// Strings that identify the skill (for search + display).
     pub name_tag: Option<String>,
 }
@@ -307,6 +312,9 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
         level_stats,
         pet_debuff: pet_debuff_stats(rec, store, vocab),
         exclusive: metadata("exclusiveSkill") != 0.0,
+        rr_freezebound: string_values(implementation, "Class")
+            .iter()
+            .any(|c| c == &"SkillBuff_DebufFreeze"),
         name_tag,
     }
 }
@@ -509,6 +517,7 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
                 level_stats: vec![vec![]],
                 pet_debuff: None,
                 exclusive: false,
+                rr_freezebound: false,
                 name_tag: None,
             });
         trees.push(ClassTree {

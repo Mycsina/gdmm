@@ -76,6 +76,10 @@ pub struct TargetProfile {
     pub armor: f32,
     /// Target absorption percent (0-100), used for physical mitigation.
     pub absorption: f32,
+    /// Whether the target can be frozen (e.g. ordinary bosses cannot).
+    /// Debuffs that only apply to frozen targets — Olexra's Flash Freeze's
+    /// fire-resist reduction — are ignored unless this is set.
+    pub freeze_eligible: bool,
 }
 
 impl Default for TargetProfile {
@@ -85,6 +89,7 @@ impl Default for TargetProfile {
             da: 0.0,
             armor: 0.0,
             absorption: 0.0,
+            freeze_eligible: false,
         }
     }
 }
@@ -133,11 +138,31 @@ pub fn crit_mult(oa: f32, target_da: f32, crit_damage_pct: f32) -> f32 {
     weighted_damage / total_weight
 }
 
-/// Effective resist after % and flat resistance reduction, capped at 80%.
-/// Negative resistance is intentionally preserved because it amplifies damage.
-pub fn effective_resist(enemy_resist: f32, rr_pct: f32, rr_flat: f32) -> f32 {
-    let base = enemy_resist * (1.0 - rr_pct / 100.0) - rr_flat;
-    (base / 100.0).min(0.8)
+/// Effective resist after Grim Dawn's three resistance-reduction families,
+/// capped at 80%. Negative resistance is intentionally preserved because it
+/// amplifies damage.
+///
+/// Category order (community-verified):
+/// 1. `-X% Resistance` debuffs stack additively onto the enemy's resist.
+/// 2. `X% Reduced Target's Resistance` uses only the strongest applicable
+///    value, applied multiplicatively (it flips direction when the resist
+///    is already negative).
+/// 3. `X Reduced Target's Resistance` uses only the strongest applicable
+///    value, applied last as an absolute reduction.
+pub fn effective_resist(
+    enemy_resist: f32,
+    rr_stack: f32,
+    rr_reduced_pct: f32,
+    rr_flat: f32,
+) -> f32 {
+    // All three inputs are positive-as-reduction amounts.
+    let r1 = enemy_resist - rr_stack;
+    let r2 = if r1 >= 0.0 {
+        r1 * (1.0 - rr_reduced_pct / 100.0)
+    } else {
+        r1 * (1.0 + rr_reduced_pct / 100.0)
+    };
+    ((r2 - rr_flat) / 100.0).min(0.8)
 }
 
 /// Physical damage factor from armor. The portion of a hit covered by armor is
@@ -323,8 +348,17 @@ mod tests {
 
     #[test]
     fn resistance_reduction_can_drive_resistance_negative() {
-        assert!((effective_resist(20.0, 0.0, 35.0) + 0.15).abs() < 1e-6);
-        assert!((effective_resist(100.0, 0.0, 0.0) - 0.8).abs() < 1e-6);
+        // Flat "X Reduced Target's Resistance" is applied last.
+        assert!((effective_resist(20.0, 0.0, 0.0, 35.0) + 0.15).abs() < 1e-6);
+        assert!((effective_resist(100.0, 0.0, 0.0, 0.0) - 0.8).abs() < 1e-6);
+        // Category 1 ("-X% Resistance") stacks additively.
+        assert!((effective_resist(60.0, 31.0, 0.0, 0.0) - 0.29).abs() < 1e-6);
+        // Category 2 ("% Reduced") is multiplicative and strongest-only.
+        assert!((effective_resist(60.0, 0.0, 50.0, 0.0) - 0.30).abs() < 1e-6);
+        // Order: stack, then multiplicative, then flat.
+        assert!((effective_resist(60.0, 10.0, 50.0, 10.0) - 0.15).abs() < 1e-6);
+        // For an already-negative resist the multiplicative reduction flips.
+        assert!((effective_resist(-20.0, 0.0, 50.0, 0.0) + 0.30).abs() < 1e-6);
     }
 
     #[test]

@@ -94,8 +94,16 @@ pub struct StatRefs {
     pub resists: [u16; N_TYPES],
     pub resists_mod: [u16; N_TYPES],
     pub max_resists: [u16; N_TYPES],
-    /// Dense arrays over vocab indices (255 = no mapping).
+    /// Dense arrays over vocab indices (255 = no mapping). The three
+    /// resistance-reduction families are kept separate per Grim Dawn's
+    /// stacking rules:
+    /// - `rr_pct` — "-X% Resistance": debuffs that stack additively.
+    /// - `rr_reduced` — "X% Reduced Target's Resistance": only the strongest
+    ///   value applies, multiplicatively.
+    /// - `rr_flat` — "X Reduced Target's Resistance": only the strongest
+    ///   value applies, last.
     pub rr_pct: Vec<u8>,
+    pub rr_reduced: Vec<u8>,
     pub rr_flat: Vec<u8>,
     /// Debuff fields (negative defensive*Resistance): index -> affected types.
     pub rr_debuff: Vec<&'static [u8]>,
@@ -130,9 +138,6 @@ pub struct Evaluator<'a> {
     pub star_stats: &'a HashMap<String, Vec<SparseStat>>,
     /// constellation path -> per-affinity (given, required)
     pub affinity: &'a HashMap<String, [(f32, f32); 5]>,
-    /// constellation path -> family tag (`constellationDisplayTag`); only
-    /// one record per family may be picked (Crossroads color variants).
-    pub family: &'a HashMap<String, String>,
     /// set path -> set record
     pub sets: &'a std::collections::HashMap<String, crate::items::SetRecord>,
     /// skill path -> &Skill (built lazily by `build_index`).
@@ -233,6 +238,7 @@ impl<'a> Evaluator<'a> {
             resists_mod: [0; N_TYPES],
             max_resists: [0; N_TYPES],
             rr_pct: Vec::new(),
+            rr_reduced: Vec::new(),
             rr_flat: Vec::new(),
             rr_debuff: Vec::new(),
             dmg_mult: i("offensiveDamageMultModifier"),
@@ -265,40 +271,61 @@ impl<'a> Evaluator<'a> {
             refs.resists_mod[t] = i(&format!("defensive{tn}Modifier"));
             refs.max_resists[t] = i(&format!("defensive{tn}MaxResist"));
         }
-        // RR stat names map to damage types.
+        // RR stat names map to damage types, split across Grim Dawn's three
+        // resistance-reduction families:
+        // - `offensive{Type}ReductionPercent` ("-X% Resistance", stacks) plus
+        //   Elemental/Physical/Total variants.
+        // - `offensive{Type}ResistanceReductionPercent` ("X% Reduced Target's
+        //   Resistance", strongest only) plus Elemental/Physical/Total.
+        // - `offensive{Type}ResistanceReductionAbsolute` ("X Reduced Target's
+        //   Resistance", strongest only, applied last).
         refs.rr_pct.resize(self.vocab.len(), 255);
+        refs.rr_reduced.resize(self.vocab.len(), 255);
         refs.rr_flat.resize(self.vocab.len(), 255);
         refs.rr_debuff.resize(self.vocab.len(), &[]);
-        let rr_names: [(&str, &str); 4] = [
-            ("ResistanceReductionPercent", "ResistanceReductionAbsolute"),
-            ("ResistanceReductionPercent", "ResistanceReductionAbsolute"),
-            ("ReductionPercent", "ReductionAbsolute"),
-            ("ReductionPercent", "ReductionAbsolute"),
-        ];
-        for (i, (suff_pct, suff_abs)) in rr_names.iter().enumerate() {
+        let all: &[u8] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+        let elemental: &[u8] = &[damage::FIRE, damage::COLD, damage::LIGHTNING];
+        let physical: &[u8] = &[damage::PHYS];
+        // Grouped "X% Reduced"/"X Reduced" variants by affected type mask.
+        for (suff, map) in [
+            ("ResistanceReductionPercent", &mut refs.rr_reduced),
+            ("ResistanceReductionAbsolute", &mut refs.rr_flat),
+        ] {
             for t in 0..N_TYPES {
                 let tn = damage::field_name(t as u8);
-                if i < 2 {
-                    if let Some(idx) = self.vocab.get(&format!("offensive{tn}{suff_pct}")) {
-                        refs.rr_pct[idx as usize] = t as u8;
+                if let Some(idx) = self.vocab.get(&format!("offensive{tn}{suff}")) {
+                    map[idx as usize] = t as u8;
+                }
+            }
+            for (base, types) in [
+                ("offensiveElemental", elemental),
+                ("offensivePhysical", physical),
+                ("offensiveTotalResistance", all),
+                ("offensiveTotal", all),
+            ] {
+                if let Some(idx) = self.vocab.get(&format!("{base}{suff}")) {
+                    for &t in types {
+                        map[idx as usize] = t;
                     }
-                    if let Some(idx) = self.vocab.get(&format!("offensive{tn}{suff_abs}")) {
-                        refs.rr_flat[idx as usize] = t as u8;
-                    }
-                } else {
-                    for base in [
-                        "offensiveElemental",
-                        "offensivePhysical",
-                        "offensiveTotalResistance",
-                        "offensiveTotal",
-                    ] {
-                        if let Some(idx) = self.vocab.get(&format!("{base}{suff_pct}")) {
-                            refs.rr_pct[idx as usize] = t as u8;
-                        }
-                        if let Some(idx) = self.vocab.get(&format!("{base}{suff_abs}")) {
-                            refs.rr_flat[idx as usize] = t as u8;
-                        }
-                    }
+                }
+            }
+        }
+        // "-X% Resistance" (stacks additively), per-type and grouped.
+        for t in 0..N_TYPES {
+            let tn = damage::field_name(t as u8);
+            if let Some(idx) = self.vocab.get(&format!("offensive{tn}ReductionPercent")) {
+                refs.rr_pct[idx as usize] = t as u8;
+            }
+        }
+        for (base, types) in [
+            ("offensiveElementalReductionPercent", elemental),
+            ("offensivePhysicalReductionPercent", physical),
+            ("offensiveTotalResistanceReductionPercent", all),
+            ("offensiveTotalReductionPercent", all),
+        ] {
+            if let Some(idx) = self.vocab.get(base) {
+                for &t in types {
+                    refs.rr_pct[idx as usize] = t;
                 }
             }
         }
@@ -1606,22 +1633,13 @@ impl<'a> Evaluator<'a> {
             }
             hit[t] += d;
         }
-        // The skill-side terms follow the same conversions as the damage
-        // (Skyfire's 100% physical->lightning moves the tree's physical%
-        // terms into the lightning pool — the game tooltip's 44.8x lightning
-        // multiplier vs 27.07x sheet is only reachable through converted
-        // terms; gear conversions likewise, e.g. a fire->lightning item).
-        let mut terms = skill_terms;
-        for &(src, dst, pct) in &skill_conversions {
-            let amount = terms[src as usize] * pct / 100.0;
-            terms[src as usize] -= amount;
-            terms[dst as usize] += amount;
-        }
-        for &(src, dst, pct) in &gear_convs {
-            let amount = terms[src as usize] * pct / 100.0;
-            terms[src as usize] -= amount;
-            terms[dst as usize] += amount;
-        }
+        // Percentage bonuses apply AFTER conversion, and only to the damage
+        // type they name: a +% physical bonus does NOT follow the damage
+        // into its converted type (official order: base skill -> modifiers ->
+        // conversions -> percentage bonuses; converted damage keeps only the
+        // new type's bonuses). Fixture-verified: 100 phys, 100% phys->fire,
+        // +100% phys, +300% fire => 400 fire.
+        let terms = skill_terms;
         for t in 0..N_TYPES {
             hit[t] *= 1.0 + (pct[t] + global_pct + terms[t].abs()) / 100.0;
         }
@@ -1696,22 +1714,32 @@ impl<'a> Evaluator<'a> {
             println!("DEBUG dps hit post-pct [{s}]");
         }
 
-        // Enemy resists with RR from the build.
-        let mut rr_pct = [0.0; N_TYPES];
-        let mut rr_flat = [0.0; N_TYPES];
+        // Enemy resists with RR from the build, in Grim Dawn's three
+        // reduction families:
+        // 1. "-X% Resistance" (rr_stack): stacks additively.
+        // 2. "% Reduced Target's Resistance" (rr_reduced): strongest only.
+        // 3. "X Reduced Target's Resistance" (rr_flat): strongest only.
+        let mut rr_stack = [0.0f32; N_TYPES];
+        let mut rr_reduced = [0.0f32; N_TYPES];
+        let mut rr_flat = [0.0f32; N_TYPES];
         for (i, v) in base.iter().enumerate() {
             let t = r.rr_pct[i];
             if t != 255 {
-                rr_pct[t as usize] += v;
+                rr_stack[t as usize] += v;
+            }
+            let t = r.rr_reduced[i];
+            if t != 255 {
+                rr_reduced[t as usize] = rr_reduced[t as usize].max(*v);
             }
             let t = r.rr_flat[i];
             if t != 255 {
-                rr_flat[t as usize] += v;
+                rr_flat[t as usize] = rr_flat[t as usize].max(*v);
             }
-            // Debuff fields: negative values are % RR on the enemy.
+            // Debuff fields: negative values are "-X% Resistance" on the
+            // enemy, and stack like category 1.
             if *v < 0.0 {
                 for &t in r.rr_debuff[i] {
-                    rr_pct[t as usize] += -v;
+                    rr_stack[t as usize] += -v;
                 }
             }
         }
@@ -1719,7 +1747,9 @@ impl<'a> Evaluator<'a> {
         // as NEGATIVE defensive{Type} values on their level stats — e.g.
         // Olexra's Flash Freeze's buff record debuffs -10%..-125% fire
         // resist. These never reach the sheet (the skills are not folded),
-        // so consume them here as % RR: a real rotation maintains them.
+        // so consume them here as "-X% Resistance" (category 1). The RR only
+        // applies while the debuff's condition holds: Flash Freeze's debuff
+        // requires the target to be actually frozen.
         for (path, &pts) in &build.skills.points {
             if pts == 0 {
                 continue;
@@ -1730,23 +1760,29 @@ impl<'a> Evaluator<'a> {
             if Self::is_permanent_sheet_skill(skill) {
                 continue;
             }
+            if skill.rr_freezebound && !context.target.freeze_eligible {
+                continue;
+            }
             let level = (pts + self.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
             for &(i, v) in self.skill_at(skill, level) {
                 if v < 0.0
                     && let Some(t) = self.refs.resists.iter().position(|idx| *idx == i)
                 {
-                    rr_pct[t] += -v;
+                    rr_stack[t] += -v;
                 }
             }
         }
         if crate::build::dbg_enabled() {
             let line: Vec<String> = (0..N_TYPES)
-                .filter(|&t| rr_pct[t] != 0.0 || rr_flat[t] != 0.0)
+                .filter(|&t| {
+                    rr_stack[t] != 0.0 || rr_reduced[t] != 0.0 || rr_flat[t] != 0.0
+                })
                 .map(|t| {
                     format!(
-                        "{} {:.0}%{:.0}abs",
+                        "{} stack {:.0}% reduced {:.0}% flat {:.0}",
                         damage::type_name(t as u8),
-                        rr_pct[t],
+                        rr_stack[t],
+                        rr_reduced[t],
                         rr_flat[t]
                     )
                 })
@@ -1757,7 +1793,12 @@ impl<'a> Evaluator<'a> {
         let mut final_per_type = [0.0; N_TYPES];
         let mut total = 0.0;
         for t in 0..N_TYPES {
-            let resist = damage::effective_resist(context.target.resists[t], rr_pct[t], rr_flat[t]);
+            let resist = damage::effective_resist(
+                context.target.resists[t],
+                rr_stack[t],
+                rr_reduced[t],
+                rr_flat[t],
+            );
             let mut d = hit[t] * (1.0 - resist);
             // Physical mitigation uses the TARGET's armor/absorption, never
             // the player's sheet armor.
@@ -1798,6 +1839,50 @@ impl<'a> Evaluator<'a> {
             base_aps * sheet.attack_speed_pct / 100.0
         } else {
             sheet.cast_speed_pct / 100.0
+        };
+        // "Chance for 100% cooldown reduction" passives (Ulzuin's Chosen)
+        // reset the skill on cast, producing chains of consecutive casts.
+        // Expected casts per cooldown cycle = 1 / (1 - q); the extra casts
+        // also consume the per-use energy cost.
+        let mut reset_chance = 0.0;
+        for (path, &pts) in &build.skills.points {
+            if pts == 0 {
+                continue;
+            }
+            let Some(skill) = self.find_skill(path) else {
+                continue;
+            };
+            if skill.exclusive {
+                continue;
+            }
+            let level = (pts + self.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
+            let mut chance = 0.0;
+            let mut reduction = 0.0;
+            for &(i, v) in self.skill_at(skill, level) {
+                if i == r.cooldown_reduction {
+                    reduction = v;
+                } else if self.vocab.name(i) == "skillCooldownReductionChance" {
+                    chance = v;
+                }
+            }
+            if chance > 0.0 && reduction >= 100.0 {
+                if crate::build::dbg_enabled() {
+                    println!(
+                        "DEBUG reset {} lvl {level} chance {chance} reduction {reduction}",
+                        skill.path
+                    );
+                }
+                reset_chance += chance;
+            }
+        }
+        let rate = if reset_chance > 0.0 {
+            let q = reset_chance.min(95.0) / 100.0;
+            if crate::build::dbg_enabled() {
+                println!("DEBUG reset rate {rate} -> {} (q {q})", rate / (1.0 - q));
+            }
+            rate / (1.0 - q)
+        } else {
+            rate
         };
 
         // Outgoing crit roll: character OA against the target's DA, never the
@@ -2008,6 +2093,7 @@ mod tests {
             level_stats: vec![Vec::new()],
             pet_debuff: None,
             exclusive: false,
+                rr_freezebound: false,
             name_tag: None,
         }
     }
@@ -2071,7 +2157,6 @@ mod tests {
             constellations: Box::leak(Box::new(HashMap::<String, Vec<String>>::new())),
             star_stats: Box::leak(Box::new(HashMap::<String, Vec<SparseStat>>::new())),
             affinity: Box::leak(Box::new(HashMap::<String, [(f32, f32); 5]>::new())),
-            family: Box::leak(Box::new(HashMap::<String, String>::new())),
             sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
@@ -2321,6 +2406,7 @@ mod tests {
             level_stats: vec![Vec::new()],
             pet_debuff: None,
             exclusive: false,
+                rr_freezebound: false,
             name_tag: None,
         };
         let mut mastery = empty_skill();
@@ -2408,6 +2494,7 @@ mod tests {
             level_stats: vec![vec![(life, value)]],
             pet_debuff: None,
             exclusive: false,
+                rr_freezebound: false,
             name_tag: None,
         };
         let mut conditional = skill(conditional_path, "Skill_PassiveOnLifeBuffSelf", 100.0);
@@ -2471,6 +2558,7 @@ mod tests {
             level_stats: vec![vec![(life, value)]; 16],
             pet_debuff: None,
             exclusive: true,
+                rr_freezebound: false,
             name_tag: None,
         };
         let mut trees = [
@@ -2548,6 +2636,7 @@ mod tests {
             level_stats: vec![vec![]],
             pet_debuff: None,
             exclusive: false,
+                rr_freezebound: false,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -2607,6 +2696,7 @@ mod tests {
             level_stats: vec![vec![(fire_min, 100.0), (fire_max, 100.0)]],
             pet_debuff: None,
             exclusive: false,
+                rr_freezebound: false,
             name_tag: None,
         };
         let modifier = Skill {
@@ -2626,6 +2716,7 @@ mod tests {
             ],
             pet_debuff: None,
             exclusive: false,
+                rr_freezebound: false,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -2703,6 +2794,7 @@ mod tests {
             level_stats: vec![vec![(physical_min, 100.0), (physical_max, 100.0)]],
             pet_debuff: None,
             exclusive: false,
+                rr_freezebound: false,
             name_tag: None,
         };
         let modifier = Skill {
@@ -2719,6 +2811,7 @@ mod tests {
             level_stats: vec![vec![(physical_pct, 50.0)]],
             pet_debuff: None,
             exclusive: false,
+                rr_freezebound: false,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -2756,12 +2849,13 @@ mod tests {
         assert!(dps > 0.0);
     }
 
-    /// The skill-side terms follow the same conversions as the damage: a
-    /// transmuter's 100% physical->lightning moves the tree's physical%
-    /// term into the lightning pool (the game tooltip's 44.8x lightning vs
-    /// 27.07x sheet is only reachable through the converted terms).
+    /// Percentage bonuses do NOT follow conversions: a transmuter's 100%
+    /// physical->lightning converts the damage, but the skill tree's +%
+    /// physical term stays physical and applies to nothing (official order:
+    /// conversion before percentage bonuses; converted damage gets only the
+    /// new type's bonuses).
     #[test]
-    fn skill_pool_terms_follow_the_skill_conversion() {
+    fn skill_pool_terms_do_not_follow_conversions() {
         let mut vocab = StatVocab::new();
         let physical_min = vocab.intern("offensivePhysicalMin");
         let physical_max = vocab.intern("offensivePhysicalMax");
@@ -2785,6 +2879,7 @@ mod tests {
             ]],
             pet_debuff: None,
             exclusive: false,
+            rr_freezebound: false,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -2814,9 +2909,79 @@ mod tests {
             },
         );
         // 100 flat physical converts to lightning; the 50% physical term
-        // follows it, so lightning gets 100 x 1.5 and physical gets nothing.
-        assert_eq!(per_type[damage::LIGHTNING as usize], 150.0);
+        // does not follow it, so lightning gets 100 and the physical% is
+        // inert against the empty physical pool.
+        assert_eq!(per_type[damage::LIGHTNING as usize], 100.0);
         assert_eq!(per_type[damage::PHYS as usize], 0.0);
+    }
+
+    /// Official order: base skill -> skill modifiers -> conversions ->
+    /// percentage damage bonuses. Percentage bonuses of the ORIGINAL type do
+    /// not apply to converted damage. Fixture: 100 physical, 100% phys->fire
+    /// skill-local conversion, +100% physical, +300% fire => 400 fire before
+    /// target mitigation (not 200, not 500).
+    #[test]
+    fn converted_damage_gets_only_the_new_types_percentage_bonuses() {
+        let mut vocab = StatVocab::new();
+        let physical_min = vocab.intern("offensivePhysicalMin");
+        let physical_max = vocab.intern("offensivePhysicalMax");
+        let physical_pct = vocab.intern("offensivePhysicalModifier");
+        let fire_pct = vocab.intern("offensiveFireModifier");
+        let main_path = "records/skills/main.dbr";
+        let main = Skill {
+            path: main_path.to_string(),
+            type_name: "Skill_Targeted".to_string(),
+            name: "Main".to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: vec![(damage::PHYS, damage::FIRE, 100.0)],
+            level_stats: vec![vec![
+                (physical_min, 100.0),
+                (physical_max, 100.0),
+                (physical_pct, 100.0),
+                (fire_pct, 300.0),
+            ]],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            name_tag: None,
+        };
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main],
+        }];
+        let sets = HashMap::new();
+        let items = empty_items();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let main = ev.find_skill(main_path).unwrap();
+        let target = TargetProfile::from_resists(&[0.0; N_TYPES]);
+        let base = vec![0.0; vocab.len()];
+        let sheet = Sheet::default();
+        let mut build = Build::default();
+        build.skills.points.insert(main_path.to_string(), 1);
+        let ((_, per_type), _, _, _, _) = ev.main_skill_dps(
+            &base,
+            &sheet,
+            &build,
+            main,
+            &[],
+            DpsContext {
+                target: &target,
+                include_set_bonuses: false,
+            },
+        );
+        assert_eq!(per_type[damage::PHYS as usize], 0.0);
+        assert_eq!(
+            per_type[damage::FIRE as usize], 400.0,
+            "100 physical fully converted to fire gets only the +300% fire, \
+             not the +100% physical (and not 200 from physical% alone)"
+        );
     }
 
     /// Item-skill-modifier % stats are character-side (they already sit in the
@@ -2842,6 +3007,7 @@ mod tests {
             level_stats: vec![vec![(lightning_min, 100.0), (lightning_max, 100.0)]],
             pet_debuff: None,
             exclusive: false,
+                rr_freezebound: false,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -2906,6 +3072,7 @@ mod tests {
             level_stats: vec![vec![(physical_min, 100.0), (physical_max, 100.0)]],
             pet_debuff: None,
             exclusive: false,
+                rr_freezebound: false,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -3004,6 +3171,7 @@ mod tests {
             ]],
             pet_debuff: None,
             exclusive: false,
+                rr_freezebound: false,
             name_tag: None,
         };
         let passive = Skill {
@@ -3023,6 +3191,7 @@ mod tests {
             ]],
             pet_debuff: None,
             exclusive: false,
+                rr_freezebound: false,
             name_tag: None,
         };
         let trees = [
@@ -3139,6 +3308,7 @@ mod tests {
             ]],
             pet_debuff: None,
             exclusive: false,
+                rr_freezebound: false,
             name_tag: None,
         };
         let trees = [
@@ -3207,7 +3377,6 @@ mod tests {
             ),
         ]);
         let affinity = HashMap::new();
-        let family = HashMap::new();
         let mut ev = Evaluator {
             trees: &trees,
             items: &items,
@@ -3215,7 +3384,6 @@ mod tests {
             constellations: &constellations,
             star_stats: &star_stats,
             affinity: &affinity,
-            family: &family,
             sets: &sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
