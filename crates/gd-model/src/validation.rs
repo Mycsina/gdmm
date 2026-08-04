@@ -102,6 +102,8 @@ pub enum ViolationCode {
     SkillOverHardCap,
     /// An invested skill's mastery prerequisite is unmet.
     SkillMasteryRequirement,
+    /// Points are invested in more than one exclusive skill.
+    MultipleExclusiveSkills,
     /// A devotion path is not a known constellation.
     UnknownDevotion,
     /// A constellation is selected more than once.
@@ -352,6 +354,30 @@ impl<'a> BuildValidator<'a> {
                     ),
                 ));
             }
+        }
+        // Exclusive skills are mutually exclusive: the game lets only one be
+        // active at a time, and points in a second exclusive are unplayable.
+        let mut exclusives = 0u16;
+        for (ti, tree) in self.trees.iter().enumerate() {
+            for (si, skill) in tree.skills.iter().enumerate() {
+                if skill.exclusive
+                    && build.skills.points.get(&skill.path).copied().unwrap_or(0) > 0
+                    && build.classes.contains(&tree.id)
+                    && self.skill_index.get(&skill.path) == Some(&(ti, si))
+                {
+                    exclusives += 1;
+                }
+            }
+        }
+        if exclusives > 1 {
+            out.push(violation(
+                Severity::Error,
+                ViolationCode::MultipleExclusiveSkills,
+                format!(
+                    "build invests in {exclusives} exclusive skills; only one may be learned \
+                     (the others' buffs cannot be active)"
+                ),
+            ));
         }
         out
     }

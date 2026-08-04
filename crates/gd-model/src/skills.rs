@@ -59,15 +59,12 @@ pub struct Skill {
 /// Whether a skill is an "active" skill: one the player presses (attack/cast
 /// skills, default-attack replacers) or toggles on (buffs/exclusives).
 ///
-/// Passives, procs (`Skill_OnHit*`, `Skill_Passive*`), and modifier nodes
+/// Passives (`Skill_Passive*`, `Skill_OnHit*`) and modifier nodes
 /// (`Skill_*Modifier`, `Skill_*Transmuter`, `SkillSecondary_*`) are not
-/// actives. The classifier is type-name based, with two known data quirks:
-///
-/// * `Skill_AttackProjectileBurst` (Stun Jacks) is a chance-on-attack passive
-///   that shares its type with real actives — excluded here.
-/// * `Skill_BuffRadiusToggled` covers both genuine toggles (Iskandra's
-///   Elemental Exchange) and always-on auras (Flame Touched), which the data
-///   does not distinguish — such auras count as one active.
+/// actives. The classifier is type-name based, with one known data quirk:
+/// `Skill_BuffRadiusToggled` covers both genuine toggles (Iskandra's
+/// Elemental Exchange) and always-on auras (Flame Touched), which the data
+/// does not distinguish — such auras count as one active.
 pub fn is_active_skill(type_name: &str) -> bool {
     let t = type_name;
     if t.starts_with("Skill_Attack")
@@ -80,9 +77,9 @@ pub fn is_active_skill(type_name: &str) -> bool {
         || t == "Skill_WeaponPool_BasicAttack"
         || t == "Skill_Shapeshift"
     {
-        // Chance-on-attack passives and inherent weapon passives are not
-        // pressed skills.
-        !(t == "Skill_AttackProjectileBurst" || t == "Skill_AttackInherent")
+        // Inherent weapon passives (e.g. skill_weaponpool entries that are
+        // not the basic-attack replacer) are not pressed skills.
+        !t.starts_with("Skill_AttackInherent")
     } else {
         false
     }

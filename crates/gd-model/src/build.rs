@@ -1695,6 +1695,13 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
+        if crate::build::dbg_enabled() {
+            let line: Vec<String> = (0..N_TYPES)
+                .filter(|&t| rr_pct[t] != 0.0 || rr_flat[t] != 0.0)
+                .map(|t| format!("{} {:.0}%{:.0}abs", damage::type_name(t as u8), rr_pct[t], rr_flat[t]))
+                .collect();
+            println!("DEBUG rr: {}", line.join(", "));
+        }
 
         let mut final_per_type = [0.0; N_TYPES];
         let mut total = 0.0;
@@ -2520,8 +2527,8 @@ mod tests {
         }
         assert_eq!(
             crate::skills::count_active_skills(&build, &trees),
-            3,
-            "press actives + default replacer + toggle; passives, procs, burst passives, and modifiers excluded"
+            4,
+            "press actives (incl. Stun Jacks' burst type) + default replacer + toggle; passives, procs, and modifiers excluded"
         );
     }
 

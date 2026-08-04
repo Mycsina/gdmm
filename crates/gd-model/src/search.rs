@@ -1335,7 +1335,7 @@ impl<'a> SearchEngine<'a> {
                             && self
                                 .ev
                                 .find_skill(p)
-                                .map_or(false, |s| crate::skills::is_active_skill(&s.type_name))
+                                .is_some_and(|s| crate::skills::is_active_skill(&s.type_name))
                     })
                     .cloned()
                     .collect();
@@ -1385,6 +1385,19 @@ impl<'a> SearchEngine<'a> {
     }
 
     fn skills_legal(&self, build: &Build) -> bool {
+        if build.skills.points.values().any(|&p| p > 0) {
+            let exclusives = self
+                .cfg
+                .classes
+                .iter()
+                .flat_map(|class| self.ev.tree(*class).skills.iter())
+                .filter(|skill| skill.exclusive)
+                .filter(|skill| build.skills.points.get(&skill.path).copied().unwrap_or(0) > 0)
+                .count();
+            if exclusives > 1 {
+                return false;
+            }
+        }
         build.skills.points.iter().all(|(path, &points)| {
             if points == 0 {
                 return true;
