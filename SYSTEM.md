@@ -160,9 +160,13 @@ restarts that completed a gear pass are reported.
    under-invested in practice. This was masked by the affix bug: the old
    builds stacked +2 Grenado suffixes on 11 legendary slots (effective
    Grenado 24 from 1 base point). With affixes restricted to Magical/Rare
-   items, a base-1 Grenado is effective level ~2, and the honest search
-   currently returns ~1k DPS. The skill annealer must learn to pour points
-   into the main skill; this is the #1 problem to fix.
+   items, the search now keeps Grenado at 16 base (init maxes it and the
+   SA holds it), but the annealer still spreads the remaining points into
+   6-point dips across every skill instead of stacking the % damage engine
+   (Flame Touched, Iskandra's, Fabric of Reality at 12; Star Pact; % gear),
+   so honest builds score ~5k DPS against the celestial target. The skill
+   phase needs real work (greedy coordinate ascent after the gear pass,
+   or main-skill-anchored moves); this is the #1 problem to fix.
 6. **Affix values fixed at max-ish single values** (no seeded variance);
    relic completion bonuses are modeled as a leaf stat. Ranged epic/
    legendary stat rolls were not found in the arz data (see section 2).
