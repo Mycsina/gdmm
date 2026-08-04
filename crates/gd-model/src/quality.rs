@@ -122,8 +122,24 @@ pub struct BuildConstraints {
     pub min_armor: f32,
     pub min_absorption: f32,
     /// Maximum energy consumed per second beyond passive regeneration.
-    /// `None` disables the sustain constraint.
+    /// `None` disables the sustained constraint. The value is an allowance
+    /// added to regeneration; the sustained verdict compares the rotation's
+    /// per-second cost against regen + allowance.
     pub max_energy_deficit_per_second: Option<f32>,
+    /// Length of the burst window the full rotation must survive before the
+    /// available pool runs dry (default 14 s). Only consulted when
+    /// `max_burst_deficit_seconds` is set.
+    pub burst_window_seconds: f32,
+    /// Maximum shortfall of the burst verdict below the configured window, in
+    /// seconds. `None` disables the burst constraint (verdict still computed).
+    pub max_burst_deficit_seconds: Option<f32>,
+    /// Maximum time to refill the available energy pool from dry to
+    /// `recovery_floor` at regeneration. `None` disables the constraint
+    /// (verdict still computed).
+    pub max_recovery_seconds: Option<f32>,
+    /// Fraction of the available pool the recovery verdict refills to after
+    /// a burst runs it dry (default 50%).
+    pub recovery_floor: f32,
 }
 
 impl BuildConstraints {
@@ -143,6 +159,10 @@ impl BuildConstraints {
             min_armor: 0.0,
             min_absorption: 0.0,
             max_energy_deficit_per_second: None,
+            burst_window_seconds: 14.0,
+            max_burst_deficit_seconds: None,
+            max_recovery_seconds: None,
+            recovery_floor: 0.5,
             max_overcap: [0.0; N_TYPES],
             actives_range: None,
         }
@@ -167,6 +187,7 @@ impl BuildConstraints {
         self.evaluate_sheet(
             &result.sheet,
             result.energy_cost_per_sec,
+            result.energy_reserved,
             result.active_skills,
         )
     }
@@ -175,6 +196,7 @@ impl BuildConstraints {
         &self,
         sheet: &Sheet,
         energy_per_sec: f32,
+        reserved_energy: f32,
         active_skills: u16,
     ) -> ConstraintReport {
         let effective_resists = self.effective_resists(sheet);
@@ -252,12 +274,49 @@ impl BuildConstraints {
         let armor_deficit = scalar_deficit(sheet.armor, self.min_armor);
         let absorption_deficit = scalar_deficit(sheet.absorption, self.min_absorption);
 
+        // Energy budget. Toggles (always-on buffs/auras/stances) reserve part
+        // of the pool: available = max - reserved feeds the burst and
+        // recovery verdicts. Three verdicts replace the single sustain check:
+        // - sustained: rotation cost per second <= regen (+ configured
+        //   allowance); `--max-energy-deficit` gates exactly this verdict.
+        // - burst_seconds: how long the full rotation can run before the
+        //   available pool runs dry at the net burn rate.
+        // - recovery_seconds: time to refill the available pool from dry to
+        //   the configured floor at regen rate.
+        let max_energy = sheet.energy.max(0.0);
+        let available_energy = (max_energy - reserved_energy).max(0.0);
+        let regen = sheet.energy_regen;
+        let burn_per_sec = (energy_per_sec - regen).max(0.0);
+        let sustained_feasible =
+            energy_per_sec <= regen + self.max_energy_deficit_per_second.unwrap_or(0.0);
+        let burst_seconds = if burn_per_sec > 0.0 {
+            available_energy / burn_per_sec
+        } else {
+            f32::INFINITY
+        };
+        let recovery_seconds = if regen > 0.0 {
+            self.recovery_floor * available_energy / regen
+        } else {
+            f32::INFINITY
+        };
+
+        // A build whose toggles reserve more than the pool could never toggle
+        // everything on: hard violation regardless of the configured flags.
+        let mut reserved_deficit = 0.0;
+        if reserved_energy > max_energy {
+            reserved_deficit = reserved_energy - max_energy;
+            let target = max_energy.max(1.0);
+            total_normalized_deficit += reserved_deficit / target;
+            violation_count += 1;
+            minimum_margin = minimum_margin.min((max_energy - reserved_energy) / target);
+        }
+
         let energy_deficit = self
             .max_energy_deficit_per_second
             .map(|allowed| {
-                let excess = (energy_per_sec - sheet.energy_regen - allowed).max(0.0);
+                let excess = (energy_per_sec - regen - allowed).max(0.0);
                 let target = (energy_per_sec - allowed).max(1.0);
-                let margin = sheet.energy_regen + allowed - energy_per_sec;
+                let margin = regen + allowed - energy_per_sec;
                 minimum_margin = minimum_margin.min(margin / target);
                 if excess > 0.0 {
                     total_normalized_deficit += excess / target;
@@ -266,6 +325,33 @@ impl BuildConstraints {
                 excess
             })
             .unwrap_or(0.0);
+
+        let burst_deficit = if let Some(allowed) = self.max_burst_deficit_seconds {
+            let target = self.burst_window_seconds.max(1.0);
+            let shortfall = (self.burst_window_seconds - burst_seconds).max(0.0);
+            let excess = (shortfall - allowed).max(0.0);
+            minimum_margin = minimum_margin.min((burst_seconds - allowed) / target);
+            if excess > 0.0 {
+                total_normalized_deficit += excess / target;
+                violation_count += 1;
+            }
+            excess
+        } else {
+            0.0
+        };
+
+        let recovery_deficit = if let Some(limit) = self.max_recovery_seconds {
+            let target = limit.max(1.0);
+            let excess = (recovery_seconds - limit).max(0.0);
+            minimum_margin = minimum_margin.min((limit - recovery_seconds) / target);
+            if excess > 0.0 {
+                total_normalized_deficit += excess / target;
+                violation_count += 1;
+            }
+            excess
+        } else {
+            0.0
+        };
 
         ConstraintReport {
             feasible: violation_count == 0,
@@ -283,6 +369,18 @@ impl BuildConstraints {
             armor_deficit,
             absorption_deficit,
             energy_deficit,
+            burst_deficit,
+            recovery_deficit,
+            reserved_deficit,
+            energy: EnergyVerdicts {
+                max_energy,
+                reserved_energy,
+                available_energy,
+                sustained_cost_per_sec: energy_per_sec,
+                sustained_feasible,
+                burst_seconds,
+                recovery_seconds,
+            },
             overcap_waste,
         }
     }
@@ -306,10 +404,44 @@ pub struct ConstraintReport {
     pub da_deficit: f32,
     pub armor_deficit: f32,
     pub absorption_deficit: f32,
+    /// Sustained verdict deficit: per-second cost above regen + allowance.
     pub energy_deficit: f32,
+    /// Burst verdict deficit: seconds the burst window falls short of
+    /// `burst_window_seconds - max_burst_deficit_seconds`.
+    pub burst_deficit: f32,
+    /// Recovery verdict deficit: seconds recovery exceeds the configured
+    /// `max_recovery_seconds` limit.
+    pub recovery_deficit: f32,
+    /// Energy the allocated toggles reserve beyond the maximum pool. Only
+    /// positive when the build could not toggle everything on.
+    pub reserved_deficit: f32,
+    /// The three energy verdicts, always computed per evaluated build.
+    pub energy: EnergyVerdicts,
     /// Normalized excess over the max-overcap ceiling (soft opportunity-cost
     /// penalty; never makes a build infeasible).
     pub overcap_waste: f32,
+}
+
+/// Energy budget verdicts for one build.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnergyVerdicts {
+    /// Maximum energy (sheet value).
+    pub max_energy: f32,
+    /// Energy reserved by allocated toggles.
+    pub reserved_energy: f32,
+    /// max_energy - reserved_energy; the pool the rotation can actually burn.
+    pub available_energy: f32,
+    /// Rotation per-second energy cost (main skill + upkeep; upkeep is zero
+    /// in the current data — toggles use reservation, not per-second drain).
+    pub sustained_cost_per_sec: f32,
+    /// Whether sustained_cost_per_sec stays within regen + allowance.
+    pub sustained_feasible: bool,
+    /// Seconds the full rotation can run before the available pool runs dry.
+    /// Infinite when the rotation is sustainable (no net burn).
+    pub burst_seconds: f32,
+    /// Seconds to refill the available pool from dry to the configured floor.
+    /// Infinite when regeneration is zero.
+    pub recovery_seconds: f32,
 }
 
 #[cfg(test)]
@@ -331,6 +463,7 @@ mod tests {
             devotion_points: 0,
             energy_cost_per_use: 0.0,
             energy_cost_per_sec: 0.0,
+            energy_reserved: 0.0,
             main_skill_cooldown: 0.0,
             resists_ok: false,
             active_skills: 0,
@@ -461,7 +594,7 @@ mod tests {
             energy_regen: 20.0,
             ..Sheet::default()
         };
-        let report = constraints.evaluate_sheet(&sheet, 30.0, 0);
+        let report = constraints.evaluate_sheet(&sheet, 30.0, 0.0, 0);
         assert!(!report.feasible);
         assert_eq!(report.life_deficit, 500.0);
         assert_eq!(report.da_deficit, 100.0);
@@ -481,7 +614,7 @@ mod tests {
         };
         sheet.max_resists[damage::FIRE as usize] = 83.0;
         sheet.resists[damage::FIRE as usize] = 152.0; // 102 after Ultimate.
-        let report = constraints.evaluate_sheet(&sheet, 0.0, 0);
+        let report = constraints.evaluate_sheet(&sheet, 0.0, 0.0, 0);
         assert_eq!(report.resistance_deficits[damage::FIRE as usize], 1.0);
     }
 
@@ -495,11 +628,11 @@ mod tests {
             ..Sheet::default()
         };
         sheet.resists[damage::FIRE as usize] = 80.0; // 30 after Ultimate.
-        let report = constraints.evaluate_sheet(&sheet, 0.0, 0);
+        let report = constraints.evaluate_sheet(&sheet, 0.0, 0.0, 0);
         assert!(report.feasible);
         assert_eq!(report.overcap_waste, 0.0);
         sheet.resists[damage::FIRE as usize] = 200.0; // 150 after Ultimate.
-        let report = constraints.evaluate_sheet(&sheet, 0.0, 0);
+        let report = constraints.evaluate_sheet(&sheet, 0.0, 0.0, 0);
         assert!(
             report.feasible,
             "excess overcap never makes a build infeasible"
@@ -514,11 +647,150 @@ mod tests {
         constraints.min_resists = [0.0; N_TYPES];
         constraints.actives_range = Some((1, 3));
         let sheet = Sheet::default();
-        assert!(constraints.evaluate_sheet(&sheet, 0.0, 2).feasible);
-        let report = constraints.evaluate_sheet(&sheet, 0.0, 5);
+        assert!(constraints.evaluate_sheet(&sheet, 0.0, 0.0, 2).feasible);
+        let report = constraints.evaluate_sheet(&sheet, 0.0, 0.0, 5);
         assert!(!report.feasible);
         assert_eq!(report.violation_count, 1);
-        let report = constraints.evaluate_sheet(&sheet, 0.0, 0);
+        let report = constraints.evaluate_sheet(&sheet, 0.0, 0.0, 0);
         assert!(!report.feasible, "minimum bound also enforced");
+    }
+
+    #[test]
+    fn toggles_reserving_more_than_maximum_energy_are_infeasible() {
+        let mut constraints = BuildConstraints::ultimate();
+        constraints.min_resists = [0.0; N_TYPES];
+        let sheet = Sheet {
+            energy: 100.0,
+            energy_regen: 10.0,
+            ..Sheet::default()
+        };
+        let report = constraints.evaluate_sheet(&sheet, 5.0, 120.0, 0);
+        assert!(!report.feasible);
+        assert_eq!(report.reserved_deficit, 20.0);
+        assert_eq!(report.energy.max_energy, 100.0);
+        assert_eq!(report.energy.available_energy, 0.0);
+        assert_eq!(report.violation_count, 1);
+        let ok = constraints.evaluate_sheet(&sheet, 5.0, 60.0, 0);
+        assert!(ok.feasible, "a reserve inside the pool is legal");
+        assert_eq!(ok.energy.reserved_energy, 60.0);
+        assert_eq!(ok.energy.available_energy, 40.0);
+        assert_eq!(ok.reserved_deficit, 0.0);
+    }
+
+    #[test]
+    fn burst_verdict_uses_available_energy_and_net_burn() {
+        let mut constraints = BuildConstraints::ultimate();
+        constraints.min_resists = [0.0; N_TYPES];
+        constraints.burst_window_seconds = 14.0;
+        constraints.max_burst_deficit_seconds = Some(0.0);
+        let sheet = Sheet {
+            energy: 1000.0,
+            energy_regen: 10.0,
+            ..Sheet::default()
+        };
+        // available 800, burn 20/s -> 40 s, inside the 14 s window.
+        let ok = constraints.evaluate_sheet(&sheet, 30.0, 200.0, 0);
+        assert!(ok.feasible);
+        assert!((ok.energy.burst_seconds - 40.0).abs() < 1e-6);
+        assert_eq!(ok.burst_deficit, 0.0);
+        // available 100, burn 20/s -> 5 s, 9 s short of the window.
+        let short = constraints.evaluate_sheet(&sheet, 30.0, 900.0, 0);
+        assert!(!short.feasible);
+        assert!((short.energy.burst_seconds - 5.0).abs() < 1e-6);
+        assert!((short.burst_deficit - 9.0).abs() < 1e-6);
+        assert_eq!(short.violation_count, 1);
+        // A sustainable rotation never runs dry: burst is infinite.
+        let infinite = constraints.evaluate_sheet(&sheet, 5.0, 200.0, 0);
+        assert!(infinite.feasible);
+        assert!(infinite.energy.burst_seconds.is_infinite());
+    }
+
+    #[test]
+    fn burst_deficit_allowance_tolerates_a_short_window() {
+        let mut constraints = BuildConstraints::ultimate();
+        constraints.min_resists = [0.0; N_TYPES];
+        constraints.burst_window_seconds = 14.0;
+        constraints.max_burst_deficit_seconds = Some(10.0);
+        let sheet = Sheet {
+            energy: 1000.0,
+            energy_regen: 10.0,
+            ..Sheet::default()
+        };
+        // burst 5 s is within 14 s - 10 s allowance.
+        assert!(constraints.evaluate_sheet(&sheet, 30.0, 900.0, 0).feasible);
+        // Without the allowance the same build violates.
+        constraints.max_burst_deficit_seconds = Some(0.0);
+        assert!(!constraints.evaluate_sheet(&sheet, 30.0, 900.0, 0).feasible);
+        // Unset constraint: verdict computed, never a violation.
+        constraints.max_burst_deficit_seconds = None;
+        let off = constraints.evaluate_sheet(&sheet, 30.0, 900.0, 0);
+        assert!(off.feasible);
+        assert!((off.energy.burst_seconds - 5.0).abs() < 1e-6);
+        assert_eq!(off.burst_deficit, 0.0);
+    }
+
+    #[test]
+    fn recovery_verdict_refills_available_pool_to_the_configured_floor() {
+        let mut constraints = BuildConstraints::ultimate();
+        constraints.min_resists = [0.0; N_TYPES];
+        constraints.recovery_floor = 0.5;
+        constraints.max_recovery_seconds = Some(20.0);
+        let sheet = Sheet {
+            energy: 1000.0,
+            energy_regen: 10.0,
+            ..Sheet::default()
+        };
+        // available 800, floor 50% -> 400 energy at 10/s -> 40 s > 20 s cap.
+        let report = constraints.evaluate_sheet(&sheet, 0.0, 200.0, 0);
+        assert!(!report.feasible);
+        assert!((report.energy.recovery_seconds - 40.0).abs() < 1e-6);
+        assert!((report.recovery_deficit - 20.0).abs() < 1e-6);
+        assert_eq!(report.violation_count, 1);
+        // Floor 25% -> 200 energy at 10/s -> 20 s fits the cap.
+        constraints.recovery_floor = 0.25;
+        let ok = constraints.evaluate_sheet(&sheet, 0.0, 200.0, 0);
+        assert!(ok.feasible);
+        assert!((ok.energy.recovery_seconds - 20.0).abs() < 1e-6);
+        // Zero regeneration can never refill: infinite recovery violates.
+        let dry = Sheet {
+            energy: 1000.0,
+            energy_regen: 0.0,
+            ..Sheet::default()
+        };
+        constraints.recovery_floor = 0.5;
+        let no_regen = constraints.evaluate_sheet(&dry, 0.0, 200.0, 0);
+        assert!(!no_regen.feasible);
+        assert!(no_regen.energy.recovery_seconds.is_infinite());
+        // Unset constraint: verdict computed, never a violation.
+        constraints.max_recovery_seconds = None;
+        let off = constraints.evaluate_sheet(&sheet, 0.0, 200.0, 0);
+        assert!(off.feasible);
+        assert_eq!(off.recovery_deficit, 0.0);
+    }
+
+    #[test]
+    fn builds_without_toggles_keep_legacy_energy_semantics() {
+        let mut constraints = BuildConstraints::ultimate();
+        constraints.min_resists = [0.0; N_TYPES];
+        constraints.max_energy_deficit_per_second = Some(5.0);
+        let sheet = Sheet {
+            energy: 1000.0,
+            energy_regen: 20.0,
+            ..Sheet::default()
+        };
+        let report = constraints.evaluate_sheet(&sheet, 30.0, 0.0, 0);
+        assert!(!report.feasible, "sustained deficit still violates");
+        assert_eq!(report.energy_deficit, 5.0);
+        assert_eq!(report.energy.reserved_energy, 0.0);
+        assert_eq!(report.energy.available_energy, 1000.0);
+        assert!((report.energy.burst_seconds - 100.0).abs() < 1e-6);
+        assert!((report.energy.recovery_seconds - 25.0).abs() < 1e-6);
+        assert_eq!(report.burst_deficit, 0.0);
+        assert_eq!(report.recovery_deficit, 0.0);
+        assert!(!report.energy.sustained_feasible);
+        // A deficit inside the allowance stays feasible, as before.
+        let ok = constraints.evaluate_sheet(&sheet, 24.0, 0.0, 0);
+        assert!(ok.feasible);
+        assert!(ok.energy.sustained_feasible);
     }
 }

@@ -167,8 +167,25 @@ enum Command {
         #[arg(long, default_value_t = 0.0)]
         min_absorption: f32,
         /// Maximum skill energy use per second beyond passive regeneration.
+        /// Gates the sustained energy verdict.
         #[arg(long)]
         max_energy_deficit: Option<f32>,
+        /// Length of the burst window the rotation must survive before the
+        /// available pool runs dry (used by --max-burst-deficit).
+        #[arg(long, default_value_t = 14.0)]
+        burst_window: f32,
+        /// Maximum shortfall of the burst verdict below --burst-window, in
+        /// seconds. When set, the full rotation must not run dry before the
+        /// window minus this allowance. Unset disables the burst constraint.
+        #[arg(long)]
+        max_burst_deficit: Option<f32>,
+        /// Maximum seconds to refill the available energy pool from dry to
+        /// --recovery-floor at regeneration. Unset disables the constraint.
+        #[arg(long)]
+        max_recovery_time: Option<f32>,
+        /// Fraction of the available pool the recovery verdict refills to.
+        #[arg(long, default_value_t = 0.5)]
+        recovery_floor: f32,
     },
 }
 
@@ -386,6 +403,10 @@ fn main() -> Result<()> {
             min_armor,
             min_absorption,
             max_energy_deficit,
+            burst_window,
+            max_burst_deficit,
+            max_recovery_time,
+            recovery_floor,
             actives,
         } => {
             let mut er = [0.0; gd_model::damage::N_TYPES];
@@ -441,6 +462,10 @@ fn main() -> Result<()> {
                 min_armor,
                 min_absorption,
                 max_energy_deficit,
+                burst_window,
+                max_burst_deficit,
+                max_recovery_time,
+                recovery_floor,
                 actives.as_deref(),
             )?;
         }
@@ -646,6 +671,10 @@ fn search(
     min_armor: f32,
     min_absorption: f32,
     max_energy_deficit: Option<f32>,
+    burst_window: f32,
+    max_burst_deficit: Option<f32>,
+    max_recovery_time: Option<f32>,
+    recovery_floor: f32,
     actives: Option<&str>,
 ) -> Result<()> {
     use gd_model::search::{Objective, SearchConfig, SearchEngine};
@@ -749,6 +778,18 @@ fn search(
     if max_energy_deficit.is_some_and(|v| !v.is_finite() || v < 0.0) {
         bail!("--max-energy-deficit must be a finite non-negative number");
     }
+    if !burst_window.is_finite() || burst_window <= 0.0 {
+        bail!("--burst-window must be a finite positive number of seconds");
+    }
+    if max_burst_deficit.is_some_and(|v| !v.is_finite() || v < 0.0) {
+        bail!("--max-burst-deficit must be a finite non-negative number of seconds");
+    }
+    if max_recovery_time.is_some_and(|v| !v.is_finite() || v < 0.0) {
+        bail!("--max-recovery-time must be a finite non-negative number of seconds");
+    }
+    if !recovery_floor.is_finite() || !(0.0..=1.0).contains(&recovery_floor) {
+        bail!("--recovery-floor must be a fraction between 0 and 1");
+    }
     let mut actives_parsed: Option<(u16, u16)> = None;
     if let Some(range) = &actives {
         let (min, max) = range
@@ -782,6 +823,10 @@ fn search(
     constraints.min_armor = min_armor;
     constraints.min_absorption = min_absorption;
     constraints.max_energy_deficit_per_second = max_energy_deficit;
+    constraints.burst_window_seconds = burst_window;
+    constraints.max_burst_deficit_seconds = max_burst_deficit;
+    constraints.max_recovery_seconds = max_recovery_time;
+    constraints.recovery_floor = recovery_floor;
     constraints.actives_range = actives_parsed;
     let cfg = SearchConfig {
         classes: [c1, c2],
@@ -837,6 +882,10 @@ fn search(
             mana_cost: 0,
             mana_cost_reduction: 0,
             mana_cost_reduction_modifier: 0,
+            mana_limit_reserve: 0,
+            mana_limit_reserve_modifier: 0,
+            mana_limit_reserve_reduction: 0,
+            mana_limit_reserve_reduction_modifier: 0,
             armor: 0,
             armor_mod: 0,
             absorption: 0,
@@ -874,7 +923,7 @@ fn search(
         target.resists, target.da, target.armor, target.absorption
     );
     println!(
-        "constraints: {:?}, effective resists >= {:.0}, overcap >= {:.0}, overcap <= {:.0}, life >= {:.0}, DA >= {:.0}, armor >= {:.0}, absorption >= {:.0}, actives {}",
+        "constraints: {:?}, effective resists >= {:.0}, overcap >= {:.0}, overcap <= {:.0}, life >= {:.0}, DA >= {:.0}, armor >= {:.0}, absorption >= {:.0}, actives {}, energy sustained deficit <= {:.1}/s, burst {}s window deficit <= {:.1}s, recovery <= {:.1}s (floor {:.0}%)",
         engine.cfg.constraints.difficulty,
         min_resist,
         min_overcap,
@@ -886,6 +935,11 @@ fn search(
         actives
             .map(|r| r.to_string())
             .unwrap_or_else(|| "off".into()),
+        max_energy_deficit.unwrap_or(f32::INFINITY),
+        burst_window,
+        max_burst_deficit.unwrap_or(f32::INFINITY),
+        max_recovery_time.unwrap_or(f32::INFINITY),
+        recovery_floor * 100.0,
     );
     let outcome = engine.run(&items);
     println!(
@@ -991,6 +1045,32 @@ fn search(
             report.feasible,
             report.violation_count,
             effective.join(", ")
+        );
+        let energy = &report.energy;
+        let secs = |v: f32| {
+            if v.is_infinite() {
+                "inf".to_string()
+            } else {
+                format!("{v:.1}")
+            }
+        };
+        println!(
+            "energy: max {:.0}  reserved {:.0}  available {:.0}  regen {:.1}/s  sustained {:.1}/s {}  burst {}s (window {:.1}s, deficit {:.1}s)  recovery {}s (floor {:.0}%)",
+            energy.max_energy,
+            energy.reserved_energy,
+            energy.available_energy,
+            result.sheet.energy_regen,
+            energy.sustained_cost_per_sec,
+            if energy.sustained_feasible {
+                "ok"
+            } else {
+                "FAIL"
+            },
+            secs(energy.burst_seconds),
+            engine.cfg.constraints.burst_window_seconds,
+            report.burst_deficit,
+            secs(energy.recovery_seconds),
+            engine.cfg.constraints.recovery_floor * 100.0,
         );
     }
     if let Some(path) = save
@@ -1293,6 +1373,10 @@ fn tooltip(
             mana_cost: 0,
             mana_cost_reduction: 0,
             mana_cost_reduction_modifier: 0,
+            mana_limit_reserve: 0,
+            mana_limit_reserve_modifier: 0,
+            mana_limit_reserve_reduction: 0,
+            mana_limit_reserve_reduction_modifier: 0,
             armor: 0,
             armor_mod: 0,
             absorption: 0,
@@ -1817,6 +1901,10 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
             mana_cost: 0,
             mana_cost_reduction: 0,
             mana_cost_reduction_modifier: 0,
+            mana_limit_reserve: 0,
+            mana_limit_reserve_modifier: 0,
+            mana_limit_reserve_reduction: 0,
+            mana_limit_reserve_reduction_modifier: 0,
             armor: 0,
             armor_mod: 0,
             absorption: 0,
@@ -1909,6 +1997,10 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
             mana_cost: 0,
             mana_cost_reduction: 0,
             mana_cost_reduction_modifier: 0,
+            mana_limit_reserve: 0,
+            mana_limit_reserve_modifier: 0,
+            mana_limit_reserve_reduction: 0,
+            mana_limit_reserve_reduction_modifier: 0,
             armor: 0,
             armor_mod: 0,
             absorption: 0,
@@ -2011,6 +2103,10 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
             mana_cost: 0,
             mana_cost_reduction: 0,
             mana_cost_reduction_modifier: 0,
+            mana_limit_reserve: 0,
+            mana_limit_reserve_modifier: 0,
+            mana_limit_reserve_reduction: 0,
+            mana_limit_reserve_reduction_modifier: 0,
             armor: 0,
             armor_mod: 0,
             absorption: 0,
