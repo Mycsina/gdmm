@@ -2238,6 +2238,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         }
     }
@@ -2261,6 +2262,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         }
     }
@@ -2334,6 +2336,9 @@ mod tests {
             energy_cost_per_use: 0.0,
             energy_cost_per_sec: 0.0,
             main_skill_cooldown: 0.0,
+            reset_chance: 0.0,
+            cast_time: 0.0,
+            reset_chain_casts: 0.0,
             resists_ok: false,
             active_skills: 0,
         }
@@ -2474,6 +2479,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         };
         let trees = [
@@ -3095,6 +3101,9 @@ mod tests {
             energy_cost_per_use: 0.0,
             energy_cost_per_sec: 0.0,
             main_skill_cooldown: 0.0,
+            reset_chance: 0.0,
+            cast_time: 0.0,
+            reset_chain_casts: 0.0,
             resists_ok: true,
             active_skills: 0,
         }
@@ -3593,11 +3602,11 @@ mod tests {
         );
         let relic_item = &engine.ev.items.items[engine.ev.items.by_path["relic"] as usize];
         assert!(
-            items::relic_bonus_matches_item(&engine.ev.items, good, relic_item),
+            items::relic_bonus_matches_item(engine.ev.items, good, relic_item),
             "the chosen leaf must be reachable from the equipped relic"
         );
         assert!(
-            !items::relic_bonus_matches_item(&engine.ev.items, bad, relic_item)
+            !items::relic_bonus_matches_item(engine.ev.items, bad, relic_item)
                 || build.gear.relic_bonus.as_deref() == Some(good),
             "the search never picks an unreachable leaf over a reachable one"
         );

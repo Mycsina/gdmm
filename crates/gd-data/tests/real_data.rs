@@ -168,3 +168,79 @@ fn parses_template_archive_with_unnamed_empty_entries() {
             .any(|entry| entry.name == "templatebase/skill_base.tpl")
     );
 }
+
+#[test]
+fn pc_cast_animation_headers_yield_sane_durations() {
+    let Some(game) = game_dir() else {
+        eprintln!("SKIP: Grim Dawn not found under CrossOver");
+        return;
+    };
+    // The player animation definition record resolves the skill-named cast
+    // animations ("FastThrow" etc.) to .anm files in Creatures.arc; the
+    // header's frames/fps give the base duration. The record stores virtual
+    // "creatures/pc/anm/..." paths while the archive indexes "pc/anm/...".
+    let raw_arz = std::fs::read(game.join("database/database.arz")).unwrap();
+    let db = arz::parse_arz(&raw_arz).unwrap();
+    let anim_def = db
+        .records
+        .iter()
+        .find(|r| r.path == "records/creatures/pc/anm_malepc.dbr")
+        .expect("male PC animation definition present");
+
+    let string = |name: &str| -> Option<&str> {
+        anim_def
+            .fields
+            .iter()
+            .find(|f| f.name == name)
+            .and_then(|f| {
+                f.values.iter().find_map(|v| match v {
+                    gd_data::record::FieldValue::Str(s) if !s.is_empty() => Some(s.as_str()),
+                    _ => None,
+                })
+            })
+    };
+    let float = |name: &str| -> f32 {
+        anim_def
+            .fields
+            .iter()
+            .find(|f| f.name == name)
+            .and_then(|f| {
+                f.values.iter().find_map(|v| match v {
+                    gd_data::record::FieldValue::Float(x) => Some(*x),
+                    gd_data::record::FieldValue::UInt(u) => Some(*u as f32),
+                    _ => None,
+                })
+            })
+            .unwrap_or(0.0)
+    };
+
+    let fast_throw_file = string("unarmedSpecialAnim4").expect("FastThrow anim file");
+    let fast_throw_speed = float("unarmedSpecialAnimSpeed4");
+    assert_eq!(string("unarmedSpecialAnimRef4"), Some("FastThrow"));
+    assert!(fast_throw_speed > 0.0);
+
+    let archive = arc::ArcIndex::open(&game.join("resources/Creatures.arc")).unwrap();
+    let key = fast_throw_file
+        .strip_prefix("creatures/")
+        .unwrap_or(fast_throw_file);
+    let data = archive.get(key).expect("FastThrow .anm in Creatures.arc");
+    let header = gd_data::anm::parse_anm_header(&data).expect("FastThrow .anm header parses");
+    // 19 frames @ 30 fps, played at speed 1.1 => ~0.5758s base cast time.
+    assert_eq!(header.frames, 19);
+    assert_eq!(header.fps, 30);
+    let duration = header.duration_seconds() / fast_throw_speed;
+    assert!((duration - 19.0 / 30.0 / 1.1).abs() < 1e-6, "{duration}");
+
+    // Grenado's record names FastThrow as its cast animation.
+    let grenado = db
+        .records
+        .iter()
+        .find(|r| r.path == "records/skills/playerclass02/grenado1.dbr")
+        .expect("grenado1 present");
+    assert!(grenado.fields.iter().any(|f| {
+        f.name == "skillSpecialAnimationName"
+            && f.values
+                .iter()
+                .any(|v| *v == gd_data::record::FieldValue::Str("FastThrow".to_string()))
+    }));
+}

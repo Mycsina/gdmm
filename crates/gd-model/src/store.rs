@@ -12,6 +12,10 @@ pub struct Store {
     pub records: HashMap<String, Record>,
     /// Localization: tag key -> English text.
     pub tags: HashMap<String, String>,
+    /// Cast-animation reference name -> base duration in seconds (see
+    /// `crate::animations`). Empty when the player animation definition
+    /// record or the animation archives are unavailable.
+    pub anim_durations: HashMap<String, f32>,
     /// Number of duplicate record paths across databases.
     pub duplicate_paths: usize,
     /// Parse errors reported by the low-level parsers.
@@ -50,6 +54,7 @@ fn load_store_impl(game_dir: &Path, compact: bool) -> anyhow::Result<Store> {
     let mut store = Store {
         records: HashMap::new(),
         tags: HashMap::new(),
+        anim_durations: HashMap::new(),
         duplicate_paths: 0,
         parse_errors: 0,
     };
@@ -102,6 +107,10 @@ fn load_store_impl(game_dir: &Path, compact: bool) -> anyhow::Result<Store> {
             }
         }
     }
+
+    // Cast-animation durations for skill records that name one (see
+    // `crate::animations`); missing data degrades to an empty table.
+    store.anim_durations = crate::animations::build_animation_table(&store.records, game_dir);
 
     Ok(store)
 }

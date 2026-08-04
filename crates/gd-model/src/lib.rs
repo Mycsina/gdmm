@@ -1,3 +1,4 @@
+pub mod animations;
 pub mod build;
 pub mod census;
 pub mod charsheet;

@@ -904,6 +904,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         }
     }

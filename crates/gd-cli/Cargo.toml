@@ -2,6 +2,7 @@
 name = "gd-cli"
 version.workspace = true
 edition.workspace = true
+default-run = "gd-cli"
 
 [dependencies]
 anyhow = { workspace = true }
