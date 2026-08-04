@@ -57,6 +57,13 @@ pub struct Skill {
     /// Freeze). Ordinary bosses resist freeze, so their fire-resist debuff
     /// must not count against them unless the target is freeze-eligible.
     pub rr_freezebound: bool,
+    /// Base cast/animation time in seconds (before cast speed scaling): the
+    /// authored `skillChargeTime` when present, otherwise the duration of the
+    /// skill's named cast animation (`skillSpecialAnimationName`) resolved
+    /// through the player animation table, otherwise the default spell-cast
+    /// animation. Zero for instant-cast skills and when no animation data is
+    /// available.
+    pub cast_time_seconds: f32,
     /// Strings that identify the skill (for search + display).
     pub name_tag: Option<String>,
 }
@@ -205,6 +212,36 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
             .find(|value| *value != 0.0)
             .unwrap_or(0.0)
     };
+    let string_metadata = |name| {
+        chain
+            .iter()
+            .find_map(|record| {
+                string_values(record, name)
+                    .into_iter()
+                    .find(|value| !value.is_empty())
+            })
+            .map(str::to_string)
+    };
+    // Minimum time between consecutive casts: the authored charge time when
+    // the skill charges (Cadence/Savagery/Righteous Fervor), otherwise the
+    // named cast animation's duration, otherwise the default spell-cast
+    // animation. Instant-cast skills have no cast time.
+    let cast_time_seconds = if metadata("instantCast") != 0.0 {
+        0.0
+    } else if metadata("skillChargeTime") > 0.0 {
+        metadata("skillChargeTime")
+    } else {
+        let named = string_metadata("skillSpecialAnimationName")
+            .and_then(|name| store.anim_durations.get(&name).copied());
+        named
+            .or_else(|| {
+                store
+                    .anim_durations
+                    .get(crate::animations::DEFAULT_CAST_ANIM)
+                    .copied()
+            })
+            .unwrap_or(0.0)
+    };
     let tier = metadata("skillTier") as u8;
     let mastery_req = metadata("skillMasteryLevelRequired") as u8;
     let max_level = metadata("skillMaxLevel") as u8;
@@ -333,6 +370,7 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
         rr_freezebound: string_values(implementation, "Class")
             .iter()
             .any(|c| c == &"SkillBuff_DebufFreeze"),
+        cast_time_seconds,
         name_tag,
     }
 }
@@ -536,6 +574,7 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
                 pet_debuff: None,
                 exclusive: false,
                 rr_freezebound: false,
+                cast_time_seconds: 0.0,
                 name_tag: None,
             });
         trees.push(ClassTree {
@@ -596,6 +635,132 @@ mod tests {
     }
 
     #[test]
+    fn cast_time_resolves_from_charge_time_then_special_animation_then_default() {
+        let anim_def = record(
+            "records/creatures/pc/anm_malepc.dbr",
+            "CharAnimationTable",
+            vec![
+                field(
+                    "unarmedSpecialAnimRef4",
+                    vec![FieldValue::Str("FastThrow".to_string())],
+                ),
+                field(
+                    "unarmedSpecialAnim4",
+                    vec![FieldValue::Str(
+                        "creatures/pc/anm/hero01_unarmed_throwfast_a01.anm".to_string(),
+                    )],
+                ),
+                field("unarmedSpecialAnimSpeed4", vec![FieldValue::Float(1.1)]),
+                field(
+                    "unarmedSpellAttackAnim",
+                    vec![FieldValue::Str(
+                        "creatures/pc/anm/hero01_cast_slow.anm".to_string(),
+                    )],
+                ),
+                field("unarmedSpellAttackAnimSpeed", vec![FieldValue::Float(1.2)]),
+            ],
+        );
+        let store = Store {
+            records: HashMap::from([(anim_def.path.clone(), anim_def)]),
+            tags: HashMap::new(),
+            // 19 frames / 30 fps, pre-normalized by the play speed.
+            anim_durations: HashMap::from([
+                ("FastThrow".to_string(), 19.0 / 30.0 / 1.1),
+                (
+                    crate::animations::DEFAULT_CAST_ANIM.to_string(),
+                    19.0 / 30.0 / 1.2,
+                ),
+            ]),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = StatVocab::new();
+
+        let charge = parse_skill(
+            &record(
+                "records/skills/playerclass01/cadence1.dbr",
+                "Skill_Attack",
+                vec![field("skillChargeTime", vec![FieldValue::Float(0.35)])],
+            ),
+            &store,
+            &mut vocab,
+        );
+        assert!((charge.cast_time_seconds - 0.35).abs() < 1e-6);
+
+        let special = parse_skill(
+            &record(
+                "records/skills/playerclass02/grenado1.dbr",
+                "Skill_AttackProjectile",
+                vec![field(
+                    "skillSpecialAnimationName",
+                    vec![FieldValue::Str("FastThrow".to_string())],
+                )],
+            ),
+            &store,
+            &mut vocab,
+        );
+        assert!((special.cast_time_seconds - 19.0 / 30.0 / 1.1).abs() < 1e-6);
+
+        let plain = parse_skill(
+            &record(
+                "records/skills/playerclass02/flashbang1.dbr",
+                "Skill_AttackProjectile",
+                vec![],
+            ),
+            &store,
+            &mut vocab,
+        );
+        assert!((plain.cast_time_seconds - 19.0 / 30.0 / 1.2).abs() < 1e-6);
+
+        let instant = parse_skill(
+            &record(
+                "records/skills/playerclass01/fieldcommand1.dbr",
+                "Skill_BuffSelfToggled",
+                vec![field("instantCast", vec![FieldValue::UInt(1)])],
+            ),
+            &store,
+            &mut vocab,
+        );
+        assert_eq!(instant.cast_time_seconds, 0.0);
+
+        // Unknown animation reference falls back to the default; no animation
+        // data at all yields zero.
+        let unknown = parse_skill(
+            &record(
+                "records/skills/playerclass03/pox1.dbr",
+                "Skill_AttackProjectile",
+                vec![field(
+                    "skillSpecialAnimationName",
+                    vec![FieldValue::Str("NoSuchAnimation".to_string())],
+                )],
+            ),
+            &store,
+            &mut vocab,
+        );
+        assert!((unknown.cast_time_seconds - 19.0 / 30.0 / 1.2).abs() < 1e-6);
+
+        let bare_store = Store {
+            records: HashMap::new(),
+            tags: HashMap::new(),
+            anim_durations: HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let no_data = parse_skill(
+            &record(
+                "records/skills/playerclass02/grenado1.dbr",
+                "Skill_AttackProjectile",
+                vec![],
+            ),
+            &bare_store,
+            &mut vocab,
+        );
+        assert_eq!(no_data.cast_time_seconds, 0.0);
+    }
+
+    #[test]
     fn buff_wrapper_keeps_tree_identity_and_uses_linked_metadata_and_stats_once() {
         let wrapper_path = "records/skills/playerclass05/elementalinfusion1.dbr";
         let buff_path = "records/skills/playerclass05/elementalinfusion1_buff.dbr";
@@ -636,6 +801,7 @@ mod tests {
                 (buff_path.to_string(), buff),
             ]),
             tags: HashMap::from([("skill_name".to_string(), "Elemental Exchange".to_string())]),
+            anim_durations: HashMap::new(),
             duplicate_paths: 0,
             parse_errors: 0,
             provenance: Default::default(),

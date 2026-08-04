@@ -5,6 +5,35 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-04 — correct isolated cooldown-reset rate (M7)
+
+Replaced the sustained-rate term of cooldown-reset passives (Ulzuin's Chosen)
+with the review's isolated model. Before: rate = (1/C)·1/(1-q), which
+overstated sustained throughput because it ignored cast animation time. Now:
+`a` = minimum time between consecutive casts (the skill's cast/animation time,
+scaled by cast speed), `C` = post-CDR cooldown from cast initiation,
+`q` = per-cast reset chance (capped 0.95), expected interval =
+`q·a + (1-q)·max(C, a)`, rate = 1/interval. The reset-chain count 1/(1-q)
+stays as a separately named ledger term (extra casts consume energy);
+energy/sec = per-use cost × the sustained rate.
+
+Cast/animation time is data-derived: `skillChargeTime` when the skill charges,
+else the skill's `skillSpecialAnimationName` resolved through the player
+animation table (`records/creatures/pc/anm_malepc.dbr` → `.anm` header
+frames/fps in `Creatures.arc`), else the default spell-cast animation. When no
+animation data is available the model falls back to `a = 0` (the old 1/(1-q)
+behavior). Residual approximations (documented in SYSTEM.md §8): other skills
+consuming animation time are ignored, and the unarmed animation set is the
+canonical player cast-animation set.
+
+Honest-build fixture (`/tmp/gdmm-celestial-honest.json`, Grenado + Ulzuin's
+Chosen, q = 0.27, C = 2.4 s, cast speed 131%): rate dropped from 0.571/s
+(0.5707763) to **0.5346/s** (sustained rate, reset approx; a = 0.4395 s from
+the FastThrow animation 19 frames @ 30 fps / speed 1.1, cast-speed scaled).
+DPS 6408 → 6001 (−6.4%), energy 22.8 → 21.4/s. Feasible-set semantics:
+reset builds rank lower than before when their cast time is non-negligible vs
+the cooldown; with `a = 0` (no animation data) results are unchanged.
+
 ## 2026-08-04 — M6: toggle reservation + sustained/burst/recovery energy verdicts
 
 - **Reserve model.** Toggles (always-on buffs, auras, stances, exclusive

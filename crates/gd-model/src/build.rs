@@ -1194,6 +1194,9 @@ impl<'a> Evaluator<'a> {
         let mut energy_cost_per_sec = 0.0;
         let mut energy_cost_per_use = 0.0;
         let mut main_skill_cooldown = 0.0;
+        let mut reset_chance = 0.0;
+        let mut cast_time = 0.0;
+        let mut reset_chain_casts = 0.0;
         if let Some(skill_path) = build.main_skill.as_deref().or_else(|| {
             build
                 .skills
@@ -1207,7 +1210,7 @@ impl<'a> Evaluator<'a> {
                 target,
                 include_set_bonuses: include_set_conversions,
             };
-            let (d, cost, r, cooldown, cost_per_use) = self.main_skill_dps_inner(
+            let result = self.main_skill_dps_inner(
                 base,
                 &sheet,
                 build,
@@ -1216,12 +1219,15 @@ impl<'a> Evaluator<'a> {
                 context,
                 skill_scratch,
             );
-            dps = d.0;
-            rate = Some(r);
-            dmg_breakdown = d.1;
-            energy_cost_per_sec = cost;
-            energy_cost_per_use = cost_per_use;
-            main_skill_cooldown = cooldown;
+            dps = result.dps;
+            rate = Some(result.rate);
+            dmg_breakdown = result.dmg_breakdown;
+            energy_cost_per_sec = result.energy_cost_per_sec;
+            energy_cost_per_use = result.energy_cost_per_use;
+            main_skill_cooldown = result.cooldown;
+            reset_chance = result.reset_chance;
+            cast_time = result.cast_time;
+            reset_chain_casts = result.reset_chain_casts;
         }
         let resists_ok = charsheet::CONSTRAINT_RESISTS
             .iter()
@@ -1239,6 +1245,9 @@ impl<'a> Evaluator<'a> {
             energy_cost_per_use,
             energy_reserved: self.toggle_reserved(build, base),
             main_skill_cooldown,
+            reset_chance,
+            cast_time,
+            reset_chain_casts,
             active_skills: crate::skills::count_active_skills(build, self.trees),
             resists_ok,
         }
@@ -1316,6 +1325,9 @@ impl<'a> Evaluator<'a> {
         let mut energy_cost_per_sec = 0.0;
         let mut energy_cost_per_use = 0.0;
         let mut main_skill_cooldown = 0.0;
+        let mut reset_chance = 0.0;
+        let mut cast_time = 0.0;
+        let mut reset_chain_casts = 0.0;
         if let Some(skill_path) = main_skill
             && let Some(skill) = self.find_skill(skill_path)
         {
@@ -1323,7 +1335,7 @@ impl<'a> Evaluator<'a> {
                 target,
                 include_set_bonuses: true,
             };
-            let (d, cost, r, cooldown, cost_per_use) = self.main_skill_dps(
+            let result = self.main_skill_dps(
                 &base,
                 &sheet,
                 build,
@@ -1331,12 +1343,15 @@ impl<'a> Evaluator<'a> {
                 &skill_fold.combat_stats,
                 context,
             );
-            dps = d.0;
-            rate = Some(r);
-            dmg_breakdown = d.1;
-            energy_cost_per_sec = cost;
-            energy_cost_per_use = cost_per_use;
-            main_skill_cooldown = cooldown;
+            dps = result.dps;
+            rate = Some(result.rate);
+            dmg_breakdown = result.dmg_breakdown;
+            energy_cost_per_sec = result.energy_cost_per_sec;
+            energy_cost_per_use = result.energy_cost_per_use;
+            main_skill_cooldown = result.cooldown;
+            reset_chance = result.reset_chance;
+            cast_time = result.cast_time;
+            reset_chain_casts = result.reset_chain_casts;
         }
 
         let resists_ok = charsheet::CONSTRAINT_RESISTS
@@ -1356,6 +1371,9 @@ impl<'a> Evaluator<'a> {
             energy_cost_per_use,
             energy_reserved: self.toggle_reserved(build, &base),
             main_skill_cooldown,
+            reset_chance,
+            cast_time,
+            reset_chain_casts,
             active_skills: crate::skills::count_active_skills(build, self.trees),
             resists_ok,
         }
@@ -1375,7 +1393,7 @@ impl<'a> Evaluator<'a> {
         skill: &Skill,
         combat_stats: &[SparseStat],
         context: DpsContext<'_>,
-    ) -> ((f32, [f32; N_TYPES]), f32, f32, f32, f32) {
+    ) -> MainSkillDps {
         let mut scratch = Vec::new();
         self.main_skill_dps_inner(
             base,
@@ -1403,7 +1421,7 @@ impl<'a> Evaluator<'a> {
         combat_stats: &[SparseStat],
         context: DpsContext<'_>,
         skill_scratch: &mut Vec<f32>,
-    ) -> ((f32, [f32; N_TYPES]), f32, f32, f32, f32) {
+    ) -> MainSkillDps {
         let level = (build.skills.points.get(&skill.path).copied().unwrap_or(0)
             + self.gear_skill_bonus(build, &skill.path))
         .min(skill.ultimate)
@@ -1902,8 +1920,15 @@ impl<'a> Evaluator<'a> {
         };
         // "Chance for 100% cooldown reduction" passives (Ulzuin's Chosen)
         // reset the skill on cast, producing chains of consecutive casts.
-        // Expected casts per cooldown cycle = 1 / (1 - q); the extra casts
-        // also consume the per-use energy cost.
+        // The sustained rate uses the review's isolated model:
+        //   a = minimum time between consecutive casts (cast/animation time,
+        //       scaled by cast speed)
+        //   C = post-CDR cooldown measured from cast initiation
+        //   q = reset probability (per cast, capped as before at 0.95)
+        //   expected interval = q·a + (1-q)·max(C, a); rate = 1/interval.
+        // The expected reset-chain length 1/(1-q) is kept as a separate term:
+        // it is the number of extra casts per cooldown cycle and feeds the
+        // energy ledger together with the sustained rate.
         let mut reset_chance = 0.0;
         for (path, &pts) in &build.skills.points {
             if pts == 0 {
@@ -1935,20 +1960,30 @@ impl<'a> Evaluator<'a> {
                 reset_chance += chance;
             }
         }
-        let rate = if reset_chance > 0.0 {
+        let mut reset_chain_casts = 0.0;
+        let mut cast_time = 0.0;
+        let mut reset_rate = None;
+        let mut reset_q = 0.0;
+        if reset_chance > 0.0 {
             let q = reset_chance.min(95.0) / 100.0;
+            reset_q = q;
+            // The animation gates consecutive casts; cast speed shortens it.
+            cast_time = skill.cast_time_seconds * 100.0 / sheet.cast_speed_pct.max(1.0);
+            let (sustained, chain_casts) = reset_rate_terms(q, cooldown, cast_time);
+            reset_chain_casts = chain_casts;
+            reset_rate = Some(sustained);
             if crate::build::dbg_enabled() {
-                println!("DEBUG reset rate {rate} -> {} (q {q})", rate / (1.0 - q));
+                println!(
+                    "DEBUG reset rate {rate} -> sustained {sustained} (q {q} cast_time {cast_time} interval {}) reset-chain casts/cycle {chain_casts}",
+                    1.0 / sustained
+                );
             }
-            rate / (1.0 - q)
-        } else {
-            rate
-        };
+        }
+        let rate = reset_rate.unwrap_or(rate);
 
         // Outgoing crit roll: character OA against the target's DA, never the
         // character's own DA.
         let crit_mult = damage::crit_mult(sheet.oa, context.target.da, sheet.crit_damage_pct);
-        let dps = total * crit_mult * rate;
         let raw_energy_cost = stats
             .iter()
             .filter(|(i, _)| *i == r.mana_cost)
@@ -1982,13 +2017,17 @@ impl<'a> Evaluator<'a> {
                 * (1.0 - local_mana_cost_reduction.clamp(0.0, 100.0) / 100.0)
                 * (1.0 - global_mana_cost_reduction.clamp(0.0, 100.0) / 100.0)
         };
-        (
-            (dps, final_per_type),
-            energy_cost * rate,
+        MainSkillDps {
+            dps: total * crit_mult * rate,
+            dmg_breakdown: final_per_type,
+            energy_cost_per_sec: energy_cost * rate,
             rate,
             cooldown,
-            energy_cost,
-        )
+            energy_cost_per_use: energy_cost,
+            reset_chance: reset_q,
+            cast_time,
+            reset_chain_casts,
+        }
     }
 
     fn gear_conversions(&self, build: &Build, include_sets: bool) -> Vec<(u8, u8, f32)> {
@@ -2063,10 +2102,57 @@ fn skill_bonus_from_pairs(bonuses: &[(String, u8)], skill_path: &str) -> u8 {
         .fold(0u8, u8::saturating_add)
 }
 
+/// DPS-pipeline output for the main skill.
+///
+/// `rate` is the sustained cast rate; with a cooldown-reset passive it is the
+/// isolated reset model's rate (see the reset block in
+/// [`Evaluator::main_skill_dps_inner`]), and `reset_chance`, `cast_time`, and
+/// `reset_chain_casts` document the terms that produced it.
+pub struct MainSkillDps {
+    pub dps: f32,
+    pub dmg_breakdown: [f32; N_TYPES],
+    pub energy_cost_per_sec: f32,
+    /// Attacks per second used for the main skill (weapon base or unarmed).
+    pub rate: f32,
+    /// Effective main-skill cooldown after local and global deterministic
+    /// recharge reduction. Zero denotes a non-cooldown skill.
+    pub cooldown: f32,
+    /// Effective energy cost of one main-skill use after local and global
+    /// deterministic reductions.
+    pub energy_cost_per_use: f32,
+    /// Per-cast reset probability of cooldown-reset passives (0 when none
+    /// applies), capped at 0.95.
+    pub reset_chance: f32,
+    /// Cast/animation time in seconds gating consecutive casts (scaled by
+    /// cast speed); 0 when the skill record or animation data has none.
+    pub cast_time: f32,
+    /// Expected reset-chain casts per cooldown cycle, 1/(1-q) when a reset
+    /// passive applies (the extra casts consume energy); 0 otherwise.
+    pub reset_chain_casts: f32,
+}
+
+/// Isolated cooldown-reset rate model (expert review, M7):
+///
+/// - `a`: minimum time between consecutive casts (cast/animation time)
+/// - `C`: post-CDR cooldown measured from cast initiation
+/// - `q`: per-cast reset probability
+///
+/// The expected inter-cast interval is `q·a + (1-q)·max(C, a)` (a reset lets
+/// the next cast start when the current animation ends; otherwise the
+/// cooldown, or the animation when it is longer, gates the next cast), so the
+/// sustained rate is its reciprocal. The expected reset-chain length
+/// `1/(1-q)` is returned alongside: it is the number of casts a cooldown
+/// cycle produces and names the extra-cast energy term in the ledger.
+fn reset_rate_terms(q: f32, cooldown: f32, cast_time: f32) -> (f32, f32) {
+    let interval = q * cast_time + (1.0 - q) * cooldown.max(cast_time);
+    (interval.recip(), 1.0 / (1.0 - q))
+}
+
 pub struct BuildResult {
     pub sheet: Sheet,
     pub dps: f32,
     /// Attacks per second used for the main skill (weapon base or unarmed).
+    /// With a cooldown-reset passive this is the sustained reset rate.
     pub rate: f32,
     pub dmg_breakdown: [f32; N_TYPES],
     pub skill_points: u32,
@@ -2082,6 +2168,15 @@ pub struct BuildResult {
     /// Effective main-skill cooldown after local and global deterministic
     /// recharge reduction. Zero denotes a non-cooldown skill.
     pub main_skill_cooldown: f32,
+    /// Per-cast reset probability of cooldown-reset passives (0 when none
+    /// applies), capped at 0.95.
+    pub reset_chance: f32,
+    /// Cast/animation time in seconds gating consecutive casts (scaled by
+    /// cast speed); 0 when the skill record or animation data has none.
+    pub cast_time: f32,
+    /// Expected reset-chain casts per cooldown cycle, 1/(1-q) when a reset
+    /// passive applies (the extra casts consume energy); 0 otherwise.
+    pub reset_chain_casts: f32,
     /// Number of allocated active skills (press-to-cast and toggled) in the
     /// build, used by the `actives_range` constraint.
     pub active_skills: u16,
@@ -2122,16 +2217,32 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
             s.resists[t], s.max_resists[t], result.dmg_breakdown[t]
         );
     }
-    println!(
-        "DPS {:.0}  rate {:.3}/s  cooldown {:.3}s  energy_cost {:.1}/use ({:.1}/s)  skill pts {}  devotion pts {}",
-        result.dps,
-        result.rate,
-        result.main_skill_cooldown,
-        result.energy_cost_per_use,
-        result.energy_cost_per_sec,
-        result.skill_points,
-        result.devotion_points
-    );
+    if result.reset_chance > 0.0 {
+        println!(
+            "DPS {:.0}  sustained rate (reset approx) {:.3}/s  cast_time {:.3}s  reset_chance {:.2}  reset-chain casts/cycle {:.2}  cooldown {:.3}s  energy_cost {:.1}/use ({:.1}/s)  skill pts {}  devotion pts {}",
+            result.dps,
+            result.rate,
+            result.cast_time,
+            result.reset_chance,
+            result.reset_chain_casts,
+            result.main_skill_cooldown,
+            result.energy_cost_per_use,
+            result.energy_cost_per_sec,
+            result.skill_points,
+            result.devotion_points
+        );
+    } else {
+        println!(
+            "DPS {:.0}  rate {:.3}/s  cooldown {:.3}s  energy_cost {:.1}/use ({:.1}/s)  skill pts {}  devotion pts {}",
+            result.dps,
+            result.rate,
+            result.main_skill_cooldown,
+            result.energy_cost_per_use,
+            result.energy_cost_per_sec,
+            result.skill_points,
+            result.devotion_points
+        );
+    }
     // Energy budget: toggles reserve part of the pool; the rotation can burn
     // the rest (burst) before regen refills it (recovery). The verdicts here
     // use the model's default 14 s burst window and 50% recovery floor; the
@@ -2192,6 +2303,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         }
     }
@@ -2505,6 +2617,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         };
         let mut mastery = empty_skill();
@@ -2593,6 +2706,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         };
         let mut conditional = skill(conditional_path, "Skill_PassiveOnLifeBuffSelf", 100.0);
@@ -2657,6 +2771,7 @@ mod tests {
             pet_debuff: None,
             exclusive: true,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         };
         let mut trees = [
@@ -2719,7 +2834,6 @@ mod tests {
 
     #[test]
     fn active_skill_count_matches_press_toggle_and_replacer_types() {
-        let mut vocab = StatVocab::new();
         let skill = |path: &str, type_name: &str| Skill {
             path: path.to_string(),
             type_name: type_name.to_string(),
@@ -2735,6 +2849,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -2795,6 +2910,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         };
         let modifier = Skill {
@@ -2815,6 +2931,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -2862,9 +2979,12 @@ mod tests {
             .insert(Slot::Head, "modifier-helm".to_string());
         let with_bonus = score(&build);
 
-        assert_eq!(without_bonus.0.1[damage::LIGHTNING as usize], 10.0);
-        assert_eq!(with_bonus.0.1[damage::LIGHTNING as usize], 100.0);
-        assert!(with_bonus.0.0 > without_bonus.0.0);
+        assert_eq!(
+            without_bonus.dmg_breakdown[damage::LIGHTNING as usize],
+            10.0
+        );
+        assert_eq!(with_bonus.dmg_breakdown[damage::LIGHTNING as usize], 100.0);
+        assert!(with_bonus.dps > without_bonus.dps);
     }
 
     /// The skill-side pool terms (the game's `|base| + |base|*bonus/100`
@@ -2893,6 +3013,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         };
         let modifier = Skill {
@@ -2910,6 +3031,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -2931,7 +3053,7 @@ mod tests {
         let mut build = Build::default();
         build.skills.points.insert(main_path.to_string(), 1);
         build.skills.points.insert(modifier_path.to_string(), 1);
-        let ((dps, per_type), _, _, _, _) = ev.main_skill_dps(
+        let result = ev.main_skill_dps(
             &base,
             &sheet,
             &build,
@@ -2943,8 +3065,8 @@ mod tests {
             },
         );
         // 100 flat physical x (100% + 50% skill-side term) = 150.
-        assert_eq!(per_type[damage::PHYS as usize], 150.0);
-        assert!(dps > 0.0);
+        assert_eq!(result.dmg_breakdown[damage::PHYS as usize], 150.0);
+        assert!(result.dps > 0.0);
     }
 
     /// Percentage bonuses do NOT follow conversions: a transmuter's 100%
@@ -2978,6 +3100,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -2995,7 +3118,7 @@ mod tests {
         let sheet = Sheet::default();
         let mut build = Build::default();
         build.skills.points.insert(main_path.to_string(), 1);
-        let ((_, per_type), _, _, _, _) = ev.main_skill_dps(
+        let result = ev.main_skill_dps(
             &base,
             &sheet,
             &build,
@@ -3009,8 +3132,8 @@ mod tests {
         // 100 flat physical converts to lightning; the 50% physical term
         // does not follow it, so lightning gets 100 and the physical% is
         // inert against the empty physical pool.
-        assert_eq!(per_type[damage::LIGHTNING as usize], 100.0);
-        assert_eq!(per_type[damage::PHYS as usize], 0.0);
+        assert_eq!(result.dmg_breakdown[damage::LIGHTNING as usize], 100.0);
+        assert_eq!(result.dmg_breakdown[damage::PHYS as usize], 0.0);
     }
 
     /// Official order: base skill -> skill modifiers -> conversions ->
@@ -3046,6 +3169,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -3063,7 +3187,7 @@ mod tests {
         let sheet = Sheet::default();
         let mut build = Build::default();
         build.skills.points.insert(main_path.to_string(), 1);
-        let ((_, per_type), _, _, _, _) = ev.main_skill_dps(
+        let result = ev.main_skill_dps(
             &base,
             &sheet,
             &build,
@@ -3074,9 +3198,9 @@ mod tests {
                 include_set_bonuses: false,
             },
         );
-        assert_eq!(per_type[damage::PHYS as usize], 0.0);
+        assert_eq!(result.dmg_breakdown[damage::PHYS as usize], 0.0);
         assert_eq!(
-            per_type[damage::FIRE as usize],
+            result.dmg_breakdown[damage::FIRE as usize],
             400.0,
             "100 physical fully converted to fire gets only the +300% fire, \
              not the +100% physical (and not 200 from physical% alone)"
@@ -3107,6 +3231,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -3134,7 +3259,7 @@ mod tests {
         let mut build = Build::default();
         build.skills.points.insert(main_path.to_string(), 1);
         build.gear.items.insert(Slot::Head, "pct-helm".to_string());
-        let ((_, per_type), _, _, _, _) = ev.main_skill_dps(
+        let result = ev.main_skill_dps(
             &base,
             &sheet,
             &build,
@@ -3146,7 +3271,7 @@ mod tests {
             },
         );
         // The item modifier's +40% sits in the character pool only: 100 x 1.4.
-        assert_eq!(per_type[damage::LIGHTNING as usize], 140.0);
+        assert_eq!(result.dmg_breakdown[damage::LIGHTNING as usize], 140.0);
     }
 
     #[test]
@@ -3172,6 +3297,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -3231,8 +3357,14 @@ mod tests {
                 },
             )
         };
-        assert_eq!(score(main_path).0.1[damage::LIGHTNING as usize], 63.0);
-        assert_eq!(score(other_path).0.1[damage::LIGHTNING as usize], 0.0);
+        assert_eq!(
+            score(main_path).dmg_breakdown[damage::LIGHTNING as usize],
+            63.0
+        );
+        assert_eq!(
+            score(other_path).dmg_breakdown[damage::LIGHTNING as usize],
+            0.0
+        );
     }
 
     #[test]
@@ -3271,6 +3403,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         };
         let passive = Skill {
@@ -3291,6 +3424,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         };
         let trees = [
@@ -3397,6 +3531,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         };
         let toggle = skill(
@@ -3452,6 +3587,338 @@ mod tests {
         assert_eq!(ev.toggle_reserved(&build, &base), 0.0);
     }
 
+    /// Pure-formula checks for the isolated reset model:
+    /// expected interval = q·a + (1-q)·max(C, a), rate = 1/interval.
+    #[test]
+    fn reset_rate_formula_q0_reduces_to_cooldown_or_animation_floor() {
+        let cast_time = 0.5758;
+        // q = 0: no reset ever fires; the cooldown gates the rate, but never
+        // below the animation time.
+        let (rate, chain) = reset_rate_terms(0.0, 3.0, cast_time);
+        assert!((rate - 1.0 / 3.0).abs() < 1e-6);
+        assert!((chain - 1.0).abs() < 1e-6);
+        let (rate, _) = reset_rate_terms(0.0, 0.3, cast_time);
+        assert!((rate - 1.0 / cast_time).abs() < 1e-6, "animation floor");
+    }
+
+    #[test]
+    fn reset_rate_formula_q1_approaches_animation_rate() {
+        let cast_time = 0.5758;
+        // q = 1 would reset every cast; the capped q = 0.95 with a >= C still
+        // yields interval = a, so the rate is the animation rate.
+        let (rate, chain) = reset_rate_terms(0.95, 0.3, cast_time);
+        assert!((rate - 1.0 / cast_time).abs() < 1e-6);
+        assert!(((chain - 20.0) / 20.0).abs() < 1e-4);
+        // With C > a the interval is q·a + (1-q)·C and approaches a as q→1.
+        let (rate, _) = reset_rate_terms(0.95, 3.0, cast_time);
+        let interval = 0.95 * cast_time + 0.05 * 3.0;
+        assert!((rate - 1.0 / interval).abs() < 1e-6);
+    }
+
+    #[test]
+    fn reset_rate_formula_matches_hand_computed_fixture_numbers() {
+        // The honest fixture's Grenado numbers: q = 0.27, C = 2.4s (2.5s at
+        // 4% CDR), FastThrow animation 19 frames @ 30fps / speed 1.1 =
+        // 0.5758s at 100% cast speed; the fixture's 131% cast speed shortens
+        // a to 0.4395s, giving 1 / 1.8707 = 0.5346/s vs the old 1/(1-q)
+        // model's 0.5708/s.
+        let cast_time = 0.5758;
+        let (rate, chain) = reset_rate_terms(0.27, 2.4, cast_time);
+        let interval = 0.27 * cast_time + 0.73 * 2.4;
+        assert!((rate - 1.0 / interval).abs() < 1e-6);
+        assert!((rate - 0.5243).abs() < 1e-3);
+        assert!((chain - 1.3699).abs() < 1e-3);
+        let (scaled, _) = reset_rate_terms(0.27, 2.4, cast_time / 1.31);
+        assert!((scaled - 0.5346).abs() < 1e-3);
+    }
+
+    /// End-to-end evaluator check: a cooldown skill plus a reset passive
+    /// (Ulzuin's Chosen style) yields the isolated rate, the extra casts in
+    /// the ledger, and the energy cost scaled by the sustained rate.
+    #[test]
+    fn reset_passive_evaluates_to_isolated_sustained_rate() {
+        let mut vocab = StatVocab::new();
+        let cooldown_reduction = vocab.intern("skillCooldownReduction");
+        let chance = vocab.intern("skillCooldownReductionChance");
+        let cooldown = vocab.intern("skillCooldownTime");
+        let mana_cost = vocab.intern("skillManaCost");
+        let fire_min = vocab.intern("offensiveFireMin");
+        let fire_max = vocab.intern("offensiveFireMax");
+        let main_path = "skills/reset_main.dbr";
+        let passive_path = "skills/reset_passive.dbr";
+
+        let main = Skill {
+            path: main_path.to_string(),
+            type_name: "Skill_Targeted".to_string(),
+            name: "Reset main".to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![vec![
+                (fire_min, 100.0),
+                (fire_max, 100.0),
+                (cooldown, 3.0),
+                (mana_cost, 100.0),
+            ]],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.5758,
+            name_tag: None,
+        };
+        let passive = Skill {
+            path: passive_path.to_string(),
+            type_name: "Skill_Modifier".to_string(),
+            name: "Reset passive".to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![vec![(cooldown_reduction, 100.0), (chance, 27.0)]],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.0,
+            name_tag: None,
+        };
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![main, passive],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let items = empty_items();
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        build.main_skill = Some(main_path.to_string());
+        build.skills.points.insert(main_path.to_string(), 1);
+        build.skills.points.insert(passive_path.to_string(), 1);
+
+        let result = ev.evaluate(
+            &build,
+            Some(main_path),
+            &[0.0; N_TYPES],
+            &CharConfig::default(),
+        );
+
+        // C = 3.0s, q = 0.27, a = 0.5758s at 100% cast speed.
+        assert!((result.main_skill_cooldown - 3.0).abs() < 0.001);
+        assert!((result.reset_chance - 0.27).abs() < 0.001);
+        assert!((result.cast_time - 0.5758).abs() < 0.001);
+        assert!((result.reset_chain_casts - 1.0 / 0.73).abs() < 0.001);
+        let interval = 0.27 * 0.5758 + 0.73 * 3.0;
+        assert!((result.rate - 1.0 / interval).abs() < 0.001);
+        // Extra casts consume energy: per-use cost x sustained rate.
+        assert!((result.energy_cost_per_sec - 100.0 * result.rate).abs() < 0.001);
+    }
+
+    /// Cast speed shortens the animation, so a higher cast speed raises the
+    /// reset sustained rate.
+    #[test]
+    fn reset_rate_scales_with_cast_speed() {
+        let mut vocab = StatVocab::new();
+        let cooldown_reduction = vocab.intern("skillCooldownReduction");
+        let chance = vocab.intern("skillCooldownReductionChance");
+        let cast_speed = vocab.intern("characterSpellCastSpeedModifier");
+        let cooldown = vocab.intern("skillCooldownTime");
+        let fire_min = vocab.intern("offensiveFireMin");
+        let fire_max = vocab.intern("offensiveFireMax");
+        let main_path = "skills/reset_main2.dbr";
+        let passive_path = "skills/reset_passive2.dbr";
+        let haste_path = "skills/reset_haste.dbr";
+
+        let skill = |path: &str, name: &str, type_name: &str, stats: Vec<SparseStat>| Skill {
+            path: path.to_string(),
+            type_name: type_name.to_string(),
+            name: name.to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![stats],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: if type_name == "Skill_Targeted" {
+                0.5758
+            } else {
+                0.0
+            },
+            name_tag: None,
+        };
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![
+                    skill(
+                        main_path,
+                        "Reset main",
+                        "Skill_Targeted",
+                        vec![(fire_min, 100.0), (fire_max, 100.0), (cooldown, 2.4)],
+                    ),
+                    skill(
+                        passive_path,
+                        "Reset passive",
+                        "Skill_Modifier",
+                        vec![(cooldown_reduction, 100.0), (chance, 27.0)],
+                    ),
+                    skill(
+                        haste_path,
+                        "Haste",
+                        "Skill_Passive",
+                        vec![(cast_speed, 31.0)],
+                    ),
+                ],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let items = empty_items();
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        build.main_skill = Some(main_path.to_string());
+        build.skills.points.insert(main_path.to_string(), 1);
+        build.skills.points.insert(passive_path.to_string(), 1);
+        build.skills.points.insert(haste_path.to_string(), 1);
+
+        let result = ev.evaluate(
+            &build,
+            Some(main_path),
+            &[0.0; N_TYPES],
+            &CharConfig::default(),
+        );
+
+        // 31% cast speed: a = 0.5758 / 1.31 = 0.4395s, and with C = 2.4s at
+        // q = 0.27 the rate is 1 / 1.8707 = 0.5346/s — exactly the honest
+        // fixture's numbers.
+        assert!((result.sheet.cast_speed_pct - 131.0).abs() < 0.001);
+        assert!((result.cast_time - 0.5758 / 1.31).abs() < 0.001);
+        let interval = 0.27 * result.cast_time + 0.73 * 2.4;
+        assert!((result.rate - 1.0 / interval).abs() < 0.001);
+        assert!((result.rate - 0.5346).abs() < 0.0015);
+    }
+
+    /// Charge skills (Cadence/Savagery/Righteous Fervor) use the authored
+    /// charge time as the cast time.
+    #[test]
+    fn charge_time_is_used_as_cast_time() {
+        let mut vocab = StatVocab::new();
+        let cooldown_reduction = vocab.intern("skillCooldownReduction");
+        let chance = vocab.intern("skillCooldownReductionChance");
+        let cooldown = vocab.intern("skillCooldownTime");
+        let fire_min = vocab.intern("offensiveFireMin");
+        let fire_max = vocab.intern("offensiveFireMax");
+        let main_path = "skills/charge_main.dbr";
+        let passive_path = "skills/charge_passive.dbr";
+
+        let main = Skill {
+            path: main_path.to_string(),
+            type_name: "Skill_WeaponPool_BasicAttack".to_string(),
+            name: "Charge main".to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![vec![(fire_min, 100.0), (fire_max, 100.0), (cooldown, 1.0)]],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            // skillChargeTime = 0.35s (Cadence's authored charge time).
+            cast_time_seconds: 0.35,
+            name_tag: None,
+        };
+        let passive = Skill {
+            path: passive_path.to_string(),
+            type_name: "Skill_Modifier".to_string(),
+            name: "Charge passive".to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![vec![(cooldown_reduction, 100.0), (chance, 50.0)]],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.0,
+            name_tag: None,
+        };
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![main, passive],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let items = empty_items();
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        build.main_skill = Some(main_path.to_string());
+        build.skills.points.insert(main_path.to_string(), 1);
+        build.skills.points.insert(passive_path.to_string(), 1);
+
+        let result = ev.evaluate(
+            &build,
+            Some(main_path),
+            &[0.0; N_TYPES],
+            &CharConfig::default(),
+        );
+
+        // C = 1.0s < a = 0.35s? No: a = 0.35s < C, so interval = q·a +
+        // (1-q)·C with q = 0.5.
+        assert!((result.cast_time - 0.35).abs() < 0.001);
+        let interval = 0.5 * 0.35 + 0.5 * 1.0;
+        assert!((result.rate - 1.0 / interval).abs() < 0.001);
+    }
+
     /// Charge skills normalize per-use cost by the base cooldown (engine
     /// behavior at profile load): cost 100 / cooldown 2.5 = 40, unreduced,
     /// matching the fixture's Grenado tooltip. Non-charge skills keep the
@@ -3485,6 +3952,7 @@ mod tests {
             pet_debuff: None,
             exclusive: false,
             rr_freezebound: false,
+            cast_time_seconds: 0.0,
             name_tag: None,
         };
         let trees = [

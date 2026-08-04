@@ -1,3 +1,7 @@
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::path::Path;
+
 use lz4_flex::block;
 
 /// Maximum expansion ratio of the LZ4 block format: a single compressed byte
@@ -13,6 +17,8 @@ const LZ4_SLACK: u64 = 4096;
 const PART_ENTRY: usize = 12;
 /// Size in bytes of one table-of-contents entry.
 const TOC_ENTRY: usize = 44;
+/// Size in bytes of the ARC header.
+const HEADER_SIZE: usize = 28;
 
 #[derive(Debug, Clone)]
 pub struct ArcEntry {
@@ -33,14 +39,26 @@ fn u64_at(data: &[u8], p: usize) -> Option<u64> {
     Some(u64::from_le_bytes(data.get(p..p + 8)?.try_into().ok()?))
 }
 
+#[derive(Debug, Clone)]
 struct Toc {
     len_decomp: u32,
     num_parts: u32,
     index: u32,
 }
 
-/// Parse an ARC v3 archive (used for Text_EN.arc, Items.arc, ...).
-pub fn parse_arc(data: &[u8]) -> Result<ArcArchive, String> {
+#[derive(Debug, Clone, Default)]
+struct ArcIndexData {
+    /// File parts: {offset, len_comp, len_decomp} x rec_num.
+    parts: Vec<(u32, u32, u32)>,
+    /// File names, aligned with `tocs` (files without data have neither).
+    names: Vec<String>,
+    tocs: Vec<Toc>,
+}
+
+/// Parse the index region of an ARC v3 archive: the header, the parts table,
+/// the name table, and the table of contents. The region must start at the
+/// beginning of the archive file.
+fn parse_index(data: &[u8]) -> Result<ArcIndexData, String> {
     let header = |p: usize| u32_at(data, p).ok_or_else(|| "ARC header truncated".to_string());
     let _unknown = header(0)?;
     let version = header(4)?;
@@ -85,14 +103,6 @@ pub fn parse_arc(data: &[u8]) -> Result<ArcArchive, String> {
     if toc_end > data.len() {
         return Err("ARC TOC overruns file".into());
     }
-
-    // The whole archive may not reconstruct more than the LZ4 expansion limit
-    // applied to the input size: a hostile header must not be able to force
-    // unbounded memory via overlapping parts or inflated sizes.
-    let max_total = (data.len() as u64)
-        .saturating_mul(LZ4_MAX_RATIO)
-        .saturating_add(LZ4_SLACK);
-    let mut total_reconstructed: u64 = 0;
 
     // File parts: {offset, len_comp, len_decomp} x rec_num.
     let mut parts = Vec::with_capacity(rec_num);
@@ -157,81 +167,196 @@ pub fn parse_arc(data: &[u8]) -> Result<ArcArchive, String> {
         ));
     }
 
-    let mut entries = Vec::with_capacity(tocs.len());
-    for (name, toc) in names.iter().zip(tocs.iter()) {
-        let parts_start = toc.index as usize;
-        let parts_end = parts_start
-            .checked_add(toc.num_parts as usize)
-            .ok_or("ARC file {name}: parts index overflow")?;
-        if parts_end > parts.len() {
-            return Err(format!("ARC file {name}: parts index out of range"));
-        }
-        let file_parts = &parts[parts_start..parts_end];
+    Ok(ArcIndexData { parts, names, tocs })
+}
 
-        // The TOC's decompressed length must equal the sum of its parts'
-        // decompressed lengths, and no single compressed part may exceed the
-        // LZ4 expansion bound for its compressed size.
-        let mut declared = 0u64;
-        for &(_, pcomp, pdecomp) in file_parts {
-            let pdecomp = pdecomp as u64;
-            let pcomp = pcomp as u64;
-            if pcomp != pdecomp
-                && pdecomp
-                    > pcomp
-                        .saturating_mul(LZ4_MAX_RATIO)
-                        .saturating_add(LZ4_SLACK)
-            {
-                return Err(format!(
-                    "ARC file {name}: part expands beyond the {LZ4_MAX_RATIO}:1 LZ4 bound"
-                ));
-            }
-            declared = declared
-                .checked_add(pdecomp)
-                .ok_or("ARC file {name}: part sizes overflow")?;
-        }
-        if declared != toc.len_decomp as u64 {
+/// Decompress one named entry from parsed index tables.
+///
+/// `data` is the whole archive buffer for [`parse_arc`], or a lazily-read
+/// part for [`ArcIndex::get`].
+fn entry_bytes(
+    index: &ArcIndexData,
+    name: &str,
+    mut read_part: impl FnMut(u32, u32) -> Result<Vec<u8>, String>,
+) -> Result<Vec<u8>, String> {
+    let toc = index
+        .tocs
+        .get(
+            index
+                .names
+                .iter()
+                .position(|n| n == name)
+                .ok_or(format!("ARC file {name}: not in archive"))?,
+        )
+        .ok_or(format!("ARC file {name}: no TOC entry"))?;
+    let parts_start = toc.index as usize;
+    let parts_end = parts_start
+        .checked_add(toc.num_parts as usize)
+        .ok_or("ARC file {name}: parts index overflow")?;
+    if parts_end > index.parts.len() {
+        return Err(format!("ARC file {name}: parts index out of range"));
+    }
+    let file_parts = &index.parts[parts_start..parts_end];
+
+    // The TOC's decompressed length must equal the sum of its parts'
+    // decompressed lengths, and no single compressed part may exceed the
+    // LZ4 expansion bound for its compressed size.
+    let mut declared = 0u64;
+    for &(_, pcomp, pdecomp) in file_parts {
+        let pdecomp = pdecomp as u64;
+        let pcomp = pcomp as u64;
+        if pcomp != pdecomp
+            && pdecomp
+                > pcomp
+                    .saturating_mul(LZ4_MAX_RATIO)
+                    .saturating_add(LZ4_SLACK)
+        {
             return Err(format!(
-                "ARC file {name}: TOC size {} does not match its parts ({declared})",
-                toc.len_decomp
+                "ARC file {name}: part expands beyond the {LZ4_MAX_RATIO}:1 LZ4 bound"
             ));
         }
-        total_reconstructed = total_reconstructed
-            .checked_add(declared)
-            .ok_or("ARC total reconstructed size overflow")?;
-        if total_reconstructed > max_total {
-            return Err("ARC total reconstructed size exceeds the LZ4 expansion bound".into());
-        }
+        declared = declared
+            .checked_add(pdecomp)
+            .ok_or("ARC file {name}: part sizes overflow")?;
+    }
+    if declared != toc.len_decomp as u64 {
+        return Err(format!(
+            "ARC file {name}: TOC size {} does not match its parts ({declared})",
+            toc.len_decomp
+        ));
+    }
 
-        let mut out = Vec::with_capacity(toc.len_decomp as usize);
-        for &(poff, pcomp, pdecomp) in file_parts {
-            let start = poff as usize;
+    let mut out = Vec::with_capacity(toc.len_decomp as usize);
+    for &(poff, pcomp, pdecomp) in file_parts {
+        let chunk = read_part(poff, pcomp)?;
+        if chunk.len() != pcomp as usize {
+            return Err(format!("ARC file {name}: short part read"));
+        }
+        if pcomp == pdecomp {
+            out.extend_from_slice(&chunk);
+        } else {
+            let decoded = block::decompress(&chunk, pdecomp as usize)
+                .map_err(|e| format!("ARC file {name}: LZ4 decode failed: {e}"))?;
+            if decoded.len() != pdecomp as usize {
+                return Err(format!(
+                    "ARC file {name}: part decompressed to {} bytes, expected {pdecomp}",
+                    decoded.len()
+                ));
+            }
+            out.extend_from_slice(&decoded);
+        }
+    }
+    Ok(out)
+}
+
+/// Parse an ARC v3 archive (used for Text_EN.arc, Items.arc, ...).
+pub fn parse_arc(data: &[u8]) -> Result<ArcArchive, String> {
+    let index = parse_index(data)?;
+
+    // The whole archive may not reconstruct more than the LZ4 expansion limit
+    // applied to the input size: a hostile header must not be able to force
+    // unbounded memory via overlapping parts or inflated sizes.
+    let max_total = (data.len() as u64)
+        .saturating_mul(LZ4_MAX_RATIO)
+        .saturating_add(LZ4_SLACK);
+    let mut total_reconstructed: u64 = 0;
+
+    let mut entries = Vec::with_capacity(index.tocs.len());
+    for name in &index.names {
+        let data_out = entry_bytes(&index, name, |start, len_comp| {
+            let start = start as usize;
             let end = start
-                .checked_add(pcomp as usize)
+                .checked_add(len_comp as usize)
                 .ok_or("ARC part range overflow")?;
             if end > data.len() {
                 return Err(format!("ARC file {name}: part data out of bounds"));
             }
-            if pcomp == pdecomp {
-                out.extend_from_slice(&data[start..end]);
-            } else {
-                let chunk = block::decompress(&data[start..end], pdecomp as usize)
-                    .map_err(|e| format!("ARC file {name}: LZ4 decode failed: {e}"))?;
-                if chunk.len() != pdecomp as usize {
-                    return Err(format!(
-                        "ARC file {name}: part decompressed to {} bytes, expected {pdecomp}",
-                        chunk.len()
-                    ));
-                }
-                out.extend_from_slice(&chunk);
-            }
+            Ok(data[start..end].to_vec())
+        })?;
+        total_reconstructed = total_reconstructed
+            .checked_add(data_out.len() as u64)
+            .ok_or("ARC total reconstructed size overflow")?;
+        if total_reconstructed > max_total {
+            return Err("ARC total reconstructed size exceeds the LZ4 expansion bound".into());
         }
         entries.push(ArcEntry {
             name: name.clone(),
-            data: out,
+            data: data_out,
         });
     }
 
     Ok(ArcArchive { entries })
+}
+
+/// A lazy ARC v3 reader: only the index region (header, parts table, name
+/// table, TOC) is held in memory; entry payloads are seeked and decompressed
+/// on demand.
+///
+/// Used for large archives (e.g. Creatures.arc, ~460 MB) where materializing
+/// every entry at load time would waste memory for the handful of files the
+/// model needs (player cast animations).
+pub struct ArcIndex {
+    file: File,
+    index: ArcIndexData,
+}
+
+impl ArcIndex {
+    pub fn open(path: &Path) -> Result<ArcIndex, String> {
+        let mut file = File::open(path).map_err(|e| format!("opening {}: {e}", path.display()))?;
+        let len = file
+            .metadata()
+            .map_err(|e| format!("stat {}: {e}", path.display()))?
+            .len();
+
+        let mut header = [0u8; HEADER_SIZE];
+        file.read_exact(&mut header)
+            .map_err(|e| format!("reading {}: {e}", path.display()))?;
+        let num_files = u32_at(&header, 8).ok_or("ARC header truncated")? as usize;
+        let rec_size = u32_at(&header, 16).ok_or("ARC header truncated")? as usize;
+        let str_size = u32_at(&header, 20).ok_or("ARC header truncated")? as usize;
+        let rec_offset = u32_at(&header, 24).ok_or("ARC header truncated")? as usize;
+
+        let region_end = rec_offset
+            .checked_add(rec_size)
+            .and_then(|v| v.checked_add(str_size))
+            .and_then(|v| {
+                num_files
+                    .checked_mul(TOC_ENTRY)
+                    .and_then(|t| v.checked_add(t))
+            })
+            .ok_or("ARC index region size overflow")?;
+        if region_end as u64 > len {
+            return Err("ARC index region overruns file".into());
+        }
+
+        // Read the whole index region (header + parts table + names + TOC)
+        // from the start of the file and parse it exactly like `parse_arc`.
+        file.seek(SeekFrom::Start(0))
+            .map_err(|e| format!("reading {}: {e}", path.display()))?;
+        let mut region = vec![0u8; region_end];
+        file.read_exact(&mut region)
+            .map_err(|e| format!("reading {}: {e}", path.display()))?;
+        let index = parse_index(&region)?;
+        Ok(ArcIndex { file, index })
+    }
+
+    pub fn contains(&self, name: &str) -> bool {
+        self.index.names.iter().any(|n| n == name)
+    }
+
+    /// Decompress a named entry on demand.
+    pub fn get(&self, name: &str) -> Result<Vec<u8>, String> {
+        let mut file = &self.file;
+        entry_bytes(&self.index, name, |start, len_comp| {
+            let len_comp = len_comp as usize;
+            let mut chunk = vec![0u8; len_comp];
+            file.seek(SeekFrom::Start(start as u64))
+                .map_err(|e| format!("ARC seek: {e}"))?;
+            file.read_exact(&mut chunk)
+                .map_err(|e| format!("ARC read: {e}"))?;
+            Ok(chunk)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -315,6 +440,64 @@ mod tests {
         assert_eq!(parsed.entries[0].data, b"hello world");
         assert_eq!(parsed.entries[1].name, "file2");
         assert_eq!(parsed.entries[1].data, b"third payload");
+    }
+
+    fn write_temp_arc(payloads: &[&[u8]]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join("gdmm-arc-index-tests");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(format!("arc_{}.arc", std::process::id()));
+        std::fs::write(&path, build_arc(payloads)).unwrap();
+        path
+    }
+
+    #[test]
+    fn arc_index_reads_entries_on_demand() {
+        let path = write_temp_arc(&[b"hello world", b"", b"third payload"]);
+        let index = ArcIndex::open(&path).expect("valid ARC index parses");
+        assert!(index.contains("file0"));
+        assert!(index.contains("file2"));
+        assert!(!index.contains("file1"));
+        assert!(!index.contains("missing"));
+        assert_eq!(index.get("file0").unwrap(), b"hello world");
+        assert_eq!(index.get("file2").unwrap(), b"third payload");
+        let err = index.get("missing").expect_err("missing entry errors");
+        assert!(err.contains("not in archive"), "{err}");
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn arc_index_decompresses_compressed_parts() {
+        let payload = vec![0u8; 1 << 14];
+        let compressed = block::compress(&payload);
+        let mut arc = build_arc(&[b"x", &payload]);
+        let toc_start = 28 + 2 * PART_ENTRY + "file0\0file1\0".len();
+        let data_start = toc_start + 2 * TOC_ENTRY;
+        // Rewrite the second file's part as compressed bytes and adjust the
+        // TOC sizes, mirroring `parses_compressed_part` for two files.
+        let part = 28 + PART_ENTRY;
+        arc[part..part + 4].copy_from_slice(&(data_start as u32).to_le_bytes());
+        arc[part + 4..part + 8].copy_from_slice(&(compressed.len() as u32).to_le_bytes());
+        arc[part + 8..part + 12].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        arc[toc_start + TOC_ENTRY + 8..toc_start + TOC_ENTRY + 12]
+            .copy_from_slice(&(compressed.len() as u32).to_le_bytes());
+        arc[toc_start + TOC_ENTRY + 12..toc_start + TOC_ENTRY + 16]
+            .copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        arc.truncate(data_start);
+        arc.extend_from_slice(&compressed);
+
+        let path = std::env::temp_dir().join(format!("arc_comp_{}.arc", std::process::id()));
+        std::fs::write(&path, &arc).unwrap();
+        let index = ArcIndex::open(&path).expect("compressed ARC index parses");
+        assert_eq!(index.get("file1").unwrap(), payload);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn arc_index_rejects_truncated_file() {
+        let path = std::env::temp_dir().join(format!("arc_bad_{}.arc", std::process::id()));
+        std::fs::write(&path, [0u8; 10]).unwrap();
+        assert!(ArcIndex::open(&path).is_err());
+        std::fs::remove_file(&path).ok();
     }
 
     #[test]

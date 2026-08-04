@@ -2315,6 +2315,7 @@ mod tests {
         gd_model::store::Store {
             records: std::collections::HashMap::new(),
             tags,
+            anim_durations: std::collections::HashMap::new(),
             duplicate_paths: 0,
             parse_errors: 0,
             provenance: Default::default(),

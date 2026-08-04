@@ -415,6 +415,7 @@ mod tests {
         crate::store::Store {
             records: recs.into_iter().map(|r| (r.path.clone(), r)).collect(),
             tags: Default::default(),
+            anim_durations: Default::default(),
             duplicate_paths: 0,
             parse_errors: 0,
             provenance: Default::default(),

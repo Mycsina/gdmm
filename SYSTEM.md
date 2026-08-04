@@ -118,8 +118,16 @@ expert review, with the done items marked.
 7. Cast rate: skill cooldown after CDR; energy cost per use and per second.
    **Cooldown-reset passives** (Ulzuin's Chosen's "chance for 100% skill
    cooldown reduction"): skills with `skillCooldownReduction >= 100` and a
-   paired `skillCooldownReductionChance` contribute expected casts per
-   cycle = 1/(1-q) to the rate, with the extra casts consuming energy.
+   paired `skillCooldownReductionChance` get the review's isolated model —
+   `a` = minimum time between consecutive casts (the skill's cast/animation
+   time: authored `skillChargeTime`, else its named cast animation's
+   duration resolved through the player animation table, else the default
+   spell-cast animation; scaled by cast speed), `C` = post-CDR cooldown from
+   cast initiation, `q` = per-cast reset chance (capped 0.95), with
+   expected interval = `q·a + (1-q)·max(C, a)` and rate = 1/interval. The
+   reset-chain count 1/(1-q) is kept as a named ledger term (extra casts
+   consume energy). Energy cost per second = per-use cost × the sustained
+   rate.
 8. DPS = (per-hit damage) x crit multiplier x rate, summed over the
    post-conversion type breakdown.
 
@@ -201,7 +209,15 @@ transposition table, and multi-slot joint gear repair.
    stateful defensive events, not averages.
 2. **No rotation modeling.** A build is "the main skill at its cooldown
    rate" (plus the Ulzuin's Chosen reset). Buff durations, potions,
-   charges, and multi-skill rotations are not scored.
+   charges, and multi-skill rotations are not scored. The cooldown-reset
+   rate is the isolated model (`q·a + (1-q)·max(C, a)`); it ignores other
+   skills consuming the character's animation time (action occupancy) and
+   uses the unarmed animation set as the canonical player cast animations
+   (weapon-set-specific durations are a rotation-scheduler concern).
+   Cast-animation durations come from the `.anm` headers (frames/fps) in
+   `Creatures.arc` resolved through `records/creatures/pc/anm_malepc.dbr`;
+   when the animation data is unavailable the reset rate falls back to the
+   old 1/(1-q) behavior (`a = 0`).
 3. **Devotion beam cannot respec.** It only grows the set. Roadmap: search
    final layouts with add/remove moves (completed constellations support
    their own affinity after feeders are removed — official rule), then
@@ -223,8 +239,12 @@ transposition table, and multi-slot joint gear repair.
    alongside the version (M1: provenance block + data fingerprint).
 7. **No leveling path.** Endgame-only. Roadmap: verify a legal
    construction/respec path exists per final layout and emit one.
-8. **Energy reserve / toggles**: toggle costs are not modeled; only
-   main-skill per-use/per-sec costs.
+8. **Energy reserve / toggles**: toggles reserve part of the pool
+   (`characterManaLimitReserve` at effective level, summed over allocated
+   toggle-class skills; available = max − reserved, and a build whose
+   toggles reserve more than the pool is infeasible). Sustained cost is the
+   main-skill rotation cost; no per-second toggle upkeep exists in the data,
+   so toggles use reservation, not drain.
 9. **No boss mechanics**: CC, player debuff uptime, movement, AoE
    assumptions outside the model; the target is a static profile.
 10. **Attached-effect scaling**: effects (incl. RR) delivered through
@@ -252,10 +272,12 @@ transposition table, and multi-slot joint gear repair.
   normalization with their reasons. Fields that are neither consumed by the
   evaluation nor listed as deliberately ignored are a warning per field in
   release mode and a test failure in development builds.
-- 168 unit tests pass (constraints, affix legality, exclusives, actives
-  classifier, RR categories + freeze gating, conversion-order fixture,
-  Ulzuin's reset, soft overcap, validator, provenance hashing/version
-  detection, field-coverage classification).
+- 187 unit tests pass (constraints, affix legality, exclusives, actives
+  classifier, toggle reserve, RR categories + freeze gating,
+  conversion-order fixture, Ulzuin's reset-rate model, soft overcap,
+  validator, provenance hashing/version detection, field-coverage
+  classification; the reset-model tests cover q=0 → 1/max(C,a), q→1 → 1/a,
+  cast-speed scaling, and the honest fixture numbers).
 - Roadmap validation: restricted known-optimum instances (one mastery, ten
   skills, no gear; four slots x twenty candidates; one devotion region;
   no procs/conversion; then add interactions), 30-seed variance,
