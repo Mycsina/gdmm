@@ -23,6 +23,9 @@ enum Command {
     Census,
     /// Build the typed model (class trees, items, devotions) and report.
     Index,
+    /// Data provenance + schema-coverage report: skill-template support,
+    /// stat-field support, and failed-normalization records.
+    Coverage,
     /// Evaluate a demo build end-to-end (validation harness).
     Check,
     /// Reproduce a user-described character for validation against the
@@ -194,6 +197,154 @@ fn resolve_game_dir(cli: Option<PathBuf>) -> Result<PathBuf> {
         .ok_or_else(|| anyhow::anyhow!("could not auto-discover Grim Dawn; pass --game-dir"))
 }
 
+/// The typed model: the loaded store, the stat vocabulary, and the three
+/// model databases (class trees, items, devotions).
+struct LoadedModel {
+    store: gd_model::store::Store,
+    vocab: gd_model::vocab::StatVocab,
+    trees: Vec<gd_model::skills::ClassTree>,
+    items: gd_model::items::ItemDb,
+    devotions: gd_model::devotions::DevotionDb,
+}
+
+/// Load the store, hash it (provenance block), and build the typed model.
+///
+/// Unknown fields — fields on model-visited records that the evaluation does
+/// not consume and that are not listed as deliberately ignored — are a
+/// warning per record path + field name in release mode and a hard failure
+/// in development builds.
+fn load_model(game_dir: &Path) -> Result<LoadedModel> {
+    let t = std::time::Instant::now();
+    let store = gd_model::store::load_model_store(game_dir)?;
+    print!("{}", store.provenance.render());
+    let mut vocab = gd_model::vocab::StatVocab::new();
+    let trees = gd_model::skills::class_trees(&store, &mut vocab);
+    let items = gd_model::items::build_item_db(&store, &mut vocab);
+    let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
+    println!(
+        "model built in {:.1}s (vocab {})",
+        t.elapsed().as_secs_f64(),
+        vocab.len()
+    );
+    #[cfg(debug_assertions)]
+    gd_model::audit::reject_unknown(&store).map_err(anyhow::Error::msg)?;
+    #[cfg(not(debug_assertions))]
+    warn_unknown_fields(&store);
+    Ok(LoadedModel {
+        store,
+        vocab,
+        trees,
+        items,
+        devotions,
+    })
+}
+
+/// Release-mode unknown-field warnings: one line per unique field with its
+/// record count and example paths. The full per-record enumeration is
+/// available from the `coverage` command.
+#[cfg(not(debug_assertions))]
+fn warn_unknown_fields(store: &gd_model::store::Store) {
+    let audit = gd_model::audit::audit_fields(store);
+    let mut warned = 0usize;
+    for (field, (support, records, _template)) in &audit.fields {
+        if *support != gd_data::coverage::FieldSupport::Unsupported {
+            continue;
+        }
+        warned += 1;
+        if warned > 100 {
+            continue;
+        }
+        eprintln!(
+            "warning: unknown field {field} on {records} records, e.g. [{}]",
+            audit
+                .unknown_records
+                .iter()
+                .filter(|(_, f)| f == field)
+                .take(3)
+                .map(|(path, _)| path.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    if warned > 100 {
+        eprintln!(
+            "warning: ... and {} more unknown fields (see `gdmm coverage`)",
+            warned - 100
+        );
+    }
+}
+
+/// Data provenance + schema coverage: skill-template support per template,
+/// stat-field support per field, and records that failed normalization.
+fn coverage(game_dir: &Path) -> Result<()> {
+    let model = load_model(game_dir)?;
+    let audit = gd_model::audit::audit_fields(&model.store);
+
+    println!("\n== skill template coverage ==");
+    let mut templates: Vec<(&String, &usize)> = model
+        .store
+        .provenance
+        .records_by_template
+        .iter()
+        .filter(|(t, _)| t.starts_with("Skill"))
+        .collect();
+    templates.sort();
+    let mut status_counts = [0usize; 4];
+    for (template, count) in &templates {
+        let support = gd_model::audit::skill_template_support(template);
+        status_counts[support as usize] += 1;
+        println!("  {:<40} {:>6}  {}", template, count, support.label());
+    }
+    let (s, p, pa, u) = (
+        status_counts[0],
+        status_counts[1],
+        status_counts[2],
+        status_counts[3],
+    );
+    println!(
+        "  --- {} templates: {s} supported, {p} parsed-eval-unsupported, {pa} partial, {u} unsupported",
+        templates.len()
+    );
+
+    println!("\n== stat field coverage ==");
+    let mut supported = 0usize;
+    let mut ignored = 0usize;
+    let mut unsupported = 0usize;
+    for (field, (support, records, template)) in &audit.fields {
+        match support {
+            gd_data::coverage::FieldSupport::Supported => supported += 1,
+            gd_data::coverage::FieldSupport::Ignored => ignored += 1,
+            gd_data::coverage::FieldSupport::Unsupported => unsupported += 1,
+        }
+        println!(
+            "  {:<48} {:>11}  {:>6} records, e.g. {}",
+            field,
+            support.label(),
+            records,
+            template
+        );
+    }
+    println!("  --- {supported} supported, {ignored} ignored, {unsupported} unsupported");
+
+    println!("\n== per-template field summary ==");
+    for (template, summary) in &audit.templates {
+        println!(
+            "  {:<40} {:>6} records  {} supported / {} ignored / {} unsupported",
+            template, summary.records, summary.supported, summary.ignored, summary.unsupported
+        );
+    }
+
+    println!("\n== failed normalization ==");
+    if model.store.provenance.parse_errors.is_empty() {
+        println!("  none");
+    } else {
+        for e in &model.store.provenance.parse_errors {
+            println!("  {e}");
+        }
+    }
+    Ok(())
+}
+
 fn census(game_dir: &Path) -> Result<()> {
     let arz_files = [
         ("root", game_dir.join("database/database.arz")),
@@ -208,6 +359,7 @@ fn census(game_dir: &Path) -> Result<()> {
         ("gdx3", game_dir.join("gdx3/resources/Text_EN.arc")),
     ];
 
+    let mut provenance = gd_data::provenance::collect(game_dir, &arz_files, &text_arcs);
     let mut vocab: HashMap<String, u32> = HashMap::new();
     let mut total_records = 0usize;
     let mut total_errors = 0usize;
@@ -236,9 +388,9 @@ fn census(game_dir: &Path) -> Result<()> {
             }
         }
         let mut types: Vec<_> = by_type.into_iter().collect();
-        types.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
+        types.sort_by_key(|(name, count)| (std::cmp::Reverse(*count), name.to_string()));
         let mut prefixes: Vec<_> = by_prefix.into_iter().collect();
-        prefixes.sort_by_key(|(_, c)| std::cmp::Reverse(*c));
+        prefixes.sort_by_key(|(name, count)| (std::cmp::Reverse(*count), name.to_string()));
 
         println!(
             "{tag:6}: {} records, {} strings, {:.1} MB uncompressed, parsed in {:.1}s{}",
@@ -265,6 +417,13 @@ fn census(game_dir: &Path) -> Result<()> {
         for e in db.stats.errors.iter().take(5) {
             println!("      warn: {e}");
         }
+        for r in &db.records {
+            *provenance
+                .records_by_template
+                .entry(r.type_name.clone())
+                .or_default() += 1;
+        }
+        provenance.parse_errors.extend(db.stats.errors.clone());
     }
 
     println!("\n== localization ==");
@@ -304,6 +463,8 @@ fn census(game_dir: &Path) -> Result<()> {
     if total_errors > 0 {
         println!("parse errors: {total_errors}");
     }
+    provenance.total_records = total_records;
+    print!("\n{}", provenance.render());
     Ok(())
 }
 
@@ -316,6 +477,7 @@ fn main() -> Result<()> {
         Command::Index => {
             let t = std::time::Instant::now();
             let store = gd_model::store::load_store(&game_dir)?;
+            print!("{}", store.provenance.render());
             let report = gd_model::census::report(&store);
             println!("model built in {:.1}s", t.elapsed().as_secs_f64());
             print!("{report}");
@@ -326,6 +488,7 @@ fn main() -> Result<()> {
             }
             println!("{} problems", problems.len());
         }
+        Command::Coverage => coverage(&game_dir)?,
         Command::Check => check(&game_dir)?,
         Command::Validate => validate(&game_dir)?,
         Command::Build { spec } => build_from_spec(&game_dir, &spec)?,
@@ -667,12 +830,13 @@ fn search(
         enemy_freeze_eligible,
     )?;
 
-    let _t = std::time::Instant::now();
-    let store = gd_model::store::load_model_store(game_dir)?;
-    let mut vocab = gd_model::vocab::StatVocab::new();
-    let trees = gd_model::skills::class_trees(&store, &mut vocab);
-    let items = gd_model::items::build_item_db(&store, &mut vocab);
-    let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
+    let LoadedModel {
+        store,
+        vocab,
+        trees,
+        items,
+        devotions,
+    } = load_model(game_dir)?;
     let c1 = parse_class(&store, class1)?;
     let c2 = parse_class(&store, class2)?;
     if c1 == c2 {
@@ -1070,6 +1234,7 @@ fn resolve(
     use gd_data::record::FieldValue;
 
     let store = gd_model::store::load_store(game_dir)?;
+    print!("{}", store.provenance.render());
     let q = query.to_ascii_lowercase();
     let mut by_field: std::collections::BTreeMap<String, Vec<(String, String)>> =
         Default::default();
@@ -1175,11 +1340,13 @@ fn tooltip(
     if !aps.is_finite() || aps <= 0.0 {
         bail!("APS must be a positive finite number (got {aps})");
     }
-    let store = gd_model::store::load_model_store(game_dir)?;
-    let mut vocab = gd_model::vocab::StatVocab::new();
-    let trees = gd_model::skills::class_trees(&store, &mut vocab);
-    let items = gd_model::items::build_item_db(&store, &mut vocab);
-    let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
+    let LoadedModel {
+        store,
+        vocab,
+        trees,
+        items,
+        devotions,
+    } = load_model(game_dir)?;
     let c1 = parse_class(&store, class1)?;
     let c2 = parse_class(&store, class2)?;
     if c1 == c2 {
@@ -1375,11 +1542,13 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
         .with_context(|| format!("bad build spec {}", spec_path.display()))?;
     let difficulty = build_spec_difficulty(&spec)?;
 
-    let store = gd_model::store::load_model_store(game_dir)?;
-    let mut vocab = gd_model::vocab::StatVocab::new();
-    let mut trees = gd_model::skills::class_trees(&store, &mut vocab);
-    let items = gd_model::items::build_item_db(&store, &mut vocab);
-    let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
+    let LoadedModel {
+        store,
+        mut vocab,
+        mut trees,
+        items,
+        devotions,
+    } = load_model(game_dir)?;
 
     let [c1, c2] = parse_classes(&spec, &store)?;
     let mastery = parse_mastery(&spec)?;
@@ -1855,13 +2024,14 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
 /// no skills, no devotions, no attributes, no gear.
 fn validate(game_dir: &std::path::Path) -> Result<()> {
     let t = std::time::Instant::now();
-    let store = gd_model::store::load_model_store(game_dir)?;
-    let mut vocab = gd_model::vocab::StatVocab::new();
-    let trees = gd_model::skills::class_trees(&store, &mut vocab);
-    let items = gd_model::items::build_item_db(&store, &mut vocab);
-    let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
-    drop(store);
-    println!("model built in {:.1}s", t.elapsed().as_secs_f64());
+    let LoadedModel {
+        store: _,
+        vocab,
+        trees,
+        items,
+        devotions,
+    } = load_model(game_dir)?;
+    println!("model loaded in {:.1}s", t.elapsed().as_secs_f64());
 
     let build = gd_model::build::Build {
         level: 100,
@@ -1926,14 +2096,15 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
 
 fn check(game_dir: &std::path::Path) -> Result<()> {
     let t = std::time::Instant::now();
-    let store = gd_model::store::load_model_store(game_dir)?;
-    let mut vocab = gd_model::vocab::StatVocab::new();
-    let trees = gd_model::skills::class_trees(&store, &mut vocab);
-    let items = gd_model::items::build_item_db(&store, &mut vocab);
-    let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
-    drop(store);
+    let LoadedModel {
+        store: _,
+        vocab,
+        trees,
+        items,
+        devotions,
+    } = load_model(game_dir)?;
     println!(
-        "model built in {:.1}s (vocab {})",
+        "model loaded in {:.1}s (vocab {})",
         t.elapsed().as_secs_f64(),
         vocab.len()
     );
@@ -2050,6 +2221,7 @@ mod tests {
             tags,
             duplicate_paths: 0,
             parse_errors: 0,
+            provenance: Default::default(),
         }
     }
 

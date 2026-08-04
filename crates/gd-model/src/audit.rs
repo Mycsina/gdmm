@@ -1,0 +1,518 @@
+//! Schema coverage: which fields and skill templates the typed model
+//! consumes, and the development-mode rejection of unknown fields.
+//!
+//! Unknown fields are fields present on model-visited records that are
+//! neither consumed by the evaluation (stat or metadata read) nor listed as
+//! deliberately ignored. Per the review principle they are a warning in
+//! release mode and a test failure in development builds.
+
+use std::collections::BTreeSet;
+
+use crate::damage;
+use crate::store::Store;
+use gd_data::coverage::FieldAudit;
+use gd_data::record::Record;
+
+/// Field names the evaluation consumes directly (sheet + damage pipeline +
+/// resistance reduction), mirroring `build_index` and `sheet_refs`.
+pub fn eval_read_set() -> BTreeSet<String> {
+    let mut read = BTreeSet::new();
+    let mut add = |n: &str| {
+        read.insert(n.to_string());
+    };
+    for t in 0..damage::N_TYPES {
+        let tn = damage::field_name(t as u8);
+        for base in [
+            format!("offensive{tn}"),
+            format!("offensive{tn}Min"),
+            format!("offensive{tn}Max"),
+            format!("offensive{tn}Modifier"),
+            format!("offensive{tn}ReductionPercent"),
+            format!("offensive{tn}ResistanceReductionPercent"),
+            format!("offensive{tn}ResistanceReductionAbsolute"),
+            format!("defensive{tn}"),
+            format!("defensive{tn}Modifier"),
+            format!("defensive{tn}MaxResist"),
+        ] {
+            add(&base);
+        }
+    }
+    // Grouped RR variants (strongest-only and stacking families).
+    for suff in [
+        "ReductionPercent",
+        "ResistanceReductionPercent",
+        "ResistanceReductionAbsolute",
+    ] {
+        for base in [
+            "offensiveElemental",
+            "offensivePhysical",
+            "offensiveTotalResistance",
+            "offensiveTotal",
+        ] {
+            add(&format!("{base}{suff}"));
+        }
+    }
+    // StatRefs scalars.
+    for n in [
+        "offensiveDamageMultModifier",
+        "offensiveTotalDamageModifier",
+        "offensiveCritDamageModifier",
+        "characterAttackSpeedModifier",
+        "characterTotalSpeedModifier",
+        "characterSpellCastSpeedModifier",
+        "weaponDamagePct",
+        "weaponDamageMultiplier",
+        "2hWeaponDamageFactor",
+        "skillCooldownTime",
+        "skillCooldownReduction",
+        "skillCooldownReductionModifier",
+        "skillManaCost",
+        "skillManaCostReduction",
+        "skillManaCostReductionModifier",
+        "defensiveProtection",
+        "defensiveProtectionModifier",
+        "defensiveBonusProtection",
+        "defensiveAbsorption",
+        "defensiveAbsorptionModifier",
+        "defensiveAllMaxResist",
+        "offensiveElementalModifier",
+        "__petRrElemental",
+        "__petRrAll",
+    ] {
+        add(n);
+    }
+    // Addon slot-applicability flags read by the item db builder.
+    for flag in crate::items::SLOT_FLAGS {
+        add(flag);
+    }
+    // Sheet fields (charsheet::sheet_refs).
+    for n in [
+        "characterStrength",
+        "characterStrengthModifier",
+        "characterDexterity",
+        "characterDexterityModifier",
+        "characterIntelligence",
+        "characterIntelligenceModifier",
+        "characterLife",
+        "characterLifeModifier",
+        "characterLifeRegen",
+        "characterLifeRegenModifier",
+        "characterMana",
+        "characterManaModifier",
+        "characterManaRegen",
+        "characterManaRegenModifier",
+        "characterOffensiveAbility",
+        "characterOffensiveAbilityModifier",
+        "characterDefensiveAbility",
+        "characterDefensiveAbilityModifier",
+        "characterAttackSpeed",
+        "characterAttackSpeedMaxModifier",
+        "characterSpellCastSpeedMaxModifier",
+        "characterRunSpeedModifier",
+        "characterRunSpeedMaxModifier",
+        "defensiveElementalResistance",
+        "defensiveAllResistance",
+    ] {
+        add(n);
+    }
+    read
+}
+
+/// Is this record one the typed model's extraction actually visits (the
+/// skill, item, and devotion families it parses)? Monster and FX records are
+/// excluded: fields on records the model never parses are a template-coverage
+/// matter, not a parser-field gap.
+fn model_visited(rec: &Record) -> bool {
+    let t = rec.type_name.as_str();
+    if crate::items::is_gear_type(t)
+        || matches!(
+            t,
+            "ItemEnchantment" | "ItemRelic" | "LootRandomizer" | "LootRandomizerTable" | "ItemSet"
+        )
+    {
+        return true;
+    }
+    rec.path.starts_with("records/skills/playerclass")
+        || rec.path.starts_with("records/skills/itemskills")
+        || rec.path.starts_with("records/skills/componentskills")
+        || rec.path.starts_with("records/skills/classskills")
+        || rec.path.starts_with("records/skills/devotion")
+        || rec.path.starts_with("records/ui/skills/devotion")
+}
+
+/// Audit the fields of every model-visited record.
+pub fn audit_fields(store: &Store) -> FieldAudit {
+    let read = eval_read_set();
+    gd_data::coverage::audit(
+        store.records.values().filter(|r| model_visited(r)),
+        |name| read.contains(name),
+    )
+}
+
+/// Unknown fields as (record path, field name), sorted.
+pub fn unknown_fields(store: &Store) -> Vec<(String, String)> {
+    audit_fields(store).unknown_records
+}
+
+/// Development-mode rejection: any unknown field on a model-visited record
+/// fails. Release mode logs a warning per record path + field name instead.
+pub fn reject_unknown(store: &Store) -> Result<(), String> {
+    let unknown = unknown_fields(store);
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let mut out = String::from("unknown fields not consumed by the model:\n");
+    for (path, field) in unknown.iter().take(50) {
+        out.push_str(&format!("  {path}: {field}\n"));
+    }
+    if unknown.len() > 50 {
+        out.push_str(&format!("  ... and {} more\n", unknown.len() - 50));
+    }
+    Err(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkillSupport {
+    /// The template's mechanic is represented in the model's evaluation.
+    Supported,
+    /// Records of this template are parsed into the typed model when reached,
+    /// but their game mechanic is not represented in evaluation.
+    ParsedEvalUnsupported,
+    /// The mechanic is partially represented (e.g. always-on stats folded,
+    /// proc/channel/pet parts not).
+    Partial,
+    /// Not parsed for evaluation at all.
+    Unsupported,
+}
+
+impl SkillSupport {
+    pub fn label(self) -> &'static str {
+        match self {
+            SkillSupport::Supported => "supported",
+            SkillSupport::ParsedEvalUnsupported => "parsed, evaluation unsupported",
+            SkillSupport::Partial => "partial",
+            SkillSupport::Unsupported => "unsupported",
+        }
+    }
+}
+
+/// Ordered skill-template classification. The first prefix match wins; a
+/// template matching no rule is `unsupported`, so a new template introduced
+/// by a game patch surfaces in the coverage report instead of being silently
+/// classified.
+const SKILL_RULES: &[(SkillSupport, &[&str])] = &[
+    // Channeling variants are excluded before the generic attack-spell rule.
+    (
+        SkillSupport::ParsedEvalUnsupported,
+        &[
+            "Skill_AttackSpellBeam",
+            "Skill_AttackSpellDrain",
+            "SkillChanneled",
+            "Skill_Channeler",
+        ],
+    ),
+    (
+        SkillSupport::Partial,
+        &[
+            "Skill_AttackProjectileSpawnPet",
+            "Skill_AttackRadiusLightningSpawnPet",
+            "Skill_AttackSpellChaosSpawnPet",
+        ],
+    ),
+    // Pets: spawn/pet damage is not modeled. TargetedSpawnPet's pet debuff
+    // RR is extracted, so it is partial rather than fully unsupported. Must
+    // precede the generic `Skill_Targeted` rule.
+    (SkillSupport::Partial, &["Skill_TargetedSpawnPet"]),
+    (
+        SkillSupport::Supported,
+        &[
+            "Skill_AttackProjectile",
+            "Skill_AttackRadius",
+            "Skill_AttackWave",
+            "Skill_AttackWeapon",
+            "Skill_AttackLine",
+            "Skill_AttackChain",
+            "Skill_AttackPattern",
+            "Skill_AttackBuff",
+            "Skill_AttackSpell",
+            "Skill_MeleeAttack",
+            "Skill_Targeted",
+            "Skill_DispelMagic",
+            "Skill_AttackInherent",
+        ],
+    ),
+    (
+        SkillSupport::Supported,
+        &["Skill_WeaponPool_BasicAttack", "Skill_WeaponPool_Default"],
+    ),
+    (SkillSupport::Partial, &["Skill_WeaponPool"]),
+    // WPS: parsed, but weapon-pool distribution is not modeled.
+    (SkillSupport::ParsedEvalUnsupported, &["Skill_WPAttack"]),
+    (
+        SkillSupport::ParsedEvalUnsupported,
+        &[
+            "Skill_SpawnPet",
+            "Skill_PetAttack",
+            "Skill_SpawnMiniPet",
+            "Skill_SpawnQuestPet",
+            "Skill_SpawnMegalesiosSpirit",
+        ],
+    ),
+    // Secondary/pet-modifier skills fire from another skill or a pet.
+    (
+        SkillSupport::ParsedEvalUnsupported,
+        &["Skill_Secondary", "SkillSecondary"],
+    ),
+    // Procs: always-on parts fold into the sheet; expected uptime is not
+    // modeled.
+    (
+        SkillSupport::Partial,
+        &[
+            "Skill_OnHit",
+            "Skill_PassiveOnHit",
+            "Skill_PassiveOnLife",
+            "Skill_PassiveOnCrit",
+            "Skill_OnDeath",
+        ],
+    ),
+    // Buffs, toggles, passives, and their implementation records fold into
+    // the character sheet.
+    (
+        SkillSupport::Supported,
+        &["Skill_Buff", "Skill_Passive", "SkillBuff", "Skill_Disguise"],
+    ),
+    (
+        SkillSupport::Supported,
+        &[
+            "Skill_Modifier",
+            "Skill_ProjectileModifier",
+            "Skill_MeleeModifierRadius",
+            "Skill_Transmuter",
+            "Skill_ProjectileTransmuter",
+            "Skill_Mastery",
+            "SkillTree",
+        ],
+    ),
+    (
+        SkillSupport::ParsedEvalUnsupported,
+        &[
+            "Skill_RefreshCooldown",
+            "Skill_Shapeshift",
+            "Skill_ChargePotion",
+            "Skill_PotionContainer",
+            "Skill_PotionModifier",
+            "Skill_AttackPathCharge",
+        ],
+    ),
+];
+
+/// Classify a skill template (type_name) by the ordered rule table.
+pub fn skill_template_support(type_name: &str) -> SkillSupport {
+    for (support, prefixes) in SKILL_RULES {
+        if prefixes.iter().any(|p| type_name.starts_with(p)) {
+            return *support;
+        }
+    }
+    SkillSupport::Unsupported
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn skill_templates_classify_by_the_rule_table() {
+        for (template, expected) in [
+            ("Skill_AttackProjectile", SkillSupport::Supported),
+            ("Skill_AttackProjectileBurst", SkillSupport::Supported),
+            ("Skill_AttackSpell", SkillSupport::Supported),
+            ("Skill_AttackWeapon", SkillSupport::Supported),
+            ("Skill_AttackWeaponCharge", SkillSupport::Supported),
+            ("Skill_Targeted", SkillSupport::Supported),
+            ("Skill_DispelMagic", SkillSupport::Supported),
+            ("Skill_BuffRadiusToggled", SkillSupport::Supported),
+            ("Skill_BuffSelfDuration", SkillSupport::Supported),
+            ("SkillBuff_Passive", SkillSupport::Supported),
+            ("SkillBuff_DebufFreeze", SkillSupport::Supported),
+            ("Skill_Passive", SkillSupport::Supported),
+            ("Skill_Modifier", SkillSupport::Supported),
+            ("Skill_Transmuter", SkillSupport::Supported),
+            ("Skill_ProjectileTransmuter", SkillSupport::Supported),
+            ("Skill_Mastery", SkillSupport::Supported),
+            ("SkillTree", SkillSupport::Supported),
+            ("Skill_WeaponPool_BasicAttack", SkillSupport::Supported),
+            // WPS family, including the v1.3.0.x additions.
+            ("Skill_WPAttack", SkillSupport::ParsedEvalUnsupported),
+            ("Skill_WPAttack_Radius", SkillSupport::ParsedEvalUnsupported),
+            (
+                "Skill_WPAttack_BasicAttack",
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            (
+                "Skill_WPAttack_AttackWave",
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            (
+                "Skill_WPAttack_RadialCrit",
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            // Channeling.
+            ("Skill_Channeler", SkillSupport::ParsedEvalUnsupported),
+            ("SkillChanneled", SkillSupport::ParsedEvalUnsupported),
+            ("Skill_AttackSpellBeam", SkillSupport::ParsedEvalUnsupported),
+            (
+                "Skill_AttackSpellDrain",
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            // Pets.
+            ("Skill_PetAttack", SkillSupport::ParsedEvalUnsupported),
+            ("Skill_SpawnPet", SkillSupport::ParsedEvalUnsupported),
+            ("Skill_TargetedSpawnPet", SkillSupport::Partial),
+            // Charge mechanics are evaluated as generic weapon skills.
+            ("Skill_WeaponPool_ChargedFinale", SkillSupport::Partial),
+            ("Skill_WeaponPool_ChargedScaling", SkillSupport::Partial),
+            // Procs.
+            ("Skill_OnHitAttackRadius", SkillSupport::Partial),
+            ("Skill_PassiveOnLifeBuffSelf", SkillSupport::Partial),
+            ("Skill_OnHit", SkillSupport::Partial),
+            // Everything else is unsupported.
+            ("Skill_MonsterGenerator", SkillSupport::Unsupported),
+            ("Skill_TurretFireControl", SkillSupport::Unsupported),
+            ("Skill_Evade", SkillSupport::Unsupported),
+            ("Skill_Move", SkillSupport::Unsupported),
+            ("Skill_Kick", SkillSupport::Unsupported),
+            ("Skill_CharonGeysers", SkillSupport::Unsupported),
+            ("Skill_DefensiveGround", SkillSupport::Unsupported),
+            ("Skill_Activated_Suicide", SkillSupport::Unsupported),
+            ("Skill_GiveBonus", SkillSupport::Unsupported),
+            ("Skill_AttackTelekinesis", SkillSupport::Unsupported),
+            ("Skill_E3FauxAttack", SkillSupport::Unsupported),
+        ] {
+            assert_eq!(skill_template_support(template), expected, "{template}");
+        }
+    }
+
+    #[test]
+    fn eval_read_set_contains_the_damage_families() {
+        let read = eval_read_set();
+        assert!(read.contains("offensivePhysicalMin"));
+        assert!(read.contains("offensiveLightningModifier"));
+        assert!(read.contains("defensiveFire"));
+        assert!(read.contains("defensiveAetherMaxResist"));
+        // Vitality damage fields use the GD name "Life".
+        assert!(read.contains("offensiveLifeReductionPercent"));
+        assert!(read.contains("offensiveTotalResistanceReductionAbsolute"));
+        assert!(read.contains("defensiveAllResistance"));
+        assert!(read.contains("characterLife"));
+        assert!(read.contains("defensiveAbsorptionModifier"));
+        assert!(read.contains("__petRrElemental"));
+        // Addon slot-applicability flags are read by the item db builder.
+        assert!(read.contains("ranged1h"));
+        assert!(read.contains("sword2h"));
+    }
+
+    fn store_with(recs: Vec<Record>) -> crate::store::Store {
+        crate::store::Store {
+            records: recs.into_iter().map(|r| (r.path.clone(), r)).collect(),
+            tags: Default::default(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        }
+    }
+
+    use gd_data::coverage::classify_field;
+    use gd_data::record::{Field, FieldValue};
+
+    fn record(path: &str, type_name: &str, fields: Vec<Field>) -> Record {
+        Record {
+            path: path.to_string(),
+            type_name: type_name.to_string(),
+            fields,
+        }
+    }
+
+    fn field(name: &str, values: Vec<FieldValue>) -> Field {
+        Field {
+            name: name.to_string(),
+            values,
+        }
+    }
+
+    #[test]
+    fn unknown_fields_are_rejected_and_consumed_ones_are_not() {
+        // A record carrying an unclassified field must be rejected by name.
+        let store = store_with(vec![record(
+            "records/items/gearhead/test.dbr",
+            "ArmorProtective_Head",
+            vec![field(
+                "defensiveCrowdControl",
+                vec![FieldValue::Float(30.0)],
+            )],
+        )]);
+        let err = reject_unknown(&store).unwrap_err();
+        assert!(err.contains("defensiveCrowdControl"), "{err}");
+        assert!(err.contains("gearhead/test.dbr"), "{err}");
+
+        // Consumed and deliberately-ignored fields pass.
+        let ok = store_with(vec![record(
+            "records/items/gearhead/test.dbr",
+            "ArmorProtective_Head",
+            vec![
+                field("defensiveFire", vec![FieldValue::Float(30.0)]),
+                field("physicsMass", vec![FieldValue::Float(1.0)]),
+                field("head", vec![FieldValue::Float(1.0)]),
+            ],
+        )]);
+        assert!(reject_unknown(&ok).is_ok());
+    }
+
+    #[test]
+    fn field_classification_translates_offensive_base_and_retains_links() {
+        let read = eval_read_set();
+        // offensiveBase{X} maps onto offensive{X} for the read check.
+        assert_eq!(
+            classify_field("offensiveBaseFireMin", |n| read.contains(n)),
+            gd_data::coverage::FieldSupport::Supported
+        );
+        // Life leech/vitality fields map onto "Life"; an unconsumed base
+        // (CC damage) has no read counterpart.
+        assert_eq!(
+            classify_field("offensiveBaseLifeMax", |n| read.contains(n)),
+            gd_data::coverage::FieldSupport::Supported
+        );
+        assert_eq!(
+            classify_field("offensiveBaseConfusionMax", |n| read.contains(n)),
+            gd_data::coverage::FieldSupport::Unsupported
+        );
+        // Unknown stat fields stay unsupported; noise fields are ignored.
+        assert_eq!(
+            classify_field("defensiveCrowdControl", |n| read.contains(n)),
+            gd_data::coverage::FieldSupport::Unsupported
+        );
+        assert_eq!(
+            classify_field("physicsFriction", |n| read.contains(n)),
+            gd_data::coverage::FieldSupport::Ignored
+        );
+    }
+
+    /// The development-mode gate: a data load must not leave any unknown
+    /// field on a model-visited record. This test is compiled out of release
+    /// builds (where unknown fields are warnings); in development builds it
+    /// fails, listing every unconsumed field, until the classification or the
+    /// evaluator closes each gap.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn dev_mode_rejects_unknown_fields_on_installed_data() {
+        let home = std::env::var_os("HOME").expect("HOME set");
+        let game_dir = std::path::PathBuf::from(home).join(
+            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+        );
+        if !game_dir.join("database/database.arz").is_file() {
+            eprintln!("SKIP: Grim Dawn not found under CrossOver");
+            return;
+        }
+        let store = crate::store::load_model_store(&game_dir).expect("model store loads");
+        reject_unknown(&store).expect("no unknown fields on the installed data");
+    }
+}

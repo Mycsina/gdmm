@@ -1869,6 +1869,7 @@ mod tests {
             tags: Default::default(),
             duplicate_paths: 0,
             parse_errors: 0,
+            provenance: Default::default(),
         }
     }
 

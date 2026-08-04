@@ -5,6 +5,48 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-04 — M1: data provenance + schema coverage
+
+Observational milestone: no evaluator or parse semantics changed. Data loads
+are now identified by hash instead of a displayed version string, and the
+parser's field/template gaps are enumerated instead of silent.
+
+1. Provenance block (new `gd-data::provenance`): SHA-256 of every loaded
+   `.arz`/`.arc` and of the game executable, the detected expansion set
+   (base/GDX1/GDX2/GDX3-FoA), record counts by template, and a stable data
+   fingerprint (SHA-256 of the sorted `tag:hash` lines). The version string
+   is the executable's PE resource version when present, else the Steam
+   appmanifest buildid of app 219990 (`steam-build-24512838` on this
+   install; the installed binaries carry only a stub version resource), else
+   "unknown". Emitted by `census`, `index`, `coverage`, and every command
+   that loads the model; the search result header prints it.
+2. New `coverage` subcommand: per skill-template support (supported /
+   parsed, evaluation unsupported / partial / unsupported — 153 templates in
+   the installed data: 77/42/14/20), per stat-field support (1259 supported,
+   2674 ignored, 453 unsupported), per-template field summaries, and the
+   failed-normalization records with reasons.
+3. Field-tracking instrumentation (`gd-data::coverage` + `gd-model::audit`):
+   every field on a model-visited record is classified as consumed
+   (evaluation read, metadata read, or retained record link), deliberately
+   ignored (listed in `KNOWN_IRRELEVANT`/patterns), or unsupported. Unknown
+   fields are a warning per field in release mode and a hard failure in
+   development builds (CLI bail + dev-gated test).
+4. The v1.3-era gaps are now enumerated, not silent: `defensiveCrowdControl`
+   / `defensiveCrowdControlMaxResist` (GDX2/GDX3), the full retaliation
+   family, slow/CC/proc-chance and duration fields, pet stat fields,
+   `numProjectiles` (Sky Shard), `cooldownCharges`, toggle upkeep costs,
+   `absorbShieldPercentHealth`, blocking/dodge/absorption stats, and ~440
+   more — all listed by `gdmm coverage`. `Skill_WPAttack_Radius` (4 records
+   in the merged store) is classified parsed, evaluation unsupported. A
+   parser that encounters a new field now fails development tests instead of
+   producing plausible-but-wrong builds; closing each gap means either
+   consuming the field in the evaluator or listing it as deliberately
+   ignored.
+5. `census`/`coverage` output is byte-stable across runs (ties in the
+   census top-prefix list are now ordered deterministically).
+
+Feasible set, ranking, and DPS numbers are unchanged by this milestone.
+
 ## 2026-08-02 — viability-first objective
 
 Primary goal: find a legal, playable Grim Dawn build, then maximize damage

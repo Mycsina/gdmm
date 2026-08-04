@@ -593,6 +593,7 @@ mod tests {
             tags: HashMap::from([("skill_name".to_string(), "Elemental Exchange".to_string())]),
             duplicate_paths: 0,
             parse_errors: 0,
+            provenance: Default::default(),
         };
         let mut vocab = StatVocab::new();
         let skill = parse_skill(&wrapper, &store, &mut vocab);

@@ -5,3 +5,4 @@ edition.workspace = true
 
 [dependencies]
 lz4_flex = { workspace = true }
+sha2 = { workspace = true }

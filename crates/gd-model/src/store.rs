@@ -3,6 +3,7 @@ use std::path::Path;
 
 use gd_data::arc;
 use gd_data::arz;
+use gd_data::provenance::{self, DataProvenance};
 use gd_data::record::{Field, FieldValue, Record};
 use gd_data::tags;
 
@@ -16,6 +17,8 @@ pub struct Store {
     pub duplicate_paths: usize,
     /// Parse errors reported by the low-level parsers.
     pub parse_errors: usize,
+    /// Hash and version provenance of the loaded data.
+    pub provenance: DataProvenance,
 }
 
 pub fn load_store(game_dir: &Path) -> anyhow::Result<Store> {
@@ -35,16 +38,16 @@ pub fn load_model_store(game_dir: &Path) -> anyhow::Result<Store> {
 
 fn load_store_impl(game_dir: &Path, compact: bool) -> anyhow::Result<Store> {
     let arz_files = [
-        game_dir.join("database/database.arz"),
-        game_dir.join("gdx1/database/GDX1.arz"),
-        game_dir.join("gdx2/database/GDX2.arz"),
-        game_dir.join("gdx3/database/GDX3.arz"),
+        ("root", game_dir.join("database/database.arz")),
+        ("gdx1", game_dir.join("gdx1/database/GDX1.arz")),
+        ("gdx2", game_dir.join("gdx2/database/GDX2.arz")),
+        ("gdx3", game_dir.join("gdx3/database/GDX3.arz")),
     ];
     let text_arcs = [
-        game_dir.join("resources/Text_EN.arc"),
-        game_dir.join("gdx1/resources/Text_EN.arc"),
-        game_dir.join("gdx2/resources/Text_EN.arc"),
-        game_dir.join("gdx3/resources/Text_EN.arc"),
+        ("root", game_dir.join("resources/Text_EN.arc")),
+        ("gdx1", game_dir.join("gdx1/resources/Text_EN.arc")),
+        ("gdx2", game_dir.join("gdx2/resources/Text_EN.arc")),
+        ("gdx3", game_dir.join("gdx3/resources/Text_EN.arc")),
     ];
 
     let mut store = Store {
@@ -52,9 +55,10 @@ fn load_store_impl(game_dir: &Path, compact: bool) -> anyhow::Result<Store> {
         tags: HashMap::new(),
         duplicate_paths: 0,
         parse_errors: 0,
+        provenance: provenance::collect(game_dir, &arz_files, &text_arcs),
     };
 
-    for (index, path) in arz_files.iter().enumerate() {
+    for (index, (_, path)) in arz_files.iter().enumerate() {
         if !path.is_file() {
             if index == 0 {
                 return Err(anyhow::anyhow!(
@@ -69,6 +73,10 @@ fn load_store_impl(game_dir: &Path, compact: bool) -> anyhow::Result<Store> {
         let mut db =
             arz::parse_arz(&raw).map_err(|e| anyhow::anyhow!("parsing {}: {e}", path.display()))?;
         store.parse_errors += db.stats.errors.len();
+        store
+            .provenance
+            .parse_errors
+            .extend(db.stats.errors.clone());
         for mut r in db.records.drain(..) {
             if compact {
                 r.fields.retain(field_has_model_value);
@@ -79,7 +87,7 @@ fn load_store_impl(game_dir: &Path, compact: bool) -> anyhow::Result<Store> {
         }
     }
 
-    for (index, path) in text_arcs.iter().enumerate() {
+    for (index, (_, path)) in text_arcs.iter().enumerate() {
         if !path.is_file() {
             if index == 0 {
                 return Err(anyhow::anyhow!(
@@ -103,7 +111,18 @@ fn load_store_impl(game_dir: &Path, compact: bool) -> anyhow::Result<Store> {
         }
     }
 
+    store.provenance.records_by_template = record_counts(&store.records);
+    store.provenance.total_records = store.records.len();
     Ok(store)
+}
+
+/// Record count by template (type_name) over the merged store.
+fn record_counts(records: &HashMap<String, Record>) -> std::collections::BTreeMap<String, usize> {
+    let mut counts = std::collections::BTreeMap::new();
+    for rec in records.values() {
+        *counts.entry(rec.type_name.clone()).or_default() += 1;
+    }
+    counts
 }
 
 fn field_has_model_value(field: &Field) -> bool {

@@ -1,3 +1,4 @@
+pub mod audit;
 pub mod build;
 pub mod census;
 pub mod charsheet;

@@ -69,6 +69,12 @@ expert review, with the done items marked.
 - **Resists**: raw totals, difficulty penalties (Ultimate/Ascendant:
   -50% pierce/fire/cold/lightning/poison, -25% aether/chaos/vitality/
   bleeding), display caps, and overcap measured above the current maximum.
+- **Data identity**: every data load is identified by SHA-256 hashes of each
+  loaded `.arz` and `.arc` plus the game executable, the detected expansion
+  set (base/GDX1/GDX2/GDX3-FoA), and a version string (the executable's PE
+  version resource when present, else the Steam appmanifest buildid). The
+  provenance block and a stable data fingerprint are printed by every data
+  import and in every search result header.
 - **Damage conversions**: item, set, skill (transmuter), and devotion
   conversions; residual un-converted types stay.
 
@@ -213,7 +219,8 @@ transposition table, and multi-slot joint gear repair.
    arz; the game applies ~±20% engine jitter. Roadmap: RolledStat
    (nominal/min/max/roll model) + evaluation modes (nominal/min/max/
    seed/conservative/expected). Ascended-affix eligibility as a separate
-   layer. Store hashes of loaded arz/arc files alongside the version.
+   layer. ✅ Hashes of loaded arz/arc files + executable are stored
+   alongside the version (M1: provenance block + data fingerprint).
 7. **No leveling path.** Endgame-only. Roadmap: verify a legal
    construction/respec path exists per final layout and emit one.
 8. **Energy reserve / toggles**: toggle costs are not modeled; only
@@ -235,9 +242,20 @@ transposition table, and multi-slot joint gear repair.
   derivation still open).
 - Grenado tooltip capture confirmed the model's base damage (2,475-2,955
   physical at tooltip level).
-- 122 unit tests pass (constraints, affix legality, exclusives, actives
+- **Data provenance (M1)**: the loaded data is hashed at model-load time
+  (SHA-256 per `.arz`/`.arc` plus the executable; version via PE resource or
+  Steam buildid), and every search result header and data import prints the
+  provenance block and a stable data fingerprint. **Schema coverage (M1)**:
+  `gdmm coverage` reports per skill-template support (supported / parsed,
+  evaluation unsupported / partial / unsupported) and per stat-field support
+  (supported / ignored / unsupported), plus records that failed
+  normalization with their reasons. Fields that are neither consumed by the
+  evaluation nor listed as deliberately ignored are a warning per field in
+  release mode and a test failure in development builds.
+- 168 unit tests pass (constraints, affix legality, exclusives, actives
   classifier, RR categories + freeze gating, conversion-order fixture,
-  Ulzuin's reset, soft overcap, validator).
+  Ulzuin's reset, soft overcap, validator, provenance hashing/version
+  detection, field-coverage classification).
 - Roadmap validation: restricted known-optimum instances (one mastery, ten
   skills, no gear; four slots x twenty candidates; one devotion region;
   no procs/conversion; then add interactions), 30-seed variance,
@@ -265,7 +283,7 @@ transposition table, and multi-slot joint gear repair.
    (marginal gains, connected point blocks, multi-point moves, main-line
    skeleton at cap).
 6. ⬜ Seed/jitter rolls (RolledStat + evaluation modes) and Ascended-affix
-   eligibility layer; hash loaded arz/arc files.
+   eligibility layer. ✅ Hash loaded arz/arc files (M1).
 7. ⬜ Devotion removals (final layouts with add/remove, transposition
    table, dominance pruning, proc-binding optimization) + legal-path
    verification.
