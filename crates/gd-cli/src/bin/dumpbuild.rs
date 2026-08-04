@@ -102,7 +102,9 @@ fn main() -> Result<()> {
         }
     };
     let stat_summary = |item: Option<&gd_model::items::Item>, max: usize| -> String {
-        let Some(item) = item else { return String::new() };
+        let Some(item) = item else {
+            return String::new();
+        };
         let mut parts: Vec<String> = Vec::new();
         for (idx, v) in &item.stats {
             if *v == 0.0 {
