@@ -2,10 +2,9 @@
 
 This document describes the Grim Dawn build optimizer end-to-end: what it
 models from the game data, how it scores builds, how it searches, and the
-known approximations. The goal is to get an experienced player/developer's
-input on what the optimizer gets wrong or could model better. It is updated
-as correctness bugs are found and fixed; the "open questions" section is the
-current list of things we would love a second opinion on.
+known approximations. It is updated as correctness bugs are found and fixed.
+The "roadmap" section tracks the recommended implementation order from the
+expert review, with the done items marked.
 
 ## 1. Pipeline overview
 
@@ -21,7 +20,7 @@ current list of things we would love a second opinion on.
    addons, devotions, set bonuses, relic completion bonus) into a stat
    vector, derive a character sheet (life, DA, OA, armor, resists, speeds,
    CDR, energy), and compute main-skill DPS against a configurable enemy
-   target (resists, DA, armor, absorption).
+   target (resists, DA, armor, absorption, freeze eligibility).
 4. **Search**: iterated coordinate descent with restarts inside a wall-clock
    budget — skill simulated annealing, devotion beam, attribute annealing,
    per-slot gear beam, set repair, affix picking, and final point spending.
@@ -55,17 +54,18 @@ current list of things we would love a second opinion on.
   (Common/Magical/Rare/Epic/Legendary/Set). **Only Magical and Rare
   (monster-infrequent) items roll prefixes/suffixes**; Epics and
   Legendaries are fixed as defined, Set pieces are fixed, Commons have no
-  affixes. The search, the evaluator, and the validator all enforce this —
-  a prefix/suffix on any other classification is an error and is ignored
-  in evaluation. (This was a major correctness bug: the search used to
-  stack +2 Grenado "Arcane Balance" suffixes on 11 legendary slots.)
-- **Epic/legendary stat rolls**: we scanned the equipped legendaries for
-  ranged stat arrays and found none in this data (v1.3.0.5) — stats are
-  single values. If the game does roll epic/legendary stats within ranges,
-  the range encoding is not in the arz records we read; please tell us
-  where it lives.
+  affixes. The search, the evaluator, and the validator all enforce this.
+  Ascended-affix eligibility (FoA, non-MI items in Ascendant Mode) is NOT
+  yet a separate layer — flagged in the roadmap.
+- **Epic/legendary stat rolls**: the arz records we read are single-valued;
+  the review states the game applies engine-level jitter (community
+  reverse-engineering describes a ~±20% jitter layer in the executable).
+  Roll-model evaluation modes (nominal/min/max/seed) are roadmap items.
 - **Devotions**: constellations with star point costs, affinity given and
-  required (5 colors), one pick per Crossroads family; budget 55 points.
+  required (5 colors), budget 55 points. The five Crossroads color variants
+  are separate records, each granting one color's affinity — **multiple
+  Crossroads can be allocated together** (the earlier one-per-family
+  restriction was wrong and is removed).
 - **Resists**: raw totals, difficulty penalties (Ultimate/Ascendant:
   -50% pierce/fire/cold/lightning/poison, -25% aether/chaos/vitality/
   bleeding), display caps, and overcap measured above the current maximum.
@@ -78,28 +78,44 @@ current list of things we would love a second opinion on.
    level arrays), plus gear/stat flat damage where the skill has weapon
    damage (Grenado: 0% weapon damage, so sheet flat weapon damage does NOT
    leak in).
-2. % damage multipliers: `%X damage`, `%all damage`, `%total damage`,
-   elemental/global modifiers, physical% (converted share), class mastery
-   bonuses, set bonuses, devotion auras (always-on only).
-3. Conversions applied; damage type mix after conversion.
-4. Enemy resists: `effective_resist = target_resist - RR_pct - RR_flat`
-   where RR comes from (a) `offensiveXReductionPercent/Absolute` stats on
-   gear/devotions/skills, (b) pet debuffs (Thermite Mines' negative
-   elemental resist debuff), (c) **negative `defensive{Type}` fields on
-   allocated non-sheet skills** — e.g. Olexra's Flash Freeze's buff record
-   (`SkillBuff_DebufFreeze`, "massive freeze + cold dmg pbaoe debuff with
-   reduced fire resist") debuffs -10%..-125% fire resist per level, now
-   consumed as % RR. Per-type RR is printed in debug.
+2. **Conversion order (official)**: base skill -> skill modifiers ->
+   conversions -> percentage damage bonuses. Percentage bonuses apply
+   AFTER conversion and only to the type they name; converted damage gets
+   only the NEW type's bonuses. Fixture-verified: 100 physical, 100%
+   phys->fire skill-local conversion, +100% physical, +300% fire => 400
+   fire. (This replaced the old "converted terms" behavior that moved
+   physical% into the fire pool and produced 500 — the likely source of
+   the "+254.8% pool formula" mystery.)
+3. % damage multipliers: `%X damage`, `%all damage`, `%total damage`,
+   elemental/global modifiers, physical% (applies only to unconverted
+   physical), class mastery bonuses, set bonuses, devotion auras
+   (always-on only).
+4. **Enemy resists — three RR families** (community-verified stacking):
+   - `-X% Resistance` (`offensive*ReductionPercent`, negative
+     `defensive*` debuff fields): stacks additively.
+   - `X% Reduced Target's Resistance` (`offensive*ResistanceReduction-
+     Percent`): only the strongest applicable value, multiplicative
+     (sign-flips when the resist is already negative).
+   - `X Reduced Target's Resistance` (`offensive*ResistanceReduction-
+     Absolute`): only the strongest applicable value, applied last.
+   Elemental variants affect fire/cold/lightning only; Total variants
+   affect all types. Debug prints per-type stack/reduced/flat.
+   **Conditional debuffs**: Olexra's Flash Freeze's fire-resist debuff
+   only applies to frozen targets — the target profile carries
+   `freeze_eligible` (default false; `--enemy-freeze-eligible`), and
+   skills whose terminal buff is `SkillBuff_DebufFreeze` contribute their
+   debuff RR only when it is set.
 5. OA/DA roll: hit chance (vs target DA) and crit chance/multiplier via the
    standard Grim Dawn formulas.
 6. Physical damage is mitigated by the TARGET's armor/absorption (never the
    player's sheet armor).
-7. Cast rate: skill cooldown after CDR, energy cost per use and per second.
-8. DPS = (per-hit damage) x rate, summed over the post-conversion type
-   breakdown.
-
-Example (the "celestial" Sorcerer build, honest gear): RR = Fire 91%
-(27% Thermite Mines + 64% Flash Freeze at 8 levels) and Cold/Lightning 27%.
+7. Cast rate: skill cooldown after CDR; energy cost per use and per second.
+   **Cooldown-reset passives** (Ulzuin's Chosen's "chance for 100% skill
+   cooldown reduction"): skills with `skillCooldownReduction >= 100` and a
+   paired `skillCooldownReductionChance` contribute expected casts per
+   cycle = 1/(1-q) to the rate, with the extra casts consuming energy.
+8. DPS = (per-hit damage) x crit multiplier x rate, summed over the
+   post-conversion type breakdown.
 
 ## 4. Survival model
 
@@ -111,11 +127,20 @@ Example (the "celestial" Sorcerer build, honest gear): RR = Fire 91%
   nothing; `Skill_OnHit*` (Vindictive Flame) contribute their always-on
   parts (life regen, total speed, retaliation). Active-skill stats never
   leak into the idle sheet.
+- **Known limitation (roadmap)**: the survival scalar (geometric mean of
+  life, DA, armor×absorption) is not physically meaningful for serious
+  endgame builds — armor/DA/absorption are nonlinear, and block, fumble,
+  dodge, circuit breakers, sustain, and CC exposure are unmodeled. The
+  roadmap moves to scenario-based survival (trash/AoE, fast small hits,
+  large burst, spell burst, sustained boss, celestial) with burst
+  percentiles and a Pareto archive.
 
-## 5. Constraints (all hard, all per the 9 primary non-physical resists)
+## 5. Constraints (all hard unless noted)
 
 - `--min-resist` (default 80 effective after difficulty penalty),
-  `--min-overcap` / `--max-overcap` (overcap band above the current cap),
+  `--min-overcap`, `--max-overcap` (SOFT: excess overcap discounts the
+  objective by 50% of its normalized amount; never makes a build
+  infeasible — a hard ceiling was starving the gear beam),
   `--min-life`, `--min-da`, `--min-armor`, `--min-absorption`,
   `--max-energy-deficit` (energy/sustain), `--actives min-max` (active
   skill count range).
@@ -127,6 +152,9 @@ Example (the "celestial" Sorcerer build, honest gear): RR = Fire 91%
 - `dps`: maximize main-skill DPS within the feasible set.
 - `balanced`: maximize `(dps/baseline_dps)^w1 * surv^w2` where surv is the
   geometric mean of life/DA/armor ratios vs a configurable baseline.
+- Roadmap: replace the single balanced preset with a Pareto archive
+  (main-target DPS, burst survival, sustained survival, energy
+  sustainability, rotation complexity, attainability).
 
 ## 7. Search architecture (all inside one wall-clock budget)
 
@@ -139,101 +167,127 @@ checked) → attribute SA (800 steps) → per-slot greedy gear beam (beam width
 only) → final point spend. Restarts continue until the deadline; only
 restarts that completed a gear pass are reported.
 
+**Known search weaknesses (roadmap: ALNS):** the phase order is
+coordinate-dependent; set completion bonuses, skill modifiers,
+conversions, resistance repair, gear skill ranks, and CDR-reset interact
+nonseparably. The review recommends feasibility-preserving Adaptive Large
+Neighborhood Search over the whole build (destroy operators: gear slots,
+weapon/off-hand package, a complete set, components/augments, a skill
+branch, low-value skill points, a devotion region, resistance-deficit
+items, conversion items; repair operators: DPS-biased, constraint-first,
+set-completion, resistance-deficit, skill-modifier, conversion-coherent,
+low-button-count, farmability-biased), with CP-SAT as a repair oracle
+(linear surrogate generates legal completions, the exact evaluator scores
+them), an exact skill-point optimizer (beam/DP over the two trees using
+the evaluator's exact marginal gains), devotion add/remove moves with a
+transposition table, and multi-slot joint gear repair.
+
 ## 8. Known approximations (the "what's wrong with it" list)
 
 1. **Procs are binary, not expected value.** Chance-based skills are either
-   always-on (folded into the sheet, e.g. Vindictive Flame's always-on
-   parts) or completely ignored (Arcane Will, Blast Shield). There is no
-   uptime model: on-hit, on-being-hit, and on-life procs should contribute
-   `chance x duration / trigger-rate` expected values instead.
+   always-on or completely ignored (Arcane Will, Blast Shield contribute
+   nothing). Roadmap: expected uptime per proc class — refreshable:
+   `1 - e^(-pλd)`; non-refreshing with cooldown: `min(1, d/(c + 1/(pλ)))`
+   — with distinct λ for on-attack, on-crit (rate × crit chance), on-hit
+   (incoming), on-block, on-death, and per-target ground effects.
+   Devotion proc chances depend on the bound skill's cooldown/duration
+   (community formula to implement). Blast Shield/Arcane Will should be
+   stateful defensive events, not averages.
 2. **No rotation modeling.** A build is "the main skill at its cooldown
-   rate". Buff durations, potions, skills with charges, and multi-skill
-   rotations are not scored.
-3. **Devotion beam cannot respec.** It only grows the set; a constellation
-   taken for its affinity can never be removed and replaced after the
-   affinity is no longer needed (in-game respec refunds the points).
-4. **Per-slot greedy gear beam, no backtracking.** A hard constraint that
-   forms a narrow feasible ridge (e.g. a tight max-overcap band) can starve
-   the beam: once every candidate for a slot violates, later slots stay
-   empty. Wide ceilings work; tight ones need beam re-planning.
-5. **Skill SA plateaus — currently CRITICAL.** The main skill is
-   under-invested in practice. This was masked by the affix bug: the old
-   builds stacked +2 Grenado suffixes on 11 legendary slots (effective
-   Grenado 24 from 1 base point). With affixes restricted to Magical/Rare
-   items, the search now keeps Grenado at 16 base (init maxes it and the
-   SA holds it), but the annealer still spreads the remaining points into
-   6-point dips across every skill instead of stacking the % damage engine
-   (Flame Touched, Iskandra's, Fabric of Reality at 12; Star Pact; % gear),
-   so honest builds score ~5k DPS against the celestial target. The skill
-   phase needs real work (greedy coordinate ascent after the gear pass,
-   or main-skill-anchored moves); this is the #1 problem to fix.
-6. **Affix values fixed at max-ish single values** (no seeded variance);
-   relic completion bonuses are modeled as a leaf stat. Ranged epic/
-   legendary stat rolls were not found in the arz data (see section 2).
-7. ~~Main-skill debuff RR was missed~~ — FIXED: negative defensive{Type}
-   fields on allocated non-sheet skills are consumed as % RR (Olexra's
-   Flash Freeze fire debuff verified at -10%..-125% per level).
-8. **No leveling path.** Endgame-only: devotion respec during leveling and
-   the order of skill investments are not modeled.
-9. **Energy reserve / toggles**: toggle costs (energy reserve) are not
-   modeled; only main-skill per-use/per-sec costs.
-10. **No boss mechanics**: CC, debuff uptime on the player, enemy skills,
-    movement, and AoE assumptions are outside the model. The target is a
-    static profile: resists, DA, armor, absorption.
+   rate" (plus the Ulzuin's Chosen reset). Buff durations, potions,
+   charges, and multi-skill rotations are not scored.
+3. **Devotion beam cannot respec.** It only grows the set. Roadmap: search
+   final layouts with add/remove moves (completed constellations support
+   their own affinity after feeders are removed — official rule), then
+   BFS/A* a legal construction path for the user.
+4. **Skill SA plateaus — CRITICAL.** With the affix crutch removed, the
+   annealer spreads points into 6-point dips instead of stacking the
+   % damage engine; honest builds score ~6k DPS vs the celestial target.
+   Roadmap: exact skill allocator using the evaluator's marginal gains;
+   init the main line at softcap/hardcap; multi-point moves
+   (+/-1, to breakpoint, max/zero, sibling moves, mastery unlocks).
+5. **Per-slot greedy gear beam, no backtracking.** Roadmap: multi-slot
+   repair, Pareto-prune only across identical semantic features (slot,
+   handedness, set, granted skills, modifiers, conversions, procs, reqs).
+6. **No seed/jitter rolls.** Epic/legendary stats are single-valued in the
+   arz; the game applies ~±20% engine jitter. Roadmap: RolledStat
+   (nominal/min/max/roll model) + evaluation modes (nominal/min/max/
+   seed/conservative/expected). Ascended-affix eligibility as a separate
+   layer. Store hashes of loaded arz/arc files alongside the version.
+7. **No leveling path.** Endgame-only. Roadmap: verify a legal
+   construction/respec path exists per final layout and emit one.
+8. **Energy reserve / toggles**: toggle costs are not modeled; only
+   main-skill per-use/per-sec costs.
+9. **No boss mechanics**: CC, player debuff uptime, movement, AoE
+   assumptions outside the model; the target is a static profile.
+10. **Attached-effect scaling**: effects (incl. RR) delivered through
+    <100% weapon damage should scale with the weapon-damage percent —
+    noted but not yet modeled (irrelevant for 0%-WD Grenado).
 
 ## 9. Validation status
 
 - Acceptance fixture: the owner's real Sorcerer (Demolitionist + Arcanist,
   Grenado) — model sheet matches the in-game sheet 1:1 on life/DA/OA/
-  armor/resists/speeds; DPS 123,176 (pool formula) vs the in-game tooltip
-  base damage.
+  armor/resists/speeds; DPS number is fixture-relative and changes as the
+  damage model is corrected.
 - The game's save file format is cracked: a character export can be dumped
   and compared item-by-item against the model's gear parsing (seed-to-roll
   derivation still open).
 - Grenado tooltip capture confirmed the model's base damage (2,475-2,955
   physical at tooltip level).
-- 121 unit tests pass (constraints, affix legality, exclusives, actives
-  classifier, devotion families, RR debuffs, validator).
+- 122 unit tests pass (constraints, affix legality, exclusives, actives
+  classifier, RR categories + freeze gating, conversion-order fixture,
+  Ulzuin's reset, soft overcap, validator).
+- Roadmap validation: restricted known-optimum instances (one mastery, ten
+  skills, no gear; four slots x twenty candidates; one devotion region;
+  no procs/conversion; then add interactions), 30-seed variance,
+  feasibility rate, Pareto diversity; metamorphic tests (base-rank up =>
+  DPS up; valid RR never reduces damage; legendary cannot take a magic
+  suffix; equip-order independence; 100% conversion leaves no residue;
+  zero-WD Grenado ignores weapon flat; OFF RR vanishes on a
+  freeze-ineligible target; a temporary devotion feeder may be absent from
+  a valid final layout).
 
-## 10. Open questions we would love a player/developer to weigh in on
+## 10. Roadmap (expert-review implementation order)
 
-1. **Skill valuation (critical).** For a 0%-weapon-damage caster skill
-   (Grenado), how much is base skill level worth vs maxed modifiers +
-   % damage stack? Our annealer currently drains the base skill; with the
-   affix crutch gone this costs ~99% of DPS. Is the marginal value of
-   Grenado 16 over Grenado 1 huge (we measured +8% when gear carried it to
-   24, but +40x now that it doesn't)? What do real Grenado builds do?
-2. **Pool formula.** The model needs an additive +254.8% bonus to match the
-   game's Grenado number at model levels (or +348.3% at game levels). No
-   known stat provides this; is there a hidden per-level multiplier, a
-   mastery-derived bonus, or a global damage pool term we are missing?
-3. **Proc modeling.** What uptime assumptions do experienced builders use
-   for on-hit vs on-being-hit vs on-life procs (e.g. Vindictive Flame's
-   nova, Arcane Will, Blast Shield)? We want an expected-value model:
-   chance x duration / trigger-rate per proc class.
-4. **Itemization check.** Are we right that only Magical + Rare (MI) items
-   roll affixes, and Epics/Legendaries/Set pieces never do? Any exceptions
-   (e.g. items that spawn with fixed affixes, or items with affix slots)?
-   And: where do epic/legendary stat ROLL ranges live — we found none in
-   the arz records (single-valued stats in v1.3.0.5 data).
-5. **Devotion respec.** The in-game "take a small devotion for affinity,
-   remove it later, re-spend elsewhere" pattern: how often do serious builds
-   do this, and is a final-layout-only optimizer (no respec) missing
-   meaningful options?
-6. **Overcap.** What band do serious builds keep (30-60 over cap?), and
-   should components/augments carry it while gear carries damage/RR, or is
-   that preference not worth optimizing?
+1. ✅ Three-category RR + conditional debuff eligibility (done: stack /
+   strongest-multiplicative / strongest-flat; OFF freeze-gated).
+2. ✅ OFF RR removed from ordinary celestial calculations (done:
+   `freeze_eligible` default false).
+3. 🔶 Conversion + tooltip scaling audit: the 400-fixture is fixed; the
+   "+254.8% pool formula" needs the damage ledger (controlled differences:
+   naked rank sweep 1-16, +100% phys, +100% fire, one conversion, one
+   modifier, Spirit increments; deltas, not totals) before any residual
+   term is accepted.
+4. ✅ Ulzuin's Chosen reset modeled; deterministic skill-rank marginal
+   gains are the basis for the exact allocator (next).
+5. ⬜ Replace skill SA with an exact or beam-based skill allocator
+   (marginal gains, connected point blocks, multi-point moves, main-line
+   skeleton at cap).
+6. ⬜ Seed/jitter rolls (RolledStat + evaluation modes) and Ascended-affix
+   eligibility layer; hash loaded arz/arc files.
+7. ⬜ Devotion removals (final layouts with add/remove, transposition
+   table, dominance pruning, proc-binding optimization) + legal-path
+   verification.
+8. ✅ Max-overcap is a soft waste penalty (done: 50% of normalized excess
+   discounted from the objective).
+9. ⬜ Multi-slot ALNS repair using the existing beams; CP-SAT repair oracle
+   optional.
+10. ⬜ Scenario-based survival (trash/AoE, fast small hits, large burst,
+    spell burst, sustained boss, celestial) with burst percentiles, time
+    to death with/without healing, circuit-breaker coverage, CC exposure;
+    Pareto archive (epsilon-dominance) exposed behind presets.
 
 ## 11. Reproducing
 
 ```sh
-# full search, celestial target, playable rotation, wide overcap band
+# full search, celestial target, playable rotation, soft overcap ceiling
 cargo run --release -- search 2 5 --skill grenado --seconds 120 \
   --enemy-resists 60,60,60,60,60,60,60,60,60,60 --enemy-da 3000 \
   --enemy-armor 4000 --enemy-absorption 100 --min-overcap 30 \
   --max-overcap 90 --min-life 15000 --min-da 2800 --min-armor 1800 \
   --actives 1-3 --save build.json
 
-# evaluate a spec (also prints the resistance sheet, actives, RR debug)
+# evaluate a spec (resistance sheet, actives, RR debug, reset debug)
 GDMM_DEBUG=1 cargo run --release -- build build.json
 ```
