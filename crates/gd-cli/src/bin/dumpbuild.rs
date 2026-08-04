@@ -54,6 +54,95 @@ fn main() -> Result<()> {
         }
         path.to_string()
     };
+    let stat_label = |name: &str| -> Option<&'static str> {
+        match name {
+            "characterConstitutionModifier" | "characterStrengthModifier" => Some("Physique"),
+            "characterDexterityModifier" => Some("Cunning"),
+            "characterIntelligenceModifier" => Some("Spirit"),
+            "characterLife" => Some("Life"),
+            "characterLifeModifier" => Some("%Life"),
+            "characterMana" => Some("Energy"),
+            "characterOffensiveAbility" => Some("OA"),
+            "characterDefensiveAbility" => Some("DA"),
+            "characterLifeRegen" => Some("HP Regen"),
+            "characterManaRegen" => Some("Energy Regen"),
+            "defensiveAbsorption" => Some("Absorption"),
+            "defensiveProtection" => Some("Armor"),
+            "defensiveBonusProtection" => Some("Armor"),
+            "offensivePhysicalModifier" => Some("%Phys"),
+            "offensiveFireModifier" => Some("%Fire"),
+            "offensiveColdModifier" => Some("%Cold"),
+            "offensiveLightningModifier" => Some("%Lightning"),
+            "offensiveElementalModifier" => Some("%Elemental"),
+            "offensiveAetherModifier" => Some("%Aether"),
+            "offensiveChaosModifier" => Some("%Chaos"),
+            "offensiveVitalityModifier" => Some("%Vitality"),
+            "offensivePoisonModifier" => Some("%Poison"),
+            "offensiveBleedModifier" => Some("%Bleed"),
+            "offensivePierceModifier" => Some("%Pierce"),
+            "defensiveFireResistance" => Some("Fire Res"),
+            "defensiveColdResistance" => Some("Cold Res"),
+            "defensiveLightningResistance" => Some("Lightning Res"),
+            "defensiveElementalResistance" => Some("Elemental Res"),
+            "defensiveAetherResistance" => Some("Aether Res"),
+            "defensiveChaosResistance" => Some("Chaos Res"),
+            "defensiveVitalityResistance" => Some("Vit Res"),
+            "defensivePoisonResistance" => Some("Poison Res"),
+            "defensiveBleedResistance" => Some("Bleed Res"),
+            "defensivePierceResistance" => Some("Pierce Res"),
+            "defensivePhysicalResistance" => Some("Phys Res"),
+            "characterAttackSpeedModifier" => Some("AS"),
+            "characterSpellCastSpeedModifier" => Some("Cast Speed"),
+            "characterTotalSpeedModifier" => Some("Total Speed"),
+            "skillCooldownReduction" => Some("CDR"),
+            "skillCooldownTime" => Some("Cooldown"),
+            "skillManaCost" => Some("Energy Cost"),
+            "skillManaCostReduction" => Some("Energy Cost Red"),
+            _ => None,
+        }
+    };
+    let stat_summary = |item: Option<&gd_model::items::Item>, max: usize| -> String {
+        let Some(item) = item else { return String::new() };
+        let mut parts: Vec<String> = Vec::new();
+        for (idx, v) in &item.stats {
+            if *v == 0.0 {
+                continue;
+            }
+            let raw = vocab.name(*idx);
+            // Slot-applicability flags ("chest 1", "amulet 1", ...) are
+            // not stats.
+            if gd_model::items::SLOT_FLAGS.contains(&raw)
+                || raw == "craftingMaterial"
+                || raw == "completedRelicLevel"
+            {
+                continue;
+            }
+            let label = stat_label(vocab.name(*idx)).unwrap_or(vocab.name(*idx));
+            let val = if v.fract().abs() < 0.01 {
+                format!("{v:.0}")
+            } else {
+                format!("{v:.1}")
+            };
+            parts.push(format!("{label} {val}"));
+            if parts.len() >= max {
+                parts.push("…".to_string());
+                break;
+            }
+        }
+        if parts.is_empty() {
+            String::new()
+        } else {
+            format!(" [{}]", parts.join(", "))
+        }
+    };
+    let addon = |path: &str| -> Option<gd_model::items::Item> {
+        items
+            .components
+            .iter()
+            .chain(items.augments.iter())
+            .find(|c| c.path == path)
+            .cloned()
+    };
 
     let classes = spec
         .get("classes")
@@ -141,10 +230,18 @@ fn main() -> Result<()> {
         let augment = entry["augment"].as_str().unwrap_or("");
         let mut line = format!("  {slot}: {}", name_of(item));
         if !component.is_empty() {
-            line.push_str(&format!("  + {}", name_of(component)));
+            line.push_str(&format!(
+                "  + {}{}",
+                name_of(component),
+                stat_summary(addon(component).as_ref(), 6)
+            ));
         }
         if !augment.is_empty() {
-            line.push_str(&format!("  + {}", name_of(augment)));
+            line.push_str(&format!(
+                "  + {}{}",
+                name_of(augment),
+                stat_summary(addon(augment).as_ref(), 6)
+            ));
         }
         println!("{line}");
     }
