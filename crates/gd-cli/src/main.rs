@@ -17,6 +17,7 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum Command {
     /// Parse game databases and print a census of the data.
     Census,
@@ -143,6 +144,16 @@ enum Command {
         /// Required uncapped resistance above each resistance's current cap.
         #[arg(long, default_value_t = 0.0)]
         min_overcap: f32,
+        /// Maximum uncapped resistance above each resistance's current cap.
+        /// Keeps gear from wasting resistance budget; components and augments
+        /// then cover the required overcap instead.
+        #[arg(long, default_value_t = 0.0)]
+        max_overcap: f32,
+        /// Allowed range of allocated active skills, "min-max" (e.g. 1-3).
+        /// Actives are press-to-cast skills, default-attack replacers, and
+        /// toggled buffs; modifiers, passives, and procs do not count.
+        #[arg(long)]
+        actives: Option<String>,
         #[arg(long, default_value_t = 0.0)]
         min_life: f32,
         #[arg(long, default_value_t = 0.0)]
@@ -364,11 +375,13 @@ fn main() -> Result<()> {
             difficulty,
             min_resist,
             min_overcap,
+            max_overcap,
             min_life,
             min_da,
             min_armor,
             min_absorption,
             max_energy_deficit,
+            actives,
         } => {
             let mut er = [0.0; gd_model::damage::N_TYPES];
             if let Some(s) = enemy_resists.as_deref() {
@@ -416,11 +429,13 @@ fn main() -> Result<()> {
                 &difficulty,
                 min_resist,
                 min_overcap,
+                max_overcap,
                 min_life,
                 min_da,
                 min_armor,
                 min_absorption,
                 max_energy_deficit,
+                actives.as_deref(),
             )?;
         }
     }
@@ -616,11 +631,13 @@ fn search(
     difficulty: &str,
     min_resist: f32,
     min_overcap: f32,
+    max_overcap: f32,
     min_life: f32,
     min_da: f32,
     min_armor: f32,
     min_absorption: f32,
     max_energy_deficit: Option<f32>,
+    actives: Option<&str>,
 ) -> Result<()> {
     use gd_model::search::{Objective, SearchConfig, SearchEngine};
 
@@ -704,6 +721,7 @@ fn search(
     for (name, value) in [
         ("min-resist", min_resist),
         ("min-overcap", min_overcap),
+        ("max-overcap", max_overcap),
         ("min-life", min_life),
         ("min-da", min_da),
         ("min-armor", min_armor),
@@ -716,6 +734,17 @@ fn search(
     if max_energy_deficit.is_some_and(|v| !v.is_finite() || v < 0.0) {
         bail!("--max-energy-deficit must be a finite non-negative number");
     }
+    let mut actives_parsed: Option<(u16, u16)> = None;
+    if let Some(range) = &actives {
+        let (min, max) = range
+            .split_once('-')
+            .and_then(|(a, b)| Some((a.trim().parse::<u16>().ok()?, b.trim().parse::<u16>().ok()?)))
+            .ok_or_else(|| anyhow::anyhow!("--actives must be \"min-max\" (e.g. 1-3)"))?;
+        if min > max {
+            bail!("--actives lower bound {min} exceeds upper bound {max}");
+        }
+        actives_parsed = Some((min, max));
+    }
     let difficulty = match difficulty.to_ascii_lowercase().as_str() {
         "normal" => gd_model::quality::Difficulty::Normal,
         "elite" => gd_model::quality::Difficulty::Elite,
@@ -727,15 +756,18 @@ fn search(
     constraints.difficulty = difficulty;
     constraints.min_resists = [0.0; gd_model::damage::N_TYPES];
     constraints.min_overcap = [0.0; gd_model::damage::N_TYPES];
+    constraints.max_overcap = [0.0; gd_model::damage::N_TYPES];
     for &t in &gd_model::charsheet::CONSTRAINT_RESISTS {
         constraints.min_resists[t as usize] = min_resist;
         constraints.min_overcap[t as usize] = min_overcap;
+        constraints.max_overcap[t as usize] = max_overcap;
     }
     constraints.min_life = min_life;
     constraints.min_da = min_da;
     constraints.min_armor = min_armor;
     constraints.min_absorption = min_absorption;
     constraints.max_energy_deficit_per_second = max_energy_deficit;
+    constraints.actives_range = actives_parsed;
     let cfg = SearchConfig {
         classes: [c1, c2],
         main_skill: main_skill.clone(),
@@ -826,14 +858,18 @@ fn search(
         target.resists, target.da, target.armor, target.absorption
     );
     println!(
-        "constraints: {:?}, effective resists >= {:.0}, overcap >= {:.0}, life >= {:.0}, DA >= {:.0}, armor >= {:.0}, absorption >= {:.0}",
+        "constraints: {:?}, effective resists >= {:.0}, overcap >= {:.0}, overcap <= {:.0}, life >= {:.0}, DA >= {:.0}, armor >= {:.0}, absorption >= {:.0}, actives {}",
         engine.cfg.constraints.difficulty,
         min_resist,
         min_overcap,
+        max_overcap,
         min_life,
         min_da,
         min_armor,
         min_absorption,
+        actives
+            .map(|r| r.to_string())
+            .unwrap_or_else(|| "off".into()),
     );
     let outcome = engine.run(&items);
     println!(

@@ -109,6 +109,14 @@ pub struct BuildConstraints {
     /// Required uncapped resistance above the character's current maximum.
     /// Zero disables the overcap requirement for that damage type.
     pub min_overcap: [f32; N_TYPES],
+    /// Maximum uncapped resistance above the character's current maximum.
+    /// Zero disables the ceiling for that damage type. Prevents the optimizer
+    /// from wasting resistance budget on gear that should carry damage,
+    /// leaving components/augments to top up the required overcap.
+    pub max_overcap: [f32; N_TYPES],
+    /// Required number of allocated active skills (press-to-cast plus
+    /// toggles), inclusive bounds. `None` disables the limiter.
+    pub actives_range: Option<(u16, u16)>,
     pub min_life: f32,
     pub min_da: f32,
     pub min_armor: f32,
@@ -135,6 +143,8 @@ impl BuildConstraints {
             min_armor: 0.0,
             min_absorption: 0.0,
             max_energy_deficit_per_second: None,
+            max_overcap: [0.0; N_TYPES],
+            actives_range: None,
         }
     }
 
@@ -154,10 +164,19 @@ impl BuildConstraints {
     }
 
     pub fn evaluate(&self, result: &BuildResult) -> ConstraintReport {
-        self.evaluate_sheet(&result.sheet, result.energy_cost_per_sec)
+        self.evaluate_sheet(
+            &result.sheet,
+            result.energy_cost_per_sec,
+            result.active_skills,
+        )
     }
 
-    pub fn evaluate_sheet(&self, sheet: &Sheet, energy_per_sec: f32) -> ConstraintReport {
+    pub fn evaluate_sheet(
+        &self,
+        sheet: &Sheet,
+        energy_per_sec: f32,
+        active_skills: u16,
+    ) -> ConstraintReport {
         let effective_resists = self.effective_resists(sheet);
         let mut resistance_deficits = [0.0; N_TYPES];
         let mut total_normalized_deficit = 0.0;
@@ -166,6 +185,17 @@ impl BuildConstraints {
 
         for &t in &CONSTRAINT_RESISTS {
             let t = t as usize;
+            // Ceiling: overcap above the current maximum beyond max_overcap
+            // is wasted resistance budget. Checked independently of the
+            // minimum requirements so a ceiling alone can reject a build.
+            if self.max_overcap[t] > 0.0 {
+                let ceiling = sheet.max_resists[t] + self.max_overcap[t];
+                if effective_resists[t] > ceiling {
+                    let excess = effective_resists[t] - ceiling;
+                    total_normalized_deficit += excess / ceiling.max(1.0);
+                    violation_count += 1;
+                }
+            }
             let required = if self.min_overcap[t] > 0.0 {
                 self.min_resists[t].max(sheet.max_resists[t] + self.min_overcap[t])
             } else {
@@ -179,6 +209,21 @@ impl BuildConstraints {
             if delta < 0.0 {
                 resistance_deficits[t] = -delta;
                 total_normalized_deficit += -delta / required.max(1.0);
+                violation_count += 1;
+            }
+        }
+
+        // Active-skill limiter: builds that spread points over many actives
+        // are unplayable rotations; require the count to stay in range.
+        if let Some((min_active, max_active)) = self.actives_range {
+            if active_skills < min_active {
+                total_normalized_deficit +=
+                    (min_active - active_skills) as f32 / min_active.max(1) as f32;
+                violation_count += 1;
+            }
+            if active_skills > max_active {
+                total_normalized_deficit +=
+                    (active_skills - max_active) as f32 / max_active.max(1) as f32;
                 violation_count += 1;
             }
         }
@@ -280,6 +325,7 @@ mod tests {
             energy_cost_per_sec: 0.0,
             main_skill_cooldown: 0.0,
             resists_ok: false,
+            active_skills: 0,
         }
     }
 
@@ -407,7 +453,7 @@ mod tests {
             energy_regen: 20.0,
             ..Sheet::default()
         };
-        let report = constraints.evaluate_sheet(&sheet, 30.0);
+        let report = constraints.evaluate_sheet(&sheet, 30.0, 0);
         assert!(!report.feasible);
         assert_eq!(report.life_deficit, 500.0);
         assert_eq!(report.da_deficit, 100.0);
@@ -427,7 +473,40 @@ mod tests {
         };
         sheet.max_resists[damage::FIRE as usize] = 83.0;
         sheet.resists[damage::FIRE as usize] = 152.0; // 102 after Ultimate.
-        let report = constraints.evaluate_sheet(&sheet, 0.0);
+        let report = constraints.evaluate_sheet(&sheet, 0.0, 0);
         assert_eq!(report.resistance_deficits[damage::FIRE as usize], 1.0);
+    }
+
+    #[test]
+    fn max_overcap_rejects_excess_resistance_budget() {
+        let mut constraints = BuildConstraints::ultimate();
+        constraints.min_resists = [0.0; N_TYPES];
+        constraints.max_overcap[damage::FIRE as usize] = 60.0;
+        let mut sheet = Sheet {
+            max_resists: [80.0; N_TYPES],
+            ..Sheet::default()
+        };
+        sheet.resists[damage::FIRE as usize] = 80.0; // 30 after Ultimate.
+        assert!(constraints.evaluate_sheet(&sheet, 0.0, 0).feasible);
+        sheet.resists[damage::FIRE as usize] = 200.0; // 150 after Ultimate.
+        let report = constraints.evaluate_sheet(&sheet, 0.0, 0);
+        assert!(!report.feasible);
+        assert_eq!(report.violation_count, 1);
+        // 10 over the 60-over-cap ceiling (ceiling 140).
+        assert!((report.total_normalized_deficit - 10.0 / 140.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn actives_range_limits_allocated_active_skills() {
+        let mut constraints = BuildConstraints::ultimate();
+        constraints.min_resists = [0.0; N_TYPES];
+        constraints.actives_range = Some((1, 3));
+        let sheet = Sheet::default();
+        assert!(constraints.evaluate_sheet(&sheet, 0.0, 2).feasible);
+        let report = constraints.evaluate_sheet(&sheet, 0.0, 5);
+        assert!(!report.feasible);
+        assert_eq!(report.violation_count, 1);
+        let report = constraints.evaluate_sheet(&sheet, 0.0, 0);
+        assert!(!report.feasible, "minimum bound also enforced");
     }
 }

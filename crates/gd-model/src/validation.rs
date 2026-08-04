@@ -835,6 +835,7 @@ mod tests {
             conversions: Vec::new(),
             level_stats: vec![Vec::new()],
             pet_debuff: None,
+            exclusive: false,
             name_tag: None,
         }
     }

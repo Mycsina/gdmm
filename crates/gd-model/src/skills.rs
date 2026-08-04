@@ -48,8 +48,57 @@ pub struct Skill {
     /// pet's attack (e.g. Thermite Mines' defensiveElementalResistance),
     /// as [level-1] sparse vectors mirroring `level_stats`.
     pub pet_debuff: Option<Vec<Vec<SparseStat>>>,
+    /// Whether the skill is an Exclusive Skill (`exclusiveSkill = 1`). Only
+    /// one exclusive may be active at a time in-game; the evaluator folds
+    /// the stats of at most one (the one with the most points).
+    pub exclusive: bool,
     /// Strings that identify the skill (for search + display).
     pub name_tag: Option<String>,
+}
+
+/// Whether a skill is an "active" skill: one the player presses (attack/cast
+/// skills, default-attack replacers) or toggles on (buffs/exclusives).
+///
+/// Passives, procs (`Skill_OnHit*`, `Skill_Passive*`), and modifier nodes
+/// (`Skill_*Modifier`, `Skill_*Transmuter`, `SkillSecondary_*`) are not
+/// actives. The classifier is type-name based, with two known data quirks:
+///
+/// * `Skill_AttackProjectileBurst` (Stun Jacks) is a chance-on-attack passive
+///   that shares its type with real actives — excluded here.
+/// * `Skill_BuffRadiusToggled` covers both genuine toggles (Iskandra's
+///   Elemental Exchange) and always-on auras (Flame Touched), which the data
+///   does not distinguish — such auras count as one active.
+pub fn is_active_skill(type_name: &str) -> bool {
+    let t = type_name;
+    if t.starts_with("Skill_Attack")
+        || t == "Skill_TargetedSpawnPet"
+        || t == "Skill_DispelMagic"
+        || t == "Skill_BuffAttackRadiusDrop"
+        || t == "Skill_BuffAttackRadiusToggled"
+        || t == "Skill_BuffSelfToggled"
+        || t == "Skill_BuffRadiusToggled"
+        || t == "Skill_WeaponPool_BasicAttack"
+        || t == "Skill_Shapeshift"
+    {
+        // Chance-on-attack passives and inherent weapon passives are not
+        // pressed skills.
+        !(t == "Skill_AttackProjectileBurst" || t == "Skill_AttackInherent")
+    } else {
+        false
+    }
+}
+
+/// Number of allocated active skills for a build: active skills with at
+/// least one point across both class trees.
+pub fn count_active_skills(build: &crate::build::Build, trees: &[ClassTree]) -> u16 {
+    trees
+        .iter()
+        .flat_map(|tree| &tree.skills)
+        .filter(|skill| {
+            is_active_skill(&skill.type_name)
+                && build.skills.points.get(&skill.path).copied().unwrap_or(0) > 0
+        })
+        .count() as u16
 }
 
 pub struct ClassTree {
@@ -260,6 +309,7 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
         conversions,
         level_stats,
         pet_debuff: pet_debuff_stats(rec, store, vocab),
+        exclusive: metadata("exclusiveSkill") != 0.0,
         name_tag,
     }
 }
@@ -461,6 +511,7 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
                 conversions: vec![],
                 level_stats: vec![vec![]],
                 pet_debuff: None,
+                exclusive: false,
                 name_tag: None,
             });
         trees.push(ClassTree {

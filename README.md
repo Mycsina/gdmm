@@ -160,12 +160,24 @@ best build as a JSON spec), `--enemy-da <N>`, `--enemy-armor <N>`, and
 Build constraints are configured with
 `--difficulty normal|elite|ultimate|ascendant` (default `ascendant`),
 `--min-resist <N>` (default `80`), `--min-overcap <N>`,
+`--max-overcap <N>`, `--actives <min>-<max>`,
 `--min-life <N>`, `--min-da <N>`, `--min-armor <N>`,
 `--min-absorption <N>`, and `--max-energy-deficit <N>`. Life, DA, armor,
 absorption, overcap, and sustain default to disabled (`0`, or unset for energy)
 because their correct thresholds depend on the target boss and build style.
 The optimizer ranks every feasible build above every infeasible one; among
 infeasible builds it closes constraint violations before considering damage.
+
+`--max-overcap <N>` caps uncapped resistance above the current maximum for
+the same 9 types as `--min-overcap`, so gear cannot waste its resistance
+budget and components/augments carry the required overcap instead. Note that
+a tight ceiling can make the feasible region a narrow ridge the per-slot
+gear beam cannot always reach; start with a wide ceiling (e.g. `90`) and
+tighten it once the build's overcap is visible. `--actives <min>-<max>`
+limits the number of allocated active skills (press-to-cast skills,
+default-attack replacers, and toggled buffs; modifiers, passives, and procs
+do not count). The search refuses to plant points in actives beyond the
+ceiling, strips them when over, and reports the count on every build.
 
 The optimizer treats legality and user-selected survivability requirements as
 constraints, then maximizes damage among feasible builds. The resistance

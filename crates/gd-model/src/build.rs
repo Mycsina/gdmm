@@ -453,6 +453,25 @@ impl<'a> Evaluator<'a> {
     pub fn fold_skills_scoped(&self, base: &mut [f32], build: &Build) -> SkillFold {
         let mut combat = Vec::new();
         let mut spent = 0u32;
+        // Exclusive skills are mutually exclusive in-game: only one may be
+        // toggled on, so only its stats count. The one with the most points
+        // is treated as the active exclusive (ties go to the first tree).
+        let mut active_exclusive: Option<&str> = None;
+        let mut best_exclusive_pts = 0u8;
+        for class in &build.classes {
+            let tree = self.tree(*class);
+            for skill in &tree.skills {
+                if !skill.exclusive {
+                    continue;
+                }
+                if let Some(&pts) = build.skills.points.get(&skill.path)
+                    && pts > best_exclusive_pts
+                {
+                    best_exclusive_pts = pts;
+                    active_exclusive = Some(&skill.path);
+                }
+            }
+        }
         for (ci, class) in build.classes.iter().enumerate() {
             let tree = self.tree(*class);
             let m = build.mastery[ci];
@@ -483,6 +502,11 @@ impl<'a> Evaluator<'a> {
                     continue;
                 }
                 spent += pts as u32;
+                // A learned-but-inactive exclusive contributes nothing (its
+                // buff is off while another exclusive is toggled).
+                if skill.exclusive && active_exclusive != Some(skill.path.as_str()) {
+                    continue;
+                }
                 // Gear +skill bonuses raise the effective level (the game
                 // lets gear push a skill past its hard cap toward ultimate).
                 let level = (pts + self.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
@@ -503,8 +527,8 @@ impl<'a> Evaluator<'a> {
                 }
                 if crate::build::dbg_enabled() {
                     let mut line = format!(
-                        "DEBUG skill {} lvl {} sheet {} [",
-                        skill.path, level, sheet_skill
+                        "DEBUG skill {} lvl {} sheet {} type {} [",
+                        skill.path, level, sheet_skill, skill.type_name
                     );
                     for (i, v) in stats {
                         let n = self.vocab.name(*i);
@@ -518,9 +542,7 @@ impl<'a> Evaluator<'a> {
                             line.push_str(&format!(" {}:{}", n, v));
                         }
                     }
-                    if !line.ends_with('[') {
-                        println!("{line}]");
-                    }
+                    println!("{line}]");
                 }
                 if crate::build::dbg_enabled() {
                     let mut line = format!(
@@ -1109,6 +1131,7 @@ impl<'a> Evaluator<'a> {
             energy_cost_per_sec,
             energy_cost_per_use,
             main_skill_cooldown,
+            active_skills: crate::skills::count_active_skills(build, self.trees),
             resists_ok,
         }
     }
@@ -1224,6 +1247,7 @@ impl<'a> Evaluator<'a> {
             energy_cost_per_sec,
             energy_cost_per_use,
             main_skill_cooldown,
+            active_skills: crate::skills::count_active_skills(build, self.trees),
             resists_ok,
         }
     }
@@ -1851,6 +1875,9 @@ pub struct BuildResult {
     /// Effective main-skill cooldown after local and global deterministic
     /// recharge reduction. Zero denotes a non-cooldown skill.
     pub main_skill_cooldown: f32,
+    /// Number of allocated active skills (press-to-cast and toggled) in the
+    /// build, used by the `actives_range` constraint.
+    pub active_skills: u16,
     pub resists_ok: bool,
 }
 
@@ -1878,8 +1905,8 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
         s.armor, s.absorption, s.attack_speed_pct, s.cast_speed_pct, s.run_speed_pct
     );
     println!(
-        "cooldown_reduction {:.1}%  skill_energy_cost -{:.1}%",
-        s.cooldown_reduction_pct, s.energy_cost_reduction_pct
+        "cooldown_reduction {:.1}%  skill_energy_cost -{:.1}%  actives {}",
+        s.cooldown_reduction_pct, s.energy_cost_reduction_pct, result.active_skills
     );
     for t in 0..N_TYPES {
         let name = damage::type_name(t as u8);
@@ -1922,6 +1949,7 @@ mod tests {
             conversions: Vec::new(),
             level_stats: vec![Vec::new()],
             pet_debuff: None,
+            exclusive: false,
             name_tag: None,
         }
     }
@@ -2233,6 +2261,7 @@ mod tests {
             conversions: Vec::new(),
             level_stats: vec![Vec::new()],
             pet_debuff: None,
+            exclusive: false,
             name_tag: None,
         };
         let mut mastery = empty_skill();
@@ -2319,6 +2348,7 @@ mod tests {
             conversions: Vec::new(),
             level_stats: vec![vec![(life, value)]],
             pet_debuff: None,
+            exclusive: false,
             name_tag: None,
         };
         let mut conditional = skill(conditional_path, "Skill_PassiveOnLifeBuffSelf", 100.0);
@@ -2364,6 +2394,138 @@ mod tests {
     }
 
     #[test]
+    fn only_the_highest_level_exclusive_contributes_stats() {
+        let mut vocab = StatVocab::new();
+        let life = vocab.intern("characterLife");
+        let skill = |path: &str, value: f32| Skill {
+            path: path.to_string(),
+            type_name: "Skill_BuffSelfToggled".to_string(),
+            name: path.to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 16,
+            ultimate: 16,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            // One point gives `value` life; every level does (test simplicity).
+            level_stats: vec![vec![(life, value)]; 16],
+            pet_debuff: None,
+            exclusive: true,
+            name_tag: None,
+        };
+        let mut trees = [
+            ClassTree {
+                id: 0,
+                name: "Test A".to_string(),
+                mastery: empty_skill(),
+                skills: vec![skill("skills/excl_a.dbr", 100.0)],
+            },
+            ClassTree {
+                id: 1,
+                name: "Test B".to_string(),
+                mastery: empty_skill(),
+                skills: vec![skill("skills/excl_b.dbr", 50.0)],
+            },
+        ];
+        let items = empty_items();
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        // Both exclusives learned: A has more points, so only A's stats fold.
+        build
+            .skills
+            .points
+            .insert("skills/excl_a.dbr".to_string(), 10);
+        build
+            .skills
+            .points
+            .insert("skills/excl_b.dbr".to_string(), 5);
+
+        let mut base = vec![0.0; vocab.len()];
+        assert_eq!(ev.fold_skills(&mut base, &build), 15, "points still spent");
+        assert_eq!(
+            base[life as usize], 100.0,
+            "only the exclusive with the most points contributes"
+        );
+
+        // Ties resolve to the first tree.
+        build
+            .skills
+            .points
+            .insert("skills/excl_b.dbr".to_string(), 10);
+        let mut base = vec![0.0; vocab.len()];
+        ev.fold_skills(&mut base, &build);
+        assert_eq!(base[life as usize], 100.0, "tie goes to the first tree");
+
+        // With only one exclusive learned, its stats always fold.
+        build.skills.points.remove("skills/excl_b.dbr");
+        let mut base = vec![0.0; vocab.len()];
+        ev.fold_skills(&mut base, &build);
+        assert_eq!(base[life as usize], 100.0);
+
+        // Fix the unused tree to keep the borrow simple.
+        trees[1].skills.clear();
+        let _ = trees;
+    }
+
+    #[test]
+    fn active_skill_count_matches_press_toggle_and_replacer_types() {
+        let mut vocab = StatVocab::new();
+        let skill = |path: &str, type_name: &str| Skill {
+            path: path.to_string(),
+            type_name: type_name.to_string(),
+            name: path.to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![vec![]],
+            pet_debuff: None,
+            exclusive: false,
+            name_tag: None,
+        };
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![
+                skill("skills/grenado.dbr", "Skill_AttackProjectile"),
+                skill("skills/firestrike.dbr", "Skill_WeaponPool_BasicAttack"),
+                skill("skills/toggle.dbr", "Skill_BuffSelfToggled"),
+                skill("skills/passive.dbr", "Skill_Passive"),
+                skill("skills/proc.dbr", "Skill_OnHitAttackRadius"),
+                skill("skills/stunjacks.dbr", "Skill_AttackProjectileBurst"),
+                skill("skills/missile.dbr", "Skill_AttackProjectile"),
+                skill("skills/mod.dbr", "Skill_ProjectileModifier"),
+            ],
+        }];
+        let mut build = Build::default();
+        for p in [
+            "skills/grenado.dbr",
+            "skills/firestrike.dbr",
+            "skills/toggle.dbr",
+            "skills/passive.dbr",
+            "skills/proc.dbr",
+            "skills/stunjacks.dbr",
+            "skills/mod.dbr",
+        ] {
+            build.skills.points.insert(p.to_string(), 1);
+        }
+        assert_eq!(
+            crate::skills::count_active_skills(&build, &trees),
+            3,
+            "press actives + default replacer + toggle; passives, procs, burst passives, and modifiers excluded"
+        );
+    }
+
+    #[test]
     fn main_skill_damage_uses_gear_bonus_on_modifier_level() {
         let mut vocab = StatVocab::new();
         let fire_min = vocab.intern("offensiveFireMin");
@@ -2385,6 +2547,7 @@ mod tests {
             conversions: Vec::new(),
             level_stats: vec![vec![(fire_min, 100.0), (fire_max, 100.0)]],
             pet_debuff: None,
+            exclusive: false,
             name_tag: None,
         };
         let modifier = Skill {
@@ -2403,6 +2566,7 @@ mod tests {
                 vec![(lightning_min, 100.0), (lightning_max, 100.0)],
             ],
             pet_debuff: None,
+            exclusive: false,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -2479,6 +2643,7 @@ mod tests {
             conversions: Vec::new(),
             level_stats: vec![vec![(physical_min, 100.0), (physical_max, 100.0)]],
             pet_debuff: None,
+            exclusive: false,
             name_tag: None,
         };
         let modifier = Skill {
@@ -2494,6 +2659,7 @@ mod tests {
             conversions: Vec::new(),
             level_stats: vec![vec![(physical_pct, 50.0)]],
             pet_debuff: None,
+            exclusive: false,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -2559,6 +2725,7 @@ mod tests {
                 (physical_pct, 50.0),
             ]],
             pet_debuff: None,
+            exclusive: false,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -2615,6 +2782,7 @@ mod tests {
             conversions: Vec::new(),
             level_stats: vec![vec![(lightning_min, 100.0), (lightning_max, 100.0)]],
             pet_debuff: None,
+            exclusive: false,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -2678,6 +2846,7 @@ mod tests {
             conversions: Vec::new(),
             level_stats: vec![vec![(physical_min, 100.0), (physical_max, 100.0)]],
             pet_debuff: None,
+            exclusive: false,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -2775,6 +2944,7 @@ mod tests {
                 (mana_cost, 100.0),
             ]],
             pet_debuff: None,
+            exclusive: false,
             name_tag: None,
         };
         let passive = Skill {
@@ -2793,6 +2963,7 @@ mod tests {
                 (mana_cost_reduction, 10.0),
             ]],
             pet_debuff: None,
+            exclusive: false,
             name_tag: None,
         };
         let trees = [
@@ -2908,6 +3079,7 @@ mod tests {
                 (vocab.intern("offensivePhysicalMin"), 100.0),
             ]],
             pet_debuff: None,
+            exclusive: false,
             name_tag: None,
         };
         let trees = [

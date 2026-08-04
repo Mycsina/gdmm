@@ -364,6 +364,7 @@ impl<'a> SearchEngine<'a> {
             // no gear, and the expensive gear beam refolds everything anyway,
             // so they run first: each gear pass then works on an already
             // well-specified build instead of a stat-poor skeleton.
+            let mut gear_done = false;
             for pass in 0..3 {
                 if Instant::now() >= deadline {
                     break;
@@ -381,6 +382,7 @@ impl<'a> SearchEngine<'a> {
                     break;
                 }
                 self.gear_beam(&mut build, &pools, &mut evals, deadline);
+                gear_done = true;
                 if debug {
                     eprintln!(
                         "[search] restart {restart} pass {pass} gear done, evals {evals}, elapsed {:.1}s",
@@ -408,33 +410,37 @@ impl<'a> SearchEngine<'a> {
                     );
                 }
             }
-            // Final full evaluation.
+            // Final full evaluation. A restart killed by the deadline before
+            // its first gear pass is a stat-poor skeleton (no items at all),
+            // not a build worth reporting.
             self.spend_remaining(&mut build);
-            let cfg = self.char_config(&build);
-            let result = self.ev.evaluate_target(
-                &build,
-                self.cfg.main_skill.as_deref(),
-                &self.target(),
-                &cfg,
-            );
-            let r = self.rank(&result);
-            if debug {
-                eprintln!(
-                    "[search] restart {restart} final: dps {:.0}, pts {} sk / {} dev, took {:.1}s",
-                    result.dps,
-                    result.skill_points,
-                    result.devotion_points,
-                    pass_start.elapsed().as_secs_f64()
+            if gear_done {
+                let cfg = self.char_config(&build);
+                let result = self.ev.evaluate_target(
+                    &build,
+                    self.cfg.main_skill.as_deref(),
+                    &self.target(),
+                    &cfg,
                 );
-            }
-            if !validator.is_valid(&build) {
-                restart += 1;
-                continue;
-            }
-            if !top.iter().any(|(_, b, _)| builds_equal(b, &build)) {
-                top.push((r, build, result));
-                top.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
-                top.truncate(top_n);
+                let r = self.rank(&result);
+                if debug {
+                    eprintln!(
+                        "[search] restart {restart} final: dps {:.0}, pts {} sk / {} dev, took {:.1}s",
+                        result.dps,
+                        result.skill_points,
+                        result.devotion_points,
+                        pass_start.elapsed().as_secs_f64()
+                    );
+                }
+                if !validator.is_valid(&build) {
+                    restart += 1;
+                    continue;
+                }
+                if !top.iter().any(|(_, b, _)| builds_equal(b, &build)) {
+                    top.push((r, build, result));
+                    top.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
+                    top.truncate(top_n);
+                }
             }
             restart += 1;
         }
@@ -496,7 +502,11 @@ impl<'a> SearchEngine<'a> {
                 }
             }
         }
-        // Allocate a few points to random skills of both classes.
+        // Allocate a few points to random skills of both classes. When an
+        // actives range is configured, do not plant points in more actives
+        // than the ceiling allows, so the annealer starts inside the range.
+        let max_active = self.cfg.constraints.actives_range.map(|(_, m)| m);
+        let mut active_count = 0u16;
         for (i, class) in self.cfg.classes.iter().enumerate() {
             let tree = self.ev.tree(*class);
             for skill in &tree.skills {
@@ -507,12 +517,20 @@ impl<'a> SearchEngine<'a> {
                 if build.mastery[i] < req {
                     continue;
                 }
+                if crate::skills::is_active_skill(&skill.type_name)
+                    && max_active.is_some_and(|max| active_count >= max)
+                {
+                    continue;
+                }
                 let max = skill.max_level.min(budget as u8);
                 if max == 0 {
                     continue;
                 }
                 let pts = self.rng.gen_range(0..=max.min(8));
                 if pts > 0 {
+                    if crate::skills::is_active_skill(&skill.type_name) {
+                        active_count += 1;
+                    }
                     build.skills.points.insert(skill.path.clone(), pts);
                     budget -= pts as i32;
                 }
@@ -1216,7 +1234,19 @@ impl<'a> SearchEngine<'a> {
             .sum::<u32>()
             + u32::from(build.mastery[0])
             + u32::from(build.mastery[1]);
-        let roll = if let Some(ms) = &self.cfg.main_skill
+        let active_count = crate::skills::count_active_skills(build, self.ev.trees);
+        let (min_active, max_active) = self
+            .cfg
+            .constraints
+            .actives_range
+            .unwrap_or((0, u16::MAX));
+        let roll = if active_count > max_active {
+            // Over the limiter ceiling: strip a point from a random active.
+            4
+        } else if active_count < min_active {
+            // Under the limiter floor: plant a point in a random active.
+            5
+        } else if let Some(ms) = &self.cfg.main_skill
             && self.rng.r#gen::<f32>() < 0.5
         {
             // Half the moves touch the main skill or one of its modifiers.
@@ -1254,6 +1284,13 @@ impl<'a> SearchEngine<'a> {
                     if is_mod && !self.is_main_skill_or_mod(&skill.path) {
                         continue;
                     }
+                    // At the active ceiling, planting points in another
+                    // active would only invite the limiter to strip them.
+                    if crate::skills::is_active_skill(&skill.type_name)
+                        && active_count >= max_active
+                    {
+                        continue;
+                    }
                     if build.mastery[ci] >= skill.mastery_req as u16 && spent < total {
                         let pts = build.skills.points.entry(skill.path.clone()).or_insert(0);
                         if *pts < skill.max_level.min(if big { 26 } else { 22 }) {
@@ -1288,6 +1325,47 @@ impl<'a> SearchEngine<'a> {
                     } else {
                         build.mastery[i] += 1;
                     }
+                }
+            }
+            4 => {
+                // Prune: remove one point from a random invested active skill
+                // (drives the walk down to the actives ceiling).
+                let mut actives: Vec<String> = build
+                    .skills
+                    .points
+                    .keys()
+                    .filter(|p| {
+                        build.skills.points.get(*p).copied().unwrap_or(0) > 0
+                            && self.ev.find_skill(p).map_or(false, |s| {
+                                crate::skills::is_active_skill(&s.type_name)
+                            })
+                    })
+                    .cloned()
+                    .collect();
+                actives.sort();
+                if let Some(k) = actives.get(self.rng.gen_range(0..actives.len()).min(actives.len().saturating_sub(1)))
+                    && let Some(e) = build.skills.points.get_mut(k)
+                {
+                    *e -= 1;
+                }
+            }
+            5 => {
+                // Plant: add a point to a random learnable active (drives the
+                // walk up to the actives floor).
+                for _ in 0..24 {
+                    let tree = trees[self.rng.gen_range(0..trees.len())];
+                    let ci = trees.iter().position(|t| t.id == tree.id).unwrap();
+                    let skill = &tree.skills[self.rng.gen_range(0..tree.skills.len())];
+                    if !crate::skills::is_active_skill(&skill.type_name) {
+                        continue;
+                    }
+                    if build.mastery[ci] >= skill.mastery_req as u16 && spent < total {
+                        let pts = build.skills.points.entry(skill.path.clone()).or_insert(0);
+                        if *pts < skill.max_level {
+                            *pts += 1;
+                        }
+                    }
+                    break;
                 }
             }
             _ => {
@@ -1595,22 +1673,39 @@ impl<'a> SearchEngine<'a> {
 
     fn fill_skills(&mut self, build: &mut Build) {
         let total = charsheet::skill_points_total(self.cfg.level);
+        let max_active = self.cfg.constraints.actives_range.map(|(_, m)| m);
         fn spent(b: &Build) -> u32 {
             u32::from(b.mastery[0])
                 + u32::from(b.mastery[1])
                 + b.skills.points.values().map(|&p| u32::from(p)).sum::<u32>()
         }
-        // (priority, tree index, path, cap, mastery requirement). The main
-        // skill and its modifiers first (they drive the damage), then every
-        // learnable skill in deterministic order, then the mastery bars.
-        let mut candidates: Vec<(u8, usize, String, u8, u8)> = Vec::new();
+        // (priority, tree index, path, cap, mastery requirement, is active).
+        // The main skill and its modifiers first (they drive the damage),
+        // then every learnable skill in deterministic order, then the
+        // mastery bars. Actives are skipped once the actives-range ceiling
+        // is reached.
+        let mut candidates: Vec<(u8, usize, String, u8, u8, bool)> = Vec::new();
         if let Some(ms) = &self.cfg.main_skill
             && let Some(sk) = self.ev.find_skill(ms)
         {
-            candidates.push((0, 0, ms.clone(), sk.max_level, sk.mastery_req));
+            candidates.push((
+                0,
+                0,
+                ms.clone(),
+                sk.max_level,
+                sk.mastery_req,
+                crate::skills::is_active_skill(&sk.type_name),
+            ));
             for m in &sk.modifiers {
                 if let Some(s) = self.ev.find_skill(m) {
-                    candidates.push((1, 0, m.clone(), s.max_level, s.mastery_req));
+                    candidates.push((
+                        1,
+                        0,
+                        m.clone(),
+                        s.max_level,
+                        s.mastery_req,
+                        crate::skills::is_active_skill(&s.type_name),
+                    ));
                 }
             }
         }
@@ -1623,6 +1718,7 @@ impl<'a> SearchEngine<'a> {
                     skill.path.clone(),
                     skill.max_level,
                     skill.mastery_req,
+                    crate::skills::is_active_skill(&skill.type_name),
                 ));
             }
             candidates.push((
@@ -1631,6 +1727,7 @@ impl<'a> SearchEngine<'a> {
                 format!("\u{0}mastery{ci}"),
                 tree.mastery.max_level,
                 0,
+                false,
             ));
         }
         candidates.sort_by(|a, b| {
@@ -1643,7 +1740,7 @@ impl<'a> SearchEngine<'a> {
                 break;
             }
             let mut added = false;
-            for (_, ci, path, cap, req) in &candidates {
+            for (_, ci, path, cap, req, is_active) in &candidates {
                 if path.starts_with('\u{0}') {
                     if build.mastery[*ci] < u16::from(*cap) {
                         build.mastery[*ci] += 1;
@@ -1653,6 +1750,13 @@ impl<'a> SearchEngine<'a> {
                     continue;
                 }
                 if build.mastery[*ci] < u16::from(*req) {
+                    continue;
+                }
+                if *is_active
+                    && max_active.is_some_and(|max| {
+                        crate::skills::count_active_skills(build, self.ev.trees) >= max
+                    })
+                {
                     continue;
                 }
                 let pts = build.skills.points.entry(path.clone()).or_insert(0);
@@ -2071,6 +2175,7 @@ mod tests {
             conversions: Vec::new(),
             level_stats: vec![Vec::new()],
             pet_debuff: None,
+            exclusive: false,
             name_tag: None,
         }
     }
@@ -2092,6 +2197,7 @@ mod tests {
             conversions: Vec::new(),
             level_stats: vec![vec![(flat_min, 100.0), (flat_max, 100.0)]],
             pet_debuff: None,
+            exclusive: false,
             name_tag: None,
         }
     }
@@ -2167,6 +2273,7 @@ mod tests {
             energy_cost_per_sec: 0.0,
             main_skill_cooldown: 0.0,
             resists_ok: false,
+            active_skills: 0,
         }
     }
 
@@ -2303,6 +2410,7 @@ mod tests {
                 vec![(flat_min, 1_000.0), (flat_max, 1_000.0)],
             ],
             pet_debuff: None,
+            exclusive: false,
             name_tag: None,
         };
         let trees = [
@@ -2929,6 +3037,7 @@ mod tests {
             energy_cost_per_sec: 0.0,
             main_skill_cooldown: 0.0,
             resists_ok: true,
+            active_skills: 0,
         }
     }
 
