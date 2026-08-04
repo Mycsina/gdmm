@@ -117,6 +117,12 @@ pub struct SearchEngine<'a> {
     /// even when its pieces are individually weak. Members of sets with no
     /// tier bonus are scored like any item.
     set_members: std::collections::HashSet<String>,
+    /// Per-family prefix pools (indices into `ev.items.prefixes`), derived
+    /// from the `LootRandomizerTable` leaf maps so the search only ever rolls
+    /// affixes the game can actually place on the equipped item.
+    affix_prefix_pools: [Vec<u32>; items::AffixFamily::COUNT],
+    /// Per-family suffix pools (indices into `ev.items.suffixes`).
+    affix_suffix_pools: [Vec<u32>; items::AffixFamily::COUNT],
 }
 
 /// Approximate per-point weight of a vocab-named stat in the cheap gear
@@ -224,11 +230,11 @@ type BeamState = (
 );
 type ScoredBeamState = (
     RankKey,
-    Build,
-    Vec<f32>,
+    // Candidate item id (`u32::MAX` = keep the prefix state without this
+    // slot, i.e. the two-handed offhand-empty case).
+    u32,
     Arc<SetCounts>,
     Arc<HashMap<String, u8>>,
-    Arc<Vec<crate::vocab::SparseStat>>,
 );
 
 /// Feasibility is lexicographically dominant. For infeasible builds the next
@@ -255,12 +261,15 @@ impl<'a> SearchEngine<'a> {
                 set_members.extend(set.members.iter().cloned());
             }
         }
+        let (affix_prefix_pools, affix_suffix_pools) = build_affix_pools(ev.items);
         Self {
             ev,
             cfg,
             rng: StdRng::seed_from_u64(0),
             approx_weights,
             set_members,
+            affix_prefix_pools,
+            affix_suffix_pools,
         }
     }
 
@@ -346,7 +355,7 @@ impl<'a> SearchEngine<'a> {
         let mut top: Vec<(RankKey, Build, BuildResult)> = Vec::new();
 
         let mut restart = 0u32;
-        let debug = std::env::var("GDMM_DEBUG").is_ok();
+        let debug = crate::build::dbg_enabled();
         while Instant::now() < deadline {
             let mut build = self.random_init(restart);
             let pass_start = Instant::now();
@@ -382,6 +391,12 @@ impl<'a> SearchEngine<'a> {
                     break;
                 }
                 self.set_repair(&mut build, &pools, items, &mut evals, deadline);
+                if Instant::now() >= deadline {
+                    break;
+                }
+                // Affixes depend on the final items, so they are picked after
+                // the beam and set_repair, never during the item scan.
+                self.pick_affixes(&mut build, &mut evals, deadline);
                 if Instant::now() >= deadline {
                     break;
                 }
@@ -529,7 +544,7 @@ impl<'a> SearchEngine<'a> {
     fn gear_beam(&mut self, build: &mut Build, pools: &Pools, evals: &mut u64, deadline: Instant) {
         use rayon::prelude::*;
         let phase_start = Instant::now();
-        let debug = std::env::var("GDMM_DEBUG").is_ok();
+        let debug = crate::build::dbg_enabled();
         let eval_count = std::sync::atomic::AtomicU64::new(0);
         // Set by the first worker that observes the deadline mid-scan, so the
         // whole per-slot scan stops together instead of only the prefix that
@@ -541,10 +556,14 @@ impl<'a> SearchEngine<'a> {
         charsheet::fold_character(&mut base0, self.ev.vocab, &cfg);
         let skill_fold = self.ev.fold_skills_scoped(&mut base0, build);
         self.ev.fold_devotions(&mut base0, build);
-        // Clear gear and fold nothing.
+        // Clear gear and fold nothing. Affixes are cleared too: they are
+        // re-picked per pass from the final item loadout (see pick_affixes).
         build.gear.items.clear();
         build.gear.augment.clear();
         build.gear.component.clear();
+        build.gear.prefix.clear();
+        build.gear.suffix.clear();
+        build.gear.relic_bonus = None;
 
         // item path -> the set(s) it belongs to, in deterministic order, so a
         // beam state can update its set piece counts when a slot is filled.
@@ -584,7 +603,7 @@ impl<'a> SearchEngine<'a> {
             // set/conversion/+skill exempts. Cuts pool size before the
             // expensive exact evaluations.
             let pool = slot_candidates(self, self.ev.items, pool);
-            if std::env::var("GDMM_DEBUG").is_ok() {
+            if crate::build::dbg_enabled() {
                 let exempts = pool
                     .iter()
                     .filter(|&&id| {
@@ -609,7 +628,7 @@ impl<'a> SearchEngine<'a> {
             let ev = &self.ev;
             let beam_cfg = self.cfg.beam_width;
             let slot_start = Instant::now();
-            let scored_prefixes: Vec<Vec<ScoredBeamState>> = beam
+            let scored_prefixes: Vec<Vec<BeamState>> = beam
                 .par_iter()
                 .enumerate()
                 .map(|(task_idx, (b, base, counts, folded, ext))| {
@@ -622,10 +641,15 @@ impl<'a> SearchEngine<'a> {
                     // (memcpy, no allocation) instead of cloned per item.
                     let mut base_work: Vec<f32> = vec![0.0; base.len()];
                     let mut scratch: Vec<f32> = vec![0.0; base.len()];
+                    // Caller-owned buffer for the eval's 60KB skill-base
+                    // overlay (see main_skill_dps_inner): per-prefix, reused
+                    // by every candidate of this scan.
+                    let mut eval_scratch: Vec<f32> = Vec::new();
                     // The candidate build is the prefix build with this item
                     // equipped. It is cloned ONCE per prefix and the gear map
                     // is swapped in place per item (scoring only reads it);
-                    // kept candidates are cloned when pushed to the state.
+                    // kept candidates are cloned when materialized after the
+                    // sort — never per evaluated item.
                     let mut cand = b.clone();
                     // A legal two-handed loadout has no offhand. Keep that
                     // state as an explicit candidate instead of dropping the
@@ -635,15 +659,9 @@ impl<'a> SearchEngine<'a> {
                         base_work.copy_from_slice(base);
                         scratch.copy_from_slice(&base_work);
                         fold_set_tiers(&mut scratch, counts, ev.sets);
-                        let result = ev.score_target_with_sets(&scratch, b, &target, ext);
-                        scored.push((
-                            self.rank(&result),
-                            b.clone(),
-                            base_work.clone(),
-                            counts.clone(),
-                            folded.clone(),
-                            ext.clone(),
-                        ));
+                        let result =
+                            ev.score_target_with_sets(&scratch, b, &target, ext, &mut eval_scratch);
+                        scored.push((self.rank(&result), u32::MAX, counts.clone(), folded.clone()));
                     }
                     for (item_idx, &item_id) in pool.iter().enumerate() {
                         if stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -721,15 +739,14 @@ impl<'a> SearchEngine<'a> {
                         scratch.copy_from_slice(&base_work);
                         fold_set_tiers(&mut scratch, &counts_c, ev.sets);
                         eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let result = ev.score_target_with_sets(&scratch, &cand, &target, ext);
-                        scored.push((
-                            self.rank(&result),
-                            cand.clone(),
-                            base_work.clone(),
-                            counts_c,
-                            folded_c,
-                            ext.clone(),
-                        ));
+                        let result = ev.score_target_with_sets(
+                            &scratch,
+                            &cand,
+                            &target,
+                            ext,
+                            &mut eval_scratch,
+                        );
+                        scored.push((self.rank(&result), item_id, counts_c, folded_c));
                         cand.gear.items.remove(slot);
                     }
                     scored.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
@@ -740,18 +757,35 @@ impl<'a> SearchEngine<'a> {
                             task_start.elapsed().as_secs_f64()
                         );
                     }
-                    scored.into_iter().take(beam_cfg).collect()
+                    // Materialize the survivors only: the kept candidates each
+                    // get their own Build/state copies (the prefix build plus
+                    // this item's gear slot and slot stats). The two-handed
+                    // offhand-empty case is the `u32::MAX` sentinel.
+                    scored
+                        .into_iter()
+                        .take(beam_cfg)
+                        .map(|(_, item_id, counts_c, folded_c)| {
+                            if item_id == u32::MAX {
+                                return (b.clone(), base.clone(), counts_c, folded_c, ext.clone());
+                            }
+                            let item = &ev.items.items[item_id as usize];
+                            let mut cand = b.clone();
+                            cand.gear.items.insert(*slot, item.path.clone());
+                            let mut base_c = base.clone();
+                            ev.fold_slot_stats(&mut base_c, &item.stats, *slot);
+                            (cand, base_c, counts_c, folded_c, ext.clone())
+                        })
+                        .collect()
                 })
                 .collect();
-            for scored in scored_prefixes {
-                for (_, cand, base_c, counts_c, folded_c, ext) in scored {
-                    next.push((cand, base_c, counts_c, folded_c, ext));
-                }
+            for states in scored_prefixes {
+                next.extend(states);
             }
             // Trim the beam to width. Each surviving prefix is re-scored with
             // its exact set tiers folded, so set bonuses drive retention (a
             // completed set must be able to outrank the piece-by-piece sums).
             let target = self.target();
+            let mut trim_scratch: Vec<f32> = Vec::new();
             let mut scored_next: Vec<(RankKey, BeamState)> = next
                 .into_iter()
                 .map(|st| {
@@ -762,6 +796,7 @@ impl<'a> SearchEngine<'a> {
                         &st.0,
                         &target,
                         &st.4,
+                        &mut trim_scratch,
                     ));
                     (rank, st)
                 })
@@ -933,6 +968,202 @@ impl<'a> SearchEngine<'a> {
                 .and_then(|i| self.ev.items.components.get(i))
                 .map(|c| c.path.clone()),
         )
+    }
+
+    /// Per-slot prefix/suffix scan plus the relic completion-bonus leaf.
+    /// Affixes are conditional on the equipped base item, so this runs after
+    /// the item beam (and again after `set_repair`, which can swap items).
+    /// Every candidate is restricted to the `LootRandomizerTable` pools of the
+    /// equipped item's slot/type family, so the search never invents an affix
+    /// pair the game cannot roll.
+    fn pick_affixes(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        use rayon::prelude::*;
+        let eval_count = std::sync::atomic::AtomicU64::new(0);
+        let picks: Vec<(Slot, Option<String>, Option<String>)> = SLOTS
+            .par_iter()
+            .enumerate()
+            .filter_map(|(_, slot)| {
+                if Instant::now() >= deadline {
+                    return None;
+                }
+                let (prefix, suffix) = self.pick_affix_best(*slot, build, &eval_count, deadline);
+                Some((*slot, prefix, suffix))
+            })
+            .collect();
+        for (slot, prefix, suffix) in picks {
+            match prefix {
+                Some(path) => build.gear.prefix.insert(slot, path),
+                None => build.gear.prefix.remove(&slot),
+            };
+            match suffix {
+                Some(path) => build.gear.suffix.insert(slot, path),
+                None => build.gear.suffix.remove(&slot),
+            };
+        }
+        if Instant::now() < deadline {
+            match self.pick_relic_bonus(build, &eval_count, deadline) {
+                Some(path) => build.gear.relic_bonus = Some(path),
+                None => build.gear.relic_bonus = None,
+            }
+        }
+        *evals += eval_count.load(std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Best reachable prefix/suffix pair for one equipped slot, or "leave the
+    /// slot empty" if nothing improves the rank. Pools come from the affix
+    /// family of the equipped item; candidates are full evaluations because
+    /// affixes can grant skills/conversions.
+    fn pick_affix_best(
+        &self,
+        slot: Slot,
+        build: &Build,
+        evals: &std::sync::atomic::AtomicU64,
+        deadline: Instant,
+    ) -> (Option<String>, Option<String>) {
+        let Some(equipped) = build
+            .gear
+            .items
+            .get(&slot)
+            .and_then(|path| self.ev.items.by_path.get(path))
+            .and_then(|&id| self.ev.items.items.get(id as usize))
+        else {
+            return (None, None);
+        };
+        let families = items::affix_families_for_item(equipped);
+        if families.is_empty() {
+            return (None, None);
+        }
+        let level = self.cfg.level;
+        let mut prefix_pool: Vec<u32> = Vec::new();
+        let mut suffix_pool: Vec<u32> = Vec::new();
+        for family in &families {
+            prefix_pool.extend(self.affix_prefix_pools[family.index()].iter().copied());
+            suffix_pool.extend(self.affix_suffix_pools[family.index()].iter().copied());
+        }
+        prefix_pool.sort_unstable();
+        prefix_pool.dedup();
+        suffix_pool.sort_unstable();
+        suffix_pool.dedup();
+        prefix_pool.retain(|&id| self.ev.items.prefixes[id as usize].reqs[0] <= level);
+        suffix_pool.retain(|&id| self.ev.items.suffixes[id as usize].reqs[0] <= level);
+        let k = (self.cfg.beam_width * 4).max(64);
+        let prefix_pool = top_affixes(self, &self.ev.items.prefixes, prefix_pool, k);
+        let suffix_pool = top_affixes(self, &self.ev.items.suffixes, suffix_pool, k);
+        let cfg = self.char_config(build);
+        // The candidate starts from the build without this slot's own affixes
+        // (the build is shared read-only across slots; the caller applies the
+        // picks afterwards).
+        let mut cand = build.clone();
+        cand.gear.prefix.remove(&slot);
+        cand.gear.suffix.remove(&slot);
+        let mut best_rank: Option<RankKey> = None;
+        let mut best: (Option<u32>, Option<u32>) = (None, None);
+        for (prefix, suffix) in affix_pairs(&prefix_pool, &suffix_pool) {
+            if Instant::now() >= deadline {
+                break;
+            }
+            if let Some(id) = prefix {
+                cand.gear
+                    .prefix
+                    .insert(slot, self.ev.items.prefixes[id as usize].path.clone());
+            }
+            if let Some(id) = suffix {
+                cand.gear
+                    .suffix
+                    .insert(slot, self.ev.items.suffixes[id as usize].path.clone());
+            }
+            evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let result = self.ev.evaluate_target(
+                &cand,
+                self.cfg.main_skill.as_deref(),
+                &self.target(),
+                &cfg,
+            );
+            let rank = self.rank(&result);
+            if best_rank.is_none_or(|current| rank > current) {
+                best_rank = Some(rank);
+                best = (prefix, suffix);
+            }
+            cand.gear.prefix.remove(&slot);
+            cand.gear.suffix.remove(&slot);
+        }
+        (
+            best.0
+                .and_then(|id| self.ev.items.prefixes.get(id as usize))
+                .map(|a| a.path.clone()),
+            best.1
+                .and_then(|id| self.ev.items.suffixes.get(id as usize))
+                .map(|a| a.path.clone()),
+        )
+    }
+
+    /// Best legal relic completion-bonus leaf for the equipped relic (or
+    /// `None` if no leaf improves the rank). Only leaves reachable from the
+    /// relic's `bonusTableName` chain are scanned.
+    fn pick_relic_bonus(
+        &self,
+        build: &Build,
+        evals: &std::sync::atomic::AtomicU64,
+        deadline: Instant,
+    ) -> Option<String> {
+        let relic = build
+            .gear
+            .items
+            .get(&Slot::Relic)
+            .and_then(|path| self.ev.items.by_path.get(path))
+            .and_then(|&id| self.ev.items.items.get(id as usize))?;
+        let mut candidates: Vec<String> = Vec::new();
+        for (field, table) in &relic.links {
+            if field != "bonusTableName" {
+                continue;
+            }
+            let Some(leaves) = self.ev.items.relic_bonus_tables.get(table) else {
+                continue;
+            };
+            for leaf in leaves {
+                let level_ok = self
+                    .ev
+                    .items
+                    .relic_bonuses
+                    .iter()
+                    .find(|b| b.path == *leaf)
+                    .is_none_or(|b| b.reqs[0] <= self.cfg.level);
+                if level_ok && !candidates.iter().any(|c| c == leaf) {
+                    candidates.push(leaf.clone());
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return None;
+        }
+        let cfg = self.char_config(build);
+        let mut cand = build.clone();
+        cand.gear.relic_bonus = None;
+        let mut best: Option<String> = None;
+        let mut best_rank = self.rank(&self.ev.evaluate_target(
+            &cand,
+            self.cfg.main_skill.as_deref(),
+            &self.target(),
+            &cfg,
+        ));
+        for leaf in candidates {
+            if Instant::now() >= deadline {
+                break;
+            }
+            cand.gear.relic_bonus = Some(leaf.clone());
+            evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let rank = self.rank(&self.ev.evaluate_target(
+                &cand,
+                self.cfg.main_skill.as_deref(),
+                &self.target(),
+                &cfg,
+            ));
+            if rank > best_rank {
+                best_rank = rank;
+                best = Some(leaf);
+            }
+        }
+        best
     }
 
     /// Simulated annealing over skill points + mastery.
@@ -1178,7 +1409,7 @@ impl<'a> SearchEngine<'a> {
             if next.is_empty() {
                 break;
             }
-            if std::env::var("GDMM_DEBUG").is_ok() {
+            if crate::build::dbg_enabled() {
                 eprintln!(
                     "[search] devotion round {}: {} candidates, beam {}, top pts {}",
                     _round,
@@ -1548,6 +1779,103 @@ fn build_pools(items: &ItemDb) -> Pools {
     pools
 }
 
+/// Per-family prefix/suffix pools derived from the `LootRandomizerTable` leaf
+/// maps: every prefix/suffix leaf reachable through a table whose name family
+/// matches `AffixFamily` lands in that family's pool. The engine builds these
+/// once so the per-slot affix scan never walks the tables again.
+fn build_affix_pools(
+    items: &ItemDb,
+) -> (
+    [Vec<u32>; items::AffixFamily::COUNT],
+    [Vec<u32>; items::AffixFamily::COUNT],
+) {
+    let mut prefix_index: HashMap<&str, u32> = HashMap::new();
+    for (i, affix) in items.prefixes.iter().enumerate() {
+        prefix_index.insert(affix.path.as_str(), i as u32);
+    }
+    let mut suffix_index: HashMap<&str, u32> = HashMap::new();
+    for (i, affix) in items.suffixes.iter().enumerate() {
+        suffix_index.insert(affix.path.as_str(), i as u32);
+    }
+    let mut prefix_pools: [Vec<u32>; items::AffixFamily::COUNT] =
+        std::array::from_fn(|_| Vec::new());
+    let mut suffix_pools: [Vec<u32>; items::AffixFamily::COUNT] =
+        std::array::from_fn(|_| Vec::new());
+    let mut tables: Vec<&String> = items.relic_bonus_tables.keys().collect();
+    tables.sort();
+    for table in tables {
+        if table.contains("/completionrelics/") {
+            continue;
+        }
+        let families = items::table_affix_families(table.rsplit('/').next().unwrap_or(table));
+        for leaf in &items.relic_bonus_tables[table] {
+            if let Some(&id) = prefix_index.get(leaf.as_str()) {
+                for family in &families {
+                    prefix_pools[family.index()].push(id);
+                }
+            } else if let Some(&id) = suffix_index.get(leaf.as_str()) {
+                for family in &families {
+                    suffix_pools[family.index()].push(id);
+                }
+            }
+        }
+    }
+    for pool in prefix_pools.iter_mut().chain(suffix_pools.iter_mut()) {
+        pool.sort_unstable();
+        pool.dedup();
+    }
+    (prefix_pools, suffix_pools)
+}
+
+/// Cheap pre-score filter for one affix pool: keep the top-K by the same
+/// weighted stat sum as the gear pre-filter, plus any affix granting the main
+/// skill or one of its modifiers (their stats are level-dependent).
+fn top_affixes(
+    engine: &SearchEngine,
+    db: &[crate::items::Item],
+    pool: Vec<u32>,
+    k: usize,
+) -> Vec<u32> {
+    let mut exempt: Vec<u32> = Vec::new();
+    let mut scored: Vec<(f32, u32)> = Vec::with_capacity(pool.len());
+    for id in pool {
+        let affix = &db[id as usize];
+        if affix
+            .skill_bonuses
+            .iter()
+            .any(|(p, _)| engine.is_main_skill_or_mod(p))
+        {
+            exempt.push(id);
+            continue;
+        }
+        let mut score = 0.0f32;
+        for &(i, v) in &affix.stats {
+            score += v * engine
+                .approx_weights
+                .get(i as usize)
+                .copied()
+                .unwrap_or(0.0);
+        }
+        scored.push((score, id));
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    scored.truncate(k);
+    scored.into_iter().map(|(_, id)| id).chain(exempt).collect()
+}
+
+/// Every (prefix, suffix) combination for one slot, including "leave empty"
+/// for either. Indices into the item db's `prefixes`/`suffixes` collections.
+fn affix_pairs<'a>(
+    prefix_pool: &'a [u32],
+    suffix_pool: &'a [u32],
+) -> impl Iterator<Item = (Option<u32>, Option<u32>)> + 'a {
+    let prefixes = prefix_pool.iter().copied().map(Some).chain([None]);
+    prefixes.flat_map(move |p| {
+        let suffixes = suffix_pool.iter().copied().map(Some).chain([None]);
+        suffixes.map(move |s| (p, s))
+    })
+}
+
 fn applicable_addon_ids(
     pool: &[u32],
     addons: &[crate::items::Item],
@@ -1642,6 +1970,8 @@ fn builds_equal(a: &Build, b: &Build) -> bool {
         && a.devotions.stars == b.devotions.stars
         && a.devotions.points_spent == b.devotions.points_spent
         && a.gear.items == b.gear.items
+        && a.gear.prefix == b.gear.prefix
+        && a.gear.suffix == b.gear.suffix
         && a.gear.augment == b.gear.augment
         && a.gear.component == b.gear.component
         && a.gear.relic_bonus == b.gear.relic_bonus
@@ -2727,6 +3057,283 @@ mod tests {
         assert!(
             !paths.contains(&"junk"),
             "weak junk is cut by the top-K (scores below 80 fillers)"
+        );
+    }
+
+    /// A db where affix reachability is fully table-driven: weapon tables feed
+    /// the main hand only, armor tables the protective slots, accessory
+    /// tables the jewelry slots.
+    fn affix_fixture_db(vocab: &mut StatVocab) -> ItemDb {
+        let flat = vocab.intern("offensivePhysicalMin");
+        let mk = |path: &str, dmg: f32| {
+            let mut it = gear_item(path, Slot::Amulet, false);
+            it.stats = vec![(flat, dmg)];
+            it
+        };
+        let mut db = db_with(
+            vec![
+                gear_item("head", Slot::Head, false),
+                gear_item("amulet", Slot::Amulet, false),
+                gear_item("sword", Slot::MainHand, false),
+            ],
+            HashMap::new(),
+        );
+        db.prefixes = vec![
+            mk("records/items/lootaffixes/prefix/wpn_pref.dbr", 1_000.0),
+            mk("records/items/lootaffixes/prefix/arm_pref.dbr", 200.0),
+            mk("records/items/lootaffixes/prefix/acc_pref.dbr", 50.0),
+        ];
+        db.suffixes = vec![
+            mk("records/items/lootaffixes/suffix/wpn_suff.dbr", 1_000.0),
+            mk("records/items/lootaffixes/suffix/arm_suff.dbr", 200.0),
+            mk("records/items/lootaffixes/suffix/acc_suff.dbr", 50.0),
+        ];
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/prefix/prefixtables/prefixb01_weapon_all1h.dbr".to_string(),
+            vec!["records/items/lootaffixes/prefix/wpn_pref.dbr".to_string()],
+        );
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/prefix/prefixtables/prefixa01_armor_all.dbr".to_string(),
+            vec!["records/items/lootaffixes/prefix/arm_pref.dbr".to_string()],
+        );
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/prefix/prefixtables/prefixb01_accessory_all.dbr".to_string(),
+            vec!["records/items/lootaffixes/prefix/acc_pref.dbr".to_string()],
+        );
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/suffix/suffixtables/suffixb01_weapon_all1h.dbr".to_string(),
+            vec!["records/items/lootaffixes/suffix/wpn_suff.dbr".to_string()],
+        );
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/suffix/suffixtables/suffixb01_armor_all.dbr".to_string(),
+            vec!["records/items/lootaffixes/suffix/arm_suff.dbr".to_string()],
+        );
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/suffix/suffixtables/suffixb01_accessory_all.dbr".to_string(),
+            vec!["records/items/lootaffixes/suffix/acc_suff.dbr".to_string()],
+        );
+        db
+    }
+
+    #[test]
+    fn affix_scan_picks_only_reachable_affixes_and_never_invents_pairs() {
+        let mut vocab = StatVocab::new();
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Damage".to_string(),
+                mastery: empty_skill(),
+                skills: vec![main_skill(&mut vocab)],
+            },
+            ClassTree {
+                id: 1,
+                name: "Support".to_string(),
+                mastery: empty_skill(),
+                skills: vec![],
+            },
+        ];
+        let db = affix_fixture_db(&mut vocab);
+        let ev = evaluator(&trees, &vocab, &db.sets, &db);
+        let mut constraints = BuildConstraints::ultimate();
+        constraints.min_resists = [0.0; N_TYPES];
+        let cfg = SearchConfig {
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            constraints,
+            ..Default::default()
+        };
+        let mut engine = SearchEngine::new(ev, cfg);
+        let mut build = Build {
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        build.gear.items.insert(Slot::Head, "head".to_string());
+        build.gear.items.insert(Slot::Amulet, "amulet".to_string());
+        build.gear.items.insert(Slot::MainHand, "sword".to_string());
+        let mut evals = 0u64;
+        engine.pick_affixes(
+            &mut build,
+            &mut evals,
+            Instant::now() + Duration::from_secs(3600),
+        );
+        assert!(evals > 0);
+
+        assert_eq!(
+            build.gear.prefix.get(&Slot::Head).map(String::as_str),
+            Some("records/items/lootaffixes/prefix/arm_pref.dbr"),
+            "head rolls the armor prefix"
+        );
+        assert_eq!(
+            build.gear.suffix.get(&Slot::Head).map(String::as_str),
+            Some("records/items/lootaffixes/suffix/arm_suff.dbr"),
+            "head rolls the armor suffix"
+        );
+        assert_eq!(
+            build.gear.prefix.get(&Slot::Amulet).map(String::as_str),
+            Some("records/items/lootaffixes/prefix/acc_pref.dbr"),
+            "amulet rolls the accessory prefix"
+        );
+        assert_eq!(
+            build.gear.prefix.get(&Slot::MainHand).map(String::as_str),
+            Some("records/items/lootaffixes/prefix/wpn_pref.dbr"),
+            "the main hand rolls the (stronger) weapon prefix"
+        );
+        assert_eq!(
+            build.gear.suffix.get(&Slot::MainHand).map(String::as_str),
+            Some("records/items/lootaffixes/suffix/wpn_suff.dbr")
+        );
+        assert!(
+            !build
+                .gear
+                .prefix
+                .get(&Slot::Head)
+                .is_some_and(|p| p.contains("wpn_")),
+            "a weapon-only prefix must never be invented on the head slot"
+        );
+        assert!(
+            !build
+                .gear
+                .suffix
+                .get(&Slot::Amulet)
+                .is_some_and(|s| s.contains("wpn_")),
+            "a weapon-only suffix must never be invented on jewelry"
+        );
+    }
+
+    #[test]
+    fn affix_scan_leaves_slot_empty_when_no_affix_is_reachable() {
+        let mut vocab = StatVocab::new();
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Damage".to_string(),
+                mastery: empty_skill(),
+                skills: vec![main_skill(&mut vocab)],
+            },
+            ClassTree {
+                id: 1,
+                name: "Support".to_string(),
+                mastery: empty_skill(),
+                skills: vec![],
+            },
+        ];
+        // Only a focus-family table exists; a shield has no reachable affixes.
+        let mut board = gear_item("board", Slot::OffHand, false);
+        board.type_name = "WeaponArmor_Shield".to_string();
+        let mut db = db_with(vec![board], HashMap::new());
+        let mut shield_suffix = gear_item(
+            "records/items/lootaffixes/suffix/fo_suff.dbr",
+            Slot::Amulet,
+            false,
+        );
+        shield_suffix.stats = vec![(vocab.intern("offensivePhysicalMin"), 100.0)];
+        db.suffixes = vec![shield_suffix];
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/suffix/suffixtables/suffixb01_weapon_focus.dbr".to_string(),
+            vec!["records/items/lootaffixes/suffix/fo_suff.dbr".to_string()],
+        );
+        let ev = evaluator(&trees, &vocab, &db.sets, &db);
+        let mut engine = SearchEngine::new(
+            ev,
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                ..Default::default()
+            },
+        );
+        let mut build = Build {
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        build.gear.items.insert(Slot::OffHand, "board".to_string());
+        let mut evals = 0u64;
+        engine.pick_affixes(
+            &mut build,
+            &mut evals,
+            Instant::now() + Duration::from_secs(3600),
+        );
+        assert!(
+            !build.gear.prefix.contains_key(&Slot::OffHand),
+            "no reachable prefix, the slot stays empty"
+        );
+        assert!(
+            !build.gear.suffix.contains_key(&Slot::OffHand),
+            "no reachable suffix, the slot stays empty"
+        );
+    }
+
+    #[test]
+    fn relic_completion_bonus_leaf_is_chosen_during_search() {
+        let mut vocab = StatVocab::new();
+        let flat = vocab.intern("offensivePhysicalMin");
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Damage".to_string(),
+                mastery: empty_skill(),
+                skills: vec![main_skill(&mut vocab)],
+            },
+            ClassTree {
+                id: 1,
+                name: "Support".to_string(),
+                mastery: empty_skill(),
+                skills: vec![],
+            },
+        ];
+        let table = "records/items/lootaffixes/completionrelics/completionbonus_a010_tier3demo.dbr";
+        let mut relic = gear_item("relic", Slot::Relic, false);
+        relic
+            .links
+            .push(("bonusTableName".to_string(), table.to_string()));
+        let good = "records/items/lootaffixes/completionrelics/ademo_18a.dbr";
+        let bad = "records/items/lootaffixes/completionrelics/ademo_17a.dbr";
+        let mk_bonus = |path: &str, dmg: f32| {
+            let mut it = gear_item(path, Slot::Relic, false);
+            it.stats = vec![(flat, dmg)];
+            it
+        };
+        let mut db = db_with(vec![relic], HashMap::new());
+        db.relic_bonuses = vec![mk_bonus(bad, 10.0), mk_bonus(good, 1_000.0)];
+        db.relic_bonus_tables
+            .insert(table.to_string(), vec![bad.to_string(), good.to_string()]);
+        let ev = evaluator(&trees, &vocab, &db.sets, &db);
+        let mut engine = SearchEngine::new(
+            ev,
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                ..Default::default()
+            },
+        );
+        let mut build = Build {
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        build.gear.items.insert(Slot::Relic, "relic".to_string());
+        let mut evals = 0u64;
+        engine.pick_affixes(
+            &mut build,
+            &mut evals,
+            Instant::now() + Duration::from_secs(3600),
+        );
+
+        assert_eq!(
+            build.gear.relic_bonus.as_deref(),
+            Some(good),
+            "the stronger reachable completion-bonus leaf wins"
+        );
+        let relic_item = &engine.ev.items.items[engine.ev.items.by_path["relic"] as usize];
+        assert!(
+            items::relic_bonus_matches_item(&engine.ev.items, good, relic_item),
+            "the chosen leaf must be reachable from the equipped relic"
+        );
+        assert!(
+            !items::relic_bonus_matches_item(&engine.ev.items, bad, relic_item)
+                || build.gear.relic_bonus.as_deref() == Some(good),
+            "the search never picks an unreachable leaf over a reachable one"
         );
     }
 }

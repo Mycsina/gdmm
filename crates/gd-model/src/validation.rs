@@ -29,7 +29,10 @@
 //!   with an offhand item.
 //! - **Addons**: prefix/suffix/augment/component paths must resolve; each addon
 //!   may only be set on an equipped slot; augments/components must apply to
-//!   the actual base-item subtype and meet their level requirement.
+//!   the actual base-item subtype and meet their level requirement. A
+//!   prefix/suffix must additionally be reachable for the equipped item:
+//!   some `LootRandomizerTable` whose family matches the item's slot/type
+//!   must list the affix as a leaf ([`crate::items::affix_reachable`]).
 //! - **Main skill** (warning only): a configured `main_skill` that does not
 //!   resolve to a known skill of a selected class would silently produce no
 //!   DPS, so it is reported as [`ViolationCode::MainSkillUnresolved`].
@@ -125,6 +128,10 @@ pub enum ViolationCode {
     AddonLevelRequirement,
     /// A prefix/suffix requires a higher character level.
     AffixLevelRequirement,
+    /// A prefix/suffix cannot be rolled on the equipped base item: no
+    /// `LootRandomizerTable` whose family matches the item's slot/type
+    /// reaches this affix leaf.
+    AffixInapplicable,
     /// A selected relic completion bonus is not a parsed completion leaf.
     UnknownRelicBonus,
     /// A relic completion bonus is selected without an equipped relic.
@@ -509,6 +516,7 @@ impl<'a> BuildValidator<'a> {
             &build.gear.suffix,
             &self.items.suffixes,
         );
+        self.check_affix_reachability(&mut out, build);
         self.check_addon_list(
             &mut out,
             "augment",
@@ -727,6 +735,51 @@ impl<'a> BuildValidator<'a> {
                         affix.path, affix.reqs[0], build_level
                     ),
                 ));
+            }
+        }
+    }
+
+    /// A prefix/suffix may only sit on a base item whose slot/type family has
+    /// a `LootRandomizerTable` pool that reaches the affix. This is the
+    /// game's affix-reachability rule: the records define which affix pairs
+    /// can actually roll, and the optimizer must never invent the rest.
+    fn check_affix_reachability(&self, out: &mut Vec<BuildViolation>, build: &Build) {
+        for (label, is_prefix, selections, db) in [
+            ("prefix", true, &build.gear.prefix, &self.items.prefixes),
+            ("suffix", false, &build.gear.suffix, &self.items.suffixes),
+        ] {
+            for (slot, path) in selections {
+                if path.is_empty() {
+                    continue;
+                }
+                if !db.iter().any(|a| a.path == *path) {
+                    continue; // UnknownAffix is emitted by check_affix_list.
+                }
+                let Some(base_path) = build.gear.items.get(slot) else {
+                    continue; // AddonOnEmptySlot is emitted below.
+                };
+                let Some(base) = self
+                    .items
+                    .by_path
+                    .get(base_path)
+                    .and_then(|&id| self.items.items.get(id as usize))
+                else {
+                    continue; // UnknownItem is emitted by validate_gear.
+                };
+                if !items::affix_reachable(self.items, path, is_prefix, base) {
+                    out.push(violation(
+                        Severity::Error,
+                        ViolationCode::AffixInapplicable,
+                        format!(
+                            "{label} {} cannot roll on {} ({}) in {}: no \
+                             LootRandomizerTable family reaches this affix",
+                            path,
+                            base.name,
+                            base.type_name,
+                            slot.name()
+                        ),
+                    ));
+                }
             }
         }
     }
@@ -1337,6 +1390,53 @@ mod tests {
         let mut b = clean_build();
         b.gear.prefix.insert(Slot::Head, "prefix-foo".to_string());
         assert!(codes(&b, &val).contains(&ViolationCode::AffixLevelRequirement));
+    }
+
+    #[test]
+    fn impossible_affix_pair_is_rejected_against_the_equipped_item() {
+        let trees = base_trees();
+        let mut db = base_db();
+        let wpn = "records/items/lootaffixes/prefix/wpn_pref.dbr";
+        let arm = "records/items/lootaffixes/prefix/arm_pref.dbr";
+        db.prefixes = vec![
+            gear_item(wpn, Slot::Amulet, false),
+            gear_item(arm, Slot::Amulet, false),
+        ];
+        // The weapon prefix is reachable only through a weapon-1h table; the
+        // armor prefix only through an armor table.
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/prefix/prefixtables/prefixb01_weapon_all1h.dbr".to_string(),
+            vec![wpn.to_string()],
+        );
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/prefix/prefixtables/prefixa01_armor_all.dbr".to_string(),
+            vec![arm.to_string()],
+        );
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        // Head + a weapon-only prefix: an affix pair the game cannot roll.
+        let mut impossible = clean_build();
+        impossible.gear.prefix.insert(Slot::Head, wpn.to_string());
+        let c = codes(&impossible, &val);
+        assert!(c.contains(&ViolationCode::AffixInapplicable), "{c:?}");
+        assert!(!c.contains(&ViolationCode::UnknownAffix));
+
+        // Head + the armor prefix is reachable and clean.
+        let mut legal = clean_build();
+        legal.gear.prefix.insert(Slot::Head, arm.to_string());
+        assert!(
+            !codes(&legal, &val).contains(&ViolationCode::AffixInapplicable),
+            "armor-table affix must roll on a head item"
+        );
+
+        // The same weapon prefix is legal on a one-handed sword.
+        let mut sword = clean_build();
+        sword.gear.prefix.insert(Slot::MainHand, wpn.to_string());
+        assert!(
+            !codes(&sword, &val).contains(&ViolationCode::AffixInapplicable),
+            "weapon-table affix must roll on a sword"
+        );
     }
 
     #[test]

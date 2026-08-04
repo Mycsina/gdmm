@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 
 fn main() -> Result<()> {
     let spec_path = PathBuf::from(
@@ -9,11 +9,10 @@ fn main() -> Result<()> {
             .nth(1)
             .context("usage: dumpbuild <spec.json>")?,
     );
-    let game_dir = default_game_dir()
-        .context("could not auto-discover Grim Dawn; set GD_GAME_DIR")?;
-    let spec: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(&spec_path)?)
-            .with_context(|| format!("bad spec {}", spec_path.display()))?;
+    let game_dir =
+        default_game_dir().context("could not auto-discover Grim Dawn; set GD_GAME_DIR")?;
+    let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&spec_path)?)
+        .with_context(|| format!("bad spec {}", spec_path.display()))?;
 
     let store = gd_model::store::load_store(&game_dir)?;
     let mut vocab = gd_model::vocab::StatVocab::new();
@@ -125,11 +124,17 @@ fn main() -> Result<()> {
         "  (constellations: {}, points spent: {} + stars {})",
         spec["devotions"].as_array().map(|v| v.len()).unwrap_or(0),
         spec["devotion_points_spent"].as_u64().unwrap_or(0),
-        spec["devotion_stars"].as_array().map(|v| v.len()).unwrap_or(0)
+        spec["devotion_stars"]
+            .as_array()
+            .map(|v| v.len())
+            .unwrap_or(0)
     );
 
     println!("\nGEAR:");
-    let gear = spec.get("gear").and_then(|g| g.as_object()).context("no gear")?;
+    let gear = spec
+        .get("gear")
+        .and_then(|g| g.as_object())
+        .context("no gear")?;
     for (slot, entry) in gear {
         let item = entry["item"].as_str().unwrap_or("");
         let component = entry["component"].as_str().unwrap_or("");
@@ -163,7 +168,11 @@ fn main() -> Result<()> {
 fn default_game_dir() -> Option<PathBuf> {
     if let Ok(dir) = std::env::var("GD_GAME_DIR") {
         let p = PathBuf::from(dir);
-        return p.join("database").join("database.arz").is_file().then_some(p);
+        return p
+            .join("database")
+            .join("database.arz")
+            .is_file()
+            .then_some(p);
     }
     let home = std::env::var_os("HOME")?;
     let p = PathBuf::from(home).join(

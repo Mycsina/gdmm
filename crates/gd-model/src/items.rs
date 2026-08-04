@@ -133,6 +133,178 @@ pub fn is_slot_flag(name: &str) -> bool {
     SLOT_FLAGS.contains(&name)
 }
 
+/// Affix-pool family of a `LootRandomizerTable` under
+/// `records/items/lootaffixes/` (prefix/suffix trees). The game does not store
+/// an item -> affix-table assignment in the records; the pool a table feeds is
+/// encoded in the table's own name (the same taxonomy GrimTools and the mod
+/// community use). Each family maps to the equipment slots that roll from its
+/// tables:
+///
+/// * `Armor` — the seven protective slots.
+/// * `Jewelry` — amulet, medal, and both rings (accessory tables; armor and
+///   jewelry leaves are deliberately mixed inside them, e.g. the acceptance
+///   fixture's `b_ar040_ar_f` suffix rolls on an amulet).
+/// * `JewelryRing` — ring-only tables (`accessory_ring`).
+/// * `Weapon1h` / `Weapon2h` — main-hand (and dual-wield offhand) weapons by
+///   hand; includes `weapon_caster*` (data-verified 1h-only) and GDX3's
+///   `weaponmelee1h`/`weaponrange1h`/`weapon2h_offense` naming.
+/// * `WeaponAny` — generic weapon tables (`weapon`, `we`, `wecaster`,
+///   `weaponcaster`) that span both hands.
+/// * `Focus` — caster offhands (`weapon_focus*`, `off_%damage_fo*`).
+/// * `Shield` — shields (`weapon_shield*`, `protection_sh`, `ch_shield*`).
+///
+/// Tables with no family token (`resistshigh`, `alldamage*_caster`,
+/// `classes_*`, `classskills*`, `base_*`) are generic equipment affixes and
+/// feed both `Armor` and `Jewelry`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum AffixFamily {
+    Armor,
+    Jewelry,
+    JewelryRing,
+    Weapon1h,
+    Weapon2h,
+    WeaponAny,
+    Focus,
+    Shield,
+}
+
+impl AffixFamily {
+    pub const COUNT: usize = 8;
+
+    pub fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// The affix families a table's name encodes, in a stable order. Unknown
+/// tables default to the equipment families (`Armor` + `Jewelry`), so a table
+/// the classifier does not recognize never silently loses affixes — it can
+/// only ever over-allow onto equipment, never onto weapons.
+pub fn table_affix_families(table_name: &str) -> Vec<AffixFamily> {
+    let name = table_name.to_ascii_lowercase();
+    let tokens: Vec<&str> = name
+        .split(['_', '.', '%'])
+        .filter(|t| !t.is_empty())
+        .collect();
+    let has = |t: &str| tokens.contains(&t);
+    let any_contains = |sub: &str| tokens.iter().any(|x| x.contains(sub));
+    let any_start = |pre: &str| tokens.iter().any(|x| x.starts_with(pre));
+    // Conduit of Eldritch Secrets / Badge of Mastery are medals. Their names
+    // carry class tokens ("arcanist", ...) that must not be read as families.
+    if any_contains("conduit") || any_contains("badgeofmastery") {
+        return vec![AffixFamily::Jewelry];
+    }
+    let mut out: Vec<AffixFamily> = Vec::new();
+    if has("shield") || has("sh") || any_contains("shield") {
+        out.push(AffixFamily::Shield);
+    }
+    if any_contains("focus") || has("fo") || any_start("fo") {
+        out.push(AffixFamily::Focus);
+    }
+    if has("ring") || any_start("ring") {
+        out.push(AffixFamily::JewelryRing);
+    }
+    if has("armor") || has("ar") || any_start("ar") {
+        out.push(AffixFamily::Armor);
+    }
+    if has("accessory") || has("je") || any_start("je") {
+        out.push(AffixFamily::Jewelry);
+    }
+    let one_hand = any_contains("we1h")
+        || any_contains("weaponmelee1h")
+        || any_contains("weaponrange1h")
+        || any_contains("weapon1h")
+        || has("all1h")
+        || any_start("1h")
+        // Caster tables are 1h weapons (verified against their melee1h leaves);
+        // the element combines with "caster" into one token ("casterfire").
+        || (has("weapon") && any_start("caster"));
+    let two_hand = any_contains("we2h")
+        || any_contains("weaponmelee2h")
+        || any_contains("weaponrange2h")
+        || any_contains("weapon2h")
+        || has("all2h")
+        || any_start("2h");
+    if one_hand {
+        out.push(AffixFamily::Weapon1h);
+    }
+    if two_hand {
+        out.push(AffixFamily::Weapon2h);
+    }
+    // Focus/shield tables are offhand-only; a `weapon_*` prefix there names
+    // the offhand pool, not a main-hand weapon pool.
+    if !one_hand
+        && !two_hand
+        && !out.contains(&AffixFamily::Focus)
+        && !out.contains(&AffixFamily::Shield)
+        && (has("weapon") || has("we") || any_contains("wecaster") || any_contains("weaponcaster"))
+    {
+        out.push(AffixFamily::WeaponAny);
+    }
+    if out.is_empty() {
+        out.extend([AffixFamily::Armor, AffixFamily::Jewelry]);
+    }
+    out
+}
+
+/// The affix families an equipped item rolls from, derived from its slot and
+/// real weapon type. Relics take no prefix/suffix and return an empty list.
+pub fn affix_families_for_item(item: &Item) -> Vec<AffixFamily> {
+    match item.slot {
+        Slot::Head
+        | Slot::Shoulders
+        | Slot::Chest
+        | Slot::Hands
+        | Slot::Legs
+        | Slot::Waist
+        | Slot::Feet => vec![AffixFamily::Armor],
+        Slot::Amulet | Slot::Medal => vec![AffixFamily::Jewelry],
+        Slot::Ring1 | Slot::Ring2 => vec![AffixFamily::Jewelry, AffixFamily::JewelryRing],
+        Slot::MainHand => {
+            let two_hand = item.two_hand
+                || item.type_name == "WeaponMagical_Staff"
+                || item.type_name == "WeaponMelee_Spear2h";
+            if two_hand {
+                vec![AffixFamily::Weapon2h, AffixFamily::WeaponAny]
+            } else {
+                vec![AffixFamily::Weapon1h, AffixFamily::WeaponAny]
+            }
+        }
+        Slot::OffHand => match item.type_name.as_str() {
+            "WeaponArmor_Shield" => vec![AffixFamily::Shield],
+            "WeaponArmor_Offhand" => vec![AffixFamily::Focus],
+            // A dual-wielded second weapon rolls the 1h weapon pool.
+            _ => vec![AffixFamily::Weapon1h, AffixFamily::WeaponAny],
+        },
+        Slot::Relic => Vec::new(),
+    }
+}
+
+/// Whether `affix_path` is reachable on this exact item: it must appear as a
+/// `LootRandomizer` leaf of at least one `LootRandomizerTable` whose family
+/// matches the item's slot/type (see [`table_affix_families`]).
+pub fn affix_reachable(db: &ItemDb, affix_path: &str, is_prefix: bool, item: &Item) -> bool {
+    let families = affix_families_for_item(item);
+    if families.is_empty() {
+        return false;
+    }
+    db.relic_bonus_tables.iter().any(|(table, leaves)| {
+        if table.contains("/completionrelics/") {
+            return false;
+        }
+        if !leaves.iter().any(|leaf| leaf == affix_path) {
+            return false;
+        }
+        let prefix = affix_path.contains("/prefix/");
+        if is_prefix != prefix {
+            return false;
+        }
+        table_affix_families(table.rsplit('/').next().unwrap_or(table))
+            .iter()
+            .any(|family| families.contains(family))
+    })
+}
+
 /// The equipment slot(s) a slot-applicability flag covers. Weapon flags all
 /// cover the main-hand slot; per-subtype applicability is resolved against the
 /// equipped item by [`flag_applies_to_item`]. Ring flags cover *both* ring
@@ -878,7 +1050,11 @@ pub struct ItemDb {
     pub suffixes: Vec<Item>,
     /// Legal relic completion-bonus leaves (`LootRandomizer` records).
     pub relic_bonuses: Vec<Item>,
-    /// Completion-bonus table path -> recursively reachable bonus leaf paths.
+    /// Loot-randomizer table path -> recursively reachable `LootRandomizer`
+    /// leaf paths. Built for every table under `records/items/lootaffixes/`:
+    /// the `/completionrelics/` entries back [`relic_bonus_matches_item`],
+    /// and the prefix/suffix entries back [`affix_reachable`] and the search's
+    /// per-family affix pools.
     pub relic_bonus_tables: std::collections::HashMap<String, Vec<String>>,
     /// Items by slot (base gear only).
     pub by_slot: [Vec<u32>; 14],
@@ -1153,10 +1329,11 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
     }
 
     // Relic base records link to a completion-bonus randomizer table. Resolve
-    // each table recursively to its legal LootRandomizer leaves so imported
-    // bonuses can be validated against the actual relic rather than accepted
-    // as arbitrary affixes.
-    fn resolve_relic_table(
+    // each lootaffixes table recursively to its legal LootRandomizer leaves so
+    // imported bonuses can be validated against the actual relic rather than
+    // accepted as arbitrary affixes, and so the search can derive per-family
+    // prefix/suffix pools from the same map.
+    fn resolve_loot_table(
         store: &Store,
         path: &str,
         visiting: &mut std::collections::HashSet<String>,
@@ -1178,17 +1355,17 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
             }
             for value in &field.values {
                 if let FieldValue::Str(child) = value {
-                    resolve_relic_table(store, child, visiting, leaves);
+                    resolve_loot_table(store, child, visiting, leaves);
                 }
             }
         }
     }
 
     for rec in store.records.values().filter(|record| {
-        record.type_name == "LootRandomizerTable" && record.path.contains("/completionrelics/")
+        record.type_name == "LootRandomizerTable" && record.path.contains("/lootaffixes/")
     }) {
         let mut leaves = Vec::new();
-        resolve_relic_table(
+        resolve_loot_table(
             store,
             &rec.path,
             &mut std::collections::HashSet::new(),
@@ -2092,5 +2269,231 @@ mod tests {
             "FX records must not enter the gear pool, got {}",
             db.items.len()
         );
+    }
+
+    #[test]
+    fn table_affix_families_classifies_base_and_expansion_names() {
+        let fams = |name: &str| {
+            let mut v = table_affix_families(name);
+            v.sort();
+            v
+        };
+        // Armor and per-slot armor tables.
+        assert_eq!(fams("prefixb01_armor_all.dbr"), vec![AffixFamily::Armor]);
+        assert_eq!(fams("prefixb01_armor_head.dbr"), vec![AffixFamily::Armor]);
+        assert_eq!(
+            fams("prefixa01_protection_armor.dbr"),
+            vec![AffixFamily::Armor]
+        );
+        assert_eq!(
+            fams("prefixb02_classskills02c_ar.dbr"),
+            vec![AffixFamily::Armor]
+        );
+        // Accessory / jewelry tables (incl. the je tokens and ring-only).
+        assert_eq!(
+            fams("suffixb01_accessory_all.dbr"),
+            vec![AffixFamily::Jewelry]
+        );
+        assert_eq!(
+            fams("prefixa01_alldamagelow01_je.dbr"),
+            vec![AffixFamily::Jewelry]
+        );
+        assert_eq!(
+            fams("suffixa02_off_%damage_jelightning.dbr"),
+            vec![AffixFamily::Jewelry]
+        );
+        assert_eq!(
+            fams("prefixb01_accessory_ring.dbr"),
+            vec![AffixFamily::Jewelry, AffixFamily::JewelryRing]
+        );
+        assert_eq!(
+            fams("suffixb02_accessory_ringpets.dbr"),
+            vec![AffixFamily::Jewelry, AffixFamily::JewelryRing]
+        );
+        // Weapons by hand; caster tables are data-verified 1h.
+        assert_eq!(
+            fams("prefixb01_weapon_all1h.dbr"),
+            vec![AffixFamily::Weapon1h]
+        );
+        assert_eq!(
+            fams("prefixb01_weapon_all2h.dbr"),
+            vec![AffixFamily::Weapon2h]
+        );
+        assert_eq!(
+            fams("prefixa01_alldamagehigh01_we1hvitality.dbr"),
+            vec![AffixFamily::Weapon1h]
+        );
+        assert_eq!(
+            fams("suffixb02_weapon_2haether.dbr"),
+            vec![AffixFamily::Weapon2h]
+        );
+        assert_eq!(
+            fams("prefixb01_weapon_casterfire.dbr"),
+            vec![AffixFamily::Weapon1h]
+        );
+        assert_eq!(
+            fams("ascendedaffixes_weaponmelee1h_mastery01a.dbr"),
+            vec![AffixFamily::Weapon1h]
+        );
+        assert_eq!(
+            fams("ascendedaffixes_weaponrange2h_mastery09b.dbr"),
+            vec![AffixFamily::Weapon2h]
+        );
+        assert_eq!(
+            fams("ascendedaffixes_weapon2h_offense.dbr"),
+            vec![AffixFamily::Weapon2h]
+        );
+        // Generic weapon tables span both hands.
+        assert_eq!(
+            fams("prefixa01_base_weaponcaster.dbr"),
+            vec![AffixFamily::WeaponAny]
+        );
+        assert_eq!(
+            fams("suffixa01_off_%damage_wecasterbleed.dbr"),
+            vec![AffixFamily::WeaponAny]
+        );
+        // Offhand pools.
+        assert_eq!(
+            fams("prefixb01_weapon_focusfire.dbr"),
+            vec![AffixFamily::Focus]
+        );
+        assert_eq!(
+            fams("suffixa01_off_%damage_foaether.dbr"),
+            vec![AffixFamily::Focus]
+        );
+        assert_eq!(
+            fams("prefixb01_weapon_shield.dbr"),
+            vec![AffixFamily::Shield]
+        );
+        assert_eq!(
+            fams("prefixa01_protection_sh.dbr"),
+            vec![AffixFamily::Shield]
+        );
+        // Generic equipment tables feed armor + jewelry.
+        assert_eq!(
+            fams("prefixa01_resistshigh.dbr"),
+            vec![AffixFamily::Armor, AffixFamily::Jewelry]
+        );
+        assert_eq!(
+            fams("prefixa01_alldamagehigh01_caster.dbr"),
+            vec![AffixFamily::Armor, AffixFamily::Jewelry]
+        );
+        assert_eq!(
+            fams("prefixb01_classes_heacccaster.dbr"),
+            vec![AffixFamily::Armor, AffixFamily::Jewelry]
+        );
+        assert_eq!(
+            fams("prefixa01_classskills01.dbr"),
+            vec![AffixFamily::Armor, AffixFamily::Jewelry]
+        );
+        // Conduit / Badge of Mastery are medals; their class-name tokens must
+        // not leak into the armor family ("arcanist" starts with "ar").
+        assert_eq!(
+            fams("prefixd02_conduiteldritchsecrets_arcanist.dbr"),
+            vec![AffixFamily::Jewelry]
+        );
+        assert_eq!(
+            fams("prefixd01_badgeofmastery.dbr"),
+            vec![AffixFamily::Jewelry]
+        );
+    }
+
+    #[test]
+    fn affix_families_for_item_map_slots_and_weapon_types() {
+        let head = gear_item("head", "ArmorProtective_Head", Slot::Head, false);
+        assert_eq!(affix_families_for_item(&head), vec![AffixFamily::Armor]);
+        let amulet = gear_item("amulet", "ArmorJewelry_Amulet", Slot::Amulet, false);
+        assert_eq!(affix_families_for_item(&amulet), vec![AffixFamily::Jewelry]);
+        let ring = gear_item("ring", "ArmorJewelry_Ring", Slot::Ring1, false);
+        assert_eq!(
+            affix_families_for_item(&ring),
+            vec![AffixFamily::Jewelry, AffixFamily::JewelryRing]
+        );
+        // A staff is two-handed even though parse_item's `two_hand` flag does
+        // not mark it; Spear2h/Ranged2h derive from the type name.
+        let staff = gear_item("staff", "WeaponMagical_Staff", Slot::MainHand, false);
+        assert_eq!(
+            affix_families_for_item(&staff),
+            vec![AffixFamily::Weapon2h, AffixFamily::WeaponAny]
+        );
+        let sword1h = gear_item("sword", "WeaponMelee_Sword", Slot::MainHand, false);
+        assert_eq!(
+            affix_families_for_item(&sword1h),
+            vec![AffixFamily::Weapon1h, AffixFamily::WeaponAny]
+        );
+        let shield = gear_item("board", "WeaponArmor_Shield", Slot::OffHand, false);
+        assert_eq!(affix_families_for_item(&shield), vec![AffixFamily::Shield]);
+        let focus = gear_item("focus", "WeaponArmor_Offhand", Slot::OffHand, false);
+        assert_eq!(affix_families_for_item(&focus), vec![AffixFamily::Focus]);
+        let off_gun = gear_item("offgun", "WeaponHunting_Ranged1h", Slot::OffHand, false);
+        assert_eq!(
+            affix_families_for_item(&off_gun),
+            vec![AffixFamily::Weapon1h, AffixFamily::WeaponAny]
+        );
+        let relic = gear_item("relic", "ItemArtifact", Slot::Relic, false);
+        assert!(affix_families_for_item(&relic).is_empty());
+    }
+
+    #[test]
+    fn affix_reachability_follows_table_pools_not_leaf_names() {
+        // An `_ar_`-named leaf inside an accessory table is a legal jewelry
+        // affix (exactly the acceptance fixture's amulet suffix b_ar040_ar_f);
+        // the same leaf must NOT reach armor through a weapon-only table.
+        let armor_suffix = "records/items/lootaffixes/suffix/b_ar040_ar_f.dbr";
+        let shield_suffix = "records/items/lootaffixes/suffix/b_sh005_f.dbr";
+        let store = store_with(vec![
+            record(
+                "records/items/lootaffixes/suffix/suffixtables/suffixb01_accessory_all.dbr",
+                "LootRandomizerTable",
+                vec![string_field("randomizerName1", armor_suffix)],
+            ),
+            record(
+                "records/items/lootaffixes/suffix/suffixtables/suffixb01_weapon_shield.dbr",
+                "LootRandomizerTable",
+                vec![string_field("randomizerName1", shield_suffix)],
+            ),
+            record(
+                armor_suffix,
+                "LootRandomizer",
+                vec![field("characterLife", &[10.0])],
+            ),
+            record(
+                shield_suffix,
+                "LootRandomizer",
+                vec![field("characterLife", &[10.0])],
+            ),
+        ]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        let amulet = gear_item("amulet", "ArmorJewelry_Amulet", Slot::Amulet, false);
+        let head = gear_item("head", "ArmorProtective_Head", Slot::Head, false);
+        let shield = gear_item("board", "WeaponArmor_Shield", Slot::OffHand, false);
+
+        assert!(
+            affix_reachable(&db, armor_suffix, false, &amulet),
+            "accessory table leaf reaches jewelry"
+        );
+        assert!(
+            !affix_reachable(&db, armor_suffix, false, &head),
+            "an accessory-table leaf does not reach armor: the table, not the \
+             leaf name, defines the pool"
+        );
+        assert!(
+            affix_reachable(&db, shield_suffix, false, &shield),
+            "shield table leaf reaches a shield"
+        );
+        assert!(
+            !affix_reachable(&db, shield_suffix, false, &amulet),
+            "shield-only affix must not reach an amulet"
+        );
+        assert!(
+            !affix_reachable(&db, shield_suffix, false, &head),
+            "shield-only affix must not reach armor"
+        );
+        // A prefix path is never reachable as a suffix and vice versa.
+        assert!(!affix_reachable(&db, armor_suffix, true, &amulet));
+        // Relics take no affixes.
+        let relic = gear_item("relic", "ItemArtifact", Slot::Relic, false);
+        assert!(!affix_reachable(&db, armor_suffix, false, &relic));
     }
 }
