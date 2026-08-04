@@ -340,12 +340,20 @@ impl<'a> Evaluator<'a> {
             let Some(path) = build.gear.items.get(slot) else {
                 continue;
             };
-            if let Some(item) = self
+            let equipped = self
                 .items
                 .by_path
                 .get(path)
-                .and_then(|&id| self.items.items.get(id as usize))
-            {
+                .and_then(|&id| self.items.items.get(id as usize));
+            // Only Magical/Rare items roll affixes; Epics and Legendaries are
+            // fixed and carry none.
+            let affix_eligible = equipped.is_some_and(|item| {
+                matches!(
+                    item.classification,
+                    crate::items::Classification::Magical | crate::items::Classification::Rare
+                )
+            });
+            if let Some(item) = equipped {
                 if crate::build::dbg_enabled() && !item.skill_bonuses.is_empty() {
                     println!(
                         "DEBUG gear {} bonuses: {:?} (looking for {skill_path})",
@@ -357,6 +365,7 @@ impl<'a> Evaluator<'a> {
             for affix_map in [&build.gear.prefix, &build.gear.suffix] {
                 if let Some(path) = affix_map.get(slot)
                     && let Some(affix) = self.find_affix(path)
+                    && affix_eligible
                 {
                     bonus = bonus.saturating_add(self.item_skill_bonus(affix, skill_path));
                 }
@@ -838,6 +847,17 @@ impl<'a> Evaluator<'a> {
             for affix_slot in [&build.gear.prefix, &build.gear.suffix] {
                 if let Some(apath) = affix_slot.get(slot)
                     && let Some(affix) = self.find_affix(apath)
+                    && let Some(item) = self
+                        .items
+                        .by_path
+                        .get(path)
+                        .and_then(|&id| self.items.items.get(id as usize))
+                    // Only Magical/Rare items roll affixes; Epics and
+                    // Legendaries are fixed and carry none.
+                    && matches!(
+                        item.classification,
+                        crate::items::Classification::Magical | crate::items::Classification::Rare
+                    )
                 {
                     self.fold_slot_stats(base, &affix.stats, *slot);
                 }
@@ -1695,6 +1715,30 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
+        // Allocated non-sheet skills (actives and procs) carry enemy debuffs
+        // as NEGATIVE defensive{Type} values on their level stats — e.g.
+        // Olexra's Flash Freeze's buff record debuffs -10%..-125% fire
+        // resist. These never reach the sheet (the skills are not folded),
+        // so consume them here as % RR: a real rotation maintains them.
+        for (path, &pts) in &build.skills.points {
+            if pts == 0 {
+                continue;
+            }
+            let Some(skill) = self.find_skill(path) else {
+                continue;
+            };
+            if Self::is_permanent_sheet_skill(skill) {
+                continue;
+            }
+            let level = (pts + self.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
+            for &(i, v) in self.skill_at(skill, level) {
+                if v < 0.0
+                    && let Some(t) = self.refs.resists.iter().position(|idx| *idx == i)
+                {
+                    rr_pct[t] += -v;
+                }
+            }
+        }
         if crate::build::dbg_enabled() {
             let line: Vec<String> = (0..N_TYPES)
                 .filter(|&t| rr_pct[t] != 0.0 || rr_flat[t] != 0.0)
@@ -2224,6 +2268,7 @@ mod tests {
         let mut items = empty_items();
         let skill = "records/skills/test.dbr";
         let mut base_item = item("head", Slot::Head, vec![]);
+        base_item.classification = crate::items::Classification::Magical;
         base_item.skill_bonuses.push((skill.to_string(), 1));
         items.items.push(base_item);
         items.by_path.insert("head".to_string(), 0);

@@ -433,6 +433,28 @@ impl<'a> SearchEngine<'a> {
                     );
                 }
                 if !validator.is_valid(&build) {
+                    if debug {
+                        let reasons: Vec<String> = validator
+                            .validate(&build)
+                            .iter()
+                            .map(|v| format!("{:?}", v.code))
+                            .collect();
+                        let excl: Vec<String> = self
+                            .ev
+                            .trees
+                            .iter()
+                            .flat_map(|t| &t.skills)
+                            .filter(|s| s.exclusive)
+                            .map(|s| {
+                                format!(
+                                    "{}={}",
+                                    s.path,
+                                    build.skills.points.get(&s.path).copied().unwrap_or(0)
+                                )
+                            })
+                            .collect();
+                        eprintln!("[search] restart {restart} REJECTED: {reasons:?} excl {excl:?}");
+                    }
                     restart += 1;
                     continue;
                 }
@@ -480,6 +502,7 @@ impl<'a> SearchEngine<'a> {
         }
         // Max out the main skill and its tree modifiers first, then sprinkle
         // the rest.
+        let mut exclusive_planted = false;
         if let Some(ms) = &self.cfg.main_skill
             && let Some(skill) = self.ev.find_skill(ms)
         {
@@ -497,6 +520,13 @@ impl<'a> SearchEngine<'a> {
                     } else {
                         self.rng.gen_range(cap / 2..=cap)
                     };
+                    if self
+                        .ev
+                        .find_skill(t)
+                        .is_some_and(|s| s.exclusive)
+                    {
+                        exclusive_planted = true;
+                    }
                     build.skills.points.insert(t.to_string(), pts);
                     budget -= pts as i32;
                 }
@@ -505,6 +535,7 @@ impl<'a> SearchEngine<'a> {
         // Allocate a few points to random skills of both classes. When an
         // actives range is configured, do not plant points in more actives
         // than the ceiling allows, so the annealer starts inside the range.
+        // Never plant points in more than one exclusive skill.
         let max_active = self.cfg.constraints.actives_range.map(|(_, m)| m);
         let mut active_count = 0u16;
         for (i, class) in self.cfg.classes.iter().enumerate() {
@@ -522,6 +553,9 @@ impl<'a> SearchEngine<'a> {
                 {
                     continue;
                 }
+                if skill.exclusive && exclusive_planted {
+                    continue;
+                }
                 let max = skill.max_level.min(budget as u8);
                 if max == 0 {
                     continue;
@@ -530,6 +564,9 @@ impl<'a> SearchEngine<'a> {
                 if pts > 0 {
                     if crate::skills::is_active_skill(&skill.type_name) {
                         active_count += 1;
+                    }
+                    if skill.exclusive {
+                        exclusive_planted = true;
                     }
                     build.skills.points.insert(skill.path.clone(), pts);
                     budget -= pts as i32;
@@ -1049,6 +1086,15 @@ impl<'a> SearchEngine<'a> {
         };
         let families = items::affix_families_for_item(equipped);
         if families.is_empty() {
+            return (None, None);
+        }
+        // Only Magical and Rare (monster-infrequent) items roll affixes in
+        // the game; Epics and Legendaries are fixed and must never receive
+        // invented prefix/suffix stats.
+        if !matches!(
+            equipped.classification,
+            items::Classification::Magical | items::Classification::Rare
+        ) {
             return (None, None);
         }
         let level = self.cfg.level;
@@ -1692,12 +1738,12 @@ impl<'a> SearchEngine<'a> {
                 + u32::from(b.mastery[1])
                 + b.skills.points.values().map(|&p| u32::from(p)).sum::<u32>()
         }
-        // (priority, tree index, path, cap, mastery requirement, is active).
-        // The main skill and its modifiers first (they drive the damage),
-        // then every learnable skill in deterministic order, then the
-        // mastery bars. Actives are skipped once the actives-range ceiling
-        // is reached.
-        let mut candidates: Vec<(u8, usize, String, u8, u8, bool)> = Vec::new();
+        // (priority, tree index, path, cap, mastery requirement, is active,
+        // is exclusive). The main skill and its modifiers first (they drive
+        // the damage), then every learnable skill in deterministic order,
+        // then the mastery bars. Actives are skipped once the actives-range
+        // ceiling is reached; a second exclusive is never filled.
+        let mut candidates: Vec<(u8, usize, String, u8, u8, bool, bool)> = Vec::new();
         if let Some(ms) = &self.cfg.main_skill
             && let Some(sk) = self.ev.find_skill(ms)
         {
@@ -1708,6 +1754,7 @@ impl<'a> SearchEngine<'a> {
                 sk.max_level,
                 sk.mastery_req,
                 crate::skills::is_active_skill(&sk.type_name),
+                sk.exclusive,
             ));
             for m in &sk.modifiers {
                 if let Some(s) = self.ev.find_skill(m) {
@@ -1718,6 +1765,7 @@ impl<'a> SearchEngine<'a> {
                         s.max_level,
                         s.mastery_req,
                         crate::skills::is_active_skill(&s.type_name),
+                        s.exclusive,
                     ));
                 }
             }
@@ -1732,6 +1780,7 @@ impl<'a> SearchEngine<'a> {
                     skill.max_level,
                     skill.mastery_req,
                     crate::skills::is_active_skill(&skill.type_name),
+                    skill.exclusive,
                 ));
             }
             candidates.push((
@@ -1740,6 +1789,7 @@ impl<'a> SearchEngine<'a> {
                 format!("\u{0}mastery{ci}"),
                 tree.mastery.max_level,
                 0,
+                false,
                 false,
             ));
         }
@@ -1753,7 +1803,7 @@ impl<'a> SearchEngine<'a> {
                 break;
             }
             let mut added = false;
-            for (_, ci, path, cap, req, is_active) in &candidates {
+            for (_, ci, path, cap, req, is_active, is_exclusive) in &candidates {
                 if path.starts_with('\u{0}') {
                     if build.mastery[*ci] < u16::from(*cap) {
                         build.mastery[*ci] += 1;
@@ -1768,6 +1818,15 @@ impl<'a> SearchEngine<'a> {
                 if *is_active
                     && max_active.is_some_and(|max| {
                         crate::skills::count_active_skills(build, self.ev.trees) >= max
+                    })
+                {
+                    continue;
+                }
+                if *is_exclusive
+                    && self.ev.trees.iter().flat_map(|t| &t.skills).any(|s| {
+                        s.exclusive
+                            && s.path != *path
+                            && build.skills.points.get(&s.path).copied().unwrap_or(0) > 0
                     })
                 {
                     continue;
@@ -2148,7 +2207,7 @@ mod tests {
             slot,
             level: 0,
             attribute_scale: 0.0,
-            classification: Classification::Common,
+            classification: Classification::Magical,
             stats: vec![],
             conversions: vec![],
             skill_bonuses: vec![],

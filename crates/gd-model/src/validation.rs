@@ -104,6 +104,9 @@ pub enum ViolationCode {
     SkillMasteryRequirement,
     /// Points are invested in more than one exclusive skill.
     MultipleExclusiveSkills,
+    /// A prefix/suffix is attached to an item that cannot roll affixes
+    /// (Common, Epic, Legendary, or Set).
+    AffixOnFixedItem,
     /// A devotion path is not a known constellation.
     UnknownDevotion,
     /// A constellation is selected more than once.
@@ -528,6 +531,44 @@ impl<'a> BuildValidator<'a> {
     /// presence, actual base-item applicability, and level requirements.
     pub fn validate_addons(&self, build: &Build) -> Vec<BuildViolation> {
         let mut out = Vec::new();
+        // Only Magical and Rare (monster-infrequent) items roll affixes;
+        // Epics, Legendaries, Set pieces, and Commons are fixed.
+        for slot in crate::items::SLOTS {
+            let Some(base_path) = build.gear.items.get(slot) else {
+                continue;
+            };
+            let Some(item) = self
+                .items
+                .by_path
+                .get(base_path)
+                .and_then(|&id| self.items.items.get(id as usize))
+            else {
+                continue;
+            };
+            let eligible = matches!(
+                item.classification,
+                crate::items::Classification::Magical | crate::items::Classification::Rare
+            );
+            if !eligible {
+                for (kind, map) in [
+                    ("prefix", &build.gear.prefix),
+                    ("suffix", &build.gear.suffix),
+                ] {
+                    if map.contains_key(slot) {
+                        out.push(violation(
+                            Severity::Error,
+                            ViolationCode::AffixOnFixedItem,
+                            format!(
+                                "{} {} ({:?}) cannot carry a {kind}: only Magical and Rare items roll affixes",
+                                slot.name(),
+                                item.name,
+                                item.classification
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
         self.check_affix_list(
             &mut out,
             build.level,
