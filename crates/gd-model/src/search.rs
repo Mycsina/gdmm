@@ -1235,11 +1235,7 @@ impl<'a> SearchEngine<'a> {
             + u32::from(build.mastery[0])
             + u32::from(build.mastery[1]);
         let active_count = crate::skills::count_active_skills(build, self.ev.trees);
-        let (min_active, max_active) = self
-            .cfg
-            .constraints
-            .actives_range
-            .unwrap_or((0, u16::MAX));
+        let (min_active, max_active) = self.cfg.constraints.actives_range.unwrap_or((0, u16::MAX));
         let roll = if active_count > max_active {
             // Over the limiter ceiling: strip a point from a random active.
             4
@@ -1336,15 +1332,19 @@ impl<'a> SearchEngine<'a> {
                     .keys()
                     .filter(|p| {
                         build.skills.points.get(*p).copied().unwrap_or(0) > 0
-                            && self.ev.find_skill(p).map_or(false, |s| {
-                                crate::skills::is_active_skill(&s.type_name)
-                            })
+                            && self
+                                .ev
+                                .find_skill(p)
+                                .map_or(false, |s| crate::skills::is_active_skill(&s.type_name))
                     })
                     .cloned()
                     .collect();
                 actives.sort();
-                if let Some(k) = actives.get(self.rng.gen_range(0..actives.len()).min(actives.len().saturating_sub(1)))
-                    && let Some(e) = build.skills.points.get_mut(k)
+                if let Some(k) = actives.get(
+                    self.rng
+                        .gen_range(0..actives.len())
+                        .min(actives.len().saturating_sub(1)),
+                ) && let Some(e) = build.skills.points.get_mut(k)
                 {
                     *e -= 1;
                 }
