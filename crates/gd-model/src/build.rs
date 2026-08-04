@@ -1698,7 +1698,14 @@ impl<'a> Evaluator<'a> {
         if crate::build::dbg_enabled() {
             let line: Vec<String> = (0..N_TYPES)
                 .filter(|&t| rr_pct[t] != 0.0 || rr_flat[t] != 0.0)
-                .map(|t| format!("{} {:.0}%{:.0}abs", damage::type_name(t as u8), rr_pct[t], rr_flat[t]))
+                .map(|t| {
+                    format!(
+                        "{} {:.0}%{:.0}abs",
+                        damage::type_name(t as u8),
+                        rr_pct[t],
+                        rr_flat[t]
+                    )
+                })
                 .collect();
             println!("DEBUG rr: {}", line.join(", "));
         }
