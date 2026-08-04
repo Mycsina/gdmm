@@ -11,6 +11,11 @@ pub struct DevotionDb {
     pub constellations: HashMap<String, Vec<String>>,
     /// constellation path -> display name
     pub names: HashMap<String, String>,
+    /// constellation path -> family tag (`constellationDisplayTag`). Several
+    /// records share a tag when they are color variants of one constellation
+    /// (the five Crossroads records, tagDevotion_A15): only one of a family
+    /// may be picked in-game.
+    pub family: HashMap<String, String>,
     /// star skill path -> sparse stats (level 1)
     pub star_stats: HashMap<String, Vec<SparseStat>>,
     /// affinity requirements per constellation: (given, required) per type
@@ -54,6 +59,7 @@ pub fn build_devotion_db(store: &Store, vocab: &mut StatVocab) -> DevotionDb {
     let mut db = DevotionDb {
         constellations: HashMap::new(),
         names: HashMap::new(),
+        family: HashMap::new(),
         star_stats: HashMap::new(),
         affinity: HashMap::new(),
     };
@@ -149,6 +155,12 @@ pub fn build_devotion_db(store: &Store, vocab: &mut StatVocab) -> DevotionDb {
         }
         db.constellations.insert(rec.path.clone(), stars);
         db.names.insert(rec.path.clone(), name);
+        if let Some(tag) = string_values(rec, "constellationDisplayTag")
+            .into_iter()
+            .next()
+        {
+            db.family.insert(rec.path.clone(), tag.to_string());
+        }
         db.affinity.insert(rec.path.clone(), affinity);
     }
     db

@@ -1383,6 +1383,17 @@ impl<'a> SearchEngine<'a> {
                     if !ok {
                         continue;
                     }
+                    // One pick per constellation family (the Crossroads color
+                    // variants share tagDevotion_A15 and are mutually
+                    // exclusive in-game).
+                    if let Some(fam) = self.ev.family.get(*path)
+                        && b.devotions
+                            .constellations
+                            .iter()
+                            .any(|p| self.ev.family.get(p) == Some(fam))
+                    {
+                        continue;
+                    }
                     let mut cand = b.clone();
                     if cand.devotions.constellations.iter().any(|p| p == *path) {
                         continue;
@@ -1680,6 +1691,16 @@ impl<'a> SearchEngine<'a> {
             let mut added = false;
             for path in &paths {
                 if build.devotions.constellations.iter().any(|p| p == *path) {
+                    continue;
+                }
+                // One pick per family (Crossroads color variants share a tag).
+                if let Some(fam) = self.ev.family.get(*path)
+                    && build
+                        .devotions
+                        .constellations
+                        .iter()
+                        .any(|p| self.ev.family.get(p) == Some(fam))
+                {
                     continue;
                 }
                 let stars = self.ev.constellations.get(*path).unwrap().len() as u32;
@@ -2088,6 +2109,7 @@ mod tests {
             constellations: Box::leak(Box::new(HashMap::<String, Vec<String>>::new())),
             star_stats: Box::leak(Box::new(HashMap::<String, Vec<SparseStat>>::new())),
             affinity: Box::leak(Box::new(HashMap::<String, [(f32, f32); 5]>::new())),
+            family: Box::leak(Box::new(HashMap::<String, String>::new())),
             sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
@@ -2732,6 +2754,82 @@ mod tests {
             ..Default::default()
         };
         (items, sets, cfg)
+    }
+
+    #[test]
+    fn devotion_family_variants_are_mutually_exclusive() {
+        let mut vocab = StatVocab::new();
+        let life = vocab.intern("characterLife");
+        let star_stats = HashMap::from([(
+            "records/skills/devotion/tier1_15a.dbr".to_string(),
+            vec![(life, 100.0)],
+        )]);
+        let constellations = HashMap::from([
+            (
+                "crossroads-a".to_string(),
+                vec!["records/skills/devotion/tier1_15a.dbr".to_string()],
+            ),
+            (
+                "crossroads-b".to_string(),
+                vec!["records/skills/devotion/tier1_15b.dbr".to_string()],
+            ),
+        ]);
+        let mut aff_a = [(0.0f32, 0.0f32); 5];
+        aff_a[4] = (1.0, 0.0); // Primordial Crossroads
+        let mut aff_b = [(0.0f32, 0.0f32); 5];
+        aff_b[1] = (1.0, 0.0); // Chaos Crossroads
+        let affinity = HashMap::from([
+            ("crossroads-a".to_string(), aff_a),
+            ("crossroads-b".to_string(), aff_b),
+        ]);
+        let family = HashMap::from([
+            ("crossroads-a".to_string(), "tagDevotion_A15".to_string()),
+            ("crossroads-b".to_string(), "tagDevotion_A15".to_string()),
+        ]);
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: Vec::new(),
+        }];
+        let items = db_with(Vec::new(), HashMap::new());
+        let sets = HashMap::new();
+        let ev = Evaluator {
+            trees: &trees,
+            items: &items,
+            vocab: &vocab,
+            constellations: Box::leak(Box::new(constellations)),
+            star_stats: Box::leak(Box::new(star_stats)),
+            affinity: Box::leak(Box::new(affinity)),
+            family: Box::leak(Box::new(family)),
+            sets: &sets,
+            skill_index: HashMap::new(),
+            item_sets: HashMap::new(),
+            refs: crate::build::StatRefs::default(),
+            sheet_refs: charsheet::SheetRefs::default(),
+        };
+        let mut engine = SearchEngine::new(ev, SearchConfig::default());
+        let mut build = Build {
+            classes: [0, 0],
+            ..Default::default()
+        };
+        let mut evals = 0u64;
+        engine.devotions_beam(
+            &mut build,
+            &mut evals,
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert_eq!(
+            build.devotions.constellations.len(),
+            1,
+            "only one Crossroads variant may be picked: {:?}",
+            build.devotions.constellations
+        );
+        let picked = &build.devotions.constellations[0];
+        assert!(
+            picked == "crossroads-a" || picked == "crossroads-b",
+            "unexpected constellation {picked}"
+        );
     }
 
     #[test]
