@@ -659,7 +659,13 @@ fn search(
     if beam == Some(0) {
         bail!("--beam must be at least 1");
     }
-    let target = make_target(enemy_resists, enemy_da, enemy_armor, enemy_absorption, enemy_freeze_eligible)?;
+    let target = make_target(
+        enemy_resists,
+        enemy_da,
+        enemy_armor,
+        enemy_absorption,
+        enemy_freeze_eligible,
+    )?;
 
     let _t = std::time::Instant::now();
     let store = gd_model::store::load_model_store(game_dir)?;

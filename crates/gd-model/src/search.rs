@@ -534,11 +534,7 @@ impl<'a> SearchEngine<'a> {
                     } else {
                         self.rng.gen_range(cap / 2..=cap)
                     };
-                    if self
-                        .ev
-                        .find_skill(t)
-                        .is_some_and(|s| s.exclusive)
-                    {
+                    if self.ev.find_skill(t).is_some_and(|s| s.exclusive) {
                         exclusive_planted = true;
                     }
                     build.skills.points.insert(t.to_string(), pts);
@@ -2241,7 +2237,7 @@ mod tests {
             level_stats: vec![Vec::new()],
             pet_debuff: None,
             exclusive: false,
-                rr_freezebound: false,
+            rr_freezebound: false,
             name_tag: None,
         }
     }
@@ -2264,7 +2260,7 @@ mod tests {
             level_stats: vec![vec![(flat_min, 100.0), (flat_max, 100.0)]],
             pet_debuff: None,
             exclusive: false,
-                rr_freezebound: false,
+            rr_freezebound: false,
             name_tag: None,
         }
     }
@@ -2477,7 +2473,7 @@ mod tests {
             ],
             pet_debuff: None,
             exclusive: false,
-                rr_freezebound: false,
+            rr_freezebound: false,
             name_tag: None,
         };
         let trees = [

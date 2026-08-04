@@ -1774,9 +1774,7 @@ impl<'a> Evaluator<'a> {
         }
         if crate::build::dbg_enabled() {
             let line: Vec<String> = (0..N_TYPES)
-                .filter(|&t| {
-                    rr_stack[t] != 0.0 || rr_reduced[t] != 0.0 || rr_flat[t] != 0.0
-                })
+                .filter(|&t| rr_stack[t] != 0.0 || rr_reduced[t] != 0.0 || rr_flat[t] != 0.0)
                 .map(|t| {
                     format!(
                         "{} stack {:.0}% reduced {:.0}% flat {:.0}",
@@ -2093,7 +2091,7 @@ mod tests {
             level_stats: vec![Vec::new()],
             pet_debuff: None,
             exclusive: false,
-                rr_freezebound: false,
+            rr_freezebound: false,
             name_tag: None,
         }
     }
@@ -2406,7 +2404,7 @@ mod tests {
             level_stats: vec![Vec::new()],
             pet_debuff: None,
             exclusive: false,
-                rr_freezebound: false,
+            rr_freezebound: false,
             name_tag: None,
         };
         let mut mastery = empty_skill();
@@ -2494,7 +2492,7 @@ mod tests {
             level_stats: vec![vec![(life, value)]],
             pet_debuff: None,
             exclusive: false,
-                rr_freezebound: false,
+            rr_freezebound: false,
             name_tag: None,
         };
         let mut conditional = skill(conditional_path, "Skill_PassiveOnLifeBuffSelf", 100.0);
@@ -2558,7 +2556,7 @@ mod tests {
             level_stats: vec![vec![(life, value)]; 16],
             pet_debuff: None,
             exclusive: true,
-                rr_freezebound: false,
+            rr_freezebound: false,
             name_tag: None,
         };
         let mut trees = [
@@ -2636,7 +2634,7 @@ mod tests {
             level_stats: vec![vec![]],
             pet_debuff: None,
             exclusive: false,
-                rr_freezebound: false,
+            rr_freezebound: false,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -2696,7 +2694,7 @@ mod tests {
             level_stats: vec![vec![(fire_min, 100.0), (fire_max, 100.0)]],
             pet_debuff: None,
             exclusive: false,
-                rr_freezebound: false,
+            rr_freezebound: false,
             name_tag: None,
         };
         let modifier = Skill {
@@ -2716,7 +2714,7 @@ mod tests {
             ],
             pet_debuff: None,
             exclusive: false,
-                rr_freezebound: false,
+            rr_freezebound: false,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -2794,7 +2792,7 @@ mod tests {
             level_stats: vec![vec![(physical_min, 100.0), (physical_max, 100.0)]],
             pet_debuff: None,
             exclusive: false,
-                rr_freezebound: false,
+            rr_freezebound: false,
             name_tag: None,
         };
         let modifier = Skill {
@@ -2811,7 +2809,7 @@ mod tests {
             level_stats: vec![vec![(physical_pct, 50.0)]],
             pet_debuff: None,
             exclusive: false,
-                rr_freezebound: false,
+            rr_freezebound: false,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -2978,7 +2976,8 @@ mod tests {
         );
         assert_eq!(per_type[damage::PHYS as usize], 0.0);
         assert_eq!(
-            per_type[damage::FIRE as usize], 400.0,
+            per_type[damage::FIRE as usize],
+            400.0,
             "100 physical fully converted to fire gets only the +300% fire, \
              not the +100% physical (and not 200 from physical% alone)"
         );
@@ -3007,7 +3006,7 @@ mod tests {
             level_stats: vec![vec![(lightning_min, 100.0), (lightning_max, 100.0)]],
             pet_debuff: None,
             exclusive: false,
-                rr_freezebound: false,
+            rr_freezebound: false,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -3072,7 +3071,7 @@ mod tests {
             level_stats: vec![vec![(physical_min, 100.0), (physical_max, 100.0)]],
             pet_debuff: None,
             exclusive: false,
-                rr_freezebound: false,
+            rr_freezebound: false,
             name_tag: None,
         };
         let trees = [ClassTree {
@@ -3171,7 +3170,7 @@ mod tests {
             ]],
             pet_debuff: None,
             exclusive: false,
-                rr_freezebound: false,
+            rr_freezebound: false,
             name_tag: None,
         };
         let passive = Skill {
@@ -3191,7 +3190,7 @@ mod tests {
             ]],
             pet_debuff: None,
             exclusive: false,
-                rr_freezebound: false,
+            rr_freezebound: false,
             name_tag: None,
         };
         let trees = [
@@ -3308,7 +3307,7 @@ mod tests {
             ]],
             pet_debuff: None,
             exclusive: false,
-                rr_freezebound: false,
+            rr_freezebound: false,
             name_tag: None,
         };
         let trees = [
