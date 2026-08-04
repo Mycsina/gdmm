@@ -153,7 +153,7 @@ Options: `--skill <SKILL>` (name fragment or record path), `--objective dps`
 (damage is optimized only within the feasible build set), `--seconds <N>`
 (wall-clock budget, default `60`), `--enemy-resists <LIST>` (10 comma-separated
 percents, default all `0`), `--top <N>` (builds reported, default `3`),
-`--beam <N>` (beam width), `--seed <N>` (RNG seed), `--save <PATH>` (write the
+`--beam <N>` (beam width, default `64`), `--seed <N>` (RNG seed), `--save <PATH>` (write the
 best build as a JSON spec), `--enemy-da <N>`, `--enemy-armor <N>`, and
 `--enemy-absorption <N>`.
 

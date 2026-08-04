@@ -93,7 +93,7 @@ impl Default for SearchConfig {
             enemy_da: 0.0,
             enemy_armor: 0.0,
             enemy_absorption: 0.0,
-            beam_width: 32,
+            beam_width: 64,
             timeout: Duration::from_secs(60),
             top_n: 5,
             seed: 42,

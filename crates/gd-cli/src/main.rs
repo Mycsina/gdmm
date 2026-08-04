@@ -117,6 +117,7 @@ enum Command {
         /// Number of builds to report.
         #[arg(long, default_value = "3")]
         top: usize,
+        /// Beam-search width for gear and devotions (default 64).
         #[arg(long)]
         beam: Option<usize>,
         #[arg(long)]
@@ -748,7 +749,7 @@ fn search(
         enemy_absorption: target.absorption,
         timeout: std::time::Duration::from_secs(seconds),
         top_n: top,
-        beam_width: beam.unwrap_or(32),
+        beam_width: beam.unwrap_or(64),
         seed: seed.unwrap_or(42),
     };
     let mut evaluator = gd_model::build::Evaluator {
@@ -812,7 +813,7 @@ fn search(
         main_skill,
         objective,
         seconds,
-        beam.unwrap_or(32),
+        beam.unwrap_or(64),
     );
     if matches!(objective_enum, Objective::Balanced { .. }) {
         println!(

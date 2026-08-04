@@ -1,0 +1,195 @@
+{
+  "attributes": [
+    6,
+    103,
+    0
+  ],
+  "classes": [
+    2,
+    5
+  ],
+  "devotion_points_spent": 55,
+  "devotion_stars": [],
+  "devotions": [
+    "records/ui/skills/devotion/constellations/constellation15.dbr",
+    "records/ui/skills/devotion/constellations/constellation07.dbr",
+    "records/ui/skills/devotion/constellations/constellation14.dbr",
+    "records/ui/skills/devotion/constellations/constellation54.dbr",
+    "records/ui/skills/devotion/constellations/constellation31.dbr",
+    "records/ui/skills/devotion/constellations/constellation65.dbr",
+    "records/ui/skills/devotion/constellations/constellation104.dbr",
+    "records/ui/skills/devotion/constellations/constellation68.dbr",
+    "records/ui/skills/devotion/constellations/constellation98.dbr",
+    "records/ui/skills/devotion/constellations/constellation49.dbr",
+    "records/ui/skills/devotion/constellations/constellation70.dbr"
+  ],
+  "enemy_absorption": 100.0,
+  "enemy_armor": 4000.0,
+  "enemy_da": 3000.0,
+  "enemy_resists": [
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0
+  ],
+  "gear": {
+    "Amulet": {
+      "augment": "records/items/enchants/b220a_enchant.dbr",
+      "component": "records/items/materia/compb_arcanespark.dbr",
+      "item": "records/items/gearaccessories/necklaces/b100_necklace_sahdina.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_class015_arcanist01_je_c.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar041_ar_f.dbr"
+    },
+    "Chest": {
+      "augment": "records/items/enchants/c205a_enchant.dbr",
+      "component": "records/items/materia/compb_chainsofoleron.dbr",
+      "item": "records/items/geartorso/d206_torso.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_class015_arcanist01_je_c.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar041_ar_f.dbr"
+    },
+    "Feet": {
+      "augment": "records/items/enchants/c205a_enchant.dbr",
+      "component": "records/items/materia/compa_bladedplating.dbr",
+      "item": "records/items/upgraded/gearfeet/d007_feet.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_class015_arcanist01_je_c.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar041_ar_f.dbr"
+    },
+    "Hands": {
+      "augment": "records/items/enchants/c205a_enchant.dbr",
+      "component": "records/items/materia/compb_spellwoventhreads.dbr",
+      "item": "records/items/gearhands/c207_hands.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_class015_arcanist01_je_c.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar041_ar_f.dbr"
+    },
+    "Head": {
+      "augment": "records/items/enchants/c205a_enchant.dbr",
+      "component": "records/items/materia/compb_livingarmor.dbr",
+      "item": "records/items/awakened/gearhead/c126_head.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_class015_arcanist01_je_c.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar041_ar_f.dbr"
+    },
+    "Legs": {
+      "augment": "records/items/enchants/c205a_enchant.dbr",
+      "component": "records/items/materia/compa_bladedplating.dbr",
+      "item": "records/items/upgraded/gearlegs/c022_legs.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_class015_arcanist01_je_c.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar041_ar_f.dbr"
+    },
+    "Main Hand": {
+      "augment": "records/items/enchants/b05a_enchant.dbr",
+      "component": "records/items/materia/compa_sealcorruption.dbr",
+      "item": "records/items/gearweapons/caster/d112_scepter.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_wpn003_melee2h_g.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_wpn032_melee1h_g.dbr"
+    },
+    "Medal": {
+      "augment": "records/items/enchants/runes/c227_rune.dbr",
+      "component": "records/items/materia/compb_arcanespark.dbr",
+      "item": "records/items/gearaccessories/medals/c025_medal.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_class015_arcanist01_je_c.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar041_ar_f.dbr"
+    },
+    "Off Hand": {
+      "augment": "records/items/enchants/b05a_enchant.dbr",
+      "component": "records/items/materia/compa_sealcorruption.dbr",
+      "item": "records/items/upgraded/gearweapons/shields/d005_shield.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_sh301_f.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_sh015_g.dbr"
+    },
+    "Relic": {
+      "item": "records/items/gearrelic/d303_relic.dbr"
+    },
+    "Ring 1": {
+      "augment": "records/items/enchants/b220a_enchant.dbr",
+      "component": "records/items/materia/compa_vengefulwraith.dbr",
+      "item": "records/items/gearaccessories/rings/c033_ring.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_class015_arcanist01_je_c.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar041_ar_f.dbr"
+    },
+    "Ring 2": {
+      "augment": "records/items/enchants/b220a_enchant.dbr",
+      "component": "records/items/materia/compa_vengefulwraith.dbr",
+      "item": "records/items/upgraded/gearaccessories/rings/c051_ring.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_class015_arcanist01_je_c.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar041_ar_f.dbr"
+    },
+    "Shoulders": {
+      "augment": "records/items/enchants/c205a_enchant.dbr",
+      "component": "records/items/materia/compb_livingarmor.dbr",
+      "item": "records/items/gearshoulders/b102e_shoulder.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_class015_arcanist01_je_c.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar041_ar_f.dbr"
+    },
+    "Waist": {
+      "augment": "records/items/enchants/c205a_enchant.dbr",
+      "component": "records/items/materia/compa_bladedplating.dbr",
+      "item": "records/items/upgraded/gearaccessories/waist/c020_waist.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_class015_arcanist01_je_c.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar041_ar_f.dbr"
+    }
+  },
+  "main_skill": "records/skills/playerclass02/grenado1.dbr",
+  "mastery": [
+    50,
+    50
+  ],
+  "skills": {
+    "records/skills/playerclass02/blackwater1.dbr": 0,
+    "records/skills/playerclass02/blackwater2.dbr": 0,
+    "records/skills/playerclass02/blackwater3.dbr": 0,
+    "records/skills/playerclass02/blastshield1.dbr": 12,
+    "records/skills/playerclass02/blastshield2.dbr": 0,
+    "records/skills/playerclass02/canisterbomb1.dbr": 0,
+    "records/skills/playerclass02/canisterbomb1b.dbr": 0,
+    "records/skills/playerclass02/canisterbomb2.dbr": 0,
+    "records/skills/playerclass02/flamestrike1.dbr": 3,
+    "records/skills/playerclass02/flamestrike2.dbr": 1,
+    "records/skills/playerclass02/flamestrike2b.dbr": 0,
+    "records/skills/playerclass02/flamestrike2c.dbr": 0,
+    "records/skills/playerclass02/flamestrike3.dbr": 0,
+    "records/skills/playerclass02/flamestrike4.dbr": 0,
+    "records/skills/playerclass02/flashbang1.dbr": 1,
+    "records/skills/playerclass02/flashbang2.dbr": 0,
+    "records/skills/playerclass02/grenado1.dbr": 1,
+    "records/skills/playerclass02/grenado1b.dbr": 1,
+    "records/skills/playerclass02/grenado2.dbr": 12,
+    "records/skills/playerclass02/grenado3.dbr": 12,
+    "records/skills/playerclass02/mortartrap1.dbr": 0,
+    "records/skills/playerclass02/passive1.dbr": 5,
+    "records/skills/playerclass02/passive2.dbr": 0,
+    "records/skills/playerclass02/stunjacks1.dbr": 1,
+    "records/skills/playerclass02/stunjacks1b.dbr": 0,
+    "records/skills/playerclass02/stunjacks2.dbr": 0,
+    "records/skills/playerclass02/thermitemines1.dbr": 9,
+    "records/skills/playerclass02/vindictiveflame1.dbr": 1,
+    "records/skills/playerclass02/vindictiveflame2.dbr": 0,
+    "records/skills/playerclass05/aetherray1.dbr": 7,
+    "records/skills/playerclass05/arcanemissile.dbr": 1,
+    "records/skills/playerclass05/arcanemissile2.dbr": 0,
+    "records/skills/playerclass05/arcaneshield.dbr": 0,
+    "records/skills/playerclass05/chillingsurge.dbr": 7,
+    "records/skills/playerclass05/devastation.dbr": 10,
+    "records/skills/playerclass05/elementalinfusion1.dbr": 12,
+    "records/skills/playerclass05/elementalinfusion1b.dbr": 0,
+    "records/skills/playerclass05/elementalinfusion3.dbr": 0,
+    "records/skills/playerclass05/mindovermatter1.dbr": 5,
+    "records/skills/playerclass05/mindovermatter2.dbr": 10,
+    "records/skills/playerclass05/nullification.dbr": 6,
+    "records/skills/playerclass05/passive01.dbr": 12,
+    "records/skills/playerclass05/passive02.dbr": 7,
+    "records/skills/playerclass05/passive03.dbr": 0,
+    "records/skills/playerclass05/passive04.dbr": 10,
+    "records/skills/playerclass05/razorwind1.dbr": 0,
+    "records/skills/playerclass05/razorwind1b.dbr": 0,
+    "records/skills/playerclass05/razorwind2.dbr": 0,
+    "records/skills/playerclass05/skyshard1.dbr": 1,
+    "records/skills/playerclass05/skyshard3.dbr": 0,
+    "records/skills/playerclass05/sphereofprotection1.dbr": 3
+  }
+}
