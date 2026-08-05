@@ -245,10 +245,25 @@ enum Command {
         #[arg(long, default_value_t = 0.0)]
         max_overcap: f32,
         /// Allowed range of allocated active skills, "min-max" (e.g. 1-3).
-        /// Actives are press-to-cast skills, default-attack replacers, and
-        /// toggled buffs; modifiers, passives, and procs do not count.
+        /// DEPRECATED (M-A): mapped onto the new button classes (the sum
+        /// over the legacy classes); prefer the button-burden flags below.
         #[arg(long)]
         actives: Option<String>,
+        /// Maximum allocated rotation buttons (regular press-to-cast
+        /// skills). Unset: enforced softly (the objective discounts
+        /// complexity above the soft ceiling).
+        #[arg(long)]
+        max_rotation_buttons: Option<u16>,
+        /// Maximum allocated ground-targeted buttons. Unset: soft only.
+        #[arg(long)]
+        max_ground_targeted: Option<u16>,
+        /// Require at least one movement-classed skill (leap/charge/blink).
+        #[arg(long, default_value_t = false)]
+        require_movement_skill: bool,
+        /// Maximum estimated button presses per minute (approximate until
+        /// the M16 rotation scheduler). Unset: soft only.
+        #[arg(long)]
+        max_apm: Option<f32>,
         #[arg(long, default_value_t = 0.0)]
         min_life: f32,
         #[arg(long, default_value_t = 0.0)]
@@ -775,6 +790,10 @@ fn main() -> Result<()> {
             max_recovery_time,
             recovery_floor,
             actives,
+            max_rotation_buttons,
+            max_ground_targeted,
+            require_movement_skill,
+            max_apm,
             roll_mode,
             aggregation,
             primary,
@@ -841,6 +860,10 @@ fn main() -> Result<()> {
                 max_recovery_time,
                 recovery_floor,
                 actives.as_deref(),
+                max_rotation_buttons,
+                max_ground_targeted,
+                require_movement_skill,
+                max_apm,
                 parse_roll_mode(Some(&roll_mode))?,
                 &aggregation,
                 primary.as_deref(),
@@ -1213,7 +1236,8 @@ fn bench(
         }
     };
 
-    // Load the optima table (missing entries are solved on demand).
+    // Load the optima table (missing entries are solved on demand; a table
+    // computed under a different model fingerprint is stale and rebuilt).
     let mut table_entries = gd_model::bench::load_table(&table_path).unwrap_or_else(|e| {
         eprintln!("note: {e}");
         gd_model::bench::OptimaTable {
@@ -1222,6 +1246,19 @@ fn bench(
             instances: Vec::new(),
         }
     });
+    if table_entries.fingerprint != BENCH_FINGERPRINT {
+        eprintln!(
+            "note: optima table {} is stale (fingerprint {} != {}); regenerating",
+            table_path.display(),
+            table_entries.fingerprint,
+            BENCH_FINGERPRINT
+        );
+        table_entries = gd_model::bench::OptimaTable {
+            fingerprint: BENCH_FINGERPRINT.to_string(),
+            generated: "2026-08-05".to_string(),
+            instances: Vec::new(),
+        };
+    }
     let mut table_dirty = false;
 
     let mut rows: Vec<String> = Vec::new();
@@ -1450,6 +1487,10 @@ fn search(
     max_recovery_time: Option<f32>,
     recovery_floor: f32,
     actives: Option<&str>,
+    max_rotation_buttons: Option<u16>,
+    max_ground_targeted: Option<u16>,
+    require_movement_skill: bool,
+    max_apm: Option<f32>,
     roll_mode: gd_model::rolls::RollMode,
     aggregation: &str,
     primary: Option<&str>,
@@ -1590,6 +1631,9 @@ fn search(
     }
     let mut actives_parsed: Option<(u16, u16)> = None;
     if let Some(range) = &actives {
+        eprintln!(
+            "warning: --actives is deprecated (M-A); use --max-rotation-buttons/--max-ground-targeted/--max-apm/--require-movement-skill instead"
+        );
         let (min, max) = range
             .split_once('-')
             .and_then(|(a, b)| Some((a.trim().parse::<u16>().ok()?, b.trim().parse::<u16>().ok()?)))
@@ -1626,6 +1670,19 @@ fn search(
     constraints.max_recovery_seconds = max_recovery_time;
     constraints.recovery_floor = recovery_floor;
     constraints.actives_range = actives_parsed;
+    constraints.max_rotation_buttons = max_rotation_buttons;
+    constraints.max_ground_targeted = max_ground_targeted;
+    constraints.require_movement_skill = require_movement_skill;
+    constraints.max_apm = max_apm;
+    if max_rotation_buttons == Some(0) {
+        bail!("--max-rotation-buttons must be at least 1");
+    }
+    if max_ground_targeted == Some(0) {
+        bail!("--max-ground-targeted must be at least 1");
+    }
+    if max_apm.is_some_and(|v| !v.is_finite() || v <= 0.0) {
+        bail!("--max-apm must be a finite positive number of presses per minute");
+    }
     let cfg = SearchConfig {
         classes: [c1, c2],
         main_skill: main_skill.clone(),
@@ -1722,7 +1779,7 @@ fn search(
         target.resists, target.da, target.armor, target.absorption
     );
     println!(
-        "constraints: {:?}, effective resists >= {:.0}, overcap >= {:.0}, overcap <= {:.0}, life >= {:.0}, DA >= {:.0}, armor >= {:.0}, absorption >= {:.0}, actives {}, energy sustained deficit <= {:.1}/s, burst {}s window deficit <= {:.1}s, recovery <= {:.1}s (floor {:.0}%)",
+        "constraints: {:?}, effective resists >= {:.0}, overcap >= {:.0}, overcap <= {:.0}, life >= {:.0}, DA >= {:.0}, armor >= {:.0}, absorption >= {:.0}, actives {} (deprecated), rotation buttons <= {}, ground-targeted <= {}, movement required {}, APM <= {:.0}, energy sustained deficit <= {:.1}/s, burst {}s window deficit <= {:.1}s, recovery <= {:.1}s (floor {:.0}%)",
         engine.cfg.constraints.difficulty,
         min_resist,
         min_overcap,
@@ -1734,6 +1791,14 @@ fn search(
         actives
             .map(|r| r.to_string())
             .unwrap_or_else(|| "off".into()),
+        max_rotation_buttons
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "soft 4".into()),
+        max_ground_targeted
+            .map(|v| v.to_string())
+            .unwrap_or_else(|| "soft 1".into()),
+        if require_movement_skill { "yes" } else { "no" },
+        max_apm.unwrap_or(gd_model::quality::SOFT_APM),
         max_energy_deficit.unwrap_or(f32::INFINITY),
         burst_window,
         max_burst_deficit.unwrap_or(f32::INFINITY),

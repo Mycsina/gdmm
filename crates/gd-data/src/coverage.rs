@@ -37,6 +37,15 @@ pub const CONSUMED_METADATA: &[&str] = &[
     "conversionPercentage2",
     "dualRangedOnly",
     "skillCooldownReductionChance",
+    // M-A button-burden classification metadata (skills.rs button_metadata):
+    // the debuff marker, ground-aim marker, and the defensive-stat fields
+    // the classifier reads by name.
+    "debufSkill",
+    "targetingMode",
+    "damageAbsorption",
+    "damageAbsorptionPercent",
+    "defensiveBlockAmountModifier",
+    "characterDefensiveBlockRecoveryReduction",
     // item metadata
     "itemNameTag",
     "itemLevel",
@@ -84,6 +93,16 @@ pub const CONSUMED_METADATA_PREFIXES: &[&str] = &[
     "affinityGiven",
     "affinityRequired",
     "skillName",
+    // M-A debuff-field families the button classifier scans (the per-type
+    // RR variants, their Min/Max/Duration siblings, enemy damage reduction,
+    // and taunt).
+    "offensiveTaunt",
+    "offensiveTotalDamageReductionPercent",
+    "offensiveElementalReductionPercent",
+    "offensivePhysicalReductionPercent",
+    "offensiveElementalResistanceReduction",
+    "offensivePhysicalResistanceReduction",
+    "offensiveTotalResistanceReduction",
 ];
 
 /// Prefixes of fields deliberately ignored by the model (see

@@ -1312,6 +1312,7 @@ impl<'a> Evaluator<'a> {
         let mut cast_time = 0.0;
         let mut reset_chain_casts = 0.0;
         let mut main_skill_clear = ClearScore::default();
+        let mut main_button: Option<(&Skill, f32)> = None;
         if let Some(skill_path) = build.main_skill.as_deref().or_else(|| {
             build
                 .skills
@@ -1349,6 +1350,7 @@ impl<'a> Evaluator<'a> {
             cast_time = result.cast_time;
             reset_chain_casts = result.reset_chain_casts;
             main_skill_clear = result.clear;
+            main_button = Some((skill, result.rate));
         }
         let resists_ok = charsheet::CONSTRAINT_RESISTS
             .iter()
@@ -1362,6 +1364,7 @@ impl<'a> Evaluator<'a> {
 
         let mut sheet = sheet;
         self.apply_attack_speed_display(&mut sheet, build);
+        let metrics = crate::skills::count_button_metrics(build, self.trees, main_button);
         BuildResult {
             sheet,
             dps,
@@ -1382,7 +1385,8 @@ impl<'a> Evaluator<'a> {
             reset_chance,
             cast_time,
             reset_chain_casts,
-            active_skills: crate::skills::count_active_skills(build, self.trees),
+            active_skills: metrics.legacy_active_count,
+            metrics,
             resists_ok,
             clear: main_skill_clear,
         }
@@ -1556,6 +1560,11 @@ impl<'a> Evaluator<'a> {
                     cast_time,
                     reset_chain_casts,
                     active_skills,
+                    metrics: crate::skills::count_button_metrics(
+                        build,
+                        self.trees,
+                        skill.map(|s| (s, rate.unwrap_or(0.0))),
+                    ),
                     resists_ok,
                     clear: main_skill_clear,
                 }
@@ -2664,6 +2673,12 @@ impl<'a> Evaluator<'a> {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         }
     }
 
@@ -3651,9 +3666,13 @@ pub struct BuildResult {
     /// Expected reset-chain casts per cooldown cycle, 1/(1-q) when a reset
     /// passive applies (the extra casts consume energy); 0 otherwise.
     pub reset_chain_casts: f32,
-    /// Number of allocated active skills (press-to-cast and toggled) in the
-    /// build, used by the `actives_range` constraint.
+    /// Number of allocated active skills (press-to-cast and toggled) under
+    /// the DEPRECATED `--actives` semantics; equals
+    /// `metrics.legacy_active_count`.
     pub active_skills: u16,
+    /// Button-burden metrics (M-A): per-class button counts, estimated APM,
+    /// buff maintenance, ground-targeted count.
+    pub metrics: crate::skills::ButtonMetrics,
     pub resists_ok: bool,
     /// M15 clear score against the evaluated target's pack (score 0 on
     /// single-target profiles and for non-multi-target skills).
@@ -3738,6 +3757,27 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
             result.rata_damage
         );
     }
+    // M-A button-burden metrics block: per-class button counts, estimated
+    // APM (approximate until M16's rotation scheduler), buff maintenance,
+    // and the deprecated --actives count (the legacy-class sum).
+    let m = &result.metrics;
+    println!("== button metrics ==");
+    println!(
+        "rotation_buttons {}  setup_toggles {}  reactive {}  movement {}  transformation {}  debuff {}  ground_targeted {}",
+        m.rotation_buttons,
+        m.setup_toggles,
+        m.reactive_count,
+        m.movement_count,
+        m.transformation_count,
+        m.debuff_count,
+        m.ground_targeted_count
+    );
+    println!(
+        "estimated_apm {:.1}  buff maintenance (min duration/cooldown) {:.0}%  legacy --actives count {}",
+        m.estimated_apm,
+        m.buff_uptime_min * 100.0,
+        m.legacy_active_count
+    );
     // M15 clear score against the evaluated target's pack.
     let c = &result.clear;
     println!(
@@ -3830,6 +3870,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         }
     }
 
@@ -4225,6 +4271,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let mut mastery = empty_skill();
         mastery.path = "records/skills/playerclass02/_classtraining_class02.dbr".to_string();
@@ -4319,6 +4371,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let mut conditional = skill(conditional_path, "Skill_PassiveOnLifeBuffSelf", 100.0);
         conditional
@@ -4389,6 +4447,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let mut trees = [
             ClassTree {
@@ -4472,6 +4536,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let trees = [ClassTree {
             id: 0,
@@ -4538,6 +4608,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let modifier = Skill {
             path: modifier_path.to_string(),
@@ -4564,6 +4640,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let trees = [ClassTree {
             id: 0,
@@ -4651,6 +4733,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let modifier = Skill {
             path: modifier_path.to_string(),
@@ -4674,6 +4762,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let trees = [ClassTree {
             id: 0,
@@ -4748,6 +4842,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let trees = [ClassTree {
             id: 0,
@@ -4822,6 +4922,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let trees = [ClassTree {
             id: 0,
@@ -4889,6 +4995,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let trees = [ClassTree {
             id: 0,
@@ -4960,6 +5072,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let trees = [ClassTree {
             id: 0,
@@ -5071,6 +5189,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let passive = Skill {
             path: passive_path.to_string(),
@@ -5097,6 +5221,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let trees = [
             ClassTree {
@@ -5209,6 +5339,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let toggle = skill(
             toggle_path,
@@ -5350,6 +5486,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let passive = Skill {
             path: passive_path.to_string(),
@@ -5373,6 +5515,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let trees = [
             ClassTree {
@@ -5458,6 +5606,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let trees = [
             ClassTree {
@@ -5557,6 +5711,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let passive = Skill {
             path: passive_path.to_string(),
@@ -5580,6 +5740,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let trees = [
             ClassTree {
@@ -5660,6 +5826,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let trees = [
             ClassTree {

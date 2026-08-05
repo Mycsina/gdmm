@@ -554,15 +554,7 @@ impl<'a> SearchEngine<'a> {
 
     /// Raw objective value (unconstrained).
     fn objective(&self, out: &EvalOutcome) -> f32 {
-        self.objective_with_waste(out, 0.0)
-    }
-
-    /// Objective score discounted by the soft max-overcap waste: excess
-    /// overcap beyond the configured ceiling costs 50% of its normalized
-    /// amount in score, so the search prefers not wasting resistance budget
-    /// without ever rejecting an otherwise good build for it.
-    fn objective_with_waste(&self, out: &EvalOutcome, waste: f32) -> f32 {
-        let raw = match &self.cfg.objective {
+        match &self.cfg.objective {
             Objective::Dps => out.result.dps,
             Objective::Balanced {
                 dps_weight,
@@ -582,7 +574,17 @@ impl<'a> SearchEngine<'a> {
                 .as_ref()
                 .map(|e| e.clear_aggregate)
                 .unwrap_or(0.0),
-        };
+        }
+    }
+
+    /// Objective score discounted by the soft waste terms: excess overcap
+    /// beyond the configured ceiling and excess button complexity over the
+    /// soft ceilings (M-A) each cost 50% of their normalized amount in score,
+    /// so the search prefers not wasting resistance budget or player input
+    /// without ever rejecting an otherwise good build for it.
+    fn objective_with_waste(&self, out: &EvalOutcome, report: &ConstraintReport) -> f32 {
+        let raw = self.objective(out);
+        let waste = report.overcap_waste + report.complexity_waste;
         raw * (1.0 - 0.5 * waste).max(0.05)
     }
 
@@ -626,7 +628,7 @@ impl<'a> SearchEngine<'a> {
         if report.feasible {
             (
                 1,
-                self.objective_with_waste(out, report.overcap_waste),
+                self.objective_with_waste(out, &report),
                 report.minimum_normalized_margin,
                 0.0,
             )
@@ -635,7 +637,7 @@ impl<'a> SearchEngine<'a> {
                 0,
                 -(report.violation_count as f32),
                 -report.total_normalized_deficit,
-                self.objective(out),
+                out.result.dps,
             )
         }
     }
@@ -646,7 +648,7 @@ impl<'a> SearchEngine<'a> {
     fn fitness(&self, out: &EvalOutcome) -> f32 {
         let report = self.constraint_report(out);
         if report.feasible {
-            self.objective(out)
+            self.objective_with_waste(out, &report)
         } else {
             -(report.violation_count as f32) - report.total_normalized_deficit
         }
@@ -868,11 +870,16 @@ impl<'a> SearchEngine<'a> {
             }
         }
         // Allocate a few points to random skills of both classes. When an
-        // actives range is configured, do not plant points in more actives
-        // than the ceiling allows, so the annealer starts inside the range.
-        // Never plant points in more than one exclusive skill.
+        // actives range or a button-burden ceiling is configured, do not
+        // plant points in more skills than the ceiling allows, so the search
+        // starts inside the range. Never plant points in more than one
+        // exclusive skill.
         let max_active = self.cfg.constraints.actives_range.map(|(_, m)| m);
+        let max_rotation = self.cfg.constraints.max_rotation_buttons;
+        let max_ground = self.cfg.constraints.max_ground_targeted;
         let mut active_count = 0u16;
+        let mut rotation_count = 0u16;
+        let mut ground_count = 0u16;
         for (i, class) in self.cfg.classes.iter().enumerate() {
             let tree = self.ev.tree(*class);
             for skill in &tree.skills {
@@ -888,6 +895,17 @@ impl<'a> SearchEngine<'a> {
                 {
                     continue;
                 }
+                let button = crate::skills::button_class(skill);
+                if button == crate::skills::ButtonClass::Rotation
+                    && max_rotation.is_some_and(|max| rotation_count >= max)
+                {
+                    continue;
+                }
+                if (skill.clear_meta.ground_targeted || skill.targeting_mode_point)
+                    && max_ground.is_some_and(|max| ground_count >= max)
+                {
+                    continue;
+                }
                 if skill.exclusive && exclusive_planted {
                     continue;
                 }
@@ -899,6 +917,12 @@ impl<'a> SearchEngine<'a> {
                 if pts > 0 {
                     if crate::skills::is_active_skill(&skill.type_name) {
                         active_count += 1;
+                    }
+                    if button == crate::skills::ButtonClass::Rotation {
+                        rotation_count += 1;
+                    }
+                    if skill.clear_meta.ground_targeted || skill.targeting_mode_point {
+                        ground_count += 1;
                     }
                     if skill.exclusive {
                         exclusive_planted = true;
@@ -2136,106 +2160,142 @@ impl<'a> SearchEngine<'a> {
     fn fill_skills(&mut self, build: &mut Build) {
         let total = self.skill_budget();
         let max_active = self.cfg.constraints.actives_range.map(|(_, m)| m);
+        let max_rotation = self.cfg.constraints.max_rotation_buttons;
+        let max_ground = self.cfg.constraints.max_ground_targeted;
         fn spent(b: &Build) -> u32 {
             u32::from(b.mastery[0])
                 + u32::from(b.mastery[1])
                 + b.skills.points.values().map(|&p| u32::from(p)).sum::<u32>()
         }
-        // (priority, tree index, path, cap, mastery requirement, is active,
-        // is exclusive). The main skill and its modifiers first (they drive
-        // the damage), then every learnable skill in deterministic order,
-        // then the mastery bars. Actives are skipped once the actives-range
-        // ceiling is reached; a second exclusive is never filled.
-        let mut candidates: Vec<(u8, usize, String, u8, u8, bool, bool)> = Vec::new();
+        fn counts(build: &Build, trees: &[crate::skills::ClassTree]) -> (u16, u16, u16) {
+            let mut active = 0u16;
+            let mut rotation = 0u16;
+            let mut ground = 0u16;
+            for skill in trees.iter().flat_map(|t| &t.skills) {
+                if build.skills.points.get(&skill.path).copied().unwrap_or(0) == 0 {
+                    continue;
+                }
+                let button = crate::skills::button_class(skill);
+                if crate::skills::is_active_skill(&skill.type_name) {
+                    active += 1;
+                }
+                if button == crate::skills::ButtonClass::Rotation {
+                    rotation += 1;
+                }
+                if skill.clear_meta.ground_targeted || skill.targeting_mode_point {
+                    ground += 1;
+                }
+            }
+            (active, rotation, ground)
+        }
+        // One fill candidate: a skill (or mastery bar) with its metadata.
+        // The main skill and its modifiers come first (they drive the
+        // damage), then every learnable skill in deterministic order, then
+        // the mastery bars. Actives are skipped once the actives-range
+        // ceiling is reached; rotation and ground-targeted buttons skip once
+        // their ceilings are reached; a second exclusive is never filled.
+        struct Candidate {
+            priority: u8,
+            tree: usize,
+            path: String,
+            cap: u8,
+            mastery_req: u8,
+            is_active: bool,
+            is_exclusive: bool,
+            button: crate::skills::ButtonClass,
+            ground_targeted: bool,
+        }
+        impl Candidate {
+            fn skill(priority: u8, tree: usize, skill: &crate::skills::Skill) -> Self {
+                Self {
+                    priority,
+                    tree,
+                    path: skill.path.clone(),
+                    cap: skill.max_level,
+                    mastery_req: skill.mastery_req,
+                    is_active: crate::skills::is_active_skill(&skill.type_name),
+                    is_exclusive: skill.exclusive,
+                    button: crate::skills::button_class(skill),
+                    ground_targeted: skill.clear_meta.ground_targeted || skill.targeting_mode_point,
+                }
+            }
+            fn mastery(priority: u8, tree: usize, cap: u8) -> Self {
+                Self {
+                    priority,
+                    tree,
+                    path: format!("\u{0}mastery{tree}"),
+                    cap,
+                    mastery_req: 0,
+                    is_active: false,
+                    is_exclusive: false,
+                    button: crate::skills::ButtonClass::NotButton,
+                    ground_targeted: false,
+                }
+            }
+        }
+        let mut candidates: Vec<Candidate> = Vec::new();
         if let Some(ms) = &self.cfg.main_skill
             && let Some(sk) = self.ev.find_skill(ms)
         {
-            candidates.push((
-                0,
-                0,
-                ms.clone(),
-                sk.max_level,
-                sk.mastery_req,
-                crate::skills::is_active_skill(&sk.type_name),
-                sk.exclusive,
-            ));
+            candidates.push(Candidate::skill(0, 0, sk));
             for m in &sk.modifiers {
                 if let Some(s) = self.ev.find_skill(m) {
-                    candidates.push((
-                        1,
-                        0,
-                        m.clone(),
-                        s.max_level,
-                        s.mastery_req,
-                        crate::skills::is_active_skill(&s.type_name),
-                        s.exclusive,
-                    ));
+                    candidates.push(Candidate::skill(1, 0, s));
                 }
             }
         }
         for (ci, class) in self.cfg.classes.iter().enumerate() {
             let tree = self.ev.tree(*class);
             for skill in &tree.skills {
-                candidates.push((
-                    2,
-                    ci,
-                    skill.path.clone(),
-                    skill.max_level,
-                    skill.mastery_req,
-                    crate::skills::is_active_skill(&skill.type_name),
-                    skill.exclusive,
-                ));
+                candidates.push(Candidate::skill(2, ci, skill));
             }
-            candidates.push((
-                3,
-                ci,
-                format!("\u{0}mastery{ci}"),
-                tree.mastery.max_level,
-                0,
-                false,
-                false,
-            ));
+            candidates.push(Candidate::mastery(3, ci, tree.mastery.max_level));
         }
         candidates.sort_by(|a, b| {
-            (a.0, a.3, &a.2)
-                .cmp(&(b.0, b.3, &b.2))
-                .then_with(|| a.1.cmp(&b.1))
+            (a.priority, a.cap, &a.path)
+                .cmp(&(b.priority, b.cap, &b.path))
+                .then_with(|| a.tree.cmp(&b.tree))
         });
         loop {
             if spent(build) >= total {
                 break;
             }
+            let (active, rotation, ground_count) = counts(build, self.ev.trees);
             let mut added = false;
-            for (_, ci, path, cap, req, is_active, is_exclusive) in &candidates {
-                if path.starts_with('\u{0}') {
-                    if build.mastery[*ci] < u16::from(*cap) {
-                        build.mastery[*ci] += 1;
+            for c in &candidates {
+                if c.path.starts_with('\u{0}') {
+                    if build.mastery[c.tree] < u16::from(c.cap) {
+                        build.mastery[c.tree] += 1;
                         added = true;
                         break;
                     }
                     continue;
                 }
-                if build.mastery[*ci] < u16::from(*req) {
+                if build.mastery[c.tree] < u16::from(c.mastery_req) {
                     continue;
                 }
-                if *is_active
-                    && max_active.is_some_and(|max| {
-                        crate::skills::count_active_skills(build, self.ev.trees) >= max
-                    })
+                if c.is_active && max_active.is_some_and(|max| active >= max) {
+                    continue;
+                }
+                if c.button == crate::skills::ButtonClass::Rotation
+                    && max_rotation.is_some_and(|max| rotation >= max)
                 {
                     continue;
                 }
-                if *is_exclusive
+                if c.ground_targeted && max_ground.is_some_and(|max| ground_count >= max) {
+                    continue;
+                }
+                if c.is_exclusive
                     && self.ev.trees.iter().flat_map(|t| &t.skills).any(|s| {
                         s.exclusive
-                            && s.path != *path
+                            && s.path != c.path
                             && build.skills.points.get(&s.path).copied().unwrap_or(0) > 0
                     })
                 {
                     continue;
                 }
-                let pts = build.skills.points.entry(path.clone()).or_insert(0);
-                if *pts < *cap {
+                let pts = build.skills.points.entry(c.path.clone()).or_insert(0);
+                if *pts < c.cap {
                     *pts += 1;
                     added = true;
                     break;
@@ -2602,6 +2662,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         }
     }
 
@@ -2631,6 +2697,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         }
     }
 
@@ -2718,6 +2790,7 @@ mod tests {
             reset_chain_casts: 0.0,
             resists_ok: false,
             active_skills: 0,
+            metrics: crate::skills::ButtonMetrics::default(),
             clear: Default::default(),
         }
     }
@@ -2873,6 +2946,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         };
         let trees = [
             ClassTree {
@@ -3634,6 +3713,7 @@ mod tests {
             reset_chain_casts: 0.0,
             resists_ok: true,
             active_skills: 0,
+            metrics: crate::skills::ButtonMetrics::default(),
             clear: Default::default(),
         }
     }
@@ -4376,6 +4456,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         }
     }
 
@@ -4674,5 +4760,269 @@ mod tests {
             .expect("ensemble mode reports scores");
         assert_eq!(es.profile_dps.len(), 2);
         assert!((es.aggregate - es.profile_dps[0].min(es.profile_dps[1])).abs() < 1.0);
+    }
+
+    /// The soft APM term (M-A): with --max-apm unset, two equally-damaging
+    /// builds rank differently by their estimated presses per minute, and
+    /// both stay feasible; with the constraint set, the high-APM build
+    /// becomes infeasible.
+    #[test]
+    fn soft_apm_term_moves_rankings_without_changing_feasibility() {
+        let mut vocab = StatVocab::new();
+        let tree = ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main_skill(&mut vocab)],
+        };
+        let trees = [tree];
+        let (items, sets, _) = deadline_fixture_setup();
+        let db = db_with(items, sets.clone());
+        let low = result_with_sheet(Sheet::default(), 100_000.0);
+        let mut high = result_with_sheet(Sheet::default(), 100_000.0);
+        let mut low = low;
+        let mut low_m = low.metrics.clone();
+        low_m.rotation_buttons = 3;
+        low_m.estimated_apm = 60.0;
+        let mut high_m = high.metrics.clone();
+        high_m.rotation_buttons = 5;
+        high_m.estimated_apm = 150.0;
+        low.metrics = low_m;
+        high.metrics = high_m;
+
+        // Unconstrained: both feasible, the soft term discounts the heavy
+        // rotation so the light build ranks first.
+        let engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 0],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                ..Default::default()
+            },
+        );
+        let low_out = bundle(low.clone());
+        let high_out = bundle(high.clone());
+        assert!(engine.constraint_report(&low_out).feasible);
+        assert!(engine.constraint_report(&high_out).feasible);
+        let low_rank = engine.rank(&low_out);
+        let high_rank = engine.rank(&high_out);
+        assert_eq!(low_rank.0, 1);
+        assert_eq!(high_rank.0, 1, "soft term never changes feasibility");
+        assert!(
+            low_rank.1 > high_rank.1,
+            "soft APM term must rank the lighter rotation first: {low_rank:?} vs {high_rank:?}"
+        );
+
+        // Constrained: the same high-APM build now violates --max-apm.
+        let mut constraints = noop_constraints();
+        constraints.max_apm = Some(90.0);
+        let engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 0],
+                main_skill: Some("main".to_string()),
+                constraints,
+                ..Default::default()
+            },
+        );
+        let low_rank = engine.rank(&bundle(low));
+        let high_rank = engine.rank(&bundle(high));
+        assert_eq!(low_rank.0, 1);
+        assert_eq!(high_rank.0, 0, "APM ceiling is a hard constraint when set");
+    }
+
+    /// The rotation-button ceiling holds through a real search run: with
+    /// --max-rotation-buttons 2, no reported build allocates more than two
+    /// rotation-class buttons (the search never fills beyond the ceiling).
+    #[test]
+    fn search_respects_the_rotation_button_ceiling() {
+        let mut vocab = StatVocab::new();
+        let flat_min = vocab.intern("offensivePhysicalMin");
+        let flat_max = vocab.intern("offensivePhysicalMax");
+        let mut main = empty_skill();
+        main.path = "main".to_string();
+        main.type_name = "Skill_Targeted".to_string();
+        main.max_level = 1;
+        main.ultimate = 1;
+        main.level_stats = vec![vec![(flat_min, 100.0), (flat_max, 100.0)]];
+        let mut extras: Vec<Skill> = Vec::new();
+        for i in 0..6 {
+            let mut s = empty_skill();
+            s.path = format!("extra{i}");
+            s.type_name = "Skill_AttackProjectile".to_string();
+            s.max_level = 4;
+            s.ultimate = 4;
+            s.mastery_req = 1;
+            s.level_stats = vec![vec![(flat_min, 30.0), (flat_max, 30.0)]; 4];
+            extras.push(s);
+        }
+        let tree = ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: std::iter::once(main).chain(extras).collect(),
+        };
+        let trees = [
+            tree,
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: vec![],
+            },
+        ];
+        let (items, sets, _) = deadline_fixture_setup();
+        let db = db_with(items, sets.clone());
+        let mut constraints = noop_constraints();
+        constraints.max_rotation_buttons = Some(2);
+        let mut engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints,
+                timeout: Duration::from_secs(10),
+                top_n: 1,
+                beam_width: 2,
+                seed: 7,
+                skill_budget: Some(12),
+                attribute_budget: Some(0),
+                devotion_budget: Some(0),
+                ..Default::default()
+            },
+        );
+        let outcome = engine.run(&db);
+        assert!(!outcome.builds.is_empty());
+        let (_, build, result) = &outcome.builds[0];
+        assert!(
+            result.metrics.rotation_buttons <= 2,
+            "reported build has {} rotation buttons, ceiling is 2: skills {:?}",
+            result.metrics.rotation_buttons,
+            build.skills.points
+        );
+        assert!(engine.constraint_report(&bundle(result.clone())).feasible);
+    }
+
+    /// The movement-skill requirement is satisfiable only by builds that
+    /// allocate a movement-classed skill: with a leap in the tree the search
+    /// reports a movement skill and a feasible build; the fixture without
+    /// one is infeasible under the same constraint.
+    #[test]
+    fn movement_skill_requirement_holds_through_the_search() {
+        let mut vocab = StatVocab::new();
+        let flat_min = vocab.intern("offensivePhysicalMin");
+        let flat_max = vocab.intern("offensivePhysicalMax");
+        let mut main = empty_skill();
+        main.path = "main".to_string();
+        main.type_name = "Skill_Targeted".to_string();
+        main.max_level = 2;
+        main.ultimate = 2;
+        main.mastery_req = 1;
+        main.level_stats = vec![
+            vec![(flat_min, 100.0), (flat_max, 100.0)],
+            vec![(flat_min, 200.0), (flat_max, 200.0)],
+        ];
+        let mut leap = empty_skill();
+        leap.path = "leap".to_string();
+        leap.type_name = "Skill_AttackRadiusLeap".to_string();
+        leap.max_level = 2;
+        leap.ultimate = 2;
+        leap.mastery_req = 1;
+        leap.level_stats = vec![vec![], vec![]];
+        let mut mastery = empty_skill();
+        mastery.path = "m".to_string();
+        mastery.max_level = 4;
+        mastery.ultimate = 4;
+        let make_trees = |with_leap: bool| {
+            let skills = if with_leap {
+                vec![main.clone(), leap.clone()]
+            } else {
+                vec![main.clone()]
+            };
+            vec![
+                ClassTree {
+                    id: 0,
+                    name: "Damage".to_string(),
+                    mastery: mastery.clone(),
+                    skills,
+                },
+                ClassTree {
+                    id: 1,
+                    name: "Empty".to_string(),
+                    mastery: empty_skill(),
+                    skills: vec![],
+                },
+            ]
+        };
+        let run = |trees: Vec<ClassTree>, require: bool| {
+            let (items, sets, _) = deadline_fixture_setup();
+            let db = db_with(items, sets.clone());
+            let mut constraints = noop_constraints();
+            constraints.require_movement_skill = require;
+            let mut engine = SearchEngine::new(
+                evaluator(&trees, &vocab, &sets, &db),
+                SearchConfig {
+                    classes: [0, 1],
+                    main_skill: Some("main".to_string()),
+                    constraints,
+                    timeout: Duration::from_secs(10),
+                    top_n: 1,
+                    beam_width: 2,
+                    seed: 7,
+                    skill_budget: Some(8),
+                    attribute_budget: Some(0),
+                    devotion_budget: Some(0),
+                    ..Default::default()
+                },
+            );
+            let outcome = engine.run(&db);
+            assert!(!outcome.builds.is_empty());
+            (outcome.builds[0].1.clone(), outcome.builds[0].2.clone())
+        };
+        // With a leap in the tree, the requirement is met and the build is
+        // feasible.
+        let (build, result) = run(make_trees(true), true);
+        assert_eq!(
+            result.metrics.movement_count, 1,
+            "the search must allocate the movement skill: {:?}",
+            build.skills.points
+        );
+        let trees_with = make_trees(true);
+        let sets = HashMap::new();
+        let db = db_with(vec![], sets.clone());
+        let mut c = noop_constraints();
+        c.require_movement_skill = true;
+        let engine = SearchEngine::new(
+            evaluator(&trees_with, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: c.clone(),
+                ..Default::default()
+            },
+        );
+        assert!(
+            engine.constraint_report(&bundle(result)).feasible,
+            "a build with a movement skill satisfies the requirement"
+        );
+        // Without any movement skill in the trees, every reported build is
+        // infeasible under the requirement (movement deficit).
+        let (_, result) = run(make_trees(false), true);
+        let trees_without = make_trees(false);
+        let engine = SearchEngine::new(
+            evaluator(&trees_without, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: c,
+                ..Default::default()
+            },
+        );
+        let report = engine.constraint_report(&bundle(result));
+        assert!(
+            !report.feasible && report.movement_deficit == 1.0,
+            "without a movement-classed skill the requirement cannot be met"
+        );
     }
 }

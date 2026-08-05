@@ -1,5 +1,5 @@
 {
-  "fingerprint": "gdmm-m9-eval-v1",
+  "fingerprint": "gdmm-ma-eval-v1",
   "generated": "2026-08-05",
   "instances": [
     {
@@ -11,7 +11,7 @@
       "evals": 496246,
       "space": 496246,
       "feasible": 496246,
-      "elapsed_ms": 332
+      "elapsed_ms": 334
     },
     {
       "name": "restricted-r2-gear",
@@ -22,7 +22,7 @@
       "evals": 9440000,
       "space": 9440000,
       "feasible": 9440000,
-      "elapsed_ms": 12222
+      "elapsed_ms": 10502
     },
     {
       "name": "restricted-r3-devotions",
@@ -33,7 +33,7 @@
       "evals": 13894888,
       "space": 13894888,
       "feasible": 13894888,
-      "elapsed_ms": 8900
+      "elapsed_ms": 8896
     },
     {
       "name": "restricted-r4-full",
@@ -44,7 +44,7 @@
       "evals": 14560000,
       "space": 14560000,
       "feasible": 14560000,
-      "elapsed_ms": 18996
+      "elapsed_ms": 19219
     },
     {
       "name": "restricted-r5-exclusive",
@@ -55,7 +55,7 @@
       "evals": 44181,
       "space": 56229,
       "feasible": 44181,
-      "elapsed_ms": 32
+      "elapsed_ms": 30
     },
     {
       "name": "restricted-r6-castspeed",
@@ -66,7 +66,7 @@
       "evals": 69355,
       "space": 69355,
       "feasible": 69355,
-      "elapsed_ms": 66
+      "elapsed_ms": 55
     },
     {
       "name": "restricted-r7-conversion",
@@ -77,7 +77,7 @@
       "evals": 9440000,
       "space": 9440000,
       "feasible": 9440000,
-      "elapsed_ms": 11573
+      "elapsed_ms": 11102
     },
     {
       "name": "restricted-r8-requirements",
@@ -88,7 +88,18 @@
       "evals": 15525,
       "space": 41400,
       "feasible": 15525,
-      "elapsed_ms": 21
+      "elapsed_ms": 16
+    },
+    {
+      "name": "restricted-r9-button-burden",
+      "family": "Restricted",
+      "score": 410.52142,
+      "dps": 410.52142,
+      "flag": 1,
+      "evals": 183246,
+      "space": 1246672,
+      "feasible": 183246,
+      "elapsed_ms": 184
     },
     {
       "name": "archetype-grenado",
@@ -99,7 +110,7 @@
       "evals": 76939,
       "space": 76939,
       "feasible": 76939,
-      "elapsed_ms": 54
+      "elapsed_ms": 52
     },
     {
       "name": "archetype-spam",
@@ -110,7 +121,7 @@
       "evals": 146549,
       "space": 146549,
       "feasible": 146549,
-      "elapsed_ms": 99
+      "elapsed_ms": 101
     },
     {
       "name": "archetype-aar",
@@ -121,7 +132,7 @@
       "evals": 130285,
       "space": 130285,
       "feasible": 130285,
-      "elapsed_ms": 88
+      "elapsed_ms": 86
     },
     {
       "name": "archetype-wps",
@@ -132,7 +143,7 @@
       "evals": 231697,
       "space": 231697,
       "feasible": 231697,
-      "elapsed_ms": 151
+      "elapsed_ms": 155
     },
     {
       "name": "archetype-dar",
@@ -165,7 +176,7 @@
       "evals": 74819,
       "space": 74819,
       "feasible": 74819,
-      "elapsed_ms": 54
+      "elapsed_ms": 51
     },
     {
       "name": "archetype-retaliation",
@@ -176,7 +187,7 @@
       "evals": 74819,
       "space": 74819,
       "feasible": 74819,
-      "elapsed_ms": 56
+      "elapsed_ms": 50
     },
     {
       "name": "archetype-shapeshift",
@@ -187,7 +198,7 @@
       "evals": 74819,
       "space": 74819,
       "feasible": 74819,
-      "elapsed_ms": 50
+      "elapsed_ms": 51
     }
   ]
 }
