@@ -17,6 +17,7 @@ pub fn dbg_enabled() -> bool {
 /// Lazily-read debug flag: the per-eval hot path must never call
 /// `std::env::var` (getenv + allocation per call) — see knowledge/10 item 12.
 use crate::charsheet::{self, CharConfig, Sheet};
+use crate::clear::{self as clear_model, ClearMeta, ClearScore};
 use crate::damage::{self, N_TYPES, TargetProfile};
 use crate::items::{self, Item, ItemDb, ItemSkillModifier, SLOTS, Slot};
 use crate::skills::{ClassTree, Skill};
@@ -1237,6 +1238,24 @@ impl<'a> Evaluator<'a> {
         self.score_target_inner(base, build, target, combat_stats, true, skill_scratch)
     }
 
+    /// Fast multi-target score: a pre-folded base with exact set stat tiers
+    /// folded, one result per target. All targets share the single scratch
+    /// buffer (each call rebuilds its overlay). Used by the gear beam when an
+    /// ensemble objective is configured.
+    pub fn score_targets_with_sets(
+        &self,
+        base: &[f32],
+        build: &Build,
+        targets: &[TargetProfile],
+        combat_stats: &[SparseStat],
+        skill_scratch: &mut Vec<f32>,
+    ) -> Vec<BuildResult> {
+        targets
+            .iter()
+            .map(|t| self.score_target_inner(base, build, t, combat_stats, true, skill_scratch))
+            .collect()
+    }
+
     /// Apply the equipped-weapon ratio to the displayed attack-speed percent.
     /// Called after the DPS pipeline so the rate/APS math keeps the unarmed
     /// (factor-free) value.
@@ -1290,6 +1309,7 @@ impl<'a> Evaluator<'a> {
         let mut reset_chance = 0.0;
         let mut cast_time = 0.0;
         let mut reset_chain_casts = 0.0;
+        let mut main_skill_clear = ClearScore::default();
         if let Some(skill_path) = build.main_skill.as_deref().or_else(|| {
             build
                 .skills
@@ -1326,6 +1346,7 @@ impl<'a> Evaluator<'a> {
             reset_chance = result.reset_chance;
             cast_time = result.cast_time;
             reset_chain_casts = result.reset_chain_casts;
+            main_skill_clear = result.clear;
         }
         let resists_ok = charsheet::CONSTRAINT_RESISTS
             .iter()
@@ -1361,6 +1382,7 @@ impl<'a> Evaluator<'a> {
             reset_chain_casts,
             active_skills: crate::skills::count_active_skills(build, self.trees),
             resists_ok,
+            clear: main_skill_clear,
         }
     }
 
@@ -1389,6 +1411,24 @@ impl<'a> Evaluator<'a> {
         target: &TargetProfile,
         cfg: &CharConfig,
     ) -> BuildResult {
+        let mut results = self.evaluate_targets(build, main_skill, &[*target], cfg);
+        results.pop().unwrap()
+    }
+
+    /// Full evaluation against a list of target profiles with a single stat
+    /// fold: the character/gear/set/skill/devotion folds run once and the
+    /// per-target DPS pipeline runs once per profile. The ensemble objective
+    /// (M15) uses this so an 8-profile evaluation costs one fold plus eight
+    /// DPS passes, not eight full folds. Results are in `targets` order; the
+    /// sheet/energy fields are target-independent and identical in every
+    /// result.
+    pub fn evaluate_targets(
+        &self,
+        build: &Build,
+        main_skill: Option<&str>,
+        targets: &[TargetProfile],
+        cfg: &CharConfig,
+    ) -> Vec<BuildResult> {
         let mut base = vec![0.0; self.vocab.len()];
         charsheet::fold_character(&mut base, self.vocab, cfg);
         // Gear first so its +skill bonuses apply when folding the skills.
@@ -1430,86 +1470,95 @@ impl<'a> Evaluator<'a> {
             }
         }
 
-        let mut dps = 0.0;
-        let mut rate = None;
-        let mut dmg_breakdown = [0.0; N_TYPES];
-        let mut dot_breakdown = [0.0; N_TYPES];
-        let mut dot_dps = 0.0;
-        let mut per_hit = [0.0; N_TYPES];
-        let mut ticks_per_sec = 0.0;
-        let mut rata_damage = 0.0;
-        let mut energy_cost_per_sec = 0.0;
-        let mut energy_cost_per_use = 0.0;
-        let mut main_skill_cooldown = 0.0;
-        let mut reset_chance = 0.0;
-        let mut cast_time = 0.0;
-        let mut reset_chain_casts = 0.0;
-        if let Some(skill_path) = main_skill
-            && let Some(skill) = self.find_skill(skill_path)
-        {
-            let context = DpsContext {
-                target,
-                include_set_bonuses: true,
-            };
-            let result = self.main_skill_dps(
-                &base,
-                &sheet,
-                build,
-                skill,
-                &skill_fold.combat_stats,
-                context,
-            );
-            dps = result.dps;
-            rate = Some(result.rate);
-            dmg_breakdown = result.dmg_breakdown;
-            dot_breakdown = result.dot_breakdown;
-            dot_dps = result.dot_dps;
-            per_hit = result.per_hit;
-            ticks_per_sec = result.ticks_per_sec;
-            rata_damage = result.rata_damage;
-            energy_cost_per_sec = result.energy_cost_per_sec;
-            energy_cost_per_use = result.energy_cost_per_use;
-            main_skill_cooldown = result.cooldown;
-            reset_chance = result.reset_chance;
-            cast_time = result.cast_time;
-            reset_chain_casts = result.reset_chain_casts;
-        }
-
         let resists_ok = charsheet::CONSTRAINT_RESISTS
             .iter()
             .all(|&t| sheet.resists[t as usize] >= 80.0);
-        let pets = if self.has_allocated_pets(build) {
-            let rr = self.compute_rr(&base, build, target.freeze_eligible);
-            self.pet_dps(build, target, &rr)
-        } else {
-            Vec::new()
-        };
-
+        let energy_reserved = self.toggle_reserved(build, &base);
+        let active_skills = crate::skills::count_active_skills(build, self.trees);
         let mut sheet = sheet;
         self.apply_attack_speed_display(&mut sheet, build);
-        BuildResult {
-            sheet,
-            dps,
-            rate: rate.unwrap_or(1.5),
-            dmg_breakdown,
-            dot_breakdown,
-            dot_dps,
-            per_hit,
-            ticks_per_sec,
-            rata_damage,
-            pets,
-            skill_points,
-            devotion_points,
-            energy_cost_per_sec,
-            energy_cost_per_use,
-            energy_reserved: self.toggle_reserved(build, &base),
-            main_skill_cooldown,
-            reset_chance,
-            cast_time,
-            reset_chain_casts,
-            active_skills: crate::skills::count_active_skills(build, self.trees),
-            resists_ok,
-        }
+
+        let skill = main_skill.and_then(|p| self.find_skill(p));
+        targets
+            .iter()
+            .map(|target| {
+                let mut dps = 0.0;
+                let mut rate = None;
+                let mut dmg_breakdown = [0.0; N_TYPES];
+                let mut dot_breakdown = [0.0; N_TYPES];
+                let mut dot_dps = 0.0;
+                let mut per_hit = [0.0; N_TYPES];
+                let mut ticks_per_sec = 0.0;
+                let mut rata_damage = 0.0;
+                let mut energy_cost_per_sec = 0.0;
+                let mut energy_cost_per_use = 0.0;
+                let mut main_skill_cooldown = 0.0;
+                let mut reset_chance = 0.0;
+                let mut cast_time = 0.0;
+                let mut reset_chain_casts = 0.0;
+                let mut main_skill_clear = ClearScore::default();
+                if let Some(skill) = skill {
+                    let context = DpsContext {
+                        target,
+                        include_set_bonuses: true,
+                    };
+                    let result = self.main_skill_dps(
+                        &base,
+                        &sheet,
+                        build,
+                        skill,
+                        &skill_fold.combat_stats,
+                        context,
+                    );
+                    dps = result.dps;
+                    rate = Some(result.rate);
+                    dmg_breakdown = result.dmg_breakdown;
+                    dot_breakdown = result.dot_breakdown;
+                    dot_dps = result.dot_dps;
+                    per_hit = result.per_hit;
+                    ticks_per_sec = result.ticks_per_sec;
+                    rata_damage = result.rata_damage;
+                    energy_cost_per_sec = result.energy_cost_per_sec;
+                    energy_cost_per_use = result.energy_cost_per_use;
+                    main_skill_cooldown = result.cooldown;
+                    reset_chance = result.reset_chance;
+                    cast_time = result.cast_time;
+                    reset_chain_casts = result.reset_chain_casts;
+                    main_skill_clear = result.clear;
+                }
+
+                let pets = if self.has_allocated_pets(build) {
+                    let rr = self.compute_rr(&base, build, target.freeze_eligible);
+                    self.pet_dps(build, target, &rr)
+                } else {
+                    Vec::new()
+                };
+                BuildResult {
+                    sheet: sheet.clone(),
+                    dps,
+                    rate: rate.unwrap_or(1.5),
+                    dmg_breakdown,
+                    dot_breakdown,
+                    dot_dps,
+                    per_hit,
+                    ticks_per_sec,
+                    rata_damage,
+                    pets,
+                    skill_points,
+                    devotion_points,
+                    energy_cost_per_sec,
+                    energy_cost_per_use,
+                    energy_reserved,
+                    main_skill_cooldown,
+                    reset_chance,
+                    cast_time,
+                    reset_chain_casts,
+                    active_skills,
+                    resists_ok,
+                    clear: main_skill_clear,
+                }
+            })
+            .collect()
     }
 
     /// Sheet-grade DPS of the given skill with the current build.
@@ -1744,6 +1793,12 @@ impl<'a> Evaluator<'a> {
         } else {
             0.0
         };
+        // M15: the clear score of the evaluated target's pack (0 on
+        // single-target profiles and for non-multi-target skills).
+        let clear = clear_model::clear_score(
+            &self.combined_clear_meta(skill),
+            &clear_model::Pack::from_target(context.target),
+        );
         MainSkillDps {
             dps: total * crit_mult * rate + dot_total * crit_mult,
             dmg_breakdown: final_per_type,
@@ -1767,7 +1822,20 @@ impl<'a> Evaluator<'a> {
             reset_chance,
             cast_time,
             reset_chain_casts,
+            clear,
         }
+    }
+
+    /// The clear metadata of the main skill plus its tree modifiers
+    /// (element-wise max: a modifier can add radius, projectiles, or chain).
+    fn combined_clear_meta(&self, skill: &Skill) -> ClearMeta {
+        let mut meta = skill.clear_meta;
+        for path in &skill.modifiers {
+            if let Some(mod_skill) = self.find_skill(path) {
+                meta = meta.merge(mod_skill.clear_meta);
+            }
+        }
+        meta
     }
 
     /// The sheet-grade hit pipeline shared by the DPS hot path and the
@@ -2593,6 +2661,7 @@ impl<'a> Evaluator<'a> {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         }
     }
 
@@ -3516,6 +3585,9 @@ pub struct MainSkillDps {
     /// Expected reset-chain casts per cooldown cycle, 1/(1-q) when a reset
     /// passive applies (the extra casts consume energy); 0 otherwise.
     pub reset_chain_casts: f32,
+    /// M15 clear score against the evaluated target's pack (score 0 on
+    /// single-target profiles and for non-multi-target skills).
+    pub clear: ClearScore,
 }
 
 /// Isolated cooldown-reset rate model (expert review, M7):
@@ -3535,6 +3607,7 @@ fn reset_rate_terms(q: f32, cooldown: f32, cast_time: f32) -> (f32, f32) {
     (interval.recip(), 1.0 / (1.0 - q))
 }
 
+#[derive(Debug, Clone)]
 pub struct BuildResult {
     pub sheet: Sheet,
     pub dps: f32,
@@ -3580,6 +3653,9 @@ pub struct BuildResult {
     /// build, used by the `actives_range` constraint.
     pub active_skills: u16,
     pub resists_ok: bool,
+    /// M15 clear score against the evaluated target's pack (score 0 on
+    /// single-target profiles and for non-multi-target skills).
+    pub clear: ClearScore,
 }
 
 pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
@@ -3660,6 +3736,19 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
             result.rata_damage
         );
     }
+    // M15 clear score against the evaluated target's pack.
+    let c = &result.clear;
+    println!(
+        "clear score {:.3}  (radius {:.1}m  projectiles {:.0}  chain {:.0}  pierce {:.0}%  placement util {:.0}%  expected targets/cast {:.1}  dmg/target {:.0})",
+        c.score,
+        c.radius,
+        c.projectiles,
+        c.chain_targets,
+        c.pierce_ratio * 100.0,
+        c.placement_utilization * 100.0,
+        c.expected_targets,
+        result.dps / result.rate.max(0.001) / c.expected_targets.max(1.0),
+    );
     for pet in &result.pets {
         println!(
             "pet {} @{}: {:.1} per hit x {:.3}/s + dot {:.1}/s = {:.0} dps ({} pet-bonus sources)",
@@ -3738,6 +3827,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         }
     }
 
@@ -4131,6 +4221,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let mut mastery = empty_skill();
         mastery.path = "records/skills/playerclass02/_classtraining_class02.dbr".to_string();
@@ -4224,6 +4315,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let mut conditional = skill(conditional_path, "Skill_PassiveOnLifeBuffSelf", 100.0);
         conditional
@@ -4293,6 +4385,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let mut trees = [
             ClassTree {
@@ -4375,6 +4468,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let trees = [ClassTree {
             id: 0,
@@ -4440,6 +4534,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let modifier = Skill {
             path: modifier_path.to_string(),
@@ -4465,6 +4560,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let trees = [ClassTree {
             id: 0,
@@ -4551,6 +4647,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let modifier = Skill {
             path: modifier_path.to_string(),
@@ -4573,6 +4670,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let trees = [ClassTree {
             id: 0,
@@ -4646,6 +4744,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let trees = [ClassTree {
             id: 0,
@@ -4719,6 +4818,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let trees = [ClassTree {
             id: 0,
@@ -4785,6 +4885,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let trees = [ClassTree {
             id: 0,
@@ -4855,6 +4956,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let trees = [ClassTree {
             id: 0,
@@ -4965,6 +5067,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let passive = Skill {
             path: passive_path.to_string(),
@@ -4990,6 +5093,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let trees = [
             ClassTree {
@@ -5101,6 +5205,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let toggle = skill(
             toggle_path,
@@ -5241,6 +5346,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let passive = Skill {
             path: passive_path.to_string(),
@@ -5263,6 +5369,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let trees = [
             ClassTree {
@@ -5347,6 +5454,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let trees = [
             ClassTree {
@@ -5445,6 +5553,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let passive = Skill {
             path: passive_path.to_string(),
@@ -5467,6 +5576,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let trees = [
             ClassTree {
@@ -5546,6 +5656,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let trees = [
             ClassTree {

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::clear::ClearMeta;
 use crate::store::Store;
 use crate::vocab::{SparseStat, StatVocab};
 use gd_data::record::{FieldValue, Record};
@@ -80,6 +81,9 @@ pub struct Skill {
     pub sub_skill: Option<String>,
     /// Strings that identify the skill (for search + display).
     pub name_tag: Option<String>,
+    /// Clear/AoE metadata (M15): radius, projectile count, chain, pierce,
+    /// placement behavior, parsed from the skill's data fields.
+    pub clear_meta: ClearMeta,
 }
 
 /// A pet-scaling pet's attack chain, parsed from the spawn skill's
@@ -410,6 +414,82 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
             .next()
             .map(str::to_string),
         name_tag,
+        clear_meta: clear_metadata(&chain),
+    }
+}
+
+/// Clear/AoE metadata (M15) from the skill chain: per field, the maximum
+/// over the chain records of the top-level (highest-level) array value.
+///
+/// Field semantics (all data-defined):
+/// - `projectileExplosionRadius` / `explosionRadius` / `skillTargetRadius`:
+///   the effect radius in meters (sky shard's `dropRadius` is the drop
+///   *spread*, not the blast, and is deliberately excluded).
+/// - `skillProjectileNumber` / `numProjectiles`: projectiles per cast;
+///   `projectileFragmentsLaunchNumberMax`: fragment launches (Panetti's).
+/// - `sparkMaxNumber` (chain skills), scaled by `sparkChance`.
+/// - `offensivePierceRatioMin`/`Max`: the fraction of the hit that pierces
+///   through to the next target.
+/// - `skillProjectileTargetGroundOnly`: ground-aimed projectile (placement
+///   cost); the `Skill_AttackRadiusLeap`/`Spin`/`Skill_AttackWave` classes
+///   are the melee-movement archetypes.
+fn clear_metadata(chain: &[&Record]) -> ClearMeta {
+    // Max over the chain records of the top-level value of a numeric field.
+    let max_field = |name: &str| {
+        chain
+            .iter()
+            .filter_map(|r| {
+                r.fields.iter().find(|f| f.name == name).and_then(|f| {
+                    let top = f
+                        .values
+                        .iter()
+                        .filter_map(|v| match v {
+                            FieldValue::Float(x) => Some(*x),
+                            FieldValue::UInt(u) => Some(*u as f32),
+                            _ => None,
+                        })
+                        .fold(f32::NEG_INFINITY, f32::max);
+                    top.is_finite().then_some(top)
+                })
+            })
+            .fold(0.0, f32::max)
+    };
+    let has_class = |wanted: &[&str]| {
+        chain.iter().any(|r| {
+            r.fields.iter().any(|f| {
+                f.name == "Class"
+                    && f.values.iter().any(|v| match v {
+                        FieldValue::Str(s) => wanted.contains(&s.as_str()),
+                        _ => false,
+                    })
+            })
+        })
+    };
+    let radius = max_field("projectileExplosionRadius")
+        .max(max_field("explosionRadius"))
+        .max(max_field("skillTargetRadius"));
+    let projectiles = max_field("skillProjectileNumber")
+        .max(max_field("numProjectiles"))
+        .max(max_field("projectileFragmentsLaunchNumberMax"));
+    let chain_targets = max_field("sparkMaxNumber") * (max_field("sparkChance") / 100.0);
+    let pierce_min = max_field("offensivePierceRatioMin");
+    let pierce_max = max_field("offensivePierceRatioMax");
+    let pierce_ratio = if pierce_max > 0.0 {
+        (pierce_min + pierce_max) / 2.0
+    } else {
+        0.0
+    };
+    ClearMeta {
+        radius,
+        projectiles,
+        chain_targets,
+        pierce_ratio: pierce_ratio.clamp(0.0, 1.0),
+        ground_targeted: max_field("skillProjectileTargetGroundOnly") > 0.0,
+        melee_movement: has_class(&[
+            "Skill_AttackRadiusLeap",
+            "Skill_AttackRadiusSpin",
+            "Skill_AttackWave",
+        ]),
     }
 }
 
@@ -675,6 +755,7 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
                 granted_attack: None,
                 sub_skill: None,
                 name_tag: None,
+                clear_meta: ClearMeta::default(),
             });
         trees.push(ClassTree {
             id,

@@ -11,10 +11,12 @@ use rand::{Rng, SeedableRng};
 
 use crate::charsheet::{self, CharConfig};
 #[cfg(test)]
+use crate::clear::ClearMeta;
+#[cfg(test)]
 use crate::damage;
 use crate::damage::{N_TYPES, TargetProfile};
 use crate::items::{self, ItemDb, SLOTS, SetRecord, Slot};
-use crate::quality::BuildConstraints;
+use crate::quality::{BuildConstraints, ConstraintReport};
 use crate::skills::ClassTree;
 use crate::validation::BuildValidator;
 
@@ -45,7 +47,7 @@ impl Default for Baseline {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum Objective {
     Dps,
     /// Weighted product of the DPS ratio and the survivability ratio, both
@@ -57,6 +59,16 @@ pub enum Objective {
         dps_weight: f32,
         survival_weight: f32,
     },
+    /// M15 ensemble objective: the per-profile DPS scores of the configured
+    /// profile list, aggregated per `EnsembleConfig::aggregation`. The
+    /// robustness floor, per-profile minimums, and the clear floor are
+    /// constraints (see `EnsembleConfig`).
+    Ensemble(crate::ensemble::EnsembleConfig),
+    /// M15 clear objective: maximize the aggregated clear score over the
+    /// clear-relevant profiles (dense trash pack, SR boss room). The clear
+    /// score is the separate AoE model (`crate::clear`), never collapsed
+    /// into single-target DPS.
+    Clear(crate::ensemble::EnsembleConfig),
 }
 
 pub struct SearchConfig {
@@ -77,6 +89,11 @@ pub struct SearchConfig {
     /// Whether the target can be frozen; freeze-bound debuff RR (Olexra's
     /// Flash Freeze) is ignored unless set.
     pub enemy_freeze_eligible: bool,
+    /// Pack size of the configured single target (1 = isolated target; the
+    /// clear score needs a pack profile to be nonzero).
+    pub enemy_pack_size: f32,
+    /// Pack spread radius (meters) of the configured single target.
+    pub enemy_pack_radius: f32,
     pub beam_width: usize,
     pub timeout: Duration,
     pub top_n: usize,
@@ -101,6 +118,8 @@ impl Default for SearchConfig {
             enemy_armor: 0.0,
             enemy_absorption: 0.0,
             enemy_freeze_eligible: false,
+            enemy_pack_size: 1.0,
+            enemy_pack_radius: 6.0,
             beam_width: 64,
             timeout: Duration::from_secs(60),
             top_n: 5,
@@ -216,8 +235,19 @@ pub struct Pools {
 
 pub struct SearchOutcome {
     pub builds: Vec<(f32, Build, BuildResult)>,
+    /// Per-build ensemble scores (aligned with `builds`; `None` when no
+    /// ensemble objective is configured).
+    pub ensemble_scores: Vec<Option<crate::ensemble::EnsembleScores>>,
     pub evals: u64,
     pub elapsed: Duration,
+}
+
+/// One evaluated build: the primary-target result (constraints, sheet, and
+/// the reported DPS) plus the per-profile ensemble scores when an ensemble
+/// objective is configured.
+pub struct EvalOutcome {
+    pub result: BuildResult,
+    pub ensemble: Option<crate::ensemble::EnsembleScores>,
 }
 
 /// Equipped set piece counts per set record path, tracked by each partial
@@ -295,6 +325,67 @@ impl<'a> SearchEngine<'a> {
             armor: self.cfg.enemy_armor,
             absorption: self.cfg.enemy_absorption,
             freeze_eligible: self.cfg.enemy_freeze_eligible,
+            pack_size: 1.0,
+            pack_radius: self.cfg.enemy_pack_radius,
+        }
+    }
+
+    /// The configured ensemble (both `Objective::Ensemble` and
+    /// `Objective::Clear` carry one).
+    fn ensemble_config(&self) -> Option<&crate::ensemble::EnsembleConfig> {
+        match &self.cfg.objective {
+            Objective::Ensemble(cfg) | Objective::Clear(cfg) => Some(cfg),
+            Objective::Dps | Objective::Balanced { .. } => None,
+        }
+    }
+
+    /// The ensemble profiles' target list (the single-profile case keeps the
+    /// configured target).
+    fn ensemble_targets(&self) -> Vec<TargetProfile> {
+        match self.ensemble_config() {
+            Some(cfg) => cfg.profiles.iter().map(|p| p.target).collect(),
+            None => vec![self.target()],
+        }
+    }
+
+    /// Full evaluation: one stat fold plus one DPS pass per profile. The
+    /// primary result (first profile, or the primary when named) backs the
+    /// constraint report; the sheet/energy fields are target-independent.
+    fn eval(&self, build: &Build) -> EvalOutcome {
+        let cfg = self.char_config(build);
+        // The build's own main-skill selection wins (random_init plants it);
+        // the configured skill is the fallback. This mirrors the fast path's
+        // `score_target_inner` resolution.
+        let main_skill = build
+            .main_skill
+            .as_deref()
+            .or(self.cfg.main_skill.as_deref());
+        let results = self
+            .ev
+            .evaluate_targets(build, main_skill, &self.ensemble_targets(), &cfg);
+        self.bundle_results(results)
+    }
+
+    /// Assemble the ensemble scores and the primary result from per-profile
+    /// evaluations. The first result is the primary unless a primary profile
+    /// is named.
+    fn bundle_results(&self, results: Vec<BuildResult>) -> EvalOutcome {
+        let Some(ecfg) = self.ensemble_config() else {
+            return EvalOutcome {
+                result: results.into_iter().next().unwrap(),
+                ensemble: None,
+            };
+        };
+        let primary = ecfg
+            .primary_index()
+            .and_then(|i| results.get(i))
+            .unwrap_or(&results[0]);
+        let profile_dps: Vec<f32> = results.iter().map(|r| r.dps).collect();
+        let profile_clear: Vec<f32> = results.iter().map(|r| r.clear.score).collect();
+        let scores = crate::ensemble::EnsembleScores::compute(ecfg, &profile_dps, &profile_clear);
+        EvalOutcome {
+            result: primary.clone(),
+            ensemble: Some(scores),
         }
     }
 
@@ -311,34 +402,80 @@ impl<'a> SearchEngine<'a> {
     }
 
     /// Raw objective value (unconstrained).
-    fn objective(&self, result: &BuildResult) -> f32 {
-        self.objective_with_waste(result, 0.0)
+    fn objective(&self, out: &EvalOutcome) -> f32 {
+        self.objective_with_waste(out, 0.0)
     }
 
     /// Objective score discounted by the soft max-overcap waste: excess
     /// overcap beyond the configured ceiling costs 50% of its normalized
     /// amount in score, so the search prefers not wasting resistance budget
     /// without ever rejecting an otherwise good build for it.
-    fn objective_with_waste(&self, result: &BuildResult, waste: f32) -> f32 {
-        let raw = match self.cfg.objective {
-            Objective::Dps => result.dps,
+    fn objective_with_waste(&self, out: &EvalOutcome, waste: f32) -> f32 {
+        let raw = match &self.cfg.objective {
+            Objective::Dps => out.result.dps,
             Objective::Balanced {
                 dps_weight,
                 survival_weight,
             } => {
-                let dps_ratio = result.dps / self.cfg.baseline.dps;
-                dps_ratio.powf(dps_weight) * self.survival_ratio(result).powf(survival_weight)
+                let dps_ratio = out.result.dps / self.cfg.baseline.dps;
+                dps_ratio.powf(*dps_weight)
+                    * self.survival_ratio(&out.result).powf(*survival_weight)
             }
+            Objective::Ensemble(_) => out
+                .ensemble
+                .as_ref()
+                .map(|e| e.aggregate)
+                .unwrap_or(out.result.dps),
+            Objective::Clear(_) => out
+                .ensemble
+                .as_ref()
+                .map(|e| e.clear_aggregate)
+                .unwrap_or(0.0),
         };
         raw * (1.0 - 0.5 * waste).max(0.05)
     }
 
-    fn rank(&self, result: &BuildResult) -> RankKey {
-        let report = self.cfg.constraints.evaluate(result);
+    /// The constraint report of an evaluated build: the base feasibility
+    /// report plus the ensemble robustness deficits (floor, per-profile
+    /// minimums, clear floor) folded in as hard violations.
+    pub fn constraint_report(&self, out: &EvalOutcome) -> ConstraintReport {
+        let mut report = self.cfg.constraints.evaluate(&out.result);
+        let Some(es) = &out.ensemble else {
+            return report;
+        };
+        let mut deficits: Vec<(f32, &str)> = Vec::new();
+        if es.floor_deficit > 0.0 {
+            deficits.push((es.floor_deficit, "floor"));
+        }
+        if es.min_dps_deficit > 0.0 {
+            deficits.push((es.min_dps_deficit, "profile-min"));
+        }
+        if es.clear_deficit > 0.0 {
+            deficits.push((es.clear_deficit, "clear"));
+        }
+        if deficits.is_empty() {
+            return report;
+        }
+        let target = report.total_normalized_deficit.max(1.0);
+        for (deficit, _) in &deficits {
+            report.violation_count += 1;
+            report.total_normalized_deficit += deficit / target;
+            report.minimum_normalized_margin =
+                report.minimum_normalized_margin.min(-deficit / target);
+        }
+        report.ensemble_floor_deficit = es.floor_deficit;
+        report.ensemble_min_dps_deficit = es.min_dps_deficit;
+        report.clear_deficit = es.clear_deficit;
+        report.feasible = report.violation_count == 0;
+        report
+    }
+
+    fn rank(&self, out: &EvalOutcome) -> RankKey {
+        let report = self.constraint_report(out);
         if report.feasible {
             (
                 1,
-                self.objective_with_waste(result, report.overcap_waste),
+                self.objective_with_waste(out, report.overcap_waste),
                 report.minimum_normalized_margin,
                 0.0,
             )
@@ -347,7 +484,7 @@ impl<'a> SearchEngine<'a> {
                 0,
                 -(report.violation_count as f32),
                 -report.total_normalized_deficit,
-                self.objective(result),
+                self.objective(out),
             )
         }
     }
@@ -355,10 +492,10 @@ impl<'a> SearchEngine<'a> {
     /// Scalar landscape used only by simulated annealing. Feasible states are
     /// always positive; infeasible states are always negative and improve by
     /// closing constraint deficits, never by trading them for more DPS.
-    fn fitness(&self, result: &BuildResult) -> f32 {
-        let report = self.cfg.constraints.evaluate(result);
+    fn fitness(&self, out: &EvalOutcome) -> f32 {
+        let report = self.constraint_report(out);
         if report.feasible {
-            self.objective(result)
+            self.objective(out)
         } else {
             -(report.violation_count as f32) - report.total_normalized_deficit
         }
@@ -373,7 +510,12 @@ impl<'a> SearchEngine<'a> {
         let top_n = self.cfg.top_n.max(1);
         // Distinct top builds across restarts, kept sorted by the full rank
         // tuple (capped flag first, then fitness) and trimmed to top_n.
-        let mut top: Vec<(RankKey, Build, BuildResult)> = Vec::new();
+        let mut top: Vec<(
+            RankKey,
+            Build,
+            BuildResult,
+            Option<crate::ensemble::EnsembleScores>,
+        )> = Vec::new();
 
         let mut restart = 0u32;
         let debug = crate::build::dbg_enabled();
@@ -436,20 +578,14 @@ impl<'a> SearchEngine<'a> {
             // not a build worth reporting.
             self.spend_remaining(&mut build);
             if gear_done {
-                let cfg = self.char_config(&build);
-                let result = self.ev.evaluate_target(
-                    &build,
-                    self.cfg.main_skill.as_deref(),
-                    &self.target(),
-                    &cfg,
-                );
-                let r = self.rank(&result);
+                let out = self.eval(&build);
+                let r = self.rank(&out);
                 if debug {
                     eprintln!(
                         "[search] restart {restart} final: dps {:.0}, pts {} sk / {} dev, took {:.1}s",
-                        result.dps,
-                        result.skill_points,
-                        result.devotion_points,
+                        out.result.dps,
+                        out.result.skill_points,
+                        out.result.devotion_points,
                         pass_start.elapsed().as_secs_f64()
                     );
                 }
@@ -479,8 +615,8 @@ impl<'a> SearchEngine<'a> {
                     restart += 1;
                     continue;
                 }
-                if !top.iter().any(|(_, b, _)| builds_equal(b, &build)) {
-                    top.push((r, build, result));
+                if !top.iter().any(|(_, b, _, _)| builds_equal(b, &build)) {
+                    top.push((r, build, out.result, out.ensemble));
                     top.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
                     top.truncate(top_n);
                 }
@@ -488,12 +624,21 @@ impl<'a> SearchEngine<'a> {
             restart += 1;
         }
 
+        let mut ensemble_scores = Vec::new();
         let builds: Vec<(f32, Build, BuildResult)> = top
             .into_iter()
-            .map(|(_, b, res)| (self.objective(&res), b, res))
+            .map(|(_, b, res, ensemble)| {
+                let out = EvalOutcome {
+                    result: res,
+                    ensemble: ensemble.clone(),
+                };
+                ensemble_scores.push(ensemble);
+                (self.objective(&out), b, out.result)
+            })
             .collect();
         SearchOutcome {
             builds,
+            ensemble_scores,
             evals,
             elapsed: start.elapsed(),
         }
@@ -696,7 +841,7 @@ impl<'a> SearchEngine<'a> {
                 );
             }
             let mut next: Vec<BeamState> = Vec::new();
-            let target = self.target();
+            let targets = self.ensemble_targets();
             let ev = &self.ev;
             let beam_cfg = self.cfg.beam_width;
             let slot_start = Instant::now();
@@ -731,9 +876,15 @@ impl<'a> SearchEngine<'a> {
                         base_work.copy_from_slice(base);
                         scratch.copy_from_slice(&base_work);
                         fold_set_tiers(&mut scratch, counts, ev.sets);
-                        let result =
-                            ev.score_target_with_sets(&scratch, b, &target, ext, &mut eval_scratch);
-                        scored.push((self.rank(&result), u32::MAX, counts.clone(), folded.clone()));
+                        let results = ev.score_targets_with_sets(
+                            &scratch,
+                            b,
+                            &targets,
+                            ext,
+                            &mut eval_scratch,
+                        );
+                        let out = self.bundle_results(results);
+                        scored.push((self.rank(&out), u32::MAX, counts.clone(), folded.clone()));
                     }
                     for (item_idx, &item_id) in pool.iter().enumerate() {
                         if stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -811,14 +962,15 @@ impl<'a> SearchEngine<'a> {
                         scratch.copy_from_slice(&base_work);
                         fold_set_tiers(&mut scratch, &counts_c, ev.sets);
                         eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        let result = ev.score_target_with_sets(
+                        let results = ev.score_targets_with_sets(
                             &scratch,
                             &cand,
-                            &target,
+                            &targets,
                             ext,
                             &mut eval_scratch,
                         );
-                        scored.push((self.rank(&result), item_id, counts_c, folded_c));
+                        let out = self.bundle_results(results);
+                        scored.push((self.rank(&out), item_id, counts_c, folded_c));
                         cand.gear.items.remove(slot);
                     }
                     scored.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
@@ -856,20 +1008,21 @@ impl<'a> SearchEngine<'a> {
             // Trim the beam to width. Each surviving prefix is re-scored with
             // its exact set tiers folded, so set bonuses drive retention (a
             // completed set must be able to outrank the piece-by-piece sums).
-            let target = self.target();
+            let targets = self.ensemble_targets();
             let mut trim_scratch: Vec<f32> = Vec::new();
             let mut scored_next: Vec<(RankKey, BeamState)> = next
                 .into_iter()
                 .map(|st| {
                     let mut score_base = st.1.clone();
                     fold_set_tiers(&mut score_base, &st.2, self.ev.sets);
-                    let rank = self.rank(&self.ev.score_target_with_sets(
+                    let results = self.ev.score_targets_with_sets(
                         &score_base,
                         &st.0,
-                        &target,
+                        &targets,
                         &st.4,
                         &mut trim_scratch,
-                    ));
+                    );
+                    let rank = self.rank(&self.bundle_results(results));
                     (rank, st)
                 })
                 .collect();
@@ -991,7 +1144,6 @@ impl<'a> SearchEngine<'a> {
             equipped_item,
             self.cfg.level,
         );
-        let cfg = self.char_config(build);
         // Re-optimization across coordinate-descent passes must not retain the
         // old addon stats and then add each candidate on top a second time:
         // the candidate starts from the build's gear but without this slot's
@@ -1018,13 +1170,7 @@ impl<'a> SearchEngine<'a> {
                 cand.gear.component.insert(slot, path);
             }
             evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let result = self.ev.evaluate_target(
-                &cand,
-                self.cfg.main_skill.as_deref(),
-                &self.target(),
-                &cfg,
-            );
-            let rank = self.rank(&result);
+            let rank = self.rank(&self.eval(&cand));
             if best_rank.is_none_or(|current| rank > current) {
                 best_rank = Some(rank);
                 best = (aug, comp);
@@ -1150,7 +1296,6 @@ impl<'a> SearchEngine<'a> {
         let k = (self.cfg.beam_width * 4).max(64);
         let prefix_pool = top_affixes(self, &self.ev.items.prefixes, prefix_pool, k);
         let suffix_pool = top_affixes(self, &self.ev.items.suffixes, suffix_pool, k);
-        let cfg = self.char_config(build);
         // The candidate starts from the build without this slot's own affixes
         // (the build is shared read-only across slots; the caller applies the
         // picks afterwards).
@@ -1174,13 +1319,7 @@ impl<'a> SearchEngine<'a> {
                     .insert(slot, self.ev.items.suffixes[id as usize].path.clone());
             }
             evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let result = self.ev.evaluate_target(
-                &cand,
-                self.cfg.main_skill.as_deref(),
-                &self.target(),
-                &cfg,
-            );
-            let rank = self.rank(&result);
+            let rank = self.rank(&self.eval(&cand));
             if best_rank.is_none_or(|current| rank > current) {
                 best_rank = Some(rank);
                 best = (prefix, suffix);
@@ -1237,28 +1376,17 @@ impl<'a> SearchEngine<'a> {
         if candidates.is_empty() {
             return None;
         }
-        let cfg = self.char_config(build);
         let mut cand = build.clone();
         cand.gear.relic_bonus = None;
         let mut best: Option<String> = None;
-        let mut best_rank = self.rank(&self.ev.evaluate_target(
-            &cand,
-            self.cfg.main_skill.as_deref(),
-            &self.target(),
-            &cfg,
-        ));
+        let mut best_rank = self.rank(&self.eval(&cand));
         for leaf in candidates {
             if Instant::now() >= deadline {
                 break;
             }
             cand.gear.relic_bonus = Some(leaf.clone());
             evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let rank = self.rank(&self.ev.evaluate_target(
-                &cand,
-                self.cfg.main_skill.as_deref(),
-                &self.target(),
-                &cfg,
-            ));
+            let rank = self.rank(&self.eval(&cand));
             if rank > best_rank {
                 best_rank = rank;
                 best = Some(leaf);
@@ -1459,12 +1587,6 @@ impl<'a> SearchEngine<'a> {
                 }
             }
         }
-    }
-
-    fn eval(&self, build: &Build) -> BuildResult {
-        let cfg = self.char_config(build);
-        self.ev
-            .evaluate_target(build, self.cfg.main_skill.as_deref(), &self.target(), &cfg)
     }
 
     fn skills_legal(&self, build: &Build) -> bool {
@@ -2274,6 +2396,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         }
     }
 
@@ -2302,6 +2425,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         }
     }
 
@@ -2388,6 +2512,16 @@ mod tests {
             reset_chain_casts: 0.0,
             resists_ok: false,
             active_skills: 0,
+            clear: Default::default(),
+        }
+    }
+
+    /// Wrap a synthetic result into the engine's evaluation bundle (no
+    /// ensemble configured).
+    fn bundle(result: BuildResult) -> EvalOutcome {
+        EvalOutcome {
+            result,
+            ensemble: None,
         }
     }
 
@@ -2422,8 +2556,8 @@ mod tests {
         ] {
             viable_raw[t as usize] = 105.0;
         }
-        let viable = result_with(1.0, viable_raw);
-        let impossible_glass_cannon = result_with(1_000_000_000.0, [0.0; N_TYPES]);
+        let viable = bundle(result_with(1.0, viable_raw));
+        let impossible_glass_cannon = bundle(result_with(1_000_000_000.0, [0.0; N_TYPES]));
         assert!(engine.rank(&viable) > engine.rank(&impossible_glass_cannon));
     }
 
@@ -2532,6 +2666,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         };
         let trees = [
             ClassTree {
@@ -2651,9 +2786,21 @@ mod tests {
             .insert(Slot::Head, "viable".to_string());
         let glass_result = engine.eval(&glass_build);
         let viable_result = engine.eval(&viable_build);
-        assert!(glass_result.dps > viable_result.dps);
-        assert!(!engine.cfg.constraints.evaluate(&glass_result).feasible);
-        assert!(engine.cfg.constraints.evaluate(&viable_result).feasible);
+        assert!(glass_result.result.dps > viable_result.result.dps);
+        assert!(
+            !engine
+                .cfg
+                .constraints
+                .evaluate(&glass_result.result)
+                .feasible
+        );
+        assert!(
+            engine
+                .cfg
+                .constraints
+                .evaluate(&viable_result.result)
+                .feasible
+        );
 
         let (aug, _) = engine.pick_addon_best(
             Slot::Head,
@@ -2932,17 +3079,17 @@ mod tests {
         let r_complete = engine.eval(&complete);
         let r_strong = engine.eval(&all_strong);
         assert!(
-            r_complete.dps > r_strong.dps,
+            r_complete.result.dps > r_strong.result.dps,
             "completed set DPS {} must beat all-strong {}",
-            r_complete.dps,
-            r_strong.dps
+            r_complete.result.dps,
+            r_strong.result.dps
         );
         assert!(
-            r_complete.resists_ok,
+            r_complete.result.resists_ok,
             "completed set caps all constrained resists"
         );
         assert!(
-            !r_strong.resists_ok,
+            !r_strong.result.resists_ok,
             "all-strong gear leaves resists uncapped"
         );
     }
@@ -3165,6 +3312,7 @@ mod tests {
             reset_chain_casts: 0.0,
             resists_ok: true,
             active_skills: 0,
+            clear: Default::default(),
         }
     }
 
@@ -3221,7 +3369,7 @@ mod tests {
 
         // Pure DPS prefers the glass cannon.
         let engine = SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), mk(Objective::Dps));
-        assert!(engine.objective(&glass) > engine.objective(&tank));
+        assert!(engine.objective(&bundle(glass.clone())) > engine.objective(&bundle(tank.clone())));
 
         // Balanced (1:1) prefers the tanky build.
         let engine = SearchEngine::new(
@@ -3232,10 +3380,10 @@ mod tests {
             }),
         );
         assert!(
-            engine.objective(&tank) > engine.objective(&glass),
+            engine.objective(&bundle(tank.clone())) > engine.objective(&bundle(glass.clone())),
             "balanced must prefer the tankier build: tank {:.3} vs glass {:.3}",
-            engine.objective(&tank),
-            engine.objective(&glass)
+            engine.objective(&bundle(tank.clone())),
+            engine.objective(&bundle(glass.clone()))
         );
 
         // Heavy DPS weight (10:1) flips back to the glass cannon.
@@ -3246,7 +3394,7 @@ mod tests {
                 survival_weight: 1.0,
             }),
         );
-        assert!(engine.objective(&glass) > engine.objective(&tank));
+        assert!(engine.objective(&bundle(glass)) > engine.objective(&bundle(tank)));
     }
 
     #[test]
@@ -3782,5 +3930,341 @@ mod tests {
                 || build.gear.relic_bonus.as_deref() == Some(good),
             "the search never picks an unreachable leaf over a reachable one"
         );
+    }
+
+    /// A synthetic one-level skill dealing flat per-type damage.
+    fn flat_skill(vocab: &mut StatVocab, path: &str, name: &str, flat: &[(u8, f32)]) -> Skill {
+        let vocab_flat: Vec<(String, f32)> = flat
+            .iter()
+            .map(|&(t, v)| {
+                let base = crate::damage::flat_field(t);
+                (format!("{base}Min"), v)
+            })
+            .collect();
+        Skill {
+            path: path.to_string(),
+            type_name: "Skill_Targeted".to_string(),
+            name: name.to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![
+                vocab_flat
+                    .into_iter()
+                    .map(|(n, v)| (vocab.intern(&n), v))
+                    .collect(),
+            ],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.0,
+            charge_level: 0,
+            pet_spawn: None,
+            granted_attack: None,
+            sub_skill: None,
+            name_tag: None,
+            clear_meta: ClearMeta::default(),
+        }
+    }
+
+    /// A two-profile ensemble over custom targets named like the M15 presets
+    /// (the names are what the primary/floor lookup uses). Zero DA so the
+    /// naked fixture builds get the same crit multiplier on both profiles
+    /// (only the resists differ).
+    fn demo_ensemble(floor: Option<f32>) -> crate::ensemble::EnsembleConfig {
+        let t = |resists: [f32; N_TYPES]| TargetProfile {
+            resists,
+            da: 0.0,
+            armor: 0.0,
+            absorption: 0.0,
+            freeze_eligible: false,
+            pack_size: 1.0,
+            pack_radius: 6.0,
+        };
+        // Fire-skewed profiles: "celestial" (moderate fire resist),
+        // "high-resist" (extreme fire resist). A fire-only build excels on
+        // the former and collapses on the latter; a balanced build holds up.
+        crate::ensemble::EnsembleConfig {
+            profiles: vec![
+                crate::ensemble::ProfileSpec {
+                    name: "celestial",
+                    target: t([0.0, 0.0, 50.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                    weight: 1.0,
+                },
+                crate::ensemble::ProfileSpec {
+                    name: "high-resist",
+                    target: t([0.0, 0.0, 80.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                    weight: 1.0,
+                },
+            ],
+            aggregation: crate::ensemble::Aggregation::PrimaryWithFloor,
+            primary: Some("celestial".to_string()),
+            floor,
+            min_profile_dps: Vec::new(),
+            min_clear: None,
+        }
+    }
+
+    /// Constraints that demand nothing: the naked fixture builds have zero
+    /// resists, so the default 80-resist envelope would make every assertion
+    /// about feasibility meaningless.
+    fn noop_constraints() -> BuildConstraints {
+        let mut c = BuildConstraints::ultimate();
+        c.min_resists = [0.0; N_TYPES];
+        c.min_overcap = [0.0; N_TYPES];
+        c.max_overcap = [0.0; N_TYPES];
+        c
+    }
+
+    #[test]
+    fn ensemble_eval_scores_every_profile_and_aggregates() {
+        let mut vocab = StatVocab::new();
+        let fire = flat_skill(&mut vocab, "fire", "Fire", &[(damage::FIRE, 1_000.0)]);
+        let tree = ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![fire],
+        };
+        let trees = [tree];
+        let sets = HashMap::new();
+        let db = empty_db();
+        let mut cfg = demo_ensemble(None);
+        cfg.aggregation = crate::ensemble::Aggregation::WeightedAverage;
+        let engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 0],
+                main_skill: Some("fire".to_string()),
+                objective: Objective::Ensemble(cfg),
+                constraints: noop_constraints(),
+                ..Default::default()
+            },
+        );
+        let build = Build {
+            classes: [0, 0],
+            main_skill: Some("fire".to_string()),
+            skills: crate::build::SkillPoints {
+                points: HashMap::from([("fire".to_string(), 1)]),
+            },
+            ..Default::default()
+        };
+        let out = engine.eval(&build);
+        let es = out
+            .ensemble
+            .as_ref()
+            .expect("ensemble objective evaluates the ensemble");
+        // 1000 fire flat: 50% resist vs 80% resist — the profile-DPS ratio is
+        // exactly 2.5 whatever the common crit multiplier is.
+        assert!((es.profile_dps[0] / es.profile_dps[1] - 2.5).abs() < 1e-3);
+        assert!((es.aggregate - (es.profile_dps[0] + es.profile_dps[1]) / 2.0).abs() < 1.0);
+        assert!((es.primary_dps - es.profile_dps[0]).abs() < 1.0);
+        // Primary result backs the constraint report (target-independent
+        // sheet): the constraint report runs without ensemble deficits.
+        let report = engine.constraint_report(&out);
+        assert_eq!(report.ensemble_floor_deficit, 0.0);
+    }
+
+    #[test]
+    fn robustness_floor_is_a_constraint_not_a_ranking_term() {
+        let mut vocab = StatVocab::new();
+        let fire = flat_skill(&mut vocab, "fire", "Fire", &[(damage::FIRE, 1_000.0)]);
+        let balanced = flat_skill(
+            &mut vocab,
+            "balanced",
+            "Balanced",
+            &[(damage::FIRE, 300.0), (damage::COLD, 300.0)],
+        );
+        let tree = ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![fire, balanced],
+        };
+        let trees = [tree];
+        let sets = HashMap::new();
+        let db = empty_db();
+        let mk = |floor: Option<f32>, main_skill: &str| SearchConfig {
+            classes: [0, 0],
+            main_skill: Some(main_skill.to_string()),
+            objective: Objective::Ensemble(demo_ensemble(floor)),
+            constraints: noop_constraints(),
+            ..Default::default()
+        };
+        let engine = SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), mk(None, "fire"));
+        let build = Build {
+            classes: [0, 0],
+            main_skill: Some("fire".to_string()),
+            skills: crate::build::SkillPoints {
+                points: HashMap::from([("fire".to_string(), 1)]),
+            },
+            ..Default::default()
+        };
+        // The celestial-only optimum (no floor): fire dominates on celestial
+        // (500 vs the balanced build's 450, same crit multiplier) but
+        // collapses on high-resist (200 vs 360).
+        let fire_out = engine.eval(&build);
+        let fire_cel = fire_out.ensemble.as_ref().unwrap().profile_dps[0];
+        let fire_hr = fire_out.ensemble.as_ref().unwrap().profile_dps[1];
+        let fire_agg = fire_out.ensemble.as_ref().unwrap().aggregate;
+        assert!((fire_agg - fire_cel).abs() < 1.0);
+        assert!((fire_hr / fire_cel - 0.4).abs() < 1e-3);
+        assert!(engine.constraint_report(&fire_out).feasible);
+        let balanced_build = Build {
+            classes: [0, 0],
+            main_skill: Some("balanced".to_string()),
+            skills: crate::build::SkillPoints {
+                points: HashMap::from([("balanced".to_string(), 1)]),
+            },
+            ..Default::default()
+        };
+        let engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &db),
+            mk(Some(0.5), "balanced"),
+        );
+        let fire_out = engine.eval(&build);
+        let balanced_out = engine.eval(&balanced_build);
+        // Floor 0.5 x celestial: high-resist must reach half the celestial
+        // score. The fire build's ratio is 0.4 (infeasible); the balanced
+        // build's ratio is 0.8 (feasible).
+        let fire_report = engine.constraint_report(&fire_out);
+        assert!(
+            !fire_report.feasible,
+            "floor violation must be a hard constraint"
+        );
+        assert!(fire_report.ensemble_floor_deficit > 0.0);
+        assert_eq!(fire_report.violation_count, 1);
+        let balanced_report = engine.constraint_report(&balanced_out);
+        assert!(balanced_report.feasible);
+        assert_eq!(balanced_report.ensemble_floor_deficit, 0.0);
+        // The floor-constrained optimum is measurably better on the
+        // high-resist profile than the celestial-only build.
+        let floor_high_resist = balanced_out.ensemble.as_ref().unwrap().profile_dps[1];
+        let exploit_high_resist = fire_hr;
+        assert!(
+            floor_high_resist > exploit_high_resist * 1.5,
+            "floor build {floor_high_resist} must beat the exploiter {exploit_high_resist} on high-resist"
+        );
+        // The objective of the floor-constrained build is the primary score.
+        let balanced_agg = balanced_out.ensemble.as_ref().unwrap().aggregate;
+        assert!((engine.objective(&balanced_out) - balanced_agg).abs() < 1.0);
+    }
+
+    #[test]
+    fn min_clear_constraint_rejects_low_clear_builds() {
+        let mut vocab = StatVocab::new();
+        let mut aoe = flat_skill(&mut vocab, "aoe", "AoE", &[(damage::FIRE, 100.0)]);
+        aoe.clear_meta.radius = 4.5;
+        let st = flat_skill(&mut vocab, "st", "ST", &[(damage::FIRE, 100.0)]);
+        let tree = ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![aoe, st],
+        };
+        let trees = [tree];
+        let sets = HashMap::new();
+        let db = empty_db();
+        let mut cfg = demo_ensemble(None);
+        cfg.profiles = vec![crate::ensemble::ProfileSpec {
+            name: "trash-pack",
+            target: TargetProfile {
+                resists: [0.0; N_TYPES],
+                da: 0.0,
+                armor: 0.0,
+                absorption: 0.0,
+                freeze_eligible: true,
+                pack_size: 8.0,
+                pack_radius: 6.0,
+            },
+            weight: 1.0,
+        }];
+        cfg.aggregation = crate::ensemble::Aggregation::WeightedAverage;
+        cfg.min_clear = Some(0.3);
+        let engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 0],
+                main_skill: Some("aoe".to_string()),
+                objective: Objective::Clear(cfg),
+                constraints: noop_constraints(),
+                ..Default::default()
+            },
+        );
+        let mk_build = |main: &str| Build {
+            classes: [0, 0],
+            main_skill: Some(main.to_string()),
+            skills: crate::build::SkillPoints {
+                points: HashMap::from([(main.to_string(), 1)]),
+            },
+            ..Default::default()
+        };
+        let aoe_out = engine.eval(&mk_build("aoe"));
+        let st_out = engine.eval(&mk_build("st"));
+        // AoE build: radius 4.5 over an 8-pack in 6 m -> 4.5 targets,
+        // free placement (no ground-targeted flag on the fixture) ->
+        // score 1.0 * 3.5/7 = 0.5 >= 0.3: feasible.
+        let aoe_clear = aoe_out.ensemble.as_ref().unwrap().clear_aggregate;
+        assert!((aoe_clear - 0.5).abs() < 1e-3);
+        assert!(engine.constraint_report(&aoe_out).feasible);
+        // Single-target build: clear 0 < 0.3: infeasible.
+        let st_clear = st_out.ensemble.as_ref().unwrap().clear_aggregate;
+        assert_eq!(st_clear, 0.0);
+        let st_report = engine.constraint_report(&st_out);
+        assert!(!st_report.feasible, "clear floor must be a hard constraint");
+        assert!((st_report.clear_deficit - 0.3).abs() < 1e-6);
+        // The clear objective ranks the AoE build above the single-target one.
+        assert!(engine.objective(&aoe_out) > engine.objective(&st_out));
+    }
+
+    #[test]
+    fn search_outcome_carries_aligned_ensemble_scores() {
+        let mut vocab = StatVocab::new();
+        let fire = flat_skill(&mut vocab, "fire", "Fire", &[(damage::FIRE, 1_000.0)]);
+        // Two distinct class trees so the build validator accepts [0, 1].
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![fire.clone()],
+            },
+            ClassTree {
+                id: 1,
+                name: "Test2".to_string(),
+                mastery: empty_skill(),
+                skills: vec![fire],
+            },
+        ];
+        let sets = HashMap::new();
+        let db = empty_db();
+        let mut cfg = demo_ensemble(None);
+        cfg.aggregation = crate::ensemble::Aggregation::WorstProfile;
+        let mut engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("fire".to_string()),
+                objective: Objective::Ensemble(cfg),
+                constraints: noop_constraints(),
+                timeout: Duration::from_millis(500),
+                top_n: 1,
+                beam_width: 2,
+                seed: 7,
+                ..Default::default()
+            },
+        );
+        let outcome = engine.run(&db);
+        assert!(!outcome.builds.is_empty());
+        assert_eq!(outcome.builds.len(), outcome.ensemble_scores.len());
+        let es = outcome.ensemble_scores[0]
+            .as_ref()
+            .expect("ensemble mode reports scores");
+        assert_eq!(es.profile_dps.len(), 2);
+        assert!((es.aggregate - es.profile_dps[0].min(es.profile_dps[1])).abs() < 1.0);
     }
 }

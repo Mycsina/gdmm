@@ -382,6 +382,9 @@ impl BuildConstraints {
                 recovery_seconds,
             },
             overcap_waste,
+            ensemble_floor_deficit: 0.0,
+            ensemble_min_dps_deficit: 0.0,
+            clear_deficit: 0.0,
         }
     }
 }
@@ -420,6 +423,16 @@ pub struct ConstraintReport {
     /// Normalized excess over the max-overcap ceiling (soft opportunity-cost
     /// penalty; never makes a build infeasible).
     pub overcap_waste: f32,
+    /// M15 robustness-floor deficit: how far non-primary ensemble profiles
+    /// fall below `floor` x the primary profile's score (normalized; 0 when
+    /// no ensemble floor is configured or satisfied).
+    pub ensemble_floor_deficit: f32,
+    /// M15 per-profile minimum-DPS deficit (normalized; 0 when unset or
+    /// satisfied).
+    pub ensemble_min_dps_deficit: f32,
+    /// M15 clear-floor deficit: how far the aggregated clear score falls
+    /// below `--min-clear` (0 when unset or satisfied).
+    pub clear_deficit: f32,
 }
 
 /// Energy budget verdicts for one build.
@@ -476,6 +489,7 @@ mod tests {
             reset_chain_casts: 0.0,
             resists_ok: false,
             active_skills: 0,
+            clear: Default::default(),
         }
     }
 
