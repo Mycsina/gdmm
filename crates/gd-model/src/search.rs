@@ -81,6 +81,10 @@ pub struct SearchConfig {
     pub timeout: Duration,
     pub top_n: usize,
     pub seed: u64,
+    /// Stat roll mode under which candidates are evaluated. The result set is
+    /// scored under this mode; `rerank` re-scores a saved result under
+    /// another mode without re-running the search.
+    pub roll_mode: crate::rolls::RollMode,
 }
 
 impl Default for SearchConfig {
@@ -101,6 +105,7 @@ impl Default for SearchConfig {
             timeout: Duration::from_secs(60),
             top_n: 5,
             seed: 42,
+            roll_mode: crate::rolls::RollMode::Nominal,
         }
     }
 }
@@ -266,6 +271,8 @@ impl<'a> SearchEngine<'a> {
             }
         }
         let (affix_prefix_pools, affix_suffix_pools) = build_affix_pools(ev.items);
+        let mut ev = ev;
+        ev.roll_mode = cfg.roll_mode;
         Self {
             ev,
             cfg,
@@ -755,7 +762,7 @@ impl<'a> SearchEngine<'a> {
                         // loop performs no per-item allocations; kept
                         // candidates clone the scratch when pushed.
                         base_work.copy_from_slice(base);
-                        ev.fold_slot_stats(&mut base_work, &item.stats, *slot);
+                        ev.fold_slot_stats(&mut base_work, &item.stats, *slot, item.jitter);
                         // Update the equipped piece counts for the set(s) this
                         // item belongs to (`item_sets` is built from the db's
                         // set records, so every listed set path is valid).
@@ -837,7 +844,7 @@ impl<'a> SearchEngine<'a> {
                             let mut cand = b.clone();
                             cand.gear.items.insert(*slot, item.path.clone());
                             let mut base_c = base.clone();
-                            ev.fold_slot_stats(&mut base_c, &item.stats, *slot);
+                            ev.fold_slot_stats(&mut base_c, &item.stats, *slot, item.jitter);
                             (cand, base_c, counts_c, folded_c, ext.clone())
                         })
                         .collect()
@@ -1098,12 +1105,15 @@ impl<'a> SearchEngine<'a> {
         if families.is_empty() {
             return (None, None);
         }
-        // Only Magical and Rare (monster-infrequent) items roll affixes in
-        // the game; Epics and Legendaries are fixed and must never receive
+        // Only Common, Magical, and Rare (monster-infrequent) items roll
+        // affixes in the game (a common base with affixes is displayed as
+        // "magic"); Epics and Legendaries are fixed and must never receive
         // invented prefix/suffix stats.
         if !matches!(
             equipped.classification,
-            items::Classification::Magical | items::Classification::Rare
+            items::Classification::Common
+                | items::Classification::Magical
+                | items::Classification::Rare
         ) {
             return (None, None);
         }
@@ -1120,6 +1130,23 @@ impl<'a> SearchEngine<'a> {
         suffix_pool.dedup();
         prefix_pool.retain(|&id| self.ev.items.prefixes[id as usize].reqs[0] <= level);
         suffix_pool.retain(|&id| self.ev.items.suffixes[id as usize].reqs[0] <= level);
+        // Ascended affixes roll only on base items their ascending table tier
+        // allows (rare/epic/legendary vs common/magical); the search must not
+        // invent an ascended affix on an ineligible item.
+        prefix_pool.retain(|&id| {
+            items::ascended_affix_allowed_on(
+                self.ev.items,
+                &self.ev.items.prefixes[id as usize].path,
+                equipped,
+            )
+        });
+        suffix_pool.retain(|&id| {
+            items::ascended_affix_allowed_on(
+                self.ev.items,
+                &self.ev.items.suffixes[id as usize].path,
+                equipped,
+            )
+        });
         let k = (self.cfg.beam_width * 4).max(64);
         let prefix_pool = top_affixes(self, &self.ev.items.prefixes, prefix_pool, k);
         let suffix_pool = top_affixes(self, &self.ev.items.suffixes, suffix_pool, k);
@@ -2183,6 +2210,7 @@ mod tests {
             relic_bonuses: vec![],
             relic_bonus_tables: HashMap::new(),
             by_slot: std::array::from_fn(|_| Vec::new()),
+            ascended_tables: HashMap::new(),
             sets: HashMap::new(),
         }
     }
@@ -2207,6 +2235,7 @@ mod tests {
             links: vec![],
             base_attack_speed: 0.0,
             attack_speed_tag: None,
+            jitter: 0.0,
             reqs: [0; 4],
             set: None,
             armor: 0.0,
@@ -2285,6 +2314,7 @@ mod tests {
             item_sets: HashMap::new(),
             refs: crate::build::StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
+            roll_mode: crate::rolls::RollMode::Nominal,
         };
         ev.build_index();
         ev
@@ -2301,6 +2331,7 @@ mod tests {
             relic_bonuses: vec![],
             relic_bonus_tables: HashMap::new(),
             by_slot: std::array::from_fn(|_| Vec::new()),
+            ascended_tables: HashMap::new(),
             sets,
         };
         for (i, it) in db.items.iter_mut().enumerate() {
@@ -2980,6 +3011,7 @@ mod tests {
             item_sets: HashMap::new(),
             refs: crate::build::StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
+            roll_mode: crate::rolls::RollMode::Nominal,
         };
         let mut engine = SearchEngine::new(ev, SearchConfig::default());
         let mut build = Build {
@@ -3475,6 +3507,119 @@ mod tests {
                 .get(&Slot::Amulet)
                 .is_some_and(|s| s.contains("wpn_")),
             "a weapon-only suffix must never be invented on jewelry"
+        );
+    }
+
+    #[test]
+    fn affix_scan_respects_ascended_affix_tier_eligibility() {
+        let mut vocab = StatVocab::new();
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Damage".to_string(),
+                mastery: empty_skill(),
+                skills: vec![main_skill(&mut vocab)],
+            },
+            ClassTree {
+                id: 1,
+                name: "Support".to_string(),
+                mastery: empty_skill(),
+                skills: vec![],
+            },
+        ];
+        let flat = vocab.intern("offensivePhysicalMin");
+        let mk = |path: &str, dmg: f32| {
+            let mut it = gear_item(path, Slot::Amulet, false);
+            it.stats = vec![(flat, dmg)];
+            it
+        };
+        // A Magical head and a Rare (monster infrequent) head; the ascended
+        // armor tables feed both tiers plus a regular offense table.
+        let mut magical_head = gear_item("magic-head", Slot::Head, false);
+        magical_head.classification = Classification::Magical;
+        let mut rare_head = gear_item("mi-head", Slot::Head, false);
+        rare_head.classification = Classification::Rare;
+        let mut db = db_with(vec![magical_head, rare_head], HashMap::new());
+        let tier1 = "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery05a.dbr";
+        let tier2 = "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery05b.dbr";
+        let asc_t1 = "records/items/lootaffixes/ascended/mastery/playerclass05/a301a.dbr";
+        let asc_t2 = "records/items/lootaffixes/ascended/mastery/playerclass05/b301a.dbr";
+        db.prefixes = vec![
+            mk("records/items/lootaffixes/prefix/arm_pref.dbr", 200.0),
+            mk(asc_t1, 10_000.0),
+            mk(asc_t2, 20_000.0),
+        ];
+        db.suffixes = vec![mk("records/items/lootaffixes/suffix/arm_suff.dbr", 200.0)];
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/prefix/prefixtables/prefixa01_armor_all.dbr".to_string(),
+            vec!["records/items/lootaffixes/prefix/arm_pref.dbr".to_string()],
+        );
+        db.relic_bonus_tables
+            .insert(tier1.to_string(), vec![asc_t1.to_string()]);
+        db.relic_bonus_tables
+            .insert(tier2.to_string(), vec![asc_t2.to_string()]);
+        db.ascended_tables
+            .insert(tier1.to_string(), items::AscendedTier::RareEpicLegendary);
+        db.ascended_tables
+            .insert(tier2.to_string(), items::AscendedTier::Common);
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/suffix/suffixtables/suffixb01_armor_all.dbr".to_string(),
+            vec!["records/items/lootaffixes/suffix/arm_suff.dbr".to_string()],
+        );
+
+        let ev = evaluator(&trees, &vocab, &db.sets, &db);
+        let mut constraints = BuildConstraints::ultimate();
+        constraints.min_resists = [0.0; N_TYPES];
+        let cfg = SearchConfig {
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            constraints,
+            ..Default::default()
+        };
+        let mut engine = SearchEngine::new(ev, cfg);
+
+        // The Magical item may only take the tier-2 ascended prefix (the
+        // tier-1 mastery affix is worth 10x the ordinary armor prefix but is
+        // illegal on it).
+        let mut build = Build {
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        build
+            .gear
+            .items
+            .insert(Slot::Head, "magic-head".to_string());
+        let mut evals = 0u64;
+        engine.pick_affixes(
+            &mut build,
+            &mut evals,
+            Instant::now() + Duration::from_secs(3600),
+        );
+        assert_eq!(
+            build.gear.prefix.get(&Slot::Head).map(String::as_str),
+            Some(asc_t2),
+            "the tier-2 ascended prefix is the best legal affix on a magical item"
+        );
+
+        // The Rare (monster infrequent) item may only take the tier-1
+        // ascended prefix; the stronger tier-2 one is illegal on it.
+        let mut build = Build {
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        build.gear.items.insert(Slot::Head, "mi-head".to_string());
+        let mut evals = 0u64;
+        engine.pick_affixes(
+            &mut build,
+            &mut evals,
+            Instant::now() + Duration::from_secs(3600),
+        );
+        assert_eq!(
+            build.gear.prefix.get(&Slot::Head).map(String::as_str),
+            Some(asc_t1),
+            "the tier-1 ascended prefix is the best legal affix on a rare item"
         );
     }
 

@@ -30,11 +30,42 @@ enum Command {
     Check,
     /// Reproduce a user-described character for validation against the
     /// in-game sheet.
-    Validate,
+    Validate {
+        /// Optional build spec to evaluate (imported saves, reranked
+        /// results). Without it, the bare acceptance character is reproduced.
+        #[arg(long)]
+        spec: Option<PathBuf>,
+        /// Stat roll mode under which the spec is evaluated.
+        #[arg(long)]
+        roll_mode: Option<String>,
+    },
     /// Evaluate an arbitrary build from a JSON spec file.
     Build {
         /// Path to a JSON build spec (see --help/README).
         spec: PathBuf,
+        /// Stat roll mode: nominal, min, max, conservative-<percent>, or
+        /// imported.
+        #[arg(long, default_value = "nominal")]
+        roll_mode: String,
+    },
+    /// Re-score an existing build result (spec or search output) under
+    /// another stat roll mode without re-running the search.
+    Rerank {
+        /// Path to a JSON build spec.
+        spec: PathBuf,
+        /// Stat roll mode: nominal, min, max, conservative-<percent>, or
+        /// imported.
+        #[arg(long)]
+        roll_mode: String,
+    },
+    /// Import a Grim Dawn character save (player.gdc) into a build spec with
+    /// the per-item roll seeds attached.
+    ImportSave {
+        /// Path to the save file (player.gdc).
+        save: PathBuf,
+        /// Write the produced spec to this path (default: print it).
+        #[arg(long)]
+        output: Option<PathBuf>,
     },
     /// Print the damage ledger of a build's main skill: every damage term
     /// with its source chain (record path + field + level/stack count), in
@@ -208,6 +239,9 @@ enum Command {
         /// Fraction of the available pool the recovery verdict refills to.
         #[arg(long, default_value_t = 0.5)]
         recovery_floor: f32,
+        /// Stat roll mode under which candidates are evaluated.
+        #[arg(long, default_value = "nominal")]
+        roll_mode: String,
     },
 }
 
@@ -526,13 +560,32 @@ fn main() -> Result<()> {
         }
         Command::Coverage => coverage(&game_dir)?,
         Command::Check => check(&game_dir)?,
-        Command::Validate => validate(&game_dir)?,
-        Command::Build { spec } => build_from_spec(&game_dir, &spec)?,
+        Command::Validate { spec, roll_mode } => match (spec, roll_mode) {
+            (Some(spec), mode) => {
+                evaluate_spec_file(&game_dir, &spec, parse_roll_mode(mode.as_deref())?)?
+            }
+            (None, Some(mode)) => {
+                if parse_roll_mode(Some(&mode))? != gd_model::rolls::RollMode::Nominal {
+                    bail!(
+                        "--roll-mode needs --spec; the bare validation character has no gear rolls"
+                    );
+                }
+                validate(&game_dir)?;
+            }
+            (None, None) => validate(&game_dir)?,
+        },
+        Command::Build { spec, roll_mode } => {
+            evaluate_spec_file(&game_dir, &spec, parse_roll_mode(Some(&roll_mode))?)?
+        }
         Command::Ledger {
             spec,
             diff,
             experiments,
         } => ledger(&game_dir, &spec, diff.as_deref(), experiments)?,
+        Command::Rerank { spec, roll_mode } => {
+            evaluate_spec_file(&game_dir, &spec, parse_roll_mode(Some(&roll_mode))?)?
+        }
+        Command::ImportSave { save, output } => import_save(&game_dir, &save, output.as_deref())?,
         Command::Tooltip {
             class1,
             class2,
@@ -595,6 +648,7 @@ fn main() -> Result<()> {
             max_recovery_time,
             recovery_floor,
             actives,
+            roll_mode,
         } => {
             let mut er = [0.0; gd_model::damage::N_TYPES];
             if let Some(s) = enemy_resists.as_deref() {
@@ -654,10 +708,23 @@ fn main() -> Result<()> {
                 max_recovery_time,
                 recovery_floor,
                 actives.as_deref(),
+                parse_roll_mode(Some(&roll_mode))?,
             )?;
         }
     }
     Ok(())
+}
+
+fn parse_roll_mode(mode: Option<&str>) -> Result<gd_model::rolls::RollMode> {
+    match mode {
+        None => Ok(gd_model::rolls::RollMode::Nominal),
+        Some(m) => gd_model::rolls::RollMode::parse(m).ok_or_else(|| {
+            anyhow::anyhow!(
+                "invalid --roll-mode {m:?}; expected one of: {}",
+                gd_model::rolls::RollMode::ALL.join(", ")
+            )
+        }),
+    }
 }
 
 fn parse_class(store: &gd_model::store::Store, arg: &str) -> Result<u8> {
@@ -863,6 +930,7 @@ fn search(
     max_recovery_time: Option<f32>,
     recovery_floor: f32,
     actives: Option<&str>,
+    roll_mode: gd_model::rolls::RollMode,
 ) -> Result<()> {
     use gd_model::search::{Objective, SearchConfig, SearchEngine};
 
@@ -1031,6 +1099,7 @@ fn search(
         top_n: top,
         beam_width: beam.unwrap_or(64),
         seed: seed.unwrap_or(42),
+        roll_mode,
     };
     let mut evaluator = gd_model::build::Evaluator {
         trees: &trees,
@@ -1079,6 +1148,7 @@ fn search(
             all_max: 0,
         },
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+        roll_mode,
     };
     evaluator.build_index();
     let mut engine = SearchEngine::new(evaluator, cfg);
@@ -1572,6 +1642,7 @@ fn tooltip(
             all_max: 0,
         },
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+        roll_mode: gd_model::rolls::RollMode::Nominal,
     };
     ev.build_index();
     let char_cfg = CharConfig::from_allocations(100, [0; 3], [50, 50]);
@@ -1640,7 +1711,15 @@ fn tooltip(
 ///   "enemy_resists": [0,0,0,0,0,0,0,0,0,0],
 ///   "enemy_da": 0, "enemy_armor": 0, "enemy_absorption": 0
 /// }
-fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> Result<()> {
+///
+/// The spec may carry a `"data_fingerprint"` (emitted by `import-save` and
+/// by search `--save`); when it does not match the loaded data, the roll
+/// interpretation is version-mismatched and this is reported loudly.
+fn evaluate_spec_file(
+    game_dir: &std::path::Path,
+    spec_path: &std::path::Path,
+    roll_mode: gd_model::rolls::RollMode,
+) -> Result<()> {
     use gd_model::build::{Evaluator, StatRefs};
 
     let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
@@ -1654,6 +1733,30 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
         items,
         devotions,
     } = load_model(game_dir)?;
+
+    // Version provenance: roll ranges and record values are only meaningful
+    // against the data version that produced them. A spec whose fingerprint
+    // differs from the loaded data is evaluated but flagged loudly.
+    if let Some(fp) = spec.get("data_fingerprint").and_then(|v| v.as_str()) {
+        let loaded = store.provenance.fingerprint();
+        if fp != loaded {
+            eprintln!(
+                "warning: spec {} carries data fingerprint {fp}, but the loaded data is \
+                 {loaded}; roll ranges and record values are interpreted against the \
+                 loaded version",
+                spec_path.display()
+            );
+        } else {
+            println!("spec fingerprint matches the loaded data ({fp})");
+        }
+    }
+    if let Some(version) = spec.get("game_version").and_then(|v| v.as_str()) {
+        println!(
+            "spec game version: {version} (loaded: {})",
+            store.provenance.game_version
+        );
+    }
+    println!("roll mode: {}", roll_mode.label());
 
     let (build, main_skill, target, char_cfg) =
         parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
@@ -1721,6 +1824,7 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
             all_max: 0,
         },
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+        roll_mode,
     };
     ev.build_index();
     let res = ev.evaluate_target(&build, main_skill.as_deref(), &target, &char_cfg);
@@ -2251,6 +2355,7 @@ fn run_ledger_experiments(
         suffixes: items.suffixes.clone(),
         relic_bonuses: items.relic_bonuses.clone(),
         relic_bonus_tables: items.relic_bonus_tables.clone(),
+        ascended_tables: std::collections::HashMap::new(),
         by_slot: items.by_slot.clone(),
         sets: items.sets.clone(),
     };
@@ -2283,6 +2388,7 @@ fn run_ledger_experiments(
             links: Vec::new(),
             base_attack_speed: 0.0,
             attack_speed_tag: None,
+            jitter: 0.0,
             reqs: [0; 4],
             set: None,
             armor: 0.0,
@@ -2515,6 +2621,7 @@ fn run_ledger_experiments(
             all_max: 0,
         },
         sheet_refs: gd_model::charsheet::sheet_refs(vocab),
+        roll_mode: gd_model::rolls::RollMode::Nominal,
     };
     ev2.build_index();
 
@@ -2714,6 +2821,7 @@ fn new_evaluator<'a>(
             all_max: 0,
         },
         sheet_refs: gd_model::charsheet::sheet_refs(vocab),
+        roll_mode: gd_model::rolls::RollMode::Nominal,
     };
     ev.build_index();
     ev
@@ -2796,6 +2904,226 @@ fn ledger(
     Ok(())
 }
 
+/// Import a Grim Dawn character save (`player.gdc`) into a build spec with
+/// the per-item roll seeds attached. The save stores record paths and the
+/// roll seeds, not the rolled values; seeds ride along so the M20 seed
+/// reconstruction can recover the exact rolls, and the spec evaluates at the
+/// nominal values (or under `--roll-mode min/max` envelopes) until then.
+fn import_save(
+    game_dir: &std::path::Path,
+    save_path: &std::path::Path,
+    output: Option<&std::path::Path>,
+) -> Result<()> {
+    let data = std::fs::read(save_path)
+        .with_context(|| format!("reading save {}", save_path.display()))?;
+    let character = gd_model::save::parse_save(&data)
+        .with_context(|| format!("parsing save {}", save_path.display()))?;
+
+    let LoadedModel { store, items, .. } = load_model(game_dir)?;
+    let fingerprint = store.provenance.fingerprint();
+
+    let spec = character_spec(
+        &character,
+        &items,
+        save_path,
+        &fingerprint,
+        &store.provenance.game_version,
+    )?;
+    let json = serde_json::to_string_pretty(&spec)?;
+    match output {
+        Some(path) => {
+            std::fs::write(path, &json)
+                .with_context(|| format!("writing spec {}", path.display()))?;
+            println!("imported {} -> {}", character.name, path.display());
+        }
+        None => println!("{json}"),
+    }
+    Ok(())
+}
+
+/// Build the spec JSON for a parsed character. Class ids come from the
+/// `tagSkillClassNameNNMM` string, mastery points from the `_classtraining`
+/// skill levels, attributes from the final physique/cunning/spirit values
+/// (base 50 each, 8 stat per point), skill points and devotion stars from
+/// the skill list, and gear from the 12 equipment slots plus the primary
+/// weapon pair, with every roll seed attached.
+fn character_spec(
+    character: &gd_model::save::SaveCharacter,
+    items: &gd_model::items::ItemDb,
+    save_path: &std::path::Path,
+    fingerprint: &str,
+    game_version: &str,
+) -> Result<serde_json::Value> {
+    // Class ids: the classInfo string encodes the two masteries as decimal
+    // digits, e.g. "tagSkillClassName0205" = classes 02 and 05.
+    let class_info = character.class_info.trim_start_matches("tagSkillClassName");
+    if class_info.len() != 4 {
+        bail!(
+            "cannot decode classInfo {:?} (expected tagSkillClassNameNNMM)",
+            character.class_info
+        );
+    }
+    let class_a = class_info[0..2]
+        .parse::<u8>()
+        .with_context(|| format!("bad class id in {:?}", character.class_info))?;
+    let class_b = class_info[2..4]
+        .parse::<u8>()
+        .with_context(|| format!("bad class id in {:?}", character.class_info))?;
+    if class_a == 0 || class_b == 0 || class_a == class_b {
+        bail!(
+            "classInfo {:?} does not name two distinct masteries",
+            character.class_info
+        );
+    }
+
+    let mut mastery = [0u16; 2];
+    let mut skills = serde_json::Map::new();
+    let mut devotion_stars: Vec<serde_json::Value> = Vec::new();
+    for skill in &character.skills {
+        if skill.level == 0 {
+            continue;
+        }
+        // Mastery points live on the class training records
+        // (`records/skills/playerclassNN/_classtraining_classNN.dbr`); the
+        // positional slot is the position of that class in the build.
+        if let Some(rest) = skill.name.strip_prefix("records/skills/playerclass")
+            && let Some(digits) = rest.split('/').next()
+            && let Ok(class_id) = digits.parse::<u8>()
+            && skill.name.contains("_classtraining_")
+        {
+            if class_id == class_a {
+                mastery[0] = skill
+                    .level
+                    .min(u32::from(gd_model::validation::MASTERY_CAP))
+                    as u16;
+            } else if class_id == class_b {
+                mastery[1] = skill
+                    .level
+                    .min(u32::from(gd_model::validation::MASTERY_CAP))
+                    as u16;
+            }
+            continue;
+        }
+        if skill.name.contains("/devotion/") {
+            devotion_stars.push(serde_json::Value::from(skill.name.clone()));
+        } else if !skill.name.is_empty() && !skill.name.starts_with("records/skills/default/") {
+            skills.insert(skill.name.clone(), serde_json::Value::from(skill.level));
+        }
+    }
+
+    // Attributes: the save stores final values; allocated points are
+    // (value - 50) / 8.
+    let attr = |v: f32| -> u16 { ((v - 50.0) / 8.0).round().max(0.0) as u16 };
+    let attributes = [
+        attr(character.physique),
+        attr(character.cunning),
+        attr(character.spirit),
+    ];
+
+    let mut gear = serde_json::Map::new();
+    for (slot, entry) in gd_model::save::SAVE_SLOT_ORDER
+        .iter()
+        .zip(character.equipment.iter())
+    {
+        if !entry.used || entry.item.base_name.is_empty() {
+            continue;
+        }
+        let choice = gear_choice(entry, items, slot)?;
+        gear.insert((*slot).to_string(), choice);
+    }
+    for (index, entry) in character.weapons1.iter().enumerate() {
+        if !entry.used || entry.item.base_name.is_empty() {
+            continue;
+        }
+        let slot = if index == 0 { "Main Hand" } else { "Off Hand" };
+        let choice = gear_choice(entry, items, slot)?;
+        gear.insert(slot.to_string(), choice);
+    }
+
+    // The save does not record which skill is the main attack, so the
+    // imported spec leaves `main_skill` unset; the user pins it (or the
+    // sheet comparison runs without a DPS number).
+    Ok(serde_json::json!({
+        "source": {
+            "import_save": save_path.display().to_string(),
+            "character": character.name,
+            "level": character.level,
+            "hardcore": character.hardcore,
+            "data_fingerprint": fingerprint,
+            "game_version": game_version,
+        },
+        "classes": [class_a, class_b],
+        "mastery": mastery,
+        "attributes": attributes,
+        "skills": skills,
+        "devotion_stars": devotion_stars,
+        "devotion_points_spent": character.devotion_points_unlocked.min(55),
+        "gear": gear,
+        "rolls": gear_rolls(character),
+    }))
+}
+
+fn gear_choice(
+    entry: &gd_model::save::SaveEquipmentSlot,
+    items: &gd_model::items::ItemDb,
+    _slot: &str,
+) -> Result<serde_json::Value> {
+    let item = &entry.item;
+    let mut choice = serde_json::Map::new();
+    let mut put = |key: &str, path: &str, db: &[gd_model::items::Item]| {
+        if path.is_empty() {
+            return;
+        }
+        if db.iter().any(|it| it.path == path) {
+            choice.insert(key.to_string(), serde_json::Value::from(path));
+        } else {
+            choice.insert(
+                key.to_string(),
+                serde_json::Value::from(format!("UNRESOLVED:{path}")),
+            );
+        }
+    };
+    put("item", &item.base_name, &items.items);
+    put("prefix", &item.prefix_name, &items.prefixes);
+    put("suffix", &item.suffix_name, &items.suffixes);
+    put("component", &item.component_name, &items.components);
+    put("augment", &item.augment_name, &items.augments);
+    if !item.relic_bonus.is_empty() {
+        put("relic_bonus", &item.relic_bonus, &items.relic_bonuses);
+    }
+    Ok(serde_json::Value::Object(choice))
+}
+
+/// Per-slot roll seeds: the save stores the item, component, and augment
+/// seeds of every equipped piece. These identify the exact roll instances for
+/// the M20 seed reconstruction; until then the spec evaluates at nominal.
+fn gear_rolls(character: &gd_model::save::SaveCharacter) -> serde_json::Value {
+    let mut rolls = serde_json::Map::new();
+    let mut add = |slot: &str, entry: &gd_model::save::SaveEquipmentSlot| {
+        if !entry.used || entry.item.base_name.is_empty() {
+            return;
+        }
+        rolls.insert(
+            slot.to_string(),
+            serde_json::json!({
+                "item_seed": entry.item.seed,
+                "component_seed": entry.item.component_seed,
+                "augment_seed": entry.item.augment_seed,
+            }),
+        );
+    };
+    for (slot, entry) in gd_model::save::SAVE_SLOT_ORDER
+        .iter()
+        .zip(character.equipment.iter())
+    {
+        add(slot, entry);
+    }
+    for (index, entry) in character.weapons1.iter().enumerate() {
+        add(if index == 0 { "Main Hand" } else { "Off Hand" }, entry);
+    }
+    serde_json::Value::Object(rolls)
+}
+
 /// Reproduce the user's validation character:
 /// Level 100 Demolitionist (02) + Arcanist (05), both masteries maxed,
 /// no skills, no devotions, no attributes, no gear.
@@ -2866,6 +3194,7 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
             all_max: 0,
         },
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+        roll_mode: gd_model::rolls::RollMode::Nominal,
     };
     evaluator.build_index();
     let enemy = [0.0; gd_model::damage::N_TYPES];
@@ -2973,6 +3302,7 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
             all_max: 0,
         },
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+        roll_mode: gd_model::rolls::RollMode::Nominal,
     };
     evaluator.build_index();
     let main_skill = build

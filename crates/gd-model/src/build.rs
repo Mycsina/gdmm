@@ -154,6 +154,10 @@ pub struct Evaluator<'a> {
     pub refs: StatRefs,
     /// Precomputed sheet indices.
     pub sheet_refs: charsheet::SheetRefs,
+    /// How item stats are read out of their roll ranges during folding.
+    /// Affixes, addons, sets, and skill/attribute stats carry jitter 0 and are
+    /// unaffected by the mode.
+    pub roll_mode: crate::rolls::RollMode,
 }
 
 /// Charge skills (engine constants, not in the dbr): the game normalizes
@@ -171,8 +175,10 @@ impl<'a> Evaluator<'a> {
     /// Fold stats attached to one equipped slot. `defensiveBonusProtection`
     /// is local armor and therefore uses the same region weighting as the
     /// base armor piece (belt applies to every region); all other stats retain
-    /// their ordinary global semantics.
-    pub fn fold_slot_stats(&self, base: &mut [f32], stats: &[SparseStat], slot: Slot) {
+    /// their ordinary global semantics. `jitter` is the stat source's
+    /// `lootRandomizerJitter` percent; the evaluator's roll mode maps each
+    /// value into the source's roll range.
+    pub fn fold_slot_stats(&self, base: &mut [f32], stats: &[SparseStat], slot: Slot, jitter: f32) {
         let bonus_armor = self.vocab.get("defensiveBonusProtection");
         let armor = self.vocab.get("defensiveProtection");
         let dbg = crate::build::dbg_enabled();
@@ -183,6 +189,7 @@ impl<'a> Evaluator<'a> {
             "characterSpellCastSpeedModifier",
         ];
         for &(idx, value) in stats {
+            let value = self.roll_mode.apply(value, jitter, None);
             if dbg && value.abs() > 0.0 && spd_names.contains(&self.vocab.name(idx)) {
                 println!(
                     "DEBUG spd write slot {:?} {} += {}",
@@ -918,7 +925,7 @@ impl<'a> Evaluator<'a> {
                 .get(path)
                 .and_then(|&id| self.items.items.get(id as usize))
             {
-                self.fold_slot_stats(base, &item.stats, *slot);
+                self.fold_slot_stats(base, &item.stats, *slot, item.jitter);
                 if crate::build::dbg_enabled() {
                     let life: f32 = item
                         .stats
@@ -939,25 +946,31 @@ impl<'a> Evaluator<'a> {
                         .by_path
                         .get(path)
                         .and_then(|&id| self.items.items.get(id as usize))
-                    // Only Magical/Rare items roll affixes; Epics and
-                    // Legendaries are fixed and carry none.
+                    // Only Common/Magical/Rare items roll affixes (a common
+                    // base with affixes is the game's "magic" item); Epics
+                    // and Legendaries are fixed and carry none.
                     && matches!(
                         item.classification,
-                        crate::items::Classification::Magical | crate::items::Classification::Rare
+                        crate::items::Classification::Common
+                            | crate::items::Classification::Magical
+                            | crate::items::Classification::Rare
                     )
                 {
-                    self.fold_slot_stats(base, &affix.stats, *slot);
+                    // Affix stats roll: LootRandomizer records carry the
+                    // `lootRandomizerJitter` percent that defines the
+                    // tooltip roll range.
+                    self.fold_slot_stats(base, &affix.stats, *slot, affix.jitter);
                 }
             }
             if let Some(apath) = build.gear.augment.get(slot)
                 && let Some(aug) = self.items.augments.iter().find(|a| a.path == *apath)
             {
-                self.fold_slot_stats(base, &aug.stats, *slot);
+                self.fold_slot_stats(base, &aug.stats, *slot, 0.0);
             }
             if let Some(cpath) = build.gear.component.get(slot)
                 && let Some(comp) = self.items.components.iter().find(|c| c.path == *cpath)
             {
-                self.fold_slot_stats(base, &comp.stats, *slot);
+                self.fold_slot_stats(base, &comp.stats, *slot, 0.0);
             }
         }
         if let Some(path) = build.gear.relic_bonus.as_deref()
@@ -967,7 +980,7 @@ impl<'a> Evaluator<'a> {
                 .iter()
                 .find(|candidate| candidate.path == path)
         {
-            self.fold_slot_stats(base, &bonus.stats, Slot::Relic);
+            self.fold_slot_stats(base, &bonus.stats, Slot::Relic, bonus.jitter);
         }
     }
 
@@ -2624,6 +2637,7 @@ mod tests {
             relic_bonuses: Vec::new(),
             relic_bonus_tables: HashMap::new(),
             by_slot: std::array::from_fn(|_| Vec::new()),
+            ascended_tables: HashMap::new(),
             sets: HashMap::new(),
         }
     }
@@ -2648,6 +2662,7 @@ mod tests {
             links: Vec::new(),
             base_attack_speed: 0.0,
             attack_speed_tag: None,
+            jitter: 0.0,
             reqs: [0; 4],
             set: None,
             armor: 0.0,
@@ -2677,6 +2692,7 @@ mod tests {
             item_sets: HashMap::new(),
             refs: StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
+            roll_mode: crate::rolls::RollMode::Nominal,
         };
         ev.build_index();
         ev
@@ -2688,6 +2704,77 @@ mod tests {
             name: "Test".to_string(),
             mastery: empty_skill(),
             skills: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn roll_modes_scale_affix_stats_into_the_jitter_range() {
+        let mut vocab = StatVocab::new();
+        let life = vocab.intern("characterLife");
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let mut base = item("magic-ring", Slot::Ring1, Vec::new());
+        base.classification = Classification::Magical;
+        let mut affix = item("pref", Slot::Ring1, Vec::new());
+        affix.stats = vec![(life, 400.0)];
+        affix.jitter = 25.0;
+        let mut items = empty_items();
+        items.items = vec![base];
+        items.by_path.insert("magic-ring".to_string(), 0);
+        items.prefixes = vec![affix];
+
+        let ev = |mode| {
+            let mut ev = evaluator(&trees, &vocab, &sets, &items);
+            ev.roll_mode = mode;
+            ev
+        };
+        let fold = |ev: &Evaluator| {
+            let mut build = Build::default();
+            build
+                .gear
+                .items
+                .insert(Slot::Ring1, "magic-ring".to_string());
+            build.gear.prefix.insert(Slot::Ring1, "pref".to_string());
+            let mut base = vec![0.0; vocab.len()];
+            ev.fold_gear(&mut base, &build);
+            base[life as usize]
+        };
+
+        let min = fold(&ev(crate::rolls::RollMode::Min));
+        let nominal = fold(&ev(crate::rolls::RollMode::Nominal));
+        let max = fold(&ev(crate::rolls::RollMode::Max));
+        let imported = fold(&ev(crate::rolls::RollMode::Imported));
+        assert!(min < nominal && nominal < max, "{min} < {nominal} < {max}");
+        assert_eq!(min, 300.0, "400 * (1 - 25%)");
+        assert_eq!(nominal, 400.0);
+        assert_eq!(max, 500.0, "400 * (1 + 25%)");
+        assert_eq!(
+            imported, nominal,
+            "imported values await seed reconstruction"
+        );
+        // The conservative percentile sits between min and nominal below 50%.
+        let conservative = fold(&ev(crate::rolls::RollMode::ConservativePercentile(0.25)));
+        assert!(min < conservative && conservative < nominal);
+        // A base item with no jitter is untouched by every mode.
+        let mut items = empty_items();
+        items.items = vec![item("plain-ring", Slot::Ring1, Vec::new())];
+        items.by_path.insert("plain-ring".to_string(), 0);
+        for mode in [
+            crate::rolls::RollMode::Min,
+            crate::rolls::RollMode::Nominal,
+            crate::rolls::RollMode::Max,
+            crate::rolls::RollMode::ConservativePercentile(0.25),
+        ] {
+            let mut ev = evaluator(&trees, &vocab, &sets, &items);
+            ev.roll_mode = mode;
+            let mut build = Build::default();
+            build
+                .gear
+                .items
+                .insert(Slot::Ring1, "plain-ring".to_string());
+            let mut base = vec![0.0; vocab.len()];
+            ev.fold_gear(&mut base, &build);
+            assert_eq!(base[life as usize], 0.0, "{mode:?}");
         }
     }
 
@@ -2848,15 +2935,15 @@ mod tests {
         let stats = vec![(bonus, 100.0)];
 
         let mut head = vec![0.0; vocab.len()];
-        ev.fold_slot_stats(&mut head, &stats, Slot::Head);
+        ev.fold_slot_stats(&mut head, &stats, Slot::Head, 0.0);
         assert!((head[armor as usize] - 15.0).abs() < 1e-5);
 
         let mut belt = vec![0.0; vocab.len()];
-        ev.fold_slot_stats(&mut belt, &stats, Slot::Waist);
+        ev.fold_slot_stats(&mut belt, &stats, Slot::Waist, 0.0);
         assert_eq!(belt[armor as usize], 100.0);
 
         let mut amulet = vec![0.0; vocab.len()];
-        ev.fold_slot_stats(&mut amulet, &stats, Slot::Amulet);
+        ev.fold_slot_stats(&mut amulet, &stats, Slot::Amulet, 0.0);
         assert_eq!(amulet[armor as usize], 0.0);
     }
 
@@ -3881,7 +3968,7 @@ mod tests {
             .items
             .insert(Slot::Head, "toggle-helm".to_string());
 
-        let mut base = vec![0.0; vocab.len()];
+        let base = vec![0.0; vocab.len()];
         // Gear +1 raises the toggle to effective level 2 (200); the on-hit
         // skill contributes 50 at level 1; the passive reserves nothing.
         assert!((ev.toggle_reserved(&build, &base) - 250.0).abs() < 1e-6);
@@ -4338,6 +4425,7 @@ mod tests {
             item_sets: HashMap::new(),
             refs: StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
+            roll_mode: crate::rolls::RollMode::Nominal,
         };
         ev.build_index();
 

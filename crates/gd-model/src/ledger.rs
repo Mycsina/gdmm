@@ -152,7 +152,7 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
         if let Some(path) = build.gear.augment.get(slot).cloned()
             && let Some(aug) = ev.items.augments.iter().find(|a| a.path == path)
         {
-            ev.fold_slot_stats(&mut sink, &aug.stats, *slot);
+            ev.fold_slot_stats(&mut sink, &aug.stats, *slot, 0.0);
             let name = format!("gear {} augment {}", slot.name(), path);
             push(&mut out, &mut sink, name);
             sink.fill(0.0);
@@ -160,7 +160,7 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
         if let Some(path) = build.gear.component.get(slot).cloned()
             && let Some(comp) = ev.items.components.iter().find(|c| c.path == path)
         {
-            ev.fold_slot_stats(&mut sink, &comp.stats, *slot);
+            ev.fold_slot_stats(&mut sink, &comp.stats, *slot, 0.0);
             let name = format!("gear {} component {}", slot.name(), path);
             push(&mut out, &mut sink, name);
             sink.fill(0.0);
@@ -1475,6 +1475,7 @@ mod tests {
             links: Vec::new(),
             base_attack_speed: 0.0,
             attack_speed_tag: None,
+            jitter: 0.0,
             reqs: [0; 4],
             set: None,
             armor: 0.0,
@@ -1501,6 +1502,7 @@ mod tests {
             item_sets: std::collections::HashMap::new(),
             refs: crate::build::StatRefs::default(),
             sheet_refs: crate::charsheet::sheet_refs(vocab),
+            roll_mode: crate::rolls::RollMode::Nominal,
         };
         ev.build_index();
         ev
@@ -1567,6 +1569,7 @@ mod tests {
             suffixes: Vec::new(),
             relic_bonuses: Vec::new(),
             relic_bonus_tables: std::collections::HashMap::new(),
+            ascended_tables: std::collections::HashMap::new(),
             by_slot: std::array::from_fn(|_| Vec::new()),
             sets: std::collections::HashMap::new(),
         };
@@ -1922,6 +1925,7 @@ mod tests {
             item_sets: std::collections::HashMap::new(),
             refs: crate::build::StatRefs::default(),
             sheet_refs: crate::charsheet::sheet_refs(&vocab),
+            roll_mode: crate::rolls::RollMode::Nominal,
         };
         ev.build_index();
         let mut reports = Vec::new();
