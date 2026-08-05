@@ -124,6 +124,16 @@ enum Command {
         #[arg(long)]
         experiments: bool,
     },
+    /// Answer `why is <stat> <value>?` for one folded stat of a build spec:
+    /// every source (character base, gear piece + affix, set tier, skill at
+    /// its effective level, mastery bar, devotion star) with its exact
+    /// contribution, summing to the folded value (M12 provenance).
+    Why {
+        /// Path to a JSON build spec (see --help/README).
+        spec: PathBuf,
+        /// Stat field name, e.g. `offensiveFireModifier`.
+        stat: String,
+    },
     /// Predict per-hit damage and DPS for a skill at each level (no gear).
     Tooltip {
         /// First mastery id (1-10) or name.
@@ -705,6 +715,7 @@ fn main() -> Result<()> {
             diff,
             experiments,
         } => ledger(&game_dir, &spec, diff.as_deref(), experiments)?,
+        Command::Why { spec, stat } => why_stat(&game_dir, &spec, &stat)?,
         Command::Rerank { spec, roll_mode } => {
             evaluate_spec_file(&game_dir, &spec, parse_roll_mode(Some(&roll_mode))?)?
         }
@@ -1335,6 +1346,8 @@ fn bench_full_scale(
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        hash_values: std::collections::HashMap::new(),
+        cache: Default::default(),
     };
     ev.build_index();
     println!(
@@ -1388,6 +1401,18 @@ fn render_report(report: &gd_model::bench::BenchReport) -> String {
         report.total_evals,
         report.cache_hits,
     ));
+    if let Some(stats) = &report.cache_breakdown {
+        out.push_str(&format!(
+            "cache: fold {}h/{}r, score {}h/{}r, ledger {}h/{}r, evicted {}\n",
+            stats.fold_hits,
+            stats.fold_requests,
+            stats.score_hits,
+            stats.score_requests,
+            stats.ledger_hits,
+            stats.ledger_requests,
+            stats.evictions,
+        ));
+    }
     out.push_str("  t    best      mean      sd        min       max       gap      evals/s\n");
     for tp in &report.timepoints {
         let gap = tp
@@ -1663,6 +1688,8 @@ fn search(
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode,
+        hash_values: std::collections::HashMap::new(),
+        cache: Default::default(),
     };
     evaluator.build_index();
     let mut engine = SearchEngine::new(evaluator, cfg);
@@ -1877,6 +1904,7 @@ fn search(
         let out = gd_model::search::EvalOutcome {
             result: result.clone(),
             ensemble: ensemble.clone(),
+            hash: None,
         };
         let report = engine.constraint_report(&out);
         let effective: Vec<String> = gd_model::charsheet::CONSTRAINT_RESISTS
@@ -2202,6 +2230,8 @@ fn tooltip(
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        hash_values: std::collections::HashMap::new(),
+        cache: Default::default(),
     };
     ev.build_index();
     let char_cfg = CharConfig::from_allocations(100, [0; 3], [50, 50]);
@@ -2377,6 +2407,8 @@ fn evaluate_spec_file(
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode,
+        hash_values: std::collections::HashMap::new(),
+        cache: Default::default(),
     };
     ev.build_index();
     let res = ev.evaluate_target(&build, main_skill.as_deref(), &target, &char_cfg);
@@ -3556,6 +3588,8 @@ fn run_ledger_experiments(
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        hash_values: std::collections::HashMap::new(),
+        cache: Default::default(),
     };
     ev2.build_index();
 
@@ -3722,6 +3756,8 @@ pub(crate) fn new_evaluator<'a>(
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        hash_values: std::collections::HashMap::new(),
+        cache: Default::default(),
     };
     ev.build_index();
     ev
@@ -3801,6 +3837,27 @@ fn ledger(
     if experiments {
         run_ledger_experiments(&items, &mut vocab, &trees, &devotions)?;
     }
+    Ok(())
+}
+
+/// Answer `why is <stat> <value>?` for one folded stat of a build spec:
+/// the per-source contributions from `gd_model::ledger::stat_provenance`,
+/// rendered so the sources sum to the folded value.
+fn why_stat(game_dir: &std::path::Path, spec_path: &std::path::Path, stat: &str) -> Result<()> {
+    let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
+        .with_context(|| format!("bad build spec {}", spec_path.display()))?;
+    let LoadedModel {
+        store,
+        mut vocab,
+        mut trees,
+        items,
+        devotions,
+    } = load_model(game_dir)?;
+    let (build, _main_skill, _target, char_cfg) =
+        parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
+    let ev = new_evaluator(&trees, &items, &vocab, &devotions);
+    let provenance = gd_model::ledger::stat_provenance(&ev, &build, &char_cfg, stat);
+    print!("{}", gd_model::ledger::render_stat_provenance(&provenance));
     Ok(())
 }
 
@@ -4301,6 +4358,8 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        hash_values: std::collections::HashMap::new(),
+        cache: Default::default(),
     };
     evaluator.build_index();
     let enemy = [0.0; gd_model::damage::N_TYPES];
@@ -4375,6 +4434,8 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        hash_values: std::collections::HashMap::new(),
+        cache: Default::default(),
     };
     evaluator.build_index();
     let main_skill = build
@@ -4610,6 +4671,8 @@ mod tests {
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
             devotion_names: &devotions.names,
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
         };
         evaluator.build_index();
         let constraints = gd_model::quality::BuildConstraints::ultimate();

@@ -1,6 +1,7 @@
 //! A build: skills + devotions + gear, and its evaluation.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 // Debug-flag fast path: `std::env::var` per call is getenv + allocation,
 // and a `LazyLock`/`Once`-based variant deadlocked the rayon pool (std
@@ -206,6 +207,14 @@ pub struct Evaluator<'a> {
     /// Affixes, addons, sets, and skill/attribute stats carry jitter 0 and are
     /// unaffected by the mode.
     pub roll_mode: crate::rolls::RollMode,
+    /// Memoized SplitMix64 values of every model path (skills, items,
+    /// affixes, addons, devotions): the M12 canonical hashes read these
+    /// instead of re-hashing path strings per evaluation.
+    pub hash_values: HashMap<String, u64>,
+    /// M12 search-side evaluation cache (folded bases, fast-path scores,
+    /// damage ledgers). Shared by every rayon worker of a search; the
+    /// exhaustive solver constructs a disabled cache.
+    pub cache: crate::cache::EvalCache,
 }
 
 /// Charge skills (engine constants, not in the dbr): the game normalizes
@@ -287,6 +296,51 @@ impl<'a> Evaluator<'a> {
             }
         }
         self.item_sets = item_sets;
+        // Memoize the M12 canonical path values over every path a build can
+        // reference, so the search hot path never re-hashes strings.
+        let mut values: HashMap<String, u64> = HashMap::new();
+        let mut put = |path: &str| {
+            values
+                .entry(path.to_string())
+                .or_insert_with(|| crate::hashes::path_value(path));
+        };
+        for t in self.trees {
+            put(&t.mastery.path);
+            for s in &t.skills {
+                put(&s.path);
+                for m in &s.modifiers {
+                    put(m);
+                }
+                for (_, link) in &s.links {
+                    put(link);
+                }
+                if let Some(p) = &s.sub_skill {
+                    put(p);
+                }
+                if let Some(p) = &s.granted_attack {
+                    put(p);
+                }
+            }
+        }
+        for item in self
+            .items
+            .items
+            .iter()
+            .chain(self.items.prefixes.iter())
+            .chain(self.items.suffixes.iter())
+            .chain(self.items.augments.iter())
+            .chain(self.items.components.iter())
+            .chain(self.items.relic_bonuses.iter())
+        {
+            put(&item.path);
+        }
+        for c in self.constellations.keys() {
+            put(c);
+        }
+        for star in self.star_stats.keys() {
+            put(star);
+        }
+        self.hash_values = values;
         let i = |name: &str| self.vocab.get(name).unwrap_or(u16::MAX);
         let mut refs = StatRefs {
             flat: [0; N_TYPES],
@@ -433,6 +487,53 @@ impl<'a> Evaluator<'a> {
         }
         self.refs = refs;
         self.sheet_refs = charsheet::sheet_refs(self.vocab);
+    }
+
+    /// Canonical whole-build signature (see [`crate::hashes`]); the value
+    /// table memoizes the path hashes so the search hot path pays only map
+    /// lookups.
+    pub fn build_signature(&self, build: &Build) -> crate::hashes::BuildSig {
+        crate::hashes::build_signature_with(Some(&self.hash_values), build)
+    }
+
+    /// Canonical whole-build hash: `mix(signature(build))`.
+    pub fn build_hash(&self, build: &Build) -> u64 {
+        let sig = self.build_signature(build);
+        crate::hashes::mix_components(&sig.components)
+    }
+
+    /// The canonical signature and hash in one pass (the cache key needs
+    /// both).
+    pub fn build_sig_and_hash(&self, build: &Build) -> (crate::hashes::BuildSig, u64) {
+        let sig = self.build_signature(build);
+        let h = crate::hashes::mix_components(&sig.components);
+        (sig, h)
+    }
+
+    /// The canonical hash of a main-skill path (0 = no main skill).
+    pub fn main_skill_hash(&self, main_skill: Option<&str>) -> u64 {
+        main_skill
+            .map(|p| crate::hashes::path_value_with(Some(&self.hash_values), p))
+            .unwrap_or(0)
+    }
+
+    /// The canonical hash of a character config (the fold cache keys on it
+    /// because `evaluate_targets` reads the caller-supplied config).
+    pub fn cfg_hash(&self, cfg: &charsheet::CharConfig) -> u64 {
+        let mut h = 0u64;
+        for &v in [
+            cfg.level as f32,
+            cfg.physique,
+            cfg.cunning,
+            cfg.spirit,
+            cfg.mastery[0],
+            cfg.mastery[1],
+        ]
+        .iter()
+        {
+            h = crate::hashes::combine(h, v.to_bits() as u64);
+        }
+        h
     }
 }
 
@@ -1215,6 +1316,10 @@ impl<'a> Evaluator<'a> {
     /// The fast beam-search path feeds a pre-folded `base` (which does not
     /// include set bonuses), so it also excludes set conversions here to keep
     /// the two consistent.
+    ///
+    /// Results are served from the M12 score cache when the identical
+    /// (build, target, base, combat) combination was scored before; the
+    /// stored base is compared exactly before a hit is served.
     pub fn score_target(
         &self,
         base: &[f32],
@@ -1222,13 +1327,35 @@ impl<'a> Evaluator<'a> {
         target: &TargetProfile,
         combat_stats: &[SparseStat],
     ) -> BuildResult {
-        let mut scratch = Vec::new();
-        self.score_target_inner(base, build, target, combat_stats, false, &mut scratch)
+        if !self.cache.is_enabled() {
+            let mut scratch = Vec::new();
+            return self.score_target_inner(base, build, target, combat_stats, false, &mut scratch);
+        }
+        let (sig, build_hash) = self.build_sig_and_hash(build);
+        let key = crate::cache::ScoreKey {
+            build: build_hash,
+            combat: crate::hashes::hash_sparse(1, combat_stats),
+            target: crate::hashes::hash_target(target),
+            flag: false,
+        };
+        let results = self.cache.score_get_or(&key, base, &sig, combat_stats, || {
+            let mut scratch = Vec::new();
+            Arc::new(vec![self.score_target_inner(
+                base,
+                build,
+                target,
+                combat_stats,
+                false,
+                &mut scratch,
+            )])
+        });
+        results[0].clone()
     }
 
     /// Fast score for a base that already has exact set stat tiers folded.
     /// Unlike [`score_target`](Self::score_target), this also applies the
-    /// equipped set's current conversion tier.
+    /// equipped set's current conversion tier. Results are served from the
+    /// M12 score cache exactly like [`score_target`](Self::score_target).
     pub fn score_target_with_sets(
         &self,
         base: &[f32],
@@ -1237,13 +1364,34 @@ impl<'a> Evaluator<'a> {
         combat_stats: &[SparseStat],
         skill_scratch: &mut Vec<f32>,
     ) -> BuildResult {
-        self.score_target_inner(base, build, target, combat_stats, true, skill_scratch)
+        if !self.cache.is_enabled() {
+            return self.score_target_inner(base, build, target, combat_stats, true, skill_scratch);
+        }
+        let (sig, build_hash) = self.build_sig_and_hash(build);
+        let key = crate::cache::ScoreKey {
+            build: build_hash,
+            combat: crate::hashes::hash_sparse(1, combat_stats),
+            target: crate::hashes::hash_target(target),
+            flag: true,
+        };
+        let results = self.cache.score_get_or(&key, base, &sig, combat_stats, || {
+            Arc::new(vec![self.score_target_inner(
+                base,
+                build,
+                target,
+                combat_stats,
+                true,
+                skill_scratch,
+            )])
+        });
+        results[0].clone()
     }
 
     /// Fast multi-target score: a pre-folded base with exact set stat tiers
     /// folded, one result per target. All targets share the single scratch
     /// buffer (each call rebuilds its overlay). Used by the gear beam when an
-    /// ensemble objective is configured.
+    /// ensemble objective is configured. Results are served from the M12
+    /// score cache exactly like [`score_target`](Self::score_target).
     pub fn score_targets_with_sets(
         &self,
         base: &[f32],
@@ -1252,16 +1400,36 @@ impl<'a> Evaluator<'a> {
         combat_stats: &[SparseStat],
         skill_scratch: &mut Vec<f32>,
     ) -> Vec<BuildResult> {
-        targets
-            .iter()
-            .map(|t| self.score_target_inner(base, build, t, combat_stats, true, skill_scratch))
-            .collect()
+        if !self.cache.is_enabled() {
+            return targets
+                .iter()
+                .map(|t| self.score_target_inner(base, build, t, combat_stats, true, skill_scratch))
+                .collect();
+        }
+        let (sig, build_hash) = self.build_sig_and_hash(build);
+        let key = crate::cache::ScoreKey {
+            build: build_hash,
+            combat: crate::hashes::hash_sparse(1, combat_stats),
+            target: crate::hashes::hash_targets(targets),
+            flag: true,
+        };
+        let results = self.cache.score_get_or(&key, base, &sig, combat_stats, || {
+            Arc::new(
+                targets
+                    .iter()
+                    .map(|t| {
+                        self.score_target_inner(base, build, t, combat_stats, true, skill_scratch)
+                    })
+                    .collect(),
+            )
+        });
+        (*results).clone()
     }
 
     /// Apply the equipped-weapon ratio to the displayed attack-speed percent.
     /// Called after the DPS pipeline so the rate/APS math keeps the unarmed
     /// (factor-free) value.
-    fn apply_attack_speed_display(&self, sheet: &mut Sheet, build: &Build) {
+    pub(crate) fn apply_attack_speed_display(&self, sheet: &mut Sheet, build: &Build) {
         let weapon = |slot: Slot| {
             build
                 .gear
@@ -1424,7 +1592,37 @@ impl<'a> Evaluator<'a> {
     /// DPS passes, not eight full folds. Results are in `targets` order; the
     /// sheet/energy fields are target-independent and identical in every
     /// result.
+    ///
+    /// Results are served from the M12 fold cache when the identical
+    /// (build, main skill, target list, character config) was evaluated
+    /// before; the canonical build signature is compared exactly before a
+    /// hit is served.
     pub fn evaluate_targets(
+        &self,
+        build: &Build,
+        main_skill: Option<&str>,
+        targets: &[TargetProfile],
+        cfg: &CharConfig,
+    ) -> Vec<BuildResult> {
+        if !self.cache.is_enabled() {
+            return self.evaluate_targets_fold(build, main_skill, targets, cfg);
+        }
+        let (sig, build_hash) = self.build_sig_and_hash(build);
+        let key = crate::cache::FoldKey {
+            build: build_hash,
+            main_skill: self.main_skill_hash(main_skill),
+            target: crate::hashes::hash_targets(targets),
+            cfg: self.cfg_hash(cfg),
+        };
+        let results = self.cache.fold_get_or(&key, &sig, || {
+            Arc::new(self.evaluate_targets_fold(build, main_skill, targets, cfg))
+        });
+        (*results).clone()
+    }
+
+    /// The uncached body of [`evaluate_targets`](Self::evaluate_targets):
+    /// the single stat fold plus one DPS pass per target profile.
+    fn evaluate_targets_fold(
         &self,
         build: &Build,
         main_skill: Option<&str>,
@@ -1569,7 +1767,7 @@ impl<'a> Evaluator<'a> {
     /// crit roll, and the target's armor/absorption (never the player's sheet
     /// armor) for physical mitigation.
     #[allow(clippy::needless_range_loop)]
-    fn main_skill_dps(
+    pub(crate) fn main_skill_dps(
         &self,
         base: &[f32],
         _sheet: &Sheet,
@@ -3902,6 +4100,8 @@ mod tests {
             refs: StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
             roll_mode: crate::rolls::RollMode::Nominal,
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
         };
         ev.build_index();
         ev
@@ -5742,6 +5942,8 @@ mod tests {
             refs: StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
             roll_mode: crate::rolls::RollMode::Nominal,
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
         };
         ev.build_index();
 

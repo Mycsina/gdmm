@@ -1385,6 +1385,8 @@ mod tests {
             sheet_refs: charsheet::sheet_refs(vocab),
             devotion_names: Box::leak(Box::new(HashMap::<String, String>::new())),
             roll_mode: crate::rolls::RollMode::Nominal,
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
         };
         ev.build_index();
         ev

@@ -7,6 +7,94 @@ returned build stayed equivalent.
 
 
 
+## 2026-08-05 — M12: incremental evaluation, caching, contribution provenance (performance)
+
+Performance-only milestone: no evaluator, feasible-set, or ranking semantics
+changed. Equivalence is proven three ways: (1) the metamorphic test — 1000
+random single-slot mutations evaluated incrementally equal the full-path
+evaluation within f32 tolerance on the installed data; (2) every bench
+instance's known optimum and gap is byte-identical to the M9 table; (3) the
+acceptance fixture still evaluates with ledger residual 0.000000.
+
+**Cache architecture.** `gd_model::hashes` provides the canonical build
+identity: a full `BuildId` over ordered fields, subsystem hashes
+(attributes/skills/gear/devotions), and a Zobrist-style gear hash (XOR of
+per-slot tagged path values, incrementally updatable per slot — M10's
+`DevotionHasher` scheme; gear search in M13 can reuse it). Every hash carries
+an exact canonical signature that is compared on hash match (the M10
+transposition-table pattern): a collision can only cost a missed reuse, never
+a wrong result.
+
+`gd_model::cache::EvalCache` (inside the `Evaluator`, shared by every rayon
+worker) holds three bounded caches with FIFO eviction (fold 4096, score 8192,
+ledger 2048):
+
+- **fold cache**: whole-build evaluations (`evaluate_targets`) keyed by
+  (build hash, main skill, target list, character config), signature-verified.
+  A hit skips the entire stat fold and DPS pipeline.
+- **score cache**: fast-path scores over caller-pre-folded bases (the
+  allocator's `base_const + skill fold`, the gear beam's per-slot scratch)
+  keyed by build hash, with the exact base stored and compared on match —
+  so a same-build/different-base request (the gear beam trim vs scan) misses
+  correctly.
+- **ledger cache**: M4 damage ledgers keyed by (build, main skill, target,
+  set-conversion flag), signature- and combat-verified
+  (`ledger::build_ledger_cached`).
+- The search's constraint reports (quality.rs) are memoized per build hash.
+
+The harness counters keep M9's semantics (every request counted) and add
+`cache_hits` (requests served without recomputation). The exhaustive solver
+uses a disabled cache (its candidates never repeat).
+
+**Dirty-flag evaluation.** `gd_model::delta::BuildDelta` decomposes the fold
+into character / gear+sets / skills / devotions slices with per-slice dirty
+flags and recompute counters (`ticks`). Changing boots recomputes the gear
+slice only: the skill-bonus map (every gear-granted +skill level incl. set
+tiers) is re-derived per gear change and the skill slice stays clean when it
+is unchanged — skill legality, devotion affinity, and the base skill-rank
+arrays are never re-derived. `fold()` recombines the slices in the full
+path's order, agreeing with `fold_build_base` within a few ULPs per index.
+
+**Provenance.** `ledger::stat_provenance` folds every build input in
+isolation (`fold_sources`) and collects each contributing source per stat;
+`gdmm why <spec> <stat>` renders `why is offensiveFireModifier = 971?` with
+per-source values summing to the folded total (the B milestone consumes
+this).
+
+**Benchmark (30 seeds x {1,10}s; 2026-08-05, this machine; before = M9 at the
+same commit, after = M12):**
+
+| instance | evals/s before 1s | after 1s | before 10s | after 10s | cache hits (10s jobs) | gap unchanged |
+|---|---|---|---|---|---|---|
+| restricted-r1-skills | 322,916 | 1,077,258 | 615,829 | 1,226,852 | 36.1M | 0.00% |
+| restricted-r2-gear | 123,299 | 563,395 | 173,244 | 605,466 | 47.5M | 0.00% |
+| restricted-r3-devotions | 291,539 | 704,352 | 454,605 | 799,348 | 23.5M | 2.12% |
+| restricted-r4-full | 125,747 | 418,501 | 169,988 | 539,844 | 34.5M | 0.00% |
+| restricted-r5-exclusive | 295,748 | 1,056,460 | 530,840 | 1,235,298 | 36.5M | 0.00% |
+| restricted-r6-castspeed | 315,009 | 994,554 | 557,971 | 1,219,500 | 35.3M | 0.00% |
+| restricted-r7-conversion | 112,336 | 546,430 | 152,817 | 635,768 | 41.0M | 0.00% |
+| restricted-r8-requirements | 183,665 | 752,742 | 255,988 | 892,522 | 38.6M | 0.69% |
+| archetype-aar | 329,026 | 777,964 | 665,888 | 962,685 | 24.0M | 3.41% |
+| archetype-wps | 304,095 | 673,909 | 471,080 | 841,749 | 21.7M | 0.00% |
+| archetype-dot | 323,889 | 855,354 | 549,568 | 1,008,193 | 27.8M | 0.00% |
+| archetype-retaliation | 323,493 | 999,587 | 570,348 | 1,193,466 | 35.6M | 0.00% |
+| archetype-shapeshift | 324,041 | 1,041,608 | 626,507 | 1,200,122 | 34.3M | 0.00% |
+
+evals/s is the M9 request-throughput metric (requests per second of wall
+time): the same deadline now completes 1.5-4.4x the restarts. Hit sources:
+the allocator re-ranks the move it just applied (and `sort_and_trim`
+re-scores every beam state), the devotion growing beam evaluates each
+candidate twice, and the gear beam re-scores its survivors with exact set
+tiers (the trim). The per-eval overhead is the canonical hash (~1-2% of a
+real-data eval; the synthetic instances' tiny evals still net +90-360%).
+
+**Open items**: the gear beam's trim uses the cache as-is (its scan adjusts
+main-line skill ranks but its trim does not — pre-existing behavior, now
+exactly verified rather than silently equal); ALNS (M13) can consume the
+score cache and the incremental gear hash directly; the full-scale instance's
+60s time-quality curve was not re-measured (short smoke runs only).
+
+
 ## 2026-08-05 — M9: search benchmark harness + exact small-instance solver (measurement baseline)
 
 New `gdmm bench` command (M9) measures the current pipeline on a library of

@@ -10,6 +10,8 @@
 //! must reconcile exactly with `Evaluator::evaluate_target` — a nonzero
 //! residual is an error, never a fudge factor.
 
+use std::sync::Arc;
+
 use crate::build::{Build, Evaluator};
 use crate::charsheet::CharConfig;
 #[cfg(test)]
@@ -290,6 +292,105 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
     }
 
     out
+}
+
+/// The provenance of one folded stat: every source that contributes to it,
+/// with each source's exact contribution. The B milestone renders
+/// `why is fire% 214%` answers from this.
+#[derive(Debug, Clone)]
+pub struct StatProvenance {
+    /// The stat field name.
+    pub stat: String,
+    /// The stat's total in the full fold.
+    pub total: f32,
+    /// (source label, contribution) per contributing fold source.
+    pub sources: Vec<(String, f32)>,
+}
+
+/// Why a folded stat has its value: fold every build input in isolation
+/// ([`fold_sources`]) and collect the sources contributing to the named
+/// stat. The contributions sum to the stat's value in the full fold; a
+/// source whose fold contains no value for the stat is omitted.
+pub fn stat_provenance(
+    ev: &Evaluator,
+    build: &Build,
+    cfg: &CharConfig,
+    stat: &str,
+) -> StatProvenance {
+    let idx = ev.vocab.get(stat);
+    let mut sources: Vec<(String, f32)> = Vec::new();
+    let mut total = 0.0f32;
+    if let Some(idx) = idx {
+        for fold in fold_sources(ev, build, cfg) {
+            let mut contribution = 0.0f32;
+            for &(i, v) in &fold.stats {
+                if i == idx {
+                    contribution += v;
+                }
+            }
+            if contribution != 0.0 {
+                total += contribution;
+                sources.push((fold.name, contribution));
+            }
+        }
+    }
+    StatProvenance {
+        stat: stat.to_string(),
+        total,
+        sources,
+    }
+}
+
+/// Render a `why is <stat> <total>?` answer: one line per contributing
+/// source with its exact contribution, then the sum.
+pub fn render_stat_provenance(p: &StatProvenance) -> String {
+    let mut out = format!("why is {} = {}?\n", p.stat, p.total);
+    if p.sources.is_empty() {
+        out.push_str("  (no contributing source in the build)\n");
+        return out;
+    }
+    for (name, value) in &p.sources {
+        out.push_str(&format!("  {name}: {value}\n"));
+    }
+    let sum: f32 = p.sources.iter().map(|(_, v)| v).sum();
+    out.push_str(&format!("  = {sum}\n"));
+    out
+}
+
+/// Build the full damage ledger through the M12 ledger cache: identical
+/// (build, main skill, target, set-conversion flag) requests are served
+/// from the evaluator's cache instead of re-folding and re-deriving every
+/// line. Exactness is the cache's usual signature + combat verification.
+pub fn build_ledger_cached(
+    ev: &Evaluator,
+    build: &Build,
+    skill_path: &str,
+    target: &TargetProfile,
+    combat_stats: &[SparseStat],
+    include_set_bonuses: bool,
+    cfg: &CharConfig,
+) -> Result<DamageLedger, String> {
+    let (sig, build_hash) = ev.build_sig_and_hash(build);
+    let key = crate::cache::LedgerKey {
+        build: build_hash,
+        skill: ev.main_skill_hash(Some(skill_path)),
+        target: crate::hashes::hash_target(target),
+        flag: include_set_bonuses,
+        cfg: ev.cfg_hash(cfg),
+    };
+    let ledger = ev.cache.ledger_get_or(&key, &sig, combat_stats, || {
+        build_ledger(
+            ev,
+            build,
+            skill_path,
+            target,
+            combat_stats,
+            include_set_bonuses,
+            cfg,
+        )
+        .map(Arc::new)
+    })?;
+    Ok((*ledger).clone())
 }
 
 /// Source-tagged gear conversions, mirroring `Evaluator::gear_conversions`
@@ -1776,6 +1877,8 @@ mod tests {
             refs: crate::build::StatRefs::default(),
             sheet_refs: crate::charsheet::sheet_refs(vocab),
             roll_mode: crate::rolls::RollMode::Nominal,
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
         };
         ev.build_index();
         ev
@@ -1902,6 +2005,140 @@ mod tests {
         for line in &ledger.lines {
             assert!(!line.source.is_empty(), "every line has a source chain");
         }
+    }
+
+    /// M12 provenance: every folded stat's sources sum to its value in the
+    /// full fold, and the render answers `why is <stat> <value>?`.
+    #[test]
+    fn stat_provenance_sources_sum_to_the_folded_value() {
+        let (mut vocab, trees, items, build) = fixture();
+        let cfg = CharConfig::default();
+        let ev = evaluator(&trees, &vocab, &items);
+        // The fixture's fire-min comes only from the helm (the main skill is
+        // Skill_Targeted: its flat is evaluation-local and never enters the
+        // folded base).
+        let p = stat_provenance(&ev, &build, &cfg, "offensiveFireMin");
+        assert_eq!(p.sources.len(), 1, "{:?}", p.sources);
+        assert_eq!(p.sources[0].1, 50.0);
+        assert_eq!(p.total, 50.0);
+        let (base, _) = crate::build::fold_build_base(&ev, &build, &cfg);
+        let idx = vocab.get("offensiveFireMin").unwrap();
+        assert_eq!(base[idx as usize], p.total);
+        // A stat with a skill source: add a permanent passive that grants
+        // life, so characterLife has a character-base source and a skill
+        // source.
+        let life = vocab.intern("characterLife");
+        let mut passive = make_skill("records/skills/passive.dbr", vec![vec![(life, 100.0)]]);
+        passive.type_name = "Skill_Passive".to_string();
+        let mut trees = trees;
+        // A second, empty tree so the build's classes are distinct and the
+        // first tree is folded exactly once.
+        trees.push(ClassTree {
+            id: 1,
+            name: "Second".to_string(),
+            mastery: empty_skill(),
+            skills: Vec::new(),
+        });
+        trees[0].skills.push(passive);
+        let ev = evaluator(&trees, &vocab, &items);
+        let b = build.clone();
+        let mut b2 = b.clone();
+        b2.classes = [0, 1];
+        b2.skills
+            .points
+            .insert("records/skills/passive.dbr".to_string(), 1);
+        let b = b2;
+        let p = stat_provenance(&ev, &b, &cfg, "characterLife");
+        assert_eq!(p.total, 350.0, "250 character base + 100 passive");
+        assert_eq!(p.sources.len(), 2, "{:?}", p.sources);
+        assert!(
+            p.sources
+                .iter()
+                .any(|(n, v)| *v == 250.0 && n == "character base")
+        );
+        assert!(
+            p.sources
+                .iter()
+                .any(|(n, v)| *v == 100.0 && n.contains("records/skills/passive.dbr")),
+            "{:?}",
+            p.sources
+        );
+        let (base, _) = crate::build::fold_build_base(&ev, &b, &cfg);
+        assert_eq!(base[life as usize], p.total);
+        // The rendered answer shows the source list and the sum.
+        let rendered = render_stat_provenance(&p);
+        assert!(rendered.contains("why is characterLife = 350"));
+        assert!(rendered.contains("character base: 250"));
+        assert!(rendered.contains("records/skills/passive.dbr"));
+        assert!(rendered.contains("= 350"));
+        // A stat with no source renders an explicit empty answer.
+        let empty = stat_provenance(&ev, &b, &cfg, "characterLifeRegen");
+        assert!(empty.sources.is_empty());
+        assert!(render_stat_provenance(&empty).contains("no contributing source"));
+    }
+
+    /// M12 ledger cache: identical (build, skill, target) requests hit; a
+    /// skill-state or gear-state change misses.
+    #[test]
+    fn ledger_cache_serves_repeats_and_misses_on_state_changes() {
+        let (vocab, trees, items, build) = fixture();
+        let cfg = CharConfig::default();
+        let ev = evaluator(&trees, &vocab, &items);
+        let a = build_ledger_cached(
+            &ev,
+            &build,
+            "records/skills/main.dbr",
+            &target0(),
+            &[],
+            true,
+            &cfg,
+        )
+        .expect("ledger builds");
+        let b = build_ledger_cached(
+            &ev,
+            &build,
+            "records/skills/main.dbr",
+            &target0(),
+            &[],
+            true,
+            &cfg,
+        )
+        .expect("ledger builds");
+        assert_eq!(a.dps, b.dps);
+        let after_repeat = ev.cache.stats();
+        assert_eq!(after_repeat.ledger_requests, 2);
+        assert_eq!(after_repeat.ledger_hits, 1, "repeat request hits");
+        // A skill-state change (an extra skill point) misses.
+        let mut b2 = build.clone();
+        let path = "records/skills/main.dbr";
+        b2.skills.points.insert(path.to_string(), 2);
+        let _ = build_ledger_cached(&ev, &b2, path, &target0(), &[], true, &cfg)
+            .expect("ledger builds");
+        let after_skill = ev.cache.stats();
+        assert_eq!(after_skill.ledger_requests, 3);
+        assert_eq!(after_skill.ledger_hits, 1, "a new skill state misses");
+        // A gear-state change misses too.
+        let mut b3 = build.clone();
+        b3.gear
+            .items
+            .insert(Slot::Shoulders, "records/items/shoulders.dbr".to_string());
+        let _ = build_ledger_cached(&ev, &b3, path, &target0(), &[], true, &cfg);
+        let after_gear = ev.cache.stats();
+        assert_eq!(after_gear.ledger_requests, 4);
+        assert_eq!(after_gear.ledger_hits, 1);
+        // A different main skill misses.
+        let _ = build_ledger_cached(
+            &ev,
+            &build,
+            "records/skills/other.dbr",
+            &target0(),
+            &[],
+            true,
+            &cfg,
+        );
+        let after_skill_switch = ev.cache.stats();
+        assert_eq!(after_skill_switch.ledger_requests, 5);
+        assert_eq!(after_skill_switch.ledger_hits, 1);
     }
 
     #[test]
@@ -2205,6 +2442,8 @@ mod tests {
             refs: crate::build::StatRefs::default(),
             sheet_refs: crate::charsheet::sheet_refs(&vocab),
             roll_mode: crate::rolls::RollMode::Nominal,
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
         };
         ev.build_index();
         let mut reports = Vec::new();

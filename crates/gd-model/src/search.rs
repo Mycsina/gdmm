@@ -186,6 +186,10 @@ pub struct SearchEngine<'a> {
     /// `_skill.dbr` payloads excluded, matching `fold_devotions`); feeds the
     /// dominance pruner.
     devotion_stats: HashMap<String, Vec<(u16, f32)>>,
+    /// M12 constraint-report memo, keyed by the canonical full build hash
+    /// (only whole-build `EvalOutcome`s carry a hash). Shared by the rayon
+    /// workers, hence the mutex.
+    constraint_cache: std::sync::Mutex<HashMap<u64, ConstraintReport>>,
 }
 
 /// Approximate per-point weight of a vocab-named stat in the cheap gear
@@ -281,10 +285,11 @@ pub struct SearchOutcome {
     pub first_feasible: Option<Duration>,
     /// Total restarts whose final build was constraint-feasible.
     pub feasible_restarts: u32,
-    /// M12 incremental-evaluation cache hits. Always 0 until M12 lands; the
-    /// counter is wired now so the benchmark table can be filled in without
-    /// changing the metric surface.
+    /// M12 incremental-evaluation cache hits (the sum of every tier's hits).
     pub cache_hits: u64,
+    /// M12 per-tier cache counters (requests/hits per fold/score/ledger
+    /// cache, plus evictions) for the benchmark report.
+    pub cache_stats: crate::cache::CacheStats,
 }
 
 /// One evaluated build: the primary-target result (constraints, sheet, and
@@ -293,6 +298,11 @@ pub struct SearchOutcome {
 pub struct EvalOutcome {
     pub result: BuildResult,
     pub ensemble: Option<crate::ensemble::EnsembleScores>,
+    /// Canonical full build hash when the outcome came from a whole-build
+    /// evaluation ([`SearchEngine::eval`]); `None` for the gear beam's
+    /// fast-path outcomes, whose pre-folded base is not a function of the
+    /// build. The constraint-report cache is keyed on it.
+    pub hash: Option<u64>,
 }
 
 /// Equipped set piece counts per set record path, tracked by each partial
@@ -462,6 +472,7 @@ impl<'a> SearchEngine<'a> {
             devotion_cost,
             devotion_hash,
             devotion_stats,
+            constraint_cache: Default::default(),
         }
     }
 
@@ -502,6 +513,7 @@ impl<'a> SearchEngine<'a> {
     /// Full evaluation: one stat fold plus one DPS pass per profile. The
     /// primary result (first profile, or the primary when named) backs the
     /// constraint report; the sheet/energy fields are target-independent.
+    /// The M12 eval cache serves repeats of the identical build.
     fn eval(&self, build: &Build) -> EvalOutcome {
         let cfg = self.char_config(build);
         // The build's own main-skill selection wins (random_init plants it);
@@ -514,17 +526,21 @@ impl<'a> SearchEngine<'a> {
         let results = self
             .ev
             .evaluate_targets(build, main_skill, &self.ensemble_targets(), &cfg);
-        self.bundle_results(results)
+        self.bundle_results(results, Some(self.ev.build_hash(build)))
     }
 
     /// Assemble the ensemble scores and the primary result from per-profile
     /// evaluations. The first result is the primary unless a primary profile
-    /// is named.
-    fn bundle_results(&self, results: Vec<BuildResult>) -> EvalOutcome {
+    /// is named. `hash` is the canonical build hash when the results came
+    /// from a whole-build evaluation (the gear beam's fast path passes
+    /// `None`: its pre-folded base is not a function of the build, so its
+    /// constraint reports must not be cached under the build hash).
+    fn bundle_results(&self, results: Vec<BuildResult>, hash: Option<u64>) -> EvalOutcome {
         let Some(ecfg) = self.ensemble_config() else {
             return EvalOutcome {
                 result: results.into_iter().next().unwrap(),
                 ensemble: None,
+                hash,
             };
         };
         let primary = ecfg
@@ -537,6 +553,7 @@ impl<'a> SearchEngine<'a> {
         EvalOutcome {
             result: primary.clone(),
             ensemble: Some(scores),
+            hash,
         }
     }
 
@@ -588,8 +605,27 @@ impl<'a> SearchEngine<'a> {
 
     /// The constraint report of an evaluated build: the base feasibility
     /// report plus the ensemble robustness deficits (floor, per-profile
-    /// minimums, clear floor) folded in as hard violations.
+    /// minimums, clear floor) folded in as hard violations. Whole-build
+    /// outcomes are memoized in `constraint_cache` (keyed by the canonical
+    /// build hash — the eval cache guarantees one exact outcome per hash).
     pub fn constraint_report(&self, out: &EvalOutcome) -> ConstraintReport {
+        if let Some(hash) = out.hash
+            && let Some(report) = self.constraint_cache.lock().unwrap().get(&hash)
+        {
+            return report.clone();
+        }
+        let report = self.constraint_report_uncached(out);
+        if let Some(hash) = out.hash {
+            self.constraint_cache
+                .lock()
+                .unwrap()
+                .insert(hash, report.clone());
+        }
+        report
+    }
+
+    /// The uncached body of [`constraint_report`](Self::constraint_report).
+    fn constraint_report_uncached(&self, out: &EvalOutcome) -> ConstraintReport {
         let mut report = self.cfg.constraints.evaluate(&out.result);
         let Some(es) = &out.ensemble else {
             return report;
@@ -791,6 +827,7 @@ impl<'a> SearchEngine<'a> {
                 let out = EvalOutcome {
                     result: res,
                     ensemble: ensemble.clone(),
+                    hash: Some(self.ev.build_hash(&b)),
                 };
                 ensemble_scores.push(ensemble);
                 (self.objective(&out), b, out.result)
@@ -803,7 +840,8 @@ impl<'a> SearchEngine<'a> {
             elapsed: start.elapsed(),
             first_feasible,
             feasible_restarts,
-            cache_hits: 0,
+            cache_hits: self.ev.cache.stats().total_hits(),
+            cache_stats: self.ev.cache.stats(),
         }
     }
 
@@ -1056,7 +1094,7 @@ impl<'a> SearchEngine<'a> {
                             ext,
                             &mut eval_scratch,
                         );
-                        let out = self.bundle_results(results);
+                        let out = self.bundle_results(results, None);
                         scored.push((self.rank(&out), u32::MAX, counts.clone(), folded.clone()));
                     }
                     for (item_idx, &item_id) in pool.iter().enumerate() {
@@ -1142,7 +1180,7 @@ impl<'a> SearchEngine<'a> {
                             ext,
                             &mut eval_scratch,
                         );
-                        let out = self.bundle_results(results);
+                        let out = self.bundle_results(results, None);
                         scored.push((self.rank(&out), item_id, counts_c, folded_c));
                         cand.gear.items.remove(slot);
                     }
@@ -1195,7 +1233,7 @@ impl<'a> SearchEngine<'a> {
                         &st.4,
                         &mut trim_scratch,
                     );
-                    let rank = self.rank(&self.bundle_results(results));
+                    let rank = self.rank(&self.bundle_results(results, None));
                     (rank, st)
                 })
                 .collect();
@@ -2654,6 +2692,8 @@ mod tests {
             refs: crate::build::StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
             roll_mode: crate::rolls::RollMode::Nominal,
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
         };
         ev.build_index();
         ev
@@ -2728,6 +2768,7 @@ mod tests {
         EvalOutcome {
             result,
             ensemble: None,
+            hash: None,
         }
     }
 
@@ -3385,6 +3426,8 @@ mod tests {
             refs: crate::build::StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
             roll_mode: crate::rolls::RollMode::Nominal,
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
         };
         let mut engine = SearchEngine::new(ev, SearchConfig::default());
         let mut build = Build {
@@ -4291,6 +4334,8 @@ mod tests {
             refs: Default::default(),
             sheet_refs: crate::charsheet::sheet_refs(&vocab),
             roll_mode: crate::rolls::RollMode::Nominal,
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
         };
         ev.build_index();
         let cfg = SearchConfig {

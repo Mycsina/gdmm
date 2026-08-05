@@ -129,6 +129,8 @@ impl Instance {
             refs: Default::default(),
             sheet_refs: charsheet::sheet_refs(&m.vocab),
             roll_mode: crate::rolls::RollMode::Nominal,
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
         };
         ev.build_index();
         ev
@@ -2315,7 +2317,11 @@ pub fn solve_exhaustive(inst: &Instance, threads: usize) -> ExhaustiveResult {
         "full-scale instances have no known optimum"
     );
     let start = Instant::now();
-    let ev = inst.evaluator();
+    // The solver enumerates every candidate exactly once: the M12 cache can
+    // never hit, so a disabled cache keeps the per-candidate hashing cost at
+    // zero.
+    let mut ev = inst.evaluator();
+    ev.cache.disable();
     let (allocs, skill_paths) = enumerate_skill_allocations(inst);
     let attrs_list = enumerate_attributes(inst.attribute_budget);
     let gear_list = enumerate_gear(inst);
@@ -2705,6 +2711,8 @@ pub struct SeedRun {
     pub elapsed: Duration,
     pub first_feasible: Option<Duration>,
     pub cache_hits: u64,
+    /// M12 per-tier cache counters of the run's search.
+    pub cache_stats: crate::cache::CacheStats,
 }
 
 /// The aggregated metrics of one instance (the review's eight).
@@ -2724,6 +2732,9 @@ pub struct BenchReport {
     pub total_elapsed: Duration,
     /// M12 counter: 0 until the incremental-evaluation cache lands.
     pub cache_hits: u64,
+    /// M12 per-tier cache counters aggregated over the runs (present when
+    /// the runs were produced by the M12 search).
+    pub cache_breakdown: Option<crate::cache::CacheStats>,
 }
 
 pub struct TimePoint {
@@ -2794,6 +2805,7 @@ fn run_one(
         elapsed: outcome.elapsed,
         first_feasible: outcome.first_feasible,
         cache_hits: outcome.cache_hits,
+        cache_stats: outcome.cache_stats,
     };
     (run, measured)
 }
@@ -2868,6 +2880,8 @@ pub fn run_bench_full(
                 refs: Default::default(),
                 sheet_refs: charsheet::sheet_refs(ev.vocab),
                 roll_mode: ev.roll_mode,
+                hash_values: std::collections::HashMap::new(),
+                cache: Default::default(),
             };
             ev2.build_index();
             let cfg = inst.search_config(Duration::from_secs(t), s);
@@ -2911,6 +2925,7 @@ pub fn run_bench_full(
                     elapsed: outcome.elapsed,
                     first_feasible: outcome.first_feasible,
                     cache_hits: outcome.cache_hits,
+                    cache_stats: outcome.cache_stats,
                 },
                 measured,
             )
@@ -2986,6 +3001,15 @@ fn aggregate_report(
         total_evals: runs.iter().map(|r| r.evals).sum(),
         total_elapsed: runs.iter().map(|r| r.elapsed).sum(),
         cache_hits: runs.iter().map(|r| r.cache_hits).sum(),
+        cache_breakdown: Some(crate::cache::CacheStats {
+            fold_requests: runs.iter().map(|r| r.cache_stats.fold_requests).sum(),
+            fold_hits: runs.iter().map(|r| r.cache_stats.fold_hits).sum(),
+            score_requests: runs.iter().map(|r| r.cache_stats.score_requests).sum(),
+            score_hits: runs.iter().map(|r| r.cache_stats.score_hits).sum(),
+            ledger_requests: runs.iter().map(|r| r.cache_stats.ledger_requests).sum(),
+            ledger_hits: runs.iter().map(|r| r.cache_stats.ledger_hits).sum(),
+            evictions: runs.iter().map(|r| r.cache_stats.evictions).sum(),
+        }),
     }
 }
 
@@ -3133,6 +3157,8 @@ mod tests {
             refs: Default::default(),
             sheet_refs: charsheet::sheet_refs(&vocab),
             roll_mode: crate::rolls::RollMode::Nominal,
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
         };
         ev.build_index();
         let constraints = loose_constraints();

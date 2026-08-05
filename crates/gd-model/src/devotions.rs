@@ -166,7 +166,7 @@ impl DevotionHasher {
         let mut rng = SplitMix64::new(0x9E37_79B9_7F4A_7C15);
         let mut star = HashMap::with_capacity(paths.len());
         for p in paths {
-            star.insert(p, rng.next());
+            star.insert(p, rng.next_u64());
         }
         Self { star }
     }
@@ -189,16 +189,18 @@ impl DevotionHasher {
     }
 }
 
-struct SplitMix64 {
+/// SplitMix64 PRNG: the deterministic value source behind the Zobrist tables
+/// (this module's `DevotionHasher` and the M12 canonical build hashes).
+pub struct SplitMix64 {
     state: u64,
 }
 
 impl SplitMix64 {
-    fn new(seed: u64) -> Self {
+    pub fn new(seed: u64) -> Self {
         Self { state: seed }
     }
 
-    fn next(&mut self) -> u64 {
+    pub fn next_u64(&mut self) -> u64 {
         self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.state;
         z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
