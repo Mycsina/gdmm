@@ -5,4 +5,5 @@ edition.workspace = true
 
 [dependencies]
 lz4_flex = { workspace = true }
+serde = { workspace = true }
 sha2 = { workspace = true }
