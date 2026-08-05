@@ -113,6 +113,12 @@ pub enum ViolationCode {
     DuplicateDevotion,
     /// Devotion points exceed [`DEVOTION_POINT_BUDGET`].
     DevotionBudgetExceeded,
+    /// A complete-constellation layout misses feeder support: a constellation
+    /// requires more affinity than the allocated constellations grant
+    /// (including its own granted affinity).
+    DevotionAffinityUnmet,
+    /// Two Crossroads variants granting the same affinity color are selected.
+    DevotionCrossroadsConflict,
     /// A build mixes complete constellations with exact selected stars.
     MixedDevotionSelection,
     /// An equipped item path does not resolve in the item db.
@@ -176,8 +182,13 @@ impl std::fmt::Display for BuildViolation {
 pub struct BuildValidator<'a> {
     trees: &'a [ClassTree],
     items: &'a ItemDb,
-    /// constellation path -> ordered star skill paths
-    constellations: &'a HashMap<String, Vec<String>>,
+    /// Shared final-layout devotion rules: the same legality source the
+    /// search uses, so a search result can never be rejected by the
+    /// validator. Covers the point budget, affinity requirements met by the
+    /// allocated constellations' granted affinity (including each
+    /// constellation's own — the official completed-constellation
+    /// self-support rule), and one Crossroads variant per color.
+    devotion_rules: crate::devotions::DevotionRules<'a>,
     /// All devotion star skill paths belonging to a parsed constellation.
     devotion_stars: std::collections::HashSet<&'a str>,
     /// class id -> tree index
@@ -193,7 +204,7 @@ impl<'a> BuildValidator<'a> {
     pub fn new(
         trees: &'a [ClassTree],
         items: &'a ItemDb,
-        constellations: &'a HashMap<String, Vec<String>>,
+        devotion_rules: crate::devotions::DevotionRules<'a>,
     ) -> Self {
         let mut class_index = HashMap::new();
         let mut skill_index = HashMap::new();
@@ -203,14 +214,15 @@ impl<'a> BuildValidator<'a> {
                 skill_index.insert(skill.path.clone(), (ti, si));
             }
         }
-        let devotion_stars = constellations
+        let devotion_stars = devotion_rules
+            .constellations
             .values()
             .flat_map(|stars| stars.iter().map(String::as_str))
             .collect();
         Self {
             trees,
             items,
-            constellations,
+            devotion_rules,
             devotion_stars,
             class_index,
             skill_index,
@@ -412,6 +424,11 @@ impl<'a> BuildValidator<'a> {
 
     /// Devotions: either complete constellations or exact selected stars, with
     /// no duplicates, only known paths, and a point cost within budget.
+    /// Complete-constellation layouts must additionally be legal in isolation
+    /// (affinity requirements met by the allocated constellations' granted
+    /// affinity — including each constellation's own, the official
+    /// completed-constellation self-support rule — and one Crossroads variant
+    /// per color), matching the final-layout semantics the search produces.
     pub fn validate_devotions(&self, build: &Build) -> Vec<BuildViolation> {
         let mut out = Vec::new();
         if !build.devotions.constellations.is_empty() && !build.devotions.stars.is_empty() {
@@ -432,7 +449,7 @@ impl<'a> BuildValidator<'a> {
                     format!("devotion {path:?} is selected more than once"),
                 ));
             }
-            match self.constellations.get(path) {
+            match self.devotion_rules.constellations.get(path) {
                 Some(stars) => star_cost += stars.len() as u32,
                 None => out.push(violation(
                     Severity::Error,
@@ -477,6 +494,53 @@ impl<'a> BuildValidator<'a> {
                     "devotions cost {cost} points, above the {DEVOTION_POINT_BUDGET}-point budget"
                 ),
             ));
+        }
+        if build.devotions.stars.is_empty() {
+            for v in self
+                .devotion_rules
+                .violations(&build.devotions.constellations)
+            {
+                out.push(match v {
+                    crate::devotions::DevotionViolation::Unknown(path) => violation(
+                        Severity::Error,
+                        ViolationCode::UnknownDevotion,
+                        format!("devotion {path:?} is not a known constellation"),
+                    ),
+                    crate::devotions::DevotionViolation::Duplicate(path) => violation(
+                        Severity::Error,
+                        ViolationCode::DuplicateDevotion,
+                        format!("devotion {path:?} is selected more than once"),
+                    ),
+                    crate::devotions::DevotionViolation::BudgetExceeded(cost, budget) => violation(
+                        Severity::Error,
+                        ViolationCode::DevotionBudgetExceeded,
+                        format!("devotions cost {cost} points, above the {budget}-point budget"),
+                    ),
+                    crate::devotions::DevotionViolation::AffinityUnmet(path, color, req, pool) => {
+                        violation(
+                            Severity::Error,
+                            ViolationCode::DevotionAffinityUnmet,
+                            format!(
+                                "devotion {path:?} requires {req} {} affinity but the layout \
+                                 grants only {pool} (a completed constellation supports its own \
+                                 affinity)",
+                                crate::devotions::AFFINITY_NAMES[color]
+                            ),
+                        )
+                    }
+                    crate::devotions::DevotionViolation::CrossroadsColorConflict(a, b, color) => {
+                        violation(
+                            Severity::Error,
+                            ViolationCode::DevotionCrossroadsConflict,
+                            format!(
+                                "Crossroads variants {a:?} and {b:?} both grant {} affinity; one \
+                                 variant per color is allowed",
+                                crate::devotions::AFFINITY_NAMES[color]
+                            ),
+                        )
+                    }
+                });
+            }
         }
         out
     }
@@ -1080,7 +1144,21 @@ mod tests {
         db: &'a ItemDb,
         constellations: &'a HashMap<String, Vec<String>>,
     ) -> BuildValidator<'a> {
-        BuildValidator::new(trees, db, constellations)
+        let affinity = Box::leak(Box::new(HashMap::<String, [(f32, f32); 5]>::new()));
+        let names = Box::leak(Box::new(HashMap::<String, String>::new()));
+        let rules = crate::devotions::DevotionRules::new(constellations, affinity, names);
+        BuildValidator::new(trees, db, rules)
+    }
+
+    fn validator_with_rules<'a>(
+        trees: &'a [ClassTree],
+        db: &'a ItemDb,
+        constellations: &'a HashMap<String, Vec<String>>,
+        affinity: &'a HashMap<String, [(f32, f32); 5]>,
+        names: &'a HashMap<String, String>,
+    ) -> BuildValidator<'a> {
+        let rules = crate::devotions::DevotionRules::new(constellations, affinity, names);
+        BuildValidator::new(trees, db, rules)
     }
 
     /// A fully legal level-100 build. Ring items are distinct; the sword is
@@ -1382,6 +1460,116 @@ mod tests {
         assert!(codes(&b, &val).contains(&ViolationCode::DevotionBudgetExceeded));
         b.devotions.points_spent = DEVOTION_POINT_BUDGET;
         assert!(!codes(&b, &val).contains(&ViolationCode::DevotionBudgetExceeded));
+    }
+
+    #[test]
+    fn validator_rejects_layout_with_missing_feeder_support() {
+        let trees = base_trees();
+        let db = base_db();
+        let mut cons = base_constellations();
+        cons.insert(
+            "records/devo_feeder".to_string(),
+            vec!["star/feeder".to_string()],
+        );
+        // devo_a requires Eldritch 1 and grants nothing; the feeder grants
+        // Eldritch 1 and requires nothing.
+        let mut affinity = HashMap::<String, [(f32, f32); 5]>::new();
+        let mut eldritch_req = [(0.0f32, 0.0f32); 5];
+        eldritch_req[1] = (0.0, 1.0);
+        affinity.insert("records/devo_a".to_string(), eldritch_req);
+        let mut eldritch_given = [(0.0f32, 0.0f32); 5];
+        eldritch_given[1] = (1.0, 0.0);
+        affinity.insert("records/devo_feeder".to_string(), eldritch_given);
+        let names = HashMap::new();
+        let val = validator_with_rules(&trees, &db, &cons, &affinity, &names);
+
+        // The dependent alone has no feeder support.
+        let mut b = clean_build();
+        b.devotions.constellations = vec!["records/devo_a".to_string()];
+        let c = codes(&b, &val);
+        assert!(
+            c.contains(&ViolationCode::DevotionAffinityUnmet),
+            "missing feeder support must be rejected: {c:?}"
+        );
+        // The feeder alone is fine.
+        let mut b = clean_build();
+        b.devotions.constellations = vec!["records/devo_feeder".to_string()];
+        assert!(val.is_valid(&b), "{:?}", val.validate(&b));
+        // Feeder + dependent is legal in isolation.
+        let mut b = clean_build();
+        b.devotions.constellations = vec![
+            "records/devo_feeder".to_string(),
+            "records/devo_a".to_string(),
+        ];
+        assert!(val.is_valid(&b), "{:?}", val.validate(&b));
+    }
+
+    #[test]
+    fn validator_accepts_completed_own_affinity_support() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        // devo_a requires Eldritch 1 and grants Eldritch 2: the completed
+        // constellation supports its own affinity (official rule), so a
+        // feeder-less final layout is legal.
+        let mut affinity = HashMap::<String, [(f32, f32); 5]>::new();
+        let mut eldritch = [(0.0f32, 0.0f32); 5];
+        eldritch[1] = (2.0, 1.0);
+        affinity.insert("records/devo_a".to_string(), eldritch);
+        let names = HashMap::new();
+        let val = validator_with_rules(&trees, &db, &cons, &affinity, &names);
+        let mut b = clean_build();
+        b.devotions.constellations = vec!["records/devo_a".to_string()];
+        assert!(val.is_valid(&b), "{:?}", val.validate(&b));
+    }
+
+    #[test]
+    fn validator_rejects_two_same_color_crossroads_and_accepts_different_colors() {
+        let trees = base_trees();
+        let db = base_db();
+        let mut cons = base_constellations();
+        cons.insert(
+            "records/cross_asc_a".to_string(),
+            vec!["star/cross_asc_a".to_string()],
+        );
+        cons.insert(
+            "records/cross_asc_b".to_string(),
+            vec!["star/cross_asc_b".to_string()],
+        );
+        cons.insert(
+            "records/cross_chaos".to_string(),
+            vec!["star/cross_chaos".to_string()],
+        );
+        let mut affinity = HashMap::<String, [(f32, f32); 5]>::new();
+        let mut ascendant = [(0.0f32, 0.0f32); 5];
+        ascendant[0] = (1.0, 0.0);
+        affinity.insert("records/cross_asc_a".to_string(), ascendant);
+        affinity.insert("records/cross_asc_b".to_string(), ascendant);
+        let mut chaos = [(0.0f32, 0.0f32); 5];
+        chaos[1] = (1.0, 0.0);
+        affinity.insert("records/cross_chaos".to_string(), chaos);
+        let mut names = HashMap::new();
+        names.insert("records/cross_asc_a".to_string(), "Crossroads".to_string());
+        names.insert("records/cross_asc_b".to_string(), "Crossroads".to_string());
+        names.insert("records/cross_chaos".to_string(), "Crossroads".to_string());
+        let val = validator_with_rules(&trees, &db, &cons, &affinity, &names);
+
+        let mut b = clean_build();
+        b.devotions.constellations = vec![
+            "records/cross_asc_a".to_string(),
+            "records/cross_asc_b".to_string(),
+        ];
+        let c = codes(&b, &val);
+        assert!(
+            c.contains(&ViolationCode::DevotionCrossroadsConflict),
+            "two Crossroads of the same color must be rejected: {c:?}"
+        );
+        let mut b = clean_build();
+        b.devotions.constellations = vec![
+            "records/cross_asc_a".to_string(),
+            "records/cross_chaos".to_string(),
+        ];
+        assert!(val.is_valid(&b), "{:?}", val.validate(&b));
     }
 
     #[test]

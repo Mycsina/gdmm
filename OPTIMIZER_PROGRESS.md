@@ -5,6 +5,52 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-05 — M10: devotion final-layout add/remove search
+
+The devotion search can now respec. `devotions_beam` runs the growing beam
+(add-only, unchanged semantics) and then an **add/remove/swap beam over final
+layouts** seeded from the growing beam's result. Moves: add any legal
+constellation, remove a constellation, and swap a dependency-critical
+constellation for a replacement in one move. The final star set is scored by
+the evaluator exactly as before; the reported layout may legally spend less
+than the 55-point budget (it is a ceiling, not a floor).
+
+- **Legality (official rules, shared by search and validator via
+  `devotions::DevotionRules`)**: a layout is legal in isolation iff it fits
+  the point budget; every allocated constellation's requirement is met by the
+  affinity granted by the allocated constellations **including its own** (the
+  completed-constellation self-support rule — feeders can be dropped when the
+  constellation they enabled self-supports); and at most one Crossroads
+  variant per granted color (different colors may coexist). A removed feeder's
+  granted affinity may no longer support dependent stars.
+- **Search structure**: the add/remove pass is a beam (width capped at 16)
+  seeded with the growing beam's top result. Each round generates add,
+  remove, and swap moves, legality-filters them, deduplicates via a
+  **transposition table keyed by the allocated star set** (Zobrist XOR hash,
+  deterministic across runs, collision-resolved by exact layout comparison),
+  dominance-prunes (a layout granting a subset of another's stats at equal or
+  higher cost is dominated), and evaluates the survivors. Rounds stop after
+  two consecutive rounds without improvement, capped at 8; every round is
+  deadline-bounded. The Zobrist scheme is public (`DevotionHasher`) for M12's
+  incremental-evaluation cache to reuse.
+- **`spend_remaining` no longer fills devotions**: the layout search's result
+  is the final layout; the greedy budget-fill (`fill_devotions`) is removed.
+- **Validator**: complete-constellation layouts are now checked for isolated
+  legality — missing feeder support (`DevotionAffinityUnmet`) and duplicate
+  Crossroads colors (`DevotionCrossroadsConflict`) are errors.
+- **Proof of value (synthetic fixture)**: one-point Crossroads-shaped feeder
+  grants Eldritch for an 8-star strong constellation that then self-supports.
+  With 51 one-point fillers the 55-point budget binds: growing beam
+  {feeder + strong + 50 fillers} scores 1625 DPS; add/remove drops the feeder
+  and spends the freed point on the 51st filler: **1626 DPS, strictly better,
+  no feeder**. Real-data smoke (grenado, naked build): growing beam 460.95 DPS
+  / 12 constellations vs add/remove **464.86 DPS / 11 constellations**, same
+  55 points. 30s search run vs the M10 base: same-seed build 159232 → 220907
+  objective with a different devotion region.
+- Feasible set semantics: previously unreachable layouts (feeder-less,
+  self-supported) are now in the search's reachable set; the reported layout
+  may spend < 55 points.
+
 ## 2026-08-05 — M20: roll corpus + distribution fit (verdict (b), observational)
 
 No evaluator or search semantics changed: the M20 outcome is the early-stop

@@ -53,7 +53,7 @@ supplementary milestones are A and B. Tasks M2 (three-family RR) and M3
 | 7 | Correct isolated cooldown-reset rate (rotation-marked) | ⬜ | — | `tasks/m07-reset-rate.md` |
 | 8 | Exact mastery/skill/attribute allocator (incl. requirements, breakpoints, weapon swap) | ⬜ | M4, M5, M6, M7 | `tasks/m08-exact-allocator.md` |
 | 9 | Search benchmark harness + exact small-instance solver | ⬜ | M8 | `tasks/m09-benchmark-harness.md` |
-| 10 | Devotion final-layout add/remove search | ⬜ | M4, M5 | `tasks/m10-devotion-layout.md` |
+| 10 | Devotion final-layout add/remove search | ✅ | M4, M5 | `tasks/m10-devotion-layout.md` |
 | 11 | Ascended-affix legality + imported/min/max rolls | ⬜ | M1 | `tasks/m11-rolls-ascended.md` |
 | 12 | Incremental evaluation, caching, contribution provenance | ⬜ | M9 | `tasks/m12-incremental-eval.md` |
 | 13 | Multi-slot ALNS (small initial operator set) | ⬜ | M5, M6, M8, M9, M10, M11, M12, A, B | `tasks/m13-alns.md` |

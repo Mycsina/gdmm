@@ -175,8 +175,9 @@ expert review, with the done items marked.
 Per restart: random init (mastery split, main skill + modifiers maxed,
 sprinkle remaining points, attributes) → 3 passes of:
 skill SA (4000 steps, linear cooling, 50% of moves touch the main skill) →
-devotion beam (adds constellations round by round, beam width 64, affinity
-checked) → attribute SA (800 steps) → per-slot greedy gear beam (beam width
+devotion layout search (growing beam rounds, then an add/remove/swap beam,
+affinity checked, transposition table + dominance pruning) →
+attribute SA (800 steps) → per-slot greedy gear beam (beam width
 64) → set repair → affix picking (greedy per pool, Magical/Rare items
 only) → final point spend. Restarts continue until the deadline; only
 restarts that completed a gear pass are reported.
@@ -218,10 +219,14 @@ transposition table, and multi-slot joint gear repair.
    `Creatures.arc` resolved through `records/creatures/pc/anm_malepc.dbr`;
    when the animation data is unavailable the reset rate falls back to the
    old 1/(1-q) behavior (`a = 0`).
-3. **Devotion beam cannot respec.** It only grows the set. Roadmap: search
-   final layouts with add/remove moves (completed constellations support
-   their own affinity after feeders are removed — official rule), then
-   BFS/A* a legal construction path for the user.
+3. **Devotion layout search can respec (M10).** The search now produces
+   final layouts with add/remove/swap moves over constellations (a growing
+   add-only beam seeds an add/remove/swap beam), so feeders can be dropped
+   when the constellations they enabled self-support: a completed
+   constellation supports its own affinity (official rule), and a removed
+   feeder's granted affinity no longer supports dependent stars. Legality is
+   shared with the validator (`DevotionRules`). Construction/respec *paths*
+   are still not generated (M19).
 4. **Skill SA plateaus — CRITICAL.** With the affix crutch removed, the
    annealer spreads points into 6-point dips instead of stacking the
    % damage engine; honest builds score ~6k DPS vs the celestial target.
@@ -306,9 +311,11 @@ transposition table, and multi-slot joint gear repair.
    skeleton at cap).
 6. ⬜ Seed/jitter rolls (RolledStat + evaluation modes) and Ascended-affix
    eligibility layer. ✅ Hash loaded arz/arc files (M1).
-7. ⬜ Devotion removals (final layouts with add/remove, transposition
-   table, dominance pruning, proc-binding optimization) + legal-path
-   verification.
+7. ✅ Devotion removals: the search optimizes final layouts with add/remove/
+   swap moves, a transposition table keyed by the allocated star set
+   (Zobrist, shared with the M12 caching scheme), and dominance pruning
+   (M10). Proc-binding optimization and legal construction/respec *path*
+   generation remain (M19).
 8. ✅ Max-overcap is a soft waste penalty (done: 50% of normalized excess
    discounted from the objective).
 9. ⬜ Multi-slot ALNS repair using the existing beams; CP-SAT repair oracle
