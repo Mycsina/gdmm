@@ -62,7 +62,7 @@ pub struct SaveSkill {
 /// `[Head, Amulet, Chest, Legs, Feet, Hands, Ring1, Ring2, Waist, Shoulders,
 /// Medal, Relic]`; the two weapon arrays are `[MainHand, OffHand]` for the
 /// primary and alternate weapon sets.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SaveCharacter {
     pub name: String,
     pub sex: u8,
