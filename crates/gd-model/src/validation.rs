@@ -137,6 +137,12 @@ pub enum ViolationCode {
     /// `LootRandomizerTable` whose family matches the item's slot/type
     /// reaches this affix leaf.
     AffixInapplicable,
+    /// An Ascended affix is attached to a base item it cannot roll on. The
+    /// ascending tables encode the tier: mastery affixes from the
+    /// "Rare / Epic / Legendary" tables roll only on rare items (incl.
+    /// monster infrequents), the "Common" tables only on common/magical
+    /// items, and the shared offense/defense tables on anything.
+    AscendedAffixInapplicable,
     /// A selected relic completion bonus is not a parsed completion leaf.
     UnknownRelicBonus,
     /// A relic completion bonus is selected without an equipped relic.
@@ -531,8 +537,10 @@ impl<'a> BuildValidator<'a> {
     /// presence, actual base-item applicability, and level requirements.
     pub fn validate_addons(&self, build: &Build) -> Vec<BuildViolation> {
         let mut out = Vec::new();
-        // Only Magical and Rare (monster-infrequent) items roll affixes;
-        // Epics, Legendaries, Set pieces, and Commons are fixed.
+        // Common, Magical, and Rare (incl. monster infrequent) items roll
+        // affixes — a common base with affixes is the game's "magic" item
+        // (verified against real saves and the acceptance fixture). Epics,
+        // Legendaries, and Set pieces are fixed.
         for slot in crate::items::SLOTS {
             let Some(base_path) = build.gear.items.get(slot) else {
                 continue;
@@ -547,7 +555,9 @@ impl<'a> BuildValidator<'a> {
             };
             let eligible = matches!(
                 item.classification,
-                crate::items::Classification::Magical | crate::items::Classification::Rare
+                crate::items::Classification::Common
+                    | crate::items::Classification::Magical
+                    | crate::items::Classification::Rare
             );
             if !eligible {
                 for (kind, map) in [
@@ -559,7 +569,7 @@ impl<'a> BuildValidator<'a> {
                             Severity::Error,
                             ViolationCode::AffixOnFixedItem,
                             format!(
-                                "{} {} ({:?}) cannot carry a {kind}: only Magical and Rare items roll affixes",
+                                "{} {} ({:?}) cannot carry a {kind}: only Common, Magical, and Rare items roll affixes",
                                 slot.name(),
                                 item.name,
                                 item.classification
@@ -583,6 +593,7 @@ impl<'a> BuildValidator<'a> {
             &build.gear.suffix,
             &self.items.suffixes,
         );
+        self.check_ascended_affixes(&mut out, build);
         self.check_affix_reachability(&mut out, build);
         self.check_addon_list(
             &mut out,
@@ -773,6 +784,51 @@ impl<'a> BuildValidator<'a> {
         out
     }
 
+    /// Ascended affixes may only sit on base items their ascending table
+    /// tier allows: "Rare / Epic / Legendary" tables on rare items (incl.
+    /// monster infrequents), "Common" tables on common/magical items, and
+    /// the undescribed offense/defense tables on anything. Ascended affixes
+    /// are a Fangs of Asterkarn / Ascendant-mode mechanic; the optimizer's
+    /// default difficulty is Ascendant, which is the only context in which
+    /// they can be acquired.
+    fn check_ascended_affixes(&self, out: &mut Vec<BuildViolation>, build: &Build) {
+        for (label, selections) in [
+            ("prefix", &build.gear.prefix),
+            ("suffix", &build.gear.suffix),
+        ] {
+            for (slot, path) in selections {
+                if path.is_empty() {
+                    continue;
+                }
+                let Some(base) = build
+                    .gear
+                    .items
+                    .get(slot)
+                    .and_then(|base_path| self.items.by_path.get(base_path))
+                    .and_then(|&id| self.items.items.get(id as usize))
+                else {
+                    continue; // UnknownItem / AddonOnEmptySlot fire elsewhere.
+                };
+                if !items::ascended_affix_allowed_on(self.items, path, base) {
+                    let tier = items::affix_ascended_tier(self.items, path);
+                    out.push(violation(
+                        Severity::Error,
+                        ViolationCode::AscendedAffixInapplicable,
+                        format!(
+                            "{label} {path} is an Ascended affix whose ascending tables \
+                             restrict it to {} items, but it is attached to {} ({:?}); \
+                             Ascended affixes are a Fangs of Asterkarn / Ascendant-mode \
+                             mechanic",
+                            tier.map(|t| t.label()).unwrap_or("?"),
+                            base.name,
+                            base.classification,
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
     fn check_affix_list(
         &self,
         out: &mut Vec<BuildViolation>,
@@ -938,6 +994,7 @@ mod tests {
             links: Vec::new(),
             base_attack_speed: 0.0,
             attack_speed_tag: None,
+            jitter: 0.0,
             reqs: [0; 4],
             set: None,
             armor: 0.0,
@@ -984,6 +1041,7 @@ mod tests {
             relic_bonuses: Vec::new(),
             relic_bonus_tables: HashMap::new(),
             by_slot: std::array::from_fn(|_| Vec::new()),
+            ascended_tables: HashMap::new(),
             sets: HashMap::new(),
         };
         for (i, it) in db.items.iter_mut().enumerate() {
@@ -1550,6 +1608,71 @@ mod tests {
         let mut b = clean_build();
         b.main_skill = Some("nope".to_string());
         assert!(codes(&b, &val).contains(&ViolationCode::MainSkillUnresolved));
+    }
+
+    #[test]
+    fn ascended_affix_on_ineligible_item_fails_validation() {
+        let trees = base_trees();
+        let mut db = base_db();
+        // Two ascending tables: tier-1 (Rare / Epic / Legendary) and tier-2
+        // (Common), both feeding the armor family; plus their leaves in the
+        // affix pools and the family-reachability map the validator uses.
+        let t1 = "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery05a.dbr";
+        let t2 = "records/items/lootaffixes/ascended/ascendedtables/ascendedaffixes_armor_mastery05b.dbr";
+        let asc_t1 = "records/items/lootaffixes/ascended/mastery/playerclass05/a301a.dbr";
+        let asc_t2 = "records/items/lootaffixes/ascended/mastery/playerclass05/b301a.dbr";
+        let mut t1_affix = gear_item(asc_t1, Slot::Amulet, false);
+        t1_affix.path = asc_t1.to_string();
+        let mut t2_affix = gear_item(asc_t2, Slot::Amulet, false);
+        t2_affix.path = asc_t2.to_string();
+        db.prefixes = vec![t1_affix, t2_affix.clone()];
+        db.suffixes = vec![t2_affix];
+        db.relic_bonus_tables
+            .insert(t1.to_string(), vec![asc_t1.to_string()]);
+        db.relic_bonus_tables
+            .insert(t2.to_string(), vec![asc_t2.to_string()]);
+        db.ascended_tables.insert(
+            t1.to_string(),
+            crate::items::AscendedTier::RareEpicLegendary,
+        );
+        db.ascended_tables
+            .insert(t2.to_string(), crate::items::AscendedTier::Common);
+        // A Rare (monster infrequent) head: tier-1 legal, tier-2 illegal.
+        if let Some(head) = db.items.iter_mut().find(|it| it.path == "head-a") {
+            head.classification = Classification::Rare;
+        }
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+        let mut rare = clean_build();
+        rare.gear.items.insert(Slot::Head, "head-a".to_string());
+        rare.gear.prefix.insert(Slot::Head, asc_t1.to_string());
+        assert!(
+            !codes(&rare, &val).contains(&ViolationCode::AscendedAffixInapplicable),
+            "tier-1 ascended affix is legal on a rare item"
+        );
+        rare.gear.prefix.insert(Slot::Head, asc_t2.to_string());
+        assert!(
+            codes(&rare, &val).contains(&ViolationCode::AscendedAffixInapplicable),
+            "tier-2 ascended affix must not roll on a rare item"
+        );
+
+        // The clean build's head item is Common (the fixture default), which
+        // the rareness gate already rejects; make it Magical and re-check the
+        // reverse pairing.
+        if let Some(head) = db.items.iter_mut().find(|it| it.path == "head-a") {
+            head.classification = Classification::Magical;
+        }
+        let val = validator(&trees, &db, &cons);
+        let mut magical = clean_build();
+        magical.gear.items.insert(Slot::Head, "head-a".to_string());
+        magical.gear.prefix.insert(Slot::Head, asc_t1.to_string());
+        magical.gear.suffix.insert(Slot::Head, asc_t2.to_string());
+        let m = codes(&magical, &val);
+        assert!(
+            m.contains(&ViolationCode::AscendedAffixInapplicable),
+            "{m:?}"
+        );
+        assert!(!m.contains(&ViolationCode::AffixOnFixedItem));
     }
 
     #[test]

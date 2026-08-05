@@ -7,6 +7,8 @@ pub mod damage;
 pub mod devotions;
 pub mod items;
 pub mod quality;
+pub mod rolls;
+pub mod save;
 pub mod search;
 pub mod skills;
 pub mod store;
