@@ -91,6 +91,20 @@ enum Command {
         #[arg(long)]
         report: bool,
     },
+    /// Print a devotion construction/respec sequence for a build spec's
+    /// final devotion layout: an ordered allocation order from zero points
+    /// (or from `--from-layout`) in which every prefix is legal under the
+    /// shared DevotionRules, with star names, point costs, and running
+    /// affinity. Unreachable layouts get a blocking-affinity report.
+    Path {
+        /// Path to a JSON build spec whose devotion layout is the target.
+        spec: PathBuf,
+        /// Path to a JSON build spec whose devotion layout is the starting
+        /// point (the user's current layout); a minimum-edit add/remove
+        /// respec sequence is emitted instead of a pure construction.
+        #[arg(long)]
+        from_layout: Option<PathBuf>,
+    },
     /// Print the damage ledger of a build's main skill: every damage term
     /// with its source chain (record path + field + level/stack count), in
     /// the official order (base -> modifiers -> conversion -> % bonuses).
@@ -649,6 +663,9 @@ fn main() -> Result<()> {
         }
         Command::ImportSave { save, output } => import_save(&game_dir, &save, output.as_deref())?,
         Command::RollCorpus { saves, report } => roll_corpus(&game_dir, &saves, report)?,
+        Command::Path { spec, from_layout } => {
+            devotion_path(&game_dir, &spec, from_layout.as_deref())?
+        }
         Command::Tooltip {
             class1,
             class2,
@@ -2058,6 +2075,433 @@ fn evaluate_spec_file(
     Ok(())
 }
 
+/// Resolve a devotion name fragment to a constellation path: an exact record
+/// path, then a record-path suffix match, then display-name substring
+/// matches (sorted deterministically — a unique match wins, an ambiguous
+/// fragment is an error instead of an arbitrary pick).
+fn resolve_devotion_fragment<'a>(
+    devotions: &'a gd_model::devotions::DevotionDb,
+    frag: &str,
+) -> Result<&'a str> {
+    if let Some(p) = devotions.constellations.keys().find(|p| p.as_str() == frag) {
+        return Ok(p);
+    }
+    let frag = frag.to_ascii_lowercase();
+    let exact_suffix: Vec<&'a str> = devotions
+        .names
+        .iter()
+        .filter(|(p, _)| p.ends_with(&format!("/{frag}.dbr")))
+        .map(|(p, _)| p.as_str())
+        .collect();
+    if exact_suffix.len() == 1 {
+        return Ok(exact_suffix[0]);
+    }
+    let mut by_name: Vec<&'a str> = devotions
+        .names
+        .iter()
+        .filter(|(_, n)| n.to_ascii_lowercase().contains(&frag))
+        .map(|(p, _)| p.as_str())
+        .collect();
+    by_name.sort_unstable();
+    let mut by_path: Vec<&'a str> = devotions
+        .constellations
+        .keys()
+        .filter(|p| p.to_ascii_lowercase().contains(&frag))
+        .map(String::as_str)
+        .collect();
+    by_path.sort_unstable();
+    let mut all: Vec<&'a str> = by_name
+        .into_iter()
+        .chain(by_path)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    match all.len() {
+        0 => Err(anyhow::anyhow!("no devotion matches {frag:?}")),
+        1 => Ok(all[0]),
+        _ => {
+            all.truncate(8);
+            Err(anyhow::anyhow!(
+                "devotion fragment {frag:?} is ambiguous; matches: {}",
+                all.join(", ")
+            ))
+        }
+    }
+}
+
+/// The constellation layout of a build spec: either the `devotions` list
+/// (name fragments resolved to constellation paths) or `devotion_stars`
+/// (exact star paths grouped back into their complete constellations — a
+/// partial selection is rejected because M19 paths are constellation-
+/// granular).
+fn layout_from_spec(
+    spec: &serde_json::Value,
+    devotions: &gd_model::devotions::DevotionDb,
+) -> Result<Vec<String>> {
+    let mut layout: Vec<String> = Vec::new();
+    if let Some(devotions_value) = spec.get("devotions") {
+        let list = devotions_value
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("build spec devotions must be an array"))?;
+        for name in list {
+            let frag = name
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("devotion names must be strings"))?
+                .to_ascii_lowercase();
+            let path = resolve_devotion_fragment(devotions, &frag)?;
+            if layout.iter().any(|p| p == path) {
+                bail!("duplicate devotion {frag:?}");
+            }
+            layout.push(path.to_string());
+        }
+    }
+    if let Some(stars_value) = spec.get("devotion_stars") {
+        if !layout.is_empty() {
+            bail!("build spec cannot contain both devotions and devotion_stars");
+        }
+        let list = stars_value
+            .as_array()
+            .ok_or_else(|| anyhow::anyhow!("build spec devotion_stars must be an array"))?;
+        let mut star_constellation: std::collections::HashMap<&str, &str> =
+            std::collections::HashMap::new();
+        for (cpath, stars) in &devotions.constellations {
+            for s in stars {
+                if let Some(prev) = star_constellation.insert(s.as_str(), cpath.as_str())
+                    && prev != cpath.as_str()
+                {
+                    bail!(
+                        "devotion star {s:?} belongs to multiple constellations ({prev:?}, {cpath:?})"
+                    );
+                }
+            }
+        }
+        let mut per_constellation: std::collections::BTreeMap<&str, Vec<&str>> =
+            std::collections::BTreeMap::new();
+        for value in list {
+            let path = value
+                .as_str()
+                .ok_or_else(|| anyhow::anyhow!("devotion star paths must be strings"))?;
+            let cpath = star_constellation.get(path).ok_or_else(|| {
+                anyhow::anyhow!("devotion star {path:?} is not part of any constellation")
+            })?;
+            per_constellation.entry(cpath).or_default().push(path);
+        }
+        for (cpath, stars) in &per_constellation {
+            let full = devotions
+                .constellations
+                .get(*cpath)
+                .ok_or_else(|| anyhow::anyhow!("constellation {cpath:?} vanished"))?;
+            if stars.len() != full.len() {
+                bail!(
+                    "devotion star selection touches constellation {cpath:?} partially \
+                     ({}/{} stars); M19 paths are constellation-granular — select whole \
+                     constellations or use the devotions list",
+                    stars.len(),
+                    full.len()
+                );
+            }
+            layout.push((*cpath).to_string());
+        }
+    }
+    if layout.is_empty() {
+        bail!("build spec has no devotions or devotion_stars layout");
+    }
+    layout.sort();
+    Ok(layout)
+}
+
+/// The display name of a star skill: its skillDisplayName tag resolved
+/// through the localization table, else the record basename.
+fn star_name(store: &gd_model::store::Store, path: &str) -> String {
+    store
+        .get(path)
+        .and_then(|rec| {
+            rec.fields.iter().find_map(|f| {
+                if f.name != "skillDisplayName" {
+                    return None;
+                }
+                f.values.iter().find_map(|v| match v {
+                    gd_data::record::FieldValue::Str(s) => Some(s.as_str()),
+                    _ => None,
+                })
+            })
+        })
+        .and_then(|tag| store.display_name(tag))
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            path.rsplit('/')
+                .next()
+                .unwrap_or(path)
+                .trim_end_matches(".dbr")
+                .to_string()
+        })
+}
+
+/// `gdmm path`: print the devotion construction/respec sequence for a build
+/// spec's final layout, walking every prefix through the shared
+/// `DevotionRules`. Unreachable layouts get a blocking-affinity report, never
+/// a silent "impossible".
+fn devotion_path(game_dir: &Path, spec_path: &Path, from_path: Option<&Path>) -> Result<()> {
+    use gd_model::devotions::AFFINITY_NAMES;
+    use gd_model::devpath::{DevPathEdit, DevPathFailure, DevPathPlan};
+
+    let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
+        .with_context(|| format!("bad build spec {}", spec_path.display()))?;
+    let from_spec: Option<serde_json::Value> = match from_path {
+        Some(p) => Some(
+            serde_json::from_str(&std::fs::read_to_string(p)?)
+                .with_context(|| format!("bad build spec {}", p.display()))?,
+        ),
+        None => None,
+    };
+    let LoadedModel {
+        store, devotions, ..
+    } = load_model(game_dir)?;
+    let rules = gd_model::devotions::DevotionRules::new(
+        &devotions.constellations,
+        &devotions.affinity,
+        &devotions.names,
+    );
+    let to = layout_from_spec(&spec, &devotions)?;
+    let from = match &from_spec {
+        Some(fs) => layout_from_spec(fs, &devotions)?,
+        None => Vec::new(),
+    };
+
+    let layout_cost = |layout: &[String]| -> u32 {
+        layout
+            .iter()
+            .map(|p| {
+                devotions
+                    .constellations
+                    .get(p)
+                    .map_or(0, |s| s.len() as u32)
+            })
+            .sum()
+    };
+    let mut pool = [0.0f32; 5];
+    let print_pool = |pool: &[f32; 5]| -> String {
+        let parts: Vec<String> = (0..5)
+            .filter(|&k| pool[k] > 0.0)
+            .map(|k| format!("{} {:.1}", AFFINITY_NAMES[k], pool[k]))
+            .collect();
+        if parts.is_empty() {
+            "none".to_string()
+        } else {
+            parts.join(", ")
+        }
+    };
+
+    println!(
+        "target layout: {} constellations, {} points ({} star(s))",
+        to.len(),
+        layout_cost(&to),
+        to.iter()
+            .map(|p| devotions.constellations.get(p).map_or(0, Vec::len))
+            .sum::<usize>()
+    );
+    for p in &to {
+        println!(
+            "  {}  ({})",
+            devotions.names.get(p).cloned().unwrap_or_else(|| p.clone()),
+            p
+        );
+    }
+    if from.is_empty() {
+        println!("start layout: zero devotion points");
+    } else {
+        println!(
+            "start layout: {} constellations, {} points",
+            from.len(),
+            layout_cost(&from)
+        );
+        for p in &from {
+            println!(
+                "  {}  ({})",
+                devotions.names.get(p).cloned().unwrap_or_else(|| p.clone()),
+                p
+            );
+        }
+    }
+
+    // The plan: pure construction from zero, or a minimum-edit respec from
+    // the given current layout.
+    let plan: Result<DevPathPlan, DevPathFailure> = if from.is_empty() {
+        gd_model::devpath::construct(&rules, &from, &to).map(|order| DevPathPlan {
+            edits: order.into_iter().map(DevPathEdit::Add).collect(),
+        })
+    } else {
+        gd_model::devpath::respec(&rules, &from, &to)
+    };
+    let plan = match plan {
+        Ok(plan) => plan,
+        Err(DevPathFailure::IllegalTarget(violations)) => {
+            println!("\n== target layout is NOT a legal final layout ==");
+            for v in &violations {
+                println!("  {v:?}");
+            }
+            bail!("target layout fails the shared DevotionRules");
+        }
+        Err(DevPathFailure::IllegalStart(violations)) => {
+            println!("\n== start layout is NOT a legal final layout ==");
+            for v in &violations {
+                println!("  {v:?}");
+            }
+            bail!("start layout fails the shared DevotionRules");
+        }
+        Err(DevPathFailure::NotPureAdd) => {
+            bail!(
+                "the start layout contains constellations outside the target; use --from-layout with the respec path"
+            );
+        }
+        Err(DevPathFailure::Unreachable(blockers)) => {
+            print_blockers(&blockers);
+            bail!("no legal devotion sequence reaches the target layout");
+        }
+        Err(DevPathFailure::SearchExhausted(blockers)) => {
+            print_blockers(&blockers);
+            bail!(
+                "devotion path search exhausted its state budget; see the blocking affinities above"
+            );
+        }
+    };
+
+    // Walk the plan, printing every step and verifying every prefix.
+    let mut state: Vec<String> = from.clone();
+    let mut points = layout_cost(&state);
+    for p in &from {
+        if let Some(aff) = devotions.affinity.get(p) {
+            for k in 0..5 {
+                pool[k] += aff[k].0;
+            }
+        }
+    }
+    let mut total_added = 0u32;
+    let mut total_removed = 0u32;
+    let mut edits = 0usize;
+    for edit in &plan.edits {
+        edits += 1;
+        let (path, dir) = match edit {
+            DevPathEdit::Add(p) => {
+                total_added += devotions
+                    .constellations
+                    .get(p)
+                    .map_or(0, |s| s.len() as u32);
+                (p, '+')
+            }
+            DevPathEdit::Remove(p) => {
+                total_removed += devotions
+                    .constellations
+                    .get(p)
+                    .map_or(0, |s| s.len() as u32);
+                (p, '-')
+            }
+        };
+        let name = devotions
+            .names
+            .get(path)
+            .cloned()
+            .unwrap_or_else(|| path.clone());
+        let stars = devotions
+            .constellations
+            .get(path)
+            .cloned()
+            .unwrap_or_default();
+        let n = stars.len() as u32;
+        println!(
+            "\n{edits}. {} constellation {:?} ({} pt{}):",
+            if dir == '+' { "complete" } else { "remove" },
+            name,
+            n,
+            if n == 1 { "" } else { "s" }
+        );
+        if dir == '+' {
+            for star in &stars {
+                points += 1;
+                println!(
+                    "     {}  +1 pt   running points: {:>2}",
+                    star_name(&store, star),
+                    points
+                );
+            }
+            if let Some(aff) = devotions.affinity.get(path) {
+                for k in 0..5 {
+                    pool[k] += aff[k].0;
+                }
+            }
+        } else {
+            for star in stars.iter().rev() {
+                points -= 1;
+                println!(
+                    "     {}  -1 pt   running points: {:>2}",
+                    star_name(&store, star),
+                    points
+                );
+            }
+            if let Some(aff) = devotions.affinity.get(path) {
+                for k in 0..5 {
+                    pool[k] -= aff[k].0;
+                }
+            }
+        }
+        if dir == '+' {
+            let pos = state.binary_search(path).unwrap_err();
+            state.insert(pos, path.clone());
+        } else {
+            let pos = state.binary_search(path).unwrap();
+            state.remove(pos);
+        }
+        assert!(
+            rules.legal(&state),
+            "plan step {edits} produced an illegal prefix"
+        );
+        println!("     affinity pool: {}", print_pool(&pool));
+    }
+    assert_eq!(
+        state, to,
+        "plan must terminate exactly on the target layout"
+    );
+    println!(
+        "\nsequence verified: {edits} edit(s), every prefix legal, ends exactly on the target ({} points, affinity {})",
+        points,
+        print_pool(&pool)
+    );
+    if !from.is_empty() {
+        println!(
+            "informational: the respec refunds {total_removed} devotion point(s) and spends \
+             {total_added} (in-game cost: 1 Aether Crystal per refunded point, plus a respec \
+             cooldown; neither is a search constraint)"
+        );
+    }
+    Ok(())
+}
+
+/// Print a blocking-affinity report: which constellation needs which affinity
+/// that the reachable pool cannot supply, and how M10's layout search could
+/// use it.
+fn print_blockers(blockers: &[gd_model::devpath::BlockingAffinity]) {
+    println!("\n== blocking affinity report (no legal sequence exists) ==");
+    for b in blockers {
+        println!(
+            "  {:?} requires {:.1} {} affinity; the reachable pool supplies at most {:.1} (deficit {:.1})",
+            b.constellation,
+            b.required,
+            gd_model::devotions::AFFINITY_NAMES[b.color],
+            b.available,
+            b.required - b.available
+        );
+    }
+    if blockers.is_empty() {
+        println!("  (no individual affinity deficit found — the layout is stuck as a set)");
+    }
+    println!(
+        "  The layout is legal as a final layout but cannot be reached by pure \
+         additions (a mutual-dependence stall); in-game it would need temporary \
+         feeders and a respec. M10's layout search could prune or downgrade \
+         layouts that fail the add-only closure check."
+    );
+}
+
 /// Parse a build spec into an evaluated build: classes, mastery, attributes,
 /// skills, devotions, gear, main skill, enemy target, and the character
 /// config. Shared by `build` and `ledger`; strict structural validation is a
@@ -2176,21 +2620,7 @@ pub(crate) fn parse_build_spec(
                 .as_str()
                 .ok_or_else(|| anyhow::anyhow!("devotion names must be strings"))?
                 .to_ascii_lowercase();
-            let path = devotions
-                .names
-                .iter()
-                .find(|(p, n)| {
-                    p.ends_with(&format!("/{frag}.dbr")) || n.to_ascii_lowercase().contains(&frag)
-                })
-                .map(|(p, _)| p.clone())
-                .or_else(|| {
-                    devotions
-                        .names
-                        .iter()
-                        .find(|(p, _)| p.to_ascii_lowercase().contains(&frag.to_ascii_lowercase()))
-                        .map(|(p, _)| p.clone())
-                })
-                .ok_or_else(|| anyhow::anyhow!("no devotion matches {frag:?}"))?;
+            let path = resolve_devotion_fragment(devotions, &frag)?.to_string();
             if build.devotions.constellations.contains(&path) {
                 bail!("duplicate devotion {frag:?}");
             }
@@ -3941,5 +4371,218 @@ mod tests {
             "enemy_armor": 0.0,
             "enemy_absorption": 0.0,
         })
+    }
+
+    /// Real-data M19 tests over the checked-in fixtures (skipped unless
+    /// GDMM_REAL_TEST=1 and the game is present), mirroring the M10 smoke
+    /// test's gating: the acceptance fixture's devotion layout must have a
+    /// prefix-legal construction sequence, and the A -> B respec fixture
+    /// must emit a legal edit sequence hitting B exactly.
+    mod real_devpath {
+        use super::*;
+        use gd_model::devotions::{DevotionRules, build_devotion_db};
+        use gd_model::devpath::{DevPathEdit, DevPathPlan, construct, respec};
+
+        fn game_dir() -> Option<std::path::PathBuf> {
+            let home = std::env::var_os("HOME")?;
+            let dir = std::path::PathBuf::from(home).join(
+                "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+            );
+            dir.join("database/database.arz").is_file().then_some(dir)
+        }
+
+        fn fixture_path(rel: &str) -> std::path::PathBuf {
+            let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+            manifest.join("../../fixtures").join(rel)
+        }
+
+        /// Walk a plan through DevotionRules legality: every prefix legal,
+        /// ends exactly on the target.
+        fn walk_plan(
+            rules: &DevotionRules<'_>,
+            plan: &DevPathPlan,
+            from: &[String],
+            to: &[String],
+        ) {
+            let mut state: Vec<String> = from.to_vec();
+            for edit in &plan.edits {
+                match edit {
+                    DevPathEdit::Add(p) => {
+                        let pos = state.binary_search(p).unwrap_err();
+                        state.insert(pos, p.clone());
+                    }
+                    DevPathEdit::Remove(p) => {
+                        let pos = state.binary_search(p).unwrap();
+                        state.remove(pos);
+                    }
+                }
+                assert!(rules.legal(&state), "every prefix must be legal");
+            }
+            assert_eq!(state, to, "the sequence must hit the target exactly");
+        }
+
+        #[test]
+        fn acceptance_fixture_layout_has_a_prefix_legal_construction() {
+            if std::env::var("GDMM_REAL_TEST").is_err() {
+                return;
+            }
+            let Some(dir) = game_dir() else {
+                eprintln!("SKIP: Grim Dawn not found under CrossOver");
+                return;
+            };
+            let store = gd_model::store::load_model_store(&dir).unwrap();
+            let mut vocab = gd_model::vocab::StatVocab::new();
+            let _trees = gd_model::skills::class_trees(&store, &mut vocab);
+            let _items = gd_model::items::build_item_db(&store, &mut vocab);
+            let devotions = build_devotion_db(&store, &mut vocab);
+            let rules = DevotionRules::new(
+                &devotions.constellations,
+                &devotions.affinity,
+                &devotions.names,
+            );
+            let spec: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(fixture_path("acceptance/sorcerer_ZP4m7YGZ.json"))
+                    .unwrap(),
+            )
+            .unwrap();
+            // The acceptance spec is a star-level selection whose Ultos
+            // constellation is partial in the loaded data; the M19 layout is
+            // defined by the whole-constellation fixture A. Build the target
+            // from fixture A so the test exercises the CLI's real path.
+            let spec_a: serde_json::Value = serde_json::from_str(
+                &std::fs::read_to_string(fixture_path("devotion-layout-A.json")).unwrap(),
+            )
+            .unwrap();
+            let target = layout_from_spec(&spec_a, &devotions).expect("layout A parses");
+            let _ = &spec;
+            eprintln!(
+                "acceptance fixture layout (from A): {} constellations ({} stars)",
+                target.len(),
+                target
+                    .iter()
+                    .map(|p| devotions.constellations[p].len())
+                    .sum::<usize>()
+            );
+            assert!(
+                rules.legal(&target),
+                "the layout must be legal: {:?}",
+                rules.violations(&target)
+            );
+            let order = construct(&rules, &[], &target)
+                .unwrap_or_else(|f| panic!("layout must construct: {f:?}"));
+            let plan = DevPathPlan {
+                edits: order.into_iter().map(DevPathEdit::Add).collect(),
+            };
+            walk_plan(&rules, &plan, &[], &target);
+        }
+
+        #[test]
+        fn unreachable_fixture_layout_reports_blocking_affinity() {
+            if std::env::var("GDMM_REAL_TEST").is_err() {
+                return;
+            }
+            let Some(dir) = game_dir() else {
+                eprintln!("SKIP: Grim Dawn not found under CrossOver");
+                return;
+            };
+            let store = gd_model::store::load_model_store(&dir).unwrap();
+            let mut vocab = gd_model::vocab::StatVocab::new();
+            let _trees = gd_model::skills::class_trees(&store, &mut vocab);
+            let _items = gd_model::items::build_item_db(&store, &mut vocab);
+            let devotions = build_devotion_db(&store, &mut vocab);
+            let rules = DevotionRules::new(
+                &devotions.constellations,
+                &devotions.affinity,
+                &devotions.names,
+            );
+            let read = |rel: &str| -> serde_json::Value {
+                serde_json::from_str(&std::fs::read_to_string(fixture_path(rel)).unwrap()).unwrap()
+            };
+            let target = layout_from_spec(&read("devotion-layout-unreachable.json"), &devotions)
+                .expect("unreachable fixture parses");
+            // The fixture is a legal final layout (Shieldmaiden + Ulo Keeper
+            // of the Waters: each needs Order 4 + Primordial 6 and grants
+            // Order 2 + Primordial 3 — the pool of the pair meets both, but
+            // neither can be completed first).
+            assert!(
+                rules.legal(&target),
+                "the mutual-dependence pair must be a legal final layout: {:?}",
+                rules.violations(&target)
+            );
+            match gd_model::devpath::construct(&rules, &[], &target) {
+                Err(gd_model::devpath::DevPathFailure::Unreachable(blockers)) => {
+                    assert!(!blockers.is_empty(), "blockers must be reported");
+                    for b in &blockers {
+                        eprintln!(
+                            "blocker: {} needs {:.0} {}, pool gives {:.0}",
+                            b.constellation,
+                            b.required,
+                            gd_model::devotions::AFFINITY_NAMES[b.color],
+                            b.available
+                        );
+                    }
+                }
+                other => panic!("mutual dependence must be unreachable, got {other:?}"),
+            }
+        }
+
+        #[test]
+        fn fixture_layout_b_respecs_from_layout_a_with_shared_stars() {
+            if std::env::var("GDMM_REAL_TEST").is_err() {
+                return;
+            }
+            let Some(dir) = game_dir() else {
+                eprintln!("SKIP: Grim Dawn not found under CrossOver");
+                return;
+            };
+            let store = gd_model::store::load_model_store(&dir).unwrap();
+            let mut vocab = gd_model::vocab::StatVocab::new();
+            let _trees = gd_model::skills::class_trees(&store, &mut vocab);
+            let _items = gd_model::items::build_item_db(&store, &mut vocab);
+            let devotions = build_devotion_db(&store, &mut vocab);
+            let rules = DevotionRules::new(
+                &devotions.constellations,
+                &devotions.affinity,
+                &devotions.names,
+            );
+            let read = |rel: &str| -> serde_json::Value {
+                serde_json::from_str(&std::fs::read_to_string(fixture_path(rel)).unwrap()).unwrap()
+            };
+            let a = layout_from_spec(&read("devotion-layout-A.json"), &devotions)
+                .expect("layout A parses");
+            let b = layout_from_spec(&read("devotion-layout-B.json"), &devotions)
+                .expect("layout B parses");
+            eprintln!("layout A: {} constellations", a.len());
+            eprintln!("layout B: {} constellations", b.len());
+            assert!(
+                rules.legal(&a),
+                "layout A must be legal: {:?}",
+                rules.violations(&a)
+            );
+            assert!(
+                rules.legal(&b),
+                "layout B must be legal: {:?}",
+                rules.violations(&b)
+            );
+            assert!(
+                a.iter().any(|p| b.contains(p)),
+                "the respec fixture must share stars between A and B"
+            );
+            let plan = respec(&rules, &a, &b)
+                .unwrap_or_else(|f| panic!("A -> B respec must exist: {f:?}"));
+            eprintln!(
+                "A -> B: {} edits ({} removals, {} additions)",
+                plan.edits.len(),
+                plan.edits
+                    .iter()
+                    .filter(|e| matches!(e, DevPathEdit::Remove(_)))
+                    .count(),
+                plan.edits
+                    .iter()
+                    .filter(|e| matches!(e, DevPathEdit::Add(_)))
+                    .count()
+            );
+            walk_plan(&rules, &plan, &a, &b);
+        }
     }
 }

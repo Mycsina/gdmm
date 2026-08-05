@@ -87,6 +87,12 @@ cargo run -- validate
 
 # Evaluate an arbitrary build from a JSON spec file
 cargo run -- build path/to/build.json
+
+# Print a devotion construction/respec sequence for a build spec's final
+# devotion layout (every prefix legal, star names, costs, running affinity);
+# unreachable layouts get a blocking-affinity report
+cargo run -- path path/to/build.json
+cargo run -- path fixtures/devotion-layout-A.json --from-layout fixtures/devotion-layout-B.json
 ```
 
 ### `tooltip` — per-level damage for a single skill
