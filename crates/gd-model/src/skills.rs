@@ -84,6 +84,100 @@ pub struct Skill {
     /// Clear/AoE metadata (M15): radius, projectile count, chain, pierce,
     /// placement behavior, parsed from the skill's data fields.
     pub clear_meta: ClearMeta,
+    /// Button-burden metadata (M-A), read from the skill chain records:
+    /// top-level (level-1) values of the numeric metadata fields. These are
+    /// classification inputs, distinct from the level-indexed stat vectors.
+    /// Cooldown in seconds (`skillCooldownTime`).
+    pub cooldown_seconds: f32,
+    /// Mana cost per use (`skillManaCost`).
+    pub mana_cost: f32,
+    /// Active window in seconds (`skillActiveDuration`; DoT uptime, buff
+    /// duration, shapeshift form duration).
+    pub duration_seconds: f32,
+    /// Whether the skill is aimed at the ground (`targetingMode = "Point"`),
+    /// the placement-cost marker alongside `clear_meta.ground_targeted`.
+    pub targeting_mode_point: bool,
+    /// Whether any chain record carries enemy-debuff fields (`debufSkill`,
+    /// a `SkillBuff_Debuf*` class, RR/damage-reduction/taunt fields, negative
+    /// `defensive*` resist values, or DoT damage).
+    pub has_debuff_fields: bool,
+    /// Whether any chain record carries player-defensive stat fields with
+    /// nonzero values (absorption, protection, max resists, life/regen,
+    /// block recovery).
+    pub has_defensive_fields: bool,
+}
+
+/// The button-burden class of a skill: how the player interacts with it.
+///
+/// This replaces the coarse `is_active_skill` classification. Every class
+/// carries a different player cost (setup once vs. re-pressed in a rotation
+/// vs. auto-cast). See the `button_class` doc for the exact mapping rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ButtonClass {
+    /// Activated once per session and left on (aura, stance, exclusive).
+    Toggle,
+    /// Held or channeled main attack (default-attack replacer, beam/drain).
+    HeldMain,
+    /// Regular press-to-cast rotation button (short or no cooldown).
+    Rotation,
+    /// Infrequent press-to-cast debuff (cooldown >= 6 s, debuff fields).
+    Debuff,
+    /// Movement skill (leap, charge, blink, spin, wave).
+    Movement,
+    /// Defensive emergency button (long-cooldown press with defensive stats).
+    Reactive,
+    /// Temporary transformation with a bounded duration/cooldown window.
+    Transformation,
+    /// Potion/consumable.
+    Potion,
+    /// Auto-cast, never pressed (on-hit procs, weapon-pool attacks, WPS).
+    Proc,
+    /// Never a button: passives, modifier/transmuter nodes, mastery bars.
+    NotButton,
+}
+
+/// Classes the deprecated `--actives` limiter counts. This is the sum the
+/// old `is_active_skill` classifier mapped onto (the "mapping table"): every
+/// previously-active family lands in one of these classes, so the deprecated
+/// flag keeps its meaning, extended only by the documented new-button
+/// families the old type list missed (see `button_class`).
+pub const LEGACY_ACTIVE_CLASSES: &[ButtonClass] = &[
+    ButtonClass::Toggle,
+    ButtonClass::HeldMain,
+    ButtonClass::Rotation,
+    ButtonClass::Debuff,
+    ButtonClass::Movement,
+    ButtonClass::Reactive,
+    ButtonClass::Transformation,
+];
+
+impl ButtonClass {
+    /// Whether the class is one the deprecated `--actives` range counts.
+    pub fn is_legacy_active(self) -> bool {
+        LEGACY_ACTIVE_CLASSES.contains(&self)
+    }
+
+    /// Whether the skill is a button at all (the player does something with
+    /// it beyond setup-free passivity).
+    pub fn is_button(self) -> bool {
+        !matches!(self, ButtonClass::Proc | ButtonClass::NotButton)
+    }
+
+    /// Stable display label for the metrics block.
+    pub fn label(self) -> &'static str {
+        match self {
+            ButtonClass::Toggle => "toggle",
+            ButtonClass::HeldMain => "held_main",
+            ButtonClass::Rotation => "rotation",
+            ButtonClass::Debuff => "debuff",
+            ButtonClass::Movement => "movement",
+            ButtonClass::Reactive => "reactive",
+            ButtonClass::Transformation => "transformation",
+            ButtonClass::Potion => "potion",
+            ButtonClass::Proc => "proc",
+            ButtonClass::NotButton => "not_button",
+        }
+    }
 }
 
 /// A pet-scaling pet's attack chain, parsed from the spawn skill's
@@ -100,8 +194,11 @@ pub struct PetSpawn {
     pub pet_type: String,
 }
 
-/// Whether a skill is an "active" skill: one the player presses (attack/cast
-/// skills, default-attack replacers) or toggles on (buffs/exclusives).
+/// Whether a skill is an "active" skill under the DEPRECATED classifier:
+/// one the player presses (attack/cast skills, default-attack replacers) or
+/// toggles on (buffs/exclusives). Superseded by [`button_class`] (M-A);
+/// kept byte-for-byte so the mapping-table test can pin the deprecated
+/// `--actives` semantics to the new classes.
 ///
 /// Passives (`Skill_Passive*`, `Skill_OnHit*`) and modifier nodes
 /// (`Skill_*Modifier`, `Skill_*Transmuter`, `SkillSecondary_*`) are not
@@ -147,19 +244,286 @@ pub fn is_toggle_skill(type_name: &str) -> bool {
     )
 }
 
-/// Number of allocated active skills for a build: active skills with at
-/// least one point across both class trees.
-pub fn count_active_skills(build: &crate::build::Build, trees: &[ClassTree]) -> u16 {
-    trees
-        .iter()
-        .flat_map(|tree| &tree.skills)
-        .filter(|skill| {
-            is_active_skill(&skill.type_name)
-                && build.skills.points.get(&skill.path).copied().unwrap_or(0) > 0
-        })
-        .count() as u16
+/// Button-burden classification of one skill (M-A): the player-facing cost
+/// class derived from the skill template plus its record fields. The
+/// template families decide first; record fields refine within the pressable
+/// families (cooldown + debuff/defensive fields). Each skill maps to exactly
+/// one class.
+///
+/// Mapping table (type family -> class -> deciding source):
+///
+/// | Type family | Class | Deciding source |
+/// |---|---|---|
+/// | `Skill_Modifier*`, `Skill_Transmuter*`, `SkillSecondary*`, `Skill_Passive` (exact), `Skill_Mastery`, `SkillTree`, `SkillBuff*`, `Skill_Disguise` | NotButton | never pressed (nodes, bars, buff implementations) |
+/// | `Skill_OnHit*`, `Skill_PassiveOn*`, `Skill_OnDeath*`, `Skill_WPAttack*`, `Skill_AttackInherent*`, `Skill_RefreshCooldown` | Proc | auto-cast, no button (on-hit procs, weapon-pool attacks, WPS, reset passives) |
+/// | `Skill_Potion*`, `Skill_ChargePotion` | Potion | consumable; no class-tree records in the installed data |
+/// | `Skill_AttackRadiusLeap`, `Skill_AttackRadiusSpin`, `Skill_AttackWave`, `Skill_AttackPathCharge`, `Skill_AttackWeaponBlink`, `Skill_AttackWeaponCharge`, `Skill_Evade`, `Skill_Move`, `Skill_Kick` | Movement | the game's movement templates (leap/charge/blink/spin/wave; matches M15's melee-movement set) |
+/// | `Skill_Shapeshift` + duration & cooldown | Transformation | bounded form: temporary transformation re-pressed when it expires |
+/// | `Skill_Shapeshift` without both | Toggle | unbounded form (werewolf/wereraven: toggled once, held indefinitely) |
+/// | `Skill_BuffSelfToggled`, `Skill_BuffRadiusToggled`, `Skill_BuffAttackRadiusToggled` | Toggle | set-and-forget auras/stances/exclusives (reserve-eligible wrappers) |
+/// | `Skill_DispelMagic`, `Skill_BuffSelfImmobilize` | Reactive | emergency cleanse / Blade Barrier |
+/// | `Skill_WeaponPool_BasicAttack`, `Skill_WeaponPool_Default`, `Skill_WeaponPool_ChargedFinale`, `Skill_WeaponPool_ChargedScaling`, `Skill_AttackSpellBeam`, `Skill_AttackSpellDrain`, `SkillChanneled*`, `Skill_Channeler` | HeldMain | default-attack replacers (incl. Cadence/Savagery/Righteous Fervor, which the old `--actives` list missed) and held channels |
+/// | pressable families + cooldown >= 15 s + defensive fields | Reactive | emergency cadence with defensive stats (Overguard, Arcaneshield, Mark of Torment, Ascension) |
+/// | pressable families + cooldown >= 6 s + debuff fields | Debuff | infrequent debuff (War Cry, Chilling Surge, Bone Chilling Cry) |
+/// | `Skill_Attack*` (rest), `Skill_TargetedSpawnPet`, `Skill_SpawnPet`, `Skill_BuffAttackRadiusDrop`, `Skill_BuffSelfDuration`, `Skill_BuffRadius`, `Skill_AttackSpell*` rest, `Skill_AttackWeapon` rest | Rotation | regular press-to-cast buttons (includes timed self-buffs and pet summons the old list missed) |
+///
+/// The last three rows are the old `is_active_skill` press-to-cast families
+/// refined by record fields; every previously-active family maps into
+/// `LEGACY_ACTIVE_CLASSES`, so the deprecated `--actives` count (the sum
+/// over those classes) preserves the old classifier's counts and only adds
+/// the documented new-button families above.
+pub fn button_class(skill: &Skill) -> ButtonClass {
+    let t = skill.type_name.as_str();
+    if t.contains("Modifier")
+        || t.contains("Transmuter")
+        || t.starts_with("SkillSecondary")
+        || t.starts_with("Skill_Secondary")
+        || t == "Skill_Passive"
+        || t == "Skill_Mastery"
+        || t == "SkillTree"
+        || t.starts_with("SkillBuff")
+        || t == "Skill_Disguise"
+    {
+        return ButtonClass::NotButton;
+    }
+    if t.starts_with("Skill_OnHit")
+        || t.starts_with("Skill_PassiveOn")
+        || t.starts_with("Skill_OnDeath")
+        || t.starts_with("Skill_WPAttack")
+        || t.starts_with("Skill_AttackInherent")
+        || t.starts_with("Skill_RefreshCooldown")
+    {
+        return ButtonClass::Proc;
+    }
+    if t.starts_with("Skill_Potion") || t.starts_with("Skill_ChargePotion") {
+        return ButtonClass::Potion;
+    }
+    if skill.clear_meta.melee_movement
+        || t.starts_with("Skill_AttackPathCharge")
+        || t.starts_with("Skill_AttackWeaponBlink")
+        || t.starts_with("Skill_AttackWeaponCharge")
+        || t.starts_with("Skill_AttackRadiusLeap")
+        || t.starts_with("Skill_AttackRadiusSpin")
+        || t.starts_with("Skill_AttackWave")
+        || t.starts_with("Skill_Evade")
+        || t.starts_with("Skill_Move")
+        || t.starts_with("Skill_Kick")
+    {
+        return ButtonClass::Movement;
+    }
+    if t == "Skill_Shapeshift" {
+        if skill.duration_seconds > 0.0 && skill.cooldown_seconds > 0.0 {
+            return ButtonClass::Transformation;
+        }
+        return ButtonClass::Toggle;
+    }
+    if matches!(
+        t,
+        "Skill_BuffSelfToggled" | "Skill_BuffRadiusToggled" | "Skill_BuffAttackRadiusToggled"
+    ) {
+        return ButtonClass::Toggle;
+    }
+    if t == "Skill_DispelMagic" || t == "Skill_BuffSelfImmobilize" {
+        return ButtonClass::Reactive;
+    }
+    if t == "Skill_WeaponPool_BasicAttack"
+        || t == "Skill_WeaponPool_Default"
+        || t == "Skill_WeaponPool_ChargedFinale"
+        || t == "Skill_WeaponPool_ChargedScaling"
+        || t == "Skill_AttackSpellBeam"
+        || t == "Skill_AttackSpellDrain"
+        || t.starts_with("SkillChanneled")
+        || t.starts_with("Skill_Channeler")
+    {
+        return ButtonClass::HeldMain;
+    }
+    // Pressable families (the old active press-to-cast set plus the timed
+    // buff and summon families the old type list missed).
+    if t.starts_with("Skill_Attack")
+        || t == "Skill_Targeted"
+        || t == "Skill_TargetedSpawnPet"
+        || t == "Skill_SpawnPet"
+        || t == "Skill_BuffAttackRadiusDrop"
+        || t == "Skill_BuffSelfDuration"
+        || t == "Skill_BuffRadius"
+    {
+        if skill.cooldown_seconds >= 15.0 && skill.has_defensive_fields {
+            return ButtonClass::Reactive;
+        }
+        if skill.cooldown_seconds >= 6.0 && skill.has_debuff_fields {
+            return ButtonClass::Debuff;
+        }
+        return ButtonClass::Rotation;
+    }
+    ButtonClass::NotButton
 }
 
+/// The button-burden metrics of a build (M-A): per-class counts plus the
+/// rate-model-derived estimates. `main` carries the main skill and its
+/// evaluator rate (casts per second) when the search/evaluator has computed
+/// it; the main button's press interval then uses the model rate instead of
+/// the base record cooldown (CDR/cast-speed aware; still approximate until
+/// M16's rotation scheduler).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ButtonMetrics {
+    /// Regular press-to-cast rotation buttons (`Rotation` class).
+    pub rotation_buttons: u16,
+    /// Setup toggles (`Toggle` class; ignored after setup).
+    pub setup_toggles: u16,
+    /// Reactive defensive buttons (`Reactive` class).
+    pub reactive_count: u16,
+    /// Movement skills (`Movement` class).
+    pub movement_count: u16,
+    /// Bounded transformations (`Transformation` class).
+    pub transformation_count: u16,
+    /// Infrequent debuff buttons (`Debuff` class).
+    pub debuff_count: u16,
+    /// Ground-targeted buttons (placement cost: `clear_meta.ground_targeted`
+    /// or `targetingMode = "Point"`).
+    pub ground_targeted_count: u16,
+    /// Estimated presses per minute: every allocated button-classed skill at
+    /// its press interval. Toggles/HeldMain/Potion/Proc/NotButton contribute
+    /// zero (set up once or held, never pressed repeatedly).
+    pub estimated_apm: f32,
+    /// Minimum duration/cooldown ratio over allocated timed buffs (Rotation,
+    /// Reactive, and Transformation buttons with a duration); 1.0 when no
+    /// timed buff is allocated. The re-press cadence the player must keep.
+    pub buff_uptime_min: f32,
+    /// Count over `LEGACY_ACTIVE_CLASSES`: the deprecated `--actives` number.
+    pub legacy_active_count: u16,
+}
+
+impl Default for ButtonMetrics {
+    fn default() -> Self {
+        Self {
+            rotation_buttons: 0,
+            setup_toggles: 0,
+            reactive_count: 0,
+            movement_count: 0,
+            transformation_count: 0,
+            debuff_count: 0,
+            ground_targeted_count: 0,
+            estimated_apm: 0.0,
+            buff_uptime_min: 1.0,
+            legacy_active_count: 0,
+        }
+    }
+}
+
+impl ButtonMetrics {
+    /// Metrics from a legacy `--actives` count alone (constraint tests).
+    pub fn from_legacy_count(count: u16) -> Self {
+        Self {
+            legacy_active_count: count,
+            ..Self::default()
+        }
+    }
+}
+
+/// Press interval in seconds for one button-classed skill, from its record
+/// fields (approximate until M16: base cooldown, not post-CDR; a
+/// no-cooldown skill presses at its cast-animation rate). `None` for skills
+/// that are never re-pressed.
+fn press_interval(skill: &Skill) -> Option<f32> {
+    let interval = match button_class(skill) {
+        ButtonClass::Rotation | ButtonClass::Debuff | ButtonClass::Reactive => {
+            skill.cooldown_seconds.max(skill.cast_time_seconds)
+        }
+        ButtonClass::Movement => {
+            if skill.cooldown_seconds > 0.0 || skill.cast_time_seconds > 0.0 {
+                skill.cooldown_seconds.max(skill.cast_time_seconds)
+            } else {
+                return None; // held movement channel (Eye of Reckoning)
+            }
+        }
+        ButtonClass::Transformation => skill
+            .duration_seconds
+            .max(skill.cooldown_seconds)
+            .max(skill.cast_time_seconds),
+        _ => return None,
+    };
+    Some(if interval > 0.0 { interval } else { 1.0 })
+}
+
+/// Compute the button-burden metrics of a build over its two class trees.
+pub fn count_button_metrics(
+    build: &crate::build::Build,
+    trees: &[ClassTree],
+    main: Option<(&Skill, f32)>,
+) -> ButtonMetrics {
+    let mut rotation_buttons = 0u16;
+    let mut setup_toggles = 0u16;
+    let mut reactive_count = 0u16;
+    let mut movement_count = 0u16;
+    let mut transformation_count = 0u16;
+    let mut debuff_count = 0u16;
+    let mut ground_targeted_count = 0u16;
+    let mut legacy_active_count = 0u16;
+    let mut apm = 0.0f32;
+    let mut buff_uptime_min = 1.0f32;
+    for skill in trees.iter().flat_map(|t| &t.skills) {
+        if build.skills.points.get(&skill.path).copied().unwrap_or(0) == 0 {
+            continue;
+        }
+        let class = button_class(skill);
+        let ground = skill.clear_meta.ground_targeted || skill.targeting_mode_point;
+        match class {
+            ButtonClass::Toggle => setup_toggles += 1,
+            ButtonClass::HeldMain => {}
+            ButtonClass::Rotation => rotation_buttons += 1,
+            ButtonClass::Debuff => debuff_count += 1,
+            ButtonClass::Movement => movement_count += 1,
+            ButtonClass::Reactive => reactive_count += 1,
+            ButtonClass::Transformation => transformation_count += 1,
+            ButtonClass::Potion | ButtonClass::Proc | ButtonClass::NotButton => {}
+        }
+        if class.is_button() && ground {
+            ground_targeted_count += 1;
+        }
+        if class.is_legacy_active() {
+            legacy_active_count += 1;
+        }
+        let base_interval = press_interval(skill);
+        let interval = match (base_interval, main) {
+            (Some(_), Some((m, rate))) if m.path == skill.path && rate > 0.0 => Some(1.0 / rate),
+            (i, _) => i,
+        };
+        if let Some(interval) = interval {
+            apm += 60.0 / interval;
+        }
+        if skill.duration_seconds > 0.0
+            && matches!(
+                class,
+                ButtonClass::Rotation | ButtonClass::Reactive | ButtonClass::Transformation
+            )
+        {
+            let uptime = (skill.duration_seconds / skill.cooldown_seconds.max(1e-3)).min(1.0);
+            buff_uptime_min = buff_uptime_min.min(uptime);
+        }
+    }
+    ButtonMetrics {
+        rotation_buttons,
+        setup_toggles,
+        reactive_count,
+        movement_count,
+        transformation_count,
+        debuff_count,
+        ground_targeted_count,
+        estimated_apm: apm,
+        buff_uptime_min,
+        legacy_active_count,
+    }
+}
+
+/// Number of allocated active skills for a build, under the deprecated
+/// `--actives` semantics: the sum over `LEGACY_ACTIVE_CLASSES` (every class
+/// the old `is_active_skill` families map onto, plus the documented
+/// new-button families M-A added).
+pub fn count_active_skills(build: &crate::build::Build, trees: &[ClassTree]) -> u16 {
+    count_button_metrics(build, trees, None).legacy_active_count
+}
+
+#[derive(Debug, Clone)]
 pub struct ClassTree {
     pub id: u8,
     pub name: String,
@@ -195,6 +559,143 @@ fn string_values<'a>(rec: &'a Record, name: &'a str) -> Vec<&'a str> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Damage-type names used by the defensive/debuff field scans (the same
+/// type names `damage::field_name` produces, without a dependency on the
+/// damage module).
+const TYPE_SUFFIXES: &[&str] = &[
+    "Physical",
+    "Pierce",
+    "Fire",
+    "Cold",
+    "Lightning",
+    "Poison",
+    "Life",
+    "Bleeding",
+    "Aether",
+    "Chaos",
+];
+
+/// Button-burden classification metadata (M-A), scanned from the skill's
+/// record chain. All numeric checks require a nonzero value: the data pads
+/// skill records with dummy zero arrays, so field presence alone is
+/// meaningless. The scanned fields are listed in `gd-data::coverage`
+/// `CONSUMED_METADATA`/prefixes so the field audit tracks them.
+struct ButtonMetadata {
+    cooldown_seconds: f32,
+    mana_cost: f32,
+    duration_seconds: f32,
+    targeting_mode_point: bool,
+    has_debuff_fields: bool,
+    has_defensive_fields: bool,
+}
+
+fn button_metadata(chain: &[&Record]) -> ButtonMetadata {
+    let max_field = |name: &str| {
+        chain
+            .iter()
+            .filter_map(|r| {
+                r.fields.iter().find(|f| f.name == name).and_then(|f| {
+                    f.values
+                        .iter()
+                        .filter_map(|v| match v {
+                            FieldValue::Float(x) => Some(*x),
+                            FieldValue::UInt(u) => Some(*u as f32),
+                            _ => None,
+                        })
+                        .max_by(|a, b| a.total_cmp(b))
+                })
+            })
+            .fold(0.0, f32::max)
+    };
+    let any_field_nonzero = |pred: &dyn Fn(&str) -> bool| {
+        chain.iter().any(|r| {
+            r.fields.iter().any(|f| {
+                pred(&f.name)
+                    && f.values.iter().any(|v| match v {
+                        FieldValue::Float(x) => *x != 0.0,
+                        FieldValue::UInt(u) => *u != 0,
+                        FieldValue::Str(_) => false,
+                    })
+            })
+        })
+    };
+    let defensive_max_resist = |name: &str| {
+        name == "defensiveAllMaxResist"
+            || TYPE_SUFFIXES
+                .iter()
+                .any(|t| name == format!("defensive{t}MaxResist"))
+    };
+    let defensive_flat = |name: &str| {
+        TYPE_SUFFIXES
+            .iter()
+            .any(|t| name == format!("defensive{t}"))
+    };
+    let debuff_field = |name: &str| {
+        name == "debufSkill"
+            || name == "offensiveTauntMin"
+            || name == "offensiveTauntMax"
+            || name.starts_with("offensiveSlow")
+            || name.contains("ReductionPercent")
+            || name.contains("ResistanceReduction")
+            || (defensive_flat(name) && negative_in_chain(chain, name))
+    };
+    let defensive_field = |name: &str| {
+        name == "damageAbsorption"
+            || name == "damageAbsorptionPercent"
+            || name == "defensiveAbsorption"
+            || name == "defensiveAbsorptionModifier"
+            || name == "defensiveProtection"
+            || name == "defensiveProtectionModifier"
+            || name == "characterLife"
+            || name == "characterLifeModifier"
+            || name == "characterLifeRegen"
+            || name == "characterLifeRegenModifier"
+            || name == "defensiveBlockAmountModifier"
+            || name == "characterDefensiveBlockRecoveryReduction"
+            || defensive_max_resist(name)
+    };
+    ButtonMetadata {
+        cooldown_seconds: max_field("skillCooldownTime"),
+        mana_cost: max_field("skillManaCost"),
+        duration_seconds: max_field("skillActiveDuration"),
+        targeting_mode_point: chain.iter().any(|r| {
+            r.fields.iter().any(|f| {
+                f.name == "targetingMode"
+                    && f.values
+                        .iter()
+                        .any(|v| matches!(v, FieldValue::Str(s) if s == "Point"))
+            })
+        }),
+        has_debuff_fields: any_field_nonzero(&debuff_field)
+            || chain.iter().any(|r| {
+                r.fields.iter().any(|f| {
+                    f.name == "Class"
+                        && f.values.iter().any(|v| match v {
+                            FieldValue::Str(s) => s.starts_with("SkillBuff_Debuf"),
+                            _ => false,
+                        })
+                })
+            }),
+        has_defensive_fields: any_field_nonzero(&defensive_field),
+    }
+}
+
+/// Whether any record in the chain carries a negative value for the named
+/// numeric field (a negative `defensive*` value is an enemy debuff, e.g.
+/// Olexra's -fire-resist; positive values are player resists).
+fn negative_in_chain(chain: &[&Record], name: &str) -> bool {
+    chain.iter().any(|r| {
+        r.fields.iter().any(|f| {
+            f.name == name
+                && f.values.iter().any(|v| match v {
+                    FieldValue::Float(x) => *x < 0.0,
+                    FieldValue::UInt(_) => false,
+                    FieldValue::Str(_) => false,
+                })
+        })
+    })
 }
 
 fn numeric_arrays(rec: &Record) -> Vec<(&str, Vec<f32>)> {
@@ -384,6 +885,7 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
             v
         })
         .collect();
+    let btn = button_metadata(&chain);
 
     Skill {
         path: rec.path.clone(),
@@ -415,6 +917,12 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
             .map(str::to_string),
         name_tag,
         clear_meta: clear_metadata(&chain),
+        cooldown_seconds: btn.cooldown_seconds,
+        mana_cost: btn.mana_cost,
+        duration_seconds: btn.duration_seconds,
+        targeting_mode_point: btn.targeting_mode_point,
+        has_debuff_fields: btn.has_debuff_fields,
+        has_defensive_fields: btn.has_defensive_fields,
     }
 }
 
@@ -756,6 +1264,12 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
                 sub_skill: None,
                 name_tag: None,
                 clear_meta: ClearMeta::default(),
+                cooldown_seconds: 0.0,
+                mana_cost: 0.0,
+                duration_seconds: 0.0,
+                targeting_mode_point: false,
+                has_debuff_fields: false,
+                has_defensive_fields: false,
             });
         trees.push(ClassTree {
             id,
@@ -1006,5 +1520,653 @@ mod tests {
         assert_eq!(skill.level_stats.len(), 2);
         assert_eq!(skill.level_stats[0], vec![(life, 100.0)]);
         assert_eq!(skill.level_stats[1], vec![(life, 200.0)]);
+    }
+
+    fn skill_of(type_name: &str) -> Skill {
+        Skill {
+            path: "records/skills/playerclass01/x1.dbr".to_string(),
+            type_name: type_name.to_string(),
+            name: type_name.to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 12,
+            ultimate: 22,
+            links: vec![],
+            modifiers: vec![],
+            conversions: vec![],
+            level_stats: vec![],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.0,
+            charge_level: 0,
+            pet_spawn: None,
+            granted_attack: None,
+            sub_skill: None,
+            name_tag: None,
+            clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
+        }
+    }
+
+    /// Every type family the deprecated `is_active_skill` classifier counts
+    /// must map onto exactly one legacy ButtonClass (the mapping-table
+    /// guarantee: nothing previously counted stops being counted).
+    #[test]
+    fn every_old_active_family_maps_onto_exactly_one_legacy_class() {
+        let old_active_types = [
+            "Skill_Attack",
+            "Skill_AttackProjectile",
+            "Skill_AttackProjectileBurst",
+            "Skill_AttackProjectileDebuf",
+            "Skill_AttackRadius",
+            "Skill_AttackRadiusLightning",
+            "Skill_AttackRadiusLeap",
+            "Skill_AttackRadiusSpin",
+            "Skill_AttackWave",
+            "Skill_AttackWeapon",
+            "Skill_AttackWeaponRadius",
+            "Skill_AttackWeaponCharge",
+            "Skill_AttackWeaponBlink",
+            "Skill_AttackPathCharge",
+            "Skill_AttackSpellBeam",
+            "Skill_AttackSpellDrain",
+            "Skill_AttackSpellCone",
+            "Skill_AttackSpellReflectLink",
+            "Skill_AttackSpellChaosSpawnPet",
+            "Skill_AttackBuff",
+            "Skill_AttackBuffRadius",
+            "Skill_AttackLine",
+            "Skill_AttackChain",
+            "Skill_AttackPattern",
+            "Skill_AttackProjectileAreaEffect",
+            "Skill_AttackProjectileDrop",
+            "Skill_AttackProjectileRing",
+            "Skill_AttackProjectileChain",
+            "Skill_AttackRadiusGrow",
+            "Skill_TargetedSpawnPet",
+            "Skill_DispelMagic",
+            "Skill_BuffAttackRadiusDrop",
+            "Skill_BuffAttackRadiusToggled",
+            "Skill_BuffSelfToggled",
+            "Skill_BuffRadiusToggled",
+            "Skill_WeaponPool_BasicAttack",
+            "Skill_Shapeshift",
+        ];
+        for t in old_active_types {
+            assert!(is_active_skill(t), "fixture type {t} must be old-active");
+            let class = button_class(&skill_of(t));
+            assert!(
+                class.is_legacy_active(),
+                "{t} must map onto a legacy class, got {class:?}"
+            );
+        }
+        // The exact-one mapping for representative families.
+        assert_eq!(
+            button_class(&skill_of("Skill_AttackProjectile")),
+            ButtonClass::Rotation
+        );
+        assert_eq!(
+            button_class(&skill_of("Skill_BuffSelfToggled")),
+            ButtonClass::Toggle
+        );
+        assert_eq!(
+            button_class(&skill_of("Skill_WeaponPool_BasicAttack")),
+            ButtonClass::HeldMain
+        );
+        assert_eq!(
+            button_class(&skill_of("Skill_AttackRadiusLeap")),
+            ButtonClass::Movement
+        );
+        assert_eq!(
+            button_class(&skill_of("Skill_DispelMagic")),
+            ButtonClass::Reactive
+        );
+        assert_eq!(
+            button_class(&skill_of("Skill_Shapeshift")),
+            ButtonClass::Toggle,
+            "unbounded form is a toggle"
+        );
+    }
+
+    /// The old-inactive families classify as Proc/NotButton except the
+    /// documented new-button families (timed buffs, charged DARs, summons),
+    /// which the old type list missed and M-A adds.
+    #[test]
+    fn old_inactive_families_are_proc_not_button_or_documented_new_buttons() {
+        for t in [
+            "Skill_Modifier",
+            "Skill_ProjectileModifier",
+            "Skill_MeleeModifierRadius",
+            "Skill_Transmuter",
+            "Skill_ProjectileTransmuter",
+            "Skill_SpawnPetTransmuter",
+            "SkillSecondary_BuffSelfDuration",
+            "SkillSecondary_PetModifier",
+            "SkillSecondary_OnHitBuffRadius",
+            "Skill_Passive",
+            "Skill_Mastery",
+            "SkillTree",
+            "SkillBuff_Passive",
+            "SkillBuff_Debuf",
+            "SkillBuff_DebufFreeze",
+            "Skill_Disguise",
+        ] {
+            assert_eq!(button_class(&skill_of(t)), ButtonClass::NotButton, "{t}");
+        }
+        for t in [
+            "Skill_OnHitAttackRadius",
+            "Skill_PassiveOnHitBuffSelf",
+            "Skill_PassiveOnLifeBuffSelf",
+            "Skill_PassiveOnCritBuffSelf",
+            "Skill_OnDeath",
+            "Skill_WPAttack",
+            "Skill_WPAttack_BasicAttack",
+            "Skill_WPAttack_Radius",
+            "Skill_WPAttack_AttackWave",
+            "Skill_AttackInherent",
+            "Skill_RefreshCooldown",
+        ] {
+            assert_eq!(button_class(&skill_of(t)), ButtonClass::Proc, "{t}");
+        }
+        for t in ["Skill_PotionContainer", "Skill_ChargePotion"] {
+            assert_eq!(button_class(&skill_of(t)), ButtonClass::Potion, "{t}");
+        }
+        assert_eq!(
+            button_class(&skill_of("Skill_PotionModifier")),
+            ButtonClass::NotButton,
+            "potion modifier nodes are never buttons"
+        );
+        // The documented new-button families (old list missed them; M-A adds
+        // them, which is why the deprecated --actives count can exceed the
+        // old count on builds using them).
+        for t in [
+            "Skill_WeaponPool_ChargedFinale",
+            "Skill_WeaponPool_ChargedScaling",
+            "Skill_WeaponPool_Default",
+            "Skill_BuffSelfDuration",
+            "Skill_BuffRadius",
+            "Skill_BuffSelfImmobilize",
+            "Skill_SpawnPet",
+            "Skill_AttackSpellDrain",
+            "SkillChanneled",
+            "Skill_Channeler",
+        ] {
+            let class = button_class(&skill_of(t));
+            assert!(
+                class.is_button(),
+                "{t} must be a button class, got {class:?}"
+            );
+        }
+        assert_eq!(
+            button_class(&skill_of("Skill_WeaponPool_ChargedFinale")),
+            ButtonClass::HeldMain
+        );
+        assert_eq!(
+            button_class(&skill_of("Skill_BuffSelfImmobilize")),
+            ButtonClass::Reactive
+        );
+        assert_eq!(
+            button_class(&skill_of("Skill_SpawnPet")),
+            ButtonClass::Rotation
+        );
+    }
+
+    /// Field-driven refinement: cooldown + debuff/defensive fields split the
+    /// press-to-cast families into Debuff/Reactive/Rotation.
+    #[test]
+    fn field_driven_debuff_reactive_rotation_refinement() {
+        let mut warcry = skill_of("Skill_AttackRadius");
+        warcry.cooldown_seconds = 7.5;
+        warcry.has_debuff_fields = true;
+        assert_eq!(button_class(&warcry), ButtonClass::Debuff);
+
+        let mut short_debuff = skill_of("Skill_AttackRadius");
+        short_debuff.cooldown_seconds = 3.0;
+        short_debuff.has_debuff_fields = true;
+        assert_eq!(button_class(&short_debuff), ButtonClass::Rotation);
+
+        let mut overguard = skill_of("Skill_BuffSelfDuration");
+        overguard.cooldown_seconds = 24.0;
+        overguard.has_defensive_fields = true;
+        assert_eq!(button_class(&overguard), ButtonClass::Reactive);
+
+        let mut ascension = skill_of("Skill_BuffSelfDuration");
+        ascension.cooldown_seconds = 24.0;
+        ascension.has_defensive_fields = true;
+        assert_eq!(button_class(&ascension), ButtonClass::Reactive);
+
+        let mut call_of_the_grave = skill_of("Skill_BuffSelfDuration");
+        call_of_the_grave.cooldown_seconds = 24.0;
+        assert_eq!(button_class(&call_of_the_grave), ButtonClass::Rotation);
+
+        let mut bounded_form = skill_of("Skill_Shapeshift");
+        bounded_form.duration_seconds = 20.0;
+        bounded_form.cooldown_seconds = 30.0;
+        assert_eq!(button_class(&bounded_form), ButtonClass::Transformation);
+    }
+
+    /// `button_metadata` scans the record chain for the classification
+    /// inputs, requiring nonzero values (dummy zero arrays are everywhere).
+    #[test]
+    fn button_metadata_reads_chain_fields_and_ignores_dummy_zeros() {
+        let mut rec = record(
+            "records/skills/playerclass01/overguard1.dbr",
+            "Skill_BuffSelfDuration",
+            vec![
+                field(
+                    "skillCooldownTime",
+                    vec![FieldValue::Float(24.0), FieldValue::Float(20.0)],
+                ),
+                field("skillManaCost", vec![FieldValue::Float(30.0)]),
+                field(
+                    "damageAbsorption",
+                    vec![
+                        FieldValue::Float(6.0),
+                        FieldValue::Float(14.0),
+                        FieldValue::Float(21.0),
+                    ],
+                ),
+                field("defensiveStun", vec![FieldValue::Float(0.0)]),
+                field("debufSkill", vec![FieldValue::Float(0.0)]),
+                field("targetingMode", vec![FieldValue::Str("Target".to_string())]),
+            ],
+        );
+        // The max over the chain must be level-1 (top-level) values: the
+        // first array entries, not the maxima of the arrays.
+        let store = Store {
+            records: HashMap::from([(rec.path.clone(), rec.clone())]),
+            tags: HashMap::new(),
+            anim_durations: HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = StatVocab::new();
+        let skill = parse_skill(&rec, &store, &mut vocab);
+        assert_eq!(skill.cooldown_seconds, 24.0);
+        assert_eq!(skill.mana_cost, 30.0);
+        assert_eq!(skill.duration_seconds, 0.0);
+        assert!(skill.has_defensive_fields, "damageAbsorption nonzero");
+        assert!(!skill.has_debuff_fields, "dummy zero debufSkill ignored");
+        assert!(!skill.targeting_mode_point);
+
+        rec.fields.push(field(
+            "targetingMode",
+            vec![FieldValue::Str("Point".to_string())],
+        ));
+        rec.fields
+            .push(field("debufSkill", vec![FieldValue::Float(1.0)]));
+        let skill = parse_skill(&rec, &store, &mut vocab);
+        assert!(skill.targeting_mode_point);
+        assert!(skill.has_debuff_fields);
+    }
+
+    /// The deprecated --actives count equals the sum over the legacy classes
+    /// (the definitional mapping-table identity), and the per-class metrics
+    /// count the right buttons.
+    #[test]
+    fn button_metrics_count_per_class_and_legacy_equals_the_sum() {
+        let mut tree = ClassTree {
+            id: 1,
+            name: "T".to_string(),
+            mastery: skill_of("Skill_Mastery"),
+            skills: vec![],
+        };
+        let new_skill = |path: &str, type_name: &str| {
+            let mut s = skill_of(type_name);
+            s.path = path.to_string();
+            s
+        };
+        tree.skills = vec![
+            new_skill("a", "Skill_AttackProjectile"),
+            new_skill("b", "Skill_AttackProjectile"),
+            new_skill("c", "Skill_BuffSelfToggled"),
+            new_skill("d", "Skill_OnHitAttackRadius"),
+            new_skill("e", "Skill_Passive"),
+            new_skill("f", "Skill_AttackRadiusLeap"),
+            new_skill("g", "Skill_DispelMagic"),
+        ];
+        let mut build = crate::build::Build {
+            classes: [1, 2],
+            ..Default::default()
+        };
+        for p in ["a", "b", "c", "f", "g"] {
+            build.skills.points.insert(p.to_string(), 1);
+        }
+        let metrics = count_button_metrics(&build, &[tree.clone()], None);
+        assert_eq!(metrics.rotation_buttons, 2);
+        assert_eq!(metrics.setup_toggles, 1);
+        assert_eq!(metrics.movement_count, 1);
+        assert_eq!(metrics.reactive_count, 1);
+        assert_eq!(metrics.debuff_count, 0);
+        assert_eq!(metrics.legacy_active_count, 5);
+        assert_eq!(count_active_skills(&build, &[tree.clone()]), 5);
+        // Held-main and timed-buff allocations count toward legacy as well.
+        tree.skills
+            .push(new_skill("h", "Skill_WeaponPool_ChargedFinale"));
+        build.skills.points.insert("h".to_string(), 1);
+        let metrics = count_button_metrics(&build, &[tree], None);
+        assert_eq!(metrics.legacy_active_count, 6);
+    }
+
+    /// APM: rotation/debuff/movement/reactive buttons press at their record
+    /// interval; toggles, held mains, procs, and passives contribute zero;
+    /// the main skill's model rate replaces its base interval.
+    #[test]
+    fn button_metrics_apm_uses_press_intervals_and_the_main_skill_rate() {
+        let mut tree = ClassTree {
+            id: 1,
+            name: "T".to_string(),
+            mastery: skill_of("Skill_Mastery"),
+            skills: vec![],
+        };
+        let new_skill = |path: &str, type_name: &str| {
+            let mut s = skill_of(type_name);
+            s.path = path.to_string();
+            s
+        };
+        let mut grenado = new_skill("grenado", "Skill_AttackProjectile");
+        grenado.cooldown_seconds = 2.5;
+        grenado.cast_time_seconds = 0.44;
+        let mut leap = new_skill("leap", "Skill_AttackRadiusLeap");
+        leap.cooldown_seconds = 3.0;
+        let mut toggle = new_skill("toggle", "Skill_BuffSelfToggled");
+        let _ = &mut toggle;
+        let mut spam = new_skill("spam", "Skill_AttackProjectile");
+        spam.cast_time_seconds = 0.25;
+        let mut fire_strike = new_skill("fs", "Skill_WeaponPool_BasicAttack");
+        let _ = &mut fire_strike;
+        tree.skills = vec![grenado, leap, toggle, spam, fire_strike];
+        let mut build = crate::build::Build {
+            classes: [1, 2],
+            ..Default::default()
+        };
+        for p in ["grenado", "leap", "toggle", "spam", "fs"] {
+            build.skills.points.insert(p.to_string(), 1);
+        }
+        // Base intervals: grenado 1/2.5, leap 1/3, spam 1/0.25.
+        let metrics = count_button_metrics(&build, &[tree.clone()], None);
+        let expected = 60.0 / 2.5 + 60.0 / 3.0 + 60.0 / 0.25;
+        assert!(
+            (metrics.estimated_apm - expected).abs() < 1e-4,
+            "{metrics:?}"
+        );
+        // The main skill's model rate (post-CDR) replaces its base interval:
+        // grenado at 0.5346 casts/s instead of 1/2.5.
+        let trees = vec![tree];
+        let grenado = &trees[0].skills[0];
+        let metrics = count_button_metrics(&build, &trees, Some((grenado, 0.5346)));
+        let expected = 60.0 / (1.0 / 0.5346) + 60.0 / 3.0 + 60.0 / 0.25;
+        assert!(
+            (metrics.estimated_apm - expected).abs() < 1e-4,
+            "{metrics:?}"
+        );
+    }
+
+    /// Buff maintenance: timed buffs report their duration/cooldown ratio
+    /// (minimum over the allocated timed buttons); nothing allocated = 1.0.
+    #[test]
+    fn button_metrics_buff_uptime_is_the_minimum_duration_cooldown_ratio() {
+        let mut tree = ClassTree {
+            id: 1,
+            name: "T".to_string(),
+            mastery: skill_of("Skill_Mastery"),
+            skills: vec![],
+        };
+        let mut overguard = skill_of("Skill_BuffSelfDuration");
+        overguard.path = "overguard".to_string();
+        overguard.cooldown_seconds = 24.0;
+        overguard.duration_seconds = 10.0;
+        overguard.has_defensive_fields = true;
+        let mut always = skill_of("Skill_BuffSelfDuration");
+        always.path = "always".to_string();
+        always.cooldown_seconds = 8.0;
+        always.duration_seconds = 60.0;
+        tree.skills = vec![overguard, always];
+        let mut build = crate::build::Build {
+            classes: [1, 2],
+            ..Default::default()
+        };
+        build.skills.points.insert("overguard".to_string(), 1);
+        let metrics = count_button_metrics(&build, &[tree.clone()], None);
+        assert!((metrics.buff_uptime_min - 10.0 / 24.0).abs() < 1e-4);
+        build.skills.points.insert("always".to_string(), 1);
+        let metrics = count_button_metrics(&build, &[tree], None);
+        assert!((metrics.buff_uptime_min - 10.0 / 24.0).abs() < 1e-4);
+    }
+
+    /// Ground-targeted buttons: the M15 placement marker plus the
+    /// `targetingMode = "Point"` ground-aim marker.
+    #[test]
+    fn button_metrics_count_ground_targeted_buttons() {
+        let mut tree = ClassTree {
+            id: 1,
+            name: "T".to_string(),
+            mastery: skill_of("Skill_Mastery"),
+            skills: vec![],
+        };
+        let mut grenado = skill_of("Skill_AttackProjectile");
+        grenado.path = "grenado".to_string();
+        grenado.targeting_mode_point = true;
+        let mut curse = skill_of("Skill_AttackBuffRadius");
+        curse.path = "curse".to_string();
+        curse.targeting_mode_point = true;
+        let mut plain = skill_of("Skill_AttackProjectile");
+        plain.path = "plain".to_string();
+        tree.skills = vec![grenado, curse, plain];
+        let mut build = crate::build::Build {
+            classes: [1, 2],
+            ..Default::default()
+        };
+        for p in ["grenado", "curse", "plain"] {
+            build.skills.points.insert(p.to_string(), 1);
+        }
+        let metrics = count_button_metrics(&build, &[tree], None);
+        assert_eq!(metrics.ground_targeted_count, 2);
+    }
+
+    /// The mapping-table test on the installed game data: every class-tree
+    /// skill maps to exactly one ButtonClass; every previously-classified
+    /// active skill maps into the legacy classes (the deprecation guarantee
+    /// — nothing old `--actives` counted stops being counted); and the only
+    /// old-inactive skills that classify into a legacy class are the
+    /// documented new-button families the old type list missed.
+    #[test]
+    fn real_data_mapping_table_preserves_the_deprecated_actives_contract() {
+        let home = std::env::var_os("HOME").expect("HOME set");
+        let game_dir = std::path::PathBuf::from(home).join(
+            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+        );
+        if !game_dir.join("database/database.arz").is_file() {
+            eprintln!("SKIP: Grim Dawn not found under CrossOver");
+            return;
+        }
+        let store = crate::store::load_store(&game_dir).expect("model store loads");
+        let mut vocab = StatVocab::new();
+        let trees = class_trees(&store, &mut vocab);
+        let new_button_types = [
+            // Charged default-attack replacers (Cadence/Savagery/Righteous
+            // Fervor) and the generic default replacer.
+            "Skill_WeaponPool_ChargedFinale",
+            "Skill_WeaponPool_ChargedScaling",
+            "Skill_WeaponPool_Default",
+            // Timed press-to-cast buffs.
+            "Skill_BuffSelfDuration",
+            "Skill_BuffRadius",
+            "Skill_BuffSelfImmobilize",
+            // Pet summons (pressed to deploy).
+            "Skill_SpawnPet",
+            // Melee attack family (does not start with Skill_Attack).
+            "Skill_MeleeAttack",
+            // Monster/pet movement templates (never appear in class trees).
+            "Skill_Evade",
+            "Skill_Move",
+            "Skill_Kick",
+        ];
+        let mut checked = 0usize;
+        for tree in &trees {
+            for skill in &tree.skills {
+                let class = button_class(skill);
+                checked += 1;
+                if is_active_skill(&skill.type_name) {
+                    assert!(
+                        class.is_legacy_active(),
+                        "{} ({}) is old-active but maps to {:?}",
+                        skill.path,
+                        skill.type_name,
+                        class
+                    );
+                } else if class.is_legacy_active() {
+                    assert!(
+                        new_button_types
+                            .iter()
+                            .any(|t| skill.type_name.starts_with(t)),
+                        "{} ({}) classifies into a legacy class without a documented mapping",
+                        skill.path,
+                        skill.type_name
+                    );
+                }
+            }
+        }
+        assert!(
+            checked > 300,
+            "expected the full class trees, got {checked}"
+        );
+    }
+
+    /// Data-pinned spot checks on the installed class trees: the classifier
+    /// must agree with the game's known button behavior for representative
+    /// skills.
+    #[test]
+    fn real_data_classifies_representative_skills() {
+        let home = std::env::var_os("HOME").expect("HOME set");
+        let game_dir = std::path::PathBuf::from(home).join(
+            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+        );
+        if !game_dir.join("database/database.arz").is_file() {
+            eprintln!("SKIP: Grim Dawn not found under CrossOver");
+            return;
+        }
+        let store = crate::store::load_store(&game_dir).expect("model store loads");
+        let mut vocab = StatVocab::new();
+        let trees = class_trees(&store, &mut vocab);
+        let expect = |path: &str, class: ButtonClass| {
+            let skill = trees
+                .iter()
+                .flat_map(|t| &t.skills)
+                .find(|s| s.path == path)
+                .unwrap_or_else(|| panic!("{path} not in the class trees"));
+            assert_eq!(button_class(skill), class, "{path}");
+        };
+        expect(
+            "records/skills/playerclass02/grenado1.dbr",
+            ButtonClass::Rotation,
+        );
+        expect(
+            "records/skills/playerclass01/cadence1.dbr",
+            ButtonClass::HeldMain,
+        );
+        expect(
+            "records/skills/playerclass06/savagery1.dbr",
+            ButtonClass::HeldMain,
+        );
+        expect(
+            "records/skills/playerclass02/flamestrike1.dbr",
+            ButtonClass::HeldMain,
+        );
+        expect(
+            "records/skills/playerclass10/werewolf1.dbr",
+            ButtonClass::Toggle,
+        );
+        expect(
+            "records/skills/playerclass10/leap1.dbr",
+            ButtonClass::Movement,
+        );
+        expect(
+            "records/skills/playerclass04/shadowstrike.dbr",
+            ButtonClass::Movement,
+        );
+        expect(
+            "records/skills/playerclass01/blitz1.dbr",
+            ButtonClass::Movement,
+        );
+        expect(
+            "records/skills/playerclass09/viremight1.dbr",
+            ButtonClass::Movement,
+        );
+        expect(
+            "records/skills/playerclass04/bladebarrier1.dbr",
+            ButtonClass::Reactive,
+        );
+        expect(
+            "records/skills/playerclass05/arcaneshield.dbr",
+            ButtonClass::Reactive,
+        );
+        expect(
+            "records/skills/playerclass01/overguard1.dbr",
+            ButtonClass::Reactive,
+        );
+        expect(
+            "records/skills/playerclass05/nullification.dbr",
+            ButtonClass::Reactive,
+        );
+        expect(
+            "records/skills/playerclass08/soultransfer.dbr",
+            ButtonClass::Reactive,
+        );
+        expect(
+            "records/skills/playerclass01/warcry1.dbr",
+            ButtonClass::Debuff,
+        );
+        expect(
+            "records/skills/playerclass05/chillingsurge.dbr",
+            ButtonClass::Debuff,
+        );
+        expect(
+            "records/skills/playerclass10/bonechillingcry1.dbr",
+            ButtonClass::Debuff,
+        );
+        expect(
+            "records/skills/playerclass02/vindictiveflame1.dbr",
+            ButtonClass::Proc,
+        );
+        expect(
+            "records/skills/playerclass01/counterstrike1.dbr",
+            ButtonClass::Proc,
+        );
+        expect(
+            "records/skills/playerclass03/summon_raven1.dbr",
+            ButtonClass::Rotation,
+        );
+        expect(
+            "records/skills/playerclass08/soulscythe1.dbr",
+            ButtonClass::Movement,
+        );
+        expect(
+            "records/skills/playerclass09/eyeofreckoning1.dbr",
+            ButtonClass::Movement,
+        );
+        expect(
+            "records/skills/playerclass05/aetherray1.dbr",
+            ButtonClass::HeldMain,
+        );
+        expect(
+            "records/skills/playerclass03/curse1.dbr",
+            ButtonClass::Rotation,
+        );
+        expect(
+            "records/skills/playerclass02/blastshield1.dbr",
+            ButtonClass::Toggle,
+        );
+        expect(
+            "records/skills/playerclass05/devastation.dbr",
+            ButtonClass::Rotation,
+        );
     }
 }

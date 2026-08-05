@@ -42,7 +42,7 @@ use crate::charsheet;
 use crate::damage::TargetProfile;
 use crate::quality::BuildConstraints;
 use crate::search::{Baseline, Objective, RankKey};
-use crate::skills::is_active_skill;
+use crate::skills::{ButtonClass, button_class};
 
 /// A skill or mastery bar of the allocator's per-class tables.
 struct AllocSkill {
@@ -52,7 +52,10 @@ struct AllocSkill {
     mastery_req: u8,
     max_level: u8,
     exclusive: bool,
-    active: bool,
+    /// Button-burden class (M-A); `active`'s successor.
+    button: ButtonClass,
+    /// Whether the skill is aimed at the ground (placement cost).
+    ground_targeted: bool,
     is_mastery: bool,
     /// Levels (1-based) where the per-level stat delta changes shape: a new
     /// stat index appears or disappears in the delta vector. Level 1 is
@@ -277,12 +280,10 @@ impl<'a> SkillAllocator<'a> {
         deadline: Instant,
     ) -> Option<Move> {
         let mut moves: Vec<Move> = Vec::new();
-        let active_count = table
-            .iter()
-            .zip(state.points.iter())
-            .filter(|(t, p)| !t.is_mastery && t.active && **p > 0)
-            .count() as u16;
+        let (active_count, rotation_count, ground_count, _) = button_counts(table, state);
         let max_active = self.constraints.actives_range.map(|(_, m)| m);
+        let max_rotation = self.constraints.max_rotation_buttons;
+        let max_ground = self.constraints.max_ground_targeted;
         let exclusives: Vec<usize> = table
             .iter()
             .enumerate()
@@ -323,7 +324,21 @@ impl<'a> SkillAllocator<'a> {
                     if tt.exclusive && !exclusives.is_empty() && !exclusives.contains(&ti) {
                         continue;
                     }
-                    if tt.active && t_pts == 0 && max_active.is_some_and(|max| active_count >= max)
+                    if tt.button.is_legacy_active()
+                        && t_pts == 0
+                        && max_active.is_some_and(|max| active_count >= max)
+                    {
+                        continue;
+                    }
+                    if tt.button == ButtonClass::Rotation
+                        && t_pts == 0
+                        && max_rotation.is_some_and(|max| rotation_count >= max)
+                    {
+                        continue;
+                    }
+                    if tt.ground_targeted
+                        && t_pts == 0
+                        && max_ground.is_some_and(|max| ground_count >= max)
                     {
                         continue;
                     }
@@ -344,7 +359,13 @@ impl<'a> SkillAllocator<'a> {
                 }
                 // Active sources keep their button: shift all but one point
                 // so the actives floor is not dropped by the source's zero.
-                if !st.is_mastery && st.active && src_pts >= 2 {
+                // A required movement skill is kept the same way.
+                if !st.is_mastery
+                    && (st.button.is_legacy_active()
+                        || (self.constraints.require_movement_skill
+                            && st.button == ButtonClass::Movement))
+                    && src_pts >= 2
+                {
                     for l in levels.iter().copied().filter(|&l| l - t_pts < src_pts) {
                         moves.push(vec![(si, 1), (ti, l)]);
                     }
@@ -407,7 +428,8 @@ impl<'a> SkillAllocator<'a> {
                 mastery_req: 0,
                 max_level: tree.mastery.max_level.min(50),
                 exclusive: false,
-                active: false,
+                button: ButtonClass::NotButton,
+                ground_targeted: false,
                 is_mastery: true,
                 breakpoints: Vec::new(),
             });
@@ -423,7 +445,8 @@ impl<'a> SkillAllocator<'a> {
                     mastery_req: skill.mastery_req,
                     max_level: skill.max_level,
                     exclusive: skill.exclusive,
-                    active: is_active_skill(&skill.type_name),
+                    button: button_class(skill),
+                    ground_targeted: skill.clear_meta.ground_targeted || skill.targeting_mode_point,
                     is_mastery: false,
                     breakpoints: self.breakpoints(skill),
                 });
@@ -637,7 +660,7 @@ impl<'a> SkillAllocator<'a> {
                 table
                     .iter()
                     .enumerate()
-                    .filter(|(i, t)| t.exclusive || t.active || s.points[*i] > 0)
+                    .filter(|(i, t)| t.exclusive || t.button.is_button() || s.points[*i] > 0)
                     .map(|(i, _)| i),
             );
             line
@@ -645,12 +668,10 @@ impl<'a> SkillAllocator<'a> {
             Vec::new()
         };
         let mut moves: Vec<Move> = Vec::new();
-        let active_count = table
-            .iter()
-            .zip(s.points.iter())
-            .filter(|(t, p)| !t.is_mastery && t.active && **p > 0)
-            .count() as u16;
+        let (active_count, rotation_count, ground_count, _) = button_counts(table, s);
         let max_active = self.constraints.actives_range.map(|(_, m)| m);
+        let max_rotation = self.constraints.max_rotation_buttons;
+        let max_ground = self.constraints.max_ground_targeted;
         let exclusives: Vec<usize> = table
             .iter()
             .enumerate()
@@ -687,7 +708,12 @@ impl<'a> SkillAllocator<'a> {
             if p == 0 && s.mastery[t.tree] < u16::from(t.mastery_req) {
                 continue;
             }
-            if p >= 2 || (p > 0 && t.active) {
+            if p >= 2
+                || (p > 0
+                    && (t.button.is_legacy_active()
+                        || (self.constraints.require_movement_skill
+                            && t.button == ButtonClass::Movement)))
+            {
                 moves.push(vec![(i, 0)]);
             }
             if p >= u16::from(t.max_level) || remaining == 0 {
@@ -710,7 +736,20 @@ impl<'a> SkillAllocator<'a> {
             push_level(u16::from(t.max_level));
             levels.sort_unstable();
             for l in levels {
-                if t.active && p == 0 && max_active.is_some_and(|max| active_count >= max) {
+                if t.button.is_legacy_active()
+                    && p == 0
+                    && max_active.is_some_and(|max| active_count >= max)
+                {
+                    break;
+                }
+                if t.button == ButtonClass::Rotation
+                    && p == 0
+                    && max_rotation.is_some_and(|max| rotation_count >= max)
+                {
+                    break;
+                }
+                if t.ground_targeted && p == 0 && max_ground.is_some_and(|max| ground_count >= max)
+                {
                     break;
                 }
                 if t.exclusive && !exclusives.is_empty() {
@@ -739,9 +778,21 @@ impl<'a> SkillAllocator<'a> {
                     if table[b].exclusive && !exclusives.is_empty() && !exclusives.contains(&b) {
                         continue;
                     }
-                    if table[b].active
+                    if table[b].button.is_legacy_active()
                         && s.points[b] == 0
                         && max_active.is_some_and(|max| active_count >= max)
+                    {
+                        continue;
+                    }
+                    if table[b].button == ButtonClass::Rotation
+                        && s.points[b] == 0
+                        && max_rotation.is_some_and(|max| rotation_count >= max)
+                    {
+                        continue;
+                    }
+                    if table[b].ground_targeted
+                        && s.points[b] == 0
+                        && max_ground.is_some_and(|max| ground_count >= max)
                     {
                         continue;
                     }
@@ -780,7 +831,16 @@ impl<'a> SkillAllocator<'a> {
                 if t.exclusive && !exclusives.is_empty() {
                     continue;
                 }
-                if t.active && max_active.is_some_and(|max| active_count >= max) {
+                if t.button.is_legacy_active() && max_active.is_some_and(|max| active_count >= max)
+                {
+                    continue;
+                }
+                if t.button == ButtonClass::Rotation
+                    && max_rotation.is_some_and(|max| rotation_count >= max)
+                {
+                    continue;
+                }
+                if t.ground_targeted && max_ground.is_some_and(|max| ground_count >= max) {
                     continue;
                 }
                 let net = (u16::from(u) - m) + u16::from(t.max_level);
@@ -1182,6 +1242,33 @@ impl<'a> AttributeAllocator<'a> {
     }
 }
 
+/// Per-state button-burden counts for the move-generation ceilings (M-A):
+/// (legacy active, rotation, ground-targeted, movement).
+fn button_counts(table: &[AllocSkill], state: &AllocState) -> (u16, u16, u16, u16) {
+    let mut legacy = 0u16;
+    let mut rotation = 0u16;
+    let mut ground = 0u16;
+    let mut movement = 0u16;
+    for (t, p) in table.iter().zip(state.points.iter()) {
+        if t.is_mastery || *p == 0 {
+            continue;
+        }
+        if t.button.is_legacy_active() {
+            legacy += 1;
+        }
+        if t.button == ButtonClass::Rotation {
+            rotation += 1;
+        }
+        if t.ground_targeted {
+            ground += 1;
+        }
+        if t.button == ButtonClass::Movement {
+            movement += 1;
+        }
+    }
+    (legacy, rotation, ground, movement)
+}
+
 /// Gear item requirements (level + strength/dexterity/intelligence) checked
 /// against a fully folded candidate base.
 pub(crate) fn gear_requirements_met(
@@ -1228,7 +1315,8 @@ pub(crate) fn rank_build(
                 unreachable!("ensemble objectives route through ensemble_rank")
             }
         };
-        let objective = raw * (1.0 - 0.5 * report.overcap_waste).max(0.05);
+        let objective =
+            raw * (1.0 - 0.5 * (report.overcap_waste + report.complexity_waste)).max(0.05);
         (1, objective, report.minimum_normalized_margin, 0.0)
     } else {
         (
@@ -1423,6 +1511,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: crate::clear::ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         }
     }
 
@@ -1728,7 +1822,7 @@ mod tests {
                         *v > 0
                             && skills
                                 .iter()
-                                .any(|s| s.path == *p && is_active_skill(&s.type_name))
+                                .any(|s| s.path == *p && button_class(s).is_legacy_active())
                     })
                     .count();
                 if !(1..=3).contains(&actives) {

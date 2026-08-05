@@ -1057,6 +1057,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         }
     }
 

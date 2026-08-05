@@ -7,6 +7,73 @@ returned build stayed equivalent.
 
 
 
+
+## 2026-08-05 — M-A: button-burden complexity model (replaces `--actives`)
+
+**Constraint surface change.** The coarse `is_active_skill` classifier is
+replaced by a `ButtonClass` model (Toggle, HeldMain, Rotation, Debuff,
+Movement, Reactive, Transformation, Potion, Proc, NotButton) derived from the
+skill template + record fields (cooldown, mana cost, duration, movement
+templates, debuff/defensive stat fields, ground-aim marker). Every build now
+carries a metrics block: rotation buttons, setup toggles, reactive, movement,
+transformation, debuff, ground-targeted counts, estimated APM (presses/min at
+the rate model — base cooldown/cast time per button, the main skill's model
+rate; approximate until M16), buff maintenance (min duration/cooldown), and
+the deprecated `--actives` count.
+
+**New hard constraints** (`BuildConstraints` + `--max-rotation-buttons N`,
+`--max-ground-targeted N`, `--require-movement-skill`, `--max-apm N`):
+enforced in the constraint report and respected by the search's init/fill and
+the allocator's move generation (ceiling-style, exactly like the actives
+range); `--require-movement-skill` is floor-style (report-only, with the
+allocator keeping invested movement skills at >= 1 point, mirroring the
+actives floor).
+
+**Soft complexity term** (`complexity_waste`, the overcap-waste pattern):
+for every dimension whose hard constraint is UNSET, excess over the soft
+ceilings (4 rotation buttons, 90 APM, 1 ground-targeted button) discounts the
+objective at 50% of the normalized excess, each dimension capped at 0.25 so
+the term is a gentle preference that moves rankings without changing
+feasibility. When a hard constraint is set, that dimension contributes no
+soft term. The M8 allocator acceptance test (`allocator >= 1.1x fixture`)
+still passes under this term (the fixture's own 4-rotation/4-ground/250-APM
+build scores waste 0.5 — a 25% soft discount — and the allocator's best
+build remains above the fixture's raw DPS).
+
+**`--actives` is deprecated** but still parsed and enforced: its count is
+the sum over `LEGACY_ACTIVE_CLASSES` = {Toggle, HeldMain, Rotation, Debuff,
+Movement, Reactive, Transformation}. Every previously-active family maps into
+these classes (mapping-table test on the installed data: old-active =>
+legacy class; the only old-inactive skills that classify into a legacy class
+are the documented new-button families the old type list missed: charged
+DARs (Cadence/Savagery/Righteous Fervor), timed press-to-cast buffs
+(`Skill_BuffSelfDuration`/`Skill_BuffRadius`/`Skill_BuffSelfImmobilize`),
+pet summons (`Skill_SpawnPet`), `Skill_Targeted`, `Skill_MeleeAttack`).
+Builds using those skills now count one more "active" than before — the
+deprecated flag's feasible set widens by exactly those allocations. A
+deprecation warning is printed when the flag is used.
+
+**Search-visible ranking changes**: (1) builds now rank by the
+complexity-aware objective in unconstrained modes (heavy rotations score
+lower); (2) `--max-rotation-buttons`/`--max-ground-targeted`/`--max-apm`/
+`--require-movement-skill` restrict the feasible set when set; (3) the
+metrics block is printed by `build`/`search`/`check`/`validate`/`tooltip`.
+
+**Bench (M9 contract table)**: `fixtures/bench/optima.json` regenerated
+under fingerprint `gdmm-ma-eval-v1` — the 17 prior optima are unchanged
+(no synthetic instance has complexity above the soft ceilings), and a new
+row `restricted-r9-button-burden` (R1 + four rotation buttons + one
+movement skill, `--max-rotation-buttons 2` variant, exhaustive optimum
+410.52) is added; `bench_floors_at_60s` and the table-coverage test pin it.
+
+**Open items**: APM uses base cooldowns (no per-skill CDR; the main skill's
+model rate applies) until M16's rotation scheduler; movement buttons with no
+cooldown/cast data count as held channels (0 presses/min); timed-buff
+uptime ignores CDR; Vindictive Flame/Counterstrike (on-hit family with
+toggle reserve) classify as Proc for button counting while the energy model
+keeps reading their reserve records directly.
+
+
 ## 2026-08-05 — M12: incremental evaluation, caching, contribution provenance (performance)
 
 Performance-only milestone: no evaluator, feasible-set, or ranking semantics

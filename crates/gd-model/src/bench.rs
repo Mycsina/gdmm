@@ -62,7 +62,7 @@ use crate::vocab::{SparseStat, StatVocab};
 /// under. A table whose fingerprint differs from the current binary's is
 /// stale (the evaluator changed since the optima were solved) and must be
 /// regenerated with `gdmm bench --exhaustive --write-table`.
-pub const BENCH_FINGERPRINT: &str = "gdmm-m9-eval-v1";
+pub const BENCH_FINGERPRINT: &str = "gdmm-ma-eval-v1";
 
 /// The instance family, for reporting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,6 +238,12 @@ fn skill(
         sub_skill: None,
         name_tag: None,
         clear_meta: crate::clear::ClearMeta::default(),
+        cooldown_seconds: 0.0,
+        mana_cost: 0.0,
+        duration_seconds: 0.0,
+        targeting_mode_point: false,
+        has_debuff_fields: false,
+        has_defensive_fields: false,
     }
 }
 
@@ -324,6 +330,7 @@ pub fn library() -> Vec<Instance> {
         restricted_r6_castspeed(),
         restricted_r7_conversion(),
         restricted_r8_requirements(),
+        restricted_r9_button_burden(),
     ];
     out.extend(archetype_instances());
     out
@@ -506,6 +513,128 @@ fn restricted_r1_skills() -> Instance {
         vec![],
         model,
     )
+}
+
+/// R9: the M-A button-burden variant of the restricted shape. R1's tree plus
+/// four rotation-class buttons (cooldown 2 s) and one movement skill; the
+/// instance constraint caps rotation buttons at 2 (the main + one extra),
+/// so the exhaustive optimum must respect the ceiling and the benchmark
+/// table pins it.
+fn restricted_r9_button_burden() -> Instance {
+    let mut vocab = StatVocab::new();
+    let fire_pct = vocab.intern("offensiveFireModifier");
+    let fire_min = vocab.intern("offensiveFireMin");
+    let fire_max = vocab.intern("offensiveFireMax");
+    let life = vocab.intern("characterLife");
+    vocab.intern("characterMana");
+
+    let mut main = skill(
+        "main",
+        "Skill_AttackProjectile",
+        6,
+        8,
+        1,
+        false,
+        flat_pct_rows(8, fire_min, fire_max, 30.0, fire_pct, 4.0, Some(4), 20.0),
+    );
+    main.cooldown_seconds = 4.0;
+    main.mana_cost = 20.0;
+    let mod1 = skill(
+        "mod1",
+        "Skill_Modifier",
+        3,
+        3,
+        2,
+        false,
+        pct_rows(3, fire_pct, 10.0),
+    );
+    let mod2 = skill(
+        "mod2",
+        "Skill_Modifier",
+        3,
+        3,
+        4,
+        false,
+        pct_rows(3, fire_pct, 5.0),
+    );
+    main.modifiers = vec!["mod1".to_string(), "mod2".to_string()];
+    // Four rotation-class press buttons: cooldown-gated flat damage.
+    let extras: Vec<Skill> = (0..4)
+        .map(|i| {
+            let mut s = skill(
+                &format!("extra{i}"),
+                "Skill_AttackProjectile",
+                3,
+                3,
+                1,
+                false,
+                flat_rows(3, fire_min, fire_max, 15.0 + i as f32),
+            );
+            s.cooldown_seconds = 2.0;
+            s.mana_cost = 10.0;
+            s
+        })
+        .collect();
+    let mut leap = skill(
+        "leap",
+        "Skill_AttackRadiusLeap",
+        3,
+        3,
+        2,
+        false,
+        pct_rows(3, fire_pct, 8.0),
+    );
+    leap.cooldown_seconds = 3.0;
+    let toggle = skill(
+        "toggle1",
+        "Skill_BuffSelfToggled",
+        3,
+        3,
+        1,
+        false,
+        (1..=3)
+            .map(|l| vec![(life, 40.0 * l as f32), (fire_pct, 6.0 * l as f32)])
+            .collect(),
+    );
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            8,
+            (1..=8).map(|l| vec![(fire_pct, 3.0 * l as f32)]).collect(),
+        ),
+        skills: std::iter::once(main)
+            .chain(std::iter::once(mod1))
+            .chain(std::iter::once(mod2))
+            .chain(extras)
+            .chain(std::iter::once(leap))
+            .chain(std::iter::once(toggle))
+            .collect(),
+    };
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items: empty_items(),
+        constellations: HashMap::new(),
+        affinity: HashMap::new(),
+        star_stats: HashMap::new(),
+        devotion_names: HashMap::new(),
+    };
+    let mut inst = instance(
+        "restricted-r9-button-burden",
+        Family::Restricted,
+        "R1 + four rotation buttons + one movement skill; --max-rotation-buttons 2 variant",
+        [1, 2],
+        "main",
+        20,
+        0,
+        55,
+        vec![],
+        model,
+    );
+    inst.constraints.max_rotation_buttons = Some(2);
+    inst
 }
 
 fn empty_items() -> ItemDb {
@@ -2642,21 +2771,40 @@ fn evaluate_candidate(
     if exclusives > 1 {
         return None;
     }
-    if let Some((lo, hi)) = inst.constraints.actives_range {
-        let actives = alloc
-            .points
-            .iter()
-            .filter(|(_, p)| *p > 0)
-            .filter(|(i, _)| {
-                tree.skills.iter().any(|sk| {
-                    sk.path == skill_paths[*i as usize]
-                        && crate::skills::is_active_skill(&sk.type_name)
-                })
-            })
-            .count() as u16;
-        if actives < lo || actives > hi {
-            return None;
-        }
+    // Button-burden legality mirror (M-A) of the search's constraint
+    // enforcement: the deprecated actives range and the rotation,
+    // ground-targeted, movement, and APM constraints are pre-filtered here
+    // exactly as the search's move generation and the constraint report
+    // enforce them, so the solver and the search agree on the space.
+    let metrics = crate::skills::count_button_metrics(build, &m.trees, None);
+    if let Some((lo, hi)) = inst.constraints.actives_range
+        && (metrics.legacy_active_count < lo || metrics.legacy_active_count > hi)
+    {
+        return None;
+    }
+    if inst
+        .constraints
+        .max_rotation_buttons
+        .is_some_and(|max| metrics.rotation_buttons > max)
+    {
+        return None;
+    }
+    if inst
+        .constraints
+        .max_ground_targeted
+        .is_some_and(|max| metrics.ground_targeted_count > max)
+    {
+        return None;
+    }
+    if inst.constraints.require_movement_skill && metrics.movement_count == 0 {
+        return None;
+    }
+    if inst
+        .constraints
+        .max_apm
+        .is_some_and(|max| metrics.estimated_apm > max)
+    {
+        return None;
     }
     build.gear.items.clear();
     for (slot, path) in gear {
@@ -3187,7 +3335,11 @@ mod tests {
             .iter()
             .filter(|i| i.family == Family::Archetype)
             .collect();
-        assert_eq!(restricted.len(), 8, "eight restricted instances");
+        assert_eq!(
+            restricted.len(),
+            9,
+            "nine restricted instances (R9: M-A button burden)"
+        );
         assert_eq!(archetype.len(), 9, "nine archetype instances");
         for inst in lib.iter().filter(|i| i.synthetic.is_some()) {
             assert!(
@@ -3267,6 +3419,38 @@ mod tests {
         assert!(
             gap < 0.01,
             "search must reach the R8 optimum: opt {} vs search {}",
+            opt.score,
+            run.best_score
+        );
+    }
+
+    /// R9 (M-A): the exhaustive optimum of the button-burden variant must
+    /// respect the instance's rotation-button ceiling, and the search must
+    /// reach it. Both the solver's legality mirror and the search's move
+    /// generation enforce the ceiling, so the two spaces agree.
+    #[test]
+    fn r9_optimum_respects_the_rotation_button_ceiling() {
+        let lib = library();
+        let r9 = lib
+            .iter()
+            .find(|i| i.name == "restricted-r9-button-burden")
+            .unwrap();
+        assert_eq!(r9.constraints.max_rotation_buttons, Some(2));
+        let opt = solve_exhaustive(r9, 8);
+        assert!(opt.score > 0.0, "r9 optimum must be positive");
+        let opt_build = opt.build;
+        let trees = &r9.synthetic.as_ref().unwrap().trees;
+        let metrics = crate::skills::count_button_metrics(&opt_build, trees, None);
+        assert!(
+            metrics.rotation_buttons <= 2,
+            "the exhaustive optimum allocates {} rotation buttons under a ceiling of 2",
+            metrics.rotation_buttons
+        );
+        let (run, _) = run_one(r9, Duration::from_secs(20), 42);
+        let gap = (opt.score - run.best_score).abs() / opt.score.max(1e-9);
+        assert!(
+            gap < 0.01,
+            "search must reach the R9 optimum: opt {} vs search {}",
             opt.score,
             run.best_score
         );
