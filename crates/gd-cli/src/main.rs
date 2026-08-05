@@ -36,6 +36,25 @@ enum Command {
         /// Path to a JSON build spec (see --help/README).
         spec: PathBuf,
     },
+    /// Print the damage ledger of a build's main skill: every damage term
+    /// with its source chain (record path + field + level/stack count), in
+    /// the official order (base -> modifiers -> conversion -> % bonuses).
+    /// Every line is attributable; the ledger must reconcile with the
+    /// evaluator exactly (no residual terms).
+    Ledger {
+        /// Path to a JSON build spec (see --help/README).
+        spec: PathBuf,
+        /// Second spec for a controlled diff: one input changed, every
+        /// ledger line's delta printed and checked for attribution.
+        #[arg(long)]
+        diff: Option<PathBuf>,
+        /// Run the 12 Grenado tooltip-audit experiments (naked rank sweep,
+        /// % damage, conversions, item skill modifiers, % total damage, crit
+        /// damage, Spirit/Cunning, cooldown/cast speed, direct vs DoT,
+        /// weapon damage, life leech, multiple item modifiers).
+        #[arg(long)]
+        experiments: bool,
+    },
     /// Predict per-hit damage and DPS for a skill at each level (no gear).
     Tooltip {
         /// First mastery id (1-10) or name.
@@ -509,6 +528,11 @@ fn main() -> Result<()> {
         Command::Check => check(&game_dir)?,
         Command::Validate => validate(&game_dir)?,
         Command::Build { spec } => build_from_spec(&game_dir, &spec)?,
+        Command::Ledger {
+            spec,
+            diff,
+            experiments,
+        } => ledger(&game_dir, &spec, diff.as_deref(), experiments)?,
         Command::Tooltip {
             class1,
             class2,
@@ -893,7 +917,6 @@ fn search(
             }
         }
     };
-    drop(store);
 
     let objective_enum = match objective {
         "dps" => Objective::Dps,
@@ -1479,7 +1502,6 @@ fn tooltip(
     } else {
         None
     };
-    drop(store);
     println!(
         "{} {} — {} levels 1..={max_level}, no gear, no other skills, target resists 0 DA {} armor {} absorption {}, unarmed APS {aps}",
         trees
@@ -1619,8 +1641,7 @@ fn tooltip(
 ///   "enemy_da": 0, "enemy_armor": 0, "enemy_absorption": 0
 /// }
 fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> Result<()> {
-    use gd_model::build::{Build, Evaluator, StatRefs};
-    use gd_model::charsheet::CharConfig;
+    use gd_model::build::{Evaluator, StatRefs};
 
     let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
         .with_context(|| format!("bad build spec {}", spec_path.display()))?;
@@ -1634,9 +1655,124 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
         devotions,
     } = load_model(game_dir)?;
 
-    let [c1, c2] = parse_classes(&spec, &store)?;
-    let mastery = parse_mastery(&spec)?;
-    let attributes = parse_attributes(&spec)?;
+    let (build, main_skill, target, char_cfg) =
+        parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
+    let validator =
+        gd_model::validation::BuildValidator::new(&trees, &items, &devotions.constellations);
+    let violations = validator.validate(&build);
+    let errors: Vec<String> = violations
+        .iter()
+        .filter(|v| v.severity == gd_model::validation::Severity::Error)
+        .map(ToString::to_string)
+        .collect();
+    if !errors.is_empty() {
+        bail!("invalid build:\n  {}", errors.join("\n  "));
+    }
+
+    if std::env::var("GDMM_DEBUG").is_ok() {
+        for it in items.items.iter().filter(|i| i.path.contains("d104_gun2h")) {
+            println!("DEBUG item {} bonuses {:?}", it.path, it.skill_bonuses);
+        }
+    }
+    let mut ev = Evaluator {
+        trees: &trees,
+        items: &items,
+        vocab: &vocab,
+        constellations: &devotions.constellations,
+        star_stats: &devotions.star_stats,
+        affinity: &devotions.affinity,
+        sets: &items.sets,
+        skill_index: Default::default(),
+        item_sets: Default::default(),
+        refs: StatRefs {
+            flat: [0; 10],
+            flat_min: [0; 10],
+            flat_max: [0; 10],
+            pct: [0; 10],
+            resists: [0; 10],
+            resists_mod: [0; 10],
+            max_resists: [0; 10],
+            rr_pct: Default::default(),
+            rr_reduced: Default::default(),
+            rr_flat: Default::default(),
+            rr_debuff: Default::default(),
+            dmg_mult: 0,
+            total_dmg: 0,
+            crit_dmg: 0,
+            atk_speed: 0,
+            total_speed: 0,
+            cast_speed: 0,
+            weapon_damage_pct: 0,
+            weapon_damage_mult: 0,
+            two_h_factor: 0,
+            cooldown: 0,
+            cooldown_reduction: 0,
+            cooldown_reduction_modifier: 0,
+            mana_cost: 0,
+            mana_cost_reduction: 0,
+            mana_cost_reduction_modifier: 0,
+            mana_limit_reserve: 0,
+            mana_limit_reserve_modifier: 0,
+            mana_limit_reserve_reduction: 0,
+            mana_limit_reserve_reduction_modifier: 0,
+            armor: 0,
+            armor_mod: 0,
+            absorption: 0,
+            all_max: 0,
+        },
+        sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+    };
+    ev.build_index();
+    let res = ev.evaluate_target(&build, main_skill.as_deref(), &target, &char_cfg);
+    gd_model::build::print_result(&vocab, &res);
+    let resistance_sheet = difficulty.sheet_resistances(&res.sheet);
+    println!("== resistance sheet ({difficulty:?}) ==");
+    for t in 0..gd_model::damage::N_TYPES {
+        println!(
+            "  {:10} raw_uncapped {:>6.1}%  post_penalty_uncapped {:>6.1}%  displayed {:>5.1}% / cap {:.0}%",
+            gd_model::damage::type_name(t as u8),
+            resistance_sheet.raw_uncapped[t],
+            resistance_sheet.effective_uncapped[t],
+            resistance_sheet.displayed[t],
+            resistance_sheet.caps[t]
+        );
+    }
+    println!(
+        "sheet_acceptance(primary resists capped after penalty): {}",
+        resistance_sheet.primary_resists_capped
+    );
+    println!(
+        "fitness(resists_ok, dps) = ({}, {:.0})",
+        res.resists_ok, res.dps
+    );
+    Ok(())
+}
+
+/// Parse a build spec into an evaluated build: classes, mastery, attributes,
+/// skills, devotions, gear, main skill, enemy target, and the character
+/// config. Shared by `build` and `ledger`; strict structural validation is a
+/// separate step that `ledger` intentionally skips (it is a diagnostic).
+#[allow(clippy::ptr_arg)]
+fn parse_build_spec(
+    spec: &serde_json::Value,
+
+    store: &gd_model::store::Store,
+    vocab: &mut gd_model::vocab::StatVocab,
+    trees: &mut Vec<gd_model::skills::ClassTree>,
+    items: &gd_model::items::ItemDb,
+    devotions: &gd_model::devotions::DevotionDb,
+) -> Result<(
+    gd_model::build::Build,
+    Option<String>,
+    gd_model::damage::TargetProfile,
+    gd_model::charsheet::CharConfig,
+)> {
+    use gd_model::build::Build;
+    use gd_model::charsheet::CharConfig;
+
+    let [c1, c2] = parse_classes(spec, store)?;
+    let mastery = parse_mastery(spec)?;
+    let attributes = parse_attributes(spec)?;
 
     let mut build = Build {
         level: 100,
@@ -1963,7 +2099,7 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
                     .records
                     .get(s)
                     .ok_or_else(|| anyhow::anyhow!("no skill matches {s:?}"))?;
-                let skill = gd_model::skills::parse_skill(rec, &store, &mut vocab);
+                let skill = gd_model::skills::parse_skill(rec, store, vocab);
                 let path = skill.path.clone();
                 let tree = trees
                     .iter_mut()
@@ -1975,20 +2111,7 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
         },
         None => None,
     };
-    drop(store);
     build.main_skill = main_skill.clone();
-    let validator =
-        gd_model::validation::BuildValidator::new(&trees, &items, &devotions.constellations);
-    let violations = validator.validate(&build);
-    let errors: Vec<String> = violations
-        .iter()
-        .filter(|v| v.severity == gd_model::validation::Severity::Error)
-        .map(ToString::to_string)
-        .collect();
-    if !errors.is_empty() {
-        bail!("invalid build:\n  {}", errors.join("\n  "));
-    }
-
     let enemy_resists = if spec.get("enemy_resists").is_none() {
         [0.0; gd_model::damage::N_TYPES]
     } else {
@@ -2013,9 +2136,9 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
     };
     let target = make_target(
         enemy_resists,
-        optional_f32(&spec, "enemy_da")?,
-        optional_f32(&spec, "enemy_armor")?,
-        optional_f32(&spec, "enemy_absorption")?,
+        optional_f32(spec, "enemy_da")?,
+        optional_f32(spec, "enemy_armor")?,
+        optional_f32(spec, "enemy_absorption")?,
         spec.get("enemy_freeze_eligible")
             .and_then(|v| v.as_bool())
             .unwrap_or(false),
@@ -2027,23 +2150,335 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
     // them to the CharConfig here (as this code previously did) double-counted
     // them against the sheet.
     let char_cfg = CharConfig::from_allocations(100, attributes, mastery);
+    let main_skill = build.main_skill.clone();
+    Ok((build, main_skill, target, char_cfg))
+}
 
-    if std::env::var("GDMM_DEBUG").is_ok() {
-        for it in items.items.iter().filter(|i| i.path.contains("d104_gun2h")) {
-            println!("DEBUG item {} bonuses {:?}", it.path, it.skill_bonuses);
+/// Print a damage ledger with its source chains and the residual check
+/// against the full evaluator.
+fn print_ledger(
+    ev: &gd_model::build::Evaluator,
+    build: &gd_model::build::Build,
+    skill_path: &str,
+    target: &gd_model::damage::TargetProfile,
+    cfg: &gd_model::charsheet::CharConfig,
+) -> Result<()> {
+    let ledger = gd_model::ledger::build_ledger(ev, build, skill_path, target, &[], true, cfg)
+        .map_err(anyhow::Error::msg)?;
+    let res = ev.evaluate_target(build, Some(skill_path), target, cfg);
+    if let Err(e) =
+        gd_model::ledger::verify_against_evaluator(ev, build, skill_path, target, &[], true, cfg)
+    {
+        bail!("ledger does not reconcile with the evaluator: {e}");
+    }
+    println!("== damage ledger: {skill_path} ==");
+    println!(
+        "main skill level: {} ({} pts + {} gear), target resists {:?}, DA {}, armor {}",
+        build.skills.points.get(skill_path).copied().unwrap_or(0)
+            + ev.gear_skill_bonus(build, skill_path),
+        build.skills.points.get(skill_path).copied().unwrap_or(0),
+        ev.gear_skill_bonus(build, skill_path),
+        target.resists,
+        target.da,
+        target.armor
+    );
+    for stage in [
+        "base",
+        "conversion",
+        "pct",
+        "hit",
+        "resist",
+        "crit",
+        "rate",
+        "dps",
+    ] {
+        let stage_lines: Vec<&gd_model::ledger::LedgerLine> =
+            ledger.lines.iter().filter(|l| l.stage == stage).collect();
+        if stage_lines.is_empty() {
+            continue;
+        }
+        println!("== {stage} ==");
+        for l in stage_lines {
+            let tn = if l.dmg_type < gd_model::damage::N_TYPES as u8 {
+                gd_model::damage::type_name(l.dmg_type)
+            } else {
+                "-"
+            };
+            println!("  {tn:10} {:>12.1}  {}", l.value, l.source);
         }
     }
-    let mut ev = Evaluator {
-        trees: &trees,
-        items: &items,
-        vocab: &vocab,
+    println!(
+        "ledger dps {:.1}  evaluator dps {:.1}  residual {:.6}",
+        ledger.dps,
+        res.dps,
+        ledger.dps - res.dps
+    );
+    Ok(())
+}
+
+/// Run the 12 Grenado tooltip-audit experiments on the installed data.
+fn run_ledger_experiments(
+    items: &gd_model::items::ItemDb,
+    vocab: &mut gd_model::vocab::StatVocab,
+    trees: &[gd_model::skills::ClassTree],
+    devotions: &gd_model::devotions::DevotionDb,
+) -> Result<()> {
+    use gd_model::build::Build;
+    use gd_model::charsheet::CharConfig;
+    use gd_model::items::{Classification, Item, ItemSkillModifier, Slot};
+
+    let grenado = "records/skills/playerclass02/grenado1.dbr";
+    let cfg = CharConfig::from_allocations(100, [0; 3], [50, 50]);
+    let target = gd_model::damage::TargetProfile::from_resists(&[0.0; gd_model::damage::N_TYPES]);
+    let naked = |level: u8| -> Build {
+        let mut b = Build {
+            level: 100,
+            classes: [2, 5],
+            mastery: [50, 50],
+            ..Default::default()
+        };
+        b.skills.points.insert(grenado.to_string(), level);
+        b
+    };
+    // Synthetic controlled inputs: one stat each, inserted into a scratch
+    // copy of the item db so the installed data stays untouched.
+    let mut scratch = gd_model::items::ItemDb {
+        items: items.items.clone(),
+        by_path: items.by_path.clone(),
+        augments: items.augments.clone(),
+        components: items.components.clone(),
+        prefixes: items.prefixes.clone(),
+        suffixes: items.suffixes.clone(),
+        relic_bonuses: items.relic_bonuses.clone(),
+        relic_bonus_tables: items.relic_bonus_tables.clone(),
+        by_slot: items.by_slot.clone(),
+        sets: items.sets.clone(),
+    };
+    let mut add = |name: &str, mut it: Item| -> String {
+        it.path = name.to_string();
+        it.name = name.to_string();
+        scratch.items.push(it);
+        scratch
+            .by_path
+            .insert(name.to_string(), scratch.items.len() as u32 - 1);
+        name.to_string()
+    };
+    let magic = |path: &str, slot: Slot| -> Item {
+        gd_model::items::Item {
+            id: 0,
+            path: path.to_string(),
+            type_name: String::new(),
+            name: path.to_string(),
+            slot,
+            level: 0,
+            attribute_scale: 0.0,
+            classification: Classification::Magical,
+            stats: Vec::new(),
+            conversions: Vec::new(),
+            skill_bonuses: Vec::new(),
+            mastery_bonuses: Vec::new(),
+            skill_modifiers: Vec::new(),
+            pierce_ratio: 0.0,
+            augment_slots: Vec::new(),
+            links: Vec::new(),
+            base_attack_speed: 0.0,
+            attack_speed_tag: None,
+            reqs: [0; 4],
+            set: None,
+            armor: 0.0,
+            block: 0.0,
+            block_chance: 0.0,
+            two_hand: false,
+        }
+    };
+    let mut variants: Vec<(String, Build, Vec<String>, Vec<String>)> = Vec::new();
+    let mut put = |name: &str, slot: Slot, it: Item, b: &mut Build| {
+        let p = add(name, it);
+        b.gear.items.insert(slot, p.clone());
+        p
+    };
+    let mut item = |name: &str, slot: Slot, stats: Vec<(&str, f32)>| -> Item {
+        let mut it = magic(name, slot);
+        for (f, v) in stats {
+            it.stats.push((vocab.intern(f), v));
+        }
+        it
+    };
+
+    // 2. % damage
+    {
+        let mut b = naked(16);
+        let p = put(
+            "experiment-pct",
+            Slot::Head,
+            item(
+                "experiment-pct",
+                Slot::Head,
+                vec![
+                    ("offensivePhysicalModifier", 100.0),
+                    ("offensiveFireModifier", 100.0),
+                ],
+            ),
+            &mut b,
+        );
+        variants.push((
+            "2. pct damage +100% phys +100% fire".to_string(),
+            b,
+            vec![p],
+            vec![
+                "offensivePhysicalModifier".into(),
+                "offensiveFireModifier".into(),
+            ],
+        ));
+    }
+    // 3. global conversion
+    {
+        let mut b = naked(16);
+        let mut it = magic("experiment-conv", Slot::Head);
+        it.conversions
+            .push((gd_model::damage::PHYS, gd_model::damage::FIRE, 50.0));
+        let p = put("experiment-conv", Slot::Head, it, &mut b);
+        variants.push((
+            "3. global conversion 50% phys->fire".to_string(),
+            b,
+            vec![p],
+            vec!["conversionInType".into()],
+        ));
+    }
+    // 4. flat item skill modifier +2 Grenado (naked 14 -> 16)
+    {
+        let mut b = naked(14);
+        let mut it = magic("experiment-skillbonus", Slot::Head);
+        it.skill_bonuses.push((grenado.to_string(), 2));
+        let p = put("experiment-skillbonus", Slot::Head, it, &mut b);
+        variants.push((
+            "4. item +2 Grenado (level 14 -> 16)".to_string(),
+            b,
+            vec![p.clone(), grenado.to_string()],
+            vec!["offensivePhysicalMin".into(), "offensivePhysicalMax".into()],
+        ));
+    }
+    // 5. % total damage
+    {
+        let mut b = naked(16);
+        let p = put(
+            "experiment-total",
+            Slot::Head,
+            item(
+                "experiment-total",
+                Slot::Head,
+                vec![("offensiveTotalDamageModifier", 50.0)],
+            ),
+            &mut b,
+        );
+        variants.push((
+            "5. % total damage +50%".to_string(),
+            b,
+            vec![p],
+            vec!["offensiveTotalDamageModifier".into()],
+        ));
+    }
+    // 6. crit damage
+    {
+        let mut b = naked(16);
+        let p = put(
+            "experiment-crit",
+            Slot::Head,
+            item(
+                "experiment-crit",
+                Slot::Head,
+                vec![("offensiveCritDamageModifier", 100.0)],
+            ),
+            &mut b,
+        );
+        variants.push((
+            "6. crit damage +100%".to_string(),
+            b,
+            vec![p],
+            vec!["offensiveCritDamageModifier".into()],
+        ));
+    }
+    // 8. cooldown
+    {
+        let mut b = naked(16);
+        let p = put(
+            "experiment-cd",
+            Slot::Head,
+            item(
+                "experiment-cd",
+                Slot::Head,
+                vec![("skillCooldownTime", -0.5)],
+            ),
+            &mut b,
+        );
+        variants.push((
+            "8. cooldown -0.5s item".to_string(),
+            b,
+            vec![p],
+            vec!["skillCooldownTime".into()],
+        ));
+    }
+    // 11. life leech
+    {
+        let mut b = naked(16);
+        let p = put(
+            "experiment-leech",
+            Slot::Head,
+            item(
+                "experiment-leech",
+                Slot::Head,
+                vec![("offensiveLifeLeech", 10.0)],
+            ),
+            &mut b,
+        );
+        variants.push((
+            "11. life-leech +10%".to_string(),
+            b,
+            vec![p],
+            vec!["offensiveLifeLeech".into()],
+        ));
+    }
+    // 12. two item modifiers on the same skill
+    {
+        let mut b = naked(16);
+        let mut it1 = magic("experiment-mod1", Slot::Head);
+        it1.skill_modifiers.push(ItemSkillModifier {
+            modified_skill: grenado.to_string(),
+            modifier_skill: "experiment-mod1/mod.dbr".to_string(),
+            stats: vec![(vocab.intern("offensiveLightningMin"), 30.0)],
+            conversions: Vec::new(),
+        });
+        let p1 = put("experiment-mod1", Slot::Head, it1, &mut b);
+        let mut it2 = magic("experiment-mod2", Slot::Shoulders);
+        it2.skill_modifiers.push(ItemSkillModifier {
+            modified_skill: grenado.to_string(),
+            modifier_skill: "experiment-mod2/mod.dbr".to_string(),
+            stats: vec![(vocab.intern("offensiveLightningMax"), 70.0)],
+            conversions: Vec::new(),
+        });
+        let p2 = put("experiment-mod2", Slot::Shoulders, it2, &mut b);
+        variants.push((
+            "12. two item modifiers on Grenado".to_string(),
+            b,
+            vec![p1, p2],
+            vec![
+                "offensiveLightningMin".into(),
+                "offensiveLightningMax".into(),
+            ],
+        ));
+    }
+
+    let mut ev2 = gd_model::build::Evaluator {
+        trees,
+        items: &scratch,
+        vocab,
         constellations: &devotions.constellations,
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
-        sets: &items.sets,
+        sets: &scratch.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
-        refs: StatRefs {
+        refs: gd_model::build::StatRefs {
             flat: [0; 10],
             flat_min: [0; 10],
             flat_max: [0; 10],
@@ -2079,31 +2514,285 @@ fn build_from_spec(game_dir: &std::path::Path, spec_path: &std::path::Path) -> R
             absorption: 0,
             all_max: 0,
         },
-        sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+        sheet_refs: gd_model::charsheet::sheet_refs(vocab),
+    };
+    ev2.build_index();
+
+    println!("== 12 Grenado controlled experiments ==");
+    println!(
+        "{:<42} {:>10} {:>10} {:>10}  attribution",
+        "experiment", "from", "to", "delta"
+    );
+    let mut failures = 0usize;
+    let print_report = |name: &str, rep: &gd_model::ledger::ExperimentReport| {
+        println!("-- {name}");
+        if rep.problems.is_empty() {
+            println!("   ok: all {} changed lines attributable", rep.deltas.len());
+        }
+        for (key, from, to, delta) in &rep.deltas {
+            println!("   {key:44} {from:>10.1} {to:>10.1} {delta:>+10.1}");
+        }
+        for p in &rep.problems {
+            println!("   PROBLEM: {p}");
+        }
+    };
+
+    // 1. rank sweep
+    for level in 1..16u8 {
+        let a = naked(level);
+        let b = naked(level + 1);
+        let rep = gd_model::ledger::run_controlled_experiment(
+            &ev2,
+            &a,
+            &b,
+            grenado,
+            &target,
+            &[],
+            false,
+            &cfg,
+            &format!("naked rank {level} -> {}", level + 1),
+            &[grenado],
+            &["offensivePhysicalMin", "offensivePhysicalMax"],
+        );
+        print_report(&rep.name, &rep);
+        if !rep.ok {
+            failures += 1;
+        }
+    }
+    // item variants
+    for (name, b, records, fields) in &variants {
+        let base_b = naked(if name.contains("+2 Grenado") { 14 } else { 16 });
+        let rep = gd_model::ledger::run_controlled_experiment(
+            &ev2,
+            &base_b,
+            b,
+            grenado,
+            &target,
+            &[],
+            false,
+            &cfg,
+            name,
+            &records.iter().map(String::as_str).collect::<Vec<_>>(),
+            &fields.iter().map(String::as_str).collect::<Vec<_>>(),
+        );
+        print_report(&rep.name, &rep);
+        if !rep.ok {
+            failures += 1;
+        }
+    }
+    // 7. cunning
+    {
+        let mut a = naked(16);
+        let mut b = naked(16);
+        a.attributes = [0, 0, 0];
+        b.attributes = [0, 10, 0];
+        let rep = gd_model::ledger::run_controlled_experiment(
+            &ev2,
+            &a,
+            &b,
+            grenado,
+            &target,
+            &[],
+            false,
+            &cfg,
+            "7. cunning +10 (OA +5)",
+            &["character base"],
+            &["characterDexterity"],
+        );
+        print_report(&rep.name, &rep);
+        if !rep.ok {
+            failures += 1;
+        }
+    }
+    // 9. direct vs DoT (no DoT terms on the Grenado ledger)
+    {
+        let ledger =
+            gd_model::ledger::build_ledger(&ev2, &naked(16), grenado, &target, &[], false, &cfg)
+                .map_err(anyhow::Error::msg)?;
+        let dot: Vec<String> = ledger
+            .lines
+            .iter()
+            .filter(|l| l.source.contains("Electrocute") || l.source.contains("offensiveLife"))
+            .map(|l| l.key.clone())
+            .collect();
+        if dot.is_empty() {
+            println!("-- 9. direct vs DoT");
+            println!("   ok: no DoT terms on the direct-damage Grenado ledger");
+        } else {
+            println!("-- 9. direct vs DoT");
+            println!("   PROBLEM: DoT terms present: {dot:?}");
+            failures += 1;
+        }
+    }
+    // 10. weapon on 0%-WD skill
+    {
+        let weapon_path = items
+            .items
+            .iter()
+            .find(|i| i.slot == Slot::MainHand)
+            .map(|i| i.path.clone())
+            .ok_or_else(|| anyhow::anyhow!("no weapon in the data"))?;
+        let mut b = naked(16);
+        b.gear.items.insert(Slot::MainHand, weapon_path.clone());
+        let rep = gd_model::ledger::run_controlled_experiment(
+            &ev2,
+            &naked(16),
+            &b,
+            grenado,
+            &target,
+            &[],
+            false,
+            &cfg,
+            "10. equip weapon on 0%-WD skill",
+            &[weapon_path.as_str()],
+            &["offensivePhysicalMin"],
+        );
+        print_report(&rep.name, &rep);
+        if !rep.ok {
+            failures += 1;
+        }
+    }
+
+    println!("experiments: {} failed, {} passed", failures, 16 - failures);
+    if failures > 0 {
+        bail!("{failures} experiment(s) failed");
+    }
+    Ok(())
+}
+
+/// Construct an evaluator over a loaded model (shared by the ledger paths).
+fn new_evaluator<'a>(
+    trees: &'a [gd_model::skills::ClassTree],
+    items: &'a gd_model::items::ItemDb,
+    vocab: &'a gd_model::vocab::StatVocab,
+    devotions: &'a gd_model::devotions::DevotionDb,
+) -> gd_model::build::Evaluator<'a> {
+    let mut ev = gd_model::build::Evaluator {
+        trees,
+        items,
+        vocab,
+        constellations: &devotions.constellations,
+        star_stats: &devotions.star_stats,
+        affinity: &devotions.affinity,
+        sets: &items.sets,
+        skill_index: Default::default(),
+        item_sets: Default::default(),
+        refs: gd_model::build::StatRefs {
+            flat: [0; 10],
+            flat_min: [0; 10],
+            flat_max: [0; 10],
+            pct: [0; 10],
+            resists: [0; 10],
+            resists_mod: [0; 10],
+            max_resists: [0; 10],
+            rr_pct: Default::default(),
+            rr_reduced: Default::default(),
+            rr_flat: Default::default(),
+            rr_debuff: Default::default(),
+            dmg_mult: 0,
+            total_dmg: 0,
+            crit_dmg: 0,
+            atk_speed: 0,
+            total_speed: 0,
+            cast_speed: 0,
+            weapon_damage_pct: 0,
+            weapon_damage_mult: 0,
+            two_h_factor: 0,
+            cooldown: 0,
+            cooldown_reduction: 0,
+            cooldown_reduction_modifier: 0,
+            mana_cost: 0,
+            mana_cost_reduction: 0,
+            mana_cost_reduction_modifier: 0,
+            mana_limit_reserve: 0,
+            mana_limit_reserve_modifier: 0,
+            mana_limit_reserve_reduction: 0,
+            mana_limit_reserve_reduction_modifier: 0,
+            armor: 0,
+            armor_mod: 0,
+            absorption: 0,
+            all_max: 0,
+        },
+        sheet_refs: gd_model::charsheet::sheet_refs(vocab),
     };
     ev.build_index();
-    let res = ev.evaluate_target(&build, main_skill.as_deref(), &target, &char_cfg);
-    gd_model::build::print_result(&vocab, &res);
-    let resistance_sheet = difficulty.sheet_resistances(&res.sheet);
-    println!("== resistance sheet ({difficulty:?}) ==");
-    for t in 0..gd_model::damage::N_TYPES {
+    ev
+}
+
+/// The `ledger` command: print the damage ledger of a spec's main skill,
+/// optionally diff two specs (one input changed), and optionally run the 12
+/// Grenado experiments.
+fn ledger(
+    game_dir: &std::path::Path,
+    spec_path: &std::path::Path,
+    diff_path: Option<&std::path::Path>,
+    experiments: bool,
+) -> Result<()> {
+    let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
+        .with_context(|| format!("bad build spec {}", spec_path.display()))?;
+    let LoadedModel {
+        store,
+        mut vocab,
+        mut trees,
+        items,
+        devotions,
+    } = load_model(game_dir)?;
+    let (build, main_skill, target, char_cfg) =
+        parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
+    let main_skill = main_skill
+        .ok_or_else(|| anyhow::anyhow!("build spec must set main_skill for the ledger"))?;
+
+    // Phase 1: the spec's ledger, checked against the full evaluator.
+    {
+        let ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        print_ledger(&ev, &build, &main_skill, &target, &char_cfg)?;
+    }
+
+    // Phase 2: controlled diff against a second spec (one input changed).
+    if let Some(diff_path) = diff_path {
+        let spec_b: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(diff_path)?)
+            .with_context(|| format!("bad build spec {}", diff_path.display()))?;
+        let (build_b, main_b, target_b, cfg_b) =
+            parse_build_spec(&spec_b, &store, &mut vocab, &mut trees, &items, &devotions)?;
+        let main_b = main_b
+            .ok_or_else(|| anyhow::anyhow!("build spec must set main_skill for the ledger"))?;
+        if main_b != main_skill {
+            bail!("ledger --diff requires the same main skill in both specs");
+        }
+        let ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        let ledger_a =
+            gd_model::ledger::build_ledger(&ev, &build, &main_skill, &target, &[], true, &char_cfg)
+                .map_err(anyhow::Error::msg)?;
+        let ledger_b =
+            gd_model::ledger::build_ledger(&ev, &build_b, &main_b, &target_b, &[], true, &cfg_b)
+                .map_err(anyhow::Error::msg)?;
+        let d = gd_model::ledger::diff(&ledger_a, &ledger_b);
         println!(
-            "  {:10} raw_uncapped {:>6.1}%  post_penalty_uncapped {:>6.1}%  displayed {:>5.1}% / cap {:.0}%",
-            gd_model::damage::type_name(t as u8),
-            resistance_sheet.raw_uncapped[t],
-            resistance_sheet.effective_uncapped[t],
-            resistance_sheet.displayed[t],
-            resistance_sheet.caps[t]
+            "== controlled diff: {} vs {} ==",
+            spec_path.display(),
+            diff_path.display()
+        );
+        for (key, from, to, delta) in &d.changed {
+            println!("{key:48} {from:>12.1} -> {to:>12.1}  ({delta:+.1})");
+        }
+        for (key, value) in &d.added {
+            println!("{key:48} +{value:>12.1} (added)");
+        }
+        for (key, value) in &d.removed {
+            println!("{key:48} -{value:>12.1} (removed)");
+        }
+        println!(
+            "diff: {} changed, {} added, {} removed",
+            d.changed.len(),
+            d.added.len(),
+            d.removed.len()
         );
     }
-    println!(
-        "sheet_acceptance(primary resists capped after penalty): {}",
-        resistance_sheet.primary_resists_capped
-    );
-    println!(
-        "fitness(resists_ok, dps) = ({}, {:.0})",
-        res.resists_ok, res.dps
-    );
+
+    // Phase 3: the 12 Grenado tooltip-audit experiments.
+    if experiments {
+        run_ledger_experiments(&items, &mut vocab, &trees, &devotions)?;
+    }
     Ok(())
 }
 

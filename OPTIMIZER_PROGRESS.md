@@ -5,6 +5,66 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-04 — M4: damage ledger + controlled tooltip audit (evaluator-attribution change)
+
+New `gdmm ledger <spec>` command prints every damage term of the main skill with
+its source chain (record path + field + level/stack count) in the official order
+(base -> modifiers -> conversion -> % bonuses), then per-type hit, resist (with
+RR sources), crit, rate (cooldown + reset passives), and DPS. The ledger is
+built from the same extracted pipeline helpers the evaluator hot path uses and
+must reconcile with `Evaluator::evaluate_target` exactly — a nonzero residual is
+an error, never a fudge factor. The acceptance fixture now evaluates with
+**residual 0.000000** (was: unexplained terms; the old "+254.8% pool formula"
+fudge was already removed by M3).
+
+The controlled-diff harness (`gdmm ledger --diff A B`, and the 12 Grenado
+experiments via `gdmm ledger --experiments`) changes one input and verifies
+every ledger-line delta is attributable to the declared record+field; 16/16
+experiments pass on the installed data (naked rank sweep 1-16, +100% phys/fire,
+local + global conversion, item +2 Grenado, % total damage, crit damage,
+cunning, cooldown, direct-vs-DoT, weapon on a 0%-WD skill, life leech, two item
+modifiers). The naked Grenado per-hit at level 26 (2715) matches the in-game
+tooltip capture 2,475-2,955.
+
+**Evaluator bug fixes (all exposed by the ledger residuals):**
+1. **Global-flat double-subtraction clamp**: `global_flat` subtracted the
+   skill's own flat (`flat_min[t]` from the skill/modifier stats) from the
+   folded base — but the skill's flat is never in the base, so real global flat
+   was driven negative and clamped to zero (the fixture silently lost
+   Blast Shield 42 + Vindictive Flame 176 fire flat; any build whose skill flat
+   exceeded its global flat lost the whole global pool for that type). The
+   pipeline now subtracts only the item-modifier flat (the only skill-side flat
+   that actually sits in the folded base).
+2. **Off-hand weapon flat leaked into global flat**: a weapon in the off hand
+   contributed its flat damage to every skill (a 0%-WD caster inherited the
+   off-hand gun's 70-114 lightning). Weapon flat now enters only through the
+   weapon pool; off-hand weapon flat is excluded from global (dual-wield flat
+   on WD skills remains a documented approximation).
+3. **Min-only (fixed-damage) sources mis-pooled**: a Min-only source beside a
+   ranged source had its min counted once (min pool) but never in the max pool,
+   dragging the average down. Flat pools are now accumulated per source with
+   fixed damage counting in both pools.
+4. Weapon single-value flat now belongs to the weapon pool and is excluded from
+   global flat (previously a weapon with only a single-value flat leaked into a
+   zero-WD skill via the global pool).
+
+**Ranking impact**: builds whose gear flat exceeded the main skill's own flat
+for a type previously under-scored (the global pool was clamped to zero); they
+now rank higher. The honest celestial fixture (Grenado + Ulzuin's Chosen) went
+from 6,001 to **6,553 DPS (+9.2%)** at the same rate/cast-time/reset terms
+(0.535/s, q 0.27) — the delta is entirely the recovered global flat. Feasible
+set unchanged; DPS of all builds rises by the recovered flat x their % pools.
+
+**Open items (need live-game verification):** the in-game tooltip multiplier for
+the fixture (44.8x on Grenado lightning) still exceeds the model's sheet-derived
+multiplier (24.3x effective) by ~40% — the decompiled `SkillAttributeAccumulator`
+"bonus" entries still have no identified record source (the old +254.8% fudge was
+a two-parameter fit to a single capture, not a rule). The in-game sheet's
+lightning % (2,607) vs the model's pool (2,253) also differs by 354 points;
+both need a fresh in-game capture to decompose. The pre-existing dev-mode audit
+test (`dev_mode_rejects_unknown_fields_on_installed_data`) fails on this data
+version for NPC-gear records unrelated to M4 (fails identically at the M7 base).
+
 ## 2026-08-04 — correct isolated cooldown-reset rate (M7)
 
 Replaced the sustained-rate term of cooldown-reset passives (Ulzuin's Chosen)

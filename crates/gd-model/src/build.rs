@@ -531,7 +531,7 @@ impl<'a> Evaluator<'a> {
     /// threshold. Their allocated points still count, but neither the trigger
     /// record nor its linked buff is active while the character is at full
     /// health.
-    fn is_permanent_sheet_skill(skill: &Skill) -> bool {
+    pub fn is_permanent_sheet_skill(skill: &Skill) -> bool {
         skill.type_name == "Skill_Passive"
             || skill.type_name.starts_with("Skill_Buff")
             || skill.type_name.starts_with("Skill_Disguise")
@@ -1422,14 +1422,9 @@ impl<'a> Evaluator<'a> {
         context: DpsContext<'_>,
         skill_scratch: &mut Vec<f32>,
     ) -> MainSkillDps {
-        let level = (build.skills.points.get(&skill.path).copied().unwrap_or(0)
-            + self.gear_skill_bonus(build, &skill.path))
-        .min(skill.ultimate)
-        .max(1);
-        // The main skill's stats plus its tree modifiers at their point
-        // levels (e.g. Grenado's transmuter/modifiers, Cadence's Fighting
-        // Form): their flat/%-fields apply to this skill's damage only.
-        let main_skill_stats: &[SparseStat] = self.skill_at(skill, level);
+        let inputs = self.collect_skill_inputs(base, build, skill, combat_stats, skill_scratch);
+        let level = inputs.level;
+        let main_skill_stats = inputs.main_skill_stats;
         // The base skill's own mana cost (modifier costs are separate
         // tooltip rows and, for charge skills, are not part of the per-use
         // cost — see the energy block below).
@@ -1439,7 +1434,6 @@ impl<'a> Evaluator<'a> {
             .map(|(_, v)| *v)
             .sum::<f32>()
             .max(0.0);
-        let mut stats: Vec<SparseStat> = main_skill_stats.to_vec();
         let global_cooldown_reduction = if self.refs.cooldown_reduction == u16::MAX {
             0.0
         } else {
@@ -1450,103 +1444,126 @@ impl<'a> Evaluator<'a> {
         } else {
             base[self.refs.mana_cost_reduction as usize]
         };
-        let mut skill_conversions: Vec<(u8, u8, f32)> = skill.conversions.clone();
-        let mut item_scope = vec![skill.path.as_str()];
-        item_scope.extend(skill.modifiers.iter().map(String::as_str));
-        for mod_path in &skill.modifiers {
-            let Some(pts) = build.skills.points.get(mod_path) else {
-                continue;
-            };
-            if *pts == 0 {
-                continue;
-            }
-            if let Some(m) = self.find_skill(mod_path) {
-                let level = (*pts + self.gear_skill_bonus(build, mod_path)).min(m.ultimate);
-                stats.extend_from_slice(self.skill_at(m, level));
-                skill_conversions.extend(m.conversions.iter().copied());
-            }
-        }
-        // Skill-side pool terms — the game's pool formula (decompiled
-        // `SkillAttributeAccumulator::GetValue` / `Skill::GetTotalSkillAttribute`,
-        // tails verified at 0x180508ae0 / 0x18047c3d0 / 0x1803b84b0):
-        //     pool_total[type] = character[type] + |base[type]|
-        //                        + |base[type]| * bonus[type] / 100
-        // `base` holds the skill's own per-type % modifiers (the skill
-        // attribute "Val" entries: High Impact's offensivePhysicalModifier,
-        // Shattering Blast's offensiveFireModifier, ...); `bonus` holds the
-        // "Mod" entries, whose record source is not yet established (open
-        // question 10-1; candidate decomposition against the game tooltip
-        // 44.8x vs sheet 27.07x needs bonus ~254.8 at base 350+178 — no known
-        // stat matches), so the model currently evaluates bonus = 0.
-        // Item-skill-modifier % stats are already folded into the character
-        // side (`skill_base` below) and are deliberately excluded here.
-        let mut skill_terms = [0.0; N_TYPES];
-        for &(i, v) in &stats {
-            for t in 0..N_TYPES {
-                if self.refs.pct[t] != u16::MAX && i == self.refs.pct[t] {
-                    skill_terms[t] += v;
-                }
-            }
-        }
-        // A skill record can carry its own "% Elemental Damage"; fold it into
-        // fire/cold/lightning exactly like the character side does below.
-        if let Some(ele) = self.vocab.get("offensiveElementalModifier") {
-            let v = stats
-                .iter()
-                .filter(|(i, _)| *i == ele)
-                .map(|(_, v)| v)
-                .sum::<f32>();
-            if v != 0.0 {
-                for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
-                    skill_terms[t as usize] += v;
-                }
-            }
-        }
-        // Item modifiers are evaluation-local. Their stats may alter any part
-        // of this skill's calculation, but must not appear on the global
-        // character sheet or affect another main skill.
-        let item_modifiers = self.equipped_skill_modifiers(build, &item_scope);
-        skill_scratch.clear();
-        skill_scratch.extend_from_slice(base);
-        for &(idx, value) in combat_stats {
-            skill_scratch[idx as usize] += value;
-        }
-        for modifier in item_modifiers {
-            for &(idx, value) in &modifier.stats {
-                skill_scratch[idx as usize] += value;
-            }
-            stats.extend_from_slice(&modifier.stats);
-            skill_conversions.extend(modifier.conversions.iter().copied());
-        }
         let base = skill_scratch.as_slice();
         let gear_convs = self.gear_conversions(build, context.include_set_bonuses);
         let sheet = charsheet::compute_sheet_refs(base, &self.sheet_refs);
         let r = &self.refs;
 
-        // Flat damage per type from the skill itself. A record stores either
-        // `offensive{X}` (single value), `offensive{X}Min`+`offensive{X}Max`
-        // (range), or Min only — in which case the damage is FIXED (max=min).
-        let mut flat = [0.0; N_TYPES];
-        let mut flat_min = [0.0; N_TYPES];
-        let mut flat_max = [0.0; N_TYPES];
-        for &(i, v) in &stats {
-            for t in 0..N_TYPES {
-                if i == r.flat[t] {
-                    flat[t] += v;
-                } else if i == r.flat_min[t] {
-                    flat_min[t] += v;
-                } else if i == r.flat_max[t] {
-                    flat_max[t] += v;
-                }
-            }
-        }
+        let hit_result = self.compute_hit(base, &inputs, &gear_convs, build, level, skill);
+        let stats = inputs.stats;
+        let hit = hit_result.hit;
+        let rr = self.compute_rr(base, build, context.target.freeze_eligible);
+
+        let mut final_per_type = [0.0; N_TYPES];
+        let mut total = 0.0;
         for t in 0..N_TYPES {
-            let mx = if flat_max[t] > 0.0 {
-                flat_max[t]
+            let resist = damage::effective_resist(
+                context.target.resists[t],
+                rr.stack[t],
+                rr.reduced[t],
+                rr.flat[t],
+            );
+            let mut d = hit[t] * (1.0 - resist);
+            // Physical mitigation uses the TARGET's armor/absorption, never
+            // the player's sheet armor.
+            if t as u8 == damage::PHYS {
+                d *= damage::armor_factor(
+                    context.target.armor,
+                    context.target.absorption / 100.0,
+                    hit[t],
+                );
+            }
+            final_per_type[t] = d;
+            total += d;
+        }
+        let rate_terms = self.compute_rate(
+            &sheet,
+            &stats,
+            build,
+            skill,
+            hit_result.is_weapon_skill,
+            hit_result.base_aps,
+            global_cooldown_reduction,
+        );
+        let cooldown = rate_terms.cooldown;
+        let rate = rate_terms.rate;
+        let reset_chance = rate_terms.reset_chance;
+        let cast_time = rate_terms.cast_time;
+        let reset_chain_casts = rate_terms.reset_chain_casts;
+
+        // Outgoing crit roll: character OA against the target's DA, never the
+        // character's own DA.
+        let crit_mult = damage::crit_mult(sheet.oa, context.target.da, sheet.crit_damage_pct);
+        let raw_energy_cost = stats
+            .iter()
+            .filter(|(i, _)| *i == r.mana_cost)
+            .map(|(_, v)| *v)
+            .sum::<f32>()
+            .max(0.0);
+        let local_mana_cost_reduction: f32 = stats
+            .iter()
+            .filter(|(i, _)| *i == r.mana_cost_reduction || *i == r.mana_cost_reduction_modifier)
+            .map(|(_, v)| *v)
+            .sum();
+        let energy_cost = if charge_skill(&skill.path) {
+            // Engine normalization at profile load (decompiled): charge
+            // skills show per-use cost = base skill cost / base skill
+            // cooldown, unreduced (their tooltip skips % reductions via the
+            // skill flags; modifier costs are separate tooltip rows). The
+            // fixture's Grenado tooltip (100 / 2.5 = 40) is the ground truth.
+            let base_cooldown = if self.refs.cooldown == u16::MAX {
+                1.0
             } else {
-                flat_min[t]
+                main_skill_stats
+                    .iter()
+                    .filter(|(i, _)| *i == self.refs.cooldown)
+                    .map(|(_, v)| *v)
+                    .sum::<f32>()
+                    .max(0.001)
             };
-            flat[t] += (flat_min[t] + mx) * 0.5;
+            base_skill_cost / base_cooldown
+        } else {
+            raw_energy_cost
+                * (1.0 - local_mana_cost_reduction.clamp(0.0, 100.0) / 100.0)
+                * (1.0 - global_mana_cost_reduction.clamp(0.0, 100.0) / 100.0)
+        };
+        MainSkillDps {
+            dps: total * crit_mult * rate,
+            dmg_breakdown: final_per_type,
+            energy_cost_per_sec: energy_cost * rate,
+            rate,
+            cooldown,
+            energy_cost_per_use: energy_cost,
+            reset_chance,
+            cast_time,
+            reset_chain_casts,
+        }
+    }
+
+    /// The sheet-grade hit pipeline shared by the DPS hot path and the
+    /// damage ledger: flat pools (skill-side, global, weapon),
+    /// conversions, and the post-conversion percentage bonuses. `terms`
+    /// are the skill-side per-type % terms (skill + tree modifiers only;
+    /// item-modifier % stats sit in the character pool and are excluded).
+    #[allow(clippy::needless_range_loop)]
+    pub fn compute_hit(
+        &self,
+        base: &[f32],
+        inputs: &SkillInputs<'_>,
+        gear_convs: &[(u8, u8, f32)],
+        build: &Build,
+        level: u8,
+        skill: &Skill,
+    ) -> HitResult {
+        let r = &self.refs;
+        let stats = &inputs.stats;
+        let terms = inputs.terms;
+        // Skill-side flat pools (pooled per source in `collect_skill_inputs`,
+        // where a Min-only fixed-damage source counts in both the min and the
+        // max side). Single-value flat is added outright.
+        let mut flat = inputs.flat_single;
+        for t in 0..N_TYPES {
+            flat[t] += (inputs.flat_min[t] + inputs.flat_max[t]) * 0.5;
         }
 
         // % damage bonuses (main skill + modifiers + passives + gear +
@@ -1581,6 +1598,7 @@ impl<'a> Evaluator<'a> {
         let mut weapon = [0.0; N_TYPES];
         let mut weapon_min = [0.0; N_TYPES];
         let mut weapon_max = [0.0; N_TYPES];
+        let mut weapon_single = [0.0; N_TYPES];
         let mut wpct = 0.0;
         // Unarmed attack speed (VALIDATED: sheet shows 1.5 APS with no weapon);
         // replaced by the weapon's base APS (baseline 1.5 * tag factor) plus
@@ -1591,14 +1609,14 @@ impl<'a> Evaluator<'a> {
             || skill.type_name.starts_with("Skill_AttackWave")
             || skill.type_name.starts_with("Skill_MeleeAttack")
             || skill.type_name.starts_with("Skill_Targeted");
-        for &(i, v) in &stats {
+        for &(i, v) in stats {
             if i == r.weapon_damage_pct || i == r.weapon_damage_mult {
                 wpct = v;
                 is_weapon_skill = true;
             }
         }
         let mut wd_factor = 1.0f32;
-        for &(i, v) in &stats {
+        for &(i, v) in stats {
             if i == r.two_h_factor {
                 wd_factor = v;
             }
@@ -1622,6 +1640,8 @@ impl<'a> Evaluator<'a> {
                         weapon_min[t] += v;
                     } else if i == r.flat_max[t] {
                         weapon_max[t] += v;
+                    } else if i == r.flat[t] {
+                        weapon_single[t] += v;
                     }
                 }
             }
@@ -1631,7 +1651,7 @@ impl<'a> Evaluator<'a> {
                 } else {
                     weapon_min[t]
                 };
-                weapon[t] = (weapon_min[t] + mx) * 0.5;
+                weapon[t] = (weapon_min[t] + weapon_single[t] + mx + weapon_single[t]) * 0.5;
             }
             for &(src, dst, pct) in &item.conversions {
                 let amount = weapon[src as usize] * pct / 100.0;
@@ -1639,23 +1659,61 @@ impl<'a> Evaluator<'a> {
                 weapon[dst as usize] += amount;
             }
         }
+        // A weapon in the off hand contributes its flat damage only through
+        // weapon-damage-percent (a 0%-WD skill must not inherit it as global
+        // flat). Non-weapon off-hands (shields/focuses) keep global stats.
+        let mut offhand_min = [0.0; N_TYPES];
+        let mut offhand_max = [0.0; N_TYPES];
+        let mut offhand_single = [0.0; N_TYPES];
+        if let Some(oh) = build.gear.items.get(&Slot::OffHand)
+            && let Some(item) = self
+                .items
+                .by_path
+                .get(oh)
+                .and_then(|&id| self.items.items.get(id as usize))
+            && item.attack_speed_tag.is_some()
+        {
+            for &(i, v) in &item.stats {
+                for t in 0..N_TYPES {
+                    if i == r.flat_min[t] {
+                        offhand_min[t] += v;
+                    } else if i == r.flat_max[t] {
+                        offhand_max[t] += v;
+                    } else if i == r.flat[t] {
+                        offhand_single[t] += v;
+                    }
+                }
+            }
+        }
 
-        // Global flat damage per type from gear + devotions: everything folded
-        // into base minus the weapon's own damage and the skill's own flat
-        // (both already accounted for below).
+        // Global flat damage per type from gear + devotions/mastery/passives:
+        // everything folded into base minus the weapon's own damage (which
+        // enters through the weapon pool) and the item-modifier flat (already
+        // in the skill-side pool). The skill's own flat never sits in base, so
+        // subtracting it here would erase real global flat via the clamp —
+        // the double-subtraction bug this replaces.
         let mut global_flat = [0.0; N_TYPES];
         for t in 0..N_TYPES {
             let mut gmin = 0.0;
             let mut gmax = 0.0;
             if r.flat_min[t] != u16::MAX {
-                gmin = base[r.flat_min[t] as usize] - weapon_min[t] - flat_min[t];
+                gmin = base[r.flat_min[t] as usize]
+                    - weapon_min[t]
+                    - offhand_min[t]
+                    - inputs.itemmod_flat_min[t];
             }
             if r.flat_max[t] != u16::MAX {
-                gmax = base[r.flat_max[t] as usize] - weapon_max[t] - flat_max[t];
+                gmax = base[r.flat_max[t] as usize]
+                    - weapon_max[t]
+                    - offhand_max[t]
+                    - inputs.itemmod_flat_max[t];
             }
             let mut single = 0.0;
             if r.flat[t] != u16::MAX {
-                single = base[r.flat[t] as usize];
+                single = base[r.flat[t] as usize]
+                    - inputs.itemmod_flat_single[t]
+                    - weapon_single[t]
+                    - offhand_single[t];
             }
             let mx = if gmax > 0.0 { gmax } else { gmin };
             global_flat[t] = single + (gmin + mx).max(0.0) * 0.5;
@@ -1685,18 +1743,19 @@ impl<'a> Evaluator<'a> {
         }
 
         let mut hit = [0.0; N_TYPES];
+        let mut pre_pct = [0.0; N_TYPES];
         for t in 0..N_TYPES {
             let mut d = flat[t] + global_flat[t] + weapon[t] * wpct_factor;
             // Skill conversions first (transmuters), then gear conversions,
             // then armor piercing (lowest priority, per the forums).
-            for &(src, dst, pct) in &skill_conversions {
+            for &(src, dst, pct) in &inputs.skill_conversions {
                 if src == t as u8 {
                     let amount = d * pct / 100.0;
                     d -= amount;
                     hit[dst as usize] += amount;
                 }
             }
-            for &(src, dst, pct) in &gear_convs {
+            for &(src, dst, pct) in gear_convs {
                 if src == t as u8 {
                     let amount = d * pct / 100.0;
                     d -= amount;
@@ -1711,6 +1770,7 @@ impl<'a> Evaluator<'a> {
                 d -= amount;
                 hit[damage::PIERCE as usize] += amount;
             }
+            pre_pct[t] = d;
             hit[t] += d;
         }
         // Percentage bonuses apply AFTER conversion, and only to the damage
@@ -1719,7 +1779,6 @@ impl<'a> Evaluator<'a> {
         // conversions -> percentage bonuses; converted damage keeps only the
         // new type's bonuses). Fixture-verified: 100 phys, 100% phys->fire,
         // +100% phys, +300% fire => 400 fire.
-        let terms = skill_terms;
         for t in 0..N_TYPES {
             hit[t] *= 1.0 + (pct[t] + global_pct + terms[t].abs()) / 100.0;
         }
@@ -1793,33 +1852,54 @@ impl<'a> Evaluator<'a> {
             }
             println!("DEBUG dps hit post-pct [{s}]");
         }
+        HitResult {
+            flat,
+            global_flat,
+            weapon,
+            wpct_factor,
+            pct,
+            global_pct,
+            terms,
+            pre_pct,
+            hit,
+            is_weapon_skill,
+            base_aps,
+            ap_pct,
+        }
+    }
 
+    /// Resistance-reduction terms per type, in Grim Dawn's three
+    /// families (stacking '-X% Resistance', strongest '% Reduced', strongest
+    /// absolute 'X Reduced'), plus the debuff pass over allocated non-sheet
+    /// skills. Shared by the DPS hot path and the damage ledger.
+    pub fn compute_rr(&self, base: &[f32], build: &Build, freeze_eligible: bool) -> RrTerms {
+        let r = &self.refs;
         // Enemy resists with RR from the build, in Grim Dawn's three
         // reduction families:
-        // 1. "-X% Resistance" (rr_stack): stacks additively.
-        // 2. "% Reduced Target's Resistance" (rr_reduced): strongest only.
-        // 3. "X Reduced Target's Resistance" (rr_flat): strongest only.
-        let mut rr_stack = [0.0f32; N_TYPES];
-        let mut rr_reduced = [0.0f32; N_TYPES];
-        let mut rr_flat = [0.0f32; N_TYPES];
+        // 1. "-X% Resistance" (stack): stacks additively.
+        // 2. "% Reduced Target's Resistance" (reduced): strongest only.
+        // 3. "X Reduced Target's Resistance" (flat): strongest only.
+        let mut stack = [0.0f32; N_TYPES];
+        let mut reduced = [0.0f32; N_TYPES];
+        let mut flat = [0.0f32; N_TYPES];
         for (i, v) in base.iter().enumerate() {
             let t = r.rr_pct[i];
             if t != 255 {
-                rr_stack[t as usize] += v;
+                stack[t as usize] += v;
             }
             let t = r.rr_reduced[i];
             if t != 255 {
-                rr_reduced[t as usize] = rr_reduced[t as usize].max(*v);
+                reduced[t as usize] = reduced[t as usize].max(*v);
             }
             let t = r.rr_flat[i];
             if t != 255 {
-                rr_flat[t as usize] = rr_flat[t as usize].max(*v);
+                flat[t as usize] = flat[t as usize].max(*v);
             }
             // Debuff fields: negative values are "-X% Resistance" on the
             // enemy, and stack like category 1.
             if *v < 0.0 {
                 for &t in r.rr_debuff[i] {
-                    rr_stack[t as usize] += -v;
+                    stack[t as usize] += -v;
                 }
             }
         }
@@ -1840,7 +1920,7 @@ impl<'a> Evaluator<'a> {
             if Self::is_permanent_sheet_skill(skill) {
                 continue;
             }
-            if skill.rr_freezebound && !context.target.freeze_eligible {
+            if skill.rr_freezebound && !freeze_eligible {
                 continue;
             }
             let level = (pts + self.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
@@ -1848,49 +1928,46 @@ impl<'a> Evaluator<'a> {
                 if v < 0.0
                     && let Some(t) = self.refs.resists.iter().position(|idx| *idx == i)
                 {
-                    rr_stack[t] += -v;
+                    stack[t] += -v;
                 }
             }
         }
         if crate::build::dbg_enabled() {
             let line: Vec<String> = (0..N_TYPES)
-                .filter(|&t| rr_stack[t] != 0.0 || rr_reduced[t] != 0.0 || rr_flat[t] != 0.0)
+                .filter(|&t| stack[t] != 0.0 || reduced[t] != 0.0 || flat[t] != 0.0)
                 .map(|t| {
                     format!(
                         "{} stack {:.0}% reduced {:.0}% flat {:.0}",
                         damage::type_name(t as u8),
-                        rr_stack[t],
-                        rr_reduced[t],
-                        rr_flat[t]
+                        stack[t],
+                        reduced[t],
+                        flat[t]
                     )
                 })
                 .collect();
             println!("DEBUG rr: {}", line.join(", "));
         }
-
-        let mut final_per_type = [0.0; N_TYPES];
-        let mut total = 0.0;
-        for t in 0..N_TYPES {
-            let resist = damage::effective_resist(
-                context.target.resists[t],
-                rr_stack[t],
-                rr_reduced[t],
-                rr_flat[t],
-            );
-            let mut d = hit[t] * (1.0 - resist);
-            // Physical mitigation uses the TARGET's armor/absorption, never
-            // the player's sheet armor.
-            if t as u8 == damage::PHYS {
-                d *= damage::armor_factor(
-                    context.target.armor,
-                    context.target.absorption / 100.0,
-                    hit[t],
-                );
-            }
-            final_per_type[t] = d;
-            total += d;
+        RrTerms {
+            stack,
+            reduced,
+            flat,
         }
+    }
 
+    /// Cooldown, sustained rate, and cooldown-reset terms of the main
+    /// skill, shared by the DPS hot path and the damage ledger.
+    #[allow(clippy::needless_range_loop, clippy::too_many_arguments)]
+    pub fn compute_rate(
+        &self,
+        sheet: &Sheet,
+        stats: &[SparseStat],
+        build: &Build,
+        skill: &Skill,
+        is_weapon_skill: bool,
+        base_aps: f32,
+        global_cooldown_reduction: f32,
+    ) -> RateTerms {
+        let r = &self.refs;
         let raw_cooldown: f32 = stats
             .iter()
             .filter(|(i, _)| *i == r.cooldown)
@@ -1980,57 +2057,179 @@ impl<'a> Evaluator<'a> {
             }
         }
         let rate = reset_rate.unwrap_or(rate);
-
-        // Outgoing crit roll: character OA against the target's DA, never the
-        // character's own DA.
-        let crit_mult = damage::crit_mult(sheet.oa, context.target.da, sheet.crit_damage_pct);
-        let raw_energy_cost = stats
-            .iter()
-            .filter(|(i, _)| *i == r.mana_cost)
-            .map(|(_, v)| *v)
-            .sum::<f32>()
-            .max(0.0);
-        let local_mana_cost_reduction: f32 = stats
-            .iter()
-            .filter(|(i, _)| *i == r.mana_cost_reduction || *i == r.mana_cost_reduction_modifier)
-            .map(|(_, v)| *v)
-            .sum();
-        let energy_cost = if charge_skill(&skill.path) {
-            // Engine normalization at profile load (decompiled): charge
-            // skills show per-use cost = base skill cost / base skill
-            // cooldown, unreduced (their tooltip skips % reductions via the
-            // skill flags; modifier costs are separate tooltip rows). The
-            // fixture's Grenado tooltip (100 / 2.5 = 40) is the ground truth.
-            let base_cooldown = if self.refs.cooldown == u16::MAX {
-                1.0
-            } else {
-                main_skill_stats
-                    .iter()
-                    .filter(|(i, _)| *i == self.refs.cooldown)
-                    .map(|(_, v)| *v)
-                    .sum::<f32>()
-                    .max(0.001)
-            };
-            base_skill_cost / base_cooldown
-        } else {
-            raw_energy_cost
-                * (1.0 - local_mana_cost_reduction.clamp(0.0, 100.0) / 100.0)
-                * (1.0 - global_mana_cost_reduction.clamp(0.0, 100.0) / 100.0)
-        };
-        MainSkillDps {
-            dps: total * crit_mult * rate,
-            dmg_breakdown: final_per_type,
-            energy_cost_per_sec: energy_cost * rate,
-            rate,
+        RateTerms {
+            raw_cooldown,
+            local_cooldown_reduction,
             cooldown,
-            energy_cost_per_use: energy_cost,
+            rate,
+            reset_chance_sum: reset_chance,
             reset_chance: reset_q,
             cast_time,
             reset_chain_casts,
         }
     }
 
-    fn gear_conversions(&self, build: &Build, include_sets: bool) -> Vec<(u8, u8, f32)> {
+    /// Collect the main skill's evaluation-local inputs: its effective level,
+    /// the skill's and its tree modifiers' level stats, the skill-side % terms
+    /// (computed before item-modifier stats are appended — item-modifier %
+    /// stats sit in the character pool, not the terms), the skill conversions,
+    /// and the item skill modifiers targeting the skill's scope. Also builds
+    /// the evaluation-local base overlay into `scratch`: the folded base plus
+    /// combat stats and item-modifier stats. Shared by the DPS hot path and
+    /// the damage ledger.
+    #[allow(clippy::needless_range_loop)]
+    pub fn collect_skill_inputs<'b>(
+        &'b self,
+        base: &[f32],
+        build: &'b Build,
+        skill: &'b Skill,
+        combat_stats: &[SparseStat],
+        scratch: &mut Vec<f32>,
+    ) -> SkillInputs<'b> {
+        let level = (build.skills.points.get(&skill.path).copied().unwrap_or(0)
+            + self.gear_skill_bonus(build, &skill.path))
+        .min(skill.ultimate)
+        .max(1);
+        // The main skill's stats plus its tree modifiers at their point
+        // levels (e.g. Grenado's transmuter/modifiers, Cadence's Fighting
+        // Form): their flat/%-fields apply to this skill's damage only.
+        let main_skill_stats: &'b [SparseStat] = self.skill_at(skill, level);
+        let mut stats: Vec<SparseStat> = main_skill_stats.to_vec();
+        let mut skill_conversions: Vec<(u8, u8, f32)> = skill.conversions.clone();
+        let mut item_scope = vec![skill.path.as_str()];
+        item_scope.extend(skill.modifiers.iter().map(String::as_str));
+        for mod_path in &skill.modifiers {
+            let Some(pts) = build.skills.points.get(mod_path) else {
+                continue;
+            };
+            if *pts == 0 {
+                continue;
+            }
+            if let Some(m) = self.find_skill(mod_path) {
+                let level = (*pts + self.gear_skill_bonus(build, mod_path)).min(m.ultimate);
+                stats.extend_from_slice(self.skill_at(m, level));
+                skill_conversions.extend(m.conversions.iter().copied());
+            }
+        }
+        // Skill-side pool terms — the game's pool formula (decompiled
+        // `SkillAttributeAccumulator::GetValue` / `Skill::GetTotalSkillAttribute`,
+        // tails verified at 0x180508ae0 / 0x18047c3d0 / 0x1803b84b0):
+        //     pool_total[type] = character[type] + |base[type]|
+        //                        + |base[type]| * bonus[type] / 100
+        // `base` holds the skill's own per-type % modifiers (the skill
+        // attribute "Val" entries: High Impact's offensivePhysicalModifier,
+        // Shattering Blast's offensiveFireModifier, ...); `bonus` holds the
+        // "Mod" entries, whose record source is not yet established (open
+        // question 10-1; candidate decomposition against the game tooltip
+        // 44.8x vs sheet 27.07x needs bonus ~254.8 at base 350+178 — no known
+        // stat matches), so the model currently evaluates bonus = 0.
+        // Item-skill-modifier % stats are already folded into the character
+        // pool (the scratch overlay below) and are deliberately excluded here.
+        let mut terms = [0.0; N_TYPES];
+        for &(i, v) in &stats {
+            for t in 0..N_TYPES {
+                if self.refs.pct[t] != u16::MAX && i == self.refs.pct[t] {
+                    terms[t] += v;
+                }
+            }
+        }
+        // A skill record can carry its own "% Elemental Damage"; fold it into
+        // fire/cold/lightning exactly like the character side does below.
+        if let Some(ele) = self.vocab.get("offensiveElementalModifier") {
+            let v = stats
+                .iter()
+                .filter(|(i, _)| *i == ele)
+                .map(|(_, v)| v)
+                .sum::<f32>();
+            if v != 0.0 {
+                for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
+                    terms[t as usize] += v;
+                }
+            }
+        }
+        // Item modifiers are evaluation-local. Their stats may alter any part
+        // of this skill's calculation, but must not appear on the global
+        // character sheet or affect another main skill.
+        let item_modifiers = self.equipped_skill_modifiers(build, &item_scope);
+        scratch.clear();
+        scratch.extend_from_slice(base);
+        for &(idx, value) in combat_stats {
+            scratch[idx as usize] += value;
+        }
+        // Per-source flat pooling: a Min-only (fixed-damage) source's min
+        // counts in BOTH the min and the max pool (fixed damage is max = min),
+        // so a fixed source coexisting with a ranged source keeps the correct
+        // average. Item-modifier flat is also the ONLY skill-side flat present
+        // in the folded base (the scratch overlay): the pipeline subtracts
+        // exactly this portion from the global pool, never the skill's own.
+        let mut flat_min_pool = [0.0; N_TYPES];
+        let mut flat_max_pool = [0.0; N_TYPES];
+        let mut flat_single_pool = [0.0; N_TYPES];
+        let mut itemmod_flat_min = [0.0; N_TYPES];
+        let mut itemmod_flat_max = [0.0; N_TYPES];
+        let mut itemmod_flat_single = [0.0; N_TYPES];
+        let mut pool_source = |slice: &[SparseStat], itemmod: bool| {
+            for t in 0..N_TYPES {
+                let mut mn = 0.0f32;
+                let mut mx = 0.0f32;
+                let mut sg = 0.0f32;
+                for &(i, v) in slice {
+                    if self.refs.flat_min[t] != u16::MAX && i == self.refs.flat_min[t] {
+                        mn += v;
+                    } else if self.refs.flat_max[t] != u16::MAX && i == self.refs.flat_max[t] {
+                        mx += v;
+                    } else if self.refs.flat[t] != u16::MAX && i == self.refs.flat[t] {
+                        sg += v;
+                    }
+                }
+                flat_min_pool[t] += mn;
+                flat_max_pool[t] += if mx > 0.0 { mx } else { mn };
+                flat_single_pool[t] += sg;
+                if itemmod {
+                    itemmod_flat_min[t] += mn;
+                    itemmod_flat_max[t] += mx;
+                    itemmod_flat_single[t] += sg;
+                }
+            }
+        };
+        pool_source(main_skill_stats, false);
+        for mod_path in &skill.modifiers {
+            let Some(pts) = build.skills.points.get(mod_path) else {
+                continue;
+            };
+            if *pts == 0 {
+                continue;
+            }
+            if let Some(m) = self.find_skill(mod_path) {
+                let mlevel = (*pts + self.gear_skill_bonus(build, mod_path)).min(m.ultimate);
+                pool_source(self.skill_at(m, mlevel), false);
+            }
+        }
+        for modifier in &item_modifiers {
+            for &(idx, value) in &modifier.stats {
+                scratch[idx as usize] += value;
+            }
+            pool_source(&modifier.stats, true);
+            stats.extend_from_slice(&modifier.stats);
+            skill_conversions.extend(modifier.conversions.iter().copied());
+        }
+        SkillInputs {
+            level,
+            main_skill_stats,
+            stats,
+            terms,
+            skill_conversions,
+            item_modifiers,
+            itemmod_flat_min,
+            itemmod_flat_max,
+            itemmod_flat_single,
+            flat_min: flat_min_pool,
+            flat_max: flat_max_pool,
+            flat_single: flat_single_pool,
+        }
+    }
+
+    pub fn gear_conversions(&self, build: &Build, include_sets: bool) -> Vec<(u8, u8, f32)> {
         let mut out = Vec::new();
         for slot in SLOTS {
             let Some(path) = build.gear.items.get(slot) else {
@@ -2092,6 +2291,112 @@ impl<'a> Evaluator<'a> {
         }
         out
     }
+}
+
+/// The main skill's evaluation-local inputs, collected once and shared by
+/// the DPS hot path and the damage ledger.
+pub struct SkillInputs<'a> {
+    /// Effective level (hard points + gear bonus, capped at ultimate).
+    pub level: u8,
+    pub main_skill_stats: &'a [SparseStat],
+    /// Skill stats at their effective levels plus item-modifier stats.
+    pub stats: Vec<SparseStat>,
+    /// Skill-side per-type % terms (skill + tree modifiers only).
+    pub terms: [f32; N_TYPES],
+    pub skill_conversions: Vec<(u8, u8, f32)>,
+    pub item_modifiers: Vec<&'a ItemSkillModifier>,
+    /// Item-modifier flat damage per type (min/max/single), the portion of
+    /// the folded base the skill-side flat pool also contains.
+    pub itemmod_flat_min: [f32; N_TYPES],
+    pub itemmod_flat_max: [f32; N_TYPES],
+    pub itemmod_flat_single: [f32; N_TYPES],
+    /// Skill-side flat pools, pooled per source so a Min-only (fixed) source
+    /// counts in both the min and max sides.
+    pub flat_min: [f32; N_TYPES],
+    pub flat_max: [f32; N_TYPES],
+    pub flat_single: [f32; N_TYPES],
+}
+
+/// Type-indexed pools and the derived pre-resist hit of the damage
+/// pipeline, shared between the DPS hot path and the damage ledger.
+#[derive(Debug, Clone)]
+pub struct HitResult {
+    /// Skill-side flat damage per type (skill + tree modifiers + item
+    /// skill modifiers).
+    pub flat: [f32; N_TYPES],
+    /// Character/gear-side flat damage per type: the folded base minus the
+    /// skill-side and weapon-side flat terms.
+    pub global_flat: [f32; N_TYPES],
+    /// The equipped main-hand weapon's flat damage per type.
+    pub weapon: [f32; N_TYPES],
+    /// weaponDamagePct scaled by the two-hand factor.
+    pub wpct_factor: f32,
+    /// Per-type character-side % damage bonuses (before skill-side terms).
+    pub pct: [f32; N_TYPES],
+    /// Global % damage (offensiveDamageMultModifier +
+    /// offensiveTotalDamageModifier).
+    pub global_pct: f32,
+    /// Skill-side per-type % terms (skill + tree modifiers only).
+    pub terms: [f32; N_TYPES],
+    /// Per-type damage after conversions, before % bonuses.
+    pub pre_pct: [f32; N_TYPES],
+    /// Per-type damage after % bonuses, before target resists.
+    pub hit: [f32; N_TYPES],
+    pub is_weapon_skill: bool,
+    /// Attacks per second of the equipped weapon (or unarmed 1.5).
+    pub base_aps: f32,
+    /// Armor piercing percent of the equipped weapon.
+    pub ap_pct: f32,
+}
+
+/// Resistance-reduction terms per damage type, in Grim Dawn's three
+/// families: stacking "-X% Resistance", strongest "% Reduced", and
+/// strongest absolute "X Reduced".
+#[derive(Debug, Clone)]
+pub struct RrTerms {
+    pub stack: [f32; N_TYPES],
+    pub reduced: [f32; N_TYPES],
+    pub flat: [f32; N_TYPES],
+}
+
+/// Cooldown, sustained rate, and cooldown-reset terms of the main skill.
+#[derive(Debug, Clone)]
+pub struct RateTerms {
+    /// The skill's authored cooldown at its effective level.
+    pub raw_cooldown: f32,
+    /// Local (skill-targeted) cooldown reduction percent.
+    pub local_cooldown_reduction: f32,
+    /// Cooldown after local and global reduction.
+    pub cooldown: f32,
+    /// Sustained cast rate (with a reset passive: the isolated model's rate).
+    pub rate: f32,
+    /// Sum of per-cast reset chances (uncapped).
+    pub reset_chance_sum: f32,
+    /// Capped per-cast reset probability (0.95).
+    pub reset_chance: f32,
+    /// Cast/animation time in seconds gating consecutive casts.
+    pub cast_time: f32,
+    /// Expected reset-chain casts per cooldown cycle, 1/(1-q).
+    pub reset_chain_casts: f32,
+}
+
+/// Fold a full build into a dense base, mirroring `Evaluator::evaluate_target`'s
+/// fold order (character, gear, sets, skills, devotions), plus the combat-side
+/// stats (pet debuffs) the DPS pipeline overlays. Used by the damage ledger
+/// and controlled-diff harness so the ledger's base always equals the
+/// evaluator's.
+pub fn fold_build_base(
+    ev: &Evaluator,
+    build: &Build,
+    cfg: &CharConfig,
+) -> (Vec<f32>, Vec<SparseStat>) {
+    let mut base = vec![0.0; ev.vocab.len()];
+    charsheet::fold_character(&mut base, ev.vocab, cfg);
+    ev.fold_gear(&mut base, build);
+    ev.fold_sets(&mut base, build);
+    let fold = ev.fold_skills_scoped(&mut base, build);
+    ev.fold_devotions(&mut base, build);
+    (base, fold.combat_stats)
 }
 
 fn skill_bonus_from_pairs(bonuses: &[(String, u8)], skill_path: &str) -> u8 {

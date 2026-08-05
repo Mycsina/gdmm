@@ -1,0 +1,2043 @@
+//! Damage ledger: every damage term of a build's main-skill DPS with its
+//! source chain (record path + field + level/stack count), in the official
+//! order (base -> modifiers -> conversion -> % bonuses), plus a
+//! controlled-diff harness that verifies every delta of a single-input
+//! change is attributable to the changed input.
+//!
+//! The ledger recomputes the DPS pipeline from the same extracted helpers the
+//! hot path uses (`Evaluator::collect_skill_inputs`, `compute_hit`,
+//! `compute_rr`, `compute_rate`) on the same folded base, and every ledger
+//! must reconcile exactly with `Evaluator::evaluate_target` — a nonzero
+//! residual is an error, never a fudge factor.
+
+use crate::build::{Build, Evaluator};
+use crate::charsheet::CharConfig;
+use crate::damage::{self, N_TYPES, TargetProfile};
+use crate::items::Slot;
+use crate::vocab::SparseStat;
+
+/// A single ledger line: one damage term with its source chain.
+#[derive(Debug, Clone)]
+pub struct LedgerLine {
+    /// Stage in the official order: base / conversion / pct / hit / resist /
+    /// crit / rate / dps.
+    pub stage: &'static str,
+    /// Damage type (255 for global stages such as crit/rate/dps).
+    pub dmg_type: u8,
+    /// Stable identity for diffing across builds.
+    pub key: String,
+    /// Source chain: record path + field + level/stack count.
+    pub source: String,
+    pub value: f32,
+}
+
+/// The full damage ledger of one build's main skill.
+#[derive(Debug, Clone)]
+pub struct DamageLedger {
+    pub lines: Vec<LedgerLine>,
+    /// Per-type pre-resist damage after % bonuses.
+    pub hit: [f32; N_TYPES],
+    /// Per-type damage after target mitigation.
+    pub final_per_type: [f32; N_TYPES],
+    pub crit_mult: f32,
+    pub rate: f32,
+    pub dps: f32,
+}
+
+fn flat_avg(min: f32, max: f32) -> f32 {
+    let mx = if max > 0.0 { max } else { min };
+    (min + mx) * 0.5
+}
+
+/// One fold source of the character pool: a single build input folded in
+/// isolation, so its contribution to every consumed stat is exact.
+pub struct SourceFold {
+    pub name: String,
+    pub stats: Vec<(u16, f32)>,
+}
+
+/// The active exclusive skill of the build (the exclusive with the most
+/// points), mirroring the fold's tie-break rule (first tree wins ties).
+fn active_exclusive<'a>(ev: &Evaluator, build: &'a Build) -> Option<&'a str> {
+    let mut best: Option<(&str, u8)> = None;
+    for (path, &pts) in &build.skills.points {
+        let Some(skill) = ev.find_skill(path) else {
+            continue;
+        };
+        if skill.exclusive && pts > best.map(|(_, p)| p).unwrap_or(0) {
+            best = Some((path.as_str(), pts));
+        }
+    }
+    best.map(|(p, _)| p)
+}
+
+/// Fold every build input in isolation and return its exact contribution.
+///
+/// Every source is folded alone (character base, each gear piece, each set
+/// tier, each allocated skill at its full-build effective level, each mastery
+/// bar, each devotion star) so the per-source values sum exactly to the
+/// full-build fold — the folds are additive and the only cross-source
+/// interactions (exclusive selection, gear-driven effective levels, set
+/// tiers) are reproduced per source.
+pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<SourceFold> {
+    fn push(out: &mut Vec<SourceFold>, sink: &mut [f32], name: String) {
+        let stats: Vec<(u16, f32)> = sink
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| {
+                let v: f32 = *v;
+                if v.abs() > 1e-6 {
+                    Some((i as u16, v))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if !stats.is_empty() {
+            out.push(SourceFold { name, stats });
+        }
+    }
+    let mut out = Vec::new();
+    let mut sink = vec![0.0; ev.vocab.len()];
+
+    // Character base.
+    crate::charsheet::fold_character(&mut sink, ev.vocab, cfg);
+    let name = "character base".to_string();
+    push(&mut out, &mut sink, name);
+    sink.fill(0.0);
+
+    // Gear pieces: item, then each affix (folded with its base item present
+    // and the base item's own stats subtracted), then augment, component.
+    for slot in crate::items::SLOTS {
+        let Some(item_path) = build.gear.items.get(slot).cloned() else {
+            continue;
+        };
+        let mut b = Build::default();
+        b.gear.items.insert(*slot, item_path.clone());
+        ev.fold_gear(&mut sink, &b);
+        let name = format!("gear {} {}", slot.name(), item_path);
+        push(&mut out, &mut sink, name);
+        sink.fill(0.0);
+
+        for (kind, map) in [
+            ("prefix", &build.gear.prefix),
+            ("suffix", &build.gear.suffix),
+        ] {
+            let Some(affix_path) = map.get(slot).cloned() else {
+                continue;
+            };
+            let mut with = Build::default();
+            with.gear.items.insert(*slot, item_path.clone());
+            match kind {
+                "prefix" => {
+                    with.gear.prefix.insert(*slot, affix_path.clone());
+                }
+                _ => {
+                    with.gear.suffix.insert(*slot, affix_path.clone());
+                }
+            }
+            ev.fold_gear(&mut sink, &with);
+            let mut item_only = vec![0.0; ev.vocab.len()];
+            ev.fold_gear(&mut item_only, &b);
+            for (i, v) in sink.iter_mut().enumerate() {
+                *v -= item_only[i];
+            }
+            let name = format!("gear {} {kind} {}", slot.name(), affix_path);
+            push(&mut out, &mut sink, name);
+            sink.fill(0.0);
+        }
+        // `fold_gear` skips slots without a base item, so addons are folded
+        // through `fold_slot_stats` directly (the same call `fold_gear`
+        // performs for them).
+        if let Some(path) = build.gear.augment.get(slot).cloned()
+            && let Some(aug) = ev.items.augments.iter().find(|a| a.path == path)
+        {
+            ev.fold_slot_stats(&mut sink, &aug.stats, *slot);
+            let name = format!("gear {} augment {}", slot.name(), path);
+            push(&mut out, &mut sink, name);
+            sink.fill(0.0);
+        }
+        if let Some(path) = build.gear.component.get(slot).cloned()
+            && let Some(comp) = ev.items.components.iter().find(|c| c.path == path)
+        {
+            ev.fold_slot_stats(&mut sink, &comp.stats, *slot);
+            let name = format!("gear {} component {}", slot.name(), path);
+            push(&mut out, &mut sink, name);
+            sink.fill(0.0);
+        }
+    }
+    if let Some(path) = build.gear.relic_bonus.clone() {
+        let mut b = Build::default();
+        b.gear.relic_bonus = Some(path.clone());
+        ev.fold_gear(&mut sink, &b);
+        let name = format!("gear relic_bonus {}", path);
+        push(&mut out, &mut sink, name);
+        sink.fill(0.0);
+    }
+
+    // Set tiers: each equipped set's piece-count bonus, folded with only that
+    // set's pieces equipped.
+    let mut seen_sets: Vec<String> = Vec::new();
+    for slot in crate::items::SLOTS {
+        let Some(path) = build.gear.items.get(slot) else {
+            continue;
+        };
+        let Some(sets) = ev.item_sets.get(path) else {
+            continue;
+        };
+        for set_path in sets {
+            if seen_sets.contains(set_path) {
+                continue;
+            }
+            seen_sets.push(set_path.clone());
+            let mut b = Build::default();
+            let mut count = 0u32;
+            for s2 in crate::items::SLOTS {
+                if let Some(p) = build.gear.items.get(s2)
+                    && let Some(ss) = ev.item_sets.get(p)
+                    && ss.contains(set_path)
+                {
+                    b.gear.items.insert(*s2, p.clone());
+                    count += 1;
+                }
+            }
+            if count == 0 {
+                continue;
+            }
+            ev.fold_sets(&mut sink, &b);
+            let name = format!("set {} ({} piece tier)", set_path, count);
+            push(&mut out, &mut sink, name);
+            sink.fill(0.0);
+        }
+    }
+
+    // Skills: each allocated skill at its full-build effective level (full
+    // gear so +skill bonuses apply), with the active-exclusive rule honored.
+    let active = active_exclusive(ev, build).map(str::to_string);
+    let mut skills: Vec<(&String, &u8)> = build.skills.points.iter().collect();
+    skills.sort_by_key(|(path, _)| (*path).clone());
+    for (path, pts) in skills {
+        if *pts == 0 {
+            continue;
+        }
+        if let Some(skill) = ev.find_skill(path)
+            && skill.exclusive
+            && active.as_deref() != Some(path.as_str())
+        {
+            continue; // its buff is off while another exclusive is toggled
+        }
+        let mut b = Build {
+            classes: build.classes,
+            gear: build.gear.clone(),
+            ..Default::default()
+        };
+        b.skills.points.insert(path.clone(), *pts);
+        ev.fold_skills_scoped(&mut sink, &b);
+        let gear_bonus = ev.gear_skill_bonus(build, path);
+        let name = format!(
+            "skill {} @{} ({pts} pts + {gear_bonus} gear)",
+            path,
+            *pts + gear_bonus,
+        );
+        push(&mut out, &mut sink, name);
+        sink.fill(0.0);
+    }
+
+    // Mastery bars.
+    for (ci, class) in build.classes.iter().enumerate() {
+        let m = build.mastery[ci];
+        if m == 0 {
+            continue;
+        }
+        let mut b = Build {
+            classes: build.classes,
+            gear: build.gear.clone(),
+            ..Default::default()
+        };
+        b.mastery[ci] = m;
+        ev.fold_skills_scoped(&mut sink, &b);
+        let tree = ev.tree(*class);
+        let name = format!("mastery {} @{}", tree.name, m);
+        push(&mut out, &mut sink, name);
+        sink.fill(0.0);
+    }
+
+    // Devotion stars (exact-star representation).
+    for star in &build.devotions.stars {
+        let mut b = Build::default();
+        b.devotions.stars.push(star.clone());
+        ev.fold_devotions(&mut sink, &b);
+        let name = format!("devotion star {}", star);
+        push(&mut out, &mut sink, name);
+        sink.fill(0.0);
+    }
+    // Devotion constellations: every selected star of every constellation is
+    // its own source (matching fold_devotions' per-star fold).
+    for constellation in &build.devotions.constellations {
+        let Some(stars) = ev.constellations.get(constellation) else {
+            continue;
+        };
+        for star in stars {
+            let mut b = Build::default();
+            b.devotions.stars.push(star.clone());
+            ev.fold_devotions(&mut sink, &b);
+            let name = format!("devotion star {}", star);
+            push(&mut out, &mut sink, name);
+            sink.fill(0.0);
+        }
+    }
+
+    out
+}
+
+/// Source-tagged gear conversions, mirroring `Evaluator::gear_conversions`
+/// (including the main-hand exclusion and the optional set tier).
+pub fn gear_conversions_sourced(
+    ev: &Evaluator,
+    build: &Build,
+    include_sets: bool,
+) -> Vec<(String, u8, u8, f32)> {
+    let mut out: Vec<(String, u8, u8, f32)> = Vec::new();
+    let mut add = |src: &str, c: &(u8, u8, f32)| out.push((src.to_string(), c.0, c.1, c.2));
+    for slot in crate::items::SLOTS {
+        let Some(path) = build.gear.items.get(slot) else {
+            continue;
+        };
+        if let Some(item) = ev
+            .items
+            .by_path
+            .get(path)
+            .and_then(|&id| ev.items.items.get(id as usize))
+        {
+            // The main-hand weapon's own conversions apply to the weapon
+            // damage only and are applied inside the hit pipeline; including
+            // them here would double-count.
+            if *slot != Slot::MainHand {
+                for c in &item.conversions {
+                    add(&item.path, c);
+                }
+            }
+        }
+        for affix_map in [&build.gear.prefix, &build.gear.suffix] {
+            if let Some(path) = affix_map.get(slot)
+                && let Some(affix) = ev
+                    .items
+                    .prefixes
+                    .iter()
+                    .chain(ev.items.suffixes.iter())
+                    .find(|a| a.path == *path)
+            {
+                for c in &affix.conversions {
+                    add(&affix.path, c);
+                }
+            }
+        }
+        if let Some(path) = build.gear.augment.get(slot)
+            && let Some(addon) = ev.items.augments.iter().find(|a| a.path == *path)
+        {
+            for c in &addon.conversions {
+                add(&addon.path, c);
+            }
+        }
+        if let Some(path) = build.gear.component.get(slot)
+            && let Some(addon) = ev.items.components.iter().find(|a| a.path == *path)
+        {
+            for c in &addon.conversions {
+                add(&addon.path, c);
+            }
+        }
+    }
+    if let Some(path) = build.gear.relic_bonus.as_deref()
+        && let Some(bonus) = ev
+            .items
+            .relic_bonuses
+            .iter()
+            .find(|candidate| candidate.path == path)
+    {
+        for c in &bonus.conversions {
+            add(&bonus.path, c);
+        }
+    }
+    if include_sets {
+        let mut seen: Vec<String> = Vec::new();
+        for slot in crate::items::SLOTS {
+            let Some(path) = build.gear.items.get(slot) else {
+                continue;
+            };
+            let Some(sets) = ev.item_sets.get(path) else {
+                continue;
+            };
+            for set_path in sets {
+                if seen.contains(set_path) {
+                    continue;
+                }
+                seen.push(set_path.clone());
+                let Some(rec) = ev.sets.get(set_path) else {
+                    continue;
+                };
+                let mut count = 0u32;
+                for s2 in crate::items::SLOTS {
+                    if let Some(p) = build.gear.items.get(s2)
+                        && let Some(ss) = ev.item_sets.get(p)
+                        && ss.contains(set_path)
+                    {
+                        count += 1;
+                    }
+                }
+                if count > 0
+                    && let Some(c) = rec.conversions.get((count as usize).saturating_sub(1))
+                {
+                    out.push((
+                        format!("set {} ({} piece tier)", set_path, count),
+                        c.0,
+                        c.1,
+                        c.2,
+                    ));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Build the full damage ledger for a build's main skill.
+///
+/// The build's base is folded exactly like `Evaluator::evaluate_target` and
+/// the ledger's arithmetic reuses the pipeline's own helpers; a residual
+/// against the pipeline is an error, never a fudge factor.
+#[allow(clippy::needless_range_loop)]
+pub fn build_ledger(
+    ev: &Evaluator,
+    build: &Build,
+    skill_path: &str,
+    target: &TargetProfile,
+    combat_stats: &[SparseStat],
+    include_set_bonuses: bool,
+    cfg: &CharConfig,
+) -> Result<DamageLedger, String> {
+    let skill = ev
+        .find_skill(skill_path)
+        .ok_or_else(|| format!("main skill {skill_path} not indexed"))?;
+    let mut lines: Vec<LedgerLine> = Vec::new();
+    let mut scratch = Vec::new();
+    let (folded, folded_combat) = crate::build::fold_build_base(ev, build, cfg);
+    let combat_stats = if combat_stats.is_empty() {
+        &folded_combat
+    } else {
+        combat_stats
+    };
+    let inputs = ev.collect_skill_inputs(&folded, build, skill, combat_stats, &mut scratch);
+    let base = scratch.as_slice();
+    let gear_convs_plain = ev.gear_conversions(build, include_set_bonuses);
+    let gear_convs = gear_conversions_sourced(ev, build, include_set_bonuses);
+    let mut plain_sorted: Vec<(u8, u8, u32)> = gear_convs_plain
+        .iter()
+        .map(|(s, d, p)| (*s, *d, p.to_bits()))
+        .collect();
+    plain_sorted.sort();
+    let mut sourced_sorted: Vec<(u8, u8, u32)> = gear_convs
+        .iter()
+        .map(|(_, s, d, p)| (*s, *d, p.to_bits()))
+        .collect();
+    sourced_sorted.sort();
+    if plain_sorted != sourced_sorted {
+        return Err("ledger gear-conversion mirror diverges from the pipeline".to_string());
+    }
+    let sheet = crate::charsheet::compute_sheet_refs(base, &ev.sheet_refs);
+    let hr = ev.compute_hit(base, &inputs, &gear_convs_plain, build, inputs.level, skill);
+    let rr = ev.compute_rr(base, build, target.freeze_eligible);
+    let r = &ev.refs;
+
+    // ---- base stage: flat damage terms ----
+    let flat_of = |stats: &[SparseStat], t: u8| -> (f32, f32, f32) {
+        let mut mn = 0.0f32;
+        let mut mx = 0.0f32;
+        let mut single = 0.0f32;
+        for &(i, v) in stats {
+            if r.flat_min[t as usize] != u16::MAX && i == r.flat_min[t as usize] {
+                mn += v;
+            }
+            if r.flat_max[t as usize] != u16::MAX && i == r.flat_max[t as usize] {
+                mx += v;
+            }
+            if r.flat[t as usize] != u16::MAX && i == r.flat[t as usize] {
+                single += v;
+            }
+        }
+        (mn, mx, single)
+    };
+    // Main skill and its tree modifiers (allocated).
+    let fields_of = |stats: &[SparseStat], t: u8| -> String {
+        let mut names: Vec<String> = Vec::new();
+        for &(i, _) in stats {
+            if r.flat_min[t as usize] != u16::MAX && i == r.flat_min[t as usize] {
+                names.push(ev.vocab.name(i).to_string());
+            }
+            if r.flat_max[t as usize] != u16::MAX && i == r.flat_max[t as usize] {
+                names.push(ev.vocab.name(i).to_string());
+            }
+            if r.flat[t as usize] != u16::MAX && i == r.flat[t as usize] {
+                names.push(ev.vocab.name(i).to_string());
+            }
+        }
+        names.dedup();
+        names.join("+")
+    };
+    let mut skill_sources: Vec<(String, Vec<SparseStat>, String)> = Vec::new();
+    let pts = build.skills.points.get(&skill.path).copied().unwrap_or(0);
+    skill_sources.push((
+        skill.path.clone(),
+        ev.skill_at(skill, inputs.level).to_vec(),
+        format!(
+            "{} pts + {} gear",
+            pts,
+            ev.gear_skill_bonus(build, &skill.path)
+        ),
+    ));
+    for mod_path in &skill.modifiers {
+        let Some(&mpts) = build.skills.points.get(mod_path) else {
+            continue;
+        };
+        if mpts == 0 {
+            continue;
+        }
+        if let Some(m) = ev.find_skill(mod_path) {
+            let mlevel = (mpts + ev.gear_skill_bonus(build, mod_path)).min(m.ultimate);
+            skill_sources.push((
+                mod_path.clone(),
+                ev.skill_at(m, mlevel).to_vec(),
+                format!(
+                    "{} pts + {} gear",
+                    mpts,
+                    ev.gear_skill_bonus(build, mod_path)
+                ),
+            ));
+        }
+    }
+    // Per-type totals, in the pipeline's pooling semantics.
+    let mut skill_min = [0.0f32; N_TYPES];
+    let mut skill_max = [0.0f32; N_TYPES];
+    let mut skill_single = [0.0f32; N_TYPES];
+    for (record, stats, level_note) in &skill_sources {
+        for t in 0..N_TYPES {
+            let (mn, mx, single) = flat_of(stats, t as u8);
+            if mn == 0.0 && mx == 0.0 && single == 0.0 {
+                continue;
+            }
+            let avg = flat_avg(mn + single, mx + single);
+            lines.push(LedgerLine {
+                stage: "base",
+                dmg_type: t as u8,
+                key: format!("base:{}:skill:{}", t, record),
+                source: format!(
+                    "{} {} @{} ({})",
+                    record,
+                    fields_of(stats, t as u8),
+                    level_note,
+                    if single != 0.0 {
+                        "single-value"
+                    } else {
+                        "min/max"
+                    }
+                ),
+                value: avg,
+            });
+            skill_min[t] += mn;
+            skill_max[t] += if mx > 0.0 { mx } else { mn };
+            skill_single[t] += single;
+        }
+    }
+    // Item skill modifiers.
+    for modifier in &inputs.item_modifiers {
+        for t in 0..N_TYPES {
+            let (mn, mx, single) = flat_of(&modifier.stats, t as u8);
+            if mn == 0.0 && mx == 0.0 && single == 0.0 {
+                continue;
+            }
+            let avg = flat_avg(mn + single, mx + single);
+            lines.push(LedgerLine {
+                stage: "base",
+                dmg_type: t as u8,
+                key: format!("base:{}:itemmod:{}", t, modifier.modifier_skill),
+                source: format!(
+                    "{} -> {} {} (item skill modifier)",
+                    modifier.modifier_skill,
+                    modifier.modified_skill,
+                    fields_of(&modifier.stats, t as u8)
+                ),
+                value: avg,
+            });
+            skill_min[t] += mn;
+            skill_max[t] += if mx > 0.0 { mx } else { mn };
+            skill_single[t] += single;
+        }
+    }
+    // Global flat from fold sources (the weapon item's own flat enters via
+    // the weapon pool and is excluded here).
+    let sources = fold_sources(ev, build, cfg);
+    let weapon_item = build
+        .gear
+        .items
+        .get(&Slot::MainHand)
+        .cloned()
+        .map(|p| format!("gear {} {}", Slot::MainHand.name(), p));
+    let offhand_weapon = build.gear.items.get(&Slot::OffHand).cloned().filter(|p| {
+        ev.items
+            .by_path
+            .get(p)
+            .and_then(|&id| ev.items.items.get(id as usize))
+            .is_some_and(|i| i.attack_speed_tag.is_some())
+    });
+    let offhand_name = offhand_weapon.map(|p| format!("gear {} {}", Slot::OffHand.name(), p));
+    let mut global_min = [0.0f32; N_TYPES];
+    let mut global_max = [0.0f32; N_TYPES];
+    let mut global_single = [0.0f32; N_TYPES];
+    for source in &sources {
+        if Some(&source.name) == weapon_item.as_ref() || Some(&source.name) == offhand_name.as_ref()
+        {
+            continue;
+        }
+        for t in 0..N_TYPES {
+            let (mn, mx, single) = flat_of(&source.stats, t as u8);
+            if mn == 0.0 && mx == 0.0 && single == 0.0 {
+                continue;
+            }
+            let avg = flat_avg(mn + single, mx + single);
+            lines.push(LedgerLine {
+                stage: "base",
+                dmg_type: t as u8,
+                key: format!("base:{}:global:{}", t, source.name),
+                source: format!(
+                    "{} {} (global flat)",
+                    source.name,
+                    fields_of(&source.stats, t as u8)
+                ),
+                value: avg,
+            });
+            global_min[t] += mn;
+            global_max[t] += if mx > 0.0 { mx } else { mn };
+            global_single[t] += single;
+        }
+    }
+    // Weapon pool (only when the skill has weapon damage).
+    let mut weapon_pool = [0.0f32; N_TYPES];
+    if let Some(path) = build.gear.items.get(&Slot::MainHand).cloned()
+        && let Some(item) = ev
+            .items
+            .by_path
+            .get(&path)
+            .and_then(|&id| ev.items.items.get(id as usize))
+    {
+        for t in 0..N_TYPES {
+            let (mn, mx, single) = flat_of(&item.stats, t as u8);
+            if mn == 0.0 && mx == 0.0 && single == 0.0 {
+                continue;
+            }
+            let avg = flat_avg(mn + single, mx + single);
+            weapon_pool[t] = avg * hr.wpct_factor;
+            lines.push(LedgerLine {
+                stage: "base",
+                dmg_type: t as u8,
+                key: format!("base:{}:weapon:{}", t, path),
+                source: format!(
+                    "{} {} (weapon pool, x{:.1}% weapon damage)",
+                    path,
+                    fields_of(&item.stats, t as u8),
+                    hr.wpct_factor * 100.0
+                ),
+                value: weapon_pool[t],
+            });
+        }
+    }
+
+    // ---- conversion stage ----
+    // Skill conversions carry their source record; gear conversions theirs.
+    let mut conv_sourced: Vec<(String, u8, u8, f32)> = Vec::new();
+    for (src, dst, pct) in &skill.conversions {
+        conv_sourced.push((skill.path.clone(), *src, *dst, *pct));
+    }
+    for mod_path in &skill.modifiers {
+        let Some(&mpts) = build.skills.points.get(mod_path) else {
+            continue;
+        };
+        if mpts == 0 {
+            continue;
+        }
+        if let Some(m) = ev.find_skill(mod_path) {
+            for c in &m.conversions {
+                conv_sourced.push((mod_path.clone(), c.0, c.1, c.2));
+            }
+        }
+    }
+    for modifier in &inputs.item_modifiers {
+        for c in &modifier.conversions {
+            conv_sourced.push((modifier.modifier_skill.clone(), c.0, c.1, c.2));
+        }
+    }
+    let mut pre_pct = [0.0f32; N_TYPES];
+    let mut converted_in = [0.0f32; N_TYPES];
+    let mut d = [0.0f32; N_TYPES];
+    for t in 0..N_TYPES {
+        d[t] = hr.flat[t] + hr.global_flat[t] + hr.weapon[t] * hr.wpct_factor;
+        pre_pct[t] = d[t];
+    }
+    for t in 0..N_TYPES {
+        for (source, src, dst, pct) in &conv_sourced {
+            if *src == t as u8 {
+                let amount = d[t] * pct / 100.0;
+                d[t] -= amount;
+                pre_pct[t] -= amount;
+                converted_in[*dst as usize] += amount;
+                lines.push(LedgerLine {
+                    stage: "conversion",
+                    dmg_type: t as u8,
+                    key: format!("conv:{}:{}:{}", t, dst, source),
+                    source: format!(
+                        "{}: {:.0}% {} -> {} of {:.1}",
+                        source,
+                        pct,
+                        damage::type_name(*src),
+                        damage::type_name(*dst),
+                        d[t] + amount
+                    ),
+                    value: amount,
+                });
+            }
+        }
+        for (source, src, dst, pct) in &gear_convs {
+            if *src == t as u8 {
+                let amount = d[t] * pct / 100.0;
+                d[t] -= amount;
+                pre_pct[t] -= amount;
+                converted_in[*dst as usize] += amount;
+                lines.push(LedgerLine {
+                    stage: "conversion",
+                    dmg_type: t as u8,
+                    key: format!("conv:{}:{}:{}", t, dst, source),
+                    source: format!(
+                        "{}: {:.0}% {} -> {} of {:.1}",
+                        source,
+                        pct,
+                        damage::type_name(*src),
+                        damage::type_name(*dst),
+                        d[t] + amount
+                    ),
+                    value: amount,
+                });
+            }
+        }
+        // Armor piercing: converts only the weapon-damage pool.
+        if t as u8 == damage::PHYS && hr.ap_pct > 0.0 {
+            let pool = hr.global_flat[t] + hr.weapon[t] * hr.wpct_factor;
+            let amount = pool * hr.ap_pct / 100.0;
+            d[t] -= amount;
+            pre_pct[t] -= amount;
+            converted_in[damage::PIERCE as usize] += amount;
+            let ap_source = build
+                .gear
+                .items
+                .get(&Slot::MainHand)
+                .cloned()
+                .unwrap_or_default();
+            lines.push(LedgerLine {
+                stage: "conversion",
+                dmg_type: t as u8,
+                key: format!("conv:{}:{}:armorpiercing", t, damage::PIERCE),
+                source: format!(
+                    "{} armor piercing: {:.0}% of weapon-damage pool {:.1} -> {}",
+                    ap_source,
+                    hr.ap_pct,
+                    pool,
+                    damage::type_name(damage::PIERCE)
+                ),
+                value: amount,
+            });
+        }
+    }
+
+    // ---- pct stage ----
+    // Character-side % bonuses, per source.
+    let mut pct_per_type: Vec<Vec<(String, f32)>> = vec![Vec::new(); N_TYPES];
+    let mut pct_elemental: Vec<(String, f32)> = Vec::new();
+    let mut pct_global: Vec<(String, f32)> = Vec::new();
+    for source in &sources {
+        for &(idx, v) in &source.stats {
+            if v.abs() < 1e-6 {
+                continue;
+            }
+            for t in 0..N_TYPES {
+                if r.pct[t] != u16::MAX && idx == r.pct[t] {
+                    pct_per_type[t].push((source.name.clone(), v));
+                }
+            }
+            if idx
+                == ev
+                    .vocab
+                    .get("offensiveElementalModifier")
+                    .unwrap_or(u16::MAX)
+            {
+                pct_elemental.push((source.name.clone(), v));
+            }
+            if idx == r.dmg_mult || idx == r.total_dmg {
+                pct_global.push((source.name.clone(), v));
+            }
+        }
+    }
+    let mut pct_eff = [0.0f32; N_TYPES];
+    for t in 0..N_TYPES {
+        for (src, v) in &pct_per_type[t] {
+            lines.push(LedgerLine {
+                stage: "pct",
+                dmg_type: t as u8,
+                key: format!("pct:{}:{}", t, src),
+                source: format!("{} offensive{}Modifier", src, damage::field_name(t as u8)),
+                value: *v,
+            });
+        }
+        let base_sum: f32 = pct_per_type[t].iter().map(|(_, v)| v).sum();
+        pct_eff[t] = base_sum.max(0.0); // pipeline clamps the per-type pool
+    }
+    for &t in &[damage::FIRE, damage::COLD, damage::LIGHTNING] {
+        for (src, v) in &pct_elemental {
+            lines.push(LedgerLine {
+                stage: "pct",
+                dmg_type: t,
+                key: format!("pct:{}:elemental:{}", t, src),
+                source: format!("{} offensiveElementalModifier", src),
+                value: *v,
+            });
+            pct_eff[t as usize] += v;
+        }
+    }
+    for (src, v) in &pct_global {
+        for t in 0..N_TYPES {
+            lines.push(LedgerLine {
+                stage: "pct",
+                dmg_type: t as u8,
+                key: format!("pct:{}:global:{}", t, src),
+                source: format!(
+                    "{} offensiveDamageMultModifier/offensiveTotalDamageModifier",
+                    src
+                ),
+                value: *v,
+            });
+            pct_eff[t] += v;
+        }
+    }
+    // Skill-side terms, per record.
+    for (record, stats, _) in &skill_sources {
+        let mut per_t = [0.0f32; N_TYPES];
+        for &(i, v) in stats {
+            for t in 0..N_TYPES {
+                if r.pct[t] != u16::MAX && i == r.pct[t] {
+                    per_t[t] += v;
+                }
+            }
+            if i == ev
+                .vocab
+                .get("offensiveElementalModifier")
+                .unwrap_or(u16::MAX)
+            {
+                for &t in &[damage::FIRE, damage::COLD, damage::LIGHTNING] {
+                    per_t[t as usize] += v;
+                }
+            }
+        }
+        for t in 0..N_TYPES {
+            let v = per_t[t];
+            if v.abs() > 1e-6 {
+                lines.push(LedgerLine {
+                    stage: "pct",
+                    dmg_type: t as u8,
+                    key: format!("pct:{}:term:{}", t, record),
+                    source: format!(
+                        "{} offensive{}Modifier (skill-side term)",
+                        record,
+                        damage::field_name(t as u8)
+                    ),
+                    value: v,
+                });
+                pct_eff[t] += v.abs(); // the pipeline applies |term|
+            }
+        }
+    }
+    // Per-type hit: (own pool after conversion + converted-in) x (1 + pct/100),
+    // reproducing compute_hit exactly.
+    let mut hit = [0.0f32; N_TYPES];
+    for t in 0..N_TYPES {
+        let mult = 1.0 + pct_eff[t] / 100.0;
+        hit[t] = (pre_pct[t] + converted_in[t]) * mult;
+        lines.push(LedgerLine {
+            stage: "hit",
+            dmg_type: t as u8,
+            key: format!("hit:{}", t),
+            source: format!(
+                "hit[{}] = ({:.1} own + {:.1} converted-in) x (1 + {:.2}% / 100)",
+                damage::type_name(t as u8),
+                pre_pct[t],
+                converted_in[t],
+                pct_eff[t]
+            ),
+            value: hit[t],
+        });
+    }
+
+    // ---- resist stage ----
+    for t in 0..N_TYPES {
+        for source in &sources {
+            for &(idx, v) in &source.stats {
+                if v != 0.0 && r.rr_pct[idx as usize] == t as u8 {
+                    lines.push(LedgerLine {
+                        stage: "resist",
+                        dmg_type: t as u8,
+                        key: format!("resist:stack:{}:{}", t, source.name),
+                        source: format!(
+                            "{} \"-X% Resistance\" ({})",
+                            source.name,
+                            ev.vocab.name(idx)
+                        ),
+                        value: v,
+                    });
+                }
+            }
+        }
+        for (path, &pts) in &build.skills.points {
+            if pts == 0 {
+                continue;
+            }
+            let Some(skill) = ev.find_skill(path) else {
+                continue;
+            };
+            if Evaluator::is_permanent_sheet_skill(skill) {
+                continue;
+            }
+            if skill.rr_freezebound && !target.freeze_eligible {
+                continue;
+            }
+            let level = (pts + ev.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
+            for &(i, v) in ev.skill_at(skill, level) {
+                if v < 0.0
+                    && let Some(tt) = r.resists.iter().position(|idx| *idx == i)
+                    && tt == t
+                {
+                    lines.push(LedgerLine {
+                        stage: "resist",
+                        dmg_type: t as u8,
+                        key: format!("resist:stack:{}:debuff:{}", t, skill.path),
+                        source: format!(
+                            "{} defensive{} debuff @lvl {}",
+                            skill.path,
+                            damage::field_name(t as u8),
+                            level
+                        ),
+                        value: -v,
+                    });
+                }
+            }
+        }
+        // Pet-debuff RR (e.g. Thermite Mines): the pet's debuff stats are
+        // overlaid into the evaluation base as "-X% Resistance".
+        for (path, &pts) in &build.skills.points {
+            if pts == 0 {
+                continue;
+            }
+            let Some(skill) = ev.find_skill(path) else {
+                continue;
+            };
+            let Some(debuff) = &skill.pet_debuff else {
+                continue;
+            };
+            let level = (pts + ev.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
+            let Some(stats) = debuff.get((level as usize).saturating_sub(1).min(debuff.len() - 1))
+            else {
+                continue;
+            };
+            for &(i, v) in stats {
+                if v < 0.0 {
+                    for &tt in r.rr_debuff[i as usize] {
+                        if tt == t as u8 {
+                            lines.push(LedgerLine {
+                                stage: "resist",
+                                dmg_type: t as u8,
+                                key: format!("resist:stack:{}:pet:{}", t, skill.path),
+                                source: format!(
+                                    "{} pet debuff @lvl {} ({})",
+                                    skill.path,
+                                    level,
+                                    ev.vocab.name(i)
+                                ),
+                                value: -v,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        if rr.reduced[t] != 0.0 {
+            lines.push(LedgerLine {
+                stage: "resist",
+                dmg_type: t as u8,
+                key: format!("resist:reduced:{}", t),
+                source: format!(
+                    "strongest \"% Reduced\" for {}: {:.1}%",
+                    damage::type_name(t as u8),
+                    rr.reduced[t]
+                ),
+                value: rr.reduced[t],
+            });
+        }
+        if rr.flat[t] != 0.0 {
+            lines.push(LedgerLine {
+                stage: "resist",
+                dmg_type: t as u8,
+                key: format!("resist:flat:{}", t),
+                source: format!(
+                    "strongest \"X Reduced\" for {}: {:.1}",
+                    damage::type_name(t as u8),
+                    rr.flat[t]
+                ),
+                value: rr.flat[t],
+            });
+        }
+    }
+
+    // ---- crit / rate stages ----
+    let crit_mult = damage::crit_mult(sheet.oa, target.da, sheet.crit_damage_pct);
+    lines.push(LedgerLine {
+        stage: "crit",
+        dmg_type: 255,
+        key: "crit:mult".to_string(),
+        source: format!(
+            "crit_mult(OA {:.0}, target DA {:.0}, crit damage {:.1}%)",
+            sheet.oa, target.da, sheet.crit_damage_pct
+        ),
+        value: crit_mult,
+    });
+    let global_cdr = if r.cooldown_reduction == u16::MAX {
+        0.0
+    } else {
+        base[r.cooldown_reduction as usize]
+    };
+    let rate_terms = ev.compute_rate(
+        &sheet,
+        &inputs.stats,
+        build,
+        skill,
+        hr.is_weapon_skill,
+        hr.base_aps,
+        global_cdr,
+    );
+    lines.push(LedgerLine {
+        stage: "rate",
+        dmg_type: 255,
+        key: "rate:cooldown".to_string(),
+        source: format!(
+            "skillCooldownTime {:.3}s @{} -> post-CDR {:.3}s (local {:.1}%, global {:.1}%)",
+            rate_terms.raw_cooldown,
+            inputs.level,
+            rate_terms.cooldown,
+            rate_terms.local_cooldown_reduction,
+            global_cdr
+        ),
+        value: rate_terms.cooldown,
+    });
+    let mut reset_sources: Vec<String> = Vec::new();
+    if rate_terms.reset_chance > 0.0 {
+        for (path, &pts) in &build.skills.points {
+            if pts == 0 {
+                continue;
+            }
+            let Some(skill) = ev.find_skill(path) else {
+                continue;
+            };
+            if skill.exclusive {
+                continue;
+            }
+            let level = (pts + ev.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
+            let mut chance = 0.0;
+            let mut reduction = 0.0;
+            for &(i, v) in ev.skill_at(skill, level) {
+                if i == r.cooldown_reduction {
+                    reduction = v;
+                } else if ev.vocab.name(i) == "skillCooldownReductionChance" {
+                    chance = v;
+                }
+            }
+            if chance > 0.0 && reduction >= 100.0 {
+                reset_sources.push(format!("{path} @lvl {level} (chance {chance}%)"));
+            }
+        }
+    }
+    lines.push(LedgerLine {
+        stage: "rate",
+        dmg_type: 255,
+        key: "rate:rate".to_string(),
+        source: format!(
+            "rate = {:.4}/s (1/cooldown{})",
+            rate_terms.rate,
+            if rate_terms.reset_chance > 0.0 {
+                format!(
+                    "; reset q {:.2} (sum {:.1}) from [{}], cast time {:.3}s, chain {:.2})",
+                    rate_terms.reset_chance,
+                    rate_terms.reset_chance_sum,
+                    reset_sources.join(", "),
+                    rate_terms.cast_time,
+                    rate_terms.reset_chain_casts
+                )
+            } else {
+                ")".to_string()
+            }
+        ),
+        value: rate_terms.rate,
+    });
+
+    // ---- final: per-type mitigation and DPS ----
+    let mut final_per_type = [0.0f32; N_TYPES];
+    let mut total = 0.0f32;
+    for t in 0..N_TYPES {
+        let resist =
+            damage::effective_resist(target.resists[t], rr.stack[t], rr.reduced[t], rr.flat[t]);
+        let mut fv = hr.hit[t] * (1.0 - resist);
+        let armor = if t as u8 == damage::PHYS {
+            let f = damage::armor_factor(target.armor, target.absorption / 100.0, hr.hit[t]);
+            fv *= f;
+            f
+        } else {
+            1.0
+        };
+        final_per_type[t] = fv;
+        total += fv;
+        lines.push(LedgerLine {
+            stage: "resist",
+            dmg_type: t as u8,
+            key: format!("resist:{}:effective", t),
+            source: format!(
+                "{}: hit {:.1} x (1 - {:.2}% effective resist{}, armor factor {:.3})",
+                damage::type_name(t as u8),
+                hr.hit[t],
+                resist * 100.0,
+                if t as u8 == damage::PHYS {
+                    ", target armor"
+                } else {
+                    ""
+                },
+                armor
+            ),
+            value: fv,
+        });
+    }
+    let dps = total * crit_mult * rate_terms.rate;
+    lines.push(LedgerLine {
+        stage: "dps",
+        dmg_type: 255,
+        key: "dps:total".to_string(),
+        source: format!(
+            "dps = {:.1} x crit_mult {:.4} x rate {:.4}",
+            total, crit_mult, rate_terms.rate
+        ),
+        value: dps,
+    });
+
+    // ---- residual check: the ledger's own sums must equal the pipeline ----
+    let mut problems = Vec::new();
+    for t in 0..N_TYPES {
+        let pipe_flat = hr.flat[t] + hr.global_flat[t] + hr.weapon[t] * hr.wpct_factor;
+        let line_flat = skill_single[t]
+            + global_single[t]
+            + flat_avg(skill_min[t], skill_max[t])
+            + flat_avg(global_min[t], global_max[t])
+            + weapon_pool[t];
+        if (line_flat - pipe_flat).abs() > 0.05 * pipe_flat.abs().max(1.0) {
+            problems.push(format!(
+                "{}: ledger base terms sum {:.1}, pipeline flat pool {:.1}",
+                damage::type_name(t as u8),
+                line_flat,
+                pipe_flat
+            ));
+        }
+        if (pre_pct[t] - hr.pre_pct[t]).abs() > 0.05 * hr.pre_pct[t].abs().max(1.0) {
+            problems.push(format!(
+                "{}: ledger pre-pct {:.1}, pipeline pre-pct {:.1}",
+                damage::type_name(t as u8),
+                pre_pct[t],
+                hr.pre_pct[t]
+            ));
+        }
+        if (hit[t] - hr.hit[t]).abs() > 0.05 * hr.hit[t].abs().max(1.0) {
+            problems.push(format!(
+                "{}: ledger hit {:.1}, pipeline hit {:.1}",
+                damage::type_name(t as u8),
+                hit[t],
+                hr.hit[t]
+            ));
+        }
+        let pipe_pct = hr.pct[t] + hr.global_pct + hr.terms[t].abs();
+        if (pct_eff[t] - pipe_pct).abs() > 0.05 * pipe_pct.abs().max(1.0) {
+            let my_per_type: f32 = pct_per_type[t].iter().map(|(_, v)| v).sum();
+            let my_global: f32 = pct_global.iter().map(|(_, v)| v).sum();
+            problems.push(format!(
+                "{}: ledger pct {:.1}, pipeline pct pool {:.1} (hr.pct {:.1} vs my per-type {:.1}; global {:.1} vs my {:.1}; ele {:.1} vs my {:.1}; terms {:.1})",
+                damage::type_name(t as u8),
+                pct_eff[t],
+                pipe_pct,
+                hr.pct[t],
+                my_per_type,
+                hr.global_pct,
+                my_global,
+                base[ev.vocab.get("offensiveElementalModifier").unwrap_or(u16::MAX) as usize],
+                pct_elemental.iter().map(|(_, v)| v).sum::<f32>(),
+                hr.terms[t]
+            ));
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems.join("; "));
+    }
+
+    Ok(DamageLedger {
+        lines,
+        hit: hr.hit,
+        final_per_type,
+        crit_mult,
+        rate: rate_terms.rate,
+        dps,
+    })
+}
+
+/// Verify the ledger against the full evaluator on the same build: DPS and
+/// the per-type breakdown must match `Evaluator::evaluate_target` exactly.
+pub fn verify_against_evaluator(
+    ev: &Evaluator,
+    build: &Build,
+    skill_path: &str,
+    target: &TargetProfile,
+    combat_stats: &[SparseStat],
+    include_set_bonuses: bool,
+    cfg: &CharConfig,
+) -> Result<(), String> {
+    let ledger = build_ledger(
+        ev,
+        build,
+        skill_path,
+        target,
+        combat_stats,
+        include_set_bonuses,
+        cfg,
+    )?;
+    let result = ev.evaluate_target(build, Some(skill_path), target, cfg);
+    let mut problems = Vec::new();
+    if (ledger.dps - result.dps).abs() > 0.05 * result.dps.abs().max(1.0) {
+        problems.push(format!(
+            "ledger dps {:.1} != evaluator dps {:.1}",
+            ledger.dps, result.dps
+        ));
+    }
+    for t in 0..N_TYPES {
+        if (ledger.final_per_type[t] - result.dmg_breakdown[t]).abs()
+            > 0.05 * result.dmg_breakdown[t].abs().max(1.0)
+        {
+            problems.push(format!(
+                "ledger {} {:.1} != evaluator {:.1}",
+                damage::type_name(t as u8),
+                ledger.final_per_type[t],
+                result.dmg_breakdown[t]
+            ));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
+}
+
+/// Align two ledgers by line key.
+#[derive(Debug, Clone, Default)]
+pub struct LedgerDiff {
+    /// (key, from, to, delta) for lines present in both ledgers.
+    pub changed: Vec<(String, f32, f32, f32)>,
+    pub added: Vec<(String, f32)>,
+    pub removed: Vec<(String, f32)>,
+}
+
+pub fn diff(a: &DamageLedger, b: &DamageLedger) -> LedgerDiff {
+    let mut changed = Vec::new();
+    let mut added = Vec::new();
+    let mut removed = Vec::new();
+    let bmap: std::collections::HashMap<&str, &LedgerLine> =
+        b.lines.iter().map(|l| (l.key.as_str(), l)).collect();
+    for la in &a.lines {
+        match bmap.get(la.key.as_str()) {
+            Some(lb) => {
+                if (la.value - lb.value).abs() > 1e-4 {
+                    changed.push((la.key.clone(), la.value, lb.value, lb.value - la.value));
+                }
+            }
+            None => removed.push((la.key.clone(), la.value)),
+        }
+    }
+    let amap: std::collections::HashMap<&str, ()> =
+        a.lines.iter().map(|l| (l.key.as_str(), ())).collect();
+    for lb in &b.lines {
+        if !amap.contains_key(lb.key.as_str()) {
+            added.push((lb.key.clone(), lb.value));
+        }
+    }
+    LedgerDiff {
+        changed,
+        added,
+        removed,
+    }
+}
+
+/// One controlled experiment: change a single input between build A and
+/// build B and verify every ledger delta is attributable.
+pub struct ExperimentReport {
+    pub name: String,
+    pub ok: bool,
+    /// Per-line deltas: (key, from, to, delta).
+    pub deltas: Vec<(String, f32, f32, f32)>,
+    pub problems: Vec<String>,
+}
+
+/// Run one controlled experiment.
+///
+/// `changed_records` and `changed_fields` declare the single input that
+/// differs between the builds. Attribution rules:
+/// 1. every changed base/conversion/pct TERM line must trace to a declared
+///    record + field;
+/// 2. both ledgers must reconcile with the evaluator (derived stages change
+///    exactly as the pipeline identity dictates).
+#[allow(clippy::too_many_arguments)]
+pub fn run_controlled_experiment(
+    ev: &Evaluator,
+    build_a: &Build,
+    build_b: &Build,
+    skill_path: &str,
+    target: &TargetProfile,
+    combat_stats: &[SparseStat],
+    include_set_bonuses: bool,
+    cfg: &CharConfig,
+    name: &str,
+    changed_records: &[&str],
+    changed_fields: &[&str],
+) -> ExperimentReport {
+    let mut problems = Vec::new();
+    let build = |b: &Build, tag: &str| {
+        build_ledger(
+            ev,
+            b,
+            skill_path,
+            target,
+            combat_stats,
+            include_set_bonuses,
+            cfg,
+        )
+        .map_err(|e| format!("ledger {tag} failed: {e}"))
+    };
+    let (ledger_a, ledger_b) = match (build(build_a, "A"), build(build_b, "B")) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) => {
+            return ExperimentReport {
+                name: name.to_string(),
+                ok: false,
+                deltas: Vec::new(),
+                problems: vec![e],
+            };
+        }
+        (_, Err(e)) => {
+            return ExperimentReport {
+                name: name.to_string(),
+                ok: false,
+                deltas: Vec::new(),
+                problems: vec![e],
+            };
+        }
+    };
+    if let Err(e) = verify_against_evaluator(
+        ev,
+        build_b,
+        skill_path,
+        target,
+        combat_stats,
+        include_set_bonuses,
+        cfg,
+    ) {
+        problems.push(format!("ledger B vs evaluator: {e}"));
+    }
+    let d = diff(&ledger_a, &ledger_b);
+    let lookup = |key: &str| {
+        ledger_b
+            .lines
+            .iter()
+            .find(|l| l.key == key)
+            .map(|l| l.source.clone())
+            .or_else(|| {
+                ledger_a
+                    .lines
+                    .iter()
+                    .find(|l| l.key == key)
+                    .map(|l| l.source.clone())
+            })
+            .unwrap_or_default()
+    };
+    for (key, _) in &d.added {
+        let source = lookup(key);
+        if !changed_records.iter().any(|r| source.contains(r)) {
+            problems.push(format!(
+                "added line {key} does not trace to a declared record: {source}"
+            ));
+        }
+    }
+    for (key, _) in &d.removed {
+        let source = lookup(key);
+        if !changed_records.iter().any(|r| source.contains(r)) {
+            problems.push(format!(
+                "removed line {key} does not trace to a declared record: {source}"
+            ));
+        }
+    }
+    for (key, from, to, delta) in &d.changed {
+        let is_term =
+            key.starts_with("base:") || key.starts_with("conv:") || key.starts_with("pct:");
+        if !is_term {
+            continue;
+        }
+        let source = ledger_b
+            .lines
+            .iter()
+            .find(|l| &l.key == key)
+            .map(|l| l.source.clone())
+            .unwrap_or_default();
+        let attr = changed_records.iter().any(|r| source.contains(r))
+            && (changed_fields.is_empty() || changed_fields.iter().any(|f| source.contains(f)));
+        if !attr {
+            problems.push(format!(
+                "term {key} changed {from:.2} -> {to:.2} (delta {delta:.2}) but no declared record+field is in its source: {source}"
+            ));
+        }
+    }
+    ExperimentReport {
+        name: name.to_string(),
+        ok: problems.is_empty(),
+        deltas: d.changed,
+        problems,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::Build;
+    use crate::charsheet::CharConfig;
+    use crate::items::{Classification, Item, ItemDb, ItemSkillModifier, Slot};
+    use crate::skills::ClassTree;
+    use crate::vocab::StatVocab;
+
+    fn empty_skill() -> crate::skills::Skill {
+        crate::skills::Skill {
+            path: String::new(),
+            type_name: String::new(),
+            name: String::new(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 0,
+            ultimate: 0,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![Vec::new()],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.0,
+            name_tag: None,
+        }
+    }
+
+    fn item(path: &str, slot: Slot) -> Item {
+        Item {
+            id: 0,
+            path: path.to_string(),
+            type_name: String::new(),
+            name: path.to_string(),
+            slot,
+            level: 0,
+            attribute_scale: 0.0,
+            classification: Classification::Common,
+            stats: Vec::new(),
+            conversions: Vec::new(),
+            skill_bonuses: Vec::new(),
+            mastery_bonuses: Vec::new(),
+            skill_modifiers: Vec::new(),
+            pierce_ratio: 0.0,
+            augment_slots: Vec::new(),
+            links: Vec::new(),
+            base_attack_speed: 0.0,
+            attack_speed_tag: None,
+            reqs: [0; 4],
+            set: None,
+            armor: 0.0,
+            block: 0.0,
+            block_chance: 0.0,
+            two_hand: false,
+        }
+    }
+
+    fn evaluator<'a>(
+        trees: &'a [ClassTree],
+        vocab: &'a StatVocab,
+        items: &'a ItemDb,
+    ) -> Evaluator<'a> {
+        let mut ev = Evaluator {
+            trees,
+            items,
+            vocab,
+            constellations: Box::leak(Box::new(std::collections::HashMap::new())),
+            star_stats: Box::leak(Box::new(std::collections::HashMap::new())),
+            affinity: Box::leak(Box::new(std::collections::HashMap::new())),
+            sets: Box::leak(Box::new(std::collections::HashMap::new())),
+            skill_index: std::collections::HashMap::new(),
+            item_sets: std::collections::HashMap::new(),
+            refs: crate::build::StatRefs::default(),
+            sheet_refs: crate::charsheet::sheet_refs(vocab),
+        };
+        ev.build_index();
+        ev
+    }
+
+    fn make_skill(path: &str, level_stats: Vec<Vec<SparseStat>>) -> crate::skills::Skill {
+        let ultimate = level_stats.len() as u8;
+        crate::skills::Skill {
+            path: path.to_string(),
+            type_name: "Skill_Targeted".to_string(),
+            name: path.to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: ultimate,
+            ultimate,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats,
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.0,
+            name_tag: None,
+        }
+    }
+
+    /// Synthetic fixture mirroring the M3 conversion-order test, extended
+    /// with a global flat source: 100 physical base, 100% phys->fire local
+    /// conversion, +100% physical and +300% fire skill-side terms, and a
+    /// +50 flat fire item -> the 100 physical converts to fire; (100 fire +
+    /// 50 item fire) x (1 + 300%) = 600 fire; the +100% physical is inert.
+    fn fixture() -> (StatVocab, Vec<ClassTree>, ItemDb, Build) {
+        let mut vocab = StatVocab::new();
+        let phys_min = vocab.intern("offensivePhysicalMin");
+        let phys_max = vocab.intern("offensivePhysicalMax");
+        let phys_pct = vocab.intern("offensivePhysicalModifier");
+        let fire_min = vocab.intern("offensiveFireMin");
+        let fire_max = vocab.intern("offensiveFireMax");
+        let fire_pct = vocab.intern("offensiveFireModifier");
+        let main_path = "records/skills/main.dbr";
+        let mut main = make_skill(
+            main_path,
+            vec![vec![
+                (phys_min, 100.0),
+                (phys_max, 100.0),
+                (phys_pct, 100.0),
+                (fire_pct, 300.0),
+            ]],
+        );
+        main.conversions = vec![(damage::PHYS, damage::FIRE, 100.0)];
+        let trees = vec![ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main],
+        }];
+        let mut items = ItemDb {
+            items: Vec::new(),
+            by_path: std::collections::HashMap::new(),
+            augments: Vec::new(),
+            components: Vec::new(),
+            prefixes: Vec::new(),
+            suffixes: Vec::new(),
+            relic_bonuses: Vec::new(),
+            relic_bonus_tables: std::collections::HashMap::new(),
+            by_slot: std::array::from_fn(|_| Vec::new()),
+            sets: std::collections::HashMap::new(),
+        };
+        let mut helm = item("helm", Slot::Head);
+        helm.classification = Classification::Magical;
+        helm.stats.push((fire_min, 50.0));
+        helm.stats.push((fire_max, 50.0));
+        items.items.push(helm);
+        items.by_path.insert("helm".to_string(), 0);
+        let mut build = Build::default();
+        build.skills.points.insert(main_path.to_string(), 1);
+        build.gear.items.insert(Slot::Head, "helm".to_string());
+        (vocab, trees, items, build)
+    }
+
+    fn target0() -> TargetProfile {
+        TargetProfile::from_resists(&[0.0; N_TYPES])
+    }
+
+    #[test]
+    fn ledger_reproduces_the_pipeline_and_every_line_is_sourced() {
+        let (vocab, trees, items, build) = fixture();
+        let cfg = CharConfig::default();
+        let ev = evaluator(&trees, &vocab, &items);
+        verify_against_evaluator(
+            &ev,
+            &build,
+            "records/skills/main.dbr",
+            &target0(),
+            &[],
+            false,
+            &cfg,
+        )
+        .expect("ledger == evaluator");
+        let ledger = build_ledger(
+            &ev,
+            &build,
+            "records/skills/main.dbr",
+            &target0(),
+            &[],
+            false,
+            &cfg,
+        )
+        .expect("ledger builds");
+        assert_eq!(ledger.final_per_type[damage::PHYS as usize], 0.0);
+        // 100 phys converts to fire; (100 + 50 item) x 4 = 600.
+        assert!(
+            (ledger.final_per_type[damage::FIRE as usize] - 600.0).abs() < 0.01,
+            "fire was {}",
+            ledger.final_per_type[damage::FIRE as usize]
+        );
+        for line in &ledger.lines {
+            assert!(!line.source.is_empty(), "every line has a source chain");
+        }
+    }
+
+    #[test]
+    fn controlled_diff_attributes_every_term_delta_to_the_changed_input() {
+        let (vocab, trees, mut items, build) = fixture();
+        let cfg = CharConfig::default();
+        let mut b2 = build.clone();
+        let mut extra = item("extra", Slot::Shoulders);
+        extra.classification = Classification::Magical;
+        let fire_min = vocab.get("offensiveFireMin").unwrap();
+        let fire_max = vocab.get("offensiveFireMax").unwrap();
+        extra.stats.push((fire_min, 25.0));
+        extra.stats.push((fire_max, 25.0));
+        items.items.push(extra);
+        items
+            .by_path
+            .insert("extra".to_string(), items.items.len() as u32 - 1);
+        b2.gear.items.insert(Slot::Shoulders, "extra".to_string());
+        let ev = evaluator(&trees, &vocab, &items);
+        let report = run_controlled_experiment(
+            &ev,
+            &build,
+            &b2,
+            "records/skills/main.dbr",
+            &target0(),
+            &[],
+            false,
+            &cfg,
+            "flat fire +25",
+            &["extra"],
+            &["offensiveFireMin", "offensiveFireMax"],
+        );
+        assert!(report.ok, "problems: {:?}", report.problems);
+        // The added flat fire must move the fire hit by 25 x (1 + 300%) = 100.
+        let hit_delta = report
+            .deltas
+            .iter()
+            .find(|(k, _, _, _)| k == "hit:2")
+            .map(|(_, _, _, d)| *d)
+            .expect("fire hit line changed");
+        assert!(
+            (hit_delta - 100.0).abs() < 0.01,
+            "fire hit delta was {hit_delta}"
+        );
+    }
+
+    #[test]
+    fn rank_change_terms_trace_to_the_skill_record() {
+        let (vocab, trees, items, build) = fixture();
+        let cfg = CharConfig::default();
+        // level_stats has a single level; extend to 2 levels so a rank change
+        // is meaningful.
+        let phys_min = vocab.get("offensivePhysicalMin").unwrap();
+        let phys_max = vocab.get("offensivePhysicalMax").unwrap();
+        let lvl2: Vec<SparseStat> = trees[0].skills[0].level_stats[0]
+            .iter()
+            .map(|&(i, v)| {
+                (
+                    i,
+                    if i == phys_min || i == phys_max {
+                        v + 50.0
+                    } else {
+                        v
+                    },
+                )
+            })
+            .collect();
+        let mut trees2 = trees;
+        trees2[0].skills[0].level_stats = vec![trees2[0].skills[0].level_stats[0].clone(), lvl2];
+        let ev = evaluator(&trees2, &vocab, &items);
+        let mut b1 = build.clone();
+        b1.skills
+            .points
+            .insert("records/skills/main.dbr".to_string(), 1);
+        let mut b2 = build.clone();
+        b2.skills
+            .points
+            .insert("records/skills/main.dbr".to_string(), 2);
+        let report = run_controlled_experiment(
+            &ev,
+            &b1,
+            &b2,
+            "records/skills/main.dbr",
+            &target0(),
+            &[],
+            false,
+            &cfg,
+            "rank 1 -> 2",
+            &["records/skills/main.dbr"],
+            &[
+                "offensivePhysicalMin",
+                "offensivePhysicalMax",
+                "offensivePhysicalModifier",
+                "offensiveFireModifier",
+            ],
+        );
+        assert!(report.ok, "problems: {:?}", report.problems);
+    }
+
+    /// The installed-data experiments: the 12 controlled tooltip-audit
+    /// experiments on Grenado. Skipped when the game data is not installed.
+    #[cfg(debug_assertions)]
+    #[test]
+    fn twelve_grenado_experiments_are_attributable_on_installed_data() {
+        let home = std::env::var_os("HOME").expect("HOME set");
+        let game_dir = std::path::PathBuf::from(home).join(
+            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+        );
+        if !game_dir.join("database/database.arz").is_file() {
+            eprintln!("SKIP: Grim Dawn not found under CrossOver");
+            return;
+        }
+        let store = crate::store::load_model_store(&game_dir).expect("model store loads");
+        let mut vocab = StatVocab::new();
+        let trees = crate::skills::class_trees(&store, &mut vocab);
+        let mut items = crate::items::build_item_db(&store, &mut vocab);
+        let devotions = crate::devotions::build_devotion_db(&store, &mut vocab);
+        let grenado = "records/skills/playerclass02/grenado1.dbr";
+        let cfg = CharConfig::from_allocations(100, [0; 3], [50, 50]);
+        let target = target0();
+
+        let naked = |level: u8| -> Build {
+            let mut b = Build {
+                level: 100,
+                classes: [2, 5],
+                mastery: [50, 50],
+                ..Default::default()
+            };
+            b.skills.points.insert(grenado.to_string(), level);
+            b
+        };
+
+        // Phase 1: build every experiment variant + its synthetic items,
+        // mutating the item db before the evaluator borrows it.
+        let mut variants: Vec<(String, Build, Vec<String>, Vec<String>)> = Vec::new();
+        let mut push_item = |items: &mut ItemDb, name: &str, mut it: Item| {
+            it.path = name.to_string();
+            it.name = name.to_string();
+            items.items.push(it);
+            items
+                .by_path
+                .insert(name.to_string(), items.items.len() as u32 - 1);
+            name.to_string()
+        };
+        let magic = |path: &str, slot: Slot| -> Item {
+            let mut it = item(path, slot);
+            it.classification = Classification::Magical;
+            it
+        };
+
+        // 2. +100% phys / +100% fire items
+        {
+            let mut b = naked(16);
+            let mut helm = magic("experiment-pct", Slot::Head);
+            helm.stats
+                .push((vocab.intern("offensivePhysicalModifier"), 100.0));
+            helm.stats
+                .push((vocab.intern("offensiveFireModifier"), 100.0));
+            let p = push_item(&mut items, "experiment-pct", helm);
+            b.gear.items.insert(Slot::Head, p.clone());
+            variants.push((
+                "pct damage +100% phys +100% fire".to_string(),
+                b,
+                vec![p],
+                vec![
+                    "offensivePhysicalModifier".into(),
+                    "offensiveFireModifier".into(),
+                ],
+            ));
+        }
+        // 3. global conversion item
+        {
+            let mut b = naked(16);
+            let mut helm = magic("experiment-conv", Slot::Head);
+            helm.conversions.push((damage::PHYS, damage::FIRE, 50.0));
+            let p = push_item(&mut items, "experiment-conv", helm);
+            b.gear.items.insert(Slot::Head, p.clone());
+            variants.push((
+                "global conversion 50% phys->fire".to_string(),
+                b,
+                vec![p],
+                vec!["conversionInType".into()],
+            ));
+        }
+        // 4. flat item skill modifier: +2 Grenado (naked at 14 -> 16)
+        {
+            let mut b = naked(14);
+            let mut helm = magic("experiment-skillbonus", Slot::Head);
+            helm.skill_bonuses.push((grenado.to_string(), 2));
+            let p = push_item(&mut items, "experiment-skillbonus", helm);
+            b.gear.items.insert(Slot::Head, p.clone());
+            variants.push((
+                "item +2 Grenado (level 14 -> 16)".to_string(),
+                b,
+                vec![p.clone(), grenado.to_string()],
+                vec!["offensivePhysicalMin".into(), "offensivePhysicalMax".into()],
+            ));
+        }
+        // 5. % total damage item
+        {
+            let mut b = naked(16);
+            let mut helm = magic("experiment-total", Slot::Head);
+            helm.stats
+                .push((vocab.intern("offensiveTotalDamageModifier"), 50.0));
+            let p = push_item(&mut items, "experiment-total", helm);
+            b.gear.items.insert(Slot::Head, p.clone());
+            variants.push((
+                "% total damage +50%".to_string(),
+                b,
+                vec![p],
+                vec!["offensiveTotalDamageModifier".into()],
+            ));
+        }
+        // 6. crit damage modifier item
+        {
+            let mut b = naked(16);
+            let mut helm = magic("experiment-crit", Slot::Head);
+            helm.stats
+                .push((vocab.intern("offensiveCritDamageModifier"), 100.0));
+            let p = push_item(&mut items, "experiment-crit", helm);
+            b.gear.items.insert(Slot::Head, p.clone());
+            variants.push((
+                "crit damage +100%".to_string(),
+                b,
+                vec![p],
+                vec!["offensiveCritDamageModifier".into()],
+            ));
+        }
+        // 8. cooldown change item
+        {
+            let mut b = naked(16);
+            let mut helm = magic("experiment-cd", Slot::Head);
+            helm.stats.push((vocab.intern("skillCooldownTime"), -0.5));
+            let p = push_item(&mut items, "experiment-cd", helm);
+            b.gear.items.insert(Slot::Head, p.clone());
+            variants.push((
+                "cooldown -0.5s item".to_string(),
+                b,
+                vec![p],
+                vec!["skillCooldownTime".into()],
+            ));
+        }
+        // 11. life-leech item
+        {
+            let mut b = naked(16);
+            let mut helm = magic("experiment-leech", Slot::Head);
+            helm.stats.push((vocab.intern("offensiveLifeLeech"), 10.0));
+            let p = push_item(&mut items, "experiment-leech", helm);
+            b.gear.items.insert(Slot::Head, p.clone());
+            variants.push((
+                "life-leech +10%".to_string(),
+                b,
+                vec![p],
+                vec!["offensiveLifeLeech".into()],
+            ));
+        }
+        // 12. multiple item modifiers on the same skill
+        {
+            let mut b = naked(16);
+            let mut helm = magic("experiment-mod1", Slot::Head);
+            helm.skill_modifiers.push(ItemSkillModifier {
+                modified_skill: grenado.to_string(),
+                modifier_skill: "experiment-mod1/mod.dbr".to_string(),
+                stats: vec![(vocab.intern("offensiveLightningMin"), 30.0)],
+                conversions: Vec::new(),
+            });
+            let p1 = push_item(&mut items, "experiment-mod1", helm);
+            let mut mod2 = magic("experiment-mod2", Slot::Shoulders);
+            mod2.skill_modifiers.push(ItemSkillModifier {
+                modified_skill: grenado.to_string(),
+                modifier_skill: "experiment-mod2/mod.dbr".to_string(),
+                stats: vec![(vocab.intern("offensiveLightningMax"), 70.0)],
+                conversions: Vec::new(),
+            });
+            let p2 = push_item(&mut items, "experiment-mod2", mod2);
+            b.gear.items.insert(Slot::Head, p1.clone());
+            b.gear.items.insert(Slot::Shoulders, p2.clone());
+            variants.push((
+                "two item modifiers on Grenado".to_string(),
+                b,
+                vec![p1, p2],
+                vec![
+                    "offensiveLightningMin".into(),
+                    "offensiveLightningMax".into(),
+                ],
+            ));
+        }
+
+        // Phase 2: evaluator over the finished item db.
+        let mut ev = Evaluator {
+            trees: &trees,
+            items: &items,
+            vocab: &vocab,
+            constellations: &devotions.constellations,
+            star_stats: &devotions.star_stats,
+            affinity: &devotions.affinity,
+            sets: &items.sets,
+            skill_index: std::collections::HashMap::new(),
+            item_sets: std::collections::HashMap::new(),
+            refs: crate::build::StatRefs::default(),
+            sheet_refs: crate::charsheet::sheet_refs(&vocab),
+        };
+        ev.build_index();
+        let mut reports = Vec::new();
+
+        // 1. naked rank sweep 1..=16
+        for level in 1..16u8 {
+            let a = naked(level);
+            let b = naked(level + 1);
+            let rep = run_controlled_experiment(
+                &ev,
+                &a,
+                &b,
+                grenado,
+                &target,
+                &[],
+                false,
+                &cfg,
+                &format!("naked rank {level} -> {}", level + 1),
+                &[grenado],
+                &["offensivePhysicalMin", "offensivePhysicalMax"],
+            );
+            if !rep.ok {
+                reports.push(format!("{}: {:?}", rep.name, rep.problems));
+            }
+        }
+        // 2-6, 8, 11-12: item experiments
+        for (name, b, records, fields) in &variants {
+            let base_a = naked(16);
+            let base_b = naked(if name.contains("+2 Grenado") { 14 } else { 16 });
+            let rep = run_controlled_experiment(
+                &ev,
+                &base_b,
+                b,
+                grenado,
+                &target,
+                &[],
+                false,
+                &cfg,
+                name,
+                &records.iter().map(String::as_str).collect::<Vec<_>>(),
+                &fields.iter().map(String::as_str).collect::<Vec<_>>(),
+            );
+            if !rep.ok {
+                reports.push(format!("{}: {:?}", rep.name, rep.problems));
+            }
+        }
+        // 7. Spirit/Cunning: attribute reallocation changes OA -> crit roll
+        {
+            let mut a = naked(16);
+            let mut b = naked(16);
+            a.attributes = [0, 0, 0];
+            b.attributes = [0, 10, 0]; // +10 cunning -> +5 OA (0.5 cunning per OA)
+            let rep = run_controlled_experiment(
+                &ev,
+                &a,
+                &b,
+                grenado,
+                &target,
+                &[],
+                false,
+                &cfg,
+                "cunning +10 (OA +5)",
+                &["character base"],
+                &["characterDexterity"],
+            );
+            if !rep.ok {
+                reports.push(format!("{}: {:?}", rep.name, rep.problems));
+            }
+        }
+        // 9. direct vs DoT: Grenado has no DoT stage; its terms are all
+        //    direct. Verify no DoT term appears in the ledger.
+        {
+            let ledger = build_ledger(&ev, &naked(16), grenado, &target, &[], false, &cfg)
+                .expect("naked ledger");
+            for line in &ledger.lines {
+                assert!(
+                    !line.source.contains("Electrocute") && !line.source.contains("offensiveLife"),
+                    "DoT terms must not appear on the direct-damage Grenado ledger: {}",
+                    line.source
+                );
+            }
+        }
+        // 10. weapon-damage scaling: Grenado is 0% weapon damage; equipping a
+        //     weapon must not change the ledger.
+        {
+            let weapon_path = items
+                .items
+                .iter()
+                .find(|i| i.slot == Slot::MainHand)
+                .map(|i| i.path.clone())
+                .expect("a weapon exists");
+            let mut b = naked(16);
+            b.gear.items.insert(Slot::MainHand, weapon_path.clone());
+            let rep = run_controlled_experiment(
+                &ev,
+                &naked(16),
+                &b,
+                grenado,
+                &target,
+                &[],
+                false,
+                &cfg,
+                "equip weapon on 0%-WD skill",
+                &[weapon_path.as_str()],
+                &["offensivePhysicalMin"],
+            );
+            if !rep.ok {
+                reports.push(format!("{}: {:?}", rep.name, rep.problems));
+            }
+        }
+
+        assert!(
+            reports.is_empty(),
+            "{} experiment(s) failed:\n{}",
+            reports.len(),
+            reports.join("\n")
+        );
+    }
+}

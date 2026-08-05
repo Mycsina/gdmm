@@ -6,6 +6,7 @@ pub mod charsheet;
 pub mod damage;
 pub mod devotions;
 pub mod items;
+pub mod ledger;
 pub mod quality;
 pub mod search;
 pub mod skills;
