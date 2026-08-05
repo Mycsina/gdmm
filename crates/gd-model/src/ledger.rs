@@ -12,6 +12,8 @@
 
 use crate::build::{Build, Evaluator};
 use crate::charsheet::CharConfig;
+#[cfg(test)]
+use crate::clear::ClearMeta;
 use crate::damage::{self, N_TYPES, TargetProfile};
 use crate::items::Slot;
 use crate::vocab::SparseStat;
@@ -1720,6 +1722,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         }
     }
 
@@ -1801,6 +1804,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         }
     }
 

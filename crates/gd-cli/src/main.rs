@@ -266,6 +266,34 @@ enum Command {
         /// Stat roll mode under which candidates are evaluated.
         #[arg(long, default_value = "nominal")]
         roll_mode: String,
+        /// Ensemble aggregation mode (with --objective ensemble or clear):
+        /// weighted (average), geometric (mean), worst (profile), cvar20
+        /// (worst 20% mean), or primary (primary profile, robustness via
+        /// --floor).
+        #[arg(long, default_value = "weighted")]
+        aggregation: String,
+        /// Primary profile name for the primary aggregation and the
+        /// robustness floor (one of boss, high-da-boss, high-armor-physical,
+        /// high-resist, freeze-immune, celestial, trash-pack, sr-boss-room).
+        #[arg(long)]
+        primary: Option<String>,
+        /// Robustness floor (alias: --no-profile-below): every non-primary
+        /// ensemble profile must score at least this fraction of the primary
+        /// profile's score, enforced as a constraint. Requires --primary.
+        #[arg(long, alias = "no-profile-below")]
+        floor: Option<f32>,
+        /// Minimum aggregated clear score (0-1) over the clear profiles,
+        /// enforced as a constraint.
+        #[arg(long)]
+        min_clear: Option<f32>,
+        /// Absolute minimum DPS for one profile, "name=value" (repeatable),
+        /// enforced as a constraint (e.g. --min-profile-dps boss=4000).
+        #[arg(long)]
+        min_profile_dps: Vec<String>,
+        /// Override one profile's aggregation weight, "name=value"
+        /// (repeatable).
+        #[arg(long)]
+        profile_weight: Vec<String>,
     },
 }
 
@@ -684,6 +712,12 @@ fn main() -> Result<()> {
             recovery_floor,
             actives,
             roll_mode,
+            aggregation,
+            primary,
+            floor,
+            min_clear,
+            min_profile_dps,
+            profile_weight,
         } => {
             let mut er = [0.0; gd_model::damage::N_TYPES];
             if let Some(s) = enemy_resists.as_deref() {
@@ -744,6 +778,12 @@ fn main() -> Result<()> {
                 recovery_floor,
                 actives.as_deref(),
                 parse_roll_mode(Some(&roll_mode))?,
+                &aggregation,
+                primary.as_deref(),
+                floor,
+                min_clear,
+                &min_profile_dps,
+                &profile_weight,
             )?;
         }
     }
@@ -944,7 +984,93 @@ pub(crate) fn make_target(
         armor,
         absorption,
         freeze_eligible,
+        ..Default::default()
     })
+}
+
+/// Build the M15 ensemble config from the CLI ensemble flags. Validates the
+/// aggregation name, the primary profile, the floor/clear fractions, and the
+/// per-profile name=value pairs.
+fn make_ensemble(
+    aggregation: &str,
+    primary: Option<&str>,
+    floor: Option<f32>,
+    min_clear: Option<f32>,
+    min_profile_dps: &[String],
+    profile_weight: &[String],
+) -> Result<gd_model::ensemble::EnsembleConfig> {
+    use gd_model::damage::TargetProfile;
+    use gd_model::ensemble::{Aggregation, EnsembleConfig, ProfileSpec};
+
+    let aggregation = Aggregation::parse(aggregation)
+        .ok_or_else(|| anyhow::anyhow!("unknown aggregation {aggregation:?}"))?;
+    let presets = TargetProfile::PRESETS;
+    if let Some(p) = primary
+        && !presets.contains(&p)
+    {
+        bail!(
+            "--primary must be one of {} (got {p:?})",
+            presets.join(", ")
+        );
+    }
+    if let Some(f) = floor {
+        if !f.is_finite() || !(0.0..=1.0).contains(&f) {
+            bail!("--floor must be a fraction between 0 and 1 (got {f})");
+        }
+        if primary.is_none() {
+            bail!("--floor requires --primary (the floor is relative to the primary profile)");
+        }
+    }
+    if let Some(c) = min_clear
+        && (!c.is_finite() || !(0.0..=1.0).contains(&c))
+    {
+        bail!("--min-clear must be a fraction between 0 and 1 (got {c})");
+    }
+    let mut profiles: Vec<ProfileSpec> = presets
+        .iter()
+        .filter_map(|&name| ProfileSpec::preset(name))
+        .collect();
+    let mut min_dps: Vec<(String, f32)> = Vec::new();
+    for spec in min_profile_dps {
+        let (name, value) = parse_name_value(spec, "min-profile-dps")?;
+        if !presets.contains(&name.as_str()) {
+            bail!("--min-profile-dps name must be a profile name (got {name:?})");
+        }
+        if !value.is_finite() || value < 0.0 {
+            bail!("--min-profile-dps {name} value must be a finite non-negative number");
+        }
+        min_dps.push((name, value));
+    }
+    for spec in profile_weight {
+        let (name, value) = parse_name_value(spec, "profile-weight")?;
+        let Some(i) = profiles.iter().position(|p| p.name == name) else {
+            bail!("--profile-weight name must be a profile name (got {name:?})");
+        };
+        if !value.is_finite() || value < 0.0 {
+            bail!("--profile-weight {name} value must be a finite non-negative number");
+        }
+        profiles[i].weight = value;
+    }
+    Ok(EnsembleConfig {
+        profiles,
+        aggregation,
+        primary: primary.map(str::to_string),
+        floor,
+        min_profile_dps: min_dps,
+        min_clear,
+    })
+}
+
+/// Parse a "name=value" CLI pair.
+fn parse_name_value(spec: &str, flag: &str) -> Result<(String, f32)> {
+    let (name, value) = spec
+        .split_once('=')
+        .ok_or_else(|| anyhow::anyhow!("--{flag} must be \"name=value\" (got {spec:?})"))?;
+    let value: f32 = value
+        .trim()
+        .parse()
+        .map_err(|_| anyhow::anyhow!("--{flag} value must be a number (got {spec:?})"))?;
+    Ok((name.trim().to_string(), value))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -982,6 +1108,12 @@ fn search(
     recovery_floor: f32,
     actives: Option<&str>,
     roll_mode: gd_model::rolls::RollMode,
+    aggregation: &str,
+    primary: Option<&str>,
+    floor: Option<f32>,
+    min_clear: Option<f32>,
+    min_profile_dps: &[String],
+    profile_weight: &[String],
 ) -> Result<()> {
     use gd_model::search::{Objective, SearchConfig, SearchEngine};
 
@@ -1043,8 +1175,25 @@ fn search(
             dps_weight,
             survival_weight,
         },
+        "ensemble" | "clear" => {
+            let cfg = make_ensemble(
+                aggregation,
+                primary,
+                floor,
+                min_clear,
+                min_profile_dps,
+                profile_weight,
+            )?;
+            if objective == "clear" {
+                Objective::Clear(cfg)
+            } else {
+                Objective::Ensemble(cfg)
+            }
+        }
         _ => {
-            bail!("objective must be dps or balanced (survivability belongs in build constraints)")
+            bail!(
+                "objective must be dps, balanced, ensemble, or clear (survivability belongs in build constraints)"
+            )
         }
     };
     for (name, value) in [
@@ -1137,7 +1286,7 @@ fn search(
     let cfg = SearchConfig {
         classes: [c1, c2],
         main_skill: main_skill.clone(),
-        objective: objective_enum,
+        objective: objective_enum.clone(),
         baseline,
         constraints,
         level: 100,
@@ -1146,6 +1295,8 @@ fn search(
         enemy_armor: target.armor,
         enemy_absorption: target.absorption,
         enemy_freeze_eligible: target.freeze_eligible,
+        enemy_pack_size: 1.0,
+        enemy_pack_radius: 6.0,
         timeout: std::time::Duration::from_secs(seconds),
         top_n: top,
         beam_width: beam.unwrap_or(64),
@@ -1192,6 +1343,34 @@ fn search(
             baseline.dps, baseline.life, baseline.da, baseline.armor, baseline.absorption
         );
     }
+    if let Objective::Ensemble(cfg) | Objective::Clear(cfg) = &engine.cfg.objective {
+        println!(
+            "ensemble objective: {} over {} profiles ({}), primary {}, floor {}, min-clear {}, per-profile min {:?}",
+            match &engine.cfg.objective {
+                Objective::Clear(_) => "clear",
+                _ => "dps",
+            },
+            cfg.profiles.len(),
+            cfg.aggregation.name(),
+            cfg.primary.as_deref().unwrap_or("none"),
+            cfg.floor
+                .map(|f| format!("{f:.2}"))
+                .unwrap_or_else(|| "off".into()),
+            cfg.min_clear
+                .map(|c| format!("{c:.2}"))
+                .unwrap_or_else(|| "off".into()),
+            cfg.min_profile_dps
+        );
+        let weights: Vec<String> = cfg
+            .profiles
+            .iter()
+            .filter(|p| p.weight != 1.0)
+            .map(|p| format!("{}={}", p.name, p.weight))
+            .collect();
+        if !weights.is_empty() {
+            println!("profile weights: {}", weights.join(", "));
+        }
+    }
     println!(
         "target: resists {:?}, DA {}, armor {}, absorption {}",
         target.resists, target.da, target.armor, target.absorption
@@ -1221,11 +1400,17 @@ fn search(
         outcome.elapsed.as_secs_f64(),
         outcome.evals
     );
-    for (rank, (f, build, result)) in outcome.builds.iter().take(top).enumerate() {
+    for (rank, ((f, build, result), ensemble)) in outcome
+        .builds
+        .iter()
+        .zip(outcome.ensemble_scores.iter())
+        .take(top)
+        .enumerate()
+    {
         // The search engine scored every candidate and evaluated each reported
         // build against the full target profile (resists + DA + armor +
         // absorption), so these results and their fitness are target-aware.
-        match engine.cfg.objective {
+        match &engine.cfg.objective {
             Objective::Balanced {
                 dps_weight: _,
                 survival_weight: _,
@@ -1241,6 +1426,46 @@ fn search(
             Objective::Dps => {
                 println!("\n===== build #{} objective DPS {f:.0} =====", rank + 1);
             }
+            Objective::Clear(_) => {
+                let clear = ensemble.as_ref().map(|e| e.clear_aggregate).unwrap_or(0.0);
+                println!(
+                    "\n===== build #{} clear score {f:.3} (clear aggregate {clear:.3}) =====",
+                    rank + 1
+                );
+            }
+            Objective::Ensemble(cfg) => {
+                let agg = ensemble.as_ref().map(|e| e.aggregate).unwrap_or(result.dps);
+                println!(
+                    "\n===== build #{} ensemble score {f:.3} ({} aggregate {agg:.0}) =====",
+                    rank + 1,
+                    cfg.aggregation.name()
+                );
+            }
+        }
+        if let Some(es) = ensemble {
+            println!("== per-profile (ensemble) ==");
+            let names: Vec<&str> = match &engine.cfg.objective {
+                Objective::Ensemble(cfg) | Objective::Clear(cfg) => {
+                    cfg.profiles.iter().map(|p| p.name).collect()
+                }
+                _ => Vec::new(),
+            };
+            for (i, name) in names.iter().enumerate() {
+                println!(
+                    "  {name:>18} dps {:>10.0}  clear {:.3}",
+                    es.profile_dps.get(i).copied().unwrap_or(0.0),
+                    es.profile_clear.get(i).copied().unwrap_or(0.0)
+                );
+            }
+            println!(
+                "  aggregate {:.0}  primary dps {:.0}  clear aggregate {:.3}  floor deficit {:.3}  min-dps deficit {:.3}  clear deficit {:.3}",
+                es.aggregate,
+                es.primary_dps,
+                es.clear_aggregate,
+                es.floor_deficit,
+                es.min_dps_deficit,
+                es.clear_deficit
+            );
         }
         let tree_a = trees.iter().find(|t| t.id == build.classes[0]).unwrap();
         let tree_b = trees.iter().find(|t| t.id == build.classes[1]).unwrap();
@@ -1303,7 +1528,11 @@ fn search(
             );
         }
         gd_model::build::print_result(&vocab, result);
-        let report = engine.cfg.constraints.evaluate(result);
+        let out = gd_model::search::EvalOutcome {
+            result: result.clone(),
+            ensemble: ensemble.clone(),
+        };
+        let report = engine.constraint_report(&out);
         let effective: Vec<String> = gd_model::charsheet::CONSTRAINT_RESISTS
             .iter()
             .map(|&t| {

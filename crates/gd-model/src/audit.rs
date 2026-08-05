@@ -95,6 +95,19 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "retaliationDamageMultModifier",
         "retaliationGlobalChance",
         "isPetDisplayable",
+        // M15: clear/AoE metadata consumed by the skill parser
+        // (crates/gd-model/src/skills.rs::clear_metadata).
+        "projectileExplosionRadius",
+        "explosionRadius",
+        "skillTargetRadius",
+        "skillProjectileNumber",
+        "numProjectiles",
+        "projectileFragmentsLaunchNumberMax",
+        "sparkMaxNumber",
+        "sparkChance",
+        "offensivePierceRatioMin",
+        "offensivePierceRatioMax",
+        "skillProjectileTargetGroundOnly",
     ] {
         add(n);
     }

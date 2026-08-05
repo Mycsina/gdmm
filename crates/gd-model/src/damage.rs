@@ -61,7 +61,8 @@ pub fn max_resist_field(i: u8) -> String {
 }
 
 /// The target a build is attacking: resists plus the target's defensive
-/// stats (DA, armor, absorption).
+/// stats (DA, armor, absorption) and, for clear scoring, the density of the
+/// pack the target sits in.
 ///
 /// The resists-only evaluator entry points (`Evaluator::evaluate`,
 /// `Evaluator::score`) use `TargetProfile::from_resists`, i.e. a target with
@@ -80,6 +81,15 @@ pub struct TargetProfile {
     /// Debuffs that only apply to frozen targets — Olexra's Flash Freeze's
     /// fire-resist reduction — are ignored unless this is set.
     pub freeze_eligible: bool,
+    /// Number of enemies in the pack this target is part of (1 = isolated
+    /// single target). Only the clear-relevant profiles (dense trash pack,
+    /// Shattered Realm boss room) set this above 1; the clear score of a
+    /// profile with `pack_size <= 1` is zero by construction.
+    pub pack_size: f32,
+    /// Radius of the pack's spread area in meters; the pack density used by
+    /// the clear model is `pack_size / (pi * pack_radius^2)` enemies per
+    /// square meter.
+    pub pack_radius: f32,
 }
 
 impl Default for TargetProfile {
@@ -90,6 +100,8 @@ impl Default for TargetProfile {
             armor: 0.0,
             absorption: 0.0,
             freeze_eligible: false,
+            pack_size: 1.0,
+            pack_radius: 6.0,
         }
     }
 }
@@ -102,6 +114,130 @@ impl TargetProfile {
             resists: *resists,
             ..Self::default()
         }
+    }
+
+    /// One of the eight named M15 target presets (the ensemble library), or
+    /// `None` for an unknown name.
+    ///
+    /// The presets model the encounter families the review's robust-objective
+    /// step names: the four boss variants (ordinary, high-DA, high-armor
+    /// physical, high-resistance), the freeze-immune boss, the celestial,
+    /// the dense trash pack, and the Shattered Realm boss room. Bosses are
+    /// freeze-immune; trash can be frozen, so freeze-bound debuffs (Olexra's
+    /// Flash Freeze) count only on the trash pack. The two clear profiles
+    /// carry the pack density the clear score needs (`pack_size` > 1).
+    pub fn preset(name: &str) -> Option<Self> {
+        let t = |v: f32| [v; N_TYPES];
+        let physical_heavy = |v: f32| {
+            let mut r = [v; N_TYPES];
+            r[PHYS as usize] = 10.0;
+            r
+        };
+        let profile = match name {
+            // Ordinary boss: moderate everything, freeze-immune.
+            "boss" => Self {
+                resists: t(30.0),
+                da: 2_200.0,
+                armor: 1_500.0,
+                absorption: 0.7,
+                freeze_eligible: false,
+                ..Self::default()
+            },
+            // High-DA boss: the OA/crit gate. PTH below 100 trims the
+            // crit bands and the low-PTH miss band trims the hit mult.
+            "high-da-boss" => Self {
+                resists: t(30.0),
+                da: 3_500.0,
+                armor: 1_800.0,
+                absorption: 0.7,
+                freeze_eligible: false,
+                ..Self::default()
+            },
+            // High-armor physical target: physical damage faces the armor
+            // wall; armor sits well above typical hits, so absorption covers
+            // nearly the whole hit.
+            "high-armor-physical" => Self {
+                resists: physical_heavy(20.0),
+                da: 2_000.0,
+                armor: 6_000.0,
+                absorption: 0.85,
+                freeze_eligible: false,
+                ..Self::default()
+            },
+            // High-resistance target: resists near the 80% effective cap
+            // punish narrow damage stacking and reward RR.
+            "high-resist" => Self {
+                resists: t(70.0),
+                da: 2_200.0,
+                armor: 1_500.0,
+                absorption: 0.7,
+                freeze_eligible: false,
+                ..Self::default()
+            },
+            // Freeze-immune target: explicit label for the boss that resists
+            // freeze-bound debuff RR. The distinction matters when a profile
+            // set mixes freeze-eligible trash with bosses.
+            "freeze-immune" => Self {
+                resists: t(25.0),
+                da: 2_200.0,
+                armor: 1_500.0,
+                absorption: 0.7,
+                freeze_eligible: false,
+                ..Self::default()
+            },
+            // Celestial: the classic endgame benchmark (the default target
+            // of the pre-M15 runs): high resists, DA, armor, absorption.
+            "celestial" => Self {
+                resists: t(60.0),
+                da: 3_000.0,
+                armor: 4_000.0,
+                absorption: 1.0,
+                freeze_eligible: false,
+                ..Self::default()
+            },
+            // Dense trash pack: soft resists and defense, freeze-eligible,
+            // 8 enemies in a 6 m radius disc.
+            "trash-pack" => Self {
+                resists: physical_heavy(15.0),
+                da: 1_200.0,
+                armor: 800.0,
+                absorption: 0.5,
+                freeze_eligible: true,
+                pack_size: 8.0,
+                pack_radius: 6.0,
+            },
+            // Shattered Realm boss room: a boss plus its adds — 12 enemies
+            // in an 8 m disc, the clear target of ref [4]'s SR rebalance.
+            "sr-boss-room" => Self {
+                resists: t(35.0),
+                da: 2_600.0,
+                armor: 2_500.0,
+                absorption: 0.7,
+                freeze_eligible: false,
+                pack_size: 12.0,
+                pack_radius: 8.0,
+            },
+            _ => return None,
+        };
+        Some(profile)
+    }
+
+    /// The eight preset names in deterministic order (the ensemble order).
+    pub const PRESETS: [&'static str; 8] = [
+        "boss",
+        "high-da-boss",
+        "high-armor-physical",
+        "high-resist",
+        "freeze-immune",
+        "celestial",
+        "trash-pack",
+        "sr-boss-room",
+    ];
+
+    /// The subset of presets the clear score is computed on: the pack
+    /// profiles (`pack_size > 1`).
+    pub fn is_clear_profile(&self) -> bool {
+        self.pack_size > 1.0
     }
 }
 

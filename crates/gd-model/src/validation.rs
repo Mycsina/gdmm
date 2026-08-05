@@ -61,6 +61,8 @@ use std::collections::HashMap;
 
 use crate::build::Build;
 use crate::charsheet;
+#[cfg(test)]
+use crate::clear::ClearMeta;
 use crate::items::{self, Item, ItemDb, Slot};
 use crate::skills::ClassTree;
 
@@ -1054,6 +1056,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: ClearMeta::default(),
         }
     }
 

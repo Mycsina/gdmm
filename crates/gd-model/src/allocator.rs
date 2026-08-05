@@ -837,8 +837,26 @@ impl<'a> SkillAllocator<'a> {
         scratch: &mut EvalScratch,
         evals: &mut u64,
     ) -> RankKey {
-        let result = self.eval_state(table, base_const, state, cand, scratch, evals);
-        rank_build(&self.objective, &self.baseline, self.constraints, &result)
+        let results = self.eval_state(table, base_const, state, cand, scratch, evals);
+        self.rank_results(results)
+    }
+
+    /// Rank an evaluated state: the M15 ensemble rank (per-profile scores
+    /// with the robustness/clear deficits folded into the constraint report)
+    /// when an ensemble objective is configured, else the single-target
+    /// lexicographic rank.
+    fn rank_results(&self, results: Vec<BuildResult>) -> RankKey {
+        match &self.objective {
+            Objective::Ensemble(_) | Objective::Clear(_) => {
+                ensemble_rank(&self.objective, self.constraints, results)
+            }
+            Objective::Dps | Objective::Balanced { .. } => rank_build(
+                &self.objective,
+                &self.baseline,
+                self.constraints,
+                &results[0],
+            ),
+        }
     }
 
     /// Evaluate one candidate move exactly and return its rank. Mutates
@@ -909,7 +927,10 @@ impl<'a> SkillAllocator<'a> {
     }
 
     /// Full exact evaluation of a state: pre-folded base + the candidate's
-    /// mastery bars and sheet skills, then the target DPS pipeline.
+    /// mastery bars and sheet skills, then the DPS pipeline per target.
+    /// One result per ensemble profile when an ensemble objective is
+    /// configured (the single stat fold is shared, matching the search's
+    /// `evaluate_targets`), else the single configured target.
     fn eval_state(
         &self,
         _table: &[AllocSkill],
@@ -918,18 +939,27 @@ impl<'a> SkillAllocator<'a> {
         cand: &Build,
         scratch: &mut EvalScratch,
         evals: &mut u64,
-    ) -> BuildResult {
+    ) -> Vec<BuildResult> {
         scratch.work.copy_from_slice(base_const);
         let fold = self.ev.fold_skills_scoped(&mut scratch.work, cand);
         scratch.fold = fold;
         *evals += 1;
-        self.ev.score_target_with_sets(
-            &scratch.work,
-            cand,
-            &self.target,
-            &scratch.fold.combat_stats,
-            &mut scratch.dps_scratch,
-        )
+        match ensemble_targets(&self.objective) {
+            Some(targets) => self.ev.score_targets_with_sets(
+                &scratch.work,
+                cand,
+                &targets,
+                &scratch.fold.combat_stats,
+                &mut scratch.dps_scratch,
+            ),
+            None => vec![self.ev.score_target_with_sets(
+                &scratch.work,
+                cand,
+                &self.target,
+                &scratch.fold.combat_stats,
+                &mut scratch.dps_scratch,
+            )],
+        }
     }
 
     /// Materialize a `Build` from an allocation (gear/devotions/attributes
@@ -1114,14 +1144,28 @@ impl<'a> AttributeAllocator<'a> {
                     continue;
                 }
                 *evals += 1;
-                let result = self.ev.score_target_with_sets(
-                    &scratch.work,
-                    &cand,
-                    &self.target,
-                    &fold.combat_stats,
-                    &mut scratch.dps_scratch,
-                );
-                let r = rank_build(&self.objective, &self.baseline, self.constraints, &result);
+                let r = match ensemble_targets(&self.objective) {
+                    Some(targets) => {
+                        let results = self.ev.score_targets_with_sets(
+                            &scratch.work,
+                            &cand,
+                            &targets,
+                            &fold.combat_stats,
+                            &mut scratch.dps_scratch,
+                        );
+                        ensemble_rank(&self.objective, self.constraints, results)
+                    }
+                    None => {
+                        let result = self.ev.score_target_with_sets(
+                            &scratch.work,
+                            &cand,
+                            &self.target,
+                            &fold.combat_stats,
+                            &mut scratch.dps_scratch,
+                        );
+                        rank_build(&self.objective, &self.baseline, self.constraints, &result)
+                    }
+                };
                 if best_rank.is_none_or(|br| r > br) {
                     best_rank = Some(r);
                     best = cand;
@@ -1174,6 +1218,9 @@ pub(crate) fn rank_build(
                 let dps_ratio = result.dps / baseline.dps;
                 dps_ratio.powf(*dps_weight) * surv.powf(*survival_weight)
             }
+            Objective::Ensemble(_) | Objective::Clear(_) => {
+                unreachable!("ensemble objectives route through ensemble_rank")
+            }
         };
         let objective = raw * (1.0 - 0.5 * report.overcap_waste).max(0.05);
         (1, objective, report.minimum_normalized_margin, 0.0)
@@ -1194,6 +1241,95 @@ fn survival_ratio(baseline: &Baseline, result: &BuildResult) -> f32 {
     let da_r = result.sheet.da / baseline.da;
     let armor_r = armor_eff / base_armor_eff;
     (life_r * da_r * armor_r).powf(1.0 / 3.0)
+}
+
+/// The ensemble profiles' targets when the objective carries an
+/// `EnsembleConfig` (both `Objective::Ensemble` and `Objective::Clear`).
+fn ensemble_targets(objective: &Objective) -> Option<Vec<TargetProfile>> {
+    match objective {
+        Objective::Ensemble(cfg) | Objective::Clear(cfg) => {
+            Some(cfg.profiles.iter().map(|p| p.target).collect())
+        }
+        Objective::Dps | Objective::Balanced { .. } => None,
+    }
+}
+
+/// M15 ensemble rank used by the allocator passes: the per-profile results
+/// are bundled exactly like `SearchEngine` bundles them (the primary
+/// profile's result backs the constraint report, the robustness floor and
+/// per-profile minimums and the clear floor fold in as hard violations),
+/// and the aggregated score is the objective. The allocator and the search
+/// therefore rank identical states identically under an ensemble objective.
+fn ensemble_rank(
+    objective: &Objective,
+    constraints: &BuildConstraints,
+    results: Vec<BuildResult>,
+) -> RankKey {
+    let (primary, scores) = bundle_ensemble_results(objective, results);
+    let mut report = constraints.evaluate(&primary);
+    let mut deficits: Vec<(f32, &str)> = Vec::new();
+    if scores.floor_deficit > 0.0 {
+        deficits.push((scores.floor_deficit, "floor"));
+    }
+    if scores.min_dps_deficit > 0.0 {
+        deficits.push((scores.min_dps_deficit, "profile-min"));
+    }
+    if scores.clear_deficit > 0.0 {
+        deficits.push((scores.clear_deficit, "clear"));
+    }
+    if !deficits.is_empty() {
+        let target = report.total_normalized_deficit.max(1.0);
+        for (deficit, _) in &deficits {
+            report.violation_count += 1;
+            report.total_normalized_deficit += deficit / target;
+            report.minimum_normalized_margin =
+                report.minimum_normalized_margin.min(-deficit / target);
+        }
+        report.ensemble_floor_deficit = scores.floor_deficit;
+        report.ensemble_min_dps_deficit = scores.min_dps_deficit;
+        report.clear_deficit = scores.clear_deficit;
+        report.feasible = report.violation_count == 0;
+    }
+    let raw = match objective {
+        Objective::Ensemble(_) => scores.aggregate,
+        Objective::Clear(_) => scores.clear_aggregate,
+        Objective::Dps | Objective::Balanced { .. } => unreachable!(),
+    };
+    if report.feasible {
+        (
+            1,
+            raw * (1.0 - 0.5 * report.overcap_waste).max(0.05),
+            report.minimum_normalized_margin,
+            0.0,
+        )
+    } else {
+        (
+            0,
+            -(report.violation_count as f32),
+            -report.total_normalized_deficit,
+            raw,
+        )
+    }
+}
+
+/// The primary result and the computed ensemble scores of a per-profile
+/// bundle (the same assembly `SearchEngine::bundle_results` performs).
+fn bundle_ensemble_results(
+    objective: &Objective,
+    results: Vec<BuildResult>,
+) -> (BuildResult, crate::ensemble::EnsembleScores) {
+    let ecfg = match objective {
+        Objective::Ensemble(cfg) | Objective::Clear(cfg) => cfg,
+        Objective::Dps | Objective::Balanced { .. } => unreachable!(),
+    };
+    let primary = ecfg
+        .primary_index()
+        .and_then(|i| results.get(i))
+        .unwrap_or(&results[0]);
+    let profile_dps: Vec<f32> = results.iter().map(|r| r.dps).collect();
+    let profile_clear: Vec<f32> = results.iter().map(|r| r.clear.score).collect();
+    let scores = crate::ensemble::EnsembleScores::compute(ecfg, &profile_dps, &profile_clear);
+    (primary.clone(), scores)
 }
 #[cfg(test)]
 mod tests {
@@ -1278,6 +1414,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
+            clear_meta: crate::clear::ClearMeta::default(),
         }
     }
 
