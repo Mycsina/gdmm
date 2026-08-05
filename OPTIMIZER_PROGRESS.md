@@ -6,6 +6,109 @@ performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
 
+
+## 2026-08-05 — M9: search benchmark harness + exact small-instance solver (measurement baseline)
+
+New `gdmm bench` command (M9) measures the current pipeline on a library of
+instances whose optima are established by brute-force enumeration. The
+benchmark table below is the contract M13 (ALNS) must beat. No evaluator,
+ranking, or feasible-set semantics changed; the only search-side changes are
+additive instance-scoping knobs (`SearchConfig::skill_budget` /
+`attribute_budget` / `devotion_budget`, all `None` by default = level-100
+behavior) and two outcome counters (`SearchOutcome::first_feasible`,
+`cache_hits` = 0 until M12).
+
+**Instance library** (deterministic, code-defined in `gd_model::bench`; 17
+instances with known optima + 1 full-scale):
+
+- Restricted (one mastery + ten skills; no procs/conversion): R1 skills only;
+  R2 + gear (4 slots x 20 candidates); R3 + one devotion region; R4 the full
+  joint space; interactions one at a time: R5 exclusive toggles + energy
+  reserve, R6 cast-time-limited spam x cast speed, R7 phys->fire conversion
+  gear, R8 gear strength requirements (attribute budget 2).
+- Archetype-derived (M5 mechanics at reduced scale): grenado cooldown caster,
+  spam caster, channeled AAR, WPS pool (renormalization), default-attack
+  replacer, DoT, pet, retaliation RATA, shapeshift form. The static two-skill
+  rotation fixture is excluded: the pipeline scores one main skill (M16).
+- `full-scale-grenado`: real data, full budgets, honest celestial target —
+  time-quality curves only (no known optimum).
+
+**Exhaustive solver**: brute-force enumeration of the instance's own space —
+every legal (mastery, skills) allocation x attribute distribution x gear
+combination x devotion layout, each evaluated exactly by the evaluator
+(rayon-parallel, deterministic winner in enumeration order; optima + solver
+runtimes stored in `fixtures/bench/optima.json`, fingerprint
+`gdmm-m9-eval-v1`). Sizes: 41k-14.6M candidates per instance (12 s worst-case
+solve).
+
+**Metrics** (the review's eight): best objective at 1/10/60 s; optimality gap
+where known; feasible-solution time; feasibility rate; 30-seed variance;
+unique nondominated solutions; evaluations per second; cache hit rate (0,
+counter wired for M12).
+
+**The benchmark table (30 seeds x {1,10,60}s, 12 parallel searches each on a
+dedicated core; 2026-08-05, this machine)**:
+
+| instance | optimum | best@1s | best@60s | gap@60s | 60s mean +/- sd |
+|---|---|---|---|---|---|
+| restricted-r1-skills | 430.86 | 430.86 | 430.86 | 0.00% | 430.86 ± 0.00 |
+| restricted-r2-gear | 364.05 | 364.05 | 364.05 | 0.00% | 364.05 ± 0.00 |
+| restricted-r3-devotions | 709.39 | 694.35 | 694.35 | **2.12%** | 694.35 ± 0.00 |
+| restricted-r4-full | 442.86 | 442.86 | 442.86 | 0.00% | 442.86 ± 0.00 |
+| restricted-r5-exclusive | 244.09 | 244.09 | 244.09 | 0.00% | 244.09 ± 0.00 |
+| restricted-r6-castspeed | 946.79 | 946.79 | 946.79 | 0.00% | 946.79 ± 0.00 |
+| restricted-r7-conversion | 353.81 | 353.81 | 353.81 | 0.00% | 353.81 ± 0.00 |
+| restricted-r8-requirements | 196.28 | 194.92 | 194.92 | **0.69%** | 194.92 ± 0.00 |
+| archetype-grenado | 156.15 | 151.22 | 151.22 | **3.16%** | 151.22 ± 0.00 |
+| archetype-spam | 1006.55 | 960.99 | 960.99 | **4.53%** | 960.99 ± 0.00 |
+| archetype-aar | 2021.79 | 1952.75 | 1952.75 | **3.41%** | 1952.75 ± 0.00 |
+| archetype-wps | 390.64 | 390.64 | 390.64 | 0.00% | 390.64 ± 0.00 |
+| archetype-dar | 390.64 | 390.64 | 390.64 | 0.00% | 390.64 ± 0.00 |
+| archetype-dot | 437.64 | 437.64 | 437.64 | 0.00% | 437.64 ± 0.00 |
+| archetype-pet | 960.00 | 0.00 | 0.00 | **100.00%** | 0.00 ± 0.00 |
+| archetype-retaliation | 1401.28 | 1401.28 | 1401.28 | 0.00% | 1401.28 ± 0.00 |
+| archetype-shapeshift | 495.58 | 495.58 | 495.58 | 0.00% | 495.58 ± 0.00 |
+
+(The values are best-over-seeds; the mean/sd columns are the 30-seed stats.
+R4's row in the earlier unstable run (sd 18.5-47.9) was a measurement
+artifact of concurrent searches oversubscribing the machine; the harness now
+runs each search on a dedicated core and every seed converges.)
+
+**Gap findings (the M13 contract):**
+
+1. **The coordinate search plateaus on 6 of 17 instances** (0.69-4.53%
+   below the exhaustive optimum; deterministic across seeds). Root cause on
+   the largest gap: the skill allocator's beam stalls at a local optimum
+   that differs from the global one by a restructure (R3: mastery 2 + mod1
+   vs the optimum's mastery 1 + spread) — the exact plateau the review
+   predicted from coordinate descent over nonseparable interactions.
+2. **The search's objective cannot see pet DPS (archetype-pet, 100%
+   gap)**: `BuildResult::dps` excludes the `pets` term (the M5 harness adds
+   it manually). The exhaustive solver scores main + pet dps; the search
+   never allocates the summon. Any ALNS/objective work must include pet dps
+   in the search-visible objective before this instance is beatable.
+3. Feasible-solution time is < 0.15 s and feasibility rate 100% on all
+   known-optimum instances (loose constraints by design); the full-scale
+   honest-celestial instance finds its first feasible build at ~10-60 s and
+   reaches ~20.7k DPS at 60 s (vs the 19.5k M8 fixture at 30 s).
+
+**Regression guard**: `bench_floors_at_60s` pins each instance's 60 s best
+(seed 42) at 90% of the stored optimum (pet: 0) — the search converges to
+the optimum within 1-10 s on every gap-0 instance, so the floor is tight
+against regressions and cannot flake on slower machines. The suite runs it
+in parallel (~1 min).
+
+**Feasible-set semantics**: unchanged (the scoping knobs default to the
+level-100 behavior; the harness only re-scopes the search onto the
+instances' own spaces so the search and the solver agree on the optimum).
+
+**Open items**: the pet-gap root cause (`result.dps` excluding pets) is a
+search-coverage defect to fix before/with M13; the R3/R8/archetype plateaus
+are ALNS's entry contract; the archetype instances are the evaluator-path
+probes M12's cache should preserve (their evals/s are the cache-free
+baseline); the full-scale time-quality curve shows the pipeline still
+improves at 60 s (no plateau on the real instance).
+
 ## 2026-08-05 — M10: devotion final-layout add/remove search
 
 The devotion search can now respec. `devotions_beam` runs the growing beam

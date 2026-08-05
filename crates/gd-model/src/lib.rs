@@ -1,6 +1,7 @@
 pub mod allocator;
 pub mod animations;
 pub mod audit;
+pub mod bench;
 pub mod build;
 pub mod census;
 pub mod charsheet;

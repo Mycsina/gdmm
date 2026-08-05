@@ -1,0 +1,3308 @@
+//! M9: search benchmark harness + exact small-instance solver.
+//!
+//! The harness measures the current search pipeline (restarts -> skills_exact
+//! -> devotions_beam -> attributes_exact -> gear beam -> set repair -> affix
+//! picking -> spend_remaining) on a library of instances whose optima are
+//! established by brute-force enumeration:
+//!
+//! - **Restricted instances**: one mastery + ten skills + no gear (R1); gear
+//!   added (four slots x 20 candidates, R2); one devotion region (R3); the
+//!   full restricted instance (R4); interactions added one at a time: the
+//!   one-exclusive rule + toggle energy reserve (R5), cast-time-limited
+//!   spam + cast speed (R6), damage conversion (R7), gear attribute
+//!   requirements (R8). No procs, no conversion in the base instances.
+//! - **Archetype-derived instances**: the M5 fixture mechanics at reduced
+//!   scale (so optima are computable): cooldown caster, spam caster,
+//!   channeled, WPS pool with renormalization, default-attack replacer,
+//!   DoT, pet, retaliation RATA, shapeshift form. The static two-skill
+//!   rotation fixture is deliberately not in the search-benchmark library:
+//!   the current pipeline scores one main skill (rotation scheduling is
+//!   M16), so no search-visible optimum exists for it.
+//! - **One full-scale instance** (`full-scale-grenado`): real data, full
+//!   budgets, no known optimum — time-quality curves only. Materialized by
+//!   the CLI, not by this module.
+//!
+//! Every instance defines its own space — classes, skill tree, skill point
+//! budget, attribute budget, devotion region + budget, gear candidates,
+//! target, constraints. The search pipeline is run on the instance by
+//! scoping `SearchConfig` with the instance's budgets (the `skill_budget` /
+//! `attribute_budget` / `devotion_budget` knobs; `None` keeps the level-100
+//! behavior, so ordinary searches are untouched). The exhaustive solver
+//! enumerates the same space: every legal (mastery, skills) allocation x
+//! (attributes) x (gear combination) x (devotion layout), evaluated exactly
+//! by the evaluator. The optimum + solver runtime are stored in a fixture
+//! table (`fixtures/bench/optima.json`) and read back by the harness and
+//! the regression tests.
+//!
+//! Metrics recorded per instance (the review's list): best objective at
+//! 1 s / 10 s / 60 s; optimality gap where known; feasible-solution time;
+//! feasibility rate; variance over 30 seeds; unique nondominated solutions;
+//! evaluations per second; cache hit rate (0 until M12 — the counter is
+//! wired in `SearchOutcome::cache_hits`).
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+
+use crate::allocator::{gear_requirements_met, rank_build};
+use crate::build::{Build, Evaluator, SkillPoints};
+use crate::charsheet::{self, CharConfig};
+use crate::damage::{N_TYPES, TargetProfile};
+use crate::devotions::DevotionRules;
+use crate::items::{Classification, Item, ItemDb, Slot};
+use crate::quality::BuildConstraints;
+use crate::search::{Baseline, Objective, SearchConfig, SearchEngine};
+use crate::skills::{ClassTree, Skill};
+use crate::vocab::{SparseStat, StatVocab};
+
+/// Identifies the evaluator/model semantics an optima table was computed
+/// under. A table whose fingerprint differs from the current binary's is
+/// stale (the evaluator changed since the optima were solved) and must be
+/// regenerated with `gdmm bench --exhaustive --write-table`.
+pub const BENCH_FINGERPRINT: &str = "gdmm-m9-eval-v1";
+
+/// The instance family, for reporting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Family {
+    /// The restricted synthetic instances with known optima.
+    Restricted,
+    /// Reduced-scale M5 archetype-derived instances with known optima.
+    Archetype,
+    /// The real-data full-scale instance (no known optimum).
+    FullScale,
+}
+
+/// A synthetic evaluator model: the class trees, gear candidates, and the
+/// one devotion region the instance is defined over.
+pub struct SyntheticModel {
+    pub vocab: StatVocab,
+    pub trees: Vec<ClassTree>,
+    pub items: ItemDb,
+    pub constellations: HashMap<String, Vec<String>>,
+    pub affinity: HashMap<String, [(f32, f32); 5]>,
+    pub star_stats: HashMap<String, Vec<SparseStat>>,
+    pub devotion_names: HashMap<String, String>,
+}
+
+/// One benchmark instance: the full definition of the space the search and
+/// the exhaustive solver both operate on.
+pub struct Instance {
+    pub name: String,
+    pub family: Family,
+    pub description: String,
+    pub classes: [u8; 2],
+    pub main_skill: String,
+    pub level: u32,
+    /// Skill/mastery point budget (the search's skill phase is scoped to it).
+    pub skill_budget: u32,
+    /// Attribute point budget (0 = the single zero distribution; the search's
+    /// attribute phase is scoped to it).
+    pub attribute_budget: u32,
+    /// Devotion star-point budget.
+    pub devotion_budget: u32,
+    /// Gear slots the instance's candidates fill (empty = no gear).
+    pub gear_slots: Vec<Slot>,
+    pub constraints: BuildConstraints,
+    pub target: TargetProfile,
+    /// The synthetic model; `None` for the real-data full-scale instance.
+    pub synthetic: Option<SyntheticModel>,
+}
+
+impl Instance {
+    /// The evaluator over the instance's synthetic model.
+    fn evaluator(&self) -> Evaluator<'_> {
+        let m = self.synthetic.as_ref().expect("synthetic instance");
+        let mut ev = Evaluator {
+            trees: &m.trees,
+            items: &m.items,
+            vocab: &m.vocab,
+            constellations: &m.constellations,
+            star_stats: &m.star_stats,
+            affinity: &m.affinity,
+            devotion_names: &m.devotion_names,
+            sets: &m.items.sets,
+            skill_index: Default::default(),
+            item_sets: Default::default(),
+            refs: Default::default(),
+            sheet_refs: charsheet::sheet_refs(&m.vocab),
+            roll_mode: crate::rolls::RollMode::Nominal,
+        };
+        ev.build_index();
+        ev
+    }
+
+    /// The search configuration for this instance at a timeout and seed.
+    pub fn search_config(&self, timeout: Duration, seed: u64) -> SearchConfig {
+        SearchConfig {
+            classes: self.classes,
+            main_skill: Some(self.main_skill.clone()),
+            objective: Objective::Dps,
+            baseline: Baseline::default(),
+            constraints: self.constraints.clone(),
+            level: self.level,
+            enemy_resist: self.target.resists,
+            enemy_da: self.target.da,
+            enemy_armor: self.target.armor,
+            enemy_absorption: self.target.absorption,
+            enemy_freeze_eligible: self.target.freeze_eligible,
+            enemy_pack_size: 1.0,
+            enemy_pack_radius: 6.0,
+            beam_width: 64,
+            timeout,
+            top_n: 3,
+            seed,
+            roll_mode: crate::rolls::RollMode::Nominal,
+            skill_budget: Some(self.skill_budget),
+            attribute_budget: Some(self.attribute_budget),
+            devotion_budget: Some(self.devotion_budget),
+        }
+    }
+
+    /// The instance's score of a build result: the main-skill DPS plus the
+    /// pet DPS terms (matching the M5 fixture row definition). The search's
+    /// own objective reads only `BuildResult::dps` (pets are invisible to it
+    /// — a documented M9 finding on the pet instance).
+    fn score(&self, result: &crate::build::BuildResult) -> f32 {
+        result.dps + result.pets.iter().map(|p| p.dps).sum::<f32>()
+    }
+
+    /// Clamp a search-produced build back into the instance's space: the
+    /// skill allocator can transiently hold a mastery bar above its cap when
+    /// the random init overflows a small budget (the folded stats equal the
+    /// cap's, so the objective is unchanged — this only fixes the bookkeeping
+    /// before the build is measured).
+    pub fn clamp_to_space(&self, build: &mut Build) {
+        let m = self.synthetic.as_ref().expect("synthetic instance");
+        for (ci, &class) in self.classes.iter().enumerate() {
+            let cap = m
+                .trees
+                .iter()
+                .find(|t| t.id == class)
+                .map(|t| t.mastery.max_level);
+            if let Some(cap) = cap {
+                build.mastery[ci] = build.mastery[ci].min(u16::from(cap));
+            }
+        }
+    }
+}
+
+/// The devotion legality rules of an instance (shared by the solver and the
+/// validator semantics).
+fn devotion_rules(inst: &Instance) -> DevotionRules<'_> {
+    let m = inst.synthetic.as_ref().expect("synthetic instance");
+    DevotionRules {
+        constellations: &m.constellations,
+        affinity: &m.affinity,
+        names: &m.devotion_names,
+        budget: inst.devotion_budget,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Synthetic model builders
+// ---------------------------------------------------------------------------
+
+fn skill(
+    path: &str,
+    type_name: &str,
+    max_level: u8,
+    ultimate: u8,
+    mastery_req: u8,
+    exclusive: bool,
+    level_stats: Vec<Vec<SparseStat>>,
+) -> Skill {
+    Skill {
+        path: path.to_string(),
+        type_name: type_name.to_string(),
+        name: path.to_string(),
+        tier: 0,
+        mastery_req,
+        max_level,
+        ultimate,
+        links: Vec::new(),
+        modifiers: Vec::new(),
+        conversions: Vec::new(),
+        level_stats,
+        pet_debuff: None,
+        exclusive,
+        rr_freezebound: false,
+        cast_time_seconds: 0.0,
+        charge_level: 0,
+        pet_spawn: None,
+        granted_attack: None,
+        sub_skill: None,
+        name_tag: None,
+        clear_meta: crate::clear::ClearMeta::default(),
+    }
+}
+
+fn mastery(path: &str, max_level: u8, level_stats: Vec<Vec<SparseStat>>) -> Skill {
+    skill(
+        path,
+        "Skill_Mastery",
+        max_level,
+        max_level,
+        0,
+        false,
+        level_stats,
+    )
+}
+
+/// A degenerate second tree: empty skills and a zero-cap mastery bar so the
+/// instance has exactly one investable mastery (the M9 restricted shape) but
+/// still satisfies the two-class `Build` model. The bar's stats are a single
+/// empty entry: `fold_skills_scoped` indexes it only when points > 0, and the
+/// random init can transiently hold points there before the allocator clamps.
+fn empty_tree(id: u8) -> ClassTree {
+    ClassTree {
+        id,
+        name: format!("Empty{id}"),
+        mastery: mastery(&format!("empty{id}_mastery"), 0, vec![vec![]]),
+        skills: Vec::new(),
+    }
+}
+
+/// Level-1 stat rows for a flat damage pair that scales linearly and adds a
+/// percentage bonus; levels >= `break_at` gain an extra constant percentage
+/// (a breakpoint for the allocator's move scan).
+#[allow(clippy::too_many_arguments)]
+fn flat_pct_rows(
+    n: u32,
+    flat_min: u16,
+    flat_max: u16,
+    flat_scale: f32,
+    pct: u16,
+    pct_scale: f32,
+    break_at: Option<u32>,
+    break_extra: f32,
+) -> Vec<Vec<SparseStat>> {
+    (1..=n)
+        .map(|l| {
+            let mut stats = vec![
+                (flat_min, flat_scale * l as f32),
+                (flat_max, flat_scale * l as f32),
+                (pct, pct_scale * l as f32),
+            ];
+            if break_at.is_some_and(|b| l >= b) {
+                stats.push((pct, break_extra));
+            }
+            stats
+        })
+        .collect()
+}
+
+/// A plain percentage skill: `pct * l` per level.
+fn pct_rows(n: u32, pct: u16, scale: f32) -> Vec<Vec<SparseStat>> {
+    (1..=n).map(|l| vec![(pct, scale * l as f32)]).collect()
+}
+
+/// A plain flat skill: flat damage `scale * l` per level.
+fn flat_rows(n: u32, flat_min: u16, flat_max: u16, scale: f32) -> Vec<Vec<SparseStat>> {
+    (1..=n)
+        .map(|l| vec![(flat_min, scale * l as f32), (flat_max, scale * l as f32)])
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// The instance library
+// ---------------------------------------------------------------------------
+
+/// Every benchmark instance. Deterministic: the same list, same parameters,
+/// on every run and every machine.
+pub fn library() -> Vec<Instance> {
+    let mut out = vec![
+        restricted_r1_skills(),
+        restricted_r2_gear(),
+        restricted_r3_devotions(),
+        restricted_r4_full(),
+        restricted_r5_exclusive(),
+        restricted_r6_castspeed(),
+        restricted_r7_conversion(),
+        restricted_r8_requirements(),
+    ];
+    out.extend(archetype_instances());
+    out
+}
+
+/// The reduced-scale archetype instances (A1-A9).
+fn archetype_instances() -> Vec<Instance> {
+    vec![
+        archetype_grenado(),
+        archetype_spam(),
+        archetype_aar(),
+        archetype_wps(),
+        archetype_dar(),
+        archetype_dot(),
+        archetype_pet(),
+        archetype_retaliation(),
+        archetype_shapeshift(),
+    ]
+}
+
+/// Loose constraints shared by every known-optimum instance: no resistance,
+/// life, DA, armor, energy, or actives requirements, so the only feasibility
+/// interactions are the instance's own (exclusive reserve, requirements).
+fn loose_constraints() -> BuildConstraints {
+    let mut c = BuildConstraints::ultimate();
+    c.min_resists = [0.0; N_TYPES];
+    c.min_overcap = [0.0; N_TYPES];
+    c.max_overcap = [0.0; N_TYPES];
+    c.min_life = 0.0;
+    c.min_da = 0.0;
+    c.min_armor = 0.0;
+    c.min_absorption = 0.0;
+    c.actives_range = None;
+    c
+}
+
+/// The default target: zero resists, DA, armor, absorption.
+fn bare_target() -> TargetProfile {
+    TargetProfile::from_resists(&[0.0; N_TYPES])
+}
+
+#[allow(clippy::too_many_arguments)]
+fn instance(
+    name: &str,
+    family: Family,
+    description: &str,
+    classes: [u8; 2],
+    main_skill: &str,
+    skill_budget: u32,
+    attribute_budget: u32,
+    devotion_budget: u32,
+    gear_slots: Vec<Slot>,
+    model: SyntheticModel,
+) -> Instance {
+    Instance {
+        name: name.to_string(),
+        family,
+        description: description.to_string(),
+        classes,
+        main_skill: main_skill.to_string(),
+        level: 100,
+        skill_budget,
+        attribute_budget,
+        devotion_budget,
+        gear_slots,
+        constraints: loose_constraints(),
+        target: bare_target(),
+        synthetic: Some(model),
+    }
+}
+
+/// R1: the base restricted instance — one mastery, ten skills, no gear, no
+/// devotions, no procs/conversion. Budget 14 over caps that keep the
+/// enumeration small.
+fn restricted_r1_skills() -> Instance {
+    let mut vocab = StatVocab::new();
+    let fire_pct = vocab.intern("offensiveFireModifier");
+    let fire_min = vocab.intern("offensiveFireMin");
+    let fire_max = vocab.intern("offensiveFireMax");
+    let life = vocab.intern("characterLife");
+    vocab.intern("characterMana");
+
+    let mut main = skill(
+        "main",
+        "Skill_AttackProjectile",
+        6,
+        8,
+        1,
+        false,
+        flat_pct_rows(8, fire_min, fire_max, 30.0, fire_pct, 4.0, Some(4), 20.0),
+    );
+    let mod1 = skill(
+        "mod1",
+        "Skill_Modifier",
+        3,
+        3,
+        2,
+        false,
+        pct_rows(3, fire_pct, 10.0),
+    );
+    let mod2 = skill(
+        "mod2",
+        "Skill_Modifier",
+        3,
+        3,
+        4,
+        false,
+        pct_rows(3, fire_pct, 5.0),
+    );
+    main.modifiers = vec!["mod1".to_string(), "mod2".to_string()];
+    let support: Vec<Skill> = (0..7)
+        .map(|i| {
+            if i % 3 == 0 {
+                skill(
+                    &format!("support{i}"),
+                    "Skill_Passive",
+                    3,
+                    3,
+                    1,
+                    false,
+                    pct_rows(3, fire_pct, 5.0 + i as f32),
+                )
+            } else if i % 3 == 1 {
+                skill(
+                    &format!("support{i}"),
+                    "Skill_Passive",
+                    3,
+                    3,
+                    1,
+                    false,
+                    flat_rows(3, fire_min, fire_max, 10.0 + i as f32),
+                )
+            } else {
+                skill(
+                    &format!("support{i}"),
+                    "Skill_BuffSelfToggled",
+                    3,
+                    3,
+                    1,
+                    false,
+                    (1..=3)
+                        .map(|l| vec![(life, 40.0 * l as f32), (fire_pct, 6.0 * l as f32)])
+                        .collect(),
+                )
+            }
+        })
+        .collect();
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            8,
+            (1..=8).map(|l| vec![(fire_pct, 3.0 * l as f32)]).collect(),
+        ),
+        skills: std::iter::once(main)
+            .chain(std::iter::once(mod1))
+            .chain(std::iter::once(mod2))
+            .chain(support)
+            .collect(),
+    };
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items: empty_items(),
+        constellations: HashMap::new(),
+        affinity: HashMap::new(),
+        star_stats: HashMap::new(),
+        devotion_names: HashMap::new(),
+    };
+    instance(
+        "restricted-r1-skills",
+        Family::Restricted,
+        "one mastery + ten skills, no gear, no devotions, no procs/conversion",
+        [1, 2],
+        "main",
+        14,
+        0,
+        55,
+        vec![],
+        model,
+    )
+}
+
+fn empty_items() -> ItemDb {
+    ItemDb {
+        items: vec![],
+        by_path: HashMap::new(),
+        augments: vec![],
+        components: vec![],
+        prefixes: vec![],
+        suffixes: vec![],
+        relic_bonuses: vec![],
+        relic_bonus_tables: HashMap::new(),
+        by_slot: std::array::from_fn(|_| Vec::new()),
+        ascended_tables: HashMap::new(),
+        sets: HashMap::new(),
+    }
+}
+
+fn gear_item(
+    id: u32,
+    path: &str,
+    slot: Slot,
+    stats: Vec<SparseStat>,
+    conversions: Vec<(u8, u8, f32)>,
+    reqs: [u32; 4],
+) -> Item {
+    Item {
+        id,
+        path: path.to_string(),
+        type_name: "Armor_Jewelry_Ring".to_string(),
+        name: path.to_string(),
+        slot,
+        level: 0,
+        attribute_scale: 0.0,
+        classification: Classification::Common,
+        stats,
+        conversions,
+        skill_bonuses: vec![],
+        mastery_bonuses: vec![],
+        skill_modifiers: vec![],
+        pet_bonus: vec![],
+        pierce_ratio: 0.0,
+        augment_slots: vec![],
+        links: vec![],
+        base_attack_speed: 0.0,
+        attack_speed_tag: None,
+        jitter: 0.0,
+        reqs,
+        set: None,
+        armor: 0.0,
+        block: 0.0,
+        block_chance: 0.0,
+        two_hand: false,
+    }
+}
+
+/// Deterministic 20-candidate-per-slot gear generator: a pct/flat tradeoff so
+/// no candidate dominates another outright, plus optional conversion and
+/// requirement variants.
+fn gear_candidates(
+    vocab: &mut StatVocab,
+    slots: &[Slot],
+    conversion: bool,
+    reqs: bool,
+) -> (ItemDb, Vec<Slot>) {
+    let fire_pct = vocab.intern("offensiveFireModifier");
+    let fire_min = vocab.intern("offensiveFireMin");
+    let fire_max = vocab.intern("offensiveFireMax");
+    let phys_min = vocab.intern("offensivePhysicalMin");
+    let phys_max = vocab.intern("offensivePhysicalMax");
+    let phys_pct = vocab.intern("offensivePhysicalModifier");
+    let strength = vocab.intern("characterStrength");
+    let mut db = empty_items();
+    let mut id = 0u32;
+    for &slot in slots {
+        for i in 0..20u32 {
+            // Deterministic pseudorandom values from the slot index + i.
+            let x = i * 7919 + slot as u32 * 104_729;
+            let pct = (x % 17) as f32 + 6.0;
+            let flat = (x % 19) as f32 + 8.0;
+            let mut stats = vec![(fire_pct, pct), (fire_min, flat), (fire_max, flat + 12.0)];
+            let mut convs = Vec::new();
+            if conversion && i % 5 == 4 {
+                // A conversion candidate: physical flat that will benefit only
+                // from fire % after the 50% phys->fire conversion.
+                stats = vec![
+                    (phys_min, flat * 2.0),
+                    (phys_max, flat * 2.0 + 12.0),
+                    (fire_pct, pct * 0.5),
+                ];
+                convs.push((crate::damage::PHYS, crate::damage::FIRE, 50.0));
+            }
+            if conversion && i % 5 == 3 {
+                stats = vec![(phys_min, flat), (phys_max, flat + 12.0), (phys_pct, pct)];
+            }
+            let r = if reqs && i % 2 == 1 {
+                [0, 60 + (i % 2) * 4, 0, 0]
+            } else {
+                [0, 0, 0, 0]
+            };
+            let item = gear_item(
+                id,
+                &format!("cand_{}_{}", slot as u8, i),
+                slot,
+                stats,
+                convs,
+                r,
+            );
+            db.items.push(item);
+            db.by_path.insert(format!("cand_{}_{}", slot as u8, i), id);
+            db.by_slot[crate::items::slot_index(slot)].push(id);
+            id += 1;
+        }
+    }
+    let _ = (
+        fire_pct, fire_min, fire_max, phys_min, phys_max, phys_pct, strength,
+    );
+    (db, slots.to_vec())
+}
+
+/// R2: R1's skill shape reduced to a budget-3, cap-1 tree (244 allocations)
+/// so skills x gear (4 slots x 20 = 160k) stays enumerable. The gear grants
+/// % and flat fire damage; the optimum must pick both dimensions jointly.
+fn restricted_r2_gear() -> Instance {
+    let mut vocab = StatVocab::new();
+    let fire_pct = vocab.intern("offensiveFireModifier");
+    let fire_min = vocab.intern("offensiveFireMin");
+    let fire_max = vocab.intern("offensiveFireMax");
+    let mut main = skill(
+        "main",
+        "Skill_AttackProjectile",
+        1,
+        1,
+        1,
+        false,
+        vec![vec![(fire_min, 25.0), (fire_max, 40.0), (fire_pct, 5.0)]],
+    );
+    let mod1 = skill(
+        "mod1",
+        "Skill_Modifier",
+        1,
+        1,
+        1,
+        false,
+        vec![vec![(fire_pct, 4.0)]],
+    );
+    let mod2 = skill(
+        "mod2",
+        "Skill_Modifier",
+        1,
+        1,
+        2,
+        false,
+        vec![vec![(fire_pct, 6.0)]],
+    );
+    main.modifiers = vec!["mod1".to_string(), "mod2".to_string()];
+    let support: Vec<Skill> = (0..7)
+        .map(|i| {
+            let stats = if i % 2 == 0 {
+                vec![(fire_pct, 3.0 + i as f32)]
+            } else {
+                vec![(fire_min, 12.0 + i as f32), (fire_max, 20.0 + i as f32)]
+            };
+            skill(
+                &format!("support{i}"),
+                "Skill_Passive",
+                1,
+                1,
+                1,
+                false,
+                vec![stats],
+            )
+        })
+        .collect();
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            3,
+            (1..=3).map(|l| vec![(fire_pct, 2.0 * l as f32)]).collect(),
+        ),
+        skills: std::iter::once(main)
+            .chain(std::iter::once(mod1))
+            .chain(std::iter::once(mod2))
+            .chain(support)
+            .collect(),
+    };
+    let slots = vec![Slot::Amulet, Slot::Medal, Slot::Ring1, Slot::Ring2];
+    let (items, _) = gear_candidates(&mut vocab, &slots, false, false);
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items,
+        constellations: HashMap::new(),
+        affinity: HashMap::new(),
+        star_stats: HashMap::new(),
+        devotion_names: HashMap::new(),
+    };
+    instance(
+        "restricted-r2-gear",
+        Family::Restricted,
+        "R1 skills reduced to budget 3 + four slots x 20 gear candidates",
+        [1, 2],
+        "main",
+        3,
+        0,
+        55,
+        slots,
+        model,
+    )
+}
+
+/// A one-region devotion map: A(2 stars, grants color0) -> B(2, needs c0),
+/// C(3, needs c0, grants color1) -> D(4, needs c1), E(5, needs c1). Eleven
+/// legal layouts; the region's total (16 stars) fits the 55-point budget, so
+/// the budget never binds and the layout legality is purely affinity-chain.
+fn devotion_region(
+    vocab: &mut StatVocab,
+    fire_pct: u16,
+    fire_min: u16,
+    fire_max: u16,
+) -> SyntheticModel {
+    let mut constellations = HashMap::new();
+    let mut affinity = HashMap::new();
+    let mut star_stats = HashMap::new();
+    let names = HashMap::new();
+    let chain: [(&str, u32, usize, usize); 5] = [
+        ("A", 2, 0, 0), // name, stars, needs color, grants color
+        ("B", 2, 0, 0),
+        ("C", 3, 0, 1),
+        ("D", 4, 1, 1),
+        ("E", 5, 1, 1),
+    ];
+    for (name, stars, need, grant) in chain {
+        let paths: Vec<String> = (0..stars).map(|s| format!("{name}_star{s}")).collect();
+        let mut aff = [(0.0f32, 0.0f32); 5];
+        aff[grant].0 = 1.0;
+        aff[need].1 = 1.0;
+        constellations.insert(name.to_string(), paths.clone());
+        affinity.insert(name.to_string(), aff);
+        for p in paths {
+            star_stats.insert(
+                p.clone(),
+                vec![(fire_pct, 4.0), (fire_min, 3.0), (fire_max, 5.0)],
+            );
+        }
+    }
+    let _ = vocab;
+    SyntheticModel {
+        vocab: StatVocab::new(),
+        trees: Vec::new(),
+        items: empty_items(),
+        constellations,
+        affinity,
+        star_stats,
+        devotion_names: names,
+    }
+}
+
+/// R3: R1's skills plus the one devotion region; no gear. The devotion
+/// dimension multiplies the skill space by the 11 legal layouts.
+fn restricted_r3_devotions() -> Instance {
+    let mut vocab = StatVocab::new();
+    let fire_pct = vocab.intern("offensiveFireModifier");
+    let fire_min = vocab.intern("offensiveFireMin");
+    let fire_max = vocab.intern("offensiveFireMax");
+    let mut main = skill(
+        "main",
+        "Skill_AttackProjectile",
+        6,
+        8,
+        1,
+        false,
+        flat_pct_rows(8, fire_min, fire_max, 30.0, fire_pct, 4.0, Some(4), 20.0),
+    );
+    let mod1 = skill(
+        "mod1",
+        "Skill_Modifier",
+        3,
+        3,
+        2,
+        false,
+        pct_rows(3, fire_pct, 10.0),
+    );
+    let mod2 = skill(
+        "mod2",
+        "Skill_Modifier",
+        3,
+        3,
+        4,
+        false,
+        pct_rows(3, fire_pct, 5.0),
+    );
+    main.modifiers = vec!["mod1".to_string(), "mod2".to_string()];
+    let support: Vec<Skill> = (0..7)
+        .map(|i| {
+            skill(
+                &format!("support{i}"),
+                "Skill_Passive",
+                3,
+                3,
+                1,
+                false,
+                pct_rows(3, fire_pct, 5.0 + i as f32),
+            )
+        })
+        .collect();
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            8,
+            (1..=8).map(|l| vec![(fire_pct, 3.0 * l as f32)]).collect(),
+        ),
+        skills: std::iter::once(main)
+            .chain(std::iter::once(mod1))
+            .chain(std::iter::once(mod2))
+            .chain(support)
+            .collect(),
+    };
+    let devotions = devotion_region(&mut vocab, fire_pct, fire_min, fire_max);
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items: empty_items(),
+        constellations: devotions.constellations,
+        affinity: devotions.affinity,
+        star_stats: devotions.star_stats,
+        devotion_names: devotions.devotion_names,
+    };
+    instance(
+        "restricted-r3-devotions",
+        Family::Restricted,
+        "R1 skills + one devotion region (11 layouts)",
+        [1, 2],
+        "main",
+        14,
+        0,
+        55,
+        vec![],
+        model,
+    )
+}
+
+/// R4: the full restricted instance — skills (budget 2, caps 1) x gear
+/// (4 slots x 20) x the devotion region (5 layouts of the A-B-C chain).
+fn restricted_r4_full() -> Instance {
+    let mut vocab = StatVocab::new();
+    let fire_pct = vocab.intern("offensiveFireModifier");
+    let fire_min = vocab.intern("offensiveFireMin");
+    let fire_max = vocab.intern("offensiveFireMax");
+    let mut main = skill(
+        "main",
+        "Skill_AttackProjectile",
+        1,
+        1,
+        1,
+        false,
+        vec![vec![(fire_min, 25.0), (fire_max, 40.0), (fire_pct, 5.0)]],
+    );
+    let mod1 = skill(
+        "mod1",
+        "Skill_Modifier",
+        1,
+        1,
+        1,
+        false,
+        vec![vec![(fire_pct, 4.0)]],
+    );
+    main.modifiers = vec!["mod1".to_string()];
+    let support: Vec<Skill> = (0..8)
+        .map(|i| {
+            let stats = if i % 2 == 0 {
+                vec![(fire_pct, 3.0 + i as f32)]
+            } else {
+                vec![(fire_min, 12.0 + i as f32), (fire_max, 20.0 + i as f32)]
+            };
+            skill(
+                &format!("support{i}"),
+                "Skill_Passive",
+                1,
+                1,
+                1,
+                false,
+                vec![stats],
+            )
+        })
+        .collect();
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            2,
+            (1..=2).map(|l| vec![(fire_pct, 2.0 * l as f32)]).collect(),
+        ),
+        skills: std::iter::once(main)
+            .chain(std::iter::once(mod1))
+            .chain(support)
+            .collect(),
+    };
+    let slots = vec![Slot::Amulet, Slot::Medal, Slot::Ring1, Slot::Ring2];
+    let (items, _) = gear_candidates(&mut vocab, &slots, false, false);
+    // The A-B-C devotion chain (5 layouts).
+    let mut constellations = HashMap::new();
+    let mut affinity = HashMap::new();
+    let mut star_stats = HashMap::new();
+    for (name, stars, need, grant) in [("A", 2u32, 0usize, 0usize), ("B", 2, 0, 0), ("C", 3, 0, 1)]
+    {
+        let paths: Vec<String> = (0..stars).map(|s| format!("{name}_s{s}")).collect();
+        let mut aff = [(0.0f32, 0.0f32); 5];
+        aff[grant].0 = 1.0;
+        aff[need].1 = 1.0;
+        constellations.insert(name.to_string(), paths.clone());
+        affinity.insert(name.to_string(), aff);
+        for p in paths {
+            star_stats.insert(p, vec![(fire_pct, 4.0), (fire_min, 3.0), (fire_max, 5.0)]);
+        }
+    }
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items,
+        constellations,
+        affinity,
+        star_stats,
+        devotion_names: HashMap::new(),
+    };
+    instance(
+        "restricted-r4-full",
+        Family::Restricted,
+        "reduced skills x 4x20 gear x one devotion region (full joint space)",
+        [1, 2],
+        "main",
+        2,
+        0,
+        55,
+        slots,
+        model,
+    )
+}
+
+/// R5: R1's shape plus the one-exclusive interaction: an exclusive toggle
+/// pair (only one may hold points) with energy reserve, and a non-exclusive
+/// toggle that also reserves. Reserve beyond the pool is a hard feasibility
+/// violation, so spending points on toggles trades DPS against feasibility.
+fn restricted_r5_exclusive() -> Instance {
+    let mut vocab = StatVocab::new();
+    let fire_pct = vocab.intern("offensiveFireModifier");
+    let fire_min = vocab.intern("offensiveFireMin");
+    let fire_max = vocab.intern("offensiveFireMax");
+    let life = vocab.intern("characterLife");
+    let reserve = vocab.intern("characterManaLimitReserve");
+    vocab.intern("characterMana");
+    let mut main = skill(
+        "main",
+        "Skill_AttackProjectile",
+        4,
+        6,
+        1,
+        false,
+        flat_pct_rows(6, fire_min, fire_max, 30.0, fire_pct, 4.0, Some(4), 20.0),
+    );
+    let mod1 = skill(
+        "mod1",
+        "Skill_Modifier",
+        2,
+        2,
+        2,
+        false,
+        pct_rows(2, fire_pct, 10.0),
+    );
+    main.modifiers = vec!["mod1".to_string()];
+    let excl_a = skill(
+        "excl_a",
+        "Skill_BuffSelfToggled",
+        3,
+        3,
+        2,
+        true,
+        (1..=3)
+            .map(|l| vec![(fire_pct, 10.0 * l as f32), (reserve, 5.0 * l as f32)])
+            .collect(),
+    );
+    let excl_b = skill(
+        "excl_b",
+        "Skill_BuffSelfToggled",
+        3,
+        3,
+        3,
+        true,
+        (1..=3)
+            .map(|l| vec![(fire_pct, 12.0 * l as f32), (reserve, 8.0 * l as f32)])
+            .collect(),
+    );
+    let toggle = skill(
+        "toggle",
+        "Skill_BuffSelfToggled",
+        3,
+        3,
+        1,
+        false,
+        (1..=3)
+            .map(|l| {
+                vec![
+                    (life, 40.0 * l as f32),
+                    (fire_pct, 6.0 * l as f32),
+                    (reserve, 3.0 * l as f32),
+                ]
+            })
+            .collect(),
+    );
+    let support: Vec<Skill> = (0..4)
+        .map(|i| {
+            skill(
+                &format!("support{i}"),
+                "Skill_Passive",
+                2,
+                2,
+                1,
+                false,
+                pct_rows(2, fire_pct, 5.0 + i as f32),
+            )
+        })
+        .collect();
+    let mut skills: Vec<Skill> = Vec::new();
+    skills.push(main);
+    skills.push(mod1);
+    skills.extend(support);
+    skills.push(excl_a);
+    skills.push(excl_b);
+    skills.push(toggle);
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            6,
+            (1..=6).map(|l| vec![(fire_pct, 2.0 * l as f32)]).collect(),
+        ),
+        skills,
+    };
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items: empty_items(),
+        constellations: HashMap::new(),
+        affinity: HashMap::new(),
+        star_stats: HashMap::new(),
+        devotion_names: HashMap::new(),
+    };
+    instance(
+        "restricted-r5-exclusive",
+        Family::Restricted,
+        "R1 shape + exclusive toggle pair with energy reserve (one-exclusive rule)",
+        [1, 2],
+        "main",
+        12,
+        0,
+        55,
+        vec![],
+        model,
+    )
+}
+
+/// R6: the cast-speed interaction — a cast-time-limited spam main whose rate
+/// is the cast animation scaled by cast speed; cast-speed buffs multiply the
+/// rate, so their value compounds with the flat damage on the main line.
+fn restricted_r6_castspeed() -> Instance {
+    let mut vocab = StatVocab::new();
+    let fire_pct = vocab.intern("offensiveFireModifier");
+    let fire_min = vocab.intern("offensiveFireMin");
+    let fire_max = vocab.intern("offensiveFireMax");
+    let cast_speed = vocab.intern("characterSpellCastSpeedModifier");
+    vocab.intern("characterMana");
+    let mut main = skill(
+        "main",
+        "Skill_AttackProjectile",
+        4,
+        6,
+        1,
+        false,
+        flat_pct_rows(6, fire_min, fire_max, 60.0, fire_pct, 4.0, None, 0.0),
+    );
+    main.cast_time_seconds = 0.5;
+    let mod1 = skill(
+        "mod1",
+        "Skill_Modifier",
+        2,
+        2,
+        2,
+        false,
+        pct_rows(2, fire_pct, 12.0),
+    );
+    main.modifiers = vec!["mod1".to_string()];
+    let haste = skill(
+        "haste",
+        "Skill_BuffSelfToggled",
+        3,
+        3,
+        1,
+        false,
+        (1..=3)
+            .map(|l| vec![(cast_speed, 8.0 * l as f32)])
+            .collect(),
+    );
+    let support: Vec<Skill> = (0..6)
+        .map(|i| {
+            if i % 2 == 0 {
+                skill(
+                    &format!("support{i}"),
+                    "Skill_Passive",
+                    2,
+                    2,
+                    1,
+                    false,
+                    pct_rows(2, fire_pct, 6.0 + i as f32),
+                )
+            } else {
+                skill(
+                    &format!("support{i}"),
+                    "Skill_BuffSelfToggled",
+                    2,
+                    2,
+                    1,
+                    false,
+                    (1..=2)
+                        .map(|l| vec![(cast_speed, 4.0 * l as f32), (fire_pct, 3.0 * l as f32)])
+                        .collect(),
+                )
+            }
+        })
+        .collect();
+    let mut skills: Vec<Skill> = Vec::new();
+    skills.push(main);
+    skills.push(mod1);
+    skills.push(haste);
+    skills.extend(support);
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            6,
+            (1..=6)
+                .map(|l| vec![(cast_speed, 2.0 * l as f32)])
+                .collect(),
+        ),
+        skills,
+    };
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items: empty_items(),
+        constellations: HashMap::new(),
+        affinity: HashMap::new(),
+        star_stats: HashMap::new(),
+        devotion_names: HashMap::new(),
+    };
+    instance(
+        "restricted-r6-castspeed",
+        Family::Restricted,
+        "cast-time-limited spam main x cast-speed buffs (rate interaction)",
+        [1, 2],
+        "main",
+        12,
+        0,
+        55,
+        vec![],
+        model,
+    )
+}
+
+/// R7: the conversion interaction — gear candidates carry a 50% phys->fire
+/// conversion (converted damage benefits only from fire %), making the per-
+/// slot greedy gear beam's moves nonseparable from the skill allocation.
+fn restricted_r7_conversion() -> Instance {
+    let mut vocab = StatVocab::new();
+    let fire_pct = vocab.intern("offensiveFireModifier");
+    let fire_min = vocab.intern("offensiveFireMin");
+    let fire_max = vocab.intern("offensiveFireMax");
+    let mut main = skill(
+        "main",
+        "Skill_AttackProjectile",
+        1,
+        1,
+        1,
+        false,
+        vec![vec![(fire_min, 25.0), (fire_max, 40.0), (fire_pct, 5.0)]],
+    );
+    let mod1 = skill(
+        "mod1",
+        "Skill_Modifier",
+        1,
+        1,
+        1,
+        false,
+        vec![vec![(fire_pct, 4.0)]],
+    );
+    let mod2 = skill(
+        "mod2",
+        "Skill_Modifier",
+        1,
+        1,
+        2,
+        false,
+        vec![vec![(fire_pct, 6.0)]],
+    );
+    main.modifiers = vec!["mod1".to_string(), "mod2".to_string()];
+    let support: Vec<Skill> = (0..7)
+        .map(|i| {
+            let stats = if i % 2 == 0 {
+                vec![(fire_pct, 3.0 + i as f32)]
+            } else {
+                vec![(fire_min, 12.0 + i as f32), (fire_max, 20.0 + i as f32)]
+            };
+            skill(
+                &format!("support{i}"),
+                "Skill_Passive",
+                1,
+                1,
+                1,
+                false,
+                vec![stats],
+            )
+        })
+        .collect();
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            3,
+            (1..=3).map(|l| vec![(fire_pct, 2.0 * l as f32)]).collect(),
+        ),
+        skills: std::iter::once(main)
+            .chain(std::iter::once(mod1))
+            .chain(std::iter::once(mod2))
+            .chain(support)
+            .collect(),
+    };
+    let slots = vec![Slot::Amulet, Slot::Medal, Slot::Ring1, Slot::Ring2];
+    let (items, _) = gear_candidates(&mut vocab, &slots, true, false);
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items,
+        constellations: HashMap::new(),
+        affinity: HashMap::new(),
+        star_stats: HashMap::new(),
+        devotion_names: HashMap::new(),
+    };
+    instance(
+        "restricted-r7-conversion",
+        Family::Restricted,
+        "R2 skills x 4x20 gear with phys->fire conversion candidates",
+        [1, 2],
+        "main",
+        3,
+        0,
+        55,
+        slots,
+        model,
+    )
+}
+
+/// R8: the attribute interaction — gear with strength requirements; the
+/// attribute budget is 2 (six distributions), so the search's attribute
+/// enumeration and the solver enumerate the same small joint space.
+fn restricted_r8_requirements() -> Instance {
+    let mut vocab = StatVocab::new();
+    let fire_pct = vocab.intern("offensiveFireModifier");
+    let fire_min = vocab.intern("offensiveFireMin");
+    let fire_max = vocab.intern("offensiveFireMax");
+    let strength = vocab.intern("characterStrength");
+    let mut main = skill(
+        "main",
+        "Skill_AttackProjectile",
+        1,
+        1,
+        1,
+        false,
+        vec![vec![(fire_min, 25.0), (fire_max, 40.0), (fire_pct, 5.0)]],
+    );
+    let mod1 = skill(
+        "mod1",
+        "Skill_Modifier",
+        1,
+        1,
+        1,
+        false,
+        vec![vec![(fire_pct, 4.0)]],
+    );
+    main.modifiers = vec!["mod1".to_string()];
+    let support: Vec<Skill> = (0..8)
+        .map(|i| {
+            let stats = if i % 2 == 0 {
+                vec![(fire_pct, 3.0 + i as f32)]
+            } else {
+                vec![(fire_min, 12.0 + i as f32), (fire_max, 20.0 + i as f32)]
+            };
+            skill(
+                &format!("support{i}"),
+                "Skill_Passive",
+                1,
+                1,
+                1,
+                false,
+                vec![stats],
+            )
+        })
+        .collect();
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            3,
+            (1..=3).map(|l| vec![(fire_pct, 2.0 * l as f32)]).collect(),
+        ),
+        skills: std::iter::once(main)
+            .chain(std::iter::once(mod1))
+            .chain(support)
+            .collect(),
+    };
+    let mut db = empty_items();
+    let mut id = 0u32;
+    let slots = vec![Slot::Amulet, Slot::Medal];
+    for &slot in &slots {
+        for i in 0..10u32 {
+            let x = i * 7919 + slot as u32 * 104_729;
+            let pct = (x % 17) as f32 + 6.0;
+            let flat = (x % 19) as f32 + 8.0;
+            let req = if i % 2 == 1 { 60 + (i % 2) * 4 } else { 0 };
+            let stats = vec![(fire_pct, pct), (fire_min, flat), (fire_max, flat + 12.0)];
+            let item = gear_item(
+                id,
+                &format!("req_{}_{}", slot as u8, i),
+                slot,
+                stats,
+                vec![],
+                [0, req, 0, 0],
+            );
+            db.items.push(item);
+            db.by_path.insert(format!("req_{}_{}", slot as u8, i), id);
+            db.by_slot[crate::items::slot_index(slot)].push(id);
+            id += 1;
+        }
+    }
+    let _ = strength;
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items: db,
+        constellations: HashMap::new(),
+        affinity: HashMap::new(),
+        star_stats: HashMap::new(),
+        devotion_names: HashMap::new(),
+    };
+    instance(
+        "restricted-r8-requirements",
+        Family::Restricted,
+        "R2 skills x 2 slots x 10 gear with strength requirements; attribute budget 2",
+        [1, 2],
+        "main",
+        3,
+        2,
+        55,
+        slots,
+        model,
+    )
+}
+
+/// A1: the cooldown caster (Grenado shape) — zero weapon damage, cooldown
+/// 2.5 s, flat physical + % physical, two modifiers, a % support line.
+fn archetype_grenado() -> Instance {
+    let mut vocab = StatVocab::new();
+    let phys_pct = vocab.intern("offensivePhysicalModifier");
+    let phys_min = vocab.intern("offensivePhysicalMin");
+    let phys_max = vocab.intern("offensivePhysicalMax");
+    let cooldown = vocab.intern("skillCooldownTime");
+    vocab.intern("characterMana");
+    let mut main = skill(
+        "grenado",
+        "Skill_AttackProjectile",
+        4,
+        6,
+        1,
+        false,
+        (1..=6)
+            .map(|l| {
+                vec![
+                    (phys_min, 40.0 * l as f32),
+                    (phys_max, 60.0 * l as f32),
+                    (cooldown, 2.5),
+                    (phys_pct, 3.0 * l as f32),
+                ]
+            })
+            .collect(),
+    );
+    let mod1 = skill(
+        "mod1",
+        "Skill_Modifier",
+        2,
+        2,
+        2,
+        false,
+        pct_rows(2, phys_pct, 10.0),
+    );
+    let mod2 = skill(
+        "mod2",
+        "Skill_Modifier",
+        2,
+        2,
+        4,
+        false,
+        pct_rows(2, phys_pct, 5.0),
+    );
+    main.modifiers = vec!["mod1".to_string(), "mod2".to_string()];
+    let support: Vec<Skill> = (0..7)
+        .map(|i| {
+            skill(
+                &format!("support{i}"),
+                "Skill_Passive",
+                2,
+                2,
+                1,
+                false,
+                pct_rows(2, phys_pct, 6.0 + i as f32),
+            )
+        })
+        .collect();
+    let mut skills: Vec<Skill> = Vec::new();
+    skills.push(main);
+    skills.push(mod1);
+    skills.push(mod2);
+    skills.extend(support);
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            6,
+            (1..=6).map(|l| vec![(phys_pct, 3.0 * l as f32)]).collect(),
+        ),
+        skills,
+    };
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items: empty_items(),
+        constellations: HashMap::new(),
+        affinity: HashMap::new(),
+        star_stats: HashMap::new(),
+        devotion_names: HashMap::new(),
+    };
+    instance(
+        "archetype-grenado",
+        Family::Archetype,
+        "M5 grenado shape, reduced: zero-WD cooldown caster (2.5 s)",
+        [1, 2],
+        "grenado",
+        12,
+        0,
+        55,
+        vec![],
+        model,
+    )
+}
+
+/// A2: the cast-time-limited spam caster (Panetti shape).
+fn archetype_spam() -> Instance {
+    let mut vocab = StatVocab::new();
+    let fire_pct = vocab.intern("offensiveFireModifier");
+    let fire_min = vocab.intern("offensiveFireMin");
+    let fire_max = vocab.intern("offensiveFireMax");
+    let cast_speed = vocab.intern("characterSpellCastSpeedModifier");
+    vocab.intern("characterMana");
+    let mut main = skill(
+        "panetti",
+        "Skill_AttackProjectile",
+        4,
+        6,
+        1,
+        false,
+        flat_pct_rows(6, fire_min, fire_max, 60.0, fire_pct, 4.0, None, 0.0),
+    );
+    main.cast_time_seconds = 0.5;
+    let mod1 = skill(
+        "echo",
+        "Skill_Modifier",
+        2,
+        2,
+        2,
+        false,
+        pct_rows(2, fire_pct, 12.0),
+    );
+    main.modifiers = vec!["echo".to_string()];
+    let haste = skill(
+        "haste",
+        "Skill_BuffSelfToggled",
+        3,
+        3,
+        1,
+        false,
+        (1..=3)
+            .map(|l| vec![(cast_speed, 8.0 * l as f32)])
+            .collect(),
+    );
+    let support: Vec<Skill> = (0..7)
+        .map(|i| {
+            skill(
+                &format!("support{i}"),
+                "Skill_Passive",
+                2,
+                2,
+                1,
+                false,
+                pct_rows(2, fire_pct, 6.0 + i as f32),
+            )
+        })
+        .collect();
+    let mut skills: Vec<Skill> = Vec::new();
+    skills.push(main);
+    skills.push(mod1);
+    skills.push(haste);
+    skills.extend(support);
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            6,
+            (1..=6)
+                .map(|l| vec![(cast_speed, 2.0 * l as f32)])
+                .collect(),
+        ),
+        skills,
+    };
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items: empty_items(),
+        constellations: HashMap::new(),
+        affinity: HashMap::new(),
+        star_stats: HashMap::new(),
+        devotion_names: HashMap::new(),
+    };
+    instance(
+        "archetype-spam",
+        Family::Archetype,
+        "M5 spam shape, reduced: cast-time-limited caster (0.5 s)",
+        [1, 2],
+        "panetti",
+        12,
+        0,
+        55,
+        vec![],
+        model,
+    )
+}
+
+/// A3: the channeled caster (AAR shape) — one hit per 0.25 s tick.
+fn archetype_aar() -> Instance {
+    let mut vocab = StatVocab::new();
+    let aether_pct = vocab.intern("offensiveAetherModifier");
+    let aether_min = vocab.intern("offensiveAetherMin");
+    let aether_max = vocab.intern("offensiveAetherMax");
+    let tick = vocab.intern("duration");
+    vocab.intern("characterMana");
+    let mut main = skill(
+        "aar",
+        "Skill_AttackSpellBeam",
+        4,
+        6,
+        1,
+        false,
+        (1..=6)
+            .map(|l| {
+                vec![
+                    (aether_min, 50.0 * l as f32),
+                    (aether_max, 70.0 * l as f32),
+                    (tick, 0.25),
+                    (aether_pct, 5.0 * l as f32),
+                ]
+            })
+            .collect(),
+    );
+    let mod1 = skill(
+        "mod1",
+        "Skill_Modifier",
+        2,
+        2,
+        2,
+        false,
+        pct_rows(2, aether_pct, 10.0),
+    );
+    main.modifiers = vec!["mod1".to_string()];
+    let support: Vec<Skill> = (0..8)
+        .map(|i| {
+            skill(
+                &format!("support{i}"),
+                "Skill_Passive",
+                2,
+                2,
+                1,
+                false,
+                pct_rows(2, aether_pct, 6.0 + i as f32),
+            )
+        })
+        .collect();
+    let mut skills: Vec<Skill> = Vec::new();
+    skills.push(main);
+    skills.push(mod1);
+    skills.extend(support);
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            6,
+            (1..=6)
+                .map(|l| vec![(aether_pct, 3.0 * l as f32)])
+                .collect(),
+        ),
+        skills,
+    };
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items: empty_items(),
+        constellations: HashMap::new(),
+        affinity: HashMap::new(),
+        star_stats: HashMap::new(),
+        devotion_names: HashMap::new(),
+    };
+    instance(
+        "archetype-aar",
+        Family::Archetype,
+        "M5 AAR shape, reduced: channeled, 0.25 s tick",
+        [1, 2],
+        "aar",
+        12,
+        0,
+        55,
+        vec![],
+        model,
+    )
+}
+
+/// A4: the weapon-pool skill with three WPS (renormalization when the total
+/// exceeds 100%: 3 x 50% -> 33.3% each, basic attack fills the rest).
+fn archetype_wps() -> Instance {
+    let mut vocab = StatVocab::new();
+    let fire_pct = vocab.intern("offensiveFireModifier");
+    let fire_min = vocab.intern("offensiveFireMin");
+    let fire_max = vocab.intern("offensiveFireMax");
+    let chance = vocab.intern("skillChanceWeight");
+    vocab.intern("characterMana");
+    let main = skill(
+        "wps_main",
+        "Skill_WeaponPool_Default",
+        4,
+        6,
+        1,
+        false,
+        flat_pct_rows(6, fire_min, fire_max, 20.0, fire_pct, 2.0, None, 0.0),
+    );
+    let wps: Vec<Skill> = (0..3)
+        .map(|i| {
+            skill(
+                &format!("wps{i}"),
+                "Skill_WPAttack_Radius",
+                3,
+                3,
+                1,
+                false,
+                (1..=3)
+                    .map(|l| {
+                        vec![
+                            (fire_min, 40.0 * l as f32),
+                            (fire_max, 60.0 * l as f32),
+                            (fire_pct, 5.0 * l as f32),
+                            (chance, 50.0),
+                        ]
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    let support: Vec<Skill> = (0..6)
+        .map(|i| {
+            skill(
+                &format!("support{i}"),
+                "Skill_Passive",
+                2,
+                2,
+                1,
+                false,
+                pct_rows(2, fire_pct, 6.0 + i as f32),
+            )
+        })
+        .collect();
+    let mut skills: Vec<Skill> = Vec::new();
+    skills.push(main);
+    skills.extend(wps);
+    skills.extend(support);
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            6,
+            (1..=6).map(|l| vec![(fire_pct, 3.0 * l as f32)]).collect(),
+        ),
+        skills,
+    };
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items: empty_items(),
+        constellations: HashMap::new(),
+        affinity: HashMap::new(),
+        star_stats: HashMap::new(),
+        devotion_names: HashMap::new(),
+    };
+    instance(
+        "archetype-wps",
+        Family::Archetype,
+        "M5 WPS shape, reduced: default-attack replacer + 3 x 50% WPS (renormalized)",
+        [1, 2],
+        "wps_main",
+        12,
+        0,
+        55,
+        vec![],
+        model,
+    )
+}
+
+/// A5: the default-attack replacer with two 60% WPS (renormalized to 50/50).
+fn archetype_dar() -> Instance {
+    let mut vocab = StatVocab::new();
+    let fire_pct = vocab.intern("offensiveFireModifier");
+    let fire_min = vocab.intern("offensiveFireMin");
+    let fire_max = vocab.intern("offensiveFireMax");
+    let chance = vocab.intern("skillChanceWeight");
+    vocab.intern("characterMana");
+    let main = skill(
+        "dar",
+        "Skill_WeaponPool_BasicAttack",
+        4,
+        6,
+        1,
+        false,
+        flat_pct_rows(6, fire_min, fire_max, 20.0, fire_pct, 2.0, None, 0.0),
+    );
+    let wps: Vec<Skill> = (0..2)
+        .map(|i| {
+            skill(
+                &format!("wps{i}"),
+                "Skill_WPAttack_Radius",
+                3,
+                3,
+                1,
+                false,
+                (1..=3)
+                    .map(|l| {
+                        vec![
+                            (fire_min, 40.0 * l as f32),
+                            (fire_max, 60.0 * l as f32),
+                            (fire_pct, 5.0 * l as f32),
+                            (chance, 60.0),
+                        ]
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    let support: Vec<Skill> = (0..6)
+        .map(|i| {
+            skill(
+                &format!("support{i}"),
+                "Skill_Passive",
+                2,
+                2,
+                1,
+                false,
+                pct_rows(2, fire_pct, 6.0 + i as f32),
+            )
+        })
+        .collect();
+    let mut skills: Vec<Skill> = Vec::new();
+    skills.push(main);
+    skills.extend(wps);
+    skills.extend(support);
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            6,
+            (1..=6).map(|l| vec![(fire_pct, 3.0 * l as f32)]).collect(),
+        ),
+        skills,
+    };
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items: empty_items(),
+        constellations: HashMap::new(),
+        affinity: HashMap::new(),
+        star_stats: HashMap::new(),
+        devotion_names: HashMap::new(),
+    };
+    instance(
+        "archetype-dar",
+        Family::Archetype,
+        "M5 DAR shape, reduced: default-attack replacer + 2 x 60% WPS (renormalized 50/50)",
+        [1, 2],
+        "dar",
+        12,
+        0,
+        55,
+        vec![],
+        model,
+    )
+}
+
+/// A6: the DoT caster (Devouring Swarm shape) — direct hit plus per-source
+/// DoT that saturates at min(1, rate x duration).
+fn archetype_dot() -> Instance {
+    let mut vocab = StatVocab::new();
+    // Vitality damage uses the "Life" field prefix in the data
+    // (damage::field_name(VITALITY) == "Life").
+    let vit_pct = vocab.intern("offensiveLifeModifier");
+    let vit_min = vocab.intern("offensiveLifeMin");
+    let vit_max = vocab.intern("offensiveLifeMax");
+    let dot_min = vocab.intern("offensiveSlowLifeMin");
+    let dot_max = vocab.intern("offensiveSlowLifeMax");
+    let dot_dur = vocab.intern("offensiveSlowLifeDurationMin");
+    let dot_pct = vocab.intern("offensiveSlowLifeModifier");
+    let cooldown = vocab.intern("skillCooldownTime");
+    vocab.intern("characterMana");
+    let mut main = skill(
+        "swarm",
+        "Skill_AttackProjectile",
+        4,
+        6,
+        1,
+        false,
+        (1..=6)
+            .map(|l| {
+                vec![
+                    (vit_min, 20.0 * l as f32),
+                    (vit_max, 30.0 * l as f32),
+                    (vit_pct, 4.0 * l as f32),
+                    (dot_min, 40.0 * l as f32),
+                    (dot_max, 60.0 * l as f32),
+                    (dot_dur, 2.0),
+                    (dot_pct, 4.0 * l as f32),
+                    (cooldown, 1.0),
+                ]
+            })
+            .collect(),
+    );
+    let mod1 = skill(
+        "mod1",
+        "Skill_Modifier",
+        2,
+        2,
+        2,
+        false,
+        pct_rows(2, vit_pct, 8.0),
+    );
+    main.modifiers = vec!["mod1".to_string()];
+    let support: Vec<Skill> = (0..7)
+        .map(|i| {
+            skill(
+                &format!("support{i}"),
+                "Skill_Passive",
+                2,
+                2,
+                1,
+                false,
+                pct_rows(2, vit_pct, 6.0 + i as f32),
+            )
+        })
+        .collect();
+    let mut skills: Vec<Skill> = Vec::new();
+    skills.push(main);
+    skills.push(mod1);
+    skills.extend(support);
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            6,
+            (1..=6).map(|l| vec![(vit_pct, 3.0 * l as f32)]).collect(),
+        ),
+        skills,
+    };
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items: empty_items(),
+        constellations: HashMap::new(),
+        affinity: HashMap::new(),
+        star_stats: HashMap::new(),
+        devotion_names: HashMap::new(),
+    };
+    instance(
+        "archetype-dot",
+        Family::Archetype,
+        "M5 DoT shape, reduced: direct hit + per-source DoT (saturation)",
+        [1, 2],
+        "swarm",
+        12,
+        0,
+        55,
+        vec![],
+        model,
+    )
+}
+
+/// A7: the pet caster (Briarthorn shape) — a pet-scaling summon whose DPS
+/// comes from the pet attack at the summon level. NOTE: the search's
+/// objective reads only `BuildResult::dps` (pet DPS is reported separately),
+/// so the search cannot see this instance's objective — the measured gap is
+/// the documented finding.
+fn archetype_pet() -> Instance {
+    let mut vocab = StatVocab::new();
+    let phys_pct = vocab.intern("offensivePhysicalModifier");
+    let phys_min = vocab.intern("offensivePhysicalMin");
+    let phys_max = vocab.intern("offensivePhysicalMax");
+    vocab.intern("characterMana");
+    let pet_attack = skill(
+        "pet_attack",
+        "Skill_AttackWeapon",
+        6,
+        6,
+        0,
+        false,
+        flat_pct_rows(6, phys_min, phys_max, 100.0, phys_pct, 10.0, None, 0.0),
+    );
+    let pet_innate = skill(
+        "pet_innate",
+        "Skill_Passive",
+        6,
+        6,
+        0,
+        false,
+        pct_rows(6, phys_pct, 15.0),
+    );
+    let mut main = skill(
+        "thorn",
+        "Skill_TargetedSpawnPet",
+        4,
+        6,
+        1,
+        false,
+        (1..=6).map(|_| vec![]).collect(),
+    );
+    main.pet_spawn = Some(crate::skills::PetSpawn {
+        attack: Box::new(pet_attack),
+        innate: Some(Box::new(pet_innate)),
+        attack_speed_tag: None,
+        pet_type: "Pet".to_string(),
+    });
+    let support: Vec<Skill> = (0..8)
+        .map(|i| {
+            skill(
+                &format!("support{i}"),
+                "Skill_Passive",
+                2,
+                2,
+                1,
+                false,
+                pct_rows(2, phys_pct, 6.0 + i as f32),
+            )
+        })
+        .collect();
+    let mut skills: Vec<Skill> = Vec::new();
+    skills.push(main);
+    skills.extend(support);
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            6,
+            (1..=6).map(|l| vec![(phys_pct, 3.0 * l as f32)]).collect(),
+        ),
+        skills,
+    };
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items: empty_items(),
+        constellations: HashMap::new(),
+        affinity: HashMap::new(),
+        star_stats: HashMap::new(),
+        devotion_names: HashMap::new(),
+    };
+    instance(
+        "archetype-pet",
+        Family::Archetype,
+        "M5 pet shape, reduced: pet-scaling summon (player stats never enter the pet base)",
+        [1, 2],
+        "thorn",
+        12,
+        0,
+        55,
+        vec![],
+        model,
+    )
+}
+
+/// A8: the retaliation RATA caster (Counterstrike shape, RATA path only:
+/// the passive retaliation pools scale with % retaliation bonuses only and
+/// 100% RATA adds them to the main hit).
+fn archetype_retaliation() -> Instance {
+    let mut vocab = StatVocab::new();
+    let phys_pct = vocab.intern("offensivePhysicalModifier");
+    let phys_min = vocab.intern("offensivePhysicalMin");
+    let phys_max = vocab.intern("offensivePhysicalMax");
+    let retal_min = vocab.intern("retaliationPhysicalMin");
+    let retal_max = vocab.intern("retaliationPhysicalMax");
+    let retal_pct = vocab.intern("retaliationPhysicalModifier");
+    let rata = vocab.intern("retaliationDamagePct");
+    vocab.intern("characterMana");
+    let main = skill(
+        "counter",
+        "Skill_OnHitAttackRadius",
+        4,
+        6,
+        1,
+        false,
+        (1..=6)
+            .map(|l| {
+                vec![
+                    (phys_min, 20.0 * l as f32),
+                    (phys_max, 30.0 * l as f32),
+                    (phys_pct, 3.0 * l as f32),
+                    (retal_min, 40.0 * l as f32),
+                    (retal_max, 60.0 * l as f32),
+                    (rata, 100.0),
+                ]
+            })
+            .collect(),
+    );
+    let support: Vec<Skill> = (0..8)
+        .map(|i| {
+            if i % 2 == 0 {
+                skill(
+                    &format!("support{i}"),
+                    "Skill_Passive",
+                    2,
+                    2,
+                    1,
+                    false,
+                    pct_rows(2, phys_pct, 6.0 + i as f32),
+                )
+            } else {
+                skill(
+                    &format!("support{i}"),
+                    "Skill_Passive",
+                    2,
+                    2,
+                    1,
+                    false,
+                    pct_rows(2, retal_pct, 8.0 + i as f32),
+                )
+            }
+        })
+        .collect();
+    let mut skills: Vec<Skill> = Vec::new();
+    skills.push(main);
+    skills.extend(support);
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            6,
+            (1..=6).map(|l| vec![(retal_pct, 5.0 * l as f32)]).collect(),
+        ),
+        skills,
+    };
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items: empty_items(),
+        constellations: HashMap::new(),
+        affinity: HashMap::new(),
+        star_stats: HashMap::new(),
+        devotion_names: HashMap::new(),
+    };
+    instance(
+        "archetype-retaliation",
+        Family::Archetype,
+        "M5 retaliation shape, reduced: RATA path (retaliation pools x % retaliation only)",
+        [1, 2],
+        "counter",
+        12,
+        0,
+        55,
+        vec![],
+        model,
+    )
+}
+
+/// A9: the shapeshift form (Werewolf shape) — the form's granted attack is
+/// the main skill, leveled by the form's points.
+fn archetype_shapeshift() -> Instance {
+    let mut vocab = StatVocab::new();
+    let phys_pct = vocab.intern("offensivePhysicalModifier");
+    let phys_min = vocab.intern("offensivePhysicalMin");
+    let phys_max = vocab.intern("offensivePhysicalMax");
+    let life = vocab.intern("characterLife");
+    vocab.intern("characterMana");
+    let claw = skill(
+        "claw",
+        "Skill_AttackWeapon",
+        0,
+        6,
+        0,
+        false,
+        flat_pct_rows(6, phys_min, phys_max, 40.0, phys_pct, 4.0, None, 0.0),
+    );
+    let form = skill(
+        "werewolf",
+        "Skill_Shapeshift",
+        4,
+        6,
+        1,
+        false,
+        (1..=6)
+            .map(|l| vec![(life, 100.0 * l as f32), (phys_pct, 5.0 * l as f32)])
+            .collect(),
+    );
+    let mut form = form;
+    form.granted_attack = Some("claw".to_string());
+    let support: Vec<Skill> = (0..8)
+        .map(|i| {
+            skill(
+                &format!("support{i}"),
+                "Skill_Passive",
+                2,
+                2,
+                1,
+                false,
+                pct_rows(2, phys_pct, 6.0 + i as f32),
+            )
+        })
+        .collect();
+    let mut skills: Vec<Skill> = Vec::new();
+    skills.push(claw);
+    skills.push(form);
+    skills.extend(support);
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            6,
+            (1..=6).map(|l| vec![(phys_pct, 3.0 * l as f32)]).collect(),
+        ),
+        skills,
+    };
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items: empty_items(),
+        constellations: HashMap::new(),
+        affinity: HashMap::new(),
+        star_stats: HashMap::new(),
+        devotion_names: HashMap::new(),
+    };
+    instance(
+        "archetype-shapeshift",
+        Family::Archetype,
+        "M5 shapeshift shape, reduced: form-granted attack main, leveled by the form",
+        [1, 2],
+        "claw",
+        12,
+        0,
+        55,
+        vec![],
+        model,
+    )
+}
+
+/// The full-scale instance definition (real data, materialized by the CLI):
+/// Demolitionist + Arcanist Grenado under the honest celestial params of the
+/// M8 verification, full level-100 budgets. No known optimum.
+pub fn full_scale_grenado_definition() -> Instance {
+    Instance {
+        name: "full-scale-grenado".to_string(),
+        family: Family::FullScale,
+        description: "real data, full budgets, honest celestial target: time-quality curves only (no known optimum)".to_string(),
+        classes: [2, 5],
+        main_skill: "records/skills/playerclass02/grenado1.dbr".to_string(),
+        level: 100,
+        skill_budget: charsheet::skill_points_total(100),
+        attribute_budget: charsheet::attribute_points_total(100),
+        devotion_budget: crate::devotions::DEVOTION_POINT_BUDGET,
+        gear_slots: crate::items::SLOTS.to_vec(),
+        constraints: {
+            let mut c = BuildConstraints::ascendant();
+            c.difficulty = crate::quality::Difficulty::Ultimate;
+            c.min_resists = [0.0; N_TYPES];
+            c.min_overcap = [0.0; N_TYPES];
+            c.max_overcap = [0.0; N_TYPES];
+            for &t in &charsheet::CONSTRAINT_RESISTS {
+                c.min_resists[t as usize] = 80.0;
+                c.min_overcap[t as usize] = 30.0;
+                c.max_overcap[t as usize] = 90.0;
+            }
+            c.min_life = 15_000.0;
+            c.min_da = 2_800.0;
+            c.min_armor = 1_800.0;
+            c.min_absorption = 0.0;
+            c.actives_range = Some((1, 3));
+            c
+        },
+        target: TargetProfile {
+            resists: [60.0; N_TYPES],
+            da: 3_000.0,
+            armor: 4_000.0,
+            absorption: 100.0,
+            freeze_eligible: false,
+            pack_size: 1.0,
+            pack_radius: 6.0,
+        },
+        synthetic: None,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Exhaustive solver
+// ---------------------------------------------------------------------------
+
+/// The exhaustive optimum of an instance: the best rank, the achieving
+/// build, and the solver's own bookkeeping.
+#[derive(Debug, Clone)]
+pub struct ExhaustiveResult {
+    pub rank: (u8, f32, f32, f32),
+    /// The instance score (main DPS + pet DPS) of the optimum build.
+    pub score: f32,
+    /// `BuildResult::dps` of the optimum build (the search-visible part).
+    pub dps: f32,
+    pub build: Build,
+    /// Candidates enumerated (legal and illegal).
+    pub space: u64,
+    /// Candidates that satisfied the instance's legality rules and were
+    /// evaluated exactly.
+    pub evals: u64,
+    /// Evaluated candidates whose constraint report was feasible.
+    pub feasible: u64,
+    pub elapsed: Duration,
+}
+
+/// A packed skill allocation: mastery[0] plus (skill index, level) pairs.
+/// The second mastery bar is always 0 (the instance shapes use one mastery).
+#[derive(Clone)]
+struct SkillAlloc {
+    mastery: u16,
+    points: Vec<(u8, u8)>,
+}
+
+/// A packed devotion layout: constellation indices.
+type DevotionAlloc = Vec<u8>;
+
+/// A packed gear combination: (slot, item path) per instance gear slot.
+type GearAlloc = Vec<(Slot, String)>;
+
+/// The solver's candidate ordering: feasibility flag, then the instance
+/// score, then the search-visible dps, then the enumeration ordinal (ties in
+/// value resolve to the first candidate in enumeration order).
+#[derive(Clone, Debug, PartialEq)]
+struct CandidateKey {
+    flag: u8,
+    score: f32,
+    dps: f32,
+    ordinal: u64,
+}
+
+fn better_key(a: &CandidateKey, b: &CandidateKey) -> bool {
+    (a.flag, a.score, a.dps)
+        .partial_cmp(&(b.flag, b.score, b.dps))
+        .map(|o| {
+            o == std::cmp::Ordering::Greater
+                || o == std::cmp::Ordering::Equal && a.ordinal < b.ordinal
+        })
+        .unwrap_or(false)
+}
+
+/// Solve an instance exhaustively: enumerate every (skills x attributes x
+/// gear x devotions) candidate and evaluate it exactly. `threads` splits the
+/// candidate space into worker chunks; the winner is deterministic in the
+/// enumeration order regardless of the thread count.
+pub fn solve_exhaustive(inst: &Instance, threads: usize) -> ExhaustiveResult {
+    assert!(
+        inst.synthetic.is_some(),
+        "full-scale instances have no known optimum"
+    );
+    let start = Instant::now();
+    let ev = inst.evaluator();
+    let (allocs, skill_paths) = enumerate_skill_allocations(inst);
+    let attrs_list = enumerate_attributes(inst.attribute_budget);
+    let gear_list = enumerate_gear(inst);
+    let (layouts, devotion_paths) = enumerate_devotion_layouts(inst);
+
+    // Chunk the skill list for parallelism; the worker units are the outer
+    // product (attrs x layouts x gear x skill chunks) in that order, so the
+    // unit index decomposes deterministically into the global enumeration
+    // position.
+    let skill_chunk = (allocs.len() / (threads * 4)).clamp(1, 4096);
+    let chunks: Vec<Vec<SkillAlloc>> = allocs.chunks(skill_chunk).map(|c| c.to_vec()).collect();
+    let mut chunk_offsets = Vec::with_capacity(chunks.len());
+    let mut acc = 0usize;
+    for c in &chunks {
+        chunk_offsets.push(acc);
+        acc += c.len();
+    }
+    let total_units = attrs_list.len() * layouts.len() * gear_list.len() * chunks.len();
+    let space =
+        acc as u64 * attrs_list.len() as u64 * gear_list.len() as u64 * layouts.len() as u64;
+
+    let outcomes: Vec<(CandidateKey, Build, u64, u64)> = (0..total_units)
+        .into_par_iter()
+        .map(|ord| {
+            // Decompose the unit ordinal: chunk fastest, then gear, then
+            // layout, then attrs (matching the global enumeration order).
+            let mut x = ord;
+            let ck = x % chunks.len();
+            x /= chunks.len();
+            let g = x % gear_list.len();
+            x /= gear_list.len();
+            let l = x % layouts.len();
+            x /= layouts.len();
+            let a = x;
+            let attrs = attrs_list[a];
+            let gear = &gear_list[g];
+            let layout = &layouts[l];
+            let chunk = &chunks[ck];
+            // The candidate's position in the global enumeration order
+            // (attrs -> layouts -> gear -> skills), for deterministic
+            // tie-breaking across worker units.
+            let base_ord = (((a as u64 * layouts.len() as u64 + l as u64)
+                * gear_list.len() as u64
+                + g as u64)
+                * allocs.len() as u64)
+                + chunk_offsets[ck] as u64;
+            let mut build = Build {
+                level: inst.level,
+                classes: inst.classes,
+                mastery: [0, 0],
+                attributes: [0, 0, 0],
+                skills: SkillPoints {
+                    points: HashMap::new(),
+                },
+                devotions: Default::default(),
+                gear: Default::default(),
+                main_skill: Some(inst.main_skill.clone()),
+            };
+            let mut local: Option<CandidateKey> = None;
+            let mut local_build: Option<Build> = None;
+            let mut unit_evals = 0u64;
+            let mut unit_feasible = 0u64;
+            for (si, alloc) in chunk.iter().enumerate() {
+                if let Some((flag, score, dps)) = evaluate_candidate(
+                    &ev,
+                    inst,
+                    &skill_paths,
+                    alloc,
+                    attrs,
+                    gear,
+                    layout,
+                    &devotion_paths,
+                    &mut build,
+                ) {
+                    unit_evals += 1;
+                    if flag == 1 {
+                        unit_feasible += 1;
+                    }
+                    let key = CandidateKey {
+                        flag,
+                        score,
+                        dps,
+                        ordinal: base_ord + si as u64,
+                    };
+                    if local
+                        .as_ref()
+                        .is_none_or(|k: &CandidateKey| better_key(&key, k))
+                    {
+                        local = Some(key);
+                        local_build = Some(build.clone());
+                    }
+                }
+            }
+            (
+                local.unwrap_or(CandidateKey {
+                    flag: 0,
+                    score: -1.0,
+                    dps: 0.0,
+                    ordinal: u64::MAX,
+                }),
+                local_build.unwrap_or_default(),
+                unit_evals,
+                unit_feasible,
+            )
+        })
+        .collect();
+
+    let mut evals = 0u64;
+    let mut feasible = 0u64;
+    let mut best: Option<CandidateKey> = None;
+    let mut best_build: Option<Build> = None;
+    for (key, build, unit_evals, unit_feasible) in outcomes {
+        evals += unit_evals;
+        feasible += unit_feasible;
+        if best.as_ref().is_none_or(|k| better_key(&key, k)) {
+            best = Some(key);
+            best_build = Some(build);
+        }
+    }
+    let key = best.unwrap_or(CandidateKey {
+        flag: 0,
+        score: 0.0,
+        dps: 0.0,
+        ordinal: 0,
+    });
+    ExhaustiveResult {
+        rank: (key.flag, key.score, 0.0, key.dps),
+        score: key.score,
+        dps: key.dps,
+        build: best_build.unwrap_or_default(),
+        space,
+        evals,
+        feasible,
+        elapsed: start.elapsed(),
+    }
+}
+
+/// Every legal allocation of `budget` (or fewer) points over the mastery bar
+/// and the tree's skills, respecting mastery requirements. Skills are in the
+/// allocator's table order (tree order, sorted by path).
+fn enumerate_skill_allocations(inst: &Instance) -> (Vec<SkillAlloc>, Vec<String>) {
+    let m = inst.synthetic.as_ref().expect("synthetic instance");
+    let tree = m
+        .trees
+        .iter()
+        .find(|t| t.id == inst.classes[0])
+        .expect("class tree");
+    let mut skills: Vec<&Skill> = tree.skills.iter().collect();
+    skills.sort_by(|a, b| a.path.cmp(&b.path));
+    let paths: Vec<String> = skills.iter().map(|s| s.path.clone()).collect();
+    let cap = tree.mastery.max_level.min(50) as u16;
+    let budget = inst.skill_budget;
+    let mut out: Vec<SkillAlloc> = Vec::new();
+    let mut points = vec![0u8; skills.len()];
+    fn rec(
+        skills: &[&Skill],
+        points: &mut [u8],
+        idx: usize,
+        remaining: u32,
+        mastery: u16,
+        out: &mut Vec<SkillAlloc>,
+    ) {
+        if idx == skills.len() {
+            out.push(SkillAlloc {
+                mastery,
+                points: points
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &p)| if p > 0 { Some((i as u8, p)) } else { None })
+                    .collect(),
+            });
+            return;
+        }
+        let s = skills[idx];
+        let req = u16::from(s.mastery_req);
+        let max_pts = if mastery >= req { s.max_level } else { 0 };
+        for p in 0..=max_pts.min(remaining as u8) {
+            points[idx] = p;
+            rec(
+                skills,
+                points,
+                idx + 1,
+                remaining - u32::from(p),
+                mastery,
+                out,
+            );
+        }
+        points[idx] = 0;
+    }
+    for m0 in 0..=cap {
+        rec(
+            &skills,
+            &mut points,
+            0,
+            budget - u32::from(m0),
+            m0,
+            &mut out,
+        );
+    }
+    (out, paths)
+}
+
+/// Every attribute distribution spending exactly `budget` points.
+fn enumerate_attributes(budget: u32) -> Vec<[u16; 3]> {
+    let mut out = Vec::new();
+    for p in 0..=budget {
+        for c in 0..=(budget - p) {
+            let s = budget - p - c;
+            out.push([p as u16, c as u16, s as u16]);
+        }
+    }
+    out
+}
+
+/// Every legal devotion layout (affinity chains + budget), as constellation
+/// indices into the instance's sorted constellation list.
+fn enumerate_devotion_layouts(inst: &Instance) -> (Vec<DevotionAlloc>, Vec<String>) {
+    let rules = devotion_rules(inst);
+    let mut paths: Vec<String> = rules.constellations.keys().cloned().collect();
+    paths.sort();
+    let n = paths.len();
+    let mut out = Vec::new();
+    for mask in 0u32..(1u32 << n) {
+        let layout: Vec<String> = (0..n)
+            .filter(|&i| mask & (1 << i) != 0)
+            .map(|i| paths[i].clone())
+            .collect();
+        if rules.legal(&layout) {
+            out.push(
+                (0..n)
+                    .filter(|&i| mask & (1 << i) != 0)
+                    .map(|i| i as u8)
+                    .collect(),
+            );
+        }
+    }
+    (out, paths)
+}
+
+/// Every gear combination over the instance's candidate slots.
+fn enumerate_gear(inst: &Instance) -> Vec<GearAlloc> {
+    let m = inst.synthetic.as_ref().expect("synthetic instance");
+    let mut per_slot: Vec<(Slot, Vec<String>)> = Vec::new();
+    for &slot in &inst.gear_slots {
+        let candidates: Vec<String> = m.items.by_slot[crate::items::slot_index(slot)]
+            .iter()
+            .map(|&id| m.items.items[id as usize].path.clone())
+            .collect();
+        per_slot.push((slot, candidates));
+    }
+    let mut out = Vec::new();
+    let mut counters = vec![0usize; per_slot.len()];
+    loop {
+        let combo: Vec<(Slot, String)> = per_slot
+            .iter()
+            .zip(counters.iter())
+            .map(|((slot, cands), &c)| (*slot, cands[c].clone()))
+            .collect();
+        out.push(combo);
+        let mut i = 0;
+        loop {
+            if i == per_slot.len() {
+                return out;
+            }
+            counters[i] += 1;
+            if counters[i] < per_slot[i].1.len() {
+                break;
+            }
+            counters[i] = 0;
+            i += 1;
+        }
+    }
+}
+
+/// Assemble a candidate build and evaluate it exactly. Returns the solver
+/// ordering triple (feasibility flag, instance score, search-visible dps);
+/// illegal candidates (exclusive rule, actives range, gear requirements) are
+/// skipped before evaluation.
+#[allow(clippy::too_many_arguments)]
+fn evaluate_candidate(
+    ev: &Evaluator,
+    inst: &Instance,
+    skill_paths: &[String],
+    alloc: &SkillAlloc,
+    attrs: [u16; 3],
+    gear: &GearAlloc,
+    layout: &DevotionAlloc,
+    devotion_paths: &[String],
+    build: &mut Build,
+) -> Option<(u8, f32, f32)> {
+    let m = inst.synthetic.as_ref().expect("synthetic instance");
+    let tree = m
+        .trees
+        .iter()
+        .find(|t| t.id == inst.classes[0])
+        .expect("class tree");
+    build.mastery = [alloc.mastery, 0];
+    build.attributes = attrs;
+    build.skills.points.clear();
+    for &(i, p) in &alloc.points {
+        build
+            .skills
+            .points
+            .insert(skill_paths[i as usize].clone(), p);
+    }
+    // The one-exclusive rule: at most one exclusive skill may hold points.
+    let mut exclusives = 0u8;
+    for &(si, p) in &alloc.points {
+        if p > 0
+            && tree
+                .skills
+                .iter()
+                .any(|sk| sk.path == skill_paths[si as usize] && sk.exclusive)
+        {
+            exclusives += 1;
+        }
+    }
+    if exclusives > 1 {
+        return None;
+    }
+    if let Some((lo, hi)) = inst.constraints.actives_range {
+        let actives = alloc
+            .points
+            .iter()
+            .filter(|(_, p)| *p > 0)
+            .filter(|(i, _)| {
+                tree.skills.iter().any(|sk| {
+                    sk.path == skill_paths[*i as usize]
+                        && crate::skills::is_active_skill(&sk.type_name)
+                })
+            })
+            .count() as u16;
+        if actives < lo || actives > hi {
+            return None;
+        }
+    }
+    build.gear.items.clear();
+    for (slot, path) in gear {
+        build.gear.items.insert(*slot, path.clone());
+    }
+    build.devotions.constellations.clear();
+    for &ci in layout {
+        build
+            .devotions
+            .constellations
+            .push(devotion_paths[ci as usize].clone());
+    }
+    // Legality mirror of the search's attribute pass: gear requirements are
+    // checked against the fully folded base (character + gear + sets +
+    // skills + devotions) at the candidate's own attributes.
+    let cfg = CharConfig::from_allocations(inst.level, attrs, build.mastery);
+    let mut base = vec![0.0; ev.vocab.len()];
+    charsheet::fold_character(&mut base, ev.vocab, &cfg);
+    ev.fold_gear(&mut base, build);
+    ev.fold_sets(&mut base, build);
+    ev.fold_skills_scoped(&mut base, build);
+    ev.fold_devotions(&mut base, build);
+    if !gear_requirements_met(ev, build, &base, inst.level) {
+        return None;
+    }
+    let result = ev.evaluate_target(build, Some(&inst.main_skill), &inst.target, &cfg);
+    let rank = rank_build(
+        &Objective::Dps,
+        &Baseline::default(),
+        &inst.constraints,
+        &result,
+    );
+    Some((rank.0, inst.score(&result), result.dps))
+}
+
+// ---------------------------------------------------------------------------
+// Harness metrics
+// ---------------------------------------------------------------------------
+
+/// One (timeout, seed) search run's measured outcome.
+pub struct SeedRun {
+    pub timeout: u64,
+    pub seed: u64,
+    /// The instance score of the run's best build, re-evaluated in-space
+    /// (mastery clamped to the instance caps).
+    pub best_score: f32,
+    /// The search-visible dps of the run's best build.
+    pub best_dps: f32,
+    /// Whether the run's best build is constraint-feasible.
+    pub feasible: bool,
+    pub evals: u64,
+    pub elapsed: Duration,
+    pub first_feasible: Option<Duration>,
+    pub cache_hits: u64,
+}
+
+/// The aggregated metrics of one instance (the review's eight).
+pub struct BenchReport {
+    pub instance: String,
+    pub optimum: Option<ExhaustiveResult>,
+    /// Per timeout: best score over seeds, variance stats, evals/sec.
+    pub timepoints: Vec<TimePoint>,
+    /// Minimum over runs of the first feasible-solution time.
+    pub first_feasible: Option<Duration>,
+    /// Fraction of runs whose best build is constraint-feasible.
+    pub feasibility_rate: f32,
+    /// Unique nondominated solutions across all runs' top builds (Pareto on
+    /// dps/life/da/armor among feasible builds).
+    pub nondominated: usize,
+    pub total_evals: u64,
+    pub total_elapsed: Duration,
+    /// M12 counter: 0 until the incremental-evaluation cache lands.
+    pub cache_hits: u64,
+}
+
+pub struct TimePoint {
+    pub timeout: u64,
+    pub best: f32,
+    pub mean: f32,
+    pub stddev: f32,
+    pub min: f32,
+    pub max: f32,
+    pub evals_per_sec: f32,
+    /// (optimum - best) / optimum where an optimum is known.
+    pub gap: Option<f32>,
+}
+
+fn run_one(
+    inst: &Instance,
+    timeout: Duration,
+    seed: u64,
+) -> (SeedRun, Vec<(Build, crate::build::BuildResult)>) {
+    let items = &inst.synthetic.as_ref().expect("synthetic instance").items;
+    let cfg = inst.search_config(timeout, seed);
+    // The search's gear beam is itself rayon-parallel. The harness runs many
+    // searches concurrently; without scoping, each search would fan out over
+    // the whole machine and the wall-clock deadline would make the completed
+    // restart count (and with it the per-seed result) depend on run-to-run
+    // scheduling. A one-thread pool per search gives every concurrent search
+    // a stable full core, so the 30-seed variance reproduces across runs.
+    let mut engine = SearchEngine::new(inst.evaluator(), cfg);
+    let outcome = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .expect("search pool")
+        .install(|| engine.run(items));
+    // Re-evaluate the reported builds in-space (mastery clamped to the
+    // instance's caps) so the measured builds are provably inside the
+    // instance's space.
+    let ev = inst.evaluator();
+    let mut measured: Vec<(Build, crate::build::BuildResult)> = Vec::new();
+    let mut best_score = f32::NEG_INFINITY;
+    let mut best_dps = 0.0f32;
+    let mut feasible = false;
+    for (_, build, _) in &outcome.builds {
+        let mut b = build.clone();
+        inst.clamp_to_space(&mut b);
+        let cfg = CharConfig::from_allocations(inst.level, b.attributes, b.mastery);
+        let result = ev.evaluate_target(&b, Some(&inst.main_skill), &inst.target, &cfg);
+        let score = inst.score(&result);
+        let report = inst.constraints.evaluate(&result);
+        let is_new = !measured
+            .iter()
+            .any(|(m, _)| crate::search::builds_equal(m, &b));
+        if is_new {
+            measured.push((b, result.clone()));
+        }
+        if score > best_score || (score == best_score && !feasible && report.feasible) {
+            best_score = score;
+            best_dps = result.dps;
+            feasible = report.feasible;
+        }
+    }
+    let run = SeedRun {
+        timeout: timeout.as_secs(),
+        seed,
+        best_score,
+        best_dps,
+        feasible,
+        evals: outcome.evals,
+        elapsed: outcome.elapsed,
+        first_feasible: outcome.first_feasible,
+        cache_hits: outcome.cache_hits,
+    };
+    (run, measured)
+}
+
+/// Run the search pipeline on an instance over the time-quality curve
+/// {1, 10, max} x seeds, in parallel. `optimum` carries the exhaustive
+/// result when one is known (restricted + archetype instances).
+pub fn run_bench(
+    inst: &Instance,
+    timeouts: &[u64],
+    seed_count: usize,
+    _threads: usize,
+    optimum: Option<ExhaustiveResult>,
+) -> BenchReport {
+    let mut jobs: Vec<(u64, u64)> = Vec::new();
+    for &t in timeouts {
+        for s in 0..seed_count {
+            jobs.push((t, s as u64));
+        }
+    }
+    let results: Vec<(SeedRun, Vec<(Build, crate::build::BuildResult)>)> = jobs
+        .into_par_iter()
+        .with_min_len(1)
+        .map(|(t, s)| run_one(inst, Duration::from_secs(t), s))
+        .collect();
+
+    let mut all_builds: Vec<(Build, crate::build::BuildResult)> = Vec::new();
+    let mut runs: Vec<SeedRun> = Vec::new();
+    for (run, builds) in results {
+        all_builds.extend(builds);
+        runs.push(run);
+    }
+    aggregate_report(
+        inst.name.clone(),
+        runs,
+        all_builds,
+        optimum,
+        &inst.constraints,
+    )
+}
+
+/// The same aggregation for a real-data instance (full-scale): `inst` is the
+/// definition, the evaluator/items come from the loaded game data, and the
+/// score is the main-skill dps.
+pub fn run_bench_full(
+    inst: &Instance,
+    ev: Evaluator<'_>,
+    items: &ItemDb,
+    timeouts: &[u64],
+    seed_count: usize,
+    _threads: usize,
+) -> BenchReport {
+    let jobs: Vec<(u64, u64)> = timeouts
+        .iter()
+        .flat_map(|&t| (0..seed_count).map(move |s| (t, s as u64)))
+        .collect();
+    let results: Vec<(SeedRun, Vec<(Build, crate::build::BuildResult)>)> = jobs
+        .into_par_iter()
+        .with_min_len(1)
+        .map(|(t, s)| {
+            let mut ev2 = Evaluator {
+                trees: ev.trees,
+                items: ev.items,
+                vocab: ev.vocab,
+                constellations: ev.constellations,
+                star_stats: ev.star_stats,
+                affinity: ev.affinity,
+                devotion_names: ev.devotion_names,
+                sets: ev.sets,
+                skill_index: Default::default(),
+                item_sets: Default::default(),
+                refs: Default::default(),
+                sheet_refs: charsheet::sheet_refs(ev.vocab),
+                roll_mode: ev.roll_mode,
+            };
+            ev2.build_index();
+            let cfg = inst.search_config(Duration::from_secs(t), s);
+            let mut engine = SearchEngine::new(ev2, cfg);
+            let outcome = rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .expect("search pool")
+                .install(|| engine.run(items));
+            let mut measured = Vec::new();
+            let mut best_score = f32::NEG_INFINITY;
+            let mut best_dps = 0.0f32;
+            let mut feasible = false;
+            for (_, build, _) in &outcome.builds {
+                let cfg2 =
+                    CharConfig::from_allocations(inst.level, build.attributes, build.mastery);
+                let result = ev.evaluate_target(build, Some(&inst.main_skill), &inst.target, &cfg2);
+                let report = inst.constraints.evaluate(&result);
+                if !measured
+                    .iter()
+                    .any(|(m, _)| crate::search::builds_equal(m, build))
+                {
+                    measured.push((build.clone(), result.clone()));
+                }
+                if result.dps > best_score
+                    || (result.dps == best_score && !feasible && report.feasible)
+                {
+                    best_score = result.dps;
+                    best_dps = result.dps;
+                    feasible = report.feasible;
+                }
+            }
+            (
+                SeedRun {
+                    timeout: t,
+                    seed: s,
+                    best_score,
+                    best_dps,
+                    feasible,
+                    evals: outcome.evals,
+                    elapsed: outcome.elapsed,
+                    first_feasible: outcome.first_feasible,
+                    cache_hits: outcome.cache_hits,
+                },
+                measured,
+            )
+        })
+        .collect();
+    let mut all_builds = Vec::new();
+    let mut runs = Vec::new();
+    for (run, builds) in results {
+        all_builds.extend(builds);
+        runs.push(run);
+    }
+    aggregate_report(inst.name.clone(), runs, all_builds, None, &inst.constraints)
+}
+
+fn aggregate_report(
+    instance: String,
+    runs: Vec<SeedRun>,
+    all_builds: Vec<(Build, crate::build::BuildResult)>,
+    optimum: Option<ExhaustiveResult>,
+    constraints: &BuildConstraints,
+) -> BenchReport {
+    let mut timeouts: Vec<u64> = runs.iter().map(|r| r.timeout).collect();
+    timeouts.sort_unstable();
+    timeouts.dedup();
+    let mut timepoints = Vec::new();
+    for &t in &timeouts {
+        let at: Vec<&SeedRun> = runs.iter().filter(|r| r.timeout == t).collect();
+        let best = at
+            .iter()
+            .map(|r| r.best_score)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let mean = at.iter().map(|r| r.best_score).sum::<f32>() / at.len() as f32;
+        let variance = at
+            .iter()
+            .map(|r| (r.best_score - mean).powi(2))
+            .sum::<f32>()
+            / at.len() as f32;
+        let min = at
+            .iter()
+            .map(|r| r.best_score)
+            .fold(f32::INFINITY, f32::min);
+        let max = at
+            .iter()
+            .map(|r| r.best_score)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let evals: u64 = at.iter().map(|r| r.evals).sum();
+        let elapsed: Duration = at.iter().map(|r| r.elapsed).sum();
+        let gap = optimum.as_ref().map(|o| {
+            let base = o.score.max(1e-9);
+            (base - best) / base
+        });
+        timepoints.push(TimePoint {
+            timeout: t,
+            best,
+            mean,
+            stddev: variance.sqrt(),
+            min,
+            max,
+            evals_per_sec: evals as f32 / elapsed.as_secs_f32().max(1e-9),
+            gap,
+        });
+    }
+    let first_feasible = runs.iter().filter_map(|r| r.first_feasible).min();
+    let feasible_runs = runs.iter().filter(|r| r.feasible).count();
+    let nondominated = nondominated_count(&all_builds, constraints);
+    BenchReport {
+        instance,
+        optimum,
+        timepoints,
+        first_feasible,
+        feasibility_rate: feasible_runs as f32 / runs.len().max(1) as f32,
+        nondominated,
+        total_evals: runs.iter().map(|r| r.evals).sum(),
+        total_elapsed: runs.iter().map(|r| r.elapsed).sum(),
+        cache_hits: runs.iter().map(|r| r.cache_hits).sum(),
+    }
+}
+
+/// Count the unique nondominated solutions among the reported builds (the
+/// top-N per run, already distinct within a run): a feasible build dominates
+/// another when it is >= on dps, life, da, and armor with at least one
+/// strict inequality; infeasible builds are excluded (the lexicographic rank
+/// treats them as dominated by any feasible build).
+fn nondominated_count(
+    builds: &[(Build, crate::build::BuildResult)],
+    constraints: &BuildConstraints,
+) -> usize {
+    let mut unique: Vec<&(Build, crate::build::BuildResult)> = Vec::new();
+    for b in builds {
+        if !unique
+            .iter()
+            .any(|u| crate::search::builds_equal(&u.0, &b.0))
+        {
+            unique.push(b);
+        }
+    }
+    let feasible: Vec<&(Build, crate::build::BuildResult)> = unique
+        .iter()
+        .filter(|(_, r)| constraints.evaluate(r).feasible)
+        .copied()
+        .collect();
+    let dominates = |a: &&(Build, crate::build::BuildResult),
+                     b: &&(Build, crate::build::BuildResult)| {
+        let ar = &a.1;
+        let br = &b.1;
+        ar.dps >= br.dps
+            && ar.sheet.life >= br.sheet.life
+            && ar.sheet.da >= br.sheet.da
+            && ar.sheet.armor >= br.sheet.armor
+            && (ar.dps > br.dps
+                || ar.sheet.life > br.sheet.life
+                || ar.sheet.da > br.sheet.da
+                || ar.sheet.armor > br.sheet.armor)
+    };
+    let mut count = 0;
+    for i in 0..feasible.len() {
+        let dominated =
+            (0..feasible.len()).any(|j| j != i && dominates(&feasible[j], &feasible[i]));
+        if !dominated {
+            count += 1;
+        }
+    }
+    count
+}
+
+// ---------------------------------------------------------------------------
+// Optima fixture table
+// ---------------------------------------------------------------------------
+
+/// One stored optimum (fixture table row).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OptimumEntry {
+    pub name: String,
+    pub family: String,
+    /// The instance score (main DPS + pet DPS) of the exhaustive optimum.
+    pub score: f32,
+    /// The search-visible dps of the optimum build.
+    pub dps: f32,
+    /// Feasibility flag of the optimum rank.
+    pub flag: u8,
+    pub evals: u64,
+    pub space: u64,
+    pub feasible: u64,
+    /// Solver wall-clock time, milliseconds.
+    pub elapsed_ms: u64,
+}
+
+/// The fixture table: the optima of every known-optimum instance plus the
+/// model fingerprint they were computed under.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OptimaTable {
+    pub fingerprint: String,
+    pub generated: String,
+    pub instances: Vec<OptimumEntry>,
+}
+
+/// The fixture table path: <repo>/fixtures/bench/optima.json (resolved from
+/// the crate manifest so tests and the CLI agree).
+pub fn default_table_path() -> PathBuf {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    root.join("..")
+        .join("..")
+        .join("fixtures")
+        .join("bench")
+        .join("optima.json")
+}
+
+pub fn load_table(path: &Path) -> anyhow::Result<OptimaTable> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| anyhow::anyhow!("cannot read optima table {}: {e}", path.display()))?;
+    let table: OptimaTable = serde_json::from_str(&text)
+        .map_err(|e| anyhow::anyhow!("cannot parse optima table {}: {e}", path.display()))?;
+    Ok(table)
+}
+
+pub fn save_table(table: &OptimaTable, path: &Path) -> anyhow::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let text = serde_json::to_string_pretty(table)?;
+    std::fs::write(path, text)?;
+    Ok(())
+}
+
+/// The table's entry for an instance, if present and computed under the
+/// current model fingerprint.
+pub fn table_entry<'a>(table: &'a OptimaTable, name: &str) -> Option<&'a OptimumEntry> {
+    if table.fingerprint != BENCH_FINGERPRINT {
+        return None;
+    }
+    table.instances.iter().find(|e| e.name == name)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The default scoping knobs must leave the level-100 behavior untouched.
+    #[test]
+    fn search_scoping_defaults_are_off() {
+        let cfg = SearchConfig::default();
+        assert!(cfg.skill_budget.is_none());
+        assert!(cfg.attribute_budget.is_none());
+        assert!(cfg.devotion_budget.is_none());
+        let vocab = StatVocab::new();
+        let trees = vec![empty_tree(1)];
+        let db = empty_items();
+        let sets = HashMap::new();
+        let mut ev = Evaluator {
+            trees: &trees,
+            items: &db,
+            vocab: &vocab,
+            constellations: &HashMap::new(),
+            star_stats: &HashMap::new(),
+            affinity: &HashMap::new(),
+            devotion_names: &HashMap::new(),
+            sets: &sets,
+            skill_index: Default::default(),
+            item_sets: Default::default(),
+            refs: Default::default(),
+            sheet_refs: charsheet::sheet_refs(&vocab),
+            roll_mode: crate::rolls::RollMode::Nominal,
+        };
+        ev.build_index();
+        let constraints = loose_constraints();
+        let a = crate::allocator::AttributeAllocator::new(
+            &ev,
+            &constraints,
+            Objective::Dps,
+            Baseline::default(),
+            bare_target(),
+            None,
+            100,
+        );
+        assert!(a.budget.is_none());
+    }
+
+    /// The library is deterministic and complete: 8 restricted + 9
+    /// archetype instances with known optima.
+    #[test]
+    fn library_has_expected_shape() {
+        let lib = library();
+        let restricted: Vec<&Instance> = lib
+            .iter()
+            .filter(|i| i.family == Family::Restricted)
+            .collect();
+        let archetype: Vec<&Instance> = lib
+            .iter()
+            .filter(|i| i.family == Family::Archetype)
+            .collect();
+        assert_eq!(restricted.len(), 8, "eight restricted instances");
+        assert_eq!(archetype.len(), 9, "nine archetype instances");
+        for inst in lib.iter().filter(|i| i.synthetic.is_some()) {
+            assert!(
+                inst.main_skill.contains("main")
+                    || inst.main_skill.contains("_")
+                    || [
+                        "grenado", "panetti", "aar", "wps", "dar", "swarm", "thorn", "counter",
+                        "claw"
+                    ]
+                    .iter()
+                    .any(|k| inst.main_skill.contains(k)),
+                "main skill of {}",
+                inst.name
+            );
+        }
+        // Determinism: building twice gives identical spaces.
+        let lib2 = library();
+        for (a, b) in lib.iter().zip(lib2.iter()) {
+            assert_eq!(a.name, b.name);
+            assert_eq!(a.skill_budget, b.skill_budget);
+            let (al, _) = enumerate_skill_allocations(a);
+            let (bl, _) = enumerate_skill_allocations(b);
+            assert_eq!(al.len(), bl.len(), "{} allocation count", a.name);
+        }
+    }
+
+    /// The exhaustive solver is deterministic across runs and thread counts
+    /// (ties resolve to the first candidate in enumeration order).
+    #[test]
+    fn exhaustive_solver_is_deterministic() {
+        let lib = library();
+        let r8 = lib
+            .iter()
+            .find(|i| i.name == "restricted-r8-requirements")
+            .unwrap();
+        let a = solve_exhaustive(r8, 1);
+        let b = solve_exhaustive(r8, 4);
+        assert_eq!(a.score, b.score);
+        assert_eq!(a.evals, b.evals);
+        assert!(a.score > 0.0, "r8 optimum must be positive: {}", a.score);
+        assert!(a.space > 0);
+        assert!(a.evals > 0 && a.evals <= a.space);
+    }
+
+    /// Smoke: the search pipeline runs on a synthetic instance and returns
+    /// feasible builds within the instance's space.
+    #[test]
+    fn search_runs_on_synthetic_instance() {
+        let lib = library();
+        let r1 = lib
+            .iter()
+            .find(|i| i.name == "restricted-r1-skills")
+            .unwrap();
+        let (run, builds) = run_one(r1, Duration::from_secs(5), 42);
+        assert!(run.best_score > 0.0, "search found a positive score");
+        assert!(
+            run.feasible,
+            "loose constraints: the best build is feasible"
+        );
+        assert!(run.evals > 0);
+        let _ = builds;
+    }
+
+    /// The solver's optimum on the small R8 instance must be reachable by
+    /// the search (both spaces are identical; the skill allocator is exact
+    /// at budget 3 and the attribute phase enumerates all 6 distributions).
+    #[test]
+    fn search_reaches_optimum_on_small_requirements_instance() {
+        let lib = library();
+        let r8 = lib
+            .iter()
+            .find(|i| i.name == "restricted-r8-requirements")
+            .unwrap();
+        let opt = solve_exhaustive(r8, 8);
+        let (run, _) = run_one(r8, Duration::from_secs(20), 42);
+        let gap = (opt.score - run.best_score).abs() / opt.score.max(1e-9);
+        assert!(
+            gap < 0.01,
+            "search must reach the R8 optimum: opt {} vs search {}",
+            opt.score,
+            run.best_score
+        );
+    }
+
+    /// The M9 regression guard: pins best-objective-at-60s per instance.
+    /// The floor is 90% of the exhaustive optimum — the search converges to
+    /// the optimum well inside 60 s on every instance (observed at 1-10 s),
+    /// so a 10% margin is tight enough to catch a search/evaluator
+    /// regression yet loose enough to never flake on a slower machine. The
+    /// pet instance is the documented exception: the search's objective
+    /// cannot see pet DPS, so its 60 s best is exactly 0 (the gap finding),
+    /// and its floor is pinned at 0.
+    #[test]
+    fn bench_floors_at_60s() {
+        let path = default_table_path();
+        let table = load_table(&path).expect("fixtures/bench/optima.json must exist");
+        let lib = library();
+        let _threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4);
+        let jobs: Vec<(String, f32)> = lib
+            .iter()
+            .filter(|i| i.synthetic.is_some())
+            .map(|i| {
+                let entry = table_entry(&table, &i.name).expect("table entry");
+                let floor = if i.name == "archetype-pet" {
+                    0.0
+                } else {
+                    entry.score * 0.9
+                };
+                (i.name.clone(), floor)
+            })
+            .collect();
+        let results: Vec<(String, f32, f32)> = jobs
+            .into_par_iter()
+            .map(|(name, floor)| {
+                let inst = lib.iter().find(|i| i.name == name).expect("instance");
+                let (run, _) = run_one(inst, Duration::from_secs(60), 42);
+                (name, run.best_score, floor)
+            })
+            .collect();
+        for (name, best, floor) in results {
+            assert!(
+                best >= floor,
+                "{name}: 60 s best {best:.2} below the floor {floor:.2}",
+            );
+        }
+    }
+
+    /// The fixture table exists and covers every known-optimum instance.
+    #[test]
+    fn optima_table_covers_the_library() {
+        let path = default_table_path();
+        let table = load_table(&path).expect("fixtures/bench/optima.json must exist");
+        assert_eq!(table.fingerprint, BENCH_FINGERPRINT);
+        for inst in library() {
+            let entry = table_entry(&table, &inst.name)
+                .unwrap_or_else(|| panic!("table missing entry for {}", inst.name));
+            assert!(entry.score > 0.0, "{} optimum must be positive", inst.name);
+            assert!(entry.flag == 1, "{} optimum must be feasible", inst.name);
+            assert!(entry.evals > 0);
+        }
+    }
+}

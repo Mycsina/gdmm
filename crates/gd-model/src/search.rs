@@ -16,6 +16,7 @@ use crate::clear::ClearMeta;
 #[cfg(test)]
 use crate::damage;
 use crate::damage::{N_TYPES, TargetProfile};
+use crate::devotions::DevotionRules;
 use crate::items::{self, ItemDb, SLOTS, SetRecord, Slot};
 use crate::quality::{BuildConstraints, ConstraintReport};
 use crate::validation::BuildValidator;
@@ -102,6 +103,21 @@ pub struct SearchConfig {
     /// scored under this mode; `rerank` re-scores a saved result under
     /// another mode without re-running the search.
     pub roll_mode: crate::rolls::RollMode,
+    /// M9 benchmark scoping: the skill/mastery point budget of the instance
+    /// the search runs on. `None` keeps the level-derived budget (250 at
+    /// level 100). Setting it does not change any search algorithm; it
+    /// re-scopes the feasible set to the benchmark instance's own space so
+    /// the search and the exhaustive solver agree on the optimum.
+    pub skill_budget: Option<u32>,
+    /// M9 benchmark scoping: the attribute point budget of the instance.
+    /// `None` keeps the level-derived budget (109 at level 100). An instance
+    /// whose space has no attribute dimension sets this to 0 (the single
+    /// zero distribution); an instance with attribute interactions sets a
+    /// small budget the exhaustive solver can enumerate jointly.
+    pub attribute_budget: Option<u32>,
+    /// M9 benchmark scoping: the devotion star-point budget of the instance.
+    /// `None` keeps the standard 55.
+    pub devotion_budget: Option<u32>,
 }
 
 impl Default for SearchConfig {
@@ -125,6 +141,9 @@ impl Default for SearchConfig {
             top_n: 5,
             seed: 42,
             roll_mode: crate::rolls::RollMode::Nominal,
+            skill_budget: None,
+            attribute_budget: None,
+            devotion_budget: None,
         }
     }
 }
@@ -256,6 +275,16 @@ pub struct SearchOutcome {
     pub ensemble_scores: Vec<Option<crate::ensemble::EnsembleScores>>,
     pub evals: u64,
     pub elapsed: Duration,
+    /// Wall-clock time from `run` start to the first restart whose final
+    /// build is constraint-feasible (`None` when no feasible build was
+    /// found). The feasible-solution time metric of the M9 harness.
+    pub first_feasible: Option<Duration>,
+    /// Total restarts whose final build was constraint-feasible.
+    pub feasible_restarts: u32,
+    /// M12 incremental-evaluation cache hits. Always 0 until M12 lands; the
+    /// counter is wired now so the benchmark table can be filled in without
+    /// changing the metric surface.
+    pub cache_hits: u64,
 }
 
 /// One evaluated build: the primary-target result (constraints, sheet, and
@@ -370,6 +399,12 @@ impl<'a> SearchEngine<'a> {
         let (affix_prefix_pools, affix_suffix_pools) = build_affix_pools(ev.items);
         let devotion_rules =
             crate::devotions::DevotionRules::new(ev.constellations, ev.affinity, ev.devotion_names);
+        let devotion_rules = DevotionRules {
+            budget: cfg
+                .devotion_budget
+                .unwrap_or(crate::devotions::DEVOTION_POINT_BUDGET),
+            ..devotion_rules
+        };
         // Zobrist hashes keying the transposition table: one u64 per
         // constellation over its allocated stars, so a layout hashes to the
         // XOR of its members' values (equal to the hash of its star set).
@@ -623,6 +658,8 @@ impl<'a> SearchEngine<'a> {
         let start = Instant::now();
         let deadline = start + self.cfg.timeout;
         let mut evals = 0u64;
+        let mut first_feasible: Option<Duration> = None;
+        let mut feasible_restarts = 0u32;
         let top_n = self.cfg.top_n.max(1);
         // Distinct top builds across restarts, kept sorted by the full rank
         // tuple (capped flag first, then fitness) and trimmed to top_n.
@@ -697,6 +734,12 @@ impl<'a> SearchEngine<'a> {
             if gear_done {
                 let out = self.eval(&build);
                 let r = self.rank(&out);
+                if self.constraint_report(&out).feasible {
+                    feasible_restarts += 1;
+                    if first_feasible.is_none() {
+                        first_feasible = Some(start.elapsed());
+                    }
+                }
                 if debug {
                     eprintln!(
                         "[search] restart {restart} final: dps {:.0}, pts {} sk / {} dev, took {:.1}s",
@@ -758,7 +801,19 @@ impl<'a> SearchEngine<'a> {
             ensemble_scores,
             evals,
             elapsed: start.elapsed(),
+            first_feasible,
+            feasible_restarts,
+            cache_hits: 0,
         }
+    }
+
+    /// The skill/mastery point budget of the current run: the benchmark
+    /// instance's scoped budget when set (M9), else the level-derived
+    /// budget.
+    fn skill_budget(&self) -> u32 {
+        self.cfg
+            .skill_budget
+            .unwrap_or_else(|| charsheet::skill_points_total(self.cfg.level))
     }
 
     fn char_config(&self, build: &Build) -> CharConfig {
@@ -775,8 +830,9 @@ impl<'a> SearchEngine<'a> {
             main_skill: self.cfg.main_skill.clone(),
             ..Default::default()
         };
-        // Split mastery ~50/50 (budget 100 total for both at level 100).
-        let total = charsheet::skill_points_total(self.cfg.level);
+        // Split mastery ~50/50 (budget 100 total for both at level 100; the
+        // M9 benchmark instances scope the budget instead).
+        let total = self.skill_budget();
         let mut budget = total as i32;
         for i in 0..2 {
             let m = self.rng.gen_range(35..=50);
@@ -1528,7 +1584,7 @@ impl<'a> SearchEngine<'a> {
             self.target(),
             self.cfg.main_skill.as_deref(),
             self.cfg.level,
-            charsheet::skill_points_total(self.cfg.level),
+            self.skill_budget(),
             self.rng.r#gen::<u64>(),
             self.cfg.classes,
         );
@@ -1563,6 +1619,10 @@ impl<'a> SearchEngine<'a> {
             self.cfg.main_skill.as_deref(),
             self.cfg.level,
         );
+        let allocator = AttributeAllocator {
+            budget: self.cfg.attribute_budget,
+            ..allocator
+        };
         *build = allocator.allocate(build, evals);
     }
 
@@ -1583,7 +1643,10 @@ impl<'a> SearchEngine<'a> {
     /// does not count toward its own requirement at allocation time). The
     /// final layout is the search's starting point for the add/remove pass.
     fn growing_devotion_beam(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
-        const MAX_PTS: u32 = 55;
+        // The star-point budget: the standard 55, or the benchmark
+        // instance's scoped budget (M9). The layout search below shares the
+        // same budget via `self.devotion_rules`.
+        let max_pts = self.devotion_rules.budget;
         // Carry over the build's existing constellations with their true
         // point cost and affinity totals.
         let mut aff = [0.0f32; 5];
@@ -1601,7 +1664,7 @@ impl<'a> SearchEngine<'a> {
         let mut beam: Vec<(Build, [f32; 5], u32)> = vec![(build.clone(), aff, pts)];
         // Each round adds at least one star, so the point budget bounds the
         // number of rounds; we stop as soon as no constellation fits.
-        'round: for _round in 0..MAX_PTS {
+        'round: for _round in 0..max_pts {
             if Instant::now() >= deadline {
                 break;
             }
@@ -1615,7 +1678,7 @@ impl<'a> SearchEngine<'a> {
                         break 'round;
                     }
                     let stars = self.devotion_cost[path];
-                    if pts + stars > MAX_PTS {
+                    if pts + stars > max_pts {
                         continue;
                     }
                     if b.devotions.constellations.iter().any(|p| p == path) {
@@ -2071,7 +2134,7 @@ impl<'a> SearchEngine<'a> {
     }
 
     fn fill_skills(&mut self, build: &mut Build) {
-        let total = charsheet::skill_points_total(self.cfg.level);
+        let total = self.skill_budget();
         let max_active = self.cfg.constraints.actives_range.map(|(_, m)| m);
         fn spent(b: &Build) -> u32 {
             u32::from(b.mastery[0])
@@ -2438,7 +2501,7 @@ fn fold_set_tiers(
 }
 
 /// Two builds are the same loadout+skills if every searchable field matches.
-fn builds_equal(a: &Build, b: &Build) -> bool {
+pub(crate) fn builds_equal(a: &Build, b: &Build) -> bool {
     a.classes == b.classes
         && a.mastery == b.mastery
         && a.attributes == b.attributes

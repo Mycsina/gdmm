@@ -295,6 +295,43 @@ enum Command {
         #[arg(long)]
         profile_weight: Vec<String>,
     },
+    /// M9: the search benchmark harness. Runs the current search pipeline on
+    /// the instance library (restricted synthetic instances with exhaustive
+    /// optima, reduced-scale M5 archetype instances, and the full-scale
+    /// real-data instance) and reports the review's eight metrics: best
+    /// objective at 1/10/60 s, optimality gap where known,
+    /// feasible-solution time, feasibility rate, seed variance,
+    /// unique nondominated solutions, evaluations per second, and cache hit
+    /// rate (0 until M12).
+    Bench {
+        /// Instance name (restricted-*, archetype-*, full-scale-grenado) or
+        /// "all".
+        instance: Option<String>,
+        /// Benchmark every known-optimum library instance.
+        #[arg(long)]
+        all: bool,
+        /// Longest point of the time-quality curve; the curve runs at
+        /// 1 s, 10 s, and this value.
+        #[arg(long, default_value_t = 60)]
+        seconds: u64,
+        /// Seeds per curve point (variance stats are emitted when > 1).
+        #[arg(long, default_value_t = 3)]
+        seed_count: usize,
+        /// Re-run the exhaustive solver instead of reading the stored
+        /// optima table (with --write-table, persist the results).
+        #[arg(long)]
+        exhaustive: bool,
+        /// Persist freshly solved optima to the fixture table.
+        #[arg(long)]
+        write_table: bool,
+        /// Worker threads for the exhaustive solver (default: available
+        /// parallelism).
+        #[arg(long)]
+        threads: Option<usize>,
+        /// Optima table path (default: <repo>/fixtures/bench/optima.json).
+        #[arg(long)]
+        table: Option<PathBuf>,
+    },
 }
 
 fn default_game_dir() -> Option<PathBuf> {
@@ -786,6 +823,28 @@ fn main() -> Result<()> {
                 &profile_weight,
             )?;
         }
+        Command::Bench {
+            instance,
+            all,
+            seconds,
+            seed_count,
+            exhaustive,
+            write_table,
+            threads,
+            table,
+        } => {
+            bench(
+                &game_dir,
+                instance.as_deref(),
+                all,
+                seconds,
+                seed_count,
+                exhaustive,
+                write_table,
+                threads,
+                table.as_deref(),
+            )?;
+        }
     }
     Ok(())
 }
@@ -1073,6 +1132,263 @@ fn parse_name_value(spec: &str, flag: &str) -> Result<(String, f32)> {
     Ok((name.trim().to_string(), value))
 }
 
+/// M9: the search benchmark harness. Resolves the instance list, ensures the
+/// optima table is present (solving what is missing when --exhaustive or
+/// --write-table is given), runs the search curve, and prints the metrics.
+#[allow(clippy::too_many_arguments)]
+fn bench(
+    game_dir: &std::path::Path,
+    instance: Option<&str>,
+    all: bool,
+    seconds: u64,
+    seed_count: usize,
+    exhaustive: bool,
+    write_table: bool,
+    threads: Option<usize>,
+    table: Option<&std::path::Path>,
+) -> Result<()> {
+    use gd_model::bench::BENCH_FINGERPRINT;
+
+    if seconds == 0 {
+        bail!("--seconds must be at least 1");
+    }
+    if seed_count == 0 {
+        bail!("--seed-count must be at least 1");
+    }
+    let mut timeouts: Vec<u64> = vec![1, 10, seconds];
+    timeouts.sort_unstable();
+    timeouts.dedup();
+    let threads = threads.unwrap_or_else(|| {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+    });
+    let table_path = table
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(gd_model::bench::default_table_path);
+
+    let all_synthetic = gd_model::bench::library();
+    let requested: Vec<String> = if all || instance == Some("all") {
+        all_synthetic.iter().map(|i| i.name.clone()).collect()
+    } else {
+        match instance {
+            Some(name) => vec![name.to_string()],
+            None => {
+                bail!(
+                    "bench requires an instance name or --all (instances: {}, full-scale-grenado)",
+                    all_synthetic
+                        .iter()
+                        .map(|i| i.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            }
+        }
+    };
+
+    // Load the optima table (missing entries are solved on demand).
+    let mut table_entries = gd_model::bench::load_table(&table_path).unwrap_or_else(|e| {
+        eprintln!("note: {e}");
+        gd_model::bench::OptimaTable {
+            fingerprint: BENCH_FINGERPRINT.to_string(),
+            generated: "2026-08-05".to_string(),
+            instances: Vec::new(),
+        }
+    });
+    let mut table_dirty = false;
+
+    let mut rows: Vec<String> = Vec::new();
+    for name in &requested {
+        if name == "full-scale-grenado" {
+            bench_full_scale(game_dir, seconds, seed_count, threads, &timeouts)?;
+            continue;
+        }
+        let inst = all_synthetic
+            .iter()
+            .find(|i| &i.name == name)
+            .ok_or_else(|| anyhow::anyhow!("unknown instance {name:?}"))?;
+        let optimum = if exhaustive
+            || write_table
+            || gd_model::bench::table_entry(&table_entries, name).is_none()
+        {
+            let solve_start = std::time::Instant::now();
+            let solved = install_pool(threads, || gd_model::bench::solve_exhaustive(inst, threads));
+            println!(
+                "solved {} exhaustively in {:.1}s: score {:.2}, dps {:.2}, space {}, evals {}, feasible {}",
+                inst.name,
+                solved.elapsed.as_secs_f64(),
+                solved.score,
+                solved.dps,
+                solved.space,
+                solved.evals,
+                solved.feasible,
+            );
+            if write_table || gd_model::bench::table_entry(&table_entries, name).is_none() {
+                table_entries.instances.retain(|e| e.name != *name);
+                table_entries.instances.push(gd_model::bench::OptimumEntry {
+                    name: inst.name.clone(),
+                    family: format!("{:?}", inst.family),
+                    score: solved.score,
+                    dps: solved.dps,
+                    flag: solved.rank.0,
+                    evals: solved.evals,
+                    space: solved.space,
+                    feasible: solved.feasible,
+                    elapsed_ms: solved.elapsed.as_millis() as u64,
+                });
+                table_dirty = true;
+            }
+            let _ = solve_start;
+            solved
+        } else {
+            let entry = gd_model::bench::table_entry(&table_entries, name).expect("checked above");
+            gd_model::bench::ExhaustiveResult {
+                rank: (entry.flag, entry.score, 0.0, entry.dps),
+                score: entry.score,
+                dps: entry.dps,
+                build: Default::default(),
+                space: entry.space,
+                evals: entry.evals,
+                feasible: entry.feasible,
+                elapsed: std::time::Duration::from_millis(entry.elapsed_ms),
+            }
+        };
+        let report = install_pool(threads, || {
+            gd_model::bench::run_bench(inst, &timeouts, seed_count, threads, Some(optimum))
+        });
+        let rendered = render_report(&report);
+        println!("description: {}", inst.description);
+        print!("{rendered}");
+        rows.push(rendered);
+    }
+
+    if table_dirty {
+        gd_model::bench::save_table(&table_entries, &table_path)?;
+        println!("wrote optima table: {}", table_path.display());
+    }
+
+    let _ = rows;
+    Ok(())
+}
+
+/// The full-scale real-data instance: time-quality curves only (no known
+/// optimum).
+fn bench_full_scale(
+    game_dir: &std::path::Path,
+    _seconds: u64,
+    seed_count: usize,
+    threads: usize,
+    timeouts: &[u64],
+) -> Result<()> {
+    let LoadedModel {
+        vocab,
+        trees,
+        items,
+        devotions,
+        ..
+    } = load_model(game_dir)?;
+    let inst = gd_model::bench::full_scale_grenado_definition();
+    if !trees
+        .iter()
+        .any(|t| t.skills.iter().any(|s| s.path == inst.main_skill))
+    {
+        bail!("the installed data has no Grenado record (main skill of full-scale-grenado)");
+    }
+    let mut ev = gd_model::build::Evaluator {
+        trees: &trees,
+        items: &items,
+        vocab: &vocab,
+        constellations: &devotions.constellations,
+        star_stats: &devotions.star_stats,
+        affinity: &devotions.affinity,
+        devotion_names: &devotions.names,
+        sets: &items.sets,
+        skill_index: Default::default(),
+        item_sets: Default::default(),
+        refs: Default::default(),
+        sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+        roll_mode: gd_model::rolls::RollMode::Nominal,
+    };
+    ev.build_index();
+    println!(
+        "== full-scale-grenado ==  real data, full budgets, honest celestial target; no known optimum"
+    );
+    let report = install_pool(threads, || {
+        gd_model::bench::run_bench_full(&inst, ev, &items, timeouts, seed_count, threads)
+    });
+    print!("{}", render_report(&report));
+    Ok(())
+}
+
+/// Run `f` inside a rayon pool of the requested size (the model's parallel
+/// runners use the current pool).
+fn install_pool<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.max(1))
+        .build()
+        .expect("rayon pool");
+    pool.install(f)
+}
+
+/// One instance's rendered metrics block.
+fn render_report(report: &gd_model::bench::BenchReport) -> String {
+    let mut out = String::new();
+    out.push_str(&format!("\n== {} ==\n", report.instance));
+    match &report.optimum {
+        Some(opt) => out.push_str(&format!(
+            "optimum: score {:.2} (dps {:.2}, feasible {}) | space {} candidates, {} evaluated, {} feasible | solver {:.1}s\n",
+            opt.score,
+            opt.dps,
+            opt.rank.0 == 1,
+            opt.space,
+            opt.evals,
+            opt.feasible,
+            opt.elapsed.as_secs_f64(),
+        )),
+        None => out.push_str("optimum: none (full-scale instance)\n"),
+    }
+    out.push_str(&format!(
+        "feasible-solution time: {}\n",
+        report
+            .first_feasible
+            .map(|d| format!("{:.2}s", d.as_secs_f64()))
+            .unwrap_or_else(|| "none".to_string())
+    ));
+    out.push_str(&format!(
+        "feasibility rate: {:.1}% | unique nondominated solutions: {} | total evals: {} | cache hits: {} (M12)\n",
+        report.feasibility_rate * 100.0,
+        report.nondominated,
+        report.total_evals,
+        report.cache_hits,
+    ));
+    out.push_str("  t    best      mean      sd        min       max       gap      evals/s\n");
+    for tp in &report.timepoints {
+        let gap = tp
+            .gap
+            .map(|g| format!("{:.2}%", g * 100.0))
+            .unwrap_or_else(|| "-".to_string());
+        let fmt = |v: f32| {
+            if v.is_finite() {
+                format!("{v:>9.2}")
+            } else {
+                format!("{:>9}", "none")
+            }
+        };
+        out.push_str(&format!(
+            "  {:>2}s  {} {} {} {} {} {:>8} {:>9.0}\n",
+            tp.timeout,
+            fmt(tp.best),
+            fmt(tp.mean),
+            fmt(tp.stddev),
+            fmt(tp.min),
+            fmt(tp.max),
+            gap,
+            tp.evals_per_sec,
+        ));
+    }
+    out
+}
+
 #[allow(clippy::too_many_arguments)]
 fn search(
     game_dir: &std::path::Path,
@@ -1302,6 +1618,9 @@ fn search(
         beam_width: beam.unwrap_or(64),
         seed: seed.unwrap_or(42),
         roll_mode,
+        skill_budget: None,
+        attribute_budget: None,
+        devotion_budget: None,
     };
     let mut evaluator = gd_model::build::Evaluator {
         trees: &trees,

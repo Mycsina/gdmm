@@ -1,0 +1,193 @@
+{
+  "fingerprint": "gdmm-m9-eval-v1",
+  "generated": "2026-08-05",
+  "instances": [
+    {
+      "name": "restricted-r1-skills",
+      "family": "Restricted",
+      "score": 430.86255,
+      "dps": 430.86255,
+      "flag": 1,
+      "evals": 496246,
+      "space": 496246,
+      "feasible": 496246,
+      "elapsed_ms": 332
+    },
+    {
+      "name": "restricted-r2-gear",
+      "family": "Restricted",
+      "score": 364.0501,
+      "dps": 364.0501,
+      "flag": 1,
+      "evals": 9440000,
+      "space": 9440000,
+      "feasible": 9440000,
+      "elapsed_ms": 12222
+    },
+    {
+      "name": "restricted-r3-devotions",
+      "family": "Restricted",
+      "score": 709.39246,
+      "dps": 709.39246,
+      "flag": 1,
+      "evals": 13894888,
+      "space": 13894888,
+      "feasible": 13894888,
+      "elapsed_ms": 8900
+    },
+    {
+      "name": "restricted-r4-full",
+      "family": "Restricted",
+      "score": 442.85666,
+      "dps": 442.85666,
+      "flag": 1,
+      "evals": 14560000,
+      "space": 14560000,
+      "feasible": 14560000,
+      "elapsed_ms": 18996
+    },
+    {
+      "name": "restricted-r5-exclusive",
+      "family": "Restricted",
+      "score": 244.09383,
+      "dps": 244.09383,
+      "flag": 1,
+      "evals": 44181,
+      "space": 56229,
+      "feasible": 44181,
+      "elapsed_ms": 32
+    },
+    {
+      "name": "restricted-r6-castspeed",
+      "family": "Restricted",
+      "score": 946.78815,
+      "dps": 946.78815,
+      "flag": 1,
+      "evals": 69355,
+      "space": 69355,
+      "feasible": 69355,
+      "elapsed_ms": 66
+    },
+    {
+      "name": "restricted-r7-conversion",
+      "family": "Restricted",
+      "score": 353.80505,
+      "dps": 353.80505,
+      "flag": 1,
+      "evals": 9440000,
+      "space": 9440000,
+      "feasible": 9440000,
+      "elapsed_ms": 11573
+    },
+    {
+      "name": "restricted-r8-requirements",
+      "family": "Restricted",
+      "score": 196.27669,
+      "dps": 196.27669,
+      "flag": 1,
+      "evals": 15525,
+      "space": 41400,
+      "feasible": 15525,
+      "elapsed_ms": 21
+    },
+    {
+      "name": "archetype-grenado",
+      "family": "Archetype",
+      "score": 156.1543,
+      "dps": 156.1543,
+      "flag": 1,
+      "evals": 76939,
+      "space": 76939,
+      "feasible": 76939,
+      "elapsed_ms": 54
+    },
+    {
+      "name": "archetype-spam",
+      "family": "Archetype",
+      "score": 1006.55414,
+      "dps": 1006.55414,
+      "flag": 1,
+      "evals": 146549,
+      "space": 146549,
+      "feasible": 146549,
+      "elapsed_ms": 99
+    },
+    {
+      "name": "archetype-aar",
+      "family": "Archetype",
+      "score": 2021.7871,
+      "dps": 2021.7871,
+      "flag": 1,
+      "evals": 130285,
+      "space": 130285,
+      "feasible": 130285,
+      "elapsed_ms": 88
+    },
+    {
+      "name": "archetype-wps",
+      "family": "Archetype",
+      "score": 390.6426,
+      "dps": 390.6426,
+      "flag": 1,
+      "evals": 231697,
+      "space": 231697,
+      "feasible": 231697,
+      "elapsed_ms": 151
+    },
+    {
+      "name": "archetype-dar",
+      "family": "Archetype",
+      "score": 390.6426,
+      "dps": 390.6426,
+      "flag": 1,
+      "evals": 98201,
+      "space": 98201,
+      "feasible": 98201,
+      "elapsed_ms": 64
+    },
+    {
+      "name": "archetype-dot",
+      "family": "Archetype",
+      "score": 437.64294,
+      "dps": 437.64294,
+      "flag": 1,
+      "evals": 60711,
+      "space": 60711,
+      "feasible": 60711,
+      "elapsed_ms": 40
+    },
+    {
+      "name": "archetype-pet",
+      "family": "Archetype",
+      "score": 960.0,
+      "dps": 0.0,
+      "flag": 1,
+      "evals": 74819,
+      "space": 74819,
+      "feasible": 74819,
+      "elapsed_ms": 54
+    },
+    {
+      "name": "archetype-retaliation",
+      "family": "Archetype",
+      "score": 1401.2793,
+      "dps": 1401.2793,
+      "flag": 1,
+      "evals": 74819,
+      "space": 74819,
+      "feasible": 74819,
+      "elapsed_ms": 56
+    },
+    {
+      "name": "archetype-shapeshift",
+      "family": "Archetype",
+      "score": 495.5844,
+      "dps": 495.5844,
+      "flag": 1,
+      "evals": 74819,
+      "space": 74819,
+      "feasible": 74819,
+      "elapsed_ms": 50
+    }
+  ]
+}

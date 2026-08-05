@@ -1091,6 +1091,9 @@ pub struct AttributeAllocator<'a> {
     pub target: TargetProfile,
     pub main_skill: Option<&'a str>,
     pub level: u32,
+    /// Point budget override (M9 benchmark instances). `None` keeps the
+    /// level-derived budget (109 at level 100).
+    pub budget: Option<u32>,
 }
 
 impl<'a> AttributeAllocator<'a> {
@@ -1112,6 +1115,7 @@ impl<'a> AttributeAllocator<'a> {
             target,
             main_skill,
             level,
+            budget: None,
         }
     }
 
@@ -1119,7 +1123,9 @@ impl<'a> AttributeAllocator<'a> {
     /// the full attribute budget, evaluate each exactly, and return the best
     /// one whose equipped gear requirements are met.
     pub fn allocate(&self, start: &Build, evals: &mut u64) -> Build {
-        let budget = charsheet::attribute_points_total(self.level);
+        let budget = self
+            .budget
+            .unwrap_or_else(|| charsheet::attribute_points_total(self.level));
         let mut base_const = vec![0.0; self.ev.vocab.len()];
         self.ev.fold_gear(&mut base_const, start);
         self.ev.fold_sets(&mut base_const, start);
