@@ -1,0 +1,56 @@
+{
+ "name": "grenado",
+ "title": "Grenado caster (zero-WD cooldown) - regression anchor",
+ "mechanics": [
+  "cooldown-caster"
+ ],
+ "spec": {
+  "classes": [
+   2,
+   5
+  ],
+  "mastery": [
+   50,
+   50
+  ],
+  "skills": {
+   "records/skills/playerclass02/grenado1.dbr": 16
+  },
+  "main_skill": "records/skills/playerclass02/grenado1.dbr",
+  "enemy_resists": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "enemy_da": 0,
+  "enemy_armor": 0,
+  "enemy_absorption": 0
+ },
+ "evaluations": [
+  {
+   "label": "grenado",
+   "main_skill": "records/skills/playerclass02/grenado1.dbr"
+  }
+ ],
+ "assumptions": {},
+ "expected": {
+  "grenado": {
+   "per_hit": 1552.5,
+   "rate": 0.4,
+   "dot_dps": 0.0,
+   "pet_dps": 0.0,
+   "retal_dps": 0.0,
+   "dps": 684.0
+  }
+ },
+ "reference": {
+  "basis": "in-game tooltip capture (M4): naked Grenado level 26 = 2,475-2,955 physical; model avg 2,715 anchored. Zero ledger residual."
+ }
+}

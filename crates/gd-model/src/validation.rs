@@ -961,6 +961,10 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            charge_level: 0,
+            pet_spawn: None,
+            granted_attack: None,
+            sub_skill: None,
             name_tag: None,
         }
     }
@@ -989,6 +993,7 @@ mod tests {
             skill_bonuses: Vec::new(),
             mastery_bonuses: Vec::new(),
             skill_modifiers: Vec::new(),
+            pet_bonus: Vec::new(),
             pierce_ratio: 0.0,
             augment_slots: Vec::new(),
             links: Vec::new(),

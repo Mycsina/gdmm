@@ -27,6 +27,7 @@ const NON_STAT_FIELDS: &[&str] = &[
     "skillConnectionOff",
 ];
 
+#[derive(Debug, Clone)]
 pub struct Skill {
     pub path: String,
     pub type_name: String,
@@ -57,6 +58,9 @@ pub struct Skill {
     /// Freeze). Ordinary bosses resist freeze, so their fire-resist debuff
     /// must not count against them unless the target is freeze-eligible.
     pub rr_freezebound: bool,
+    /// Charge-building hits before the charged finale (`skillChargeLevel`,
+    /// e.g. Cadence's 2: the finale hits every 3rd attack).
+    pub charge_level: u8,
     /// Base cast/animation time in seconds (before cast speed scaling): the
     /// authored `skillChargeTime` when present, otherwise the duration of the
     /// skill's named cast animation (`skillSpecialAnimationName`) resolved
@@ -64,8 +68,32 @@ pub struct Skill {
     /// animation. Zero for instant-cast skills and when no animation data is
     /// available.
     pub cast_time_seconds: f32,
+    /// For pet-spawn skills of pet-scaling pets (`Pet` monster records): the
+    /// pet's attack and innate growth skills, level-indexed like any other
+    /// skill. Player-scaling pets (`PetPlayerScaling`, e.g. Thermite Mines)
+    /// have no separate scaling and resolve to `None`.
+    pub pet_spawn: Option<PetSpawn>,
+    /// Shapeshift form: the first granted attack skill (`grantedSkills`).
+    pub granted_attack: Option<String>,
+    /// Modifier's `subSkillName`: the granted skill it modifies (e.g.
+    /// werewolf2's bleed/crit stats target the form's claw attack).
+    pub sub_skill: Option<String>,
     /// Strings that identify the skill (for search + display).
     pub name_tag: Option<String>,
+}
+
+/// A pet-scaling pet's attack chain, parsed from the spawn skill's
+/// `spawnObjects` monster record.
+#[derive(Debug, Clone)]
+pub struct PetSpawn {
+    /// The pet's basic attack (its `Skill_AttackWeapon` weapon-pool hit).
+    pub attack: Box<Skill>,
+    /// The pet's innate growth passive (its per-level % stats).
+    pub innate: Option<Box<Skill>>,
+    /// The attack's `characterBaseAttackSpeedTag` (governs pet APS).
+    pub attack_speed_tag: Option<String>,
+    /// The pet monster record's type name (`Pet` = pet-scaling).
+    pub pet_type: String,
 }
 
 /// Whether a skill is an "active" skill: one the player presses (attack/cast
@@ -371,8 +399,75 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
             .iter()
             .any(|c| c == &"SkillBuff_DebufFreeze"),
         cast_time_seconds,
+        charge_level: metadata("skillChargeLevel") as u8,
+        pet_spawn: pet_spawn_chain(rec, store, vocab),
+        granted_attack: string_values(implementation, "grantedSkills")
+            .into_iter()
+            .find(|s| s.ends_with(".dbr"))
+            .map(str::to_string),
+        sub_skill: string_values(implementation, "subSkillName")
+            .into_iter()
+            .next()
+            .map(str::to_string),
         name_tag,
     }
+}
+
+/// For `Skill_SpawnPet`: resolve the pet-scaling pet's attack chain from the
+/// per-level `spawnObjects` monster records (level 1's record is the
+/// canonical chain): the monster's weapon-pool `Skill_AttackWeapon` is the
+/// pet's basic attack and its `Skill_Passive` with `isPetDisplayable` is the
+/// innate growth passive, both level-indexed by pet level. Player-scaling
+/// pets (`PetPlayerScaling`, e.g. Thermite Mines) scale with the player's
+/// own stats and resolve to `None` here.
+fn pet_spawn_chain(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<PetSpawn> {
+    if rec.type_name != "Skill_SpawnPet" {
+        return None;
+    }
+    let monster_path = string_values(rec, "spawnObjects").into_iter().next()?;
+    let monster = store.get(monster_path)?;
+    let pet_type = monster.type_name.clone();
+    if pet_type != "Pet" {
+        return None;
+    }
+    let mut attack = None;
+    let mut innate = None;
+    let mut attack_rec_tag = None;
+    for (_, path) in monster
+        .fields
+        .iter()
+        .filter_map(|f| {
+            f.values.iter().find_map(|v| match v {
+                FieldValue::Str(s) if s.ends_with(".dbr") => Some((f.name.as_str(), s)),
+                _ => None,
+            })
+        })
+        .filter(|(field, _)| field.starts_with("skillName"))
+    {
+        let Some(skill_rec) = store.get(path) else {
+            continue;
+        };
+        if skill_rec.type_name == "Skill_AttackWeapon" && attack.is_none() {
+            attack_rec_tag = string_values(skill_rec, "characterBaseAttackSpeedTag")
+                .into_iter()
+                .next()
+                .map(str::to_string);
+            attack = Some(Box::new(parse_skill(skill_rec, store, vocab)));
+        } else if skill_rec.type_name == "Skill_Passive"
+            && innate.is_none()
+            && float_of(skill_rec, "isPetDisplayable") != 0.0
+        {
+            innate = Some(Box::new(parse_skill(skill_rec, store, vocab)));
+        }
+    }
+    let attack = attack?;
+    let attack_speed_tag = attack_rec_tag;
+    Some(PetSpawn {
+        attack,
+        innate,
+        attack_speed_tag,
+        pet_type,
+    })
 }
 
 /// For Skill_TargetedSpawnPet: resolve the pet's attack debuff chain
@@ -575,6 +670,10 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
                 exclusive: false,
                 rr_freezebound: false,
                 cast_time_seconds: 0.0,
+                charge_level: 0,
+                pet_spawn: None,
+                granted_attack: None,
+                sub_skill: None,
                 name_tag: None,
             });
         trees.push(ClassTree {

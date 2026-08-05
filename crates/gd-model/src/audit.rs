@@ -76,10 +76,49 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "defensiveAbsorptionModifier",
         "defensiveAllMaxResist",
         "offensiveElementalModifier",
+        "offensiveElemental",
+        "offensiveElementalMin",
+        "offensiveElementalMax",
         "__petRrElemental",
         "__petRrAll",
+        // M5: DoT, retaliation, weapon-pool, channel, and form fields.
+        "skillChanceWeight",
+        "duration",
+        "timeBetweenAttacks",
+        "skillActiveDuration",
+        "skillActiveManaCost",
+        "onHitActivationChance",
+        "skillChargeLevel",
+        "skillChargeDuration",
+        "retaliationDamagePct",
+        "retaliationTotalDamageModifier",
+        "retaliationDamageMultModifier",
+        "retaliationGlobalChance",
+        "isPetDisplayable",
     ] {
         add(n);
+    }
+    // DoT fields per type: `offensiveSlow{Type}` damage per second, % damage,
+    // and duration.
+    for t in 0..damage::N_TYPES {
+        let tn = damage::field_name(t as u8);
+        for base in [
+            format!("offensiveSlow{tn}Min"),
+            format!("offensiveSlow{tn}Max"),
+            format!("offensiveSlow{tn}Modifier"),
+            format!("offensiveSlow{tn}DurationMin"),
+            format!("offensiveSlow{tn}DurationModifier"),
+        ] {
+            add(&base);
+        }
+        // Retaliation fields per type.
+        for base in [
+            format!("retaliation{tn}Min"),
+            format!("retaliation{tn}Max"),
+            format!("retaliation{tn}Modifier"),
+        ] {
+            add(&base);
+        }
     }
     // Addon slot-applicability flags read by the item db builder.
     for flag in crate::items::SLOT_FLAGS {
@@ -201,9 +240,11 @@ impl SkillSupport {
 /// by a game patch surfaces in the coverage report instead of being silently
 /// classified.
 const SKILL_RULES: &[(SkillSupport, &[&str])] = &[
-    // Channeling variants are excluded before the generic attack-spell rule.
+    // Channeling: per-tick damage, channel rate, and per-second energy are
+    // modeled (M5). The v1.3 defensive-while-channeling stats are not
+    // consumed (field-level coverage gaps remain listed).
     (
-        SkillSupport::ParsedEvalUnsupported,
+        SkillSupport::Supported,
         &[
             "Skill_AttackSpellBeam",
             "Skill_AttackSpellDrain",
@@ -219,9 +260,23 @@ const SKILL_RULES: &[(SkillSupport, &[&str])] = &[
             "Skill_AttackSpellChaosSpawnPet",
         ],
     ),
-    // Pets: spawn/pet damage is not modeled. TargetedSpawnPet's pet debuff
-    // RR is extracted, so it is partial rather than fully unsupported. Must
-    // precede the generic `Skill_Targeted` rule.
+    // Pets: player-scaling pets (Thermite Mines, totems) scale with the
+    // player and only their debuff RR is modeled, so their spawn template is
+    // partial. Pet-scaling spawns (`Skill_SpawnPet`) are modeled. The other
+    // spawn families must precede the exact `Skill_SpawnPet` prefix rule.
+    (
+        SkillSupport::ParsedEvalUnsupported,
+        &[
+            "Skill_SpawnMiniPet",
+            "Skill_SpawnQuestPet",
+            "Skill_SpawnMegalesiosSpirit",
+            "Skill_SpawnPetMonster",
+            "Skill_PetAttack",
+        ],
+    ),
+    (SkillSupport::Supported, &["Skill_SpawnPet"]),
+    // TargetedSpawnPet's pet debuff RR is extracted, so it is partial rather
+    // than fully unsupported. Must precede the generic `Skill_Targeted` rule.
     (SkillSupport::Partial, &["Skill_TargetedSpawnPet"]),
     (
         SkillSupport::Supported,
@@ -246,18 +301,9 @@ const SKILL_RULES: &[(SkillSupport, &[&str])] = &[
         &["Skill_WeaponPool_BasicAttack", "Skill_WeaponPool_Default"],
     ),
     (SkillSupport::Partial, &["Skill_WeaponPool"]),
-    // WPS: parsed, but weapon-pool distribution is not modeled.
-    (SkillSupport::ParsedEvalUnsupported, &["Skill_WPAttack"]),
-    (
-        SkillSupport::ParsedEvalUnsupported,
-        &[
-            "Skill_SpawnPet",
-            "Skill_PetAttack",
-            "Skill_SpawnMiniPet",
-            "Skill_SpawnQuestPet",
-            "Skill_SpawnMegalesiosSpirit",
-        ],
-    ),
+    // WPS: the weapon-pool distribution with renormalized chances is
+    // modeled (M5).
+    (SkillSupport::Supported, &["Skill_WPAttack"]),
     // Secondary/pet-modifier skills fire from another skill or a pet.
     (
         SkillSupport::ParsedEvalUnsupported,
@@ -293,11 +339,13 @@ const SKILL_RULES: &[(SkillSupport, &[&str])] = &[
             "SkillTree",
         ],
     ),
+    // Shapeshift: the form state (form stats, granted attack, uptime) is
+    // modeled (M5).
+    (SkillSupport::Supported, &["Skill_Shapeshift"]),
     (
         SkillSupport::ParsedEvalUnsupported,
         &[
             "Skill_RefreshCooldown",
-            "Skill_Shapeshift",
             "Skill_ChargePotion",
             "Skill_PotionContainer",
             "Skill_PotionModifier",
@@ -341,33 +389,27 @@ mod tests {
             ("Skill_Mastery", SkillSupport::Supported),
             ("SkillTree", SkillSupport::Supported),
             ("Skill_WeaponPool_BasicAttack", SkillSupport::Supported),
-            // WPS family, including the v1.3.0.x additions.
-            ("Skill_WPAttack", SkillSupport::ParsedEvalUnsupported),
-            ("Skill_WPAttack_Radius", SkillSupport::ParsedEvalUnsupported),
-            (
-                "Skill_WPAttack_BasicAttack",
-                SkillSupport::ParsedEvalUnsupported,
-            ),
-            (
-                "Skill_WPAttack_AttackWave",
-                SkillSupport::ParsedEvalUnsupported,
-            ),
-            (
-                "Skill_WPAttack_RadialCrit",
-                SkillSupport::ParsedEvalUnsupported,
-            ),
-            // Channeling.
-            ("Skill_Channeler", SkillSupport::ParsedEvalUnsupported),
-            ("SkillChanneled", SkillSupport::ParsedEvalUnsupported),
-            ("Skill_AttackSpellBeam", SkillSupport::ParsedEvalUnsupported),
-            (
-                "Skill_AttackSpellDrain",
-                SkillSupport::ParsedEvalUnsupported,
-            ),
-            // Pets.
+            // WPS family, including the v1.3.0.x additions: the weapon-pool
+            // distribution with renormalized chances is modeled (M5).
+            ("Skill_WPAttack", SkillSupport::Supported),
+            ("Skill_WPAttack_Radius", SkillSupport::Supported),
+            ("Skill_WPAttack_BasicAttack", SkillSupport::Supported),
+            ("Skill_WPAttack_AttackWave", SkillSupport::Supported),
+            ("Skill_WPAttack_RadialCrit", SkillSupport::Supported),
+            // Channeling: per-tick damage, channel rate, per-second energy.
+            ("Skill_Channeler", SkillSupport::Supported),
+            ("SkillChanneled", SkillSupport::Supported),
+            ("Skill_AttackSpellBeam", SkillSupport::Supported),
+            ("Skill_AttackSpellDrain", SkillSupport::Supported),
+            // Pets: pet-scaling spawns are modeled; the other spawn families
+            // and the default pet attack remain parsed only.
+            ("Skill_SpawnPet", SkillSupport::Supported),
+            ("Skill_SpawnPetMonster", SkillSupport::ParsedEvalUnsupported),
+            ("Skill_SpawnMiniPet", SkillSupport::ParsedEvalUnsupported),
             ("Skill_PetAttack", SkillSupport::ParsedEvalUnsupported),
-            ("Skill_SpawnPet", SkillSupport::ParsedEvalUnsupported),
             ("Skill_TargetedSpawnPet", SkillSupport::Partial),
+            // Shapeshift form state is modeled.
+            ("Skill_Shapeshift", SkillSupport::Supported),
             // Charge mechanics are evaluated as generic weapon skills.
             ("Skill_WeaponPool_ChargedFinale", SkillSupport::Partial),
             ("Skill_WeaponPool_ChargedScaling", SkillSupport::Partial),

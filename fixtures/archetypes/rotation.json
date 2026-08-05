@@ -1,0 +1,61 @@
+{
+ "name": "rotation",
+ "title": "Cooldown rotation (static two-skill fixture)",
+ "mechanics": [
+  "multi-skill-rate"
+ ],
+ "spec": {
+  "classes": [
+   2,
+   5
+  ],
+  "mastery": [
+   50,
+   50
+  ],
+  "skills": {
+   "records/skills/playerclass02/grenado1.dbr": 16,
+   "records/skills/playerclass02/canisterbomb1.dbr": 12
+  },
+  "main_skill": "records/skills/playerclass02/grenado1.dbr",
+  "enemy_resists": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "enemy_da": 0,
+  "enemy_armor": 0,
+  "enemy_absorption": 0
+ },
+ "evaluations": [
+  {
+   "label": "grenado+canister",
+   "main_skill": "records/skills/playerclass02/grenado1.dbr",
+   "rotation": [
+    "records/skills/playerclass02/canisterbomb1.dbr"
+   ]
+  }
+ ],
+ "assumptions": {},
+ "expected": {
+  "grenado+canister": {
+   "per_hit": 1552.5,
+   "rate": 0.4,
+   "dot_dps": 92.4,
+   "pet_dps": 0.0,
+   "retal_dps": 0.0,
+   "dps": 841.2
+  }
+ },
+ "reference": {
+  "basis": "static two-skill rotation: each cooldown skill fires at its isolated post-CDR rate and the rotation DPS is the sum. Cast-animation occupancy between skills (action overlap) is explicitly deferred to M16's rotation scheduler.",
+  "awaiting_capture": "in-game rotation timing of Grenado + Canister Bomb"
+ }
+}

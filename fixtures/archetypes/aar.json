@@ -1,0 +1,60 @@
+{
+ "name": "aar",
+ "title": "Albrecht's Aether Ray (channeled)",
+ "mechanics": [
+  "channeling",
+  "per-tick-damage",
+  "energy-per-second"
+ ],
+ "spec": {
+  "classes": [
+   5,
+   2
+  ],
+  "mastery": [
+   50,
+   50
+  ],
+  "skills": {
+   "records/skills/playerclass05/aetherray1.dbr": 16,
+   "records/skills/playerclass05/aetherray2.dbr": 12
+  },
+  "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+  "enemy_resists": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "enemy_da": 0,
+  "enemy_armor": 0,
+  "enemy_absorption": 0
+ },
+ "evaluations": [
+  {
+   "label": "aetherray",
+   "main_skill": "records/skills/playerclass05/aetherray1.dbr"
+  }
+ ],
+ "assumptions": {},
+ "expected": {
+  "aetherray": {
+   "per_hit": 401.5,
+   "rate": 3.333,
+   "dot_dps": 164.0,
+   "pet_dps": 0.0,
+   "retal_dps": 0.0,
+   "dps": 1654.7
+  }
+ },
+ "reference": {
+  "basis": "data-driven expectation: channeled skills deal their hit once per `duration` tick (AAR 0.25s -> 4 ticks/s) and drain their mana cost per second.",
+  "awaiting_capture": "in-game AAR tooltip: per-second damage and per-second energy cost"
+ }
+}

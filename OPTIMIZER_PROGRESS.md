@@ -5,6 +5,94 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-05 — M5: archetype evaluator matrix (evaluator-coverage change)
+
+The evaluator now models the mechanics the archetype matrix locks in
+`gdmm archetypes` (10 fixtures, one regression row each, all ledger-attributable
+with zero residual): channeling, cast-time-limited spam, default-attack
+replacers + WPS pool renormalization, per-source DoT stacking, pet-scaling pets
+with player/pet stat separation, retaliation + RATA, shapeshift form states,
+and a static two-skill cooldown rotation.
+
+**New mechanics (each gated and tested in isolation):**
+
+1. **Channeling** (AAR fixture): channeled templates (`Skill_AttackSpellBeam`,
+   `Skill_AttackSpellDrain`, `SkillChanneled`, `Skill_Channeler`) deal their
+   hit once per `duration` tick (AAR 0.25 s -> 4 ticks/s; `timeBetweenAttacks`
+   as the fallback) and drain their mana cost per second (a tick costs
+   cost x tick). DPS = per-tick hit x ticks/s x crit.
+2. **Cast-time-limited spam** (Panetti's fixture): a no-cooldown, non-weapon
+   skill's rate is now the cast animation time scaled by cast speed
+   (rate = cast_speed / (100 x cast_time), the same data-driven animation the
+   M7 reset model uses for `a`), replacing the sheet-conventional
+   cast_speed/100 assumption. Grenado and every cooldown skill are unaffected;
+   no-cooldown casters rank by their true animation-bound rate now.
+3. **Default-attack replacers + WPS pool** (Fire Strike/Cadence and WPS
+   fixtures): weapon-pool mains distribute their attacks across the allocated
+   WPS (`skillChanceWeight`, the displayed %) at the official renormalized
+   chances (total > 100% -> each scaled by 100/total; the basic attack fills
+   the remainder), the DAR (`Skill_WeaponPool_BasicAttack`) replacing the basic
+   attack when it is the main skill, and charged finales (Cadence) hitting
+   every `skillChargeLevel + 1` attacks with the charge-up hits being plain
+   default attacks. Acceptance: 3 WPS at 50% each -> 33.3% each.
+4. **DoT** (Devouring Swarm fixture): `offensiveSlow{Type}Min/Max` damage per
+   second, `DurationMin` (+ global `DurationModifier`) duration, per-source
+   stacks that saturate at `min(1, rate x duration)` per source (same-source
+   re-applications refresh rather than stack; different sources always deal
+   full damage — official rule). DoT % bonuses come from
+   `offensiveSlow{Type}Modifier`. DoT now counts in DPS, the sheet DPS of
+   builds with DoT (e.g. the acceptance Sorcerer's internal-trauma on
+   Grenado) rises accordingly.
+5. **Flat elemental damage**: `offensiveElemental(Min/Max)` splits 1/3 into
+   fire/cold/lightning (official rule) in the skill, global, and weapon pools
+   (Panetti's elemental is a fixture case).
+6. **Pets** (Thorned Horror fixture): pet-scaling pets (`Pet` spawns) are
+   resolved from the summon chain (spawnObjects -> monster -> attack +
+   innate skills, level-indexed by summon level) and evaluated in a separate
+   pet base that folds only `petBonusName` stats from equipped gear. Player
+   stats never enter the pet base and pet-bonus stats never enter the player
+   sheet or damage pools (acceptance-tested both directions). Player-scaling
+   pets (Thermite Mines, totems) keep their debuff-RR modeling only.
+7. **Retaliation + RATA** (Counterstrike fixture): `retaliation{Type}Min/Max`
+   pools scale with `retaliation{Type}Modifier` +
+   `retaliationTotalDamageModifier` + `retaliationDamageMultModifier` only
+   (never regular % damage — official rule). Skills with
+   `retaliationDamagePct` add that share of the pools to their hit (RATA);
+   on-hit retaliation attacks (Counterstrike) proc at
+   `onHitActivationChance` per incoming hit. Retaliation DPS is scored at the
+   fixture's assumed incoming-attack rate (scenario calibration is M17).
+8. **Shapeshift forms** (Werewolf fixture): the allocated form's stats fold
+   into the sheet exactly per the form record (verified per stat field), its
+   granted attack replaces the basic attack (levels with the form, modified
+   via `subSkillName` and transmuted by the form's transmuter), and uptime is
+   `min(1, duration/cooldown)` when the data carries both (werewolf = toggle,
+   100%).
+9. **Static two-skill rotation** (Grenado + Canister fixture): each cooldown
+   skill fires at its isolated post-CDR rate; rotation DPS is the sum.
+   Animation occupancy between skills is deferred to M16.
+
+**Coverage**: 11 skill templates moved to supported (4 channeled, 5
+`Skill_WPAttack_*`, `Skill_SpawnPet`, `Skill_Shapeshift`): 153 templates now
+88 supported / 31 parsed-eval-unsupported / 14 partial / 20 unsupported. 67
+stat fields moved to supported (DoT family, retaliation family, elemental
+flat, WPS/channel/form metadata): 1326 supported / 2669 ignored / 391
+unsupported.
+
+**Ranking impact**: builds with DoT, pets, WPS, retaliation, channeled, or
+attack-speed mains score differently than before (previously missing terms);
+the Grenado regression anchor, the honest celestial fixture (6,553 -> 7,293
+DPS: recovered internal-trauma DoT), and all 16 ledger experiments are
+unchanged in their attributable terms. The acceptance fixture still has
+residual 0.000000.
+
+**Partial mechanics (documented):** pets crit at mult 1.0 (pet OA/bio
+equations not evaluated); pet attack WD% not applied (pets have no equipped
+weapon); item-modifier target debuffs (negative resists on Skill_Modifier
+records) not consumed; shapeshift per-second upkeep (`skillActiveManaCost`,
+item-skill forms only) not consumed; AoE target counts (Panetti's fragments,
+claw multi-target) not modeled; WPS can only trigger on the main skill's own
+pool. All await in-game captures listed in the fixture references.
+
 ## 2026-08-04 — M4: damage ledger + controlled tooltip audit (evaluator-attribution change)
 
 New `gdmm ledger <spec>` command prints every damage term of the main skill with

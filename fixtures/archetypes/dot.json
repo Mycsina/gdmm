@@ -1,0 +1,64 @@
+{
+ "name": "dot",
+ "title": "Bleed DoT build (per-source independent stacking)",
+ "mechanics": [
+  "dot-stacking",
+  "per-source-independence",
+  "duration"
+ ],
+ "spec": {
+  "classes": [
+   6,
+   2
+  ],
+  "mastery": [
+   50,
+   50
+  ],
+  "skills": {
+   "records/skills/playerclass06/devouringswarm1.dbr": 16
+  },
+  "gear": {
+   "Main Hand": {
+    "item": "records/items/gearweapons/swords1h/b101a_sword.dbr"
+   }
+  },
+  "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+  "enemy_resists": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "enemy_da": 0,
+  "enemy_armor": 0,
+  "enemy_absorption": 0
+ },
+ "evaluations": [
+  {
+   "label": "devouring-swarm",
+   "main_skill": "records/skills/playerclass06/devouringswarm1.dbr"
+  }
+ ],
+ "assumptions": {},
+ "expected": {
+  "devouring-swarm": {
+   "per_hit": 160.0,
+   "rate": 1.579,
+   "dot_dps": 504.0,
+   "pet_dps": 0.0,
+   "retal_dps": 0.0,
+   "dps": 992.0
+  }
+ },
+ "reference": {
+  "basis": "official combat guide: DoTs from different sources stack independently and always deal full damage. Two bleed sources: Devouring Swarm's own bleed and the Wendigo sword's item skill modifier (bleed 140/s over 1s), plus the swarm's direct vitality and life leech.",
+  "awaiting_capture": "in-game DoT tick capture on a bleed-focused Shaman"
+ }
+}

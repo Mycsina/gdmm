@@ -113,7 +113,6 @@ the validated unarmed attacks-per-second), `--enemy-da <N>` (default 0),
 
 Resolve record paths by tag/name fragment across item, skill, and affix name
 fields. This is the bridge between GrimTools build links and local records.
-
 ```sh
 # Find records matching "cutlass" in item/skill/affix names
 cargo run -- resolve cutlass
@@ -128,6 +127,24 @@ cargo run -- resolve cadence --limit 5
 Options: `--type-name <TYPE>` (e.g. `WeaponMelee_Sword1h`), `--show` (print
 the full field dump for exactly-matching records), `--limit <N>` (default
 `20`). An exact record-path match prints the record's fields directly.
+
+### `archetypes` — the archetype evaluator matrix (M5)
+
+Evaluate the ten fixture builds (one per evaluator path: cooldown caster,
+spam caster, channeling, default-attack replacers, WPS pool renormalization,
+DoT stacking, pets, retaliation/RATA, shapeshift, static rotation), print the
+locked regression table, and fail if any row moved.
+
+```sh
+cargo run -- archetypes
+cargo run -- archetypes --fixtures fixtures/archetypes
+```
+
+Each fixture under `fixtures/archetypes/` carries its locked expected values
+and its reference basis (in-game capture where available, otherwise the
+data-driven expectation from the official combat guide with the capture that
+awaits). The regression test `crates/gd-cli/tests/archetypes.rs` fails when a
+later evaluator change moves a row.
 
 ### `search` — build optimization search
 

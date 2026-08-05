@@ -559,6 +559,9 @@ pub struct Item {
     /// `modifiedSkillNameN` + `modifierSkillNameN` pairs resolved through the
     /// referenced Skill_Modifier record. These are never global gear stats.
     pub skill_modifiers: Vec<ItemSkillModifier>,
+    /// The pet-bonus stats of the record linked through `petBonusName`: pet
+    /// stats never fold into the player sheet or the player's damage pools.
+    pub pet_bonus: Vec<SparseStat>,
     /// Armor piercing percent (weapon phys -> pierce conversion of the
     /// weapon-damage pool). Verified on the official forums: converts the
     /// weapon-damage component (weapon + flat phys added to attacks), NOT
@@ -801,6 +804,31 @@ pub fn extract_stats(rec: &Record, _store: &Store, vocab: &mut StatVocab) -> Ext
     )
 }
 
+/// Resolve the `petBonusName` link of an item into the pet-bonus record's
+/// stat vector. Pet bonuses (e.g. "+32% pet damage") are granted to
+/// pet-scaling pets only; they are never folded into the player sheet or the
+/// player's damage pools.
+fn pet_bonus_stats(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Vec<SparseStat> {
+    let Some(path) = rec
+        .fields
+        .iter()
+        .find(|f| f.name == "petBonusName")
+        .and_then(|f| {
+            f.values.iter().find_map(|v| match v {
+                FieldValue::Str(s) => Some(s.as_str()),
+                _ => None,
+            })
+        })
+    else {
+        return Vec::new();
+    };
+    let Some(bonus_rec) = store.get(path) else {
+        return Vec::new();
+    };
+    let (stats, _, _, _, _) = extract_stats(bonus_rec, store, vocab);
+    stats
+}
+
 /// Resolve the numbered skill-modifier pairs present on item-like records.
 ///
 /// Grim Dawn stores the target skill on the item, while the actual added
@@ -1006,6 +1034,7 @@ pub fn parse_item(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<
         skill_bonuses,
         mastery_bonuses,
         skill_modifiers,
+        pet_bonus: pet_bonus_stats(rec, store, vocab),
         augment_slots: vec![],
         links,
         base_attack_speed: float_last(rec, "characterBaseAttackSpeed"),
@@ -1274,6 +1303,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 skill_bonuses,
                 mastery_bonuses,
                 skill_modifiers,
+                pet_bonus: pet_bonus_stats(rec, store, vocab),
                 id: 0,
                 path: rec.path.clone(),
                 type_name: t.to_string(),
@@ -1336,6 +1366,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 skill_bonuses,
                 mastery_bonuses,
                 skill_modifiers,
+                pet_bonus: pet_bonus_stats(rec, store, vocab),
                 id: 0,
                 path: rec.path.clone(),
                 type_name: t.to_string(),
@@ -1384,6 +1415,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 skill_bonuses,
                 mastery_bonuses,
                 skill_modifiers,
+                pet_bonus: pet_bonus_stats(rec, store, vocab),
                 path: rec.path.clone(),
                 type_name: t.to_string(),
                 name,
@@ -1684,6 +1716,7 @@ mod tests {
             skill_bonuses: Vec::new(),
             mastery_bonuses: Vec::new(),
             skill_modifiers: Vec::new(),
+            pet_bonus: Vec::new(),
             pierce_ratio: 0.0,
             augment_slots: Vec::new(),
             links: Vec::new(),

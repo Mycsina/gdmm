@@ -6,6 +6,8 @@ use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use gd_data::{arc, arz, tags};
 
+mod archetypes;
+
 #[derive(Parser)]
 #[command(name = "gdmm", about = "Grim Dawn minmaxer")]
 struct Cli {
@@ -66,6 +68,15 @@ enum Command {
         /// Write the produced spec to this path (default: print it).
         #[arg(long)]
         output: Option<PathBuf>,
+    },
+    /// The archetype evaluator matrix (M5): evaluate every fixture build,
+    /// print the locked regression table, and verify each row against its
+    /// reference capture. A later evaluator change that moves a row fails
+    /// the regression test.
+    Archetypes {
+        /// Fixture directory (default: <repo>/fixtures/archetypes).
+        #[arg(long)]
+        fixtures: Option<PathBuf>,
     },
     /// Print the damage ledger of a build's main skill: every damage term
     /// with its source chain (record path + field + level/stack count), in
@@ -283,7 +294,7 @@ struct LoadedModel {
 /// not consume and that are not listed as deliberately ignored — are a
 /// warning per record path + field name in release mode and a hard failure
 /// in development builds.
-fn load_model(game_dir: &Path) -> Result<LoadedModel> {
+pub(crate) fn load_model(game_dir: &Path) -> Result<LoadedModel> {
     let t = std::time::Instant::now();
     let store = gd_model::store::load_model_store(game_dir)?;
     print!("{}", store.provenance.render());
@@ -577,6 +588,16 @@ fn main() -> Result<()> {
         Command::Build { spec, roll_mode } => {
             evaluate_spec_file(&game_dir, &spec, parse_roll_mode(Some(&roll_mode))?)?
         }
+        Command::Archetypes { fixtures } => {
+            let dir = match fixtures {
+                Some(d) => d,
+                None => archetypes::fixtures_dir()?,
+            };
+            let problems = archetypes::run_archetypes(&game_dir, &dir)?;
+            if !problems.is_empty() {
+                bail!("archetype regression failed:\n  {}", problems.join("\n  "));
+            }
+        }
         Command::Ledger {
             spec,
             diff,
@@ -715,7 +736,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-fn parse_roll_mode(mode: Option<&str>) -> Result<gd_model::rolls::RollMode> {
+pub(crate) fn parse_roll_mode(mode: Option<&str>) -> Result<gd_model::rolls::RollMode> {
     match mode {
         None => Ok(gd_model::rolls::RollMode::Nominal),
         Some(m) => gd_model::rolls::RollMode::parse(m).ok_or_else(|| {
@@ -868,7 +889,7 @@ fn build_spec_difficulty(spec: &serde_json::Value) -> Result<gd_model::quality::
 
 /// Validate a full target profile (resists + DA + armor + absorption).
 /// Absorption is a percent in 0-100; DA and armor must be non-negative.
-fn make_target(
+pub(crate) fn make_target(
     resists: [f32; gd_model::damage::N_TYPES],
     da: f32,
     armor: f32,
@@ -1111,42 +1132,7 @@ fn search(
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
-        refs: gd_model::build::StatRefs {
-            flat: [0; 10],
-            flat_min: [0; 10],
-            flat_max: [0; 10],
-            pct: [0; 10],
-            resists: [0; 10],
-            resists_mod: [0; 10],
-            max_resists: [0; 10],
-            rr_pct: Default::default(),
-            rr_reduced: Default::default(),
-            rr_flat: Default::default(),
-            rr_debuff: Default::default(),
-            dmg_mult: 0,
-            total_dmg: 0,
-            crit_dmg: 0,
-            atk_speed: 0,
-            total_speed: 0,
-            cast_speed: 0,
-            weapon_damage_pct: 0,
-            weapon_damage_mult: 0,
-            two_h_factor: 0,
-            cooldown: 0,
-            cooldown_reduction: 0,
-            cooldown_reduction_modifier: 0,
-            mana_cost: 0,
-            mana_cost_reduction: 0,
-            mana_cost_reduction_modifier: 0,
-            mana_limit_reserve: 0,
-            mana_limit_reserve_modifier: 0,
-            mana_limit_reserve_reduction: 0,
-            mana_limit_reserve_reduction_modifier: 0,
-            armor: 0,
-            armor_mod: 0,
-            absorption: 0,
-            all_max: 0,
-        },
+        refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode,
     };
@@ -1500,7 +1486,7 @@ fn tooltip(
     enemy_armor: f32,
     enemy_absorption: f32,
 ) -> Result<()> {
-    use gd_model::build::{Build, Evaluator, StatRefs};
+    use gd_model::build::{Build, Evaluator};
     use gd_model::charsheet::CharConfig;
 
     let target = make_target(
@@ -1605,42 +1591,7 @@ fn tooltip(
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
-        refs: StatRefs {
-            flat: [0; 10],
-            flat_min: [0; 10],
-            flat_max: [0; 10],
-            pct: [0; 10],
-            resists: [0; 10],
-            resists_mod: [0; 10],
-            max_resists: [0; 10],
-            rr_pct: Default::default(),
-            rr_reduced: Default::default(),
-            rr_flat: Default::default(),
-            rr_debuff: Default::default(),
-            dmg_mult: 0,
-            total_dmg: 0,
-            crit_dmg: 0,
-            atk_speed: 0,
-            total_speed: 0,
-            cast_speed: 0,
-            weapon_damage_pct: 0,
-            weapon_damage_mult: 0,
-            two_h_factor: 0,
-            cooldown: 0,
-            cooldown_reduction: 0,
-            cooldown_reduction_modifier: 0,
-            mana_cost: 0,
-            mana_cost_reduction: 0,
-            mana_cost_reduction_modifier: 0,
-            mana_limit_reserve: 0,
-            mana_limit_reserve_modifier: 0,
-            mana_limit_reserve_reduction: 0,
-            mana_limit_reserve_reduction_modifier: 0,
-            armor: 0,
-            armor_mod: 0,
-            absorption: 0,
-            all_max: 0,
-        },
+        refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
     };
@@ -1720,7 +1671,7 @@ fn evaluate_spec_file(
     spec_path: &std::path::Path,
     roll_mode: gd_model::rolls::RollMode,
 ) -> Result<()> {
-    use gd_model::build::{Evaluator, StatRefs};
+    use gd_model::build::Evaluator;
 
     let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
         .with_context(|| format!("bad build spec {}", spec_path.display()))?;
@@ -1787,42 +1738,7 @@ fn evaluate_spec_file(
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
-        refs: StatRefs {
-            flat: [0; 10],
-            flat_min: [0; 10],
-            flat_max: [0; 10],
-            pct: [0; 10],
-            resists: [0; 10],
-            resists_mod: [0; 10],
-            max_resists: [0; 10],
-            rr_pct: Default::default(),
-            rr_reduced: Default::default(),
-            rr_flat: Default::default(),
-            rr_debuff: Default::default(),
-            dmg_mult: 0,
-            total_dmg: 0,
-            crit_dmg: 0,
-            atk_speed: 0,
-            total_speed: 0,
-            cast_speed: 0,
-            weapon_damage_pct: 0,
-            weapon_damage_mult: 0,
-            two_h_factor: 0,
-            cooldown: 0,
-            cooldown_reduction: 0,
-            cooldown_reduction_modifier: 0,
-            mana_cost: 0,
-            mana_cost_reduction: 0,
-            mana_cost_reduction_modifier: 0,
-            mana_limit_reserve: 0,
-            mana_limit_reserve_modifier: 0,
-            mana_limit_reserve_reduction: 0,
-            mana_limit_reserve_reduction_modifier: 0,
-            armor: 0,
-            armor_mod: 0,
-            absorption: 0,
-            all_max: 0,
-        },
+        refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode,
     };
@@ -1857,7 +1773,7 @@ fn evaluate_spec_file(
 /// config. Shared by `build` and `ledger`; strict structural validation is a
 /// separate step that `ledger` intentionally skips (it is a diagnostic).
 #[allow(clippy::ptr_arg)]
-fn parse_build_spec(
+pub(crate) fn parse_build_spec(
     spec: &serde_json::Value,
 
     store: &gd_model::store::Store,
@@ -2292,6 +2208,8 @@ fn print_ledger(
         "pct",
         "hit",
         "resist",
+        "dot",
+        "mix",
         "crit",
         "rate",
         "dps",
@@ -2383,6 +2301,7 @@ fn run_ledger_experiments(
             skill_bonuses: Vec::new(),
             mastery_bonuses: Vec::new(),
             skill_modifiers: Vec::new(),
+            pet_bonus: Vec::new(),
             pierce_ratio: 0.0,
             augment_slots: Vec::new(),
             links: Vec::new(),
@@ -2584,42 +2503,7 @@ fn run_ledger_experiments(
         sets: &scratch.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
-        refs: gd_model::build::StatRefs {
-            flat: [0; 10],
-            flat_min: [0; 10],
-            flat_max: [0; 10],
-            pct: [0; 10],
-            resists: [0; 10],
-            resists_mod: [0; 10],
-            max_resists: [0; 10],
-            rr_pct: Default::default(),
-            rr_reduced: Default::default(),
-            rr_flat: Default::default(),
-            rr_debuff: Default::default(),
-            dmg_mult: 0,
-            total_dmg: 0,
-            crit_dmg: 0,
-            atk_speed: 0,
-            total_speed: 0,
-            cast_speed: 0,
-            weapon_damage_pct: 0,
-            weapon_damage_mult: 0,
-            two_h_factor: 0,
-            cooldown: 0,
-            cooldown_reduction: 0,
-            cooldown_reduction_modifier: 0,
-            mana_cost: 0,
-            mana_cost_reduction: 0,
-            mana_cost_reduction_modifier: 0,
-            mana_limit_reserve: 0,
-            mana_limit_reserve_modifier: 0,
-            mana_limit_reserve_reduction: 0,
-            mana_limit_reserve_reduction_modifier: 0,
-            armor: 0,
-            armor_mod: 0,
-            absorption: 0,
-            all_max: 0,
-        },
+        refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
     };
@@ -2768,7 +2652,7 @@ fn run_ledger_experiments(
 }
 
 /// Construct an evaluator over a loaded model (shared by the ledger paths).
-fn new_evaluator<'a>(
+pub(crate) fn new_evaluator<'a>(
     trees: &'a [gd_model::skills::ClassTree],
     items: &'a gd_model::items::ItemDb,
     vocab: &'a gd_model::vocab::StatVocab,
@@ -2784,42 +2668,7 @@ fn new_evaluator<'a>(
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
-        refs: gd_model::build::StatRefs {
-            flat: [0; 10],
-            flat_min: [0; 10],
-            flat_max: [0; 10],
-            pct: [0; 10],
-            resists: [0; 10],
-            resists_mod: [0; 10],
-            max_resists: [0; 10],
-            rr_pct: Default::default(),
-            rr_reduced: Default::default(),
-            rr_flat: Default::default(),
-            rr_debuff: Default::default(),
-            dmg_mult: 0,
-            total_dmg: 0,
-            crit_dmg: 0,
-            atk_speed: 0,
-            total_speed: 0,
-            cast_speed: 0,
-            weapon_damage_pct: 0,
-            weapon_damage_mult: 0,
-            two_h_factor: 0,
-            cooldown: 0,
-            cooldown_reduction: 0,
-            cooldown_reduction_modifier: 0,
-            mana_cost: 0,
-            mana_cost_reduction: 0,
-            mana_cost_reduction_modifier: 0,
-            mana_limit_reserve: 0,
-            mana_limit_reserve_modifier: 0,
-            mana_limit_reserve_reduction: 0,
-            mana_limit_reserve_reduction_modifier: 0,
-            armor: 0,
-            armor_mod: 0,
-            absorption: 0,
-            all_max: 0,
-        },
+        refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
     };
@@ -3157,42 +3006,7 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
-        refs: gd_model::build::StatRefs {
-            flat: [0; 10],
-            flat_min: [0; 10],
-            flat_max: [0; 10],
-            pct: [0; 10],
-            resists: [0; 10],
-            resists_mod: [0; 10],
-            max_resists: [0; 10],
-            rr_pct: Default::default(),
-            rr_reduced: Default::default(),
-            rr_flat: Default::default(),
-            rr_debuff: Default::default(),
-            dmg_mult: 0,
-            total_dmg: 0,
-            crit_dmg: 0,
-            atk_speed: 0,
-            total_speed: 0,
-            cast_speed: 0,
-            weapon_damage_pct: 0,
-            weapon_damage_mult: 0,
-            two_h_factor: 0,
-            cooldown: 0,
-            cooldown_reduction: 0,
-            cooldown_reduction_modifier: 0,
-            mana_cost: 0,
-            mana_cost_reduction: 0,
-            mana_cost_reduction_modifier: 0,
-            mana_limit_reserve: 0,
-            mana_limit_reserve_modifier: 0,
-            mana_limit_reserve_reduction: 0,
-            mana_limit_reserve_reduction_modifier: 0,
-            armor: 0,
-            armor_mod: 0,
-            absorption: 0,
-            all_max: 0,
-        },
+        refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
     };
@@ -3265,42 +3079,7 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
-        refs: gd_model::build::StatRefs {
-            flat: [0; 10],
-            flat_min: [0; 10],
-            flat_max: [0; 10],
-            pct: [0; 10],
-            resists: [0; 10],
-            resists_mod: [0; 10],
-            max_resists: [0; 10],
-            rr_pct: Default::default(),
-            rr_reduced: Default::default(),
-            rr_flat: Default::default(),
-            rr_debuff: Default::default(),
-            dmg_mult: 0,
-            total_dmg: 0,
-            crit_dmg: 0,
-            atk_speed: 0,
-            total_speed: 0,
-            cast_speed: 0,
-            weapon_damage_pct: 0,
-            weapon_damage_mult: 0,
-            two_h_factor: 0,
-            cooldown: 0,
-            cooldown_reduction: 0,
-            cooldown_reduction_modifier: 0,
-            mana_cost: 0,
-            mana_cost_reduction: 0,
-            mana_cost_reduction_modifier: 0,
-            mana_limit_reserve: 0,
-            mana_limit_reserve_modifier: 0,
-            mana_limit_reserve_reduction: 0,
-            mana_limit_reserve_reduction_modifier: 0,
-            armor: 0,
-            armor_mod: 0,
-            absorption: 0,
-            all_max: 0,
-        },
+        refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
     };
@@ -3435,7 +3214,7 @@ mod tests {
     }
 
     #[test]
-    fn make_target_validates_ranges() {
+    pub(crate) fn make_target_validates_ranges() {
         let t = make_target([0.0; 10], 0.0, 0.0, 0.0, false).unwrap();
         assert_eq!(t.da, 0.0);
         assert_eq!(t.armor, 0.0);

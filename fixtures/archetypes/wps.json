@@ -1,0 +1,64 @@
+{
+ "name": "wps",
+ "title": "Default attack + weapon pool skills (WPS renormalization)",
+ "mechanics": [
+  "weapon-pool-distribution",
+  "wps-renormalization"
+ ],
+ "spec": {
+  "classes": [
+   1,
+   2
+  ],
+  "mastery": [
+   50,
+   50
+  ],
+  "skills": {
+   "records/skills/playerclass01/weaponpool1.dbr": 12,
+   "records/skills/playerclass01/weaponpool2.dbr": 12
+  },
+  "gear": {
+   "Main Hand": {
+    "item": "records/items/gearweapons/swords1h/a10_sword001.dbr"
+   }
+  },
+  "main_skill": "records/skills/default/defaultwpbasicattack.dbr",
+  "enemy_resists": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "enemy_da": 0,
+  "enemy_armor": 0,
+  "enemy_absorption": 0
+ },
+ "evaluations": [
+  {
+   "label": "default-attack",
+   "main_skill": "records/skills/default/defaultwpbasicattack.dbr"
+  }
+ ],
+ "assumptions": {},
+ "expected": {
+  "default-attack": {
+   "per_hit": 137.9,
+   "rate": 1.47,
+   "dot_dps": 0.0,
+   "pet_dps": 0.0,
+   "retal_dps": 0.0,
+   "dps": 223.4
+  }
+ },
+ "reference": {
+  "basis": "official combat guide: passive weapon skills each show their chance to activate; when the total exceeds 100% all basic attacks are replaced and the chances determine their relative frequency. Here Markovian's + Zolhan's at 26% each at 12 hard points (52% total <= 100%) keep their chances; the basic attack fills the remaining 48%.",
+  "awaiting_capture": "in-game attack-dump of the WPS mix on a default-attack build"
+ }
+}

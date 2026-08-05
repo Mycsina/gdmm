@@ -1,0 +1,58 @@
+{
+ "name": "spam",
+ "title": "Spam caster (cast-speed-limited)",
+ "mechanics": [
+  "cast-time-rate",
+  "energy-per-use"
+ ],
+ "spec": {
+  "classes": [
+   5,
+   2
+  ],
+  "mastery": [
+   50,
+   50
+  ],
+  "skills": {
+   "records/skills/playerclass05/arcanemissile.dbr": 16
+  },
+  "main_skill": "records/skills/playerclass05/arcanemissile.dbr",
+  "enemy_resists": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "enemy_da": 0,
+  "enemy_armor": 0,
+  "enemy_absorption": 0
+ },
+ "evaluations": [
+  {
+   "label": "panettis",
+   "main_skill": "records/skills/playerclass05/arcanemissile.dbr"
+  }
+ ],
+ "assumptions": {},
+ "expected": {
+  "panettis": {
+   "per_hit": 215.0,
+   "rate": 1.579,
+   "dot_dps": 0.0,
+   "pet_dps": 0.0,
+   "retal_dps": 0.0,
+   "dps": 373.9
+  }
+ },
+ "reference": {
+  "basis": "data-driven expectation: no-cooldown spam casters are gated by the player cast animation (default spell-cast 0.6333s, cast-speed scaled - the same data-driven animation the M7 reset model uses).",
+  "awaiting_capture": "in-game stopwatch of Panetti's casts at 100% cast speed"
+ }
+}

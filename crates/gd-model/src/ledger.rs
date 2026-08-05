@@ -546,6 +546,40 @@ pub fn build_ledger(
             skill_max[t] += if mx > 0.0 { mx } else { mn };
             skill_single[t] += single;
         }
+        // Flat elemental damage splits 1/3 into each of fire, cold, and
+        // lightning (official rule).
+        let elemental = |idx: u16| {
+            if idx == u16::MAX {
+                0.0
+            } else {
+                stats
+                    .iter()
+                    .filter(|(i, _)| *i == idx)
+                    .map(|(_, v)| *v)
+                    .sum()
+            }
+        };
+        let emn = elemental(r.ele_flat_min);
+        let emx = elemental(r.ele_flat_max);
+        let esg = elemental(r.ele_flat);
+        if emn != 0.0 || emx != 0.0 || esg != 0.0 {
+            let avg = flat_avg(emn + esg, emx + esg);
+            for &t in &[damage::FIRE, damage::COLD, damage::LIGHTNING] {
+                lines.push(LedgerLine {
+                    stage: "base",
+                    dmg_type: t,
+                    key: format!("base:{}:skill:{}", t, record),
+                    source: format!(
+                        "{} offensiveElementalMin/Max @{} (1/3 each)",
+                        record, level_note
+                    ),
+                    value: avg / 3.0,
+                });
+                skill_min[t as usize] += emn / 3.0;
+                skill_max[t as usize] += (if emx > 0.0 { emx } else { emn }) / 3.0;
+                skill_single[t as usize] += esg / 3.0;
+            }
+        }
     }
     // Item skill modifiers.
     for modifier in &inputs.item_modifiers {
@@ -570,6 +604,39 @@ pub fn build_ledger(
             skill_min[t] += mn;
             skill_max[t] += if mx > 0.0 { mx } else { mn };
             skill_single[t] += single;
+        }
+        let elemental = |idx: u16| {
+            if idx == u16::MAX {
+                0.0
+            } else {
+                modifier
+                    .stats
+                    .iter()
+                    .filter(|(i, _)| *i == idx)
+                    .map(|(_, v)| *v)
+                    .sum()
+            }
+        };
+        let emn = elemental(r.ele_flat_min);
+        let emx = elemental(r.ele_flat_max);
+        let esg = elemental(r.ele_flat);
+        if emn != 0.0 || emx != 0.0 || esg != 0.0 {
+            let avg = flat_avg(emn + esg, emx + esg);
+            for &t in &[damage::FIRE, damage::COLD, damage::LIGHTNING] {
+                lines.push(LedgerLine {
+                    stage: "base",
+                    dmg_type: t,
+                    key: format!("base:{}:itemmod:{}", t, modifier.modifier_skill),
+                    source: format!(
+                        "{} -> {} offensiveElementalMin/Max (item skill modifier, 1/3 each)",
+                        modifier.modifier_skill, modifier.modified_skill
+                    ),
+                    value: avg / 3.0,
+                });
+                skill_min[t as usize] += emn / 3.0;
+                skill_max[t as usize] += (if emx > 0.0 { emx } else { emn }) / 3.0;
+                skill_single[t as usize] += esg / 3.0;
+            }
         }
     }
     // Global flat from fold sources (the weapon item's own flat enters via
@@ -617,6 +684,39 @@ pub fn build_ledger(
             global_min[t] += mn;
             global_max[t] += if mx > 0.0 { mx } else { mn };
             global_single[t] += single;
+        }
+        let elemental = |idx: u16| {
+            if idx == u16::MAX {
+                0.0
+            } else {
+                source
+                    .stats
+                    .iter()
+                    .filter(|(i, _)| *i == idx)
+                    .map(|(_, v)| *v)
+                    .sum()
+            }
+        };
+        let emn = elemental(r.ele_flat_min);
+        let emx = elemental(r.ele_flat_max);
+        let esg = elemental(r.ele_flat);
+        if emn != 0.0 || emx != 0.0 || esg != 0.0 {
+            let avg = flat_avg(emn + esg, emx + esg);
+            for &t in &[damage::FIRE, damage::COLD, damage::LIGHTNING] {
+                lines.push(LedgerLine {
+                    stage: "base",
+                    dmg_type: t,
+                    key: format!("base:{}:global:{}", t, source.name),
+                    source: format!(
+                        "{} offensiveElementalMin/Max (global flat, 1/3 each)",
+                        source.name
+                    ),
+                    value: avg / 3.0,
+                });
+                global_min[t as usize] += emn / 3.0;
+                global_max[t as usize] += (if emx > 0.0 { emx } else { emn }) / 3.0;
+                global_single[t as usize] += esg / 3.0;
+            }
         }
     }
     // Weapon pool (only when the skill has weapon damage).
@@ -672,6 +772,31 @@ pub fn build_ledger(
     for modifier in &inputs.item_modifiers {
         for c in &modifier.conversions {
             conv_sourced.push((modifier.modifier_skill.clone(), c.0, c.1, c.2));
+        }
+    }
+    // The shapeshift form's transmuter converts its granted attack (the same
+    // rule `collect_skill_inputs` applies for the pipeline).
+    if let Some(shape) = ev.trees.iter().flat_map(|t| &t.skills).find(|s| {
+        s.granted_attack.as_deref() == Some(skill.path.as_str())
+            && build.skills.points.get(&s.path).copied().unwrap_or(0) > 0
+    }) {
+        for mod_path in &shape.modifiers {
+            let Some(&mpts) = build.skills.points.get(mod_path) else {
+                continue;
+            };
+            if mpts == 0 {
+                continue;
+            }
+            if let Some(m) = ev.find_skill(mod_path) {
+                let targets_granted = m.sub_skill.as_deref().is_some_and(|p| p == skill.path);
+                let is_form_effect = !m.conversions.is_empty();
+                if !targets_granted && !is_form_effect {
+                    continue;
+                }
+                for c in &m.conversions {
+                    conv_sourced.push((mod_path.clone(), c.0, c.1, c.2));
+                }
+            }
         }
     }
     let mut pre_pct = [0.0f32; N_TYPES];
@@ -1092,48 +1217,187 @@ pub fn build_ledger(
     });
 
     // ---- final: per-type mitigation and DPS ----
+    // Weapon-pool mains distribute their damage across the attack mix (WPS
+    // at their renormalized chances, the basic attack, and the charged
+    // finale); RATA adds the retaliation share to each hit.
+    let is_weapon_pool_main = matches!(
+        skill.type_name.as_str(),
+        "Skill_WeaponPool_BasicAttack"
+            | "Skill_WeaponPool_ChargedFinale"
+            | "Skill_WeaponPool_Default"
+    ) || skill.type_name.starts_with("Skill_WPAttack");
+    let attack_mix = if is_weapon_pool_main {
+        ev.compute_attack_mix(
+            &folded,
+            build,
+            skill,
+            combat_stats,
+            &gear_convs_plain,
+            inputs.level,
+        )
+    } else {
+        Vec::new()
+    };
+    let rata = ev.compute_retaliation(&folded, build);
+    let rata_pct = ev.rata_pct(&inputs.stats);
     let mut final_per_type = [0.0f32; N_TYPES];
+    let mut per_hit = [0.0f32; N_TYPES];
     let mut total = 0.0f32;
-    for t in 0..N_TYPES {
-        let resist =
-            damage::effective_resist(target.resists[t], rr.stack[t], rr.reduced[t], rr.flat[t]);
-        let mut fv = hr.hit[t] * (1.0 - resist);
-        let armor = if t as u8 == damage::PHYS {
-            let f = damage::armor_factor(target.armor, target.absorption / 100.0, hr.hit[t]);
-            fv *= f;
-            f
-        } else {
-            1.0
-        };
-        final_per_type[t] = fv;
-        total += fv;
-        lines.push(LedgerLine {
-            stage: "resist",
-            dmg_type: t as u8,
-            key: format!("resist:{}:effective", t),
-            source: format!(
-                "{}: hit {:.1} x (1 - {:.2}% effective resist{}, armor factor {:.3})",
-                damage::type_name(t as u8),
-                hr.hit[t],
-                resist * 100.0,
+    let mut dot_per_type = [0.0f32; N_TYPES];
+    if attack_mix.is_empty() {
+        let mut pre = hr.hit;
+        if rata_pct > 0.0 {
+            for t in 0..N_TYPES {
+                pre[t] += rata[t] * rata_pct / 100.0;
+            }
+        }
+        for t in 0..N_TYPES {
+            let resist =
+                damage::effective_resist(target.resists[t], rr.stack[t], rr.reduced[t], rr.flat[t]);
+            let mut fv = pre[t] * (1.0 - resist);
+            if t as u8 == damage::PHYS {
+                fv *= damage::armor_factor(target.armor, target.absorption / 100.0, pre[t]);
+            }
+            final_per_type[t] = fv;
+            per_hit[t] = pre[t];
+            total += fv;
+            lines.push(LedgerLine {
+                stage: "resist",
+                dmg_type: t as u8,
+                key: format!("resist:{}:effective", t),
+                source: format!(
+                    "{}: hit {:.1} x (1 - {:.2}% effective resist{}, armor factor {:.3})",
+                    damage::type_name(t as u8),
+                    pre[t],
+                    resist * 100.0,
+                    if t as u8 == damage::PHYS {
+                        ", target armor"
+                    } else {
+                        ""
+                    },
+                    if t as u8 == damage::PHYS {
+                        damage::armor_factor(target.armor, target.absorption / 100.0, pre[t])
+                    } else {
+                        1.0
+                    }
+                ),
+                value: fv,
+            });
+        }
+    } else {
+        for row in &attack_mix {
+            let mut pre = row.hit;
+            if row.rata_pct > 0.0 {
+                for t in 0..N_TYPES {
+                    pre[t] += rata[t] * row.rata_pct / 100.0;
+                }
+            }
+            lines.push(LedgerLine {
+                stage: "mix",
+                dmg_type: 255,
+                key: format!("mix:{}", row.path),
+                source: format!(
+                    "{} x {:.1}% of default attacks (hit {:.1})",
+                    row.path,
+                    row.weight * 100.0,
+                    pre.iter().sum::<f32>()
+                ),
+                value: pre.iter().sum::<f32>() * row.weight,
+            });
+            for t in 0..N_TYPES {
+                let resist = damage::effective_resist(
+                    target.resists[t],
+                    rr.stack[t],
+                    rr.reduced[t],
+                    rr.flat[t],
+                );
+                let mut fv = pre[t] * (1.0 - resist) * row.weight;
                 if t as u8 == damage::PHYS {
-                    ", target armor"
-                } else {
-                    ""
-                },
-                armor
-            ),
-            value: fv,
-        });
+                    fv *= damage::armor_factor(target.armor, target.absorption / 100.0, pre[t]);
+                }
+                final_per_type[t] += fv;
+                per_hit[t] += pre[t] * row.weight;
+                total += fv;
+            }
+        }
     }
-    let dps = total * crit_mult * rate_terms.rate;
+    // DoT stage: per-source stacks (independent per source, saturated by the
+    // application rate) in the official order after the direct hit.
+    for (source, stats) in &inputs.dot_sources {
+        for t in 0..N_TYPES {
+            let min_idx = r.dot_min[t];
+            let max_idx = r.dot_max[t];
+            let dur_idx = r.dot_duration[t];
+            if min_idx == u16::MAX && max_idx == u16::MAX {
+                continue;
+            }
+            let mut mn = 0.0f32;
+            let mut mx = 0.0f32;
+            let mut source_pct = 0.0f32;
+            let mut duration = 0.0f32;
+            for &(i, v) in stats {
+                if min_idx != u16::MAX && i == min_idx {
+                    mn += v;
+                } else if max_idx != u16::MAX && i == max_idx {
+                    mx += v;
+                } else if r.dot_pct[t] != u16::MAX && i == r.dot_pct[t] {
+                    source_pct += v;
+                } else if dur_idx != u16::MAX && i == dur_idx {
+                    duration = v;
+                }
+            }
+            if mn == 0.0 && mx == 0.0 {
+                continue;
+            }
+            if duration <= 0.0 {
+                continue;
+            }
+            let global_pct = if r.dot_pct[t] == u16::MAX {
+                0.0
+            } else {
+                base[r.dot_pct[t] as usize]
+            };
+            let global_dur_mod = if r.dot_duration_mod[t] == u16::MAX {
+                0.0
+            } else {
+                base[r.dot_duration_mod[t] as usize]
+            };
+            let per_second = (mn + if mx > 0.0 { mx } else { mn }) * 0.5;
+            let scaled = per_second * (1.0 + (global_pct + source_pct) / 100.0);
+            let duration = duration * (1.0 + global_dur_mod / 100.0);
+            let sat = (rate_terms.rate * duration).min(1.0);
+            let resist =
+                damage::effective_resist(target.resists[t], rr.stack[t], rr.reduced[t], rr.flat[t]);
+            let sustained = scaled * sat * (1.0 - resist);
+            dot_per_type[t] += sustained;
+            lines.push(LedgerLine {
+                stage: "dot",
+                dmg_type: t as u8,
+                key: format!("dot:{}:{}", t, source),
+                source: format!(
+                    "{} offensiveSlow{}Min/Max {:.1}/s x {:.2}s x {:.0}% uptime (rate {:.3}, sat {:.2}) -> {:.1}/s sustained",
+                    source,
+                    damage::field_name(t as u8),
+                    scaled,
+                    duration,
+                    sat * 100.0,
+                    rate_terms.rate,
+                    sat,
+                    sustained
+                ),
+                value: sustained,
+            });
+        }
+    }
+    let dot_total: f32 = dot_per_type.iter().sum();
+    let dps = total * crit_mult * rate_terms.rate + dot_total * crit_mult;
     lines.push(LedgerLine {
         stage: "dps",
         dmg_type: 255,
         key: "dps:total".to_string(),
         source: format!(
-            "dps = {:.1} x crit_mult {:.4} x rate {:.4}",
-            total, crit_mult, rate_terms.rate
+            "dps = {:.1} x crit_mult {:.4} x rate {:.4} + dot {:.1} x crit_mult {:.4}",
+            total, crit_mult, rate_terms.rate, dot_total, crit_mult
         ),
         value: dps,
     });
@@ -1430,7 +1694,7 @@ mod tests {
     use super::*;
     use crate::build::Build;
     use crate::charsheet::CharConfig;
-    use crate::items::{Classification, Item, ItemDb, ItemSkillModifier, Slot};
+    use crate::items::{Classification, Item, ItemDb, Slot};
     use crate::skills::ClassTree;
     use crate::vocab::StatVocab;
 
@@ -1451,6 +1715,10 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            charge_level: 0,
+            pet_spawn: None,
+            granted_attack: None,
+            sub_skill: None,
             name_tag: None,
         }
     }
@@ -1470,6 +1738,7 @@ mod tests {
             skill_bonuses: Vec::new(),
             mastery_bonuses: Vec::new(),
             skill_modifiers: Vec::new(),
+            pet_bonus: Vec::new(),
             pierce_ratio: 0.0,
             augment_slots: Vec::new(),
             links: Vec::new(),
@@ -1526,6 +1795,10 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            charge_level: 0,
+            pet_spawn: None,
+            granted_attack: None,
+            sub_skill: None,
             name_tag: None,
         }
     }

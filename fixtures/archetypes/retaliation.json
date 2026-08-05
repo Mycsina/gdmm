@@ -1,0 +1,68 @@
+{
+ "name": "retaliation",
+ "title": "Retaliation build (retaliation pools + RATA)",
+ "mechanics": [
+  "retaliation",
+  "rata",
+  "on-hit-retaliation"
+ ],
+ "spec": {
+  "classes": [
+   1,
+   2
+  ],
+  "mastery": [
+   50,
+   50
+  ],
+  "skills": {
+   "records/skills/playerclass01/counterstrike1.dbr": 16,
+   "records/skills/playerclass01/cadence1.dbr": 16
+  },
+  "gear": {
+   "Chest": {
+    "item": "records/items/geartorso/d107_torso.dbr",
+    "component": "records/items/materia/compa_spinedcarapace.dbr"
+   }
+  },
+  "main_skill": "records/skills/playerclass01/cadence1.dbr",
+  "enemy_resists": [
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0,
+   0
+  ],
+  "enemy_da": 0,
+  "enemy_armor": 0,
+  "enemy_absorption": 0
+ },
+ "evaluations": [
+  {
+   "label": "cadence",
+   "main_skill": "records/skills/playerclass01/cadence1.dbr"
+  }
+ ],
+ "assumptions": {
+  "incoming_attacks_per_second": 1.0
+ },
+ "expected": {
+  "cadence": {
+   "per_hit": 424.7,
+   "rate": 1.5,
+   "dot_dps": 0.0,
+   "pet_dps": 0.0,
+   "retal_dps": 1148.1,
+   "dps": 1850.1
+  }
+ },
+ "reference": {
+  "basis": "official combat guide: retaliation damage scales with % retaliation bonuses only; Counterstrike's counter attack adds `retaliationDamagePct` of the retaliation pools to its hit (RATA) and procs on `onHitActivationChance` per incoming hit. The passive retaliation pools plus the counter procs are scored at the fixture's assumed 1.0 incoming attacks/second (scenario calibration is M17). Note: Counterstrike's counter-attack flat folds as global flat per the M4-validated OnHit convention (same as Vindictive Flame), so it also feeds the main skill's hit; M15 proc modeling is expected to move it to the proc's own hit.",
+  "awaiting_capture": "in-game retaliation sheet + Counterstrike counter-hit tooltip"
+ }
+}
