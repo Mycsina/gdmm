@@ -85,6 +85,9 @@ pub struct SyntheticModel {
     pub affinity: HashMap<String, [(f32, f32); 5]>,
     pub star_stats: HashMap<String, Vec<SparseStat>>,
     pub devotion_names: HashMap<String, String>,
+    /// Proc metadata (empty in the synthetic instances; the real-data
+    /// full-scale instance parses it from the game data).
+    pub procs: HashMap<String, crate::devotions::StarProc>,
 }
 
 /// One benchmark instance: the full definition of the space the search and
@@ -123,6 +126,7 @@ impl Instance {
             star_stats: &m.star_stats,
             affinity: &m.affinity,
             devotion_names: &m.devotion_names,
+            procs: &m.procs,
             sets: &m.items.sets,
             skill_index: Default::default(),
             item_sets: Default::default(),
@@ -135,7 +139,9 @@ impl Instance {
     }
 
     /// The search configuration for this instance at a timeout and seed.
-    pub fn search_config(&self, timeout: Duration, seed: u64) -> SearchConfig {
+    /// `rotation` enables M16 rotation-mode evaluation (the action stream
+    /// replaces the static rate DPS).
+    pub fn search_config(&self, timeout: Duration, seed: u64, rotation: bool) -> SearchConfig {
         SearchConfig {
             classes: self.classes,
             main_skill: Some(self.main_skill.clone()),
@@ -158,6 +164,7 @@ impl Instance {
             skill_budget: Some(self.skill_budget),
             attribute_budget: Some(self.attribute_budget),
             devotion_budget: Some(self.devotion_budget),
+            rotation: rotation.then(crate::rotation::RotationConfig::default),
         }
     }
 
@@ -491,6 +498,7 @@ fn restricted_r1_skills() -> Instance {
         affinity: HashMap::new(),
         star_stats: HashMap::new(),
         devotion_names: HashMap::new(),
+        procs: HashMap::new(),
     };
     instance(
         "restricted-r1-skills",
@@ -702,6 +710,7 @@ fn restricted_r2_gear() -> Instance {
         affinity: HashMap::new(),
         star_stats: HashMap::new(),
         devotion_names: HashMap::new(),
+        procs: HashMap::new(),
     };
     instance(
         "restricted-r2-gear",
@@ -761,6 +770,7 @@ fn devotion_region(
         affinity,
         star_stats,
         devotion_names: names,
+        procs: HashMap::new(),
     }
 }
 
@@ -835,6 +845,7 @@ fn restricted_r3_devotions() -> Instance {
         affinity: devotions.affinity,
         star_stats: devotions.star_stats,
         devotion_names: devotions.devotion_names,
+        procs: HashMap::new(),
     };
     instance(
         "restricted-r3-devotions",
@@ -933,6 +944,7 @@ fn restricted_r4_full() -> Instance {
         affinity,
         star_stats,
         devotion_names: HashMap::new(),
+        procs: HashMap::new(),
     };
     instance(
         "restricted-r4-full",
@@ -1056,6 +1068,7 @@ fn restricted_r5_exclusive() -> Instance {
         affinity: HashMap::new(),
         star_stats: HashMap::new(),
         devotion_names: HashMap::new(),
+        procs: HashMap::new(),
     };
     instance(
         "restricted-r5-exclusive",
@@ -1164,6 +1177,7 @@ fn restricted_r6_castspeed() -> Instance {
         affinity: HashMap::new(),
         star_stats: HashMap::new(),
         devotion_names: HashMap::new(),
+        procs: HashMap::new(),
     };
     instance(
         "restricted-r6-castspeed",
@@ -1257,6 +1271,7 @@ fn restricted_r7_conversion() -> Instance {
         affinity: HashMap::new(),
         star_stats: HashMap::new(),
         devotion_names: HashMap::new(),
+        procs: HashMap::new(),
     };
     instance(
         "restricted-r7-conversion",
@@ -1364,6 +1379,7 @@ fn restricted_r8_requirements() -> Instance {
         affinity: HashMap::new(),
         star_stats: HashMap::new(),
         devotion_names: HashMap::new(),
+        procs: HashMap::new(),
     };
     instance(
         "restricted-r8-requirements",
@@ -1461,6 +1477,7 @@ fn archetype_grenado() -> Instance {
         affinity: HashMap::new(),
         star_stats: HashMap::new(),
         devotion_names: HashMap::new(),
+        procs: HashMap::new(),
     };
     instance(
         "archetype-grenado",
@@ -1553,6 +1570,7 @@ fn archetype_spam() -> Instance {
         affinity: HashMap::new(),
         star_stats: HashMap::new(),
         devotion_names: HashMap::new(),
+        procs: HashMap::new(),
     };
     instance(
         "archetype-spam",
@@ -1641,6 +1659,7 @@ fn archetype_aar() -> Instance {
         affinity: HashMap::new(),
         star_stats: HashMap::new(),
         devotion_names: HashMap::new(),
+        procs: HashMap::new(),
     };
     instance(
         "archetype-aar",
@@ -1731,6 +1750,7 @@ fn archetype_wps() -> Instance {
         affinity: HashMap::new(),
         star_stats: HashMap::new(),
         devotion_names: HashMap::new(),
+        procs: HashMap::new(),
     };
     instance(
         "archetype-wps",
@@ -1820,6 +1840,7 @@ fn archetype_dar() -> Instance {
         affinity: HashMap::new(),
         star_stats: HashMap::new(),
         devotion_names: HashMap::new(),
+        procs: HashMap::new(),
     };
     instance(
         "archetype-dar",
@@ -1917,6 +1938,7 @@ fn archetype_dot() -> Instance {
         affinity: HashMap::new(),
         star_stats: HashMap::new(),
         devotion_names: HashMap::new(),
+        procs: HashMap::new(),
     };
     instance(
         "archetype-dot",
@@ -2010,6 +2032,7 @@ fn archetype_pet() -> Instance {
         affinity: HashMap::new(),
         star_stats: HashMap::new(),
         devotion_names: HashMap::new(),
+        procs: HashMap::new(),
     };
     instance(
         "archetype-pet",
@@ -2104,6 +2127,7 @@ fn archetype_retaliation() -> Instance {
         affinity: HashMap::new(),
         star_stats: HashMap::new(),
         devotion_names: HashMap::new(),
+        procs: HashMap::new(),
     };
     instance(
         "archetype-retaliation",
@@ -2185,6 +2209,7 @@ fn archetype_shapeshift() -> Instance {
         affinity: HashMap::new(),
         star_stats: HashMap::new(),
         devotion_names: HashMap::new(),
+        procs: HashMap::new(),
     };
     instance(
         "archetype-shapeshift",
@@ -2742,9 +2767,10 @@ fn run_one(
     inst: &Instance,
     timeout: Duration,
     seed: u64,
+    rotation: bool,
 ) -> (SeedRun, Vec<(Build, crate::build::BuildResult)>) {
     let items = &inst.synthetic.as_ref().expect("synthetic instance").items;
-    let cfg = inst.search_config(timeout, seed);
+    let cfg = inst.search_config(timeout, seed, rotation);
     // The search's gear beam is itself rayon-parallel. The harness runs many
     // searches concurrently; without scoping, each search would fan out over
     // the whole machine and the wall-clock deadline would make the completed
@@ -2807,6 +2833,7 @@ pub fn run_bench(
     seed_count: usize,
     _threads: usize,
     optimum: Option<ExhaustiveResult>,
+    rotation: bool,
 ) -> BenchReport {
     let mut jobs: Vec<(u64, u64)> = Vec::new();
     for &t in timeouts {
@@ -2817,7 +2844,7 @@ pub fn run_bench(
     let results: Vec<(SeedRun, Vec<(Build, crate::build::BuildResult)>)> = jobs
         .into_par_iter()
         .with_min_len(1)
-        .map(|(t, s)| run_one(inst, Duration::from_secs(t), s))
+        .map(|(t, s)| run_one(inst, Duration::from_secs(t), s, rotation))
         .collect();
 
     let mut all_builds: Vec<(Build, crate::build::BuildResult)> = Vec::new();
@@ -2845,6 +2872,7 @@ pub fn run_bench_full(
     timeouts: &[u64],
     seed_count: usize,
     _threads: usize,
+    rotation: bool,
 ) -> BenchReport {
     let jobs: Vec<(u64, u64)> = timeouts
         .iter()
@@ -2862,6 +2890,7 @@ pub fn run_bench_full(
                 star_stats: ev.star_stats,
                 affinity: ev.affinity,
                 devotion_names: ev.devotion_names,
+                procs: ev.procs,
                 sets: ev.sets,
                 skill_index: Default::default(),
                 item_sets: Default::default(),
@@ -2870,7 +2899,7 @@ pub fn run_bench_full(
                 roll_mode: ev.roll_mode,
             };
             ev2.build_index();
-            let cfg = inst.search_config(Duration::from_secs(t), s);
+            let cfg = inst.search_config(Duration::from_secs(t), s, rotation);
             let mut engine = SearchEngine::new(ev2, cfg);
             let outcome = rayon::ThreadPoolBuilder::new()
                 .num_threads(1)
@@ -3127,6 +3156,7 @@ mod tests {
             star_stats: &HashMap::new(),
             affinity: &HashMap::new(),
             devotion_names: &HashMap::new(),
+            procs: &HashMap::new(),
             sets: &sets,
             skill_index: Default::default(),
             item_sets: Default::default(),
@@ -3215,7 +3245,7 @@ mod tests {
             .iter()
             .find(|i| i.name == "restricted-r1-skills")
             .unwrap();
-        let (run, builds) = run_one(r1, Duration::from_secs(5), 42);
+        let (run, builds) = run_one(r1, Duration::from_secs(5), 42, false);
         assert!(run.best_score > 0.0, "search found a positive score");
         assert!(
             run.feasible,
@@ -3236,7 +3266,7 @@ mod tests {
             .find(|i| i.name == "restricted-r8-requirements")
             .unwrap();
         let opt = solve_exhaustive(r8, 8);
-        let (run, _) = run_one(r8, Duration::from_secs(20), 42);
+        let (run, _) = run_one(r8, Duration::from_secs(20), 42, false);
         let gap = (opt.score - run.best_score).abs() / opt.score.max(1e-9);
         assert!(
             gap < 0.01,
@@ -3279,7 +3309,7 @@ mod tests {
             .into_par_iter()
             .map(|(name, floor)| {
                 let inst = lib.iter().find(|i| i.name == name).expect("instance");
-                let (run, _) = run_one(inst, Duration::from_secs(60), 42);
+                let (run, _) = run_one(inst, Duration::from_secs(60), 42, false);
                 (name, run.best_score, floor)
             })
             .collect();
@@ -3303,6 +3333,34 @@ mod tests {
             assert!(entry.score > 0.0, "{} optimum must be positive", inst.name);
             assert!(entry.flag == 1, "{} optimum must be feasible", inst.name);
             assert!(entry.evals > 0);
+        }
+    }
+
+    /// M16: rotation-mode search on the single-skill instances holds the
+    /// static-mode floors. The scheduler with one castable skill reproduces
+    /// the isolated rate (the M7 interval), so the rotation evaluation must
+    /// not move the search away from the exhaustive optima.
+    #[test]
+    fn bench_rotation_mode_holds_floors_on_single_skill_instances() {
+        let path = default_table_path();
+        let table = load_table(&path).expect("fixtures/bench/optima.json must exist");
+        let lib = library();
+        for name in ["restricted-r1-skills", "archetype-grenado"] {
+            let inst = lib.iter().find(|i| i.name == name).expect("instance");
+            let entry = table_entry(&table, name).expect("table entry");
+            let (run, _) = run_one(inst, Duration::from_secs(60), 42, true);
+            assert!(
+                run.best_score >= entry.score * 0.9,
+                "{name}: rotation-mode 60 s best {:.2} below the static floor {:.2}",
+                run.best_score,
+                entry.score * 0.9
+            );
+            assert!(
+                run.best_score <= entry.score * 1.01,
+                "{name}: rotation-mode best {:.2} exceeds the static optimum {:.2}",
+                run.best_score,
+                entry.score
+            );
         }
     }
 }

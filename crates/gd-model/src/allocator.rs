@@ -1384,6 +1384,7 @@ mod tests {
             refs: crate::build::StatRefs::default(),
             sheet_refs: charsheet::sheet_refs(vocab),
             devotion_names: Box::leak(Box::new(HashMap::<String, String>::new())),
+            procs: Box::leak(Box::new(HashMap::new())),
             roll_mode: crate::rolls::RollMode::Nominal,
         };
         ev.build_index();

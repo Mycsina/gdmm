@@ -490,6 +490,7 @@ mod tests {
             resists_ok: false,
             active_skills: 0,
             clear: Default::default(),
+            rotation: None,
         }
     }
 

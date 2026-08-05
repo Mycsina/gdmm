@@ -15,6 +15,7 @@ pub mod ledger;
 pub mod quality;
 pub mod rollcorpus;
 pub mod rolls;
+pub mod rotation;
 pub mod save;
 pub mod search;
 pub mod skills;
