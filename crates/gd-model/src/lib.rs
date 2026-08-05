@@ -8,6 +8,7 @@ pub mod charsheet;
 pub mod clear;
 pub mod damage;
 pub mod devotions;
+pub mod devpath;
 pub mod ensemble;
 pub mod items;
 pub mod ledger;
