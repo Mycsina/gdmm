@@ -9,13 +9,13 @@ use std::time::{Duration, Instant};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
+use crate::allocator::{AttributeAllocator, SkillAllocator, rank_build};
 use crate::charsheet::{self, CharConfig};
 #[cfg(test)]
 use crate::damage;
 use crate::damage::{N_TYPES, TargetProfile};
 use crate::items::{self, ItemDb, SLOTS, SetRecord, Slot};
 use crate::quality::BuildConstraints;
-use crate::skills::ClassTree;
 use crate::validation::BuildValidator;
 
 use super::build::{Build, BuildResult, Evaluator};
@@ -132,6 +132,9 @@ pub struct SearchEngine<'a> {
     affix_prefix_pools: [Vec<u32>; items::AffixFamily::COUNT],
     /// Per-family suffix pools (indices into `ev.items.suffixes`).
     affix_suffix_pools: [Vec<u32>; items::AffixFamily::COUNT],
+    /// Coordinate pass index (0, 1, 2) of the current restart; the exact
+    /// skill allocator runs a wide first pass and narrower refinement passes.
+    pass_index: u8,
 }
 
 /// Approximate per-point weight of a vocab-named stat in the cheap gear
@@ -250,7 +253,7 @@ type ScoredBeamState = (
 /// keys minimize violation count and normalized deficit; for feasible builds
 /// they maximize the configured objective and use defensive margin only as a
 /// deterministic tie-breaker.
-type RankKey = (u8, f32, f32, f32);
+pub(crate) type RankKey = (u8, f32, f32, f32);
 
 impl<'a> SearchEngine<'a> {
     pub fn new(ev: Evaluator<'a>, cfg: SearchConfig) -> Self {
@@ -281,6 +284,7 @@ impl<'a> SearchEngine<'a> {
             set_members,
             affix_prefix_pools,
             affix_suffix_pools,
+            pass_index: 0,
         }
     }
 
@@ -334,22 +338,12 @@ impl<'a> SearchEngine<'a> {
     }
 
     fn rank(&self, result: &BuildResult) -> RankKey {
-        let report = self.cfg.constraints.evaluate(result);
-        if report.feasible {
-            (
-                1,
-                self.objective_with_waste(result, report.overcap_waste),
-                report.minimum_normalized_margin,
-                0.0,
-            )
-        } else {
-            (
-                0,
-                -(report.violation_count as f32),
-                -report.total_normalized_deficit,
-                self.objective(result),
-            )
-        }
+        rank_build(
+            &self.cfg.objective,
+            &self.cfg.baseline,
+            &self.cfg.constraints,
+            result,
+        )
     }
 
     /// Scalar landscape used only by simulated annealing. Feasible states are
@@ -387,10 +381,11 @@ impl<'a> SearchEngine<'a> {
             // well-specified build instead of a stat-poor skeleton.
             let mut gear_done = false;
             for pass in 0..3 {
+                self.pass_index = pass as u8;
                 if Instant::now() >= deadline {
                     break;
                 }
-                self.skills_sa(&mut build, &mut evals, deadline);
+                self.skills_exact(&mut build, &mut evals, deadline);
                 if Instant::now() >= deadline {
                     break;
                 }
@@ -398,7 +393,7 @@ impl<'a> SearchEngine<'a> {
                 if Instant::now() >= deadline {
                     break;
                 }
-                self.attributes_sa(&mut build, &mut evals, deadline);
+                self.attributes_exact(&mut build, &mut evals, deadline);
                 if Instant::now() >= deadline {
                     break;
                 }
@@ -1267,236 +1262,64 @@ impl<'a> SearchEngine<'a> {
         best
     }
 
-    /// Simulated annealing over skill points + mastery.
-    fn skills_sa(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
-        let total = charsheet::skill_points_total(self.cfg.level);
-        let mut best = build.clone();
-        let mut best_f = self.fitness(&self.eval(build));
-        let mut cur = build.clone();
-        let mut cur_f = best_f;
-        let temp = 1.0f32;
-        let steps = 4000u32;
-        for step in 0..steps {
-            if Instant::now() >= deadline {
-                break;
-            }
-            let mut cand = cur.clone();
-            self.mutate_skills(&mut cand, total, step % 3 == 0);
-            let spent: u32 = cand.skills.points.values().map(|&p| p as u32).sum();
-            if spent + cand.mastery[0] as u32 + cand.mastery[1] as u32 > total {
-                continue;
-            }
-            if !self.skills_legal(&cand) {
-                continue;
-            }
-            if !self.gear_requirements_met(&cand) {
-                continue;
-            }
-            *evals += 1;
-            let f = self.fitness(&self.eval(&cand));
-            let t = temp * (1.0 - step as f32 / steps as f32);
-            if f > cur_f || self.rng.r#gen::<f32>() < ((f - cur_f) / t).exp() {
-                cur = cand;
-                cur_f = f;
-                if f > best_f {
-                    best = cur.clone();
-                    best_f = f;
-                }
-            }
+    /// Exact skill/mastery allocation (M8): a seeded beam of allocations
+    /// refined by greedy local search where every move is decided by the
+    /// evaluator's exact rank (see `crate::allocator::SkillAllocator`).
+    /// Replaces the retired skill simulated annealer.
+    fn skills_exact(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        if Instant::now() >= deadline {
+            return;
         }
-        *build = best;
+        let mut allocator = SkillAllocator::new(
+            &self.ev,
+            &self.cfg.constraints,
+            self.cfg.objective,
+            self.cfg.baseline,
+            self.target(),
+            self.cfg.main_skill.as_deref(),
+            self.cfg.level,
+            charsheet::skill_points_total(self.cfg.level),
+            self.rng.r#gen::<u64>(),
+            self.cfg.classes,
+        );
+        if self.pass_index > 0 {
+            // Later coordinate passes refine the first pass's allocation
+            // with a narrower scan (gear +skill bonuses may have raised
+            // effective levels, so the main line is re-validated).
+            allocator.refine = true;
+            allocator.beam_width = 3;
+            allocator.max_rounds = 4;
+            allocator.improvements_per_round = 2;
+        }
+        let result = allocator.allocate(build, evals, deadline);
+        *build = result;
     }
 
-    fn mutate_skills(&mut self, build: &mut Build, total: u32, big: bool) {
-        let trees: Vec<&ClassTree> = self.cfg.classes.iter().map(|c| self.ev.tree(*c)).collect();
-        let spent: u32 = build
-            .skills
-            .points
-            .values()
-            .map(|&p| u32::from(p))
-            .sum::<u32>()
-            + u32::from(build.mastery[0])
-            + u32::from(build.mastery[1]);
-        let active_count = crate::skills::count_active_skills(build, self.ev.trees);
-        let (min_active, max_active) = self.cfg.constraints.actives_range.unwrap_or((0, u16::MAX));
-        let roll = if active_count > max_active {
-            // Over the limiter ceiling: strip a point from a random active.
-            4
-        } else if active_count < min_active {
-            // Under the limiter floor: plant a point in a random active.
-            5
-        } else if let Some(ms) = &self.cfg.main_skill
-            && self.rng.r#gen::<f32>() < 0.5
-        {
-            // Half the moves touch the main skill or one of its modifiers.
-            let mut targets: Vec<String> = vec![ms.clone()];
-            if let Some(sk) = self.ev.find_skill(ms) {
-                targets.extend(sk.modifiers.iter().cloned());
-            }
-            let target = &targets[self.rng.gen_range(0..targets.len())];
-            let cap = self
-                .ev
-                .find_skill(target)
-                .map(|s| s.max_level.min(26))
-                .unwrap_or(26);
-            let pts = build.skills.points.entry(target.clone()).or_insert(0);
-            if self.rng.r#gen::<f32>() < 0.7 && *pts < cap && spent < total {
-                *pts += 1;
-            } else if *pts > 1 {
-                *pts -= 1;
-            }
+    /// Exact attribute allocation (M8): exhaustive enumeration of every
+    /// legal distribution of the attribute budget, each evaluated exactly
+    /// with gear requirements enforced (see
+    /// `crate::allocator::AttributeAllocator`). Replaces the retired
+    /// attribute annealer.
+    fn attributes_exact(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        if Instant::now() >= deadline {
             return;
-        } else {
-            self.rng.gen_range(0..4)
-        };
-        match roll {
-            0 => {
-                // +1 to a random learnable skill. Modifiers/transmuters of
-                // OTHER skills are skipped (their stats are skill-specific
-                // and don't help the main skill's damage).
-                for _ in 0..24 {
-                    let tree = trees[self.rng.gen_range(0..trees.len())];
-                    let ci = trees.iter().position(|t| t.id == tree.id).unwrap();
-                    let skill = &tree.skills[self.rng.gen_range(0..tree.skills.len())];
-                    let is_mod = skill.type_name.contains("Modifier")
-                        || skill.type_name.contains("Transmuter");
-                    if is_mod && !self.is_main_skill_or_mod(&skill.path) {
-                        continue;
-                    }
-                    // At the active ceiling, planting points in another
-                    // active would only invite the limiter to strip them.
-                    if crate::skills::is_active_skill(&skill.type_name)
-                        && active_count >= max_active
-                    {
-                        continue;
-                    }
-                    if build.mastery[ci] >= skill.mastery_req as u16 && spent < total {
-                        let pts = build.skills.points.entry(skill.path.clone()).or_insert(0);
-                        if *pts < skill.max_level.min(if big { 26 } else { 22 }) {
-                            *pts += 1;
-                        }
-                    }
-                    break;
-                }
-            }
-            1 => {
-                // -1 from a random invested skill (seeded rng for
-                // reproducibility, unlike HashMap iteration order).
-                if !build.skills.points.is_empty() {
-                    let mut keys: Vec<String> = build.skills.points.keys().cloned().collect();
-                    keys.sort();
-                    let k = &keys[self.rng.gen_range(0..keys.len())];
-                    if let Some(e) = build.skills.points.get_mut(k)
-                        && *e > 0
-                    {
-                        *e -= 1;
-                    }
-                }
-            }
-            2 => {
-                // Shift a mastery point.
-                let i = self.rng.gen_range(0..2);
-                let j = 1 - i;
-                if build.mastery[i] > 1 {
-                    build.mastery[i] -= 1;
-                    if build.mastery[j] < 50 {
-                        build.mastery[j] += 1;
-                    } else {
-                        build.mastery[i] += 1;
-                    }
-                }
-            }
-            4 => {
-                // Prune: remove one point from a random invested active skill
-                // (drives the walk down to the actives ceiling).
-                let mut actives: Vec<String> = build
-                    .skills
-                    .points
-                    .keys()
-                    .filter(|p| {
-                        build.skills.points.get(*p).copied().unwrap_or(0) > 0
-                            && self
-                                .ev
-                                .find_skill(p)
-                                .is_some_and(|s| crate::skills::is_active_skill(&s.type_name))
-                    })
-                    .cloned()
-                    .collect();
-                actives.sort();
-                if let Some(k) = actives.get(
-                    self.rng
-                        .gen_range(0..actives.len())
-                        .min(actives.len().saturating_sub(1)),
-                ) && let Some(e) = build.skills.points.get_mut(k)
-                {
-                    *e -= 1;
-                }
-            }
-            5 => {
-                // Plant: add a point to a random learnable active (drives the
-                // walk up to the actives floor).
-                for _ in 0..24 {
-                    let tree = trees[self.rng.gen_range(0..trees.len())];
-                    let ci = trees.iter().position(|t| t.id == tree.id).unwrap();
-                    let skill = &tree.skills[self.rng.gen_range(0..tree.skills.len())];
-                    if !crate::skills::is_active_skill(&skill.type_name) {
-                        continue;
-                    }
-                    if build.mastery[ci] >= skill.mastery_req as u16 && spent < total {
-                        let pts = build.skills.points.entry(skill.path.clone()).or_insert(0);
-                        if *pts < skill.max_level {
-                            *pts += 1;
-                        }
-                    }
-                    break;
-                }
-            }
-            _ => {
-                // Add a point to a mastery bar (up to 50).
-                let i = self.rng.gen_range(0..2);
-                if build.mastery[i] < 50 && spent < total {
-                    build.mastery[i] += 1;
-                }
-            }
         }
+        let allocator = AttributeAllocator::new(
+            &self.ev,
+            &self.cfg.constraints,
+            self.cfg.objective,
+            self.cfg.baseline,
+            self.target(),
+            self.cfg.main_skill.as_deref(),
+            self.cfg.level,
+        );
+        *build = allocator.allocate(build, evals);
     }
 
     fn eval(&self, build: &Build) -> BuildResult {
         let cfg = self.char_config(build);
         self.ev
             .evaluate_target(build, self.cfg.main_skill.as_deref(), &self.target(), &cfg)
-    }
-
-    fn skills_legal(&self, build: &Build) -> bool {
-        if build.skills.points.values().any(|&p| p > 0) {
-            let exclusives = self
-                .cfg
-                .classes
-                .iter()
-                .flat_map(|class| self.ev.tree(*class).skills.iter())
-                .filter(|skill| skill.exclusive)
-                .filter(|skill| build.skills.points.get(&skill.path).copied().unwrap_or(0) > 0)
-                .count();
-            if exclusives > 1 {
-                return false;
-            }
-        }
-        build.skills.points.iter().all(|(path, &points)| {
-            if points == 0 {
-                return true;
-            }
-            self.cfg
-                .classes
-                .iter()
-                .enumerate()
-                .any(|(class_idx, class)| {
-                    self.ev.tree(*class).skills.iter().any(|skill| {
-                        skill.path == *path
-                            && points <= skill.max_level
-                            && build.mastery[class_idx] >= skill.mastery_req as u16
-                    })
-                })
-        })
     }
 
     /// Beam search over devotion constellations (affinity + point budget).
@@ -1597,45 +1420,6 @@ impl<'a> SearchEngine<'a> {
         if let Some((b, _, _)) = beam.first() {
             *build = b.clone();
         }
-    }
-
-    fn attributes_sa(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
-        let total = charsheet::attribute_points_total(self.cfg.level);
-        let mut cur = build.clone();
-        let mut cur_f = self.fitness(&self.eval(&cur));
-        let mut best = cur.clone();
-        let mut best_f = cur_f;
-        for _ in 0..800 {
-            if Instant::now() >= deadline {
-                break;
-            }
-            let mut cand = cur.clone();
-            // Move one point between attributes.
-            let from = self.rng.gen_range(0..3);
-            let to = self.rng.gen_range(0..3);
-            if cand.attributes[from] > 0 {
-                cand.attributes[from] -= 1;
-                cand.attributes[to] += 1;
-            }
-            let s: u32 = cand.attributes.iter().map(|&a| a as u32).sum();
-            if s > total {
-                continue;
-            }
-            if !self.gear_requirements_met(&cand) {
-                continue;
-            }
-            *evals += 1;
-            let f = self.fitness(&self.eval(&cand));
-            if f > cur_f || self.rng.r#gen::<f32>() < 0.05 {
-                cur = cand;
-                cur_f = f;
-                if f > best_f {
-                    best = cur.clone();
-                    best_f = f;
-                }
-            }
-        }
-        *build = best;
     }
 
     /// Try completing sets present in the build (1-piece sets get their other
@@ -2126,7 +1910,7 @@ fn loadout_legal(items: &ItemDb, gear: &HashMap<Slot, String>) -> bool {
 
 /// Requirements are checked against the character and already-equipped
 /// prefix, before applying the candidate item's own stats.
-fn item_requirements_met(
+pub(crate) fn item_requirements_met(
     item: &crate::items::Item,
     base: &[f32],
     vocab: &crate::vocab::StatVocab,
@@ -3087,16 +2871,16 @@ mod tests {
         assert_eq!(evals, 0, "gear_beam must stop before scanning any slot");
 
         let mut evals = 0u64;
-        engine.skills_sa(&mut build, &mut evals, deadline);
-        assert_eq!(evals, 0, "skills_sa must stop before the SA step loop");
+        engine.skills_exact(&mut build, &mut evals, deadline);
+        assert_eq!(evals, 0, "skills_exact must stop before any allocation");
 
         let mut evals = 0u64;
         engine.devotions_beam(&mut build, &mut evals, deadline);
         assert_eq!(evals, 0, "devotions_beam must stop before any round");
 
         let mut evals = 0u64;
-        engine.attributes_sa(&mut build, &mut evals, deadline);
-        assert_eq!(evals, 0, "attributes_sa must stop before the SA step loop");
+        engine.attributes_exact(&mut build, &mut evals, deadline);
+        assert_eq!(evals, 0, "attributes_exact must stop before enumeration");
 
         // gear_beam cleared the loadout; give set_repair a set member equipped
         // so its loop would have real work if the deadline were not honored.

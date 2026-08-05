@@ -901,6 +901,22 @@ fn build_spec_difficulty(spec: &serde_json::Value) -> Result<gd_model::quality::
     }
 }
 
+/// Weapon-swap stance (M8): the 14-slot model represents one active weapon
+/// set; the game's secondary set is not modeled. The spec format carries an
+/// explicit marker: `"weapon_swap": "single"` (the default and the only
+/// supported value) or `"dual"`. A secondary set is "present" when the
+/// marker says `dual` or a `secondary_gear` block exists; the validator
+/// then emits `WeaponSwapUnsupported` and the build is evaluated with the
+/// primary set only.
+fn secondary_set_present(spec: &serde_json::Value) -> bool {
+    if spec.get("secondary_gear").is_some_and(|v| !v.is_null()) {
+        return true;
+    }
+    spec.get("weapon_swap")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| !s.eq_ignore_ascii_case("single"))
+}
+
 /// Validate a full target profile (resists + DA + armor + absorption).
 /// Absorption is a percent in 0-100; DA and armor must be non-negative.
 pub(crate) fn make_target(
@@ -1384,6 +1400,7 @@ fn search(
             "devotion_points_spent": build.devotions.points_spent,
             "gear": gear,
             "main_skill": ms,
+            "weapon_swap": "single",
             "enemy_resists": target.resists,
             "enemy_da": target.da,
             "enemy_armor": target.armor,
@@ -1672,6 +1689,7 @@ fn tooltip(
 ///   "devotions": ["Bat", "Kraken"],
 ///   "gear": { "MainHand": "records/items/...dbr" },
 ///   "main_skill": "grenado",
+///   "weapon_swap": "single",
 ///   "difficulty": "ascendant",
 ///   "enemy_resists": [0,0,0,0,0,0,0,0,0,0],
 ///   "enemy_da": 0, "enemy_armor": 0, "enemy_absorption": 0
@@ -1680,6 +1698,12 @@ fn tooltip(
 /// The spec may carry a `"data_fingerprint"` (emitted by `import-save` and
 /// by search `--save`); when it does not match the loaded data, the roll
 /// interpretation is version-mismatched and this is reported loudly.
+///
+/// `"weapon_swap"` is the explicit M8 weapon-swap marker: `"single"` (the
+/// default; the only modeled configuration — the 14-slot model is one
+/// active weapon set). Any other value, or a `"secondary_gear"` block,
+/// declares a secondary set; the validator emits `WeaponSwapUnsupported`
+/// and the build is evaluated with the primary set only.
 fn evaluate_spec_file(
     game_dir: &std::path::Path,
     spec_path: &std::path::Path,
@@ -1735,6 +1759,22 @@ fn evaluate_spec_file(
         .collect();
     if !errors.is_empty() {
         bail!("invalid build:\n  {}", errors.join("\n  "));
+    }
+    // Warning-level spec checks: the M8 weapon-swap stance (a secondary
+    // weapon set is not modeled) and an unresolvable main skill.
+    let mut warnings: Vec<String> = violations
+        .iter()
+        .filter(|v| v.severity == gd_model::validation::Severity::Warning)
+        .map(ToString::to_string)
+        .collect();
+    warnings.extend(
+        validator
+            .validate_weapon_swap(secondary_set_present(&spec))
+            .iter()
+            .map(ToString::to_string),
+    );
+    for w in &warnings {
+        eprintln!("warning: {w}");
     }
 
     if std::env::var("GDMM_DEBUG").is_ok() {
@@ -3492,5 +3532,173 @@ mod tests {
             1234.0
         );
         assert!(optional_f32(&serde_json::json!({ "enemy_da": "high" }), "enemy_da").is_err());
+    }
+
+    #[test]
+    fn weapon_swap_spec_marker_is_explicit_and_enforced() {
+        // Absent marker = single set = no secondary set.
+        assert!(!secondary_set_present(&serde_json::json!({})));
+        // The marker the search emits: single.
+        assert!(!secondary_set_present(
+            &serde_json::json!({ "weapon_swap": "single" })
+        ));
+        assert!(!secondary_set_present(
+            &serde_json::json!({ "weapon_swap": "SINGLE" })
+        ));
+        // Any other value declares a secondary set.
+        assert!(secondary_set_present(
+            &serde_json::json!({ "weapon_swap": "dual" })
+        ));
+        // A secondary_gear block also declares one.
+        assert!(secondary_set_present(
+            &serde_json::json!({ "secondary_gear": {} })
+        ));
+        assert!(secondary_set_present(
+            &serde_json::json!({ "weapon_swap": "dual", "gear": {} })
+        ));
+    }
+
+    #[test]
+    fn search_saved_spec_carries_the_single_set_marker() {
+        let spec = search_spec_for_test();
+        assert_eq!(
+            spec.get("weapon_swap").and_then(|v| v.as_str()),
+            Some("single")
+        );
+        assert!(!secondary_set_present(&spec));
+    }
+
+    /// Real-data test (skipped when the game is not installed): the exact
+    /// skill allocator, run on the checked-in acceptance Sorcerer fixture
+    /// (gear + devotions fixed), must not regress the fixture's own
+    /// allocation — and in practice stacks the % damage engine instead of
+    /// the fixture's mid-rank dips.
+    #[test]
+    fn allocator_improves_on_acceptance_fixture_with_real_data() {
+        let Some(game_dir) = default_game_dir() else {
+            return;
+        };
+        if !game_dir.join("database/database.arz").is_file() {
+            return;
+        }
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/acceptance/sorcerer_ZP4m7YGZ.json");
+        let spec: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&fixture).unwrap()).unwrap();
+
+        let LoadedModel {
+            store,
+            mut vocab,
+            mut trees,
+            items,
+            devotions,
+        } = load_model(&game_dir).unwrap();
+        let (fixture_build, main_skill, target, _cfg) =
+            parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions).unwrap();
+        let main_skill =
+            main_skill.unwrap_or_else(|| "records/skills/playerclass02/grenado1.dbr".to_string());
+        let mut evaluator = gd_model::build::Evaluator {
+            trees: &trees,
+            items: &items,
+            vocab: &vocab,
+            constellations: &devotions.constellations,
+            star_stats: &devotions.star_stats,
+            affinity: &devotions.affinity,
+            sets: &items.sets,
+            skill_index: Default::default(),
+            item_sets: Default::default(),
+            refs: Default::default(),
+            sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+            roll_mode: gd_model::rolls::RollMode::Nominal,
+        };
+        evaluator.build_index();
+        let constraints = gd_model::quality::BuildConstraints::ultimate();
+        let mut constraints = constraints;
+        constraints.min_resists = [0.0; gd_model::damage::N_TYPES];
+
+        let cfg = gd_model::charsheet::CharConfig::from_allocations(
+            100,
+            fixture_build.attributes,
+            fixture_build.mastery,
+        );
+        let fixture_result =
+            evaluator.evaluate_target(&fixture_build, Some(&main_skill), &target, &cfg);
+        assert!(
+            fixture_result.dps > 0.0,
+            "fixture must evaluate to positive DPS"
+        );
+
+        let allocator = gd_model::allocator::SkillAllocator::new(
+            &evaluator,
+            &constraints,
+            gd_model::search::Objective::Dps,
+            gd_model::search::Baseline::default(),
+            target.clone(),
+            Some(main_skill.as_str()),
+            100,
+            gd_model::charsheet::skill_points_total(100),
+            7,
+            fixture_build.classes,
+        );
+        let mut evals = 0u64;
+        let allocated = allocator.allocate(
+            &fixture_build,
+            &mut evals,
+            std::time::Instant::now() + std::time::Duration::from_secs(120),
+        );
+        let spent: u32 = u32::from(allocated.mastery[0])
+            + u32::from(allocated.mastery[1])
+            + allocated
+                .skills
+                .points
+                .values()
+                .map(|&p| u32::from(p))
+                .sum::<u32>();
+        assert_eq!(spent, gd_model::charsheet::skill_points_total(100));
+        let cfg = gd_model::charsheet::CharConfig::from_allocations(
+            100,
+            allocated.attributes,
+            allocated.mastery,
+        );
+        let allocated_result =
+            evaluator.evaluate_target(&allocated, Some(&main_skill), &target, &cfg);
+        let report = constraints.evaluate(&allocated_result);
+        assert!(
+            report.feasible || report.violation_count <= 1,
+            "the allocated build must not regress constraints: {report:?}"
+        );
+        assert!(
+            allocated_result.dps >= fixture_result.dps,
+            "allocator DPS {:.0} must not regress the fixture's {:.0}",
+            allocated_result.dps,
+            fixture_result.dps
+        );
+        assert!(
+            allocated_result.dps > fixture_result.dps * 1.1,
+            "allocator DPS {:.0} should clearly beat the fixture's {:.0}",
+            allocated_result.dps,
+            fixture_result.dps
+        );
+    }
+
+    /// The spec shape `search --save` writes (build-independent fields), so
+    /// the marker emission stays covered without a full search run.
+    fn search_spec_for_test() -> serde_json::Value {
+        serde_json::json!({
+            "classes": [2, 5],
+            "mastery": [50, 50],
+            "attributes": [109, 0, 0],
+            "skills": {},
+            "devotions": [],
+            "devotion_stars": [],
+            "devotion_points_spent": 0,
+            "gear": {},
+            "main_skill": "records/skills/playerclass02/grenado1.dbr",
+            "weapon_swap": "single",
+            "enemy_resists": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            "enemy_da": 0.0,
+            "enemy_armor": 0.0,
+            "enemy_absorption": 0.0,
+        })
     }
 }

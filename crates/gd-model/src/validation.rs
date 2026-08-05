@@ -151,6 +151,11 @@ pub enum ViolationCode {
     RelicBonusInapplicable,
     /// `main_skill` does not resolve to a known skill of a selected class.
     MainSkillUnresolved,
+    /// The build spec declares a secondary weapon set, which the model does
+    /// not represent (M8 stance: weapon swap is unsupported — the 14-slot
+    /// model is one active set). Reported as a warning so a spec with a
+    /// secondary set is still evaluated with the primary set.
+    WeaponSwapUnsupported,
 }
 
 /// One structured rule violation.
@@ -782,6 +787,25 @@ impl<'a> BuildValidator<'a> {
             ));
         }
         out
+    }
+
+    /// Weapon-swap stance (M8): the 14-slot model represents one active
+    /// weapon set; the game's secondary set is NOT modeled. A spec that
+    /// declares a secondary set (`"weapon_swap": "dual"` or a
+    /// `"secondary_gear"` block) is evaluated with the primary set only and
+    /// flagged here so the omission is never silent.
+    pub fn validate_weapon_swap(&self, secondary_set_present: bool) -> Vec<BuildViolation> {
+        if !secondary_set_present {
+            return Vec::new();
+        }
+        vec![violation(
+            Severity::Warning,
+            ViolationCode::WeaponSwapUnsupported,
+            "the spec declares a secondary weapon set, which the model does not model (M8 \
+             stance: weapon swap is unsupported); the build is evaluated with the primary \
+             weapon set only"
+                .to_string(),
+        )]
     }
 
     /// Ascended affixes may only sit on base items their ascending table
@@ -1613,6 +1637,28 @@ mod tests {
         let mut b = clean_build();
         b.main_skill = Some("nope".to_string());
         assert!(codes(&b, &val).contains(&ViolationCode::MainSkillUnresolved));
+    }
+
+    #[test]
+    fn weapon_swap_stance_warns_when_secondary_set_present() {
+        let trees = base_trees();
+        let db = base_db();
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        // Single-set specs (the default and the only modeled configuration)
+        // never warn.
+        assert!(val.validate_weapon_swap(false).is_empty());
+        // A declared secondary set is a warning: the build still evaluates
+        // with the primary set only, but the omission is never silent.
+        let warnings = val.validate_weapon_swap(true);
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].severity, Severity::Warning);
+        assert_eq!(warnings[0].code, ViolationCode::WeaponSwapUnsupported);
+        assert!(
+            warnings[0].message.contains("primary weapon set"),
+            "the warning must state the evaluation stance"
+        );
     }
 
     #[test]

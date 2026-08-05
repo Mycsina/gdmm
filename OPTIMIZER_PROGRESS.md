@@ -5,6 +5,67 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-05 — M8: exact mastery/skill/attribute allocator (search-semantics change)
+
+The skill simulated annealer (4000 random-walk steps) and the attribute
+annealer (800 steps) are RETIRED. Both are replaced by deterministic,
+evaluator-exact allocation in the new `gd_model::allocator` module, exposed
+standalone so M9 can benchmark them against exhaustive enumeration.
+
+**Skill + mastery allocator** (a seeded beam of allocations, each refined by
+greedy local search; every candidate move is evaluated exactly by the
+evaluator — the applied move's rank delta IS its marginal, no surrogate):
+
+- Multi-point moves: +1, to breakpoint (levels where the per-level stat delta
+  changes shape), to max, to zero; sibling shifts on the main line (move one
+  point between the main skill and a modifier in one move); exclusive swaps
+  (zero the invested exclusive, plant the other); mastery unlocks (raise the
+  bar to the next unlock level and plant a newly unlocked skill in the same
+  move); a final redistribution polish (zero-and-shift moves, incl. the
+  keep-the-button variant and the exact-shift "pour into one target" move)
+  that lets a full-budget state restructure instead of stalling.
+- Legality enforced at move generation: point budget, per-skill hard caps
+  (`max_level`; gear pushes the effective level toward `ultimate`), mastery
+  prerequisites, the one-exclusive rule, the active-skill range, gear
+  requirements (checked against the candidate's own folded base).
+- Pass structure: the first coordinate pass runs a wide beam; later passes
+  refine with a narrow scan once gear +skill bonuses are known.
+- **Attributes**: exhaustive enumeration of every legal distribution of the
+  attribute budget (6105 at level 100), each evaluated exactly, with gear
+  requirements checked per distribution — a global optimum by construction.
+- **Weapon swap**: stance decided and enforced — the 14-slot model is ONE
+  active weapon set; the game's secondary set is NOT modeled. The spec
+  format gains an explicit marker (`"weapon_swap": "single"`; any other
+  value or a `"secondary_gear"` block declares a secondary set) and the
+  validator emits `WeaponSwapUnsupported` (warning) for such specs, which
+  are still evaluated with the primary set.
+
+**Ranking/feasible-set impact**: the feasible set is unchanged (same
+constraints, same evaluator; the one-exclusive and active-range rules are
+now enforced at move generation instead of by rejection sampling, so the
+search spends fewer evals on illegal states). Ranking changes because the
+search now finds the evaluator's true skill optima instead of the
+annealer's local dips:
+
+| Fixture (30 s wall clock, `search 2 5 --skill grenado --top 1`) | old SA | exact allocator |
+|---|---|---|
+| default target (verification command) | 177,068 DPS | **294,217 DPS** (+66%) |
+| honest celestial params (resists 60s, DA 3000, armor 4000, abs 100, min-life 15k, min-DA 2.8k, min-armor 1.8k, overcap 30-90, actives 1-3) | 1,224 DPS (INFEASIBLE: 1 violation) | **19,477 DPS, all constraints met** |
+| acceptance fixture build (same gear/devotions) | 207,908 DPS (its own allocation) | **245,850 DPS** (+18%) |
+
+The allocator is deterministic given a seed: two identical 30 s runs produce
+byte-identical builds. Verdict tests: the allocator matches exhaustive
+brute-force enumeration on reduced point budgets (≤ 30) on Grenado-shaped
+and spam-caster-shaped instances, the attribute enumeration dominates a
+faithful reimplementation of the old attribute SA across seeds, and no
+feasible build regresses on constraints (the honest-params run is
+constraint-feasible with 0 violations).
+
+**Open items**: the devotion beam and gear beam are unchanged (M9/M10/M13
+territory); the allocator's per-move exact evaluation will get the M12 cache
+when speed requires; gear +skill bonuses are still only visible to the
+later refine passes, not the first wide pass.
+
 ## 2026-08-05 — M20: roll corpus + distribution fit (verdict (b), observational)
 
 No evaluator or search semantics changed: the M20 outcome is the early-stop

@@ -22,8 +22,9 @@ expert review, with the done items marked.
    CDR, energy), and compute main-skill DPS against a configurable enemy
    target (resists, DA, armor, absorption, freeze eligibility).
 4. **Search**: iterated coordinate descent with restarts inside a wall-clock
-   budget — skill simulated annealing, devotion beam, attribute annealing,
-   per-slot gear beam, set repair, affix picking, and final point spending.
+   budget — exact skill/mastery allocator, devotion beam, exact attribute
+   enumeration, per-slot gear beam, set repair, affix picking, and final
+   point spending.
 5. **Validation**: a structural validator (legality) + an acceptance
    fixture (the owner's real level-100 Sorcerer, compared sheet-vs-sheet).
 
@@ -50,6 +51,12 @@ expert review, with the done items marked.
   + augment; relics add their completion bonus; set bonuses by equipped
   piece count (tiered). Affix pools are per-family (armor/jewelry/weapon/
   shield/focus) from the loot-affix table names.
+- **Weapon sets**: the 14-slot model represents ONE active weapon set. The
+  game's secondary weapon set (key-swap) is NOT modeled (M8 stance): a spec
+  that declares a secondary set is evaluated with the primary set only and
+  the validator emits `WeaponSwapUnsupported`. The spec format carries an
+  explicit marker (`"weapon_swap": "single"`; any other value or a
+  `"secondary_gear"` block declares a secondary set).
 - **Item rarity / affixes**: items carry `itemClassification`
   (Common/Magical/Rare/Epic/Legendary/Set). **Only Magical and Rare
   (monster-infrequent) items roll prefixes/suffixes**; Epics and
@@ -151,6 +158,10 @@ expert review, with the done items marked.
 
 ## 5. Constraints (all hard unless noted)
 
+- The search optimizes ONE active weapon set (primary). Weapon swap is
+  unsupported: requirements are satisfied by the single set of attributes
+  for the primary set, and a spec declaring a secondary set is evaluated
+  with the primary set only (validator warning `WeaponSwapUnsupported`).
 - `--min-resist` (default 80 effective after difficulty penalty),
   `--min-overcap`, `--max-overcap` (SOFT: excess overcap discounts the
   objective by 50% of its normalized amount; never makes a build
@@ -174,11 +185,18 @@ expert review, with the done items marked.
 
 Per restart: random init (mastery split, main skill + modifiers maxed,
 sprinkle remaining points, attributes) → 3 passes of:
-skill SA (4000 steps, linear cooling, 50% of moves touch the main skill) →
-devotion beam (adds constellations round by round, beam width 64, affinity
-checked) → attribute SA (800 steps) → per-slot greedy gear beam (beam width
-64) → set repair → affix picking (greedy per pool, Magical/Rare items
-only) → final point spend. Restarts continue until the deadline; only
+exact skill/mastery allocator (a seeded beam of allocations refined by
+greedy local search whose every move is evaluated exactly by the
+evaluator — multi-point moves (±1, to breakpoint, to max/zero), sibling
+shifts on the main line, exclusive swaps, mastery unlocks; legality:
+budget, hard caps, prerequisites, one-exclusive rule, active range, gear
+requirements; the first pass runs wide, later passes refine with the gear
+present) → devotion beam (adds constellations round by round, beam width
+64, affinity checked) → attribute allocator (exhaustive enumeration of
+every legal distribution of the attribute budget, each evaluated exactly,
+gear requirements enforced) → per-slot greedy gear beam (beam width 64) →
+set repair → affix picking (greedy per pool, Magical/Rare items only) →
+final point spend. Restarts continue until the deadline; only
 restarts that completed a gear pass are reported.
 
 **Known search weaknesses (roadmap: ALNS):** the phase order is
@@ -222,12 +240,16 @@ transposition table, and multi-slot joint gear repair.
    final layouts with add/remove moves (completed constellations support
    their own affinity after feeders are removed — official rule), then
    BFS/A* a legal construction path for the user.
-4. **Skill SA plateaus — CRITICAL.** With the affix crutch removed, the
-   annealer spreads points into 6-point dips instead of stacking the
-   % damage engine; honest builds score ~6k DPS vs the celestial target.
-   Roadmap: exact skill allocator using the evaluator's marginal gains;
-   init the main line at softcap/hardcap; multi-point moves
-   (+/-1, to breakpoint, max/zero, sibling moves, mastery unlocks).
+4. ✅ **Skill SA plateaus — CRITICAL (FIXED by M8).** With the affix crutch
+   removed, the annealer spread points into 6-point dips instead of
+   stacking the % damage engine; honest builds scored ~6k DPS vs the
+   celestial target. Replaced by the exact allocator: a seeded beam of
+   allocations refined by greedy local search whose moves are decided by
+   the evaluator's exact rank (multi-point moves ±1/to-breakpoint/to-max/
+   zero, sibling shifts, exclusive swaps, mastery unlocks), plus the
+   attribute enumeration. The Grenado fixture search rose from 177k to
+   294k DPS at the same 30 s wall clock on the default target, and the
+   honest-fixture search from an infeasible 1.2k to a feasible 19.5k.
 5. **Per-slot greedy gear beam, no backtracking.** Roadmap: multi-slot
    repair, Pareto-prune only across identical semantic features (slot,
    handedness, set, granted skills, modifiers, conversions, procs, reqs).
@@ -272,12 +294,14 @@ transposition table, and multi-slot joint gear repair.
   normalization with their reasons. Fields that are neither consumed by the
   evaluation nor listed as deliberately ignored are a warning per field in
   release mode and a test failure in development builds.
-- 187 unit tests pass (constraints, affix legality, exclusives, actives
+- 241 unit tests pass (constraints, affix legality, exclusives, actives
   classifier, toggle reserve, RR categories + freeze gating,
   conversion-order fixture, Ulzuin's reset-rate model, soft overcap,
-  validator, provenance hashing/version detection, field-coverage
-  classification; the reset-model tests cover q=0 → 1/max(C,a), q→1 → 1/a,
-  cast-speed scaling, and the honest fixture numbers).
+  validator incl. the weapon-swap stance, provenance hashing/version
+  detection, field-coverage classification, allocator-vs-exhaustive
+  enumeration on reduced budgets, attribute-enumeration dominance, the
+  reset-model tests covering q=0 → 1/max(C,a), q→1 → 1/a, cast-speed
+  scaling, and the honest fixture numbers).
 - Roadmap validation: restricted known-optimum instances (one mastery, ten
   skills, no gear; four slots x twenty candidates; one devotion region;
   no procs/conversion; then add interactions), 30-seed variance,
@@ -301,9 +325,10 @@ transposition table, and multi-slot joint gear repair.
    term is accepted.
 4. ✅ Ulzuin's Chosen reset modeled; deterministic skill-rank marginal
    gains are the basis for the exact allocator (next).
-5. ⬜ Replace skill SA with an exact or beam-based skill allocator
-   (marginal gains, connected point blocks, multi-point moves, main-line
-   skeleton at cap).
+5. ✅ Replace skill SA with an exact or beam-based skill allocator
+   (done: M8 — evaluator-exact beam + greedy local search over the two
+   mastery trees, multi-point moves, main-line skeleton at cap; attribute
+   allocation is exhaustive enumeration).
 6. ⬜ Seed/jitter rolls (RolledStat + evaluation modes) and Ascended-affix
    eligibility layer. ✅ Hash loaded arz/arc files (M1).
 7. ⬜ Devotion removals (final layouts with add/remove, transposition
