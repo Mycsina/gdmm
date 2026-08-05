@@ -380,15 +380,25 @@ struct LoadedModel {
     devotions: gd_model::devotions::DevotionDb,
 }
 
-/// Load the store, hash it (provenance block), and build the typed model.
+/// Load the store (hashed for the provenance block) and build the typed
+/// model, using the environment-configured on-disk store cache.
 ///
 /// Unknown fields — fields on model-visited records that the evaluation does
 /// not consume and that are not listed as deliberately ignored — are a
 /// warning per record path + field name in release mode and a hard failure
 /// in development builds.
 pub(crate) fn load_model(game_dir: &Path) -> Result<LoadedModel> {
+    load_model_with_cache(game_dir, &gd_model::store_cache::CacheConfig::from_env())
+}
+
+/// [`load_model`] with an explicit cache configuration (tests pin a
+/// temporary cache directory).
+pub(crate) fn load_model_with_cache(
+    game_dir: &Path,
+    cache: &gd_model::store_cache::CacheConfig,
+) -> Result<LoadedModel> {
     let t = std::time::Instant::now();
-    let store = gd_model::store::load_model_store(game_dir)?;
+    let store = gd_model::store::load_store_cfg(game_dir, true, cache)?;
     print!("{}", store.provenance.render());
     let mut vocab = gd_model::vocab::StatVocab::new();
     let trees = gd_model::skills::class_trees(&store, &mut vocab);
@@ -4903,5 +4913,125 @@ mod tests {
             );
             walk_plan(&rules, &plan, &a, &b);
         }
+    }
+
+    /// Every archetype fixture's locked rows from one model, as Debug
+    /// strings, in fixture order. Used to prove a cached store evaluates
+    /// every fixture identically to a fresh parse.
+    fn archetype_rows(model: &mut LoadedModel) -> anyhow::Result<Vec<String>> {
+        let fixtures_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/archetypes");
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(&fixtures_dir)?
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|x| x == "json"))
+            .collect();
+        files.sort();
+        let mut rows = Vec::new();
+        for file in &files {
+            let fixture = crate::archetypes::load_fixture(file)?;
+            for row in crate::archetypes::evaluate_fixture_with_model(model, &fixture)? {
+                rows.push(format!("{row:?}"));
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Real-data test (skipped when the game is not installed): a store
+    /// served from the on-disk cache is behaviorally identical to a fresh
+    /// parse — full store equality, identical provenance and record counts,
+    /// identical unknown-field audit (the classification that gates the
+    /// dev-mode audit and the coverage report), an identical acceptance
+    /// fixture evaluation, and an identical archetype table.
+    #[test]
+    fn cached_store_load_matches_fresh_parse_on_real_data() {
+        let Some(game_dir) = default_game_dir() else {
+            return;
+        };
+        if !game_dir.join("database/database.arz").is_file() {
+            return;
+        }
+        let cache_dir =
+            std::env::temp_dir().join(format!("gdmm-cache-identity-{}", std::process::id()));
+        std::fs::remove_dir_all(&cache_dir).ok();
+        let cache = gd_model::store_cache::CacheConfig {
+            dir: Some(cache_dir.clone()),
+            enabled: true,
+        };
+
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/acceptance/sorcerer_ZP4m7YGZ.json");
+        let spec: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&fixture).unwrap()).unwrap();
+
+        // Phase 1: fresh parse (cache miss), capture every observable.
+        let (fresh_store, acceptance_fresh, audit_fresh, archetypes_fresh) = {
+            let mut model = load_model_with_cache(&game_dir, &cache).expect("fresh model loads");
+            let (build, main_skill, target, char_cfg) = parse_build_spec(
+                &spec,
+                &model.store,
+                &mut model.vocab,
+                &mut model.trees,
+                &model.items,
+                &model.devotions,
+            )
+            .expect("acceptance fixture parses");
+            let ev = new_evaluator(&model.trees, &model.items, &model.vocab, &model.devotions);
+            let acceptance = ev.evaluate_target(&build, main_skill.as_deref(), &target, &char_cfg);
+            let audit = gd_model::audit::audit_fields(&model.store);
+            let archetypes = archetype_rows(&mut model).expect("archetype rows evaluate");
+            (
+                model.store,
+                format!("{acceptance:?}"),
+                format!("{audit:?}"),
+                archetypes,
+            )
+        };
+        assert!(
+            std::fs::read_dir(&cache_dir)
+                .expect("cache dir exists")
+                .next()
+                .is_some(),
+            "the fresh parse must have written a cache file"
+        );
+
+        // Phase 2: cached load (cache hit) — every observable must match.
+        let mut model = load_model_with_cache(&game_dir, &cache).expect("cached model loads");
+        assert_eq!(
+            model.store, fresh_store,
+            "cached store differs from a fresh parse"
+        );
+        assert_eq!(
+            model.store.provenance, fresh_store.provenance,
+            "cached provenance differs from a fresh parse"
+        );
+        let audit = gd_model::audit::audit_fields(&model.store);
+        assert_eq!(
+            format!("{audit:?}"),
+            audit_fresh,
+            "field classification (dev-mode audit / coverage input) must not change when the store comes from the cache"
+        );
+        let (build, main_skill, target, char_cfg) = parse_build_spec(
+            &spec,
+            &model.store,
+            &mut model.vocab,
+            &mut model.trees,
+            &model.items,
+            &model.devotions,
+        )
+        .expect("acceptance fixture parses");
+        let ev = new_evaluator(&model.trees, &model.items, &model.vocab, &model.devotions);
+        let acceptance = ev.evaluate_target(&build, main_skill.as_deref(), &target, &char_cfg);
+        assert_eq!(
+            format!("{acceptance:?}"),
+            acceptance_fresh,
+            "the acceptance fixture must evaluate identically from the cache"
+        );
+        let archetypes = archetype_rows(&mut model).expect("archetype rows evaluate");
+        assert_eq!(
+            archetypes, archetypes_fresh,
+            "the archetype table must be identical when the store comes from the cache"
+        );
+        std::fs::remove_dir_all(&cache_dir).ok();
     }
 }

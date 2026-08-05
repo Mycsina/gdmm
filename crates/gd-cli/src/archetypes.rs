@@ -58,6 +58,7 @@ pub struct ArchetypeFixture {
 }
 
 /// One evaluated row of the regression table.
+#[derive(Debug)]
 pub struct FixtureRow {
     pub fixture: String,
     pub label: String,
@@ -236,23 +237,27 @@ pub fn load_fixture(path: &Path) -> Result<ArchetypeFixture> {
 
 /// Evaluate one fixture file into its rows (and run its verifications).
 pub fn evaluate_fixture(game_dir: &Path, fixture: &ArchetypeFixture) -> Result<Vec<FixtureRow>> {
-    let crate::LoadedModel {
-        store,
-        mut vocab,
-        mut trees,
-        items,
-        devotions,
-    } = crate::load_model(game_dir)?;
+    evaluate_fixture_with_model(&mut crate::load_model(game_dir)?, fixture)
+}
+
+/// Evaluate one fixture into its rows against an already-loaded model.
+/// Reuses the given model (vocab/trees grow monotonically with interned
+/// names; a fixture's rows are computed before the next fixture mutates the
+/// model, so the rows equal what a per-fixture fresh model would produce).
+pub(crate) fn evaluate_fixture_with_model(
+    model: &mut crate::LoadedModel,
+    fixture: &ArchetypeFixture,
+) -> Result<Vec<FixtureRow>> {
     let (mut build, _main, target, cfg) = parse_build_spec(
         &fixture.spec,
-        &store,
-        &mut vocab,
-        &mut trees,
-        &items,
-        &devotions,
+        &model.store,
+        &mut model.vocab,
+        &mut model.trees,
+        &model.items,
+        &model.devotions,
     )?;
     build.main_skill = None;
-    let ev = new_evaluator(&trees, &items, &vocab, &devotions);
+    let ev = new_evaluator(&model.trees, &model.items, &model.vocab, &model.devotions);
     if fixture.verify_form_sheet {
         verify_form_sheet(&ev, &build, &target, &cfg, fixture)?;
     }

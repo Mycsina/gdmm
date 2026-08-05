@@ -19,5 +19,6 @@ pub mod save;
 pub mod search;
 pub mod skills;
 pub mod store;
+pub mod store_cache;
 pub mod validation;
 pub mod vocab;

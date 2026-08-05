@@ -13,6 +13,11 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Raw SHA-256 of `bytes`.
+pub fn sha256_raw(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
 /// SHA-256 of a file's bytes as lowercase hex.
 pub fn sha256_file(path: &Path) -> Result<String, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("reading {}: {e}", path.display()))?;
@@ -183,7 +188,7 @@ fn u32_at(data: &[u8], p: usize) -> Option<u32> {
 }
 
 /// One loaded data file: the archive tag, its path, and its SHA-256.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DataFile {
     pub tag: String,
     pub path: String,
@@ -206,7 +211,7 @@ impl DataFile {
 /// The full provenance block of a data import: game version + executable
 /// hash, one SHA-256 per loaded .arz/.arc, the detected expansion set, and
 /// record counts by template.
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DataProvenance {
     /// Game version string: PE resource version, Steam buildid, or "unknown".
     pub game_version: String,

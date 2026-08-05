@@ -7,6 +7,9 @@ use gd_data::provenance::{self, DataProvenance};
 use gd_data::record::{Field, FieldValue, Record};
 use gd_data::tags;
 
+use crate::store_cache::{self, CacheConfig};
+
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Store {
     /// Records keyed by their path (later expansion databases override base
     /// records; duplicates are counted).
@@ -16,6 +19,11 @@ pub struct Store {
     /// Cast-animation reference name -> base duration in seconds (see
     /// `crate::animations`). Empty when the player animation definition
     /// record or the animation archives are unavailable.
+    ///
+    /// Not serialized to the on-disk cache: it is rebuilt from the records
+    /// and the game directory after every load (fresh parse or cache hit),
+    /// so a cached store can never carry stale animation durations.
+    #[serde(skip)]
     pub anim_durations: HashMap<String, f32>,
     /// Number of duplicate record paths across databases.
     pub duplicate_paths: usize,
@@ -26,7 +34,7 @@ pub struct Store {
 }
 
 pub fn load_store(game_dir: &Path) -> anyhow::Result<Store> {
-    load_store_impl(game_dir, false)
+    load_store_cfg(game_dir, false, &CacheConfig::from_env())
 }
 
 /// Load a store for typed-model construction.
@@ -37,10 +45,21 @@ pub fn load_store(game_dir: &Path) -> anyhow::Result<Store> {
 /// reduces retained memory without changing model semantics. Multi-value arrays
 /// are retained even when all-zero because their length can encode a level axis.
 pub fn load_model_store(game_dir: &Path) -> anyhow::Result<Store> {
-    load_store_impl(game_dir, true)
+    load_store_cfg(game_dir, true, &CacheConfig::from_env())
 }
 
-fn load_store_impl(game_dir: &Path, compact: bool) -> anyhow::Result<Store> {
+/// Load a store with an explicit cache configuration (`load_store` and
+/// `load_model_store` use the environment; tests pin a temporary cache
+/// directory).
+pub fn load_store_cfg(
+    game_dir: &Path,
+    compact: bool,
+    cache: &CacheConfig,
+) -> anyhow::Result<Store> {
+    load_store_impl(game_dir, compact, cache)
+}
+
+fn load_store_impl(game_dir: &Path, compact: bool, cache: &CacheConfig) -> anyhow::Result<Store> {
     let arz_files = [
         ("root", game_dir.join("database/database.arz")),
         ("gdx1", game_dir.join("gdx1/database/GDX1.arz")),
@@ -54,13 +73,41 @@ fn load_store_impl(game_dir: &Path, compact: bool) -> anyhow::Result<Store> {
         ("gdx3", game_dir.join("gdx3/resources/Text_EN.arc")),
     ];
 
+    let provenance = provenance::collect(game_dir, &arz_files, &text_arcs);
+
+    // Cache hit: the same data fingerprint, expansion set, version, compact
+    // flag, and store schema name the same file; a valid file serves the
+    // store without re-parsing. The base database must still be present (the
+    // parse path would otherwise error on it).
+    if cache.enabled
+        && let Some(dir) = &cache.dir
+        && game_dir.join("database/database.arz").is_file()
+    {
+        let key = store_cache::cache_key(&provenance, compact);
+        match store_cache::read_cache(dir, &key) {
+            store_cache::CacheLookup::Hit(mut store) => {
+                store.provenance = parse_time_provenance(provenance, &store);
+                store.anim_durations =
+                    crate::animations::build_animation_table(&store.records, game_dir);
+                eprintln!(
+                    "data store: cache hit {}",
+                    store_cache::cache_path(dir, &key).display()
+                );
+                return Ok(*store);
+            }
+            store_cache::CacheLookup::Miss(reason) => {
+                eprintln!("data store: cache miss: {reason}");
+            }
+        }
+    }
+
     let mut store = Store {
         records: HashMap::new(),
         tags: HashMap::new(),
         anim_durations: HashMap::new(),
         duplicate_paths: 0,
         parse_errors: 0,
-        provenance: provenance::collect(game_dir, &arz_files, &text_arcs),
+        provenance,
     };
 
     for (index, (_, path)) in arz_files.iter().enumerate() {
@@ -123,7 +170,28 @@ fn load_store_impl(game_dir: &Path, compact: bool) -> anyhow::Result<Store> {
     // `crate::animations`); missing data degrades to an empty table.
     store.anim_durations = crate::animations::build_animation_table(&store.records, game_dir);
 
+    // Cache the parse for the next process (best effort: a cache write must
+    // never fail the load).
+    if cache.enabled
+        && let Some(dir) = &cache.dir
+    {
+        let key = store_cache::cache_key(&store.provenance, compact);
+        if let Err(e) = store_cache::write_cache(dir, &key, &store) {
+            eprintln!("data store: cache write failed ({e}); continuing without cache");
+        }
+    }
+
     Ok(store)
+}
+
+/// Reconstruct the provenance a fresh parse would have produced on a cache
+/// hit: the freshly collected file hashes and version, plus the
+/// parse-derived record counts and error list carried by the cached store.
+fn parse_time_provenance(mut fresh: DataProvenance, cached: &Store) -> DataProvenance {
+    fresh.records_by_template = record_counts(&cached.records);
+    fresh.total_records = cached.records.len();
+    fresh.parse_errors = cached.provenance.parse_errors.clone();
+    fresh
 }
 
 /// Record count by template (type_name) over the merged store.
