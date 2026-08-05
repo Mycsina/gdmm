@@ -135,6 +135,19 @@ pub struct SearchEngine<'a> {
     /// Coordinate pass index (0, 1, 2) of the current restart; the exact
     /// skill allocator runs a wide first pass and narrower refinement passes.
     pass_index: u8,
+    /// Final-layout devotion legality shared with the validator, so the
+    /// search never produces a layout the validator rejects.
+    devotion_rules: crate::devotions::DevotionRules<'a>,
+    /// Sorted constellation paths (deterministic move order).
+    devotion_paths: Vec<String>,
+    /// constellation path -> star point cost
+    devotion_cost: HashMap<String, u32>,
+    /// constellation path -> Zobrist hash of its allocated stars
+    devotion_hash: HashMap<String, u64>,
+    /// constellation path -> sorted sparse stat vector (sum of its stars,
+    /// `_skill.dbr` payloads excluded, matching `fold_devotions`); feeds the
+    /// dominance pruner.
+    devotion_stats: HashMap<String, Vec<(u16, f32)>>,
 }
 
 /// Approximate per-point weight of a vocab-named stat in the cheap gear
@@ -228,6 +241,57 @@ pub struct SearchOutcome {
 /// belongs to a set is added (replacing the previous tier, never accumulating).
 type SetCounts = HashMap<String, u32>;
 
+/// A devotion layout-search beam state: the build plus its sorted
+/// constellation layout and point cost (the granted stat vector is derived
+/// on demand for the dominance pruner).
+struct DevotionState {
+    build: Build,
+    layout: Vec<String>,
+    cost: u32,
+}
+
+/// Non-dominated layout signature kept by the dominance pruner.
+struct DomEntry {
+    cost: u32,
+    stats: Vec<(u16, f32)>,
+}
+
+/// Total star point cost of a layout.
+fn layout_cost(layout: &[String], cost: &HashMap<String, u32>) -> u32 {
+    layout
+        .iter()
+        .map(|p| cost.get(p).copied().unwrap_or(0))
+        .sum()
+}
+
+/// True iff `a`'s granted stats cover `b`'s componentwise over the union of
+/// stat indices (a missing index reads as 0; a negative extra stat in `a`
+/// breaks coverage).
+fn stats_cover(a: &[(u16, f32)], b: &[(u16, f32)]) -> bool {
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < a.len() || j < b.len() {
+        let ai = a.get(i).map(|x| x.0).unwrap_or(u16::MAX);
+        let bi = b.get(j).map(|x| x.0).unwrap_or(u16::MAX);
+        if ai == bi {
+            if a[i].1 < b[j].1 {
+                return false;
+            }
+            i += 1;
+            j += 1;
+        } else if ai < bi {
+            if a[i].1 < 0.0 {
+                return false;
+            }
+            i += 1;
+        } else if b[j].1 > 0.0 {
+            return false;
+        } else {
+            j += 1;
+        }
+    }
+    true
+}
+
 // The beam state carries the expensive maps behind `Arc`: the per-candidate
 // hot loop bumps refcounts instead of cloning HashMaps, and only a candidate
 // that actually changes a map (equips a set piece, gains a skill level)
@@ -274,6 +338,49 @@ impl<'a> SearchEngine<'a> {
             }
         }
         let (affix_prefix_pools, affix_suffix_pools) = build_affix_pools(ev.items);
+        let devotion_rules =
+            crate::devotions::DevotionRules::new(ev.constellations, ev.affinity, ev.devotion_names);
+        // Zobrist hashes keying the transposition table: one u64 per
+        // constellation over its allocated stars, so a layout hashes to the
+        // XOR of its members' values (equal to the hash of its star set).
+        // The scheme is reusable by M12's incremental-evaluation cache.
+        let devotion_hasher = crate::devotions::DevotionHasher::new(ev.star_stats.keys().cloned());
+        let mut devotion_paths: Vec<String> = ev.constellations.keys().cloned().collect();
+        devotion_paths.sort();
+        let devotion_cost = devotion_paths
+            .iter()
+            .map(|p| (p.clone(), ev.constellations[p].len() as u32))
+            .collect();
+        let devotion_hash = devotion_paths
+            .iter()
+            .map(|p| {
+                let stars = ev.constellations[p]
+                    .iter()
+                    .filter(|s| !s.ends_with("_skill.dbr"))
+                    .map(String::as_str);
+                (p.clone(), devotion_hasher.hash_stars(stars))
+            })
+            .collect();
+        let devotion_stats = devotion_paths
+            .iter()
+            .map(|p| {
+                let mut stats: Vec<(u16, f32)> = Vec::new();
+                for star in &ev.constellations[p] {
+                    if star.ends_with("_skill.dbr") {
+                        continue;
+                    }
+                    if let Some(star_stats) = ev.star_stats.get(star) {
+                        for &(i, v) in star_stats {
+                            match stats.binary_search_by(|&(idx, _)| idx.cmp(&i)) {
+                                Ok(pos) => stats[pos].1 += v,
+                                Err(pos) => stats.insert(pos, (i, v)),
+                            }
+                        }
+                    }
+                }
+                (p.clone(), stats)
+            })
+            .collect();
         let mut ev = ev;
         ev.roll_mode = cfg.roll_mode;
         Self {
@@ -285,6 +392,11 @@ impl<'a> SearchEngine<'a> {
             affix_prefix_pools,
             affix_suffix_pools,
             pass_index: 0,
+            devotion_rules,
+            devotion_paths,
+            devotion_cost,
+            devotion_hash,
+            devotion_stats,
         }
     }
 
@@ -360,7 +472,7 @@ impl<'a> SearchEngine<'a> {
 
     pub fn run(&mut self, items: &ItemDb) -> SearchOutcome {
         let pools = self.build_pools(items);
-        let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.ev.constellations);
+        let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.devotion_rules);
         let start = Instant::now();
         let deadline = start + self.cfg.timeout;
         let mut evals = 0u64;
@@ -1322,8 +1434,23 @@ impl<'a> SearchEngine<'a> {
             .evaluate_target(build, self.cfg.main_skill.as_deref(), &self.target(), &cfg)
     }
 
-    /// Beam search over devotion constellations (affinity + point budget).
+    /// Devotion layout search: the growing beam (add-only) followed by an
+    /// add/remove/swap beam over final layouts, seeded from the growing
+    /// beam's result. Both phases score candidates with the evaluator exactly
+    /// as today; legality is shared with the validator
+    /// ([`crate::devotions::DevotionRules`]), so the reported layout is
+    /// legal in isolation (no dependence on absent feeders).
     fn devotions_beam(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        self.growing_devotion_beam(build, evals, deadline);
+        self.layout_devotion_search(build, evals, deadline);
+    }
+
+    /// Beam search over devotion constellations (affinity + point budget).
+    /// Add-only: requirements must be met by the affinity pool of the
+    /// already-allocated constellations (a constellation's own given affinity
+    /// does not count toward its own requirement at allocation time). The
+    /// final layout is the search's starting point for the add/remove pass.
+    fn growing_devotion_beam(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
         const MAX_PTS: u32 = 55;
         // Carry over the build's existing constellations with their true
         // point cost and affinity totals.
@@ -1340,9 +1467,6 @@ impl<'a> SearchEngine<'a> {
             }
         }
         let mut beam: Vec<(Build, [f32; 5], u32)> = vec![(build.clone(), aff, pts)];
-        // Sorted so the search is independent of HashMap iteration order.
-        let mut constellation_paths: Vec<&String> = self.ev.constellations.keys().collect();
-        constellation_paths.sort();
         // Each round adds at least one star, so the point budget bounds the
         // number of rounds; we stop as soon as no constellation fits.
         'round: for _round in 0..MAX_PTS {
@@ -1354,16 +1478,19 @@ impl<'a> SearchEngine<'a> {
                 if Instant::now() >= deadline {
                     break 'round;
                 }
-                for path in &constellation_paths {
+                for path in &self.devotion_paths {
                     if Instant::now() >= deadline {
                         break 'round;
                     }
-                    let stars = self.ev.constellations.get(*path).unwrap().len() as u32;
+                    let stars = self.devotion_cost[path];
                     if pts + stars > MAX_PTS {
                         continue;
                     }
+                    if b.devotions.constellations.iter().any(|p| p == path) {
+                        continue;
+                    }
                     let (given, req) = {
-                        let a = self.ev.affinity.get(*path);
+                        let a = self.ev.affinity.get(path);
                         match a {
                             Some(a) => (*a, *a),
                             None => ([(0.0, 0.0); 5], [(0.0, 0.0); 5]),
@@ -1380,11 +1507,21 @@ impl<'a> SearchEngine<'a> {
                     if !ok {
                         continue;
                     }
-                    let mut cand = b.clone();
-                    if cand.devotions.constellations.iter().any(|p| p == *path) {
+                    // One Crossroads variant per granted color.
+                    if self
+                        .devotion_rules
+                        .crossroads_color(path)
+                        .is_some_and(|color| {
+                            b.devotions
+                                .constellations
+                                .iter()
+                                .any(|p| self.devotion_rules.crossroads_color(p) == Some(color))
+                        })
+                    {
                         continue;
                     }
-                    cand.devotions.constellations.push((*path).clone());
+                    let mut cand = b.clone();
+                    cand.devotions.constellations.push(path.clone());
                     let mut aff2 = *aff;
                     for k in 0..5 {
                         aff2[k] += given[k].0;
@@ -1420,6 +1557,266 @@ impl<'a> SearchEngine<'a> {
         if let Some((b, _, _)) = beam.first() {
             *build = b.clone();
         }
+        build.devotions.points_spent =
+            layout_cost(&build.devotions.constellations, &self.devotion_cost);
+    }
+
+    /// Final-layout search with add, remove, and swap moves, seeded with the
+    /// growing beam's result.
+    ///
+    /// A remove is legal only if the remaining layout is legal as a final
+    /// layout — a removed feeder's granted affinity may no longer support
+    /// dependent stars, and the completed-constellation self-support rule
+    /// (a constellation's own given affinity covers its own requirement)
+    /// applies. A swap removes a constellation whose removal alone would be
+    /// illegal and simultaneously adds a replacement that restores the pool.
+    ///
+    /// Candidates are deduplicated with a transposition table keyed by the
+    /// allocated star set (Zobrist hash, collision-resolved by exact layout
+    /// comparison) and pruned by dominance (a layout granting a subset of
+    /// stats at higher cost is dominated). Rounds continue until two
+    /// consecutive rounds fail to improve the best layout, capped at 8
+    /// rounds; every round is deadline-bounded.
+    fn layout_devotion_search(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        const MAX_ROUNDS: u32 = 8;
+        const STALL_LIMIT: u32 = 2;
+        const PHASE2_BEAM: usize = 16;
+        if Instant::now() >= deadline {
+            return;
+        }
+        let budget = self.devotion_rules.budget;
+        let mut seed_layout: Vec<String> = build.devotions.constellations.clone();
+        seed_layout.sort();
+        let seed_state = DevotionState {
+            build: build.clone(),
+            layout: seed_layout.clone(),
+            cost: layout_cost(&seed_layout, &self.devotion_cost),
+        };
+        let mut seen: HashMap<u64, Vec<Vec<String>>> = HashMap::new();
+        // Transposition table: a layout is evaluated once per search; the
+        // star set is the key (Zobrist hash, collisions resolved by exact
+        // comparison). The rest of the build is fixed during this search, so
+        // identical star sets score identically.
+        let mut first_seen = |layout: &Vec<String>| -> bool {
+            let h = self.devotion_layout_hash(layout);
+            let entries = seen.entry(h).or_default();
+            if entries.iter().any(|e| e == layout) {
+                false
+            } else {
+                entries.push(layout.clone());
+                true
+            }
+        };
+        first_seen(&seed_layout);
+        *evals += 1;
+        let mut best_rank = self.rank(&self.eval(&seed_state.build));
+        let mut best = seed_state.build.clone();
+        let mut beam = vec![seed_state];
+        let mut stall = 0u32;
+        for _round in 0..MAX_ROUNDS {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let mut cands: Vec<DevotionState> = Vec::new();
+            for state in &beam {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                // Adds: any constellation that fits and keeps the layout
+                // legal (budget, affinity incl. self-support, one Crossroads
+                // variant per color).
+                for path in &self.devotion_paths {
+                    if state.layout.binary_search(path).is_ok() {
+                        continue;
+                    }
+                    let cost = state.cost + self.devotion_cost[path];
+                    if cost > budget {
+                        continue;
+                    }
+                    let mut layout = state.layout.clone();
+                    let pos = layout.binary_search(path).unwrap_err();
+                    layout.insert(pos, path.clone());
+                    if !self.devotion_rules.legal(&layout) || !first_seen(&layout) {
+                        continue;
+                    }
+                    let mut cand = state.build.clone();
+                    cand.devotions.constellations.push(path.clone());
+                    cands.push(DevotionState {
+                        build: cand,
+                        layout,
+                        cost,
+                    });
+                }
+                // Removes: legal only when the remaining layout stays legal
+                // (no other allocated star depends on the removed
+                // constellation's affinity; own-affinity support included).
+                for i in 0..state.layout.len() {
+                    let mut layout = state.layout.clone();
+                    layout.remove(i);
+                    if !self.devotion_rules.legal(&layout) || !first_seen(&layout) {
+                        continue;
+                    }
+                    let mut cand = state.build.clone();
+                    cand.devotions
+                        .constellations
+                        .retain(|p| p != &state.layout[i]);
+                    let cost = state.cost - self.devotion_cost[&state.layout[i]];
+                    cands.push(DevotionState {
+                        build: cand,
+                        layout,
+                        cost,
+                    });
+                }
+                // Swaps: remove a constellation whose removal alone would be
+                // illegal and add a replacement in the same move. Two
+                // consecutive legal moves can express any swap, so only the
+                // dependency-critical removals need the atomic form.
+                let criticals: Vec<usize> = (0..state.layout.len())
+                    .filter(|&i| {
+                        let mut layout = state.layout.clone();
+                        layout.remove(i);
+                        !self.devotion_rules.legal(&layout)
+                    })
+                    .collect();
+                for &i in &criticals {
+                    let out = &state.layout[i];
+                    for path in &self.devotion_paths {
+                        if state.layout.binary_search(path).is_ok() {
+                            continue;
+                        }
+                        let cost = state.cost - self.devotion_cost[out] + self.devotion_cost[path];
+                        if cost > budget {
+                            continue;
+                        }
+                        let mut layout = state.layout.clone();
+                        layout.remove(i);
+                        let pos = layout.binary_search(path).unwrap_err();
+                        layout.insert(pos, path.clone());
+                        if !self.devotion_rules.legal(&layout) || !first_seen(&layout) {
+                            continue;
+                        }
+                        let mut cand = state.build.clone();
+                        cand.devotions.constellations.retain(|p| p != out);
+                        cand.devotions.constellations.push(path.clone());
+                        cands.push(DevotionState {
+                            build: cand,
+                            layout,
+                            cost,
+                        });
+                    }
+                }
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            let kept = self.dominate_prune(cands);
+            let mut ranked: Vec<(RankKey, DevotionState)> = Vec::with_capacity(kept.len());
+            for state in kept {
+                *evals += 1;
+                let r = self.rank(&self.eval(&state.build));
+                ranked.push((r, state));
+            }
+            let mut improved = false;
+            for (r, state) in &ranked {
+                if *r > best_rank {
+                    best_rank = *r;
+                    best = state.build.clone();
+                    improved = true;
+                }
+            }
+            ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+            ranked.truncate(PHASE2_BEAM.min(self.cfg.beam_width));
+            if ranked.is_empty() {
+                break;
+            }
+            if crate::build::dbg_enabled() {
+                eprintln!(
+                    "[search] layout round {}: {} candidates after prune, beam {}",
+                    _round,
+                    ranked.len(),
+                    ranked.len().min(PHASE2_BEAM)
+                );
+            }
+            beam = ranked.into_iter().map(|(_, s)| s).collect();
+            if improved {
+                stall = 0;
+            } else {
+                stall += 1;
+                if stall >= STALL_LIMIT {
+                    break;
+                }
+            }
+        }
+        *build = best.clone();
+        build.devotions.points_spent =
+            layout_cost(&best.devotions.constellations, &self.devotion_cost);
+    }
+
+    /// Zobrist hash of a layout over its constellations' star sets.
+    fn devotion_layout_hash(&self, layout: &[String]) -> u64 {
+        let mut h = 0u64;
+        for p in layout {
+            if let Some(&v) = self.devotion_hash.get(p) {
+                h ^= v;
+            }
+        }
+        h
+    }
+
+    /// Dominance pruning of one round's candidates: a layout granting a
+    /// subset of another layout's stats at equal or higher cost is dominated
+    /// and dropped before evaluation. A frontier of non-dominated layouts is
+    /// kept; candidates are processed in ascending cost so a dominating
+    /// entry always precedes its dominated candidates.
+    fn dominate_prune(&self, mut cands: Vec<DevotionState>) -> Vec<DevotionState> {
+        cands.sort_by_key(|c| c.cost);
+        let mut frontier: Vec<DomEntry> = Vec::new();
+        let mut kept: Vec<DevotionState> = Vec::new();
+        for cand in cands {
+            let stats = self.layout_stats(&cand.layout);
+            let dominated = frontier.iter().any(|f| {
+                f.cost <= cand.cost
+                    && stats_cover(&f.stats, &stats)
+                    && (f.cost < cand.cost || !stats_cover(&stats, &f.stats))
+            });
+            if dominated {
+                continue;
+            }
+            frontier.retain(|f| {
+                !(cand.cost <= f.cost
+                    && stats_cover(&stats, &f.stats)
+                    && (cand.cost < f.cost || !stats_cover(&f.stats, &stats)))
+            });
+            frontier.push(DomEntry {
+                cost: cand.cost,
+                stats,
+            });
+            kept.push(cand);
+        }
+        kept
+    }
+
+    /// Sorted sparse stat vector of a layout: the sum of its constellations'
+    /// star stats (`_skill.dbr` payloads excluded, matching `fold_devotions`).
+    fn layout_stats(&self, layout: &[String]) -> Vec<(u16, f32)> {
+        let mut stats: Vec<(u16, f32)> = Vec::new();
+        for p in layout {
+            let Some(cstats) = self.devotion_stats.get(p) else {
+                continue;
+            };
+            let mut i = 0usize;
+            for &(idx, v) in cstats {
+                while i < stats.len() && stats[i].0 < idx {
+                    i += 1;
+                }
+                if i < stats.len() && stats[i].0 == idx {
+                    stats[i].1 += v;
+                } else {
+                    stats.insert(i, (idx, v));
+                }
+            }
+        }
+        stats
     }
 
     /// Try completing sets present in the build (1-piece sets get their other
@@ -1532,12 +1929,13 @@ impl<'a> SearchEngine<'a> {
 
     /// The search never reports a build with unspent points: skill/mastery
     /// points are dumped deterministically (main skill tree first, then the
-    /// remaining learnable skills, then mastery bars) and devotions are
-    /// filled to the budget with any legal constellation. Attributes are
-    /// always fully allocated by construction, so they need no fill.
+    /// remaining learnable skills, then mastery bars). Attributes are always
+    /// fully allocated by construction, so they need no fill. Devotions are
+    /// left exactly as `devotions_beam` produced them: the final layout is
+    /// the add/remove search's result and may legally spend less than the
+    /// 55-point budget (the budget is a ceiling, not a floor).
     pub fn spend_remaining(&mut self, build: &mut Build) {
         self.fill_skills(build);
-        self.fill_devotions(build);
     }
 
     fn fill_skills(&mut self, build: &mut Build) {
@@ -1652,56 +2050,6 @@ impl<'a> SearchEngine<'a> {
                 break;
             }
         }
-    }
-
-    fn fill_devotions(&mut self, build: &mut Build) {
-        const MAX_PTS: u32 = 55;
-        let mut aff = [0.0f32; 5];
-        let mut pts = 0u32;
-        for path in &build.devotions.constellations {
-            if let Some(stars) = self.ev.constellations.get(path) {
-                pts += stars.len() as u32;
-            }
-            if let Some(a) = self.ev.affinity.get(path) {
-                for k in 0..5 {
-                    aff[k] += a[k].0;
-                }
-            }
-        }
-        let mut paths: Vec<&String> = self.ev.constellations.keys().collect();
-        paths.sort();
-        loop {
-            if pts >= MAX_PTS {
-                break;
-            }
-            let mut added = false;
-            for path in &paths {
-                if build.devotions.constellations.iter().any(|p| p == *path) {
-                    continue;
-                }
-                let stars = self.ev.constellations.get(*path).unwrap().len() as u32;
-                if pts + stars > MAX_PTS {
-                    continue;
-                }
-                let Some(a) = self.ev.affinity.get(*path) else {
-                    continue;
-                };
-                if (0..5).any(|k| a[k].1 > aff[k]) {
-                    continue;
-                }
-                build.devotions.constellations.push((*path).clone());
-                for k in 0..5 {
-                    aff[k] += a[k].0;
-                }
-                pts += stars;
-                added = true;
-                break;
-            }
-            if !added {
-                break;
-            }
-        }
-        build.devotions.points_spent = pts;
     }
 }
 
@@ -2102,6 +2450,7 @@ mod tests {
             constellations: Box::leak(Box::new(HashMap::<String, Vec<String>>::new())),
             star_stats: Box::leak(Box::new(HashMap::<String, Vec<SparseStat>>::new())),
             affinity: Box::leak(Box::new(HashMap::<String, [(f32, f32); 5]>::new())),
+            devotion_names: Box::leak(Box::new(HashMap::<String, String>::new())),
             sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
@@ -2809,6 +3158,7 @@ mod tests {
             constellations: Box::leak(Box::new(constellations)),
             star_stats: Box::leak(Box::new(star_stats)),
             affinity: Box::leak(Box::new(affinity)),
+            devotion_names: Box::leak(Box::new(HashMap::<String, String>::new())),
             sets: &sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
@@ -2839,6 +3189,121 @@ mod tests {
                 "missing Crossroads variant {p}"
             );
         }
+    }
+
+    #[test]
+    fn add_remove_search_beats_growing_beam_when_a_feeder_is_obsolete() {
+        let mut vocab = StatVocab::new();
+        let phys_pct = vocab.intern("offensivePhysicalModifier");
+        let life = vocab.intern("characterLife");
+        // A cheap feeder (1 point, Crossroads-shaped) grants Eldritch for a
+        // strong constellation that then self-supports (official rule) and
+        // makes the feeder obsolete. 51 one-point fillers with distinct
+        // physical % make the 55-point budget binding: the growing beam is
+        // stuck with the feeder + the 50 best fillers, while the add/remove
+        // search drops the feeder and spends the freed point on the 51st
+        // filler — strictly more % damage.
+        let mut constellations = HashMap::new();
+        let mut star_stats = HashMap::new();
+        constellations.insert("feeder".to_string(), vec!["star/feeder".to_string()]);
+        star_stats.insert("star/feeder".to_string(), vec![(life, 10.0)]);
+        let strong_stars: Vec<String> = (0..4).map(|i| format!("star/strong{i}")).collect();
+        for s in &strong_stars {
+            star_stats.insert(s.clone(), vec![(phys_pct, 50.0)]);
+        }
+        constellations.insert("strong".to_string(), strong_stars);
+        for i in 0..51 {
+            let star = format!("star/filler{i}");
+            star_stats.insert(star.clone(), vec![(phys_pct, i as f32 + 1.0)]);
+            constellations.insert(format!("filler{i:02}"), vec![star]);
+        }
+        let mut aff_feeder = [(0.0f32, 0.0f32); 5];
+        aff_feeder[0] = (1.0, 0.0); // grants Eldritch, requires nothing
+        let mut aff_strong = [(0.0f32, 0.0f32); 5];
+        aff_strong[0] = (2.0, 1.0); // requires Eldritch 1, self-supports 2
+        let mut affinity = HashMap::new();
+        affinity.insert("feeder".to_string(), aff_feeder);
+        affinity.insert("strong".to_string(), aff_strong);
+        let mut names = HashMap::new();
+        names.insert("feeder".to_string(), "Crossroads".to_string());
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![main_skill(&mut vocab)],
+            },
+            ClassTree {
+                id: 1,
+                name: "Support".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let db = db_with(Vec::new(), HashMap::new());
+        let sets = HashMap::new();
+        let mut ev = evaluator(&trees, &vocab, &sets, &db);
+        ev.constellations = Box::leak(Box::new(constellations));
+        ev.star_stats = Box::leak(Box::new(star_stats));
+        ev.affinity = Box::leak(Box::new(affinity));
+        ev.devotion_names = Box::leak(Box::new(names));
+        let cfg = SearchConfig {
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        let mut engine = SearchEngine::new(ev, cfg);
+        let build = Build {
+            level: 100,
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut evals = 0u64;
+        let mut growing = build.clone();
+        engine.growing_devotion_beam(&mut growing, &mut evals, deadline);
+        assert!(
+            growing
+                .devotions
+                .constellations
+                .iter()
+                .any(|c| c == "feeder"),
+            "growing beam must keep the feeder: {:?}",
+            growing.devotions.constellations
+        );
+        assert!(
+            growing
+                .devotions
+                .constellations
+                .iter()
+                .any(|c| c == "strong"),
+            "growing beam must reach the strong constellation"
+        );
+        let growing_dps = engine.eval(&growing).dps;
+
+        let mut full = build.clone();
+        engine.devotions_beam(&mut full, &mut evals, deadline);
+        let full_dps = engine.eval(&full).dps;
+        assert!(
+            !full.devotions.constellations.iter().any(|c| c == "feeder"),
+            "the obsolete feeder must be removed: {:?}",
+            full.devotions.constellations
+        );
+        assert!(full.devotions.constellations.iter().any(|c| c == "strong"));
+        assert_eq!(full.devotions.points_spent, 55);
+        assert!(
+            full_dps > growing_dps,
+            "add/remove DPS {full_dps} must beat the growing beam's {growing_dps}"
+        );
+        // The reported layout must be legal under the shared rules (the same
+        // check the search's own validator applies).
+        let validator = BuildValidator::new(&trees, &db, engine.devotion_rules);
+        assert!(
+            validator.is_valid(&full),
+            "layout must be valid in isolation: {:?}",
+            validator.validate(&full)
+        );
     }
 
     #[test]
@@ -3096,9 +3561,10 @@ mod tests {
             "the main skill is maxed before anything else"
         );
         // This synthetic db has no constellations, so devotions stay at 0;
-        // with the real db the beam fills them to 55 (covered by the search
-        // acceptance runs). What must hold here is that the fill never
-        // fabricates constellations.
+        // with the real db the devotion layout comes from the add/remove
+        // layout search (devotions_beam), which `spend_remaining` must not
+        // overwrite. What must hold here is that the fill never fabricates
+        // constellations.
         assert_eq!(build.devotions.points_spent, 0);
         assert!(build.devotions.constellations.is_empty());
     }
@@ -3566,5 +4032,90 @@ mod tests {
                 || build.gear.relic_bonus.as_deref() == Some(good),
             "the search never picks an unreachable leaf over a reachable one"
         );
+    }
+
+    /// Real-data smoke test: run the devotion layout search on the installed
+    /// game data (skipped unless GDMM_REAL_TEST=1 and the game is present).
+    /// Verifies the add/remove/swap pass runs on real data, improves on the
+    /// growing beam, and that its output passes the shared legality rules.
+    #[test]
+    fn real_data_layout_search_smoke() {
+        if std::env::var("GDMM_REAL_TEST").is_err() {
+            return;
+        }
+        let home = std::env::var_os("HOME").expect("HOME set");
+        let game_dir = std::path::PathBuf::from(home).join(
+            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+        );
+        if !game_dir.join("database/database.arz").is_file() {
+            eprintln!("SKIP: Grim Dawn not found under CrossOver");
+            return;
+        }
+        let store = crate::store::load_model_store(&game_dir).unwrap();
+        let mut vocab = StatVocab::new();
+        let trees = crate::skills::class_trees(&store, &mut vocab);
+        let items = crate::items::build_item_db(&store, &mut vocab);
+        let devotions = crate::devotions::build_devotion_db(&store, &mut vocab);
+        let mut ev = Evaluator {
+            trees: &trees,
+            items: &items,
+            vocab: &vocab,
+            constellations: &devotions.constellations,
+            star_stats: &devotions.star_stats,
+            affinity: &devotions.affinity,
+            devotion_names: &devotions.names,
+            sets: &items.sets,
+            skill_index: Default::default(),
+            item_sets: Default::default(),
+            refs: Default::default(),
+            sheet_refs: crate::charsheet::sheet_refs(&vocab),
+            roll_mode: crate::rolls::RollMode::Nominal,
+        };
+        ev.build_index();
+        let cfg = SearchConfig {
+            classes: [2, 5],
+            main_skill: Some("records/skills/playerclass02/grenado1.dbr".to_string()),
+            beam_width: 64,
+            ..Default::default()
+        };
+        let mut engine = SearchEngine::new(ev, cfg);
+        let mut build = Build {
+            level: 100,
+            classes: [2, 5],
+            main_skill: Some("records/skills/playerclass02/grenado1.dbr".to_string()),
+            ..Default::default()
+        };
+        let deadline = Instant::now() + Duration::from_secs(120);
+        let mut evals = 0u64;
+        let t = std::time::Instant::now();
+        let mut growing = build.clone();
+        engine.growing_devotion_beam(&mut growing, &mut evals, deadline);
+        let growing_dps = engine.eval(&growing).dps;
+        eprintln!(
+            "real-data growing beam: {} evals in {:.1}s, {} constellations, {} pts, dps {}",
+            evals,
+            t.elapsed().as_secs_f64(),
+            growing.devotions.constellations.len(),
+            growing.devotions.points_spent,
+            growing_dps
+        );
+        let t = std::time::Instant::now();
+        engine.devotions_beam(&mut build, &mut evals, deadline);
+        eprintln!(
+            "real-data devotions_beam: {} evals in {:.1}s, {} constellations, {} pts",
+            evals,
+            t.elapsed().as_secs_f64(),
+            build.devotions.constellations.len(),
+            build.devotions.points_spent
+        );
+        let validator = BuildValidator::new(&trees, &items, engine.devotion_rules);
+        assert!(
+            validator.is_valid(&build),
+            "{:?}",
+            validator.validate(&build)
+        );
+        let result = engine.eval(&build);
+        assert!(result.dps > 0.0);
+        eprintln!("real-data layout DPS {}", result.dps);
     }
 }

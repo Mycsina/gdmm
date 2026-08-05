@@ -1159,6 +1159,7 @@ fn search(
         constellations: &devotions.constellations,
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
+        devotion_names: &devotions.names,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -1619,6 +1620,7 @@ fn tooltip(
         constellations: &devotions.constellations,
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
+        devotion_names: &devotions.names,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -1749,8 +1751,12 @@ fn evaluate_spec_file(
 
     let (build, main_skill, target, char_cfg) =
         parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
-    let validator =
-        gd_model::validation::BuildValidator::new(&trees, &items, &devotions.constellations);
+    let devotion_rules = gd_model::devotions::DevotionRules::new(
+        &devotions.constellations,
+        &devotions.affinity,
+        &devotions.names,
+    );
+    let validator = gd_model::validation::BuildValidator::new(&trees, &items, devotion_rules);
     let violations = validator.validate(&build);
     let errors: Vec<String> = violations
         .iter()
@@ -1789,6 +1795,7 @@ fn evaluate_spec_file(
         constellations: &devotions.constellations,
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
+        devotion_names: &devotions.names,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -2554,6 +2561,7 @@ fn run_ledger_experiments(
         constellations: &devotions.constellations,
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
+        devotion_names: &devotions.names,
         sets: &scratch.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -2719,6 +2727,7 @@ pub(crate) fn new_evaluator<'a>(
         constellations: &devotions.constellations,
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
+        devotion_names: &devotions.names,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -3297,6 +3306,7 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
         constellations: &devotions.constellations,
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
+        devotion_names: &devotions.names,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -3370,6 +3380,7 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
         constellations: &devotions.constellations,
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
+        devotion_names: &devotions.names,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -3609,6 +3620,7 @@ mod tests {
             item_sets: Default::default(),
             refs: Default::default(),
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+            devotion_names: &devotions.names,
             roll_mode: gd_model::rolls::RollMode::Nominal,
         };
         evaluator.build_index();

@@ -191,12 +191,13 @@ evaluator — multi-point moves (±1, to breakpoint, to max/zero), sibling
 shifts on the main line, exclusive swaps, mastery unlocks; legality:
 budget, hard caps, prerequisites, one-exclusive rule, active range, gear
 requirements; the first pass runs wide, later passes refine with the gear
-present) → devotion beam (adds constellations round by round, beam width
-64, affinity checked) → attribute allocator (exhaustive enumeration of
-every legal distribution of the attribute budget, each evaluated exactly,
-gear requirements enforced) → per-slot greedy gear beam (beam width 64) →
-set repair → affix picking (greedy per pool, Magical/Rare items only) →
-final point spend. Restarts continue until the deadline; only
+present) → devotion layout search (growing-beam rounds seed an
+add/remove/swap beam over final layouts, affinity checked, transposition
+table + dominance pruning) → attribute allocator (exhaustive enumeration
+of every legal distribution of the attribute budget, each evaluated
+exactly, gear requirements enforced) → per-slot greedy gear beam (beam
+width 64) → set repair → affix picking (greedy per pool, Magical/Rare
+items only) → final point spend. Restarts continue until the deadline; only
 restarts that completed a gear pass are reported.
 
 **Known search weaknesses (roadmap: ALNS):** the phase order is
@@ -236,10 +237,14 @@ transposition table, and multi-slot joint gear repair.
    `Creatures.arc` resolved through `records/creatures/pc/anm_malepc.dbr`;
    when the animation data is unavailable the reset rate falls back to the
    old 1/(1-q) behavior (`a = 0`).
-3. **Devotion beam cannot respec.** It only grows the set. Roadmap: search
-   final layouts with add/remove moves (completed constellations support
-   their own affinity after feeders are removed — official rule), then
-   BFS/A* a legal construction path for the user.
+3. ✅ **Devotion layout search can respec (FIXED by M10).** The search now
+   produces final layouts with add/remove/swap moves over constellations (a
+   growing add-only beam seeds an add/remove/swap beam), so feeders can be
+   dropped when the constellations they enabled self-support: a completed
+   constellation supports its own affinity (official rule), and a removed
+   feeder's granted affinity no longer supports dependent stars. Legality is
+   shared with the validator (`DevotionRules`). Construction/respec *paths*
+   are still not generated (M19).
 4. ✅ **Skill SA plateaus — CRITICAL (FIXED by M8).** With the affix crutch
    removed, the annealer spread points into 6-point dips instead of
    stacking the % damage engine; honest builds scored ~6k DPS vs the
@@ -331,9 +336,11 @@ transposition table, and multi-slot joint gear repair.
    allocation is exhaustive enumeration).
 6. ⬜ Seed/jitter rolls (RolledStat + evaluation modes) and Ascended-affix
    eligibility layer. ✅ Hash loaded arz/arc files (M1).
-7. ⬜ Devotion removals (final layouts with add/remove, transposition
-   table, dominance pruning, proc-binding optimization) + legal-path
-   verification.
+7. ✅ Devotion removals: the search optimizes final layouts with add/remove/
+   swap moves, a transposition table keyed by the allocated star set
+   (Zobrist, shared with the M12 caching scheme), and dominance pruning
+   (M10). Proc-binding optimization and legal construction/respec *path*
+   generation remain (M19).
 8. ✅ Max-overcap is a soft waste penalty (done: 50% of normalized excess
    discounted from the objective).
 9. ⬜ Multi-slot ALNS repair using the existing beams; CP-SAT repair oracle

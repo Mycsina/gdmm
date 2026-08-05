@@ -187,6 +187,8 @@ pub struct Evaluator<'a> {
     pub star_stats: &'a HashMap<String, Vec<SparseStat>>,
     /// constellation path -> per-affinity (given, required)
     pub affinity: &'a HashMap<String, [(f32, f32); 5]>,
+    /// constellation path -> display name (identifies Crossroads variants)
+    pub devotion_names: &'a HashMap<String, String>,
     /// set path -> set record
     pub sets: &'a std::collections::HashMap<String, crate::items::SetRecord>,
     /// skill path -> &Skill (built lazily by `build_index`).
@@ -3803,6 +3805,7 @@ mod tests {
             constellations: Box::leak(Box::new(HashMap::<String, Vec<String>>::new())),
             star_stats: Box::leak(Box::new(HashMap::<String, Vec<SparseStat>>::new())),
             affinity: Box::leak(Box::new(HashMap::<String, [(f32, f32); 5]>::new())),
+            devotion_names: Box::leak(Box::new(HashMap::<String, String>::new())),
             sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
@@ -5613,6 +5616,7 @@ mod tests {
             ),
         ]);
         let affinity = HashMap::new();
+        let names = HashMap::new();
         let mut ev = Evaluator {
             trees: &trees,
             items: &items,
@@ -5620,6 +5624,7 @@ mod tests {
             constellations: &constellations,
             star_stats: &star_stats,
             affinity: &affinity,
+            devotion_names: &names,
             sets: &sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),

@@ -6,6 +6,207 @@ use crate::store::Store;
 use crate::vocab::{SparseBuilder, SparseStat, StatVocab};
 use gd_data::record::{FieldValue, Record};
 
+/// Maximum devotion points at endgame (VALIDATED: 55 from quests).
+pub const DEVOTION_POINT_BUDGET: u32 = 55;
+
+/// Why a final devotion layout is illegal.
+///
+/// The rules (official): the star point budget; affinity requirements met by
+/// the affinity granted by the allocated constellations *including the
+/// constellation itself* (a completed constellation supports its own affinity
+/// after feeders are removed — the pool for a constellation's requirement is
+/// the sum of every allocated constellation's given affinity); and at most
+/// one Crossroads variant per granted color (multiple colors may coexist).
+#[derive(Debug, Clone, PartialEq)]
+pub enum DevotionViolation {
+    /// Selected constellation is not in the database.
+    Unknown(String),
+    /// The same constellation is selected more than once.
+    Duplicate(String),
+    /// Two Crossroads variants grant the same affinity color.
+    CrossroadsColorConflict(String, String, usize),
+    /// (constellation, color, required, available pool). `available` is the
+    /// total affinity granted by the allocated constellations, including the
+    /// constellation itself.
+    AffinityUnmet(String, usize, f32, f32),
+    /// (points spent, budget).
+    BudgetExceeded(u32, u32),
+}
+
+/// The devotion rule set shared by the search and the validator: both must
+/// agree on final-layout legality so the search never produces a layout the
+/// validator rejects.
+#[derive(Clone, Copy)]
+pub struct DevotionRules<'a> {
+    /// constellation path -> ordered star skill paths
+    pub constellations: &'a HashMap<String, Vec<String>>,
+    /// constellation path -> (given, required) per affinity color
+    pub affinity: &'a HashMap<String, [(f32, f32); 5]>,
+    /// constellation path -> display name (identifies Crossroads variants)
+    pub names: &'a HashMap<String, String>,
+    /// Star point budget (ceiling, not floor).
+    pub budget: u32,
+}
+
+impl<'a> DevotionRules<'a> {
+    pub fn new(
+        constellations: &'a HashMap<String, Vec<String>>,
+        affinity: &'a HashMap<String, [(f32, f32); 5]>,
+        names: &'a HashMap<String, String>,
+    ) -> Self {
+        Self {
+            constellations,
+            affinity,
+            names,
+            budget: DEVOTION_POINT_BUDGET,
+        }
+    }
+
+    /// The five Crossroads color variants are separate records whose display
+    /// name is "Crossroads"; each grants exactly one color.
+    pub fn is_crossroads(&self, path: &str) -> bool {
+        self.names.get(path).is_some_and(|n| n == "Crossroads")
+    }
+
+    /// The single affinity color a Crossroads variant grants.
+    pub fn crossroads_color(&self, path: &str) -> Option<usize> {
+        if !self.is_crossroads(path) {
+            return None;
+        }
+        let given = self.affinity.get(path)?;
+        (0..5).find(|&k| given[k].0 > 0.0)
+    }
+
+    /// True iff the final layout is legal in isolation.
+    pub fn legal(&self, selected: &[String]) -> bool {
+        self.violations(selected).is_empty()
+    }
+
+    /// Final-layout legality per the official rules (see
+    /// [`DevotionViolation`]).
+    pub fn violations(&self, selected: &[String]) -> Vec<DevotionViolation> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut known: Vec<&String> = Vec::new();
+        let mut pool = [0.0f32; 5];
+        let mut cost = 0u32;
+        for path in selected {
+            if !seen.insert(path.as_str()) {
+                out.push(DevotionViolation::Duplicate(path.clone()));
+            }
+            match self.constellations.get(path) {
+                Some(stars) => {
+                    cost += stars.len() as u32;
+                    known.push(path);
+                    if let Some(aff) = self.affinity.get(path) {
+                        for k in 0..5 {
+                            pool[k] += aff[k].0;
+                        }
+                    }
+                }
+                None => out.push(DevotionViolation::Unknown(path.clone())),
+            }
+        }
+        if cost > self.budget {
+            out.push(DevotionViolation::BudgetExceeded(cost, self.budget));
+        }
+        // Affinity: a constellation's requirement is met by the total pool,
+        // which includes its own granted affinity (the official
+        // completed-constellation self-support rule).
+        for path in &known {
+            let Some(aff) = self.affinity.get(*path) else {
+                continue;
+            };
+            for k in 0..5 {
+                if aff[k].1 > pool[k] {
+                    out.push(DevotionViolation::AffinityUnmet(
+                        (*path).clone(),
+                        k,
+                        aff[k].1,
+                        pool[k],
+                    ));
+                }
+            }
+        }
+        // Crossroads: one variant per granted color; different colors may
+        // coexist.
+        for (i, a) in known.iter().enumerate() {
+            let Some(color_a) = self.crossroads_color(a) else {
+                continue;
+            };
+            for b in known.iter().skip(i + 1) {
+                if self.crossroads_color(b) == Some(color_a) {
+                    out.push(DevotionViolation::CrossroadsColorConflict(
+                        (*a).clone(),
+                        (*b).clone(),
+                        color_a,
+                    ));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Deterministic Zobrist hash of a devotion star set.
+///
+/// Each star path receives a fixed 64-bit value (SplitMix64 over the sorted
+/// star universe, so the table is stable across runs and data orders); a
+/// layout hashes to the XOR of its allocated stars' values, which is
+/// order-independent and symmetric. M12's incremental-evaluation cache can
+/// reuse this scheme for the devotion component of its build-state key.
+pub struct DevotionHasher {
+    star: HashMap<String, u64>,
+}
+
+impl DevotionHasher {
+    pub fn new(all_stars: impl Iterator<Item = String>) -> Self {
+        let mut paths: Vec<String> = all_stars.collect();
+        paths.sort();
+        let mut rng = SplitMix64::new(0x9E37_79B9_7F4A_7C15);
+        let mut star = HashMap::with_capacity(paths.len());
+        for p in paths {
+            star.insert(p, rng.next());
+        }
+        Self { star }
+    }
+
+    /// Hash of an allocated star set; order-independent.
+    ///
+    /// XOR of the per-star values (starting from 0), so the hash of a layout
+    /// equals the hash of its star set when every star belongs to one
+    /// constellation, and the empty set hashes to 0. Collisions (XOR subset
+    /// sums) are possible and must be resolved by comparing the actual star
+    /// sets.
+    pub fn hash_stars<'b>(&self, stars: impl Iterator<Item = &'b str>) -> u64 {
+        let mut h = 0u64;
+        for s in stars {
+            if let Some(&v) = self.star.get(s) {
+                h ^= v;
+            }
+        }
+        h
+    }
+}
+
+struct SplitMix64 {
+    state: u64,
+}
+
+impl SplitMix64 {
+    fn new(seed: u64) -> Self {
+        Self { state: seed }
+    }
+
+    fn next(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+}
+
 pub struct DevotionDb {
     /// constellation path -> ordered star skill paths (via UI button records)
     pub constellations: HashMap<String, Vec<String>>,
@@ -152,4 +353,163 @@ pub fn build_devotion_db(store: &Store, vocab: &mut StatVocab) -> DevotionDb {
         db.affinity.insert(rec.path.clone(), affinity);
     }
     db
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type ConstellationMap = HashMap<String, Vec<String>>;
+    type AffinityMap = HashMap<String, [(f32, f32); 5]>;
+
+    fn aff(given: (f32, f32)) -> [(f32, f32); 5] {
+        let mut a = [(0.0f32, 0.0f32); 5];
+        a[0] = given;
+        a
+    }
+
+    /// (constellations, affinity, names): a feeder granting Eldritch (1.0),
+    /// a strong constellation requiring Eldritch 1 that self-supports 2.0,
+    /// a dependent requiring Eldritch 1 with no own Eldritch, and a plain
+    /// constellation with no affinity.
+    fn fixture() -> (ConstellationMap, AffinityMap, HashMap<String, String>) {
+        let mut constellations = HashMap::new();
+        constellations.insert("feeder".to_string(), vec!["star/f1".to_string()]);
+        constellations.insert(
+            "strong".to_string(),
+            (0..8).map(|i| format!("star/strong{i}")).collect(),
+        );
+        constellations.insert(
+            "dependent".to_string(),
+            vec!["star/d1".to_string(), "star/d2".to_string()],
+        );
+        constellations.insert("plain".to_string(), vec!["star/p1".to_string()]);
+        let mut affinity = HashMap::new();
+        affinity.insert("feeder".to_string(), aff((1.0, 0.0)));
+        affinity.insert("strong".to_string(), aff((2.0, 1.0)));
+        affinity.insert("dependent".to_string(), aff((0.0, 1.0)));
+        affinity.insert("plain".to_string(), [(0.0, 0.0); 5]);
+        let names = HashMap::new();
+        (constellations, affinity, names)
+    }
+
+    #[test]
+    fn completed_constellation_supports_its_own_affinity() {
+        let (constellations, affinity, names) = fixture();
+        let rules = DevotionRules::new(&constellations, &affinity, &names);
+        // Strong requires Eldritch 1 and grants Eldritch 2: legal alone.
+        assert!(rules.legal(&["strong".to_string()]));
+        // A constellation with no own Eldritch is illegal without its feeder.
+        assert!(!rules.legal(&["dependent".to_string()]));
+        assert!(rules.violations(&["dependent".to_string()]).contains(
+            &DevotionViolation::AffinityUnmet("dependent".to_string(), 0, 1.0, 0.0)
+        ));
+        // Feeder + dependent is legal: the feeder's affinity supports it.
+        assert!(rules.legal(&["feeder".to_string(), "dependent".to_string()]));
+    }
+
+    #[test]
+    fn feeder_removal_requires_no_dependent_star_left_unsupported() {
+        let (constellations, affinity, names) = fixture();
+        let rules = DevotionRules::new(&constellations, &affinity, &names);
+        let layout = ["feeder".to_string(), "dependent".to_string()];
+        // Removing the feeder strands the dependent.
+        let without_feeder = vec![layout[1].clone()];
+        assert!(!rules.legal(&without_feeder));
+        // Removing the dependent keeps the feeder legal.
+        let without_dependent = vec![layout[0].clone()];
+        assert!(rules.legal(&without_dependent));
+        // Removing a feeder is fine when the remaining star self-supports.
+        let layout = ["feeder".to_string(), "strong".to_string()];
+        let without_feeder = vec![layout[1].clone()];
+        assert!(rules.legal(&without_feeder));
+    }
+
+    #[test]
+    fn crossroads_one_variant_per_color_all_colors_may_coexist() {
+        let (constellations, affinity, _) = fixture();
+        let mut constellations = constellations;
+        let mut names = HashMap::new();
+        for p in ["cross-eldritch-a", "cross-eldritch-b", "cross-chaos"] {
+            constellations.insert(p.to_string(), vec![format!("star/{p}")]);
+            names.insert(p.to_string(), "Crossroads".to_string());
+        }
+        let mut affinity = affinity;
+        for p in ["cross-eldritch-a", "cross-eldritch-b"] {
+            affinity.insert(p.to_string(), aff((1.0, 0.0)));
+        }
+        affinity.insert("cross-chaos".to_string(), aff((0.0, 1.0)));
+        let rules = DevotionRules::new(&constellations, &affinity, &names);
+        // Two variants of the same color conflict.
+        let same_color = [
+            "cross-eldritch-a".to_string(),
+            "cross-eldritch-b".to_string(),
+        ];
+        assert!(!rules.legal(&same_color));
+        assert!(rules.violations(&same_color).contains(
+            &DevotionViolation::CrossroadsColorConflict(
+                "cross-eldritch-a".to_string(),
+                "cross-eldritch-b".to_string(),
+                0
+            )
+        ));
+        // Different colors may coexist.
+        let different_colors = ["cross-eldritch-a".to_string(), "cross-chaos".to_string()];
+        assert!(rules.legal(&different_colors));
+    }
+
+    #[test]
+    fn budget_unknown_and_duplicate_are_reported() {
+        let (mut constellations, affinity, names) = fixture();
+        // 8 + 2 = 10 points; raise one constellation's cost past the budget.
+        constellations.insert(
+            "plain".to_string(),
+            (0..DEVOTION_POINT_BUDGET as usize + 1)
+                .map(|i| format!("star/plain{i}"))
+                .collect(),
+        );
+        let rules = DevotionRules::new(&constellations, &affinity, &names);
+        let layout = ["plain".to_string()];
+        assert!(
+            rules
+                .violations(&layout)
+                .contains(&DevotionViolation::BudgetExceeded(
+                    DEVOTION_POINT_BUDGET + 1,
+                    DEVOTION_POINT_BUDGET
+                ))
+        );
+        let dup = ["plain".to_string(), "plain".to_string()];
+        assert!(
+            rules
+                .violations(&dup)
+                .contains(&DevotionViolation::Duplicate("plain".to_string()))
+        );
+        let unknown = ["nope".to_string()];
+        assert!(
+            rules
+                .violations(&unknown)
+                .contains(&DevotionViolation::Unknown("nope".to_string()))
+        );
+    }
+
+    #[test]
+    fn hasher_is_deterministic_and_order_independent() {
+        let stars = ["star/a", "star/b", "star/c", "star/d", "star/e"];
+        let hasher_a = DevotionHasher::new(stars.iter().map(|s| s.to_string()));
+        let hasher_b = DevotionHasher::new(stars.iter().map(|s| s.to_string()));
+        let h1 = hasher_a.hash_stars(["star/a", "star/c", "star/e"].iter().copied());
+        let h2 = hasher_b.hash_stars(["star/c", "star/e", "star/a"].iter().copied());
+        assert_eq!(h1, h2, "order-independent and deterministic");
+        // A different star set hashes differently (XOR collision possible but
+        // not for this small fixed set).
+        let h3 = hasher_a.hash_stars(["star/a", "star/b"].iter().copied());
+        assert_ne!(h1, h3);
+        // The empty set hashes to zero.
+        assert_eq!(hasher_a.hash_stars(std::iter::empty()), 0);
+        // XOR composition: the hash of the union equals the XOR of parts.
+        let part1 = hasher_a.hash_stars(["star/a", "star/b"].iter().copied());
+        let part2 = hasher_a.hash_stars(["star/c"].iter().copied());
+        let union = hasher_a.hash_stars(["star/a", "star/b", "star/c"].iter().copied());
+        assert_eq!(part1 ^ part2, union);
+    }
 }
