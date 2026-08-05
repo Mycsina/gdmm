@@ -78,6 +78,19 @@ enum Command {
         #[arg(long)]
         fixtures: Option<PathBuf>,
     },
+    /// Collect the M20 roll corpus: every jittered stat on every equipped
+    /// item of the given saves, each pinned by the M1 data fingerprint and
+    /// carrying its data-defined roll range, plus the held-out distribution
+    /// fit. With no save paths, every save in the auto-discovered CrossOver
+    /// bottle is scanned.
+    RollCorpus {
+        /// Save files (player.gdc) to import (default: the bottle's saves).
+        #[arg(value_name = "save")]
+        saves: Vec<PathBuf>,
+        /// Print the full per-triple listing in addition to the summary.
+        #[arg(long)]
+        report: bool,
+    },
     /// Print the damage ledger of a build's main skill: every damage term
     /// with its source chain (record path + field + level/stack count), in
     /// the official order (base -> modifiers -> conversion -> % bonuses).
@@ -607,6 +620,7 @@ fn main() -> Result<()> {
             evaluate_spec_file(&game_dir, &spec, parse_roll_mode(Some(&roll_mode))?)?
         }
         Command::ImportSave { save, output } => import_save(&game_dir, &save, output.as_deref())?,
+        Command::RollCorpus { saves, report } => roll_corpus(&game_dir, &saves, report)?,
         Command::Tooltip {
             class1,
             class2,
@@ -2788,6 +2802,246 @@ fn import_save(
         None => println!("{json}"),
     }
     Ok(())
+}
+
+/// Every `player.gdc` under the Steam userdata save dir of the
+/// auto-discovered bottle (`<Steam>/userdata/*/219990/remote/save/main/*/
+/// player.gdc`, where `<Steam>` is the ancestor of the game dir that owns a
+/// `userdata` sibling), sorted for a stable report.
+fn discovered_saves(game_dir: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let Some(userdata) = game_dir
+        .ancestors()
+        .find(|a| a.join("userdata").is_dir())
+        .map(|a| a.join("userdata"))
+    else {
+        return out;
+    };
+    let Ok(users) = std::fs::read_dir(&userdata) else {
+        return out;
+    };
+    for user in users.flatten() {
+        let remote = user.path().join("219990/remote/save/main");
+        let Ok(characters) = std::fs::read_dir(&remote) else {
+            continue;
+        };
+        for character in characters.flatten() {
+            let save = character.path().join("player.gdc");
+            if save.is_file() {
+                out.push(save);
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// M20 corpus collection + distribution fit over the given saves. Every
+/// equipped item's jittered stats become a (item instance, roll, data
+/// min/max) triple pinned by the M1 data fingerprint; the fit runs whenever
+/// a source attaches observed rolls. Saves that do not parse (the v11
+/// layout, single-mastery characters) are reported, not dropped silently.
+fn roll_corpus(game_dir: &std::path::Path, saves: &[PathBuf], report: bool) -> Result<()> {
+    let LoadedModel {
+        store,
+        vocab,
+        items,
+        ..
+    } = load_model(game_dir)?;
+    let fingerprint = store.provenance.fingerprint();
+    let game_version = store.provenance.game_version.clone();
+
+    let saves = if saves.is_empty() {
+        let found = discovered_saves(game_dir);
+        if found.is_empty() {
+            println!(
+                "roll-corpus: no save paths given and no player.gdc found under the bottle; pass save paths"
+            );
+        }
+        found
+    } else {
+        saves.to_vec()
+    };
+
+    let mut all_triples: Vec<gd_model::rollcorpus::CorpusTriple> = Vec::new();
+    let mut per_save: Vec<(String, String)> = Vec::new(); // label, status line
+    for save in &saves {
+        let label = save.display().to_string();
+        let data = match std::fs::read(save) {
+            Ok(d) => d,
+            Err(e) => {
+                per_save.push((label.clone(), format!("unreadable: {e}")));
+                continue;
+            }
+        };
+        let character = match gd_model::save::parse_save(&data) {
+            Ok(c) => c,
+            Err(e) => {
+                per_save.push((label.clone(), format!("import rejected: {e}")));
+                continue;
+            }
+        };
+        // The corpus works on parsed save items; M11's full import also
+        // builds a spec, which some parses reject (single-mastery
+        // characters). Note that so the report does not overstate coverage.
+        let spec_status =
+            match character_spec(&character, &items, save, &fingerprint, &game_version) {
+                Ok(_) => String::new(),
+                Err(e) => format!(" (M11 spec import: {e})"),
+            };
+        let save_label = format!("{} ({})", character.name, label);
+        let (triples, warnings) =
+            gd_model::rollcorpus::collect_corpus(gd_model::rollcorpus::CorpusInput {
+                save: &character,
+                save_label: save_label.clone(),
+                items: &items,
+                vocab: &vocab,
+                data_fingerprint: fingerprint.clone(),
+                game_version: game_version.clone(),
+            });
+        if report {
+            for triple in &triples {
+                println!(
+                    "  triple {:<18} {:<9} {:>6} {:<38} nominal {:<10} range [{:.1}, {:.1}] (jitter {:.0}%) seeds {:08x}/{:08x}/{:08x}",
+                    triple.slot,
+                    triple.source.label(),
+                    triple.family.label(),
+                    triple.stat,
+                    triple.nominal,
+                    triple.min,
+                    triple.max,
+                    triple.jitter_pct,
+                    triple.seed,
+                    triple.component_seed,
+                    triple.augment_seed,
+                );
+            }
+            for warning in &warnings {
+                println!("  warn: {warning}");
+            }
+        }
+        let n = triples.len();
+        per_save.push((
+            save_label,
+            format!(
+                "{n} jittered stats over {} equipped items{spec_status}",
+                triples_n_items(&triples)
+            ),
+        ));
+        all_triples.extend(triples);
+    }
+
+    let observed: Vec<&gd_model::rollcorpus::CorpusTriple> =
+        all_triples.iter().filter(|t| t.roll.is_some()).collect();
+
+    println!("\n== roll corpus ==");
+    for (label, status) in &per_save {
+        println!("  {label}: {status}");
+    }
+    println!("  ---");
+    println!(
+        "  total triples: {} (observed rolls: {})",
+        all_triples.len(),
+        observed.len()
+    );
+
+    println!("\n== triples by stat family ==");
+    let mut by_family: std::collections::BTreeMap<gd_model::rollcorpus::StatFamily, usize> =
+        std::collections::BTreeMap::new();
+    for triple in &all_triples {
+        *by_family.entry(triple.family).or_default() += 1;
+    }
+    for (family, count) in &by_family {
+        println!("  {:<8} {count}", family.label());
+    }
+
+    println!("\n== triples by data version ==");
+    let mut by_version: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for triple in &all_triples {
+        *by_version.entry(&triple.data_fingerprint).or_default() += 1;
+    }
+    for (fp, count) in &by_version {
+        println!(
+            "  {count} triples @ {} ({})",
+            &fp[..12.min(fp.len())],
+            game_version
+        );
+    }
+
+    println!("\n== jitter census (data-defined roll ranges) ==");
+    let census =
+        gd_model::rollcorpus::jitter_census(&items.prefixes, &items.suffixes, &items.relic_bonuses);
+    if census.is_empty() {
+        println!("  no nonzero-lootRandomizerJitter affix records in the loaded data");
+    } else {
+        for (jitter, records) in &census {
+            println!("  {jitter:>5.0}% jitter on {records} affix/relic-bonus records");
+        }
+    }
+
+    let fit = gd_model::rollcorpus::fit_positions(&all_triples);
+    println!("\n== distribution fit (KS vs uniform over [min, max]) ==");
+    if fit.n_observed == 0 {
+        println!("  no observed rolls: the fit cannot run. Saves store roll seeds");
+        println!("  (`item_seed`/`component_seed`/`augment_seed`), never rolled values, so every");
+        println!("  corpus triple's `roll` is unobserved. Observed per-item values need either");
+        println!("  in-game v1.3 tooltip captures of the acceptance character's items or a");
+        println!("  value-carrying save layout (the v11 inventory block is not yet cracked).");
+    } else {
+        let p = |x: Option<(f64, f64)>| match x {
+            Some((d, p)) => format!("D = {d:.4}, p = {p:.4}"),
+            None => "n/a".to_string(),
+        };
+        println!("  observed triples: {}", fit.n_observed);
+        println!(
+            "  mean position: {:.4} (std {:.4}; uniform mean 0.5, std 0.2887)",
+            fit.mean_position.unwrap_or(f64::NAN),
+            fit.std_position.unwrap_or(f64::NAN)
+        );
+        println!("  KS all:       {}", p(fit.ks_all));
+        println!("  KS fit half:  {}", p(fit.ks_fit));
+        println!("  KS held-out:  {}", p(fit.ks_held_out));
+    }
+
+    println!("\n== seed reconstruction status ==");
+    println!("  available seed fields per item: item_seed, component_seed, augment_seed");
+    println!("  exact roll reproduction is not verifiable without observed values:");
+    println!("  - no per-item rolled values in any save layout read so far (v4: seeds only;");
+    println!("    v11: uncracked) and no in-game tooltip captures in this repo");
+    println!("  - the community seed-to-value formula (uniform draw over [min, max] from a");
+    println!("    seed-derived PRNG) cannot be validated against it (no observations)");
+    println!("  - missing for exact reproduction: observed values, the PRNG/hash constants,");
+    println!("    the per-stat draw order, and the value quantization (grid/rounding)");
+
+    if observed.is_empty() {
+        println!("\nverdict: (b) not enough evidence; staying on M11 modes");
+        println!(
+            "  (0 of {} corpus triples carry an observed rolled value)",
+            all_triples.len()
+        );
+        println!("  M11 nominal/imported/min/max/conservative modes remain the roll model;");
+        println!("  the roll ranges they use are data-defined (lootRandomizerJitter), not fitted.");
+        println!("seed optimization: explicitly out of scope (brief non-goal); with no observed");
+        println!("  values there is nothing to optimize against, and M20's review already");
+        println!("  judged exact-seed search unnecessary (robustness stays a rerank).");
+    } else {
+        let (_, p) = fit.ks_held_out.unwrap_or((f64::MAX, 0.0));
+        if p >= 0.05 {
+            println!("\nverdict: (a) uniform over [min, max] matches the held-out corpus");
+        } else {
+            println!("\nverdict: (b) held-out fit rejects uniform; staying on M11 modes");
+        }
+    }
+    Ok(())
+}
+
+/// Number of distinct equipped items a triple set came from.
+fn triples_n_items(triples: &[gd_model::rollcorpus::CorpusTriple]) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    for t in triples {
+        seen.insert((t.slot.as_str(), t.base.as_str(), t.seed));
+    }
+    seen.len()
 }
 
 /// Build the spec JSON for a parsed character. Class ids come from the

@@ -1159,6 +1159,7 @@ pub fn ascended_affix_allowed_on(db: &ItemDb, affix_path: &str, item: &Item) -> 
     }
 }
 
+#[derive(Default)]
 pub struct ItemDb {
     pub items: Vec<Item>,
     pub by_path: std::collections::HashMap<String, u32>,

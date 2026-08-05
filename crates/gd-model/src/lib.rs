@@ -8,6 +8,7 @@ pub mod devotions;
 pub mod items;
 pub mod ledger;
 pub mod quality;
+pub mod rollcorpus;
 pub mod rolls;
 pub mod save;
 pub mod search;

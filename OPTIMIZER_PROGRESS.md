@@ -5,6 +5,49 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-05 — M20: roll corpus + distribution fit (verdict (b), observational)
+
+No evaluator or search semantics changed: the M20 outcome is the early-stop
+verdict **(b) "not enough evidence; staying on M11 modes"**, delivered with the
+corpus report and fit numbers the brief requires. New `gdmm roll-corpus`
+command (with `--report` for the per-triple listing) collects the corpus over
+the auto-discovered bottle saves or explicit `player.gdc` paths.
+
+- **Corpus**: 166 triples — every jittered stat on every equipped item of the
+  3 saves that parse today (`_DamWin`, `_asd`, and the single-mastery `__asd`
+  whose M11 spec import is rejected but whose items parse), all pinned by the
+  M1 fingerprint `1e81a1e4…` (steam-build-24512838). By family: damage 61,
+  defense 56, resist 34, skill 10, energy 4, speed 1. The other 5 bottle saves
+  are v11-layout and reported as import-rejected, never silently dropped.
+  The checked-in fixture save contributes 24 more triples (its 4 real
+  acceptance items: Amulet + prefix, Main Hand, Relic + completion bonus).
+- **Observation status: 0 observed rolls.** The v4 save layout stores only the
+  roll seeds (`item_seed`/`component_seed`/`augment_seed`), never rolled
+  values; the v11 layout is still uncracked; no in-game per-item tooltip
+  captures exist in this repo. Every corpus triple therefore has `roll: None`,
+  and the KS-style fit (implemented against Uniform(0,1) over `[min, max]`,
+  with a deterministic fit/held-out split) cannot run — its numbers are
+  reported as such rather than fabricated.
+- **Jitter census (data-defined ranges, not fitted)**: the installed
+  `LootRandomizer` records carry 22 distinct `lootRandomizerJitter` values from
+  5% to 55% (mode 15% on 1,563 records; the community "~±20%" figure is a
+  rough center, not a constant). The model's roll ranges equal
+  `nominal * (1 ± jitter/100)` by construction — a range-equivalence result,
+  not a distribution result.
+- **Seed reconstruction**: not verifiable — documents exactly what is missing:
+  observed values, the seed-PRNG/hash constants, the per-stat draw order, and
+  the value quantization. The community uniform-draw formula cannot be
+  validated without observations.
+- **Seed optimization**: confirmed and documented out of scope per the brief.
+- Feasible set, ranking, and DPS numbers are unchanged by this milestone.
+
+**Open items**: (1) in-game v1.3 tooltip captures of the acceptance character's
+items would supply observed per-item rolls and potentially flip M20 to (a);
+(2) the v11 inventory-block crack (M11's open item) is the only save-side
+candidate source of per-item values; (3) the pre-existing
+`ItemSkillModifier` unused-import warning in `ledger.rs`'s test module
+(confirmed present at the M11 baseline) remains untouched.
+
 ## 2026-08-05 — M5: archetype evaluator matrix (evaluator-coverage change)
 
 The evaluator now models the mechanics the archetype matrix locks in
