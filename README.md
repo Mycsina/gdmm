@@ -57,6 +57,11 @@ cargo build --release
 cargo test
 ```
 
+The suite is split into a fast inner-loop profile and a full pre-merge
+profile via nextest (`.config/nextest.toml`); categories, the per-category
+selection commands, and the measurement protocol are in
+[TESTING.md](TESTING.md).
+
 Integration tests in `crates/gd-data/tests/real_data.rs` run against the real
 game data and are skipped (with a note) when the game is not installed at the
 auto-discovered location. The exact record/string counts they assert pin the

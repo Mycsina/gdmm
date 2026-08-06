@@ -41,7 +41,7 @@ fn explain_ok(game_dir: &Path, spec: &Path) -> (bool, String) {
 }
 
 #[test]
-fn explain_round_trip_honesty_on_the_acceptance_fixture() {
+fn explain_round_trip_honesty_on_the_acceptance_fixture_live_data() {
     let Some(game_dir) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
@@ -67,7 +67,7 @@ fn explain_round_trip_honesty_on_the_acceptance_fixture() {
     );
 }
 #[test]
-fn explain_round_trip_honesty_on_every_m5_archetype_fixture() {
+fn explain_round_trip_honesty_on_every_m5_archetype_fixture_live_data() {
     let Some(game_dir) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
@@ -100,7 +100,7 @@ fn explain_round_trip_honesty_on_every_m5_archetype_fixture() {
     }
 }
 #[test]
-fn explain_round_trip_honesty_on_the_devotion_layout_fixtures() {
+fn explain_round_trip_honesty_on_the_devotion_layout_fixtures_live_data() {
     let Some(game_dir) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;

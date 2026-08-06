@@ -67,7 +67,7 @@ fn cache_files(dir: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn cache_file_is_served_healed_and_bypassable() {
+fn cache_file_is_served_healed_and_bypassable_live_data() {
     let Some(_game) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;

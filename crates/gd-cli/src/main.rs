@@ -5818,7 +5818,7 @@ mod tests {
     /// allocation — and in practice stacks the % damage engine instead of
     /// the fixture's mid-rank dips.
     #[test]
-    fn allocator_improves_on_acceptance_fixture_with_real_data() {
+    fn allocator_improves_on_acceptance_fixture_with_real_data_live_data() {
         let Some(game_dir) = default_game_dir() else {
             return;
         };
@@ -5999,7 +5999,7 @@ mod tests {
         }
 
         #[test]
-        fn acceptance_fixture_layout_has_a_prefix_legal_construction() {
+        fn acceptance_fixture_layout_has_a_prefix_legal_construction_live_data() {
             if std::env::var("GDMM_REAL_TEST").is_err() {
                 return;
             }
@@ -6054,7 +6054,7 @@ mod tests {
         }
 
         #[test]
-        fn unreachable_fixture_layout_reports_blocking_affinity() {
+        fn unreachable_fixture_layout_reports_blocking_affinity_live_data() {
             if std::env::var("GDMM_REAL_TEST").is_err() {
                 return;
             }
@@ -6104,7 +6104,7 @@ mod tests {
         }
 
         #[test]
-        fn fixture_layout_b_respecs_from_layout_a_with_shared_stars() {
+        fn fixture_layout_b_respecs_from_layout_a_with_shared_stars_live_data() {
             if std::env::var("GDMM_REAL_TEST").is_err() {
                 return;
             }
@@ -6193,7 +6193,7 @@ mod tests {
     /// fixture evaluation, and an identical archetype table.
 
     #[test]
-    fn cached_store_load_matches_fresh_parse_on_real_data() {
+    fn cached_store_load_matches_fresh_parse_on_real_data_live_data() {
         let Some(game_dir) = default_game_dir() else {
             return;
         };

@@ -42,7 +42,7 @@ fn run(args: &[&str]) -> String {
 }
 
 #[test]
-fn roll_corpus_reports_the_fixture_corpus_pinned_to_the_data_fingerprint() {
+fn roll_corpus_reports_the_fixture_corpus_pinned_to_the_data_fingerprint_live_data() {
     let Some(_game) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
@@ -90,7 +90,7 @@ fn roll_corpus_reports_the_fixture_corpus_pinned_to_the_data_fingerprint() {
 }
 
 #[test]
-fn roll_corpus_report_flag_lists_every_triple() {
+fn roll_corpus_report_flag_lists_every_triple_live_data() {
     let Some(_game) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
@@ -120,7 +120,7 @@ fn roll_corpus_report_flag_lists_every_triple() {
 }
 
 #[test]
-fn roll_corpus_scans_the_bottle_saves_when_no_paths_are_given() {
+fn roll_corpus_scans_the_bottle_saves_when_no_paths_are_given_live_data() {
     let Some(_game) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
@@ -151,7 +151,7 @@ fn roll_corpus_scans_the_bottle_saves_when_no_paths_are_given() {
 }
 
 #[test]
-fn roll_corpus_reports_unreadable_saves_instead_of_aborting() {
+fn roll_corpus_reports_unreadable_saves_instead_of_aborting_live_data() {
     let Some(_game) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;

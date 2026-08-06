@@ -28,7 +28,7 @@ fn parse_arz(game: &std::path::Path, rel: &str) -> (arz::ArzDatabase, usize) {
 }
 
 #[test]
-fn parses_all_databases() {
+fn parses_all_databases_live_data() {
     let Some(game) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
@@ -57,7 +57,7 @@ fn parses_all_databases() {
 }
 
 #[test]
-fn finds_game_content_records() {
+fn finds_game_content_records_live_data() {
     let Some(game) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
@@ -125,7 +125,7 @@ fn finds_game_content_records() {
 }
 
 #[test]
-fn parses_localization_arcs() {
+fn parses_localization_arcs_live_data() {
     let Some(game) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
@@ -152,7 +152,7 @@ fn parses_localization_arcs() {
 }
 
 #[test]
-fn parses_template_archive_with_unnamed_empty_entries() {
+fn parses_template_archive_with_unnamed_empty_entries_live_data() {
     let Some(game) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
@@ -170,7 +170,7 @@ fn parses_template_archive_with_unnamed_empty_entries() {
 }
 
 #[test]
-fn pc_cast_animation_headers_yield_sane_durations() {
+fn pc_cast_animation_headers_yield_sane_durations_live_data() {
     let Some(game) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;

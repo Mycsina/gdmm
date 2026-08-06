@@ -582,7 +582,7 @@ mod tests {
     /// evaluator closes each gap.
     #[cfg(debug_assertions)]
     #[test]
-    fn dev_mode_rejects_unknown_fields_on_installed_data() {
+    fn dev_mode_rejects_unknown_fields_on_installed_data_live_data() {
         let home = std::env::var_os("HOME").expect("HOME set");
         let game_dir = std::path::PathBuf::from(home).join(
             "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",

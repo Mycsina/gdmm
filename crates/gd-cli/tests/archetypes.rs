@@ -26,7 +26,7 @@ fn bin() -> &'static str {
 }
 
 #[test]
-fn archetype_regression_table_is_locked() {
+fn archetype_regression_table_is_locked_live_data() {
     let Some(game_dir) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;

@@ -1,0 +1,28 @@
+# Nextest repository configuration.
+#
+# Requires cargo-nextest >= 0.9.80 (profile default-filter). Category
+# selection uses -E filtersets (see TESTING.md for the per-category
+# commands); nextest test-groups ([test-groups]) are concurrency semaphores
+# only, not selection sets, so no groups are defined here.
+
+nextest-version = "0.9.80"
+
+# The default ("fast") suite: every test except the heavy markers.
+# Markers are name suffixes on test functions (see TESTING.md):
+#   benchmark-contract -> names contain `bench_floors_at_60s`
+#                         (the 60 s-budget M9 bench regression tests)
+#   full-scale         -> `_full_scale`   (full-scale-grenado instances;
+#                         no test runs that instance today)
+#   long-budget        -> `_long_budget`  (search wall-clock budget >= 30 s)
+#   live-data          -> `_live_data`    (requires/loads the real game data)
+[profile.default]
+default-filter = """
+not test(/bench_floors_at_60s/)
+and not test(/full_scale/)
+and not test(/long_budget/)
+and not test(/live_data/)
+"""
+
+# The full suite (the pre-merge gate): every test, heavy ones included.
+[profile.full]
+default-filter = "all()"

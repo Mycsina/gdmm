@@ -866,7 +866,7 @@ mod tests {
     /// installed. Also asserts that a boots-only mutation never recomputes
     /// the skill/devotion/attribute slices.
     #[test]
-    fn metamorphic_incremental_equals_full_on_1000_random_mutations() {
+    fn metamorphic_incremental_equals_full_on_1000_random_mutations_live_data() {
         let home = std::env::var_os("HOME").expect("HOME set");
         let game_dir = std::path::PathBuf::from(home).join(
             "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",

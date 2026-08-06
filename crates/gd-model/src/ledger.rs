@@ -2258,7 +2258,7 @@ mod tests {
     /// experiments on Grenado. Skipped when the game data is not installed.
     #[cfg(debug_assertions)]
     #[test]
-    fn twelve_grenado_experiments_are_attributable_on_installed_data() {
+    fn twelve_grenado_experiments_are_attributable_on_installed_data_live_data() {
         let home = std::env::var_os("HOME").expect("HOME set");
         let game_dir = std::path::PathBuf::from(home).join(
             "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",

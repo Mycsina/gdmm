@@ -5790,7 +5790,7 @@ mod tests {
     /// Verifies the add/remove/swap pass runs on real data, improves on the
     /// growing beam, and that its output passes the shared legality rules.
     #[test]
-    fn real_data_layout_search_smoke() {
+    fn real_data_layout_search_smoke_live_data() {
         if std::env::var("GDMM_REAL_TEST").is_err() {
             return;
         }

@@ -25,7 +25,11 @@ reports back. This file defines the protocol every brief expects.
 - Keep the evaluator/search contracts stable where a milestone says so
   (e.g. M1 must not silently change parse semantics).
 - All acceptance criteria must be demonstrated by commands in the brief's
-  "Verification" section. Tests pass: `cargo test --release` (full suite).
+  "Verification" section. Tests pass: `cargo test --release` (full suite;
+  keep this command documented for full-suite semantics). For default-suite
+  (fast inner-loop) work, prefer `cargo nextest run --release`, and the
+  full pre-merge gate is `cargo nextest run --release --profile full` —
+  see `TESTING.md` for the suite split and category markers.
 - Clippy clean: `cargo clippy --release` (no warnings introduced).
 - Format: `cargo fmt` before finishing.
 

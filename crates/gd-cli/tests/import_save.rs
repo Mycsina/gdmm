@@ -47,7 +47,7 @@ fn parse_spec_output(stdout: &str) -> serde_json::Value {
 }
 
 #[test]
-fn import_save_round_trips_the_fixture_into_a_buildable_spec() {
+fn import_save_round_trips_the_fixture_into_a_buildable_spec_live_data() {
     let Some(_game) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
@@ -139,7 +139,7 @@ fn import_save_round_trips_the_fixture_into_a_buildable_spec() {
 }
 
 #[test]
-fn imported_build_sheet_lies_within_the_roll_envelope_of_the_reference() {
+fn imported_build_sheet_lies_within_the_roll_envelope_of_the_reference_live_data() {
     let Some(_game) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
@@ -213,7 +213,7 @@ fn imported_build_sheet_lies_within_the_roll_envelope_of_the_reference() {
 }
 
 #[test]
-fn validate_accepts_an_imported_spec_with_roll_mode() {
+fn validate_accepts_an_imported_spec_with_roll_mode_live_data() {
     let Some(_game) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;

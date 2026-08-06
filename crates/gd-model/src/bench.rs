@@ -3660,7 +3660,7 @@ mod tests {
     /// not see pet DPS); the search-coverage fix made it reachable, so the
     /// normal 90% floor applies to it like every other instance.
     #[test]
-    fn bench_floors_at_60s() {
+    fn bench_floors_at_60s_long_budget() {
         let path = default_table_path();
         let table = load_table(&path).expect("fixtures/bench/optima.json must exist");
         let lib = library();
@@ -3717,7 +3717,7 @@ mod tests {
     /// the isolated rate (the M7 interval), so the rotation evaluation must
     /// not move the search away from the exhaustive optima.
     #[test]
-    fn bench_rotation_mode_holds_floors_on_single_skill_instances() {
+    fn bench_floors_at_60s_rotation_mode_holds_floors_on_single_skill_instances_long_budget() {
         let path = default_table_path();
         let table = load_table(&path).expect("fixtures/bench/optima.json must exist");
         let lib = library();
@@ -3753,7 +3753,7 @@ mod tests {
     /// the skill-branch destroy + DPS-biased reconstruction/allocator
     /// repairs reach allocations the exact allocator's basin cannot.
     #[test]
-    fn alns_reaches_the_plateau_optima() {
+    fn alns_reaches_the_plateau_optima_long_budget() {
         let path = default_table_path();
         let table = load_table(&path).expect("fixtures/bench/optima.json must exist");
         let lib = library();
@@ -3886,7 +3886,7 @@ mod tests {
     /// ALNS chain includes the coordinate warm-up, so the optimum instances
     /// hold their optima in both modes.
     #[test]
-    fn alns_holds_the_already_solved_instances() {
+    fn alns_holds_the_already_solved_instances_long_budget() {
         let lib = library();
         for name in [
             "restricted-r1-skills",
