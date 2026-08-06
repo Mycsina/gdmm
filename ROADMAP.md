@@ -39,6 +39,22 @@ supplementary milestones are A and B. Tasks M2 (three-family RR) and M3
   A, B.
 - **Phase 2 — Whole-build search**: M13 (ALNS), M14 (optional CP-SAT repair).
 - **Phase 3 — Content robustness**: M15, M16, M17, M18, M19, M20.
+- **Phase 4 — M21: live validation and full-scale convergence** (current).
+  All 20 milestones + A + B are merged. The review's verdict: 0.00% gap on
+  the 17 bounded instances proves the search recovers the evaluator's
+  optimum on bounded spaces — it does NOT yet prove the evaluator matches
+  the game across live builds, or that full-scale real-data searches are
+  converged. Phase 4 stops architecture growth and validates/calibrates.
+
+  Two tracks:
+  - **Track A (autonomous)**: tooling + compute that needs no game access —
+    convergence study, Pareto-diverse search, oracle instrumentation,
+    fuzz/differential harnesses, capture-ingestion tooling, mechanics
+    matrix skeleton. Parallelizable.
+  - **Track B (owner-in-the-loop)**: anything needing live-game captures,
+    play-testing, or observed values — the capture campaign, survival
+    encounter runs, roll observations, community builds. Blocked on the
+    owner; briefs contain the exact protocols and templates.
 
 ## Milestones
 
@@ -64,8 +80,14 @@ supplementary milestones are A and B. Tasks M2 (three-family RR) and M3
 | 18 | Pareto archive + user-facing presets | ⬜ | M15, M17 | `tasks/m18-pareto-archive.md` |
 | 19 | Construction/respec path, then leveling support | ⬜ | M10 | `tasks/m19-respec-path.md` |
 | 20 | Exact seed-to-roll reconstruction | ⬜ | M11 | `tasks/m20-seed-rolls.md` |
-| A | Button-burden complexity model (replaces `--actives`) | ⬜ | M9 | `tasks/ma-button-burden.md` |
-| B | Explainability / ablation reports | ⬜ | M8, M10, M12 | `tasks/mb-explainability.md` |
+| A | Button-burden complexity model (replaces `--actives`) | ✅ | M9 | `tasks/ma-button-burden.md` |
+| B | Explainability / ablation reports | ✅ | M8, M10, M12 | `tasks/mb-explainability.md` |
+| 21a | Capture campaign + tooltip-multiplier resolution + roll corpus + mechanics matrix | ⬜ (B) | game access | `tasks/m21-capture-campaign.md` |
+| 21b | Long-budget real-data convergence study (8 archetypes × 6 budgets × 20-30 seeds) | ⬜ (A) | bench infra | `tasks/m21-convergence-study.md` |
+| 21c | Objective-diverse Pareto search (parallel scalarized ALNS chains + target-cell repair) | ⬜ (A) | M13, M18 | `tasks/m21-pareto-diversity.md` |
+| 21d | Oracle usefulness instrumentation (real-data trap/closure metrics) | ⬜ (A) | M14 | `tasks/m21-oracle-instrumentation.md` |
+| 21e | Survival scenario calibration (versioned scenario data + encounter runs) | ⬜ (A/B) | M17 | `tasks/m21-survival-calibration.md` |
+| 21f | Cross-build differential testing + build-level fuzzing (quality gates) | ⬜ (A/B) | M4, M12 | `tasks/m21-differential-fuzzing.md` |
 
 ## Reclassifications (from review)
 

@@ -1,0 +1,80 @@
+# M21c — Objective-diverse Pareto search
+
+- **Track**: A (autonomous; the main remaining optimizer-design issue)
+- **Status**: not started
+- **Depends on**: M13 (ALNS), M18 (archive), M15/M17 (dimensions), M12 (cache), M14 (oracle)
+- **Blocks**: meaningful real-data archive fronts (feeds M21b diversity metric)
+
+## Context
+
+The archive is passive: a single-objective DPS search's restart finals
+collapse into one epsilon cell, so the balanced/preset selectors have
+essentially nothing meaningful to select from. The review's fix:
+objective-diverse exploration — parallel ALNS chains with different
+scalarizations writing into one shared archive, plus archiving far more
+states than restart finals, plus reference-point repair that makes the
+archive a search controller.
+
+## Scope
+
+1. **Scalarized chains** (parallel ALNS, one controller): pure DPS; pure
+   clear; pure survival; DPS with survival floor; clear with survival
+   floor; low-complexity (button-burden); low-farmability-cost; random
+   Dirichlet weight vectors; epsilon-constrained objective combinations.
+   All chains share one epsilon-dominance archive (M18 machinery).
+   Threading: reuse the bench/rayon pool pattern; each chain its own
+   SearchEngine + shared Archive (RwLock or channel-fed — pick the
+   simplest correct design).
+2. **Archive more states**: every new chain incumbent; every accepted
+   state currently nondominated; every operator-produced candidate that
+   creates a new epsilon cell — not merely restart finals. Keep the
+   insertion cost bounded (the M18 archive already dedups by canonical
+   hash; cap per-chain insertions per iteration if needed).
+3. **Reference-point / target-cell repair**: choose an underrepresented
+   archive region (least-populated epsilon cell among recent inserts, or a
+   user-named target) → select the nearest current build → bias
+   destroy/repair toward the deficient dimensions → preserve hard floors.
+   The review's four examples are the operator-bias menu:
+   - high DPS, insufficient survival → target defensive slot packages
+   - high survival, too many buttons → destroy rotation branches
+   - good dps+survival, poor attainability → destroy double-rare/Ascended
+     items
+   - strong single-target, weak clear → target AoE skill modifiers +
+     devotions
+   The bias = weight shifts on the existing 6 destroys / 9 repairs (M13's
+   weight machinery extended with a per-chain direction vector).
+4. **Validation on fixtures**: restricted instances where the archive front
+   is enumerable (M18's known-front instance) — the diverse search must
+   produce a front that dominates or equals the single-objective front and
+   reaches more cells; bench regression (ALNS floors still hold).
+5. **Real-data run**: `gdmm search --objective diverse --chains 8
+   --seconds 300` on grenado + one pet + one rotation instance; report
+   populated-cell counts vs single-objective (M18's observed single-cell
+   collapse is the baseline to beat).
+
+## Acceptance
+
+- Fixture test: diverse search reaches strictly more epsilon cells than the
+  single-objective run on the known-front instance, front still
+  nondominated and dedup-correct.
+- The four target-cell bias cases are implemented and exercised by tests
+  (synthetic instances where the bias demonstrably redirects the search).
+- Real-data run populates multiple meaningful cells (e.g. ≥3 distinct
+  cells across dps/survival/clear for grenado) — report the count vs the
+  current single-cell baseline.
+- Full suite green (existing 401 + new).
+
+## Verification
+
+```
+cargo nextest run --release --profile full
+cargo run --release -- bench restricted-r1-skills --seconds 10 --search-mode alns  # floors hold
+cargo run --release -- search 2 5 --skill grenado --objective diverse --chains 8 --seconds 60 --archive /tmp/diverse.json
+cargo run --release -- archive /tmp/diverse.json --dimensions dps,survival,clear
+```
+
+## Report back
+
+Files touched; design (chain config, shared archive, bias mechanism);
+fixture proof numbers; real-data cell counts vs baseline; tests added;
+OPTIMIZER_PROGRESS.md entry (search semantics: objective-diverse mode).
