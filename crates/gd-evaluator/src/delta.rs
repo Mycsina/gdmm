@@ -28,11 +28,11 @@ use std::collections::HashMap;
 
 use crate::build::BuildResult;
 use crate::build::Evaluator;
-use crate::build_spec::Build;
-use crate::charsheet::{self, CharConfig};
-use crate::damage::TargetProfile;
-use crate::items::{SLOTS, Slot};
-use crate::vocab::SparseStat;
+use gd_model::build_spec::Build;
+use gd_model::charsheet::{self, CharConfig};
+use gd_model::damage::TargetProfile;
+use gd_model::items::{SLOTS, Slot};
+use gd_model::vocab::SparseStat;
 
 /// How many times each subsystem slice of the fold was recomputed.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -369,10 +369,10 @@ impl<'a> BuildDelta<'a> {
             .map(|target| {
                 let mut dps = 0.0;
                 let mut rate = None;
-                let mut dmg_breakdown = [0.0; crate::damage::N_TYPES];
-                let mut dot_breakdown = [0.0; crate::damage::N_TYPES];
+                let mut dmg_breakdown = [0.0; gd_model::damage::N_TYPES];
+                let mut dot_breakdown = [0.0; gd_model::damage::N_TYPES];
                 let mut dot_dps = 0.0;
-                let mut per_hit = [0.0; crate::damage::N_TYPES];
+                let mut per_hit = [0.0; gd_model::damage::N_TYPES];
                 let mut ticks_per_sec = 0.0;
                 let mut rata_damage = 0.0;
                 let mut energy_cost_per_sec = 0.0;
@@ -381,7 +381,7 @@ impl<'a> BuildDelta<'a> {
                 let mut reset_chance = 0.0;
                 let mut cast_time = 0.0;
                 let mut reset_chain_casts = 0.0;
-                let mut main_skill_clear = crate::clear::ClearScore::default();
+                let mut main_skill_clear = gd_model::clear::ClearScore::default();
                 if let Some(skill) = skill {
                     let context = crate::build::DpsContext {
                         target,
@@ -421,7 +421,7 @@ impl<'a> BuildDelta<'a> {
                 };
                 // Mirror the static path's metrics block (M-A): the main
                 // button pair carries this target's rate.
-                let metrics = crate::skills::count_button_metrics(
+                let metrics = gd_model::skills::count_button_metrics(
                     &self.build,
                     self.ev.trees,
                     skill.map(|s| (s, rate.unwrap_or(1.5))),
@@ -513,7 +513,8 @@ impl<'a> BuildDelta<'a> {
             let affix_eligible = equipped.is_some_and(|item| {
                 matches!(
                     item.classification,
-                    crate::items::Classification::Magical | crate::items::Classification::Rare
+                    gd_model::items::Classification::Magical
+                        | gd_model::items::Classification::Rare
                 )
             });
             if let Some(item) = equipped {
@@ -586,9 +587,9 @@ impl<'a> BuildDelta<'a> {
 mod tests {
     use super::*;
     use crate::build::Evaluator;
-    use crate::items::{Classification, Item, ItemDb};
-    use crate::skills::{ClassTree, Skill};
-    use crate::vocab::StatVocab;
+    use gd_model::items::{Classification, Item, ItemDb};
+    use gd_model::skills::{ClassTree, Skill};
+    use gd_model::vocab::StatVocab;
 
     fn empty_skill() -> Skill {
         Skill {
@@ -612,7 +613,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
-            clear_meta: crate::clear::ClearMeta::default(),
+            clear_meta: gd_model::clear::ClearMeta::default(),
             cooldown_seconds: 0.0,
             mana_cost: 0.0,
             duration_seconds: 0.0,
@@ -672,7 +673,7 @@ mod tests {
             item_sets: HashMap::new(),
             refs: crate::build::StatRefs::default(),
             sheet_refs: charsheet::sheet_refs(vocab),
-            roll_mode: crate::rolls::RollMode::Nominal,
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: HashMap::new(),
             cache: crate::cache::EvalCache::default(),
         };
@@ -879,11 +880,11 @@ mod tests {
         }
         use rand::Rng;
         use rand::SeedableRng;
-        let store = crate::store::load_model_store(&game_dir).expect("model store loads");
+        let store = gd_model::store::load_model_store(&game_dir).expect("model store loads");
         let mut vocab = StatVocab::new();
-        let trees = crate::skills::class_trees(&store, &mut vocab);
-        let items = crate::items::build_item_db(&store, &mut vocab);
-        let devotions = crate::devotions::build_devotion_db(&store, &mut vocab);
+        let trees = gd_model::skills::class_trees(&store, &mut vocab);
+        let items = gd_model::items::build_item_db(&store, &mut vocab);
+        let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
         let grenado = "records/skills/playerclass02/grenado1.dbr";
         let mut ev = evaluator(&trees, &vocab, &items);
         // The metamorphic comparison exercises the uncached full path (the
@@ -916,7 +917,7 @@ mod tests {
             }
         }
         build.main_skill = Some(grenado.to_string());
-        for (slot_idx, slot) in crate::items::SLOTS.iter().enumerate() {
+        for (slot_idx, slot) in gd_model::items::SLOTS.iter().enumerate() {
             if rng.gen_bool(0.55) && !items.by_slot[slot_idx].is_empty() {
                 let id = rng.gen_range(0..items.by_slot[slot_idx].len());
                 build.gear.items.insert(
@@ -927,7 +928,7 @@ mod tests {
                 );
             }
         }
-        for slot in crate::items::SLOTS {
+        for slot in gd_model::items::SLOTS {
             if build.gear.items.contains_key(slot)
                 && rng.gen_bool(0.4)
                 && let Some(p) = items.prefixes.get(rng.gen_range(0..items.prefixes.len()))
@@ -961,7 +962,7 @@ mod tests {
             CharConfig::from_allocations(100, build.attributes, build.mastery),
         );
         let target = TargetProfile {
-            resists: [60.0; crate::damage::N_TYPES],
+            resists: [60.0; gd_model::damage::N_TYPES],
             da: 3_000.0,
             armor: 4_000.0,
             absorption: 100.0,
@@ -1020,7 +1021,7 @@ mod tests {
             for (p, q) in full.pets.iter().zip(inc.pets.iter()) {
                 close(p.dps, q.dps, "pet dps");
             }
-            for t in 0..crate::damage::N_TYPES {
+            for t in 0..gd_model::damage::N_TYPES {
                 close(
                     full.dmg_breakdown[t],
                     inc.dmg_breakdown[t],
@@ -1096,8 +1097,9 @@ mod tests {
             match kind {
                 // 0,1. gear item swap on a random slot (or unequip it).
                 0 | 1 => {
-                    let slot = crate::items::SLOTS[rng.gen_range(0..crate::items::SLOTS.len())];
-                    let pool = &items.by_slot[crate::items::slot_index(slot)];
+                    let slot =
+                        gd_model::items::SLOTS[rng.gen_range(0..gd_model::items::SLOTS.len())];
+                    let pool = &items.by_slot[gd_model::items::slot_index(slot)];
                     if pool.is_empty() {
                         continue;
                     }
@@ -1126,7 +1128,8 @@ mod tests {
                 }
                 // 2. affix swap on a random slot.
                 2 => {
-                    let slot = crate::items::SLOTS[rng.gen_range(0..crate::items::SLOTS.len())];
+                    let slot =
+                        gd_model::items::SLOTS[rng.gen_range(0..gd_model::items::SLOTS.len())];
                     let prefix = rng.gen_bool(0.5);
                     let new = if rng.gen_bool(0.8) {
                         let list = if prefix {
@@ -1184,7 +1187,8 @@ mod tests {
                 }
                 // 4. augment or component swap.
                 4 => {
-                    let slot = crate::items::SLOTS[rng.gen_range(0..crate::items::SLOTS.len())];
+                    let slot =
+                        gd_model::items::SLOTS[rng.gen_range(0..gd_model::items::SLOTS.len())];
                     if rng.gen_bool(0.5) {
                         let new = if rng.gen_bool(0.7) {
                             Some(

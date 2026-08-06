@@ -5,4 +5,5 @@ edition.workspace = true
 description = "M16 rotation scheduler: deterministic event-sim engine over an Evaluator"
 
 [dependencies]
+gd-evaluator = { path = "../gd-evaluator" }
 gd-model = { path = "../gd-model" }

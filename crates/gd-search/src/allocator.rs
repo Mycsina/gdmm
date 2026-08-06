@@ -38,10 +38,10 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 use crate::search::{Baseline, Objective, RankKey};
-use gd_model::build::{Build, BuildResult, Evaluator, SkillFold};
+use gd_evaluator::build::{Build, BuildResult, Evaluator, SkillFold};
+use gd_evaluator::quality::BuildConstraints;
 use gd_model::charsheet;
 use gd_model::damage::TargetProfile;
-use gd_model::quality::BuildConstraints;
 use gd_model::skills::{ButtonClass, button_class};
 
 /// A skill or mastery bar of the allocator's per-class tables.
@@ -211,7 +211,7 @@ impl<'a> SkillAllocator<'a> {
             deadline,
         );
         self.fill_to_budget(&mut build, evals, deadline);
-        if gd_model::build::dbg_enabled() {
+        if gd_evaluator::build::dbg_enabled() {
             eprintln!(
                 "[allocator] skills took {:.2}s, {} evals, beam {}",
                 alloc_start.elapsed().as_secs_f64(),
@@ -1490,7 +1490,7 @@ fn ensemble_rank(
 fn bundle_ensemble_results(
     objective: &Objective,
     results: Vec<BuildResult>,
-) -> (BuildResult, gd_model::ensemble::EnsembleScores) {
+) -> (BuildResult, gd_evaluator::ensemble::EnsembleScores) {
     let ecfg = match objective {
         Objective::Ensemble(cfg) | Objective::Clear(cfg) => cfg,
         Objective::Dps | Objective::Balanced { .. } | Objective::Survival(_) => unreachable!(),
@@ -1501,7 +1501,8 @@ fn bundle_ensemble_results(
         .unwrap_or(&results[0]);
     let profile_dps: Vec<f32> = results.iter().map(|r| r.dps_total()).collect();
     let profile_clear: Vec<f32> = results.iter().map(|r| r.clear.score).collect();
-    let scores = gd_model::ensemble::EnsembleScores::compute(ecfg, &profile_dps, &profile_clear);
+    let scores =
+        gd_evaluator::ensemble::EnsembleScores::compute(ecfg, &profile_dps, &profile_clear);
     (primary.clone(), scores)
 }
 
@@ -1634,7 +1635,7 @@ mod tests {
             sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
-            refs: gd_model::build::StatRefs::default(),
+            refs: gd_evaluator::build::StatRefs::default(),
             sheet_refs: charsheet::sheet_refs(vocab),
             devotion_names: Box::leak(Box::new(HashMap::<String, String>::new())),
             procs: Box::leak(Box::new(HashMap::new())),

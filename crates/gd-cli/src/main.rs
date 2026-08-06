@@ -1353,18 +1353,18 @@ fn optional_f32(spec: &serde_json::Value, key: &str) -> Result<f32> {
     }
 }
 
-fn build_spec_difficulty(spec: &serde_json::Value) -> Result<gd_model::quality::Difficulty> {
+fn build_spec_difficulty(spec: &serde_json::Value) -> Result<gd_evaluator::quality::Difficulty> {
     let Some(value) = spec.get("difficulty") else {
-        return Ok(gd_model::quality::Difficulty::Ascendant);
+        return Ok(gd_evaluator::quality::Difficulty::Ascendant);
     };
     let name = value
         .as_str()
         .ok_or_else(|| anyhow::anyhow!("build spec difficulty must be a string"))?;
     match name.to_ascii_lowercase().as_str() {
-        "normal" => Ok(gd_model::quality::Difficulty::Normal),
-        "elite" => Ok(gd_model::quality::Difficulty::Elite),
-        "ultimate" => Ok(gd_model::quality::Difficulty::Ultimate),
-        "ascendant" => Ok(gd_model::quality::Difficulty::Ascendant),
+        "normal" => Ok(gd_evaluator::quality::Difficulty::Normal),
+        "elite" => Ok(gd_evaluator::quality::Difficulty::Elite),
+        "ultimate" => Ok(gd_evaluator::quality::Difficulty::Ultimate),
+        "ascendant" => Ok(gd_evaluator::quality::Difficulty::Ascendant),
         _ => bail!("build spec difficulty must be normal, elite, ultimate, or ascendant"),
     }
 }
@@ -1426,9 +1426,9 @@ fn make_ensemble(
     min_clear: Option<f32>,
     min_profile_dps: &[String],
     profile_weight: &[String],
-) -> Result<gd_model::ensemble::EnsembleConfig> {
+) -> Result<gd_evaluator::ensemble::EnsembleConfig> {
+    use gd_evaluator::ensemble::{Aggregation, EnsembleConfig, ProfileSpec};
     use gd_model::damage::TargetProfile;
-    use gd_model::ensemble::{Aggregation, EnsembleConfig, ProfileSpec};
 
     let aggregation = Aggregation::parse(aggregation)
         .ok_or_else(|| anyhow::anyhow!("unknown aggregation {aggregation:?}"))?;
@@ -1579,7 +1579,7 @@ fn make_survival(
     min_clear: Option<f32>,
     min_survival: &[String],
 ) -> Result<gd_survival::SurvivalConfig> {
-    use gd_model::ensemble::Aggregation;
+    use gd_evaluator::ensemble::Aggregation;
     use gd_survival::{Scenario, SurvivalConfig};
 
     let aggregation = Aggregation::parse(aggregation)
@@ -1629,7 +1629,7 @@ fn make_survival(
         aggregation,
         primary: primary.map(str::to_string),
         floors,
-        difficulty: gd_model::quality::Difficulty::Ascendant,
+        difficulty: gd_evaluator::quality::Difficulty::Ascendant,
     })
 }
 
@@ -1842,7 +1842,7 @@ fn bench_full_scale(
     {
         bail!("the installed data has no Grenado record (main skill of full-scale-grenado)");
     }
-    let mut ev = gd_model::build::Evaluator {
+    let mut ev = gd_evaluator::build::Evaluator {
         trees: &trees,
         items: &items,
         vocab: &vocab,
@@ -2196,13 +2196,13 @@ fn search(
         actives_parsed = Some((min, max));
     }
     let difficulty = match difficulty.to_ascii_lowercase().as_str() {
-        "normal" => gd_model::quality::Difficulty::Normal,
-        "elite" => gd_model::quality::Difficulty::Elite,
-        "ultimate" => gd_model::quality::Difficulty::Ultimate,
-        "ascendant" => gd_model::quality::Difficulty::Ascendant,
+        "normal" => gd_evaluator::quality::Difficulty::Normal,
+        "elite" => gd_evaluator::quality::Difficulty::Elite,
+        "ultimate" => gd_evaluator::quality::Difficulty::Ultimate,
+        "ascendant" => gd_evaluator::quality::Difficulty::Ascendant,
         _ => bail!("difficulty must be normal, elite, ultimate, or ascendant"),
     };
-    let mut constraints = gd_model::quality::BuildConstraints::ascendant();
+    let mut constraints = gd_evaluator::quality::BuildConstraints::ascendant();
     constraints.difficulty = difficulty;
     constraints.min_resists = [0.0; gd_model::damage::N_TYPES];
     constraints.min_overcap = [0.0; gd_model::damage::N_TYPES];
@@ -2262,7 +2262,7 @@ fn search(
         search_mode,
         archive: archive_enabled.then_some(archive_config.clone()),
     };
-    let mut evaluator = gd_model::build::Evaluator {
+    let mut evaluator = gd_evaluator::build::Evaluator {
         trees: &trees,
         items: &items,
         vocab: &vocab,
@@ -2361,7 +2361,7 @@ fn search(
             .map(|v| v.to_string())
             .unwrap_or_else(|| "soft 1".into()),
         if require_movement_skill { "yes" } else { "no" },
-        max_apm.unwrap_or(gd_model::quality::SOFT_APM),
+        max_apm.unwrap_or(gd_evaluator::quality::SOFT_APM),
         max_energy_deficit.unwrap_or(f32::INFINITY),
         burst_window,
         max_burst_deficit.unwrap_or(f32::INFINITY),
@@ -2526,7 +2526,7 @@ fn search(
                 comp.map(|c| format!("  <{c}>")).unwrap_or_default(),
             );
         }
-        gd_model::build::print_result(&vocab, result);
+        gd_evaluator::build::print_result(&vocab, result);
         let out = gd_search::search::EvalOutcome {
             result: result.clone(),
             ensemble: ensemble.clone(),
@@ -2882,7 +2882,7 @@ fn tooltip(
     enemy_armor: f32,
     enemy_absorption: f32,
 ) -> Result<()> {
-    use gd_model::build::{Build, Evaluator};
+    use gd_evaluator::build::{Build, Evaluator};
     use gd_model::charsheet::CharConfig;
 
     let target = make_target(
@@ -3080,7 +3080,7 @@ fn evaluate_spec_file(
     rotation: Option<&gd_rotation::RotationConfig>,
     scenarios: Option<&str>,
 ) -> Result<()> {
-    use gd_model::build::Evaluator;
+    use gd_evaluator::build::Evaluator;
 
     let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
         .with_context(|| format!("bad build spec {}", spec_path.display()))?;
@@ -3189,7 +3189,7 @@ fn evaluate_spec_file(
         .unwrap(),
         None => ev.evaluate_target(&build, main_skill.as_deref(), &target, &char_cfg),
     };
-    gd_model::build::print_result(&vocab, &res);
+    gd_evaluator::build::print_result(&vocab, &res);
     let resistance_sheet = difficulty.sheet_resistances(&res.sheet);
     println!("== resistance sheet ({difficulty:?}) ==");
     for t in 0..gd_model::damage::N_TYPES {
@@ -4087,18 +4087,24 @@ pub(crate) fn parse_build_spec(
 /// Print a damage ledger with its source chains and the residual check
 /// against the full evaluator.
 fn print_ledger(
-    ev: &gd_model::build::Evaluator,
+    ev: &gd_evaluator::build::Evaluator,
     build: &gd_model::build_spec::Build,
     skill_path: &str,
     target: &gd_model::damage::TargetProfile,
     cfg: &gd_model::charsheet::CharConfig,
 ) -> Result<()> {
-    let ledger = gd_model::ledger::build_ledger(ev, build, skill_path, target, &[], true, cfg)
+    let ledger = gd_evaluator::ledger::build_ledger(ev, build, skill_path, target, &[], true, cfg)
         .map_err(anyhow::Error::msg)?;
     let res = ev.evaluate_target(build, Some(skill_path), target, cfg);
-    if let Err(e) =
-        gd_model::ledger::verify_against_evaluator(ev, build, skill_path, target, &[], true, cfg)
-    {
+    if let Err(e) = gd_evaluator::ledger::verify_against_evaluator(
+        ev,
+        build,
+        skill_path,
+        target,
+        &[],
+        true,
+        cfg,
+    ) {
         bail!("ledger does not reconcile with the evaluator: {e}");
     }
     println!("== damage ledger: {skill_path} ==");
@@ -4124,7 +4130,7 @@ fn print_ledger(
         "rate",
         "dps",
     ] {
-        let stage_lines: Vec<&gd_model::ledger::LedgerLine> =
+        let stage_lines: Vec<&gd_evaluator::ledger::LedgerLine> =
             ledger.lines.iter().filter(|l| l.stage == stage).collect();
         if stage_lines.is_empty() {
             continue;
@@ -4406,7 +4412,7 @@ fn run_ledger_experiments(
         ));
     }
 
-    let mut ev2 = gd_model::build::Evaluator {
+    let mut ev2 = gd_evaluator::build::Evaluator {
         trees,
         items: &scratch,
         vocab,
@@ -4432,7 +4438,7 @@ fn run_ledger_experiments(
         "experiment", "from", "to", "delta"
     );
     let mut failures = 0usize;
-    let print_report = |name: &str, rep: &gd_model::ledger::ExperimentReport| {
+    let print_report = |name: &str, rep: &gd_evaluator::ledger::ExperimentReport| {
         println!("-- {name}");
         if rep.problems.is_empty() {
             println!("   ok: all {} changed lines attributable", rep.deltas.len());
@@ -4449,7 +4455,7 @@ fn run_ledger_experiments(
     for level in 1..16u8 {
         let a = naked(level);
         let b = naked(level + 1);
-        let rep = gd_model::ledger::run_controlled_experiment(
+        let rep = gd_evaluator::ledger::run_controlled_experiment(
             &ev2,
             &a,
             &b,
@@ -4470,7 +4476,7 @@ fn run_ledger_experiments(
     // item variants
     for (name, b, records, fields) in &variants {
         let base_b = naked(if name.contains("+2 Grenado") { 14 } else { 16 });
-        let rep = gd_model::ledger::run_controlled_experiment(
+        let rep = gd_evaluator::ledger::run_controlled_experiment(
             &ev2,
             &base_b,
             b,
@@ -4494,7 +4500,7 @@ fn run_ledger_experiments(
         let mut b = naked(16);
         a.attributes = [0, 0, 0];
         b.attributes = [0, 10, 0];
-        let rep = gd_model::ledger::run_controlled_experiment(
+        let rep = gd_evaluator::ledger::run_controlled_experiment(
             &ev2,
             &a,
             &b,
@@ -4514,9 +4520,16 @@ fn run_ledger_experiments(
     }
     // 9. direct vs DoT (no DoT terms on the Grenado ledger)
     {
-        let ledger =
-            gd_model::ledger::build_ledger(&ev2, &naked(16), grenado, &target, &[], false, &cfg)
-                .map_err(anyhow::Error::msg)?;
+        let ledger = gd_evaluator::ledger::build_ledger(
+            &ev2,
+            &naked(16),
+            grenado,
+            &target,
+            &[],
+            false,
+            &cfg,
+        )
+        .map_err(anyhow::Error::msg)?;
         let dot: Vec<String> = ledger
             .lines
             .iter()
@@ -4542,7 +4555,7 @@ fn run_ledger_experiments(
             .ok_or_else(|| anyhow::anyhow!("no weapon in the data"))?;
         let mut b = naked(16);
         b.gear.items.insert(Slot::MainHand, weapon_path.clone());
-        let rep = gd_model::ledger::run_controlled_experiment(
+        let rep = gd_evaluator::ledger::run_controlled_experiment(
             &ev2,
             &naked(16),
             &b,
@@ -4574,8 +4587,8 @@ pub(crate) fn new_evaluator<'a>(
     items: &'a gd_model::items::ItemDb,
     vocab: &'a gd_model::vocab::StatVocab,
     devotions: &'a gd_model::devotions::DevotionDb,
-) -> gd_model::build::Evaluator<'a> {
-    let mut ev = gd_model::build::Evaluator {
+) -> gd_evaluator::build::Evaluator<'a> {
+    let mut ev = gd_evaluator::build::Evaluator {
         trees,
         items,
         vocab,
@@ -4638,13 +4651,27 @@ fn ledger(
             bail!("ledger --diff requires the same main skill in both specs");
         }
         let ev = new_evaluator(&trees, &items, &vocab, &devotions);
-        let ledger_a =
-            gd_model::ledger::build_ledger(&ev, &build, &main_skill, &target, &[], true, &char_cfg)
-                .map_err(anyhow::Error::msg)?;
-        let ledger_b =
-            gd_model::ledger::build_ledger(&ev, &build_b, &main_b, &target_b, &[], true, &cfg_b)
-                .map_err(anyhow::Error::msg)?;
-        let d = gd_model::ledger::diff(&ledger_a, &ledger_b);
+        let ledger_a = gd_evaluator::ledger::build_ledger(
+            &ev,
+            &build,
+            &main_skill,
+            &target,
+            &[],
+            true,
+            &char_cfg,
+        )
+        .map_err(anyhow::Error::msg)?;
+        let ledger_b = gd_evaluator::ledger::build_ledger(
+            &ev,
+            &build_b,
+            &main_b,
+            &target_b,
+            &[],
+            true,
+            &cfg_b,
+        )
+        .map_err(anyhow::Error::msg)?;
+        let d = gd_evaluator::ledger::diff(&ledger_a, &ledger_b);
         println!(
             "== controlled diff: {} vs {} ==",
             spec_path.display(),
@@ -4675,7 +4702,7 @@ fn ledger(
 }
 
 /// Answer `why is <stat> <value>?` for one folded stat of a build spec:
-/// the per-source contributions from `gd_model::ledger::stat_provenance`,
+/// the per-source contributions from `gd_evaluator::ledger::stat_provenance`,
 /// rendered so the sources sum to the folded value.
 fn why_stat(game_dir: &std::path::Path, spec_path: &std::path::Path, stat: &str) -> Result<()> {
     let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
@@ -4690,8 +4717,11 @@ fn why_stat(game_dir: &std::path::Path, spec_path: &std::path::Path, stat: &str)
     let (build, _main_skill, _target, char_cfg) =
         parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
     let ev = new_evaluator(&trees, &items, &vocab, &devotions);
-    let provenance = gd_model::ledger::stat_provenance(&ev, &build, &char_cfg, stat);
-    print!("{}", gd_model::ledger::render_stat_provenance(&provenance));
+    let provenance = gd_evaluator::ledger::stat_provenance(&ev, &build, &char_cfg, stat);
+    print!(
+        "{}",
+        gd_evaluator::ledger::render_stat_provenance(&provenance)
+    );
     Ok(())
 }
 
@@ -4734,7 +4764,7 @@ fn explain(
         timeout: std::time::Duration::from_secs(1),
         ..Default::default()
     };
-    cfg.constraints.difficulty = gd_model::quality::Difficulty::Ascendant;
+    cfg.constraints.difficulty = gd_evaluator::quality::Difficulty::Ascendant;
     ev.build_index();
     let engine = SearchEngine::new(ev, cfg);
     let report = gd_search::ablation::build_report(&gd_search::ablation::AblationContext {
@@ -4790,7 +4820,7 @@ fn score_label(rank: gd_search::search::RankKey) -> String {
 
 /// Render the three ablation sections plus the honesty summary.
 fn render_explain(
-    ev: &gd_model::build::Evaluator,
+    ev: &gd_evaluator::build::Evaluator,
     report: &gd_search::ablation::AblationReport,
     main_name: &str,
 ) -> String {
@@ -4843,7 +4873,7 @@ fn render_explain(
 }
 
 fn render_slot_ablation(
-    _ev: &gd_model::build::Evaluator,
+    _ev: &gd_evaluator::build::Evaluator,
     slot: &SlotAblation,
     base_dps: f32,
     base_survival: f32,
@@ -5541,7 +5571,7 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
     };
     // Mastery attributes are folded from the two mastery records.
     let cfg = gd_model::charsheet::CharConfig::from_allocations(100, [0; 3], [50, 50]);
-    let mut evaluator = gd_model::build::Evaluator {
+    let mut evaluator = gd_evaluator::build::Evaluator {
         trees: &trees,
         items: &items,
         vocab: &vocab,
@@ -5563,7 +5593,7 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
     let enemy = [0.0; gd_model::damage::N_TYPES];
     let result = evaluator.evaluate(&build, None, &enemy, &cfg);
     println!("expected in game: phys 325  cunn 375  spir 425  life 3962  energy 2750");
-    gd_model::build::print_result(&vocab, &result);
+    gd_evaluator::build::print_result(&vocab, &result);
     Ok(())
 }
 
@@ -5618,7 +5648,7 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
     }
 
     let cfg = gd_model::charsheet::CharConfig::from_allocations(100, build.attributes, [50, 0]);
-    let mut evaluator = gd_model::build::Evaluator {
+    let mut evaluator = gd_evaluator::build::Evaluator {
         trees: &trees,
         items: &items,
         vocab: &vocab,
@@ -5646,7 +5676,7 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
         .unwrap();
     let enemy = [0.0; gd_model::damage::N_TYPES];
     let result = evaluator.evaluate(&build, Some(&main_skill), &enemy, &cfg);
-    gd_model::build::print_result(&vocab, &result);
+    gd_evaluator::build::print_result(&vocab, &result);
     Ok(())
 }
 
@@ -5699,11 +5729,11 @@ mod tests {
     fn build_spec_difficulty_defaults_to_ascendant_and_validates_names() {
         assert_eq!(
             build_spec_difficulty(&serde_json::json!({})).unwrap(),
-            gd_model::quality::Difficulty::Ascendant
+            gd_evaluator::quality::Difficulty::Ascendant
         );
         assert_eq!(
             build_spec_difficulty(&serde_json::json!({ "difficulty": "Ultimate" })).unwrap(),
-            gd_model::quality::Difficulty::Ultimate
+            gd_evaluator::quality::Difficulty::Ultimate
         );
         assert!(build_spec_difficulty(&serde_json::json!({ "difficulty": "hard" })).is_err());
         assert!(build_spec_difficulty(&serde_json::json!({ "difficulty": 3 })).is_err());
@@ -5857,7 +5887,7 @@ mod tests {
             parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions).unwrap();
         let main_skill =
             main_skill.unwrap_or_else(|| "records/skills/playerclass02/grenado1.dbr".to_string());
-        let mut evaluator = gd_model::build::Evaluator {
+        let mut evaluator = gd_evaluator::build::Evaluator {
             trees: &trees,
             items: &items,
             vocab: &vocab,
@@ -5876,7 +5906,7 @@ mod tests {
             cache: Default::default(),
         };
         evaluator.build_index();
-        let constraints = gd_model::quality::BuildConstraints::ultimate();
+        let constraints = gd_evaluator::quality::BuildConstraints::ultimate();
         let mut constraints = constraints;
         constraints.min_resists = [0.0; gd_model::damage::N_TYPES];
 

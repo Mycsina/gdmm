@@ -63,7 +63,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use gd_model::build::{Build, Evaluator};
+use gd_evaluator::build::{Build, Evaluator};
 use gd_model::damage::TargetProfile;
 use gd_model::items;
 
@@ -663,7 +663,7 @@ pub fn archive_point(
     cost: f32,
     life: f32,
 ) -> ArchivePoint {
-    let ecfg = gd_model::ensemble::EnsembleConfig::default();
+    let ecfg = gd_evaluator::ensemble::EnsembleConfig::default();
     let targets: Vec<TargetProfile> = ecfg.profiles.iter().map(|p| p.target).collect();
     let results = match rotation {
         Some(rot) => {
@@ -672,7 +672,7 @@ pub fn archive_point(
         None => ev.evaluate_targets(build, main_skill, &targets, char_cfg),
     };
     let profile_clear: Vec<f32> = results.iter().map(|r| r.clear.score).collect();
-    let clear = gd_model::ensemble::aggregate_clear(&ecfg, &profile_clear);
+    let clear = gd_evaluator::ensemble::aggregate_clear(&ecfg, &profile_clear);
 
     let scfg = gd_survival::SurvivalConfig::default();
     let surv = gd_survival::evaluate_survival(ev, build, main_skill, char_cfg, &scfg, rotation);

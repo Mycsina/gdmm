@@ -56,10 +56,10 @@
 //! defense and re-applies it during the windows, so nothing is double
 //! counted.
 
+use gd_evaluator::ensemble::Aggregation;
+use gd_evaluator::quality::Difficulty;
 use gd_model::charsheet::Sheet;
 use gd_model::damage::{self, N_TYPES, TargetProfile};
-use gd_model::ensemble::Aggregation;
-use gd_model::quality::Difficulty;
 use gd_model::skills::Skill;
 
 /// Capped TTW horizon: outcomes beyond it are reported as the horizon and
@@ -699,7 +699,7 @@ impl SurvivalScores {
             .primary_index()
             .and_then(|i| scores.get(i).copied())
             .unwrap_or(0.0);
-        let aggregate = gd_model::ensemble::aggregate_with(
+        let aggregate = gd_evaluator::ensemble::aggregate_with(
             cfg.aggregation,
             &weighted,
             cfg.primary_index().and_then(|i| scores.get(i).copied()),
@@ -1443,7 +1443,7 @@ fn burst_sim(
 // Evaluator integration: circuit-breaker extraction and the survival report
 // ---------------------------------------------------------------------------
 
-use gd_model::build::{BuildResult, DpsContext, Evaluator};
+use gd_evaluator::build::{BuildResult, DpsContext, Evaluator};
 use gd_model::build_spec::Build;
 use gd_model::charsheet::{self, CharConfig};
 use gd_model::rotation_report::{ActionKind, RotationReport};

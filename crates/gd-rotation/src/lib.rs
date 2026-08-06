@@ -69,7 +69,7 @@
 //!   `*_skill.dbr` stars exactly for this reason). Every binding decision
 //!   carries its ledger: all candidate skills and their trigger rates.
 
-use gd_model::build::{BuildResult, DpsContext, Evaluator, SkillInputs};
+use gd_evaluator::build::{BuildResult, DpsContext, Evaluator, SkillInputs};
 use gd_model::build_spec::Build;
 use gd_model::charsheet::CharConfig;
 use gd_model::damage::{self, N_TYPES, TargetProfile};
@@ -1004,7 +1004,7 @@ fn skill_energy_cost(
     if channeled {
         return reduced_cost(base_skill_cost) as f64;
     }
-    if gd_model::build::charge_skill(&skill.path) {
+    if gd_evaluator::build::charge_skill(&skill.path) {
         let base_cooldown: f32 = stats
             .iter()
             .filter(|(i, _)| *i == r.cooldown)
@@ -1514,7 +1514,7 @@ struct TargetDpsResult {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gd_model::build::Evaluator;
+    use gd_evaluator::build::Evaluator;
     use gd_model::build_spec::Build;
     use gd_model::charsheet;
     use gd_model::items::{ItemDb, SetRecord};
@@ -1736,11 +1736,11 @@ mod tests {
             sets: Box::leak(Box::new(HashMap::<String, SetRecord>::new())),
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
-            refs: gd_model::build::StatRefs::default(),
+            refs: gd_evaluator::build::StatRefs::default(),
             sheet_refs: charsheet::sheet_refs(vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: HashMap::new(),
-            cache: gd_model::cache::EvalCache::default(),
+            cache: gd_evaluator::cache::EvalCache::default(),
         };
         ev.build_index();
         ev
@@ -2065,7 +2065,7 @@ mod tests {
         );
 
         // The M6 verdict on this very result must reproduce the dry-out.
-        let constraints = gd_model::quality::BuildConstraints::ascendant();
+        let constraints = gd_evaluator::quality::BuildConstraints::ascendant();
         let report_m6 = constraints.evaluate(&result);
         assert!(
             (report.dry_out.unwrap() - report_m6.energy.burst_seconds as f64).abs() < 1e-5,

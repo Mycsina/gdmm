@@ -18,11 +18,11 @@
 //! transposition table compares layouts. A hash collision can only cost a
 //! missed reuse, never a wrong result.
 
-use crate::build_spec::{Build, DevotionSet, GearChoice, SkillPoints};
-use crate::damage::TargetProfile;
-use crate::devotions::SplitMix64;
-use crate::items::SLOTS;
-use crate::vocab::SparseStat;
+use gd_model::build_spec::{Build, DevotionSet, GearChoice, SkillPoints};
+use gd_model::damage::TargetProfile;
+use gd_model::devotions::SplitMix64;
+use gd_model::items::SLOTS;
+use gd_model::vocab::SparseStat;
 
 /// Mix a single value into a running hash (SplitMix64 finalizer).
 #[inline]
@@ -339,7 +339,7 @@ pub fn mix_components(components: &[u64]) -> u64 {
 /// Hash of a character config (level + attribute values + mastery floats):
 /// evaluation results depend on the caller-supplied config, so the fold
 /// cache keys on it.
-pub fn hash_cfg(cfg: &crate::charsheet::CharConfig) -> u64 {
+pub fn hash_cfg(cfg: &gd_model::charsheet::CharConfig) -> u64 {
     let mut h = 0u64;
     for &v in [
         cfg.level as f32,
@@ -387,13 +387,13 @@ mod tests {
         b.skills.points.insert("skills/b.dbr".to_string(), 3);
         b.gear
             .items
-            .insert(crate::items::Slot::Head, "items/helm.dbr".to_string());
+            .insert(gd_model::items::Slot::Head, "items/helm.dbr".to_string());
         b.gear
             .items
-            .insert(crate::items::Slot::Feet, "items/boots.dbr".to_string());
+            .insert(gd_model::items::Slot::Feet, "items/boots.dbr".to_string());
         b.gear
             .prefix
-            .insert(crate::items::Slot::Head, "affixes/p1.dbr".to_string());
+            .insert(gd_model::items::Slot::Head, "affixes/p1.dbr".to_string());
         b.devotions
             .constellations
             .push("constellations/c1.dbr".to_string());
@@ -414,10 +414,10 @@ mod tests {
         assert_eq!(full_hash(&a), full_hash(&b));
         // Same build, different field order in gear maps.
         let mut c = build();
-        c.gear.items.remove(&crate::items::Slot::Feet);
+        c.gear.items.remove(&gd_model::items::Slot::Feet);
         let mut gear = HashMap::new();
-        gear.insert(crate::items::Slot::Feet, "items/boots.dbr".to_string());
-        gear.insert(crate::items::Slot::Head, "items/helm.dbr".to_string());
+        gear.insert(gd_model::items::Slot::Feet, "items/boots.dbr".to_string());
+        gear.insert(gd_model::items::Slot::Head, "items/helm.dbr".to_string());
         c.gear.items = gear;
         assert_eq!(full_hash(&a), full_hash(&c));
         assert!(signatures_equal(&build_signature(&a), &build_signature(&b)));
@@ -432,7 +432,7 @@ mod tests {
 
         let mut boots = base.clone();
         boots.gear.items.insert(
-            crate::items::Slot::Feet,
+            gd_model::items::Slot::Feet,
             "items/other-boots.dbr".to_string(),
         );
         assert_ne!(gear_hash(&boots.gear), gh, "boots change the gear hash");
@@ -538,7 +538,7 @@ mod tests {
 
     #[test]
     fn target_hash_distinguishes_profiles() {
-        let a = TargetProfile::from_resists(&[60.0; crate::damage::N_TYPES]);
+        let a = TargetProfile::from_resists(&[60.0; gd_model::damage::N_TYPES]);
         let mut b = a;
         b.da = 3000.0;
         assert_ne!(hash_target(&a), hash_target(&b));

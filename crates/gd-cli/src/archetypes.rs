@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use gd_model::build::{Build, Evaluator};
+use gd_evaluator::build::{Build, Evaluator};
 use gd_model::charsheet::CharConfig;
 use gd_model::damage::N_TYPES;
 use gd_model::damage::TargetProfile;
@@ -110,13 +110,13 @@ fn evaluate_row(
     let mut skills: Vec<&String> = vec![&eval.main_skill];
     skills.extend(eval.rotation.iter());
 
-    let (folded, _) = gd_model::build::fold_build_base(ev, build, cfg);
+    let (folded, _) = gd_evaluator::build::fold_build_base(ev, build, cfg);
 
     // Ledger-attributable terms (M4 method): the damage ledger of every
     // evaluation must reconcile with the full evaluator exactly; a nonzero
     // residual is an error, never a fudge factor.
     for skill_path in &skills {
-        gd_model::ledger::verify_against_evaluator(
+        gd_evaluator::ledger::verify_against_evaluator(
             ev,
             build,
             skill_path,
@@ -156,7 +156,7 @@ fn evaluate_row(
         })
         .sum();
     retal_dps *= incoming;
-    let context = gd_model::build::DpsContext {
+    let context = gd_evaluator::build::DpsContext {
         target,
         include_set_bonuses: true,
     };
@@ -187,7 +187,7 @@ fn verify_form_sheet(
     cfg: &CharConfig,
     fixture: &ArchetypeFixture,
 ) -> Result<()> {
-    let (base_off, _) = gd_model::build::fold_build_base(ev, build, cfg);
+    let (base_off, _) = gd_evaluator::build::fold_build_base(ev, build, cfg);
     let mut base_on = base_off.clone();
     let form_level = ev.fold_form_stats(&mut base_on, build).ok_or_else(|| {
         anyhow::anyhow!("fixture {} has no allocated shapeshift form", fixture.name)

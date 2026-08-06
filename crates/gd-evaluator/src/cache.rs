@@ -39,7 +39,7 @@ use std::sync::{Arc, RwLock};
 use crate::build::BuildResult;
 use crate::hashes::BuildSig;
 use crate::ledger::DamageLedger;
-use crate::vocab::SparseStat;
+use gd_model::vocab::SparseStat;
 
 /// Atomic hit/request counters of one cache tier, plus the total eviction
 /// counter (the search's per-eval lookup cost is a couple of relaxed atomic
@@ -616,8 +616,8 @@ mod tests {
         };
         let ledger = DamageLedger {
             lines: Vec::new(),
-            hit: [0.0; crate::damage::N_TYPES],
-            final_per_type: [0.0; crate::damage::N_TYPES],
+            hit: [0.0; gd_model::damage::N_TYPES],
+            final_per_type: [0.0; gd_model::damage::N_TYPES],
             crit_mult: 1.0,
             rate: 1.0,
             dps: 42.0,

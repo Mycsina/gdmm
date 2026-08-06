@@ -5,9 +5,9 @@
 //! an unusable build behind an arbitrary weighted DPS/defense sum.
 
 use crate::build::BuildResult;
-use crate::charsheet::{CONSTRAINT_RESISTS, Sheet};
-use crate::damage::{self, N_TYPES};
-use crate::skills::ButtonMetrics;
+use gd_model::charsheet::{CONSTRAINT_RESISTS, Sheet};
+use gd_model::damage::{self, N_TYPES};
+use gd_model::skills::ButtonMetrics;
 
 /// Soft complexity ceilings (M-A): when the corresponding hard constraint is
 /// unset, complexity above these ceilings discounts the objective at 50% of

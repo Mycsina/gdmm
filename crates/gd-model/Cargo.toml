@@ -7,5 +7,4 @@ edition.workspace = true
 anyhow = { workspace = true }
 bincode = { workspace = true }
 gd-data = { path = "../gd-data" }
-rand = "0.8"
 serde = { workspace = true }

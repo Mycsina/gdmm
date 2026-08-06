@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/gd-data", "crates/gd-model", "crates/gd-rotation", "crates/gd-survival", "crates/gd-search", "crates/gd-cli"]
+members = ["crates/gd-data", "crates/gd-model", "crates/gd-evaluator", "crates/gd-rotation", "crates/gd-survival", "crates/gd-search", "crates/gd-cli"]
 
 [workspace.package]
 version = "0.1.0"

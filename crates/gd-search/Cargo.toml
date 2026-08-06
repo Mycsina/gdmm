@@ -5,6 +5,7 @@ edition.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+gd-evaluator = { path = "../gd-evaluator" }
 gd-model = { path = "../gd-model" }
 gd-rotation = { path = "../gd-rotation" }
 gd-survival = { path = "../gd-survival" }

@@ -17,17 +17,17 @@ pub fn dbg_enabled() -> bool {
 
 /// Lazily-read debug flag: the per-eval hot path must never call
 /// `std::env::var` (getenv + allocation per call) — see knowledge/10 item 12.
-use crate::charsheet::{self, CharConfig, Sheet};
-use crate::clear::{self as clear_model, ClearMeta, ClearScore};
-use crate::damage::{self, N_TYPES, TargetProfile};
-use crate::items::{self, Item, ItemDb, ItemSkillModifier, SLOTS, Slot};
-use crate::skills::{ClassTree, Skill};
-use crate::vocab::{SparseStat, StatVocab};
+use gd_model::charsheet::{self, CharConfig, Sheet};
+use gd_model::clear::{self as clear_model, ClearMeta, ClearScore};
+use gd_model::damage::{self, N_TYPES, TargetProfile};
+use gd_model::items::{self, Item, ItemDb, ItemSkillModifier, SLOTS, Slot};
+use gd_model::skills::{ClassTree, Skill};
+use gd_model::vocab::{SparseStat, StatVocab};
 
 // The build specification (the 4 pure-data structs) lives in `build_spec`;
 // re-exported so `crate::build::Build` keeps resolving for callers that
-// have not been migrated to `crate::build_spec::` yet.
-pub use crate::build_spec::*;
+// have not been migrated to `gd_model::build_spec::` yet.
+pub use gd_model::build_spec::*;
 
 pub struct DpsContext<'a> {
     pub target: &'a TargetProfile,
@@ -152,9 +152,9 @@ pub struct Evaluator<'a> {
     pub devotion_names: &'a HashMap<String, String>,
     /// star skill path -> proc metadata (M16 rotation-aware binding),
     /// parsed by `devotions::build_devotion_db`.
-    pub procs: &'a HashMap<String, crate::devotions::StarProc>,
+    pub procs: &'a HashMap<String, gd_model::devotions::StarProc>,
     /// set path -> set record
-    pub sets: &'a std::collections::HashMap<String, crate::items::SetRecord>,
+    pub sets: &'a std::collections::HashMap<String, gd_model::items::SetRecord>,
     /// skill path -> &Skill (built lazily by `build_index`).
     pub skill_index: HashMap<String, usize>,
     /// item record path -> set paths the item belongs to, built once from
@@ -168,7 +168,7 @@ pub struct Evaluator<'a> {
     /// How item stats are read out of their roll ranges during folding.
     /// Affixes, addons, sets, and skill/attribute stats carry jitter 0 and are
     /// unaffected by the mode.
-    pub roll_mode: crate::rolls::RollMode,
+    pub roll_mode: gd_model::rolls::RollMode,
     /// Memoized SplitMix64 values of every model path (skills, items,
     /// affixes, addons, devotions): the M12 canonical hashes read these
     /// instead of re-hashing path strings per evaluation.
@@ -585,7 +585,8 @@ impl<'a> Evaluator<'a> {
             let affix_eligible = equipped.is_some_and(|item| {
                 matches!(
                     item.classification,
-                    crate::items::Classification::Magical | crate::items::Classification::Rare
+                    gd_model::items::Classification::Magical
+                        | gd_model::items::Classification::Rare
                 )
             });
             if let Some(item) = equipped {
@@ -1092,9 +1093,9 @@ impl<'a> Evaluator<'a> {
                     // and Legendaries are fixed and carry none.
                     && matches!(
                         item.classification,
-                        crate::items::Classification::Common
-                            | crate::items::Classification::Magical
-                            | crate::items::Classification::Rare
+                        gd_model::items::Classification::Common
+                            | gd_model::items::Classification::Magical
+                            | gd_model::items::Classification::Rare
                     )
                 {
                     // Affix stats roll: LootRandomizer records carry the
@@ -1526,7 +1527,7 @@ impl<'a> Evaluator<'a> {
 
         let mut sheet = sheet;
         self.apply_attack_speed_display(&mut sheet, build);
-        let metrics = crate::skills::count_button_metrics(build, self.trees, main_button);
+        let metrics = gd_model::skills::count_button_metrics(build, self.trees, main_button);
         BuildResult {
             sheet,
             dps,
@@ -1673,7 +1674,7 @@ impl<'a> Evaluator<'a> {
             .iter()
             .all(|&t| sheet.resists[t as usize] >= 80.0);
         let energy_reserved = self.toggle_reserved(build, &base);
-        let active_skills = crate::skills::count_active_skills(build, self.trees);
+        let active_skills = gd_model::skills::count_active_skills(build, self.trees);
         let mut sheet = sheet;
         self.apply_attack_speed_display(&mut sheet, build);
 
@@ -1753,7 +1754,7 @@ impl<'a> Evaluator<'a> {
                     cast_time,
                     reset_chain_casts,
                     active_skills,
-                    metrics: crate::skills::count_button_metrics(
+                    metrics: gd_model::skills::count_button_metrics(
                         build,
                         self.trees,
                         skill.map(|s| (s, rate.unwrap_or(0.0))),
@@ -3077,7 +3078,7 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 let mut bonus_sources = 0usize;
-                for slot in crate::items::SLOTS {
+                for slot in gd_model::items::SLOTS {
                     let Some(path) = build.gear.items.get(slot) else {
                         continue;
                     };
@@ -3866,14 +3867,14 @@ pub struct BuildResult {
     pub active_skills: u16,
     /// Button-burden metrics (M-A): per-class button counts, estimated APM,
     /// buff maintenance, ground-targeted count.
-    pub metrics: crate::skills::ButtonMetrics,
+    pub metrics: gd_model::skills::ButtonMetrics,
     pub resists_ok: bool,
     /// M15 clear score against the evaluated target's pack (score 0 on
     /// single-target profiles and for non-multi-target skills).
     pub clear: ClearScore,
     /// M16 rotation report when the build was evaluated in rotation mode
     /// (`--rotation`); `None` in static mode.
-    pub rotation: Option<crate::rotation_report::RotationReport>,
+    pub rotation: Option<gd_model::rotation_report::RotationReport>,
 }
 
 impl BuildResult {
@@ -4046,16 +4047,16 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
     );
     println!("resists_ok: {}", result.resists_ok);
     if let Some(rot) = &result.rotation {
-        crate::rotation_report::print_report(rot);
+        gd_model::rotation_report::print_report(rot);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::items::{Classification, Item, ItemDb, SetRecord, Slot};
-    use crate::skills::{ClassTree, Skill};
-    use crate::vocab::StatVocab;
+    use gd_model::items::{Classification, Item, ItemDb, SetRecord, Slot};
+    use gd_model::skills::{ClassTree, Skill};
+    use gd_model::vocab::StatVocab;
 
     fn empty_skill() -> Skill {
         Skill {
@@ -4161,7 +4162,7 @@ mod tests {
             item_sets: HashMap::new(),
             refs: StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
-            roll_mode: crate::rolls::RollMode::Nominal,
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -4211,10 +4212,10 @@ mod tests {
             base[life as usize]
         };
 
-        let min = fold(&ev(crate::rolls::RollMode::Min));
-        let nominal = fold(&ev(crate::rolls::RollMode::Nominal));
-        let max = fold(&ev(crate::rolls::RollMode::Max));
-        let imported = fold(&ev(crate::rolls::RollMode::Imported));
+        let min = fold(&ev(gd_model::rolls::RollMode::Min));
+        let nominal = fold(&ev(gd_model::rolls::RollMode::Nominal));
+        let max = fold(&ev(gd_model::rolls::RollMode::Max));
+        let imported = fold(&ev(gd_model::rolls::RollMode::Imported));
         assert!(min < nominal && nominal < max, "{min} < {nominal} < {max}");
         assert_eq!(min, 300.0, "400 * (1 - 25%)");
         assert_eq!(nominal, 400.0);
@@ -4224,17 +4225,17 @@ mod tests {
             "imported values await seed reconstruction"
         );
         // The conservative percentile sits between min and nominal below 50%.
-        let conservative = fold(&ev(crate::rolls::RollMode::ConservativePercentile(0.25)));
+        let conservative = fold(&ev(gd_model::rolls::RollMode::ConservativePercentile(0.25)));
         assert!(min < conservative && conservative < nominal);
         // A base item with no jitter is untouched by every mode.
         let mut items = empty_items();
         items.items = vec![item("plain-ring", Slot::Ring1, Vec::new())];
         items.by_path.insert("plain-ring".to_string(), 0);
         for mode in [
-            crate::rolls::RollMode::Min,
-            crate::rolls::RollMode::Nominal,
-            crate::rolls::RollMode::Max,
-            crate::rolls::RollMode::ConservativePercentile(0.25),
+            gd_model::rolls::RollMode::Min,
+            gd_model::rolls::RollMode::Nominal,
+            gd_model::rolls::RollMode::Max,
+            gd_model::rolls::RollMode::ConservativePercentile(0.25),
         ] {
             let mut ev = evaluator(&trees, &vocab, &sets, &items);
             ev.roll_mode = mode;
@@ -4426,7 +4427,7 @@ mod tests {
         let mut items = empty_items();
         let skill = "records/skills/test.dbr";
         let mut base_item = item("head", Slot::Head, vec![]);
-        base_item.classification = crate::items::Classification::Magical;
+        base_item.classification = gd_model::items::Classification::Magical;
         base_item.skill_bonuses.push((skill.to_string(), 1));
         items.items.push(base_item);
         items.by_path.insert("head".to_string(), 0);
@@ -4787,7 +4788,7 @@ mod tests {
             build.skills.points.insert(p.to_string(), 1);
         }
         assert_eq!(
-            crate::skills::count_active_skills(&build, &trees),
+            gd_model::skills::count_active_skills(&build, &trees),
             4,
             "press actives (incl. Stun Jacks' burst type) + default replacer + toggle; passives, procs, and modifiers excluded"
         );
@@ -6130,7 +6131,7 @@ mod tests {
             item_sets: HashMap::new(),
             refs: StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
-            roll_mode: crate::rolls::RollMode::Nominal,
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -6476,7 +6477,7 @@ mod tests {
         let mut summon = skill_with("skills/pet_summon.dbr", "Skill_SpawnPet", vec![]);
         summon.max_level = 1;
         summon.ultimate = 1;
-        summon.pet_spawn = Some(crate::skills::PetSpawn {
+        summon.pet_spawn = Some(gd_model::skills::PetSpawn {
             attack: Box::new(pet_attack),
             innate: None,
             attack_speed_tag: None,

@@ -43,11 +43,11 @@ use std::time::Instant;
 
 use crate::allocator::{EvalScratch, gear_requirements_met, rank_candidate};
 use crate::search::{Baseline, Objective, Pools, RankKey};
-use gd_model::build::{Build, Evaluator};
+use gd_evaluator::build::{Build, Evaluator};
+use gd_evaluator::quality::BuildConstraints;
 use gd_model::charsheet;
 use gd_model::damage::TargetProfile;
 use gd_model::items::{SLOTS, Slot, slot_index};
-use gd_model::quality::BuildConstraints;
 
 /// Total evaluations one `repair` call may consume (a safety net; the
 /// demonstrated R8 call costs 120).

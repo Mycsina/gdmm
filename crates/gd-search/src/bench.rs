@@ -49,12 +49,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::allocator::{gear_requirements_met, rank_build};
 use crate::search::{Baseline, Objective, SearchConfig, SearchEngine};
-use gd_model::build::{Build, Evaluator, SkillPoints};
+use gd_evaluator::build::{Build, Evaluator, SkillPoints};
+use gd_evaluator::quality::BuildConstraints;
 use gd_model::charsheet::{self, CharConfig};
 use gd_model::damage::{N_TYPES, TargetProfile};
 use gd_model::devotions::DevotionRules;
 use gd_model::items::{Classification, Item, ItemDb, Slot};
-use gd_model::quality::BuildConstraints;
 use gd_model::skills::{ClassTree, Skill};
 use gd_model::vocab::{SparseStat, StatVocab};
 
@@ -178,7 +178,7 @@ impl Instance {
     /// pet DPS terms (matching the M5 fixture row definition). The search's
     /// objective reads the same total (`BuildResult::dps_total`), so the
     /// measured best and the search's own rank agree on pet instances.
-    fn score(&self, result: &gd_model::build::BuildResult) -> f32 {
+    fn score(&self, result: &gd_evaluator::build::BuildResult) -> f32 {
         result.dps_total()
     }
 
@@ -2501,7 +2501,7 @@ pub fn full_scale_grenado_definition() -> Instance {
         gear_slots: gd_model::items::SLOTS.to_vec(),
         constraints: {
             let mut c = BuildConstraints::ascendant();
-            c.difficulty = gd_model::quality::Difficulty::Ultimate;
+            c.difficulty = gd_evaluator::quality::Difficulty::Ultimate;
             c.min_resists = [0.0; N_TYPES];
             c.min_overcap = [0.0; N_TYPES];
             c.max_overcap = [0.0; N_TYPES];
@@ -3013,7 +3013,7 @@ pub struct SeedRun {
     pub first_feasible: Option<Duration>,
     pub cache_hits: u64,
     /// M12 per-tier cache counters of the run's search.
-    pub cache_stats: gd_model::cache::CacheStats,
+    pub cache_stats: gd_evaluator::cache::CacheStats,
     /// M13: the run's ALNS measurement (per-operator counters of the search
     /// chain); `None` in coordinate mode.
     pub alns_stats: Option<crate::alns::AlnsStats>,
@@ -3040,7 +3040,7 @@ pub struct BenchReport {
     pub cache_hits: u64,
     /// M12 per-tier cache counters aggregated over the runs (present when
     /// the runs were produced by the M12 search).
-    pub cache_breakdown: Option<gd_model::cache::CacheStats>,
+    pub cache_breakdown: Option<gd_evaluator::cache::CacheStats>,
     /// M13: the search architecture the runs used.
     pub search_mode: crate::alns::SearchMode,
     /// M13: per-operator ALNS measurement aggregated over the runs (present
@@ -3325,7 +3325,7 @@ fn aggregate_report(
         total_evals: runs.iter().map(|r| r.evals).sum(),
         total_elapsed: runs.iter().map(|r| r.elapsed).sum(),
         cache_hits: runs.iter().map(|r| r.cache_hits).sum(),
-        cache_breakdown: Some(gd_model::cache::CacheStats {
+        cache_breakdown: Some(gd_evaluator::cache::CacheStats {
             fold_requests: runs.iter().map(|r| r.cache_stats.fold_requests).sum(),
             fold_hits: runs.iter().map(|r| r.cache_stats.fold_hits).sum(),
             score_requests: runs.iter().map(|r| r.cache_stats.score_requests).sum(),

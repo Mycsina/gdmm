@@ -22,7 +22,7 @@
 //! (deficits feed the lexicographic rank and the SA fitness), not ranking
 //! terms on top of a free objective.
 
-use crate::damage::TargetProfile;
+use gd_model::damage::TargetProfile;
 
 /// How the per-profile scores are aggregated into the ensemble objective.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

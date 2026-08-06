@@ -11,6 +11,7 @@ use rand::{Rng, SeedableRng};
 
 use crate::allocator::{AttributeAllocator, SkillAllocator};
 use crate::alns::{AlnsController, AlnsStats, SearchMode};
+use gd_evaluator::quality::{BuildConstraints, ConstraintReport};
 use gd_model::charsheet::{self, CharConfig};
 #[cfg(test)]
 use gd_model::clear::ClearMeta;
@@ -19,10 +20,9 @@ use gd_model::damage;
 use gd_model::damage::{N_TYPES, TargetProfile};
 use gd_model::devotions::DevotionRules;
 use gd_model::items::{self, ItemDb, SLOTS, SetRecord, Slot};
-use gd_model::quality::{BuildConstraints, ConstraintReport};
 use gd_model::validation::BuildValidator;
 
-use gd_model::build::{Build, BuildResult, Evaluator};
+use gd_evaluator::build::{Build, BuildResult, Evaluator};
 
 /// Baseline sheet/dps values the `Balanced` objective normalizes against.
 /// The natural choice is the player's own build, so the combined score is
@@ -65,12 +65,12 @@ pub enum Objective {
     /// profile list, aggregated per `EnsembleConfig::aggregation`. The
     /// robustness floor, per-profile minimums, and the clear floor are
     /// constraints (see `EnsembleConfig`).
-    Ensemble(gd_model::ensemble::EnsembleConfig),
+    Ensemble(gd_evaluator::ensemble::EnsembleConfig),
     /// M15 clear objective: maximize the aggregated clear score over the
     /// clear-relevant profiles (dense trash pack, SR boss room). The clear
     /// score is the separate AoE model (`gd_model::clear`), never collapsed
     /// into single-target DPS.
-    Clear(gd_model::ensemble::EnsembleConfig),
+    Clear(gd_evaluator::ensemble::EnsembleConfig),
     /// M17 survival objective: the scenario ensemble over the per-scenario
     /// TTW-with-sustain scores (M15 aggregation machinery reused). The
     /// per-scenario floors are hard constraints.
@@ -333,7 +333,7 @@ pub struct SearchOutcome {
     pub builds: Vec<(f32, Build, BuildResult)>,
     /// Per-build ensemble scores (aligned with `builds`; `None` when no
     /// ensemble objective is configured).
-    pub ensemble_scores: Vec<Option<gd_model::ensemble::EnsembleScores>>,
+    pub ensemble_scores: Vec<Option<gd_evaluator::ensemble::EnsembleScores>>,
     /// Per-build M17 survival scores (aligned with `builds`; `None` when no
     /// survival objective is configured).
     pub survival_scores: Vec<Option<gd_survival::SurvivalScores>>,
@@ -349,7 +349,7 @@ pub struct SearchOutcome {
     pub cache_hits: u64,
     /// M12 per-tier cache counters (requests/hits per fold/score/ledger
     /// cache, plus evictions) for the benchmark report.
-    pub cache_stats: gd_model::cache::CacheStats,
+    pub cache_stats: gd_evaluator::cache::CacheStats,
     /// Milestone B: per-build per-slot runner-up tables (aligned with
     /// `builds`), retained from the gear pass that produced each build.
     pub slot_runner_ups: Vec<Vec<SlotRunnerUps>>,
@@ -371,14 +371,14 @@ type TopEntry = (
     RankKey,
     Build,
     BuildResult,
-    Option<gd_model::ensemble::EnsembleScores>,
+    Option<gd_evaluator::ensemble::EnsembleScores>,
     Option<gd_survival::SurvivalScores>,
     Vec<SlotRunnerUps>,
 );
 
 pub struct EvalOutcome {
     pub result: BuildResult,
-    pub ensemble: Option<gd_model::ensemble::EnsembleScores>,
+    pub ensemble: Option<gd_evaluator::ensemble::EnsembleScores>,
     /// M17 survival scores when the objective is `Objective::Survival`.
     pub survival: Option<gd_survival::SurvivalScores>,
     /// Canonical full build hash when the outcome came from a whole-build
@@ -586,7 +586,7 @@ impl<'a> SearchEngine<'a> {
 
     /// The configured ensemble (both `Objective::Ensemble` and
     /// `Objective::Clear` carry one).
-    fn ensemble_config(&self) -> Option<&gd_model::ensemble::EnsembleConfig> {
+    fn ensemble_config(&self) -> Option<&gd_evaluator::ensemble::EnsembleConfig> {
         match &self.cfg.objective {
             Objective::Ensemble(cfg) | Objective::Clear(cfg) => Some(cfg),
             Objective::Dps | Objective::Balanced { .. } | Objective::Survival(_) => None,
@@ -675,7 +675,7 @@ impl<'a> SearchEngine<'a> {
         let profile_dps: Vec<f32> = results.iter().map(|r| r.dps_total()).collect();
         let profile_clear: Vec<f32> = results.iter().map(|r| r.clear.score).collect();
         let scores =
-            gd_model::ensemble::EnsembleScores::compute(ecfg, &profile_dps, &profile_clear);
+            gd_evaluator::ensemble::EnsembleScores::compute(ecfg, &profile_dps, &profile_clear);
         EvalOutcome {
             result: primary.clone(),
             ensemble: Some(scores),
@@ -923,7 +923,7 @@ impl<'a> SearchEngine<'a> {
             .map(|config| crate::archive::Archive::new(config.clone()));
 
         let mut restart = 0u32;
-        let debug = gd_model::build::dbg_enabled();
+        let debug = gd_evaluator::build::dbg_enabled();
         while Instant::now() < deadline {
             let mut build = self.random_init(restart);
             let pass_start = Instant::now();
@@ -1110,7 +1110,7 @@ impl<'a> SearchEngine<'a> {
         let mut feasible_restarts = 0u32;
         let top_n = self.cfg.top_n.max(1);
         let mut top: Vec<TopEntry> = Vec::new();
-        let debug = gd_model::build::dbg_enabled();
+        let debug = gd_evaluator::build::dbg_enabled();
         let mut global: AlnsStats =
             AlnsStats::new(&Self::DESTROY_OPERATORS, &Self::REPAIR_OPERATORS);
         // M18: the epsilon-dominance archive over the restart-final feasible
@@ -2165,7 +2165,7 @@ impl<'a> SearchEngine<'a> {
     fn gear_beam(&mut self, build: &mut Build, pools: &Pools, evals: &mut u64, deadline: Instant) {
         use rayon::prelude::*;
         let phase_start = Instant::now();
-        let debug = gd_model::build::dbg_enabled();
+        let debug = gd_evaluator::build::dbg_enabled();
         let eval_count = std::sync::atomic::AtomicU64::new(0);
         // Set by the first worker that observes the deadline mid-scan, so the
         // whole per-slot scan stops together instead of only the prefix that
@@ -2231,7 +2231,7 @@ impl<'a> SearchEngine<'a> {
             // set/conversion/+skill exempts. Cuts pool size before the
             // expensive exact evaluations.
             let pool = slot_candidates(self, self.ev.items, pool);
-            if gd_model::build::dbg_enabled() {
+            if gd_evaluator::build::dbg_enabled() {
                 let exempts = pool
                     .iter()
                     .filter(|&&id| {
@@ -3037,7 +3037,7 @@ impl<'a> SearchEngine<'a> {
             if next.is_empty() {
                 break;
             }
-            if gd_model::build::dbg_enabled() {
+            if gd_evaluator::build::dbg_enabled() {
                 eprintln!(
                     "[search] devotion round {}: {} candidates, beam {}, top pts {}",
                     _round,
@@ -3223,7 +3223,7 @@ impl<'a> SearchEngine<'a> {
             if ranked.is_empty() {
                 break;
             }
-            if gd_model::build::dbg_enabled() {
+            if gd_evaluator::build::dbg_enabled() {
                 eprintln!(
                     "[search] layout round {}: {} candidates after prune, beam {}",
                     _round,
@@ -4002,7 +4002,7 @@ mod tests {
             sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
-            refs: gd_model::build::StatRefs::default(),
+            refs: gd_evaluator::build::StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
             roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: std::collections::HashMap::new(),
@@ -4327,7 +4327,7 @@ mod tests {
         db.augments = vec![glass_cannon, viable];
 
         let mut constraints = BuildConstraints::ultimate();
-        constraints.difficulty = gd_model::quality::Difficulty::Normal;
+        constraints.difficulty = gd_evaluator::quality::Difficulty::Normal;
         constraints.min_resists = [0.0; N_TYPES];
         constraints.min_resists[damage::FIRE as usize] = 80.0;
         let cfg = SearchConfig {
@@ -4749,7 +4749,7 @@ mod tests {
             sets: &sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
-            refs: gd_model::build::StatRefs::default(),
+            refs: gd_evaluator::build::StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
             roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: std::collections::HashMap::new(),
@@ -5928,7 +5928,7 @@ mod tests {
     /// (the names are what the primary/floor lookup uses). Zero DA so the
     /// naked fixture builds get the same crit multiplier on both profiles
     /// (only the resists differ).
-    fn demo_ensemble(floor: Option<f32>) -> gd_model::ensemble::EnsembleConfig {
+    fn demo_ensemble(floor: Option<f32>) -> gd_evaluator::ensemble::EnsembleConfig {
         let t = |resists: [f32; N_TYPES]| TargetProfile {
             resists,
             da: 0.0,
@@ -5941,20 +5941,20 @@ mod tests {
         // Fire-skewed profiles: "celestial" (moderate fire resist),
         // "high-resist" (extreme fire resist). A fire-only build excels on
         // the former and collapses on the latter; a balanced build holds up.
-        gd_model::ensemble::EnsembleConfig {
+        gd_evaluator::ensemble::EnsembleConfig {
             profiles: vec![
-                gd_model::ensemble::ProfileSpec {
+                gd_evaluator::ensemble::ProfileSpec {
                     name: "celestial",
                     target: t([0.0, 0.0, 50.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
                     weight: 1.0,
                 },
-                gd_model::ensemble::ProfileSpec {
+                gd_evaluator::ensemble::ProfileSpec {
                     name: "high-resist",
                     target: t([0.0, 0.0, 80.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
                     weight: 1.0,
                 },
             ],
-            aggregation: gd_model::ensemble::Aggregation::PrimaryWithFloor,
+            aggregation: gd_evaluator::ensemble::Aggregation::PrimaryWithFloor,
             primary: Some("celestial".to_string()),
             floor,
             min_profile_dps: Vec::new(),
@@ -5987,7 +5987,7 @@ mod tests {
         let sets = HashMap::new();
         let db = empty_db();
         let mut cfg = demo_ensemble(None);
-        cfg.aggregation = gd_model::ensemble::Aggregation::WeightedAverage;
+        cfg.aggregation = gd_evaluator::ensemble::Aggregation::WeightedAverage;
         let engine = SearchEngine::new(
             evaluator(&trees, &vocab, &sets, &db),
             SearchConfig {
@@ -6123,7 +6123,7 @@ mod tests {
         let sets = HashMap::new();
         let db = empty_db();
         let mut cfg = demo_ensemble(None);
-        cfg.profiles = vec![gd_model::ensemble::ProfileSpec {
+        cfg.profiles = vec![gd_evaluator::ensemble::ProfileSpec {
             name: "trash-pack",
             target: TargetProfile {
                 resists: [0.0; N_TYPES],
@@ -6136,7 +6136,7 @@ mod tests {
             },
             weight: 1.0,
         }];
-        cfg.aggregation = gd_model::ensemble::Aggregation::WeightedAverage;
+        cfg.aggregation = gd_evaluator::ensemble::Aggregation::WeightedAverage;
         cfg.min_clear = Some(0.3);
         let engine = SearchEngine::new(
             evaluator(&trees, &vocab, &sets, &db),
@@ -6196,7 +6196,7 @@ mod tests {
         let sets = HashMap::new();
         let db = empty_db();
         let mut cfg = demo_ensemble(None);
-        cfg.aggregation = gd_model::ensemble::Aggregation::WorstProfile;
+        cfg.aggregation = gd_evaluator::ensemble::Aggregation::WorstProfile;
         let mut engine = SearchEngine::new(
             evaluator(&trees, &vocab, &sets, &db),
             SearchConfig {

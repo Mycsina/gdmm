@@ -1,0 +1,11 @@
+[package]
+name = "gd-evaluator"
+version.workspace = true
+edition.workspace = true
+description = "M5 evaluation engine: Evaluator + DPS pipeline, ledger, quality, cache, delta, hashes, ensemble"
+
+[dependencies]
+gd-model = { path = "../gd-model" }
+
+[dev-dependencies]
+rand = "0.8"

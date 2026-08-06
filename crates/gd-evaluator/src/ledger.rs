@@ -13,13 +13,13 @@
 use std::sync::Arc;
 
 use crate::build::Evaluator;
-use crate::build_spec::Build;
-use crate::charsheet::CharConfig;
+use gd_model::build_spec::Build;
+use gd_model::charsheet::CharConfig;
 #[cfg(test)]
-use crate::clear::ClearMeta;
-use crate::damage::{self, N_TYPES, TargetProfile};
-use crate::items::Slot;
-use crate::vocab::SparseStat;
+use gd_model::clear::ClearMeta;
+use gd_model::damage::{self, N_TYPES, TargetProfile};
+use gd_model::items::Slot;
+use gd_model::vocab::SparseStat;
 
 /// A single ledger line: one damage term with its source chain.
 #[derive(Debug, Clone)]
@@ -106,14 +106,14 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
     let mut sink = vec![0.0; ev.vocab.len()];
 
     // Character base.
-    crate::charsheet::fold_character(&mut sink, ev.vocab, cfg);
+    gd_model::charsheet::fold_character(&mut sink, ev.vocab, cfg);
     let name = "character base".to_string();
     push(&mut out, &mut sink, name);
     sink.fill(0.0);
 
     // Gear pieces: item, then each affix (folded with its base item present
     // and the base item's own stats subtracted), then augment, component.
-    for slot in crate::items::SLOTS {
+    for slot in gd_model::items::SLOTS {
         let Some(item_path) = build.gear.items.get(slot).cloned() else {
             continue;
         };
@@ -183,7 +183,7 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
     // Set tiers: each equipped set's piece-count bonus, folded with only that
     // set's pieces equipped.
     let mut seen_sets: Vec<String> = Vec::new();
-    for slot in crate::items::SLOTS {
+    for slot in gd_model::items::SLOTS {
         let Some(path) = build.gear.items.get(slot) else {
             continue;
         };
@@ -197,7 +197,7 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
             seen_sets.push(set_path.clone());
             let mut b = Build::default();
             let mut count = 0u32;
-            for s2 in crate::items::SLOTS {
+            for s2 in gd_model::items::SLOTS {
                 if let Some(p) = build.gear.items.get(s2)
                     && let Some(ss) = ev.item_sets.get(p)
                     && ss.contains(set_path)
@@ -403,7 +403,7 @@ pub fn gear_conversions_sourced(
 ) -> Vec<(String, u8, u8, f32)> {
     let mut out: Vec<(String, u8, u8, f32)> = Vec::new();
     let mut add = |src: &str, c: &(u8, u8, f32)| out.push((src.to_string(), c.0, c.1, c.2));
-    for slot in crate::items::SLOTS {
+    for slot in gd_model::items::SLOTS {
         let Some(path) = build.gear.items.get(slot) else {
             continue;
         };
@@ -464,7 +464,7 @@ pub fn gear_conversions_sourced(
     }
     if include_sets {
         let mut seen: Vec<String> = Vec::new();
-        for slot in crate::items::SLOTS {
+        for slot in gd_model::items::SLOTS {
             let Some(path) = build.gear.items.get(slot) else {
                 continue;
             };
@@ -480,7 +480,7 @@ pub fn gear_conversions_sourced(
                     continue;
                 };
                 let mut count = 0u32;
-                for s2 in crate::items::SLOTS {
+                for s2 in gd_model::items::SLOTS {
                     if let Some(p) = build.gear.items.get(s2)
                         && let Some(ss) = ev.item_sets.get(p)
                         && ss.contains(set_path)
@@ -547,7 +547,7 @@ pub fn build_ledger(
     if plain_sorted != sourced_sorted {
         return Err("ledger gear-conversion mirror diverges from the pipeline".to_string());
     }
-    let sheet = crate::charsheet::compute_sheet_refs(base, &ev.sheet_refs);
+    let sheet = gd_model::charsheet::compute_sheet_refs(base, &ev.sheet_refs);
     let hr = ev.compute_hit(base, &inputs, &gear_convs_plain, build, inputs.level, skill);
     let rr = ev.compute_rr(base, build, target.freeze_eligible);
     let r = &ev.refs;
@@ -1796,14 +1796,14 @@ pub fn run_controlled_experiment(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build_spec::Build;
-    use crate::charsheet::CharConfig;
-    use crate::items::{Classification, Item, ItemDb, Slot};
-    use crate::skills::ClassTree;
-    use crate::vocab::StatVocab;
+    use gd_model::build_spec::Build;
+    use gd_model::charsheet::CharConfig;
+    use gd_model::items::{Classification, Item, ItemDb, Slot};
+    use gd_model::skills::ClassTree;
+    use gd_model::vocab::StatVocab;
 
-    fn empty_skill() -> crate::skills::Skill {
-        crate::skills::Skill {
+    fn empty_skill() -> gd_model::skills::Skill {
+        gd_model::skills::Skill {
             path: String::new(),
             type_name: String::new(),
             name: String::new(),
@@ -1883,8 +1883,8 @@ mod tests {
             skill_index: std::collections::HashMap::new(),
             item_sets: std::collections::HashMap::new(),
             refs: crate::build::StatRefs::default(),
-            sheet_refs: crate::charsheet::sheet_refs(vocab),
-            roll_mode: crate::rolls::RollMode::Nominal,
+            sheet_refs: gd_model::charsheet::sheet_refs(vocab),
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -1892,9 +1892,9 @@ mod tests {
         ev
     }
 
-    fn make_skill(path: &str, level_stats: Vec<Vec<SparseStat>>) -> crate::skills::Skill {
+    fn make_skill(path: &str, level_stats: Vec<Vec<SparseStat>>) -> gd_model::skills::Skill {
         let ultimate = level_stats.len() as u8;
-        crate::skills::Skill {
+        gd_model::skills::Skill {
             path: path.to_string(),
             type_name: "Skill_Targeted".to_string(),
             name: path.to_string(),
@@ -2268,11 +2268,11 @@ mod tests {
             eprintln!("SKIP: Grim Dawn not found under CrossOver");
             return;
         }
-        let store = crate::store::load_model_store(&game_dir).expect("model store loads");
+        let store = gd_model::store::load_model_store(&game_dir).expect("model store loads");
         let mut vocab = StatVocab::new();
-        let trees = crate::skills::class_trees(&store, &mut vocab);
-        let mut items = crate::items::build_item_db(&store, &mut vocab);
-        let devotions = crate::devotions::build_devotion_db(&store, &mut vocab);
+        let trees = gd_model::skills::class_trees(&store, &mut vocab);
+        let mut items = gd_model::items::build_item_db(&store, &mut vocab);
+        let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
         let grenado = "records/skills/playerclass02/grenado1.dbr";
         let cfg = CharConfig::from_allocations(100, [0; 3], [50, 50]);
         let target = target0();
@@ -2416,20 +2416,22 @@ mod tests {
         {
             let mut b = naked(16);
             let mut helm = magic("experiment-mod1", Slot::Head);
-            helm.skill_modifiers.push(crate::items::ItemSkillModifier {
-                modified_skill: grenado.to_string(),
-                modifier_skill: "experiment-mod1/mod.dbr".to_string(),
-                stats: vec![(vocab.intern("offensiveLightningMin"), 30.0)],
-                conversions: Vec::new(),
-            });
+            helm.skill_modifiers
+                .push(gd_model::items::ItemSkillModifier {
+                    modified_skill: grenado.to_string(),
+                    modifier_skill: "experiment-mod1/mod.dbr".to_string(),
+                    stats: vec![(vocab.intern("offensiveLightningMin"), 30.0)],
+                    conversions: Vec::new(),
+                });
             let p1 = push_item(&mut items, "experiment-mod1", helm);
             let mut mod2 = magic("experiment-mod2", Slot::Shoulders);
-            mod2.skill_modifiers.push(crate::items::ItemSkillModifier {
-                modified_skill: grenado.to_string(),
-                modifier_skill: "experiment-mod2/mod.dbr".to_string(),
-                stats: vec![(vocab.intern("offensiveLightningMax"), 70.0)],
-                conversions: Vec::new(),
-            });
+            mod2.skill_modifiers
+                .push(gd_model::items::ItemSkillModifier {
+                    modified_skill: grenado.to_string(),
+                    modifier_skill: "experiment-mod2/mod.dbr".to_string(),
+                    stats: vec![(vocab.intern("offensiveLightningMax"), 70.0)],
+                    conversions: Vec::new(),
+                });
             let p2 = push_item(&mut items, "experiment-mod2", mod2);
             b.gear.items.insert(Slot::Head, p1.clone());
             b.gear.items.insert(Slot::Shoulders, p2.clone());
@@ -2458,8 +2460,8 @@ mod tests {
             skill_index: std::collections::HashMap::new(),
             item_sets: std::collections::HashMap::new(),
             refs: crate::build::StatRefs::default(),
-            sheet_refs: crate::charsheet::sheet_refs(&vocab),
-            roll_mode: crate::rolls::RollMode::Nominal,
+            sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };

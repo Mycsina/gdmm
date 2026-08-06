@@ -29,13 +29,13 @@
 use std::collections::HashMap;
 
 use crate::search::{EvalOutcome, RankKey, SearchEngine};
-use gd_model::build::{Build, BuildResult, Evaluator};
+use gd_evaluator::build::{Build, BuildResult, Evaluator};
+use gd_evaluator::delta::BuildDelta;
+use gd_evaluator::quality::BuildConstraints;
 use gd_model::charsheet::CharConfig;
 use gd_model::damage::{N_TYPES, TargetProfile};
-use gd_model::delta::BuildDelta;
 use gd_model::devotions::{AFFINITY_NAMES, DevotionRules, DevotionViolation};
 use gd_model::items::{SLOTS, Slot, slot_index};
-use gd_model::quality::BuildConstraints;
 use gd_model::vocab::SparseStat;
 use gd_rotation::RotationConfig;
 
@@ -887,7 +887,7 @@ fn best_alternative_for_slot(
     if slot == Slot::Relic {
         rest.gear.relic_bonus = None;
     }
-    let (rest_base, _) = gd_model::build::fold_build_base(ev, &rest, cfg);
+    let (rest_base, _) = gd_evaluator::build::fold_build_base(ev, &rest, cfg);
     let chosen_path = build.gear.items.get(&slot).cloned().unwrap_or_default();
     let chosen_out = EvalOutcome {
         result: base.clone(),
@@ -1607,9 +1607,9 @@ pub fn build_report(ctx: &AblationContext) -> AblationReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gd_model::build::Evaluator;
+    use gd_evaluator::build::Evaluator;
+    use gd_evaluator::delta::BuildDelta;
     use gd_model::charsheet;
-    use gd_model::delta::BuildDelta;
     use gd_model::items::{Classification, Item, ItemDb, Slot};
     use gd_model::skills::{ClassTree, Skill};
     use gd_model::vocab::StatVocab;
@@ -1694,11 +1694,11 @@ mod tests {
             sets: Box::leak(Box::new(HashMap::new())),
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
-            refs: gd_model::build::StatRefs::default(),
+            refs: gd_evaluator::build::StatRefs::default(),
             sheet_refs: charsheet::sheet_refs(vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: HashMap::new(),
-            cache: gd_model::cache::EvalCache::default(),
+            cache: gd_evaluator::cache::EvalCache::default(),
         };
         ev.build_index();
         ev
