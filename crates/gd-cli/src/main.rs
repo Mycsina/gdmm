@@ -501,6 +501,11 @@ enum Command {
         /// "alns"; default coordinate, the M9 contract baseline).
         #[arg(long, default_value = "coordinate")]
         search_mode: String,
+        /// M14: print the per-repair-class failure table (the ALNS
+        /// measurement deliverable: per-class uses/improved rates plus the
+        /// requirements-trap counters) after the benchmark report.
+        #[arg(long)]
+        report_failures: bool,
     },
 }
 
@@ -1192,6 +1197,7 @@ fn main() -> Result<()> {
             table,
             rotation,
             search_mode,
+            report_failures,
         } => {
             bench(
                 &game_dir,
@@ -1205,6 +1211,7 @@ fn main() -> Result<()> {
                 table.as_deref(),
                 rotation,
                 &search_mode,
+                report_failures,
             )?;
         }
     }
@@ -1642,6 +1649,7 @@ fn bench(
     table: Option<&std::path::Path>,
     rotation: bool,
     search_mode: &str,
+    report_failures: bool,
 ) -> Result<()> {
     use gd_model::bench::BENCH_FINGERPRINT;
 
@@ -1790,6 +1798,9 @@ fn bench(
         let rendered = render_report(&report);
         println!("description: {}", inst.description);
         print!("{rendered}");
+        if report_failures && let Some(alns) = &report.alns {
+            print!("{}", alns.render_failures());
+        }
         rows.push(rendered);
     }
 

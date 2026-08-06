@@ -1061,9 +1061,10 @@ impl<'a> SearchEngine<'a> {
     /// The repair pool: exact skill allocator (M8), devotion layout search
     /// (M10), the gear beam, set completion, the attribute allocator,
     /// constraint-first resistance completion, the DPS-biased reconstruction
-    /// (the review's repair list), and the M6 energy / M-A button-burden
-    /// repairs.
-    pub const REPAIR_OPERATORS: [&'static str; 9] = [
+    /// (the review's repair list), the M6 energy / M-A button-burden
+    /// repairs, and M14's joint attrs+gear oracle repair (the demonstrated
+    /// requirements-class bottleneck: R8's joint move).
+    pub const REPAIR_OPERATORS: [&'static str; 10] = [
         "constraint_first",
         "set_completion",
         "skills_exact",
@@ -1073,6 +1074,7 @@ impl<'a> SearchEngine<'a> {
         "attributes",
         "energy",
         "button_burden",
+        "attrs_gear_joint",
     ];
 
     /// Safety cap on ALNS iterations per restart (the wall-clock deadline
@@ -1148,6 +1150,11 @@ impl<'a> SearchEngine<'a> {
             {
                 let di = ctl.choose_destroy();
                 let ri = ctl.choose_repair();
+                // M14: the requirements-trap measurement (the per-class
+                // failure table): whether the incumbent holds a joint
+                // attrs+gear deadlock when the pair starts, and whether the
+                // pair's candidate is still trapped afterwards.
+                let trapped = self.requirements_trap(&incumbent, &pools);
                 let mut cand = incumbent.clone();
                 let d_start = Instant::now();
                 let d_evals0 = evals;
@@ -1165,6 +1172,7 @@ impl<'a> SearchEngine<'a> {
                 self.apply_repair(&mut cand, ri, &pools, items, &mut evals, deadline);
                 let r_evals = evals - r_evals0;
                 let r_runtime = r_start.elapsed();
+                let still = self.requirements_trap(&cand, &pools);
                 self.spend_remaining(&mut cand);
                 let out = self.eval(&cand);
                 let f = self.fitness(&out);
@@ -1180,7 +1188,9 @@ impl<'a> SearchEngine<'a> {
                 } else {
                     crate::alns::Outcome::Accepted
                 };
-                ctl.record(di, ri, outcome, d_evals, r_evals, d_runtime, r_runtime);
+                ctl.record(
+                    di, ri, outcome, d_evals, r_evals, d_runtime, r_runtime, trapped, still,
+                );
                 ctl.iteration();
                 if accepted {
                     incumbent = cand;
@@ -1393,7 +1403,8 @@ impl<'a> SearchEngine<'a> {
             5 => self.gear_beam(build, pools, evals, deadline),
             6 => self.attributes_exact(build, evals, deadline),
             7 => self.repair_energy(build, evals, deadline),
-            _ => self.repair_button_burden(build, evals, deadline),
+            8 => self.repair_button_burden(build, evals, deadline),
+            _ => self.repair_attrs_gear_joint(build, pools, evals, deadline),
         }
     }
 
@@ -1877,6 +1888,55 @@ impl<'a> SearchEngine<'a> {
                 .or_insert(1);
         }
         self.repair_skills_refine(build, evals, deadline);
+    }
+
+    /// M14: the joint attrs+gear oracle repair (the demonstrated
+    /// requirements-class bottleneck). Consults
+    /// [`crate::oracle::JointAttrGearOracle`]: when a candidate-pool item's
+    /// requirements are unmet at the build's attributes, the oracle jointly
+    /// enumerates attribute distributions x the affected slots' candidates
+    /// (the gear beam's prefiltered pool plus every requirement-bearing item
+    /// the prefilter dropped) and applies the exact-rank winner. The oracle
+    /// result is a candidate — the loop's exact evaluation and SA acceptance
+    /// decide; the oracle itself never ranks against the incumbent.
+    fn repair_attrs_gear_joint(
+        &mut self,
+        build: &mut Build,
+        pools: &Pools,
+        evals: &mut u64,
+        deadline: Instant,
+    ) {
+        if Instant::now() >= deadline {
+            return;
+        }
+        let prefiltered: Vec<Vec<u32>> = pools
+            .items
+            .iter()
+            .map(|pool| slot_candidates(self, self.ev.items, pool))
+            .collect();
+        let oracle = crate::oracle::JointAttrGearOracle::new(
+            &self.ev,
+            &self.cfg.constraints,
+            self.cfg.objective.clone(),
+            self.cfg.baseline,
+            self.target(),
+            self.cfg.level,
+            self.cfg.attribute_budget,
+        );
+        oracle.repair(build, pools, &prefiltered, evals, deadline);
+    }
+
+    /// M14: whether a requirements trap holds: some candidate-pool item
+    /// cannot be equipped at the build's current attributes while some
+    /// distribution could (the R8 deadlock). Feeds the per-repair-class
+    /// failure measurement and the oracle's trigger.
+    fn requirements_trap(&self, build: &Build, pools: &Pools) -> bool {
+        let budget = self
+            .cfg
+            .attribute_budget
+            .unwrap_or_else(|| charsheet::attribute_points_total(self.cfg.level));
+        !crate::oracle::requirement_trap_items(&self.ev, self.cfg.level, budget, build, pools)
+            .is_empty()
     }
 
     /// One restart's coordinate passes: three iterations of skills ->

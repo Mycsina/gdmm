@@ -18,6 +18,7 @@ pub mod ensemble;
 pub mod hashes;
 pub mod items;
 pub mod ledger;
+pub mod oracle;
 pub mod quality;
 pub mod rollcorpus;
 pub mod rolls;

@@ -116,7 +116,7 @@ pub struct Instance {
 
 impl Instance {
     /// The evaluator over the instance's synthetic model.
-    fn evaluator(&self) -> Evaluator<'_> {
+    pub fn evaluator(&self) -> Evaluator<'_> {
         let m = self.synthetic.as_ref().expect("synthetic instance");
         let mut ev = Evaluator {
             trees: &m.trees,
@@ -3809,7 +3809,7 @@ mod tests {
             stats.iterations,
             stats.restarts
         );
-        assert_eq!(stats.operators.len(), 6 + 9, "six destroys + nine repairs");
+        assert_eq!(stats.operators.len(), 6 + 10, "six destroys + ten repairs");
         for op in &stats.operators {
             assert!(op.uses > 0, "{} must be used (weight floor)", op.name);
             assert!(
@@ -3908,6 +3908,133 @@ mod tests {
                 "{name}: ALNS 10 s best {:.2} below the optimum {:.2}",
                 run.best_score,
                 opt.score
+            );
+        }
+    }
+
+    /// M14: the joint attrs+gear oracle must close the demonstrated R8 gap
+    /// completely — the ALNS chain reaches the exhaustive optimum, where
+    /// the beam-only repairs stalled at 0.69% (194.92 vs 196.28) on every
+    /// seed before M14.
+    #[test]
+    fn m14_oracle_closes_the_r8_joint_gap() {
+        let path = default_table_path();
+        let table = load_table(&path).expect("fixtures/bench/optima.json must exist");
+        let lib = library();
+        let r8 = lib
+            .iter()
+            .find(|i| i.name == "restricted-r8-requirements")
+            .expect("r8 instance");
+        let entry = table_entry(&table, "restricted-r8-requirements").expect("r8 table entry");
+        for seed in [0u64, 7, 42] {
+            let (run, _) = run_one(
+                r8,
+                Duration::from_secs(8),
+                seed,
+                false,
+                crate::alns::SearchMode::Alns,
+            );
+            let gap = (entry.score - run.best_score).max(0.0) / entry.score;
+            assert!(
+                gap < 1e-4,
+                "seed {seed}: R8 ALNS best {:.4} still {:.5}% below the optimum {:.4}",
+                run.best_score,
+                gap * 100.0,
+                entry.score
+            );
+        }
+    }
+
+    /// M14: every build the ALNS chain reports on R8 (the oracle-repaired
+    /// instance) passes the shared validator — the oracle result is a
+    /// candidate, and the candidate is guarded by the full validator.
+    #[test]
+    fn m14_oracle_reported_builds_pass_the_validator() {
+        let lib = library();
+        let r8 = lib
+            .iter()
+            .find(|i| i.name == "restricted-r8-requirements")
+            .expect("r8 instance");
+        let ev = r8.evaluator();
+        let rules =
+            crate::devotions::DevotionRules::new(ev.constellations, ev.affinity, ev.devotion_names);
+        let validator = crate::validation::BuildValidator::new(ev.trees, ev.items, rules);
+        let (run, builds) = run_one(
+            r8,
+            Duration::from_secs(10),
+            7,
+            false,
+            crate::alns::SearchMode::Alns,
+        );
+        assert!(run.feasible, "the R8 chain must end feasible");
+        assert!(!builds.is_empty(), "the chain must report builds");
+        for e in &builds {
+            assert!(
+                validator.is_valid(&e.build),
+                "R8 ALNS build failed validation: {:?}",
+                validator
+                    .validate(&e.build)
+                    .iter()
+                    .map(|x| x.code)
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    /// M14: the failure-table measurement — the requirements-trap counters
+    /// quantify the beam failure (the attribute/gear-beam repairs never
+    /// close the trap; only the joint oracle repair does), and the rendered
+    /// per-class table carries every class of the brief.
+    #[test]
+    fn m14_requirements_trap_failure_measurement() {
+        let lib = library();
+        let r8 = lib
+            .iter()
+            .find(|i| i.name == "restricted-r8-requirements")
+            .expect("r8 instance");
+        let (run, _) = run_one(
+            r8,
+            Duration::from_secs(8),
+            42,
+            false,
+            crate::alns::SearchMode::Alns,
+        );
+        let stats = run.alns_stats.expect("alns runs carry stats");
+        assert!(
+            stats.trap_iterations >= 1,
+            "the R8 requirements trap must be observed"
+        );
+        assert!(
+            stats.trap_closures >= 1,
+            "the oracle must close the observed trap"
+        );
+        let attrs = stats.operator("attributes").expect("attributes repair");
+        let beam = stats.operator("gear_beam").expect("gear beam repair");
+        let oracle = stats.operator("attrs_gear_joint").expect("oracle repair");
+        assert_eq!(
+            attrs.trap_closes, 0,
+            "the attribute allocator never closes the joint trap"
+        );
+        assert_eq!(
+            beam.trap_closes, 0,
+            "the gear beam never closes the joint trap"
+        );
+        assert!(
+            oracle.trap_closes >= 1,
+            "the joint oracle closes the trap it observes"
+        );
+        let rendered = stats.render_failures();
+        for class in [
+            "resistance_completion",
+            "slot_compatibility",
+            "set_counts",
+            "requirements",
+            "skill_budgets",
+            "addon_legality",
+        ] {
+            assert!(
+                rendered.contains(class),
+                "the failure table must carry the {class} class"
             );
         }
     }

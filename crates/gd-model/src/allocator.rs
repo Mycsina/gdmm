@@ -78,15 +78,16 @@ type Move = Vec<(usize, u16)>;
 
 /// Scratch buffers reused across evaluations (the per-eval base buffer is a
 /// ~60KB dense vec; the gear beam established that allocating it per call is
-/// a macOS libmalloc serialization hotspot).
-struct EvalScratch {
-    work: Vec<f32>,
-    dps_scratch: Vec<f32>,
-    fold: SkillFold,
+/// a macOS libmalloc serialization hotspot). Shared with the M14 oracle,
+/// whose per-candidate evaluations reuse the same buffers.
+pub(crate) struct EvalScratch {
+    pub(crate) work: Vec<f32>,
+    pub(crate) dps_scratch: Vec<f32>,
+    pub(crate) fold: SkillFold,
 }
 
 impl EvalScratch {
-    fn new(len: usize) -> Self {
+    pub(crate) fn new(len: usize) -> Self {
         Self {
             work: vec![0.0; len],
             dps_scratch: Vec::new(),
@@ -1227,47 +1228,16 @@ impl<'a> AttributeAllocator<'a> {
                     continue;
                 }
                 *evals += 1;
-                let r = match survival_targets(&self.objective) {
-                    Some(targets) => {
-                        let results = self.ev.score_targets_with_sets(
-                            &scratch.work,
-                            &cand,
-                            &targets,
-                            &fold.combat_stats,
-                            &mut scratch.dps_scratch,
-                        );
-                        survival_rank(
-                            &self.objective,
-                            self.constraints,
-                            results,
-                            &scratch.work,
-                            &cand,
-                            self.ev,
-                        )
-                    }
-                    None => match ensemble_targets(&self.objective) {
-                        Some(targets) => {
-                            let results = self.ev.score_targets_with_sets(
-                                &scratch.work,
-                                &cand,
-                                &targets,
-                                &fold.combat_stats,
-                                &mut scratch.dps_scratch,
-                            );
-                            ensemble_rank(&self.objective, self.constraints, results)
-                        }
-                        None => {
-                            let result = self.ev.score_target_with_sets(
-                                &scratch.work,
-                                &cand,
-                                &self.target,
-                                &fold.combat_stats,
-                                &mut scratch.dps_scratch,
-                            );
-                            rank_build(&self.objective, &self.baseline, self.constraints, &result)
-                        }
-                    },
-                };
+                let r = rank_candidate(
+                    &self.objective,
+                    self.constraints,
+                    &self.baseline,
+                    &self.target,
+                    &cand,
+                    &fold,
+                    &mut scratch,
+                    self.ev,
+                );
                 if best_rank.is_none_or(|br| r > br) {
                     best_rank = Some(r);
                     best = cand;
@@ -1275,6 +1245,59 @@ impl<'a> AttributeAllocator<'a> {
             }
         }
         best
+    }
+}
+
+/// Rank one fully evaluated candidate: the M15 ensemble / M17 survival rank
+/// when those objectives are configured, else the single-target
+/// lexicographic rank. The candidate's base must already be folded into
+/// `scratch.work` (the `score_*_with_sets` paths read it directly). Shared
+/// by the attribute allocator and the M14 joint attrs+gear oracle, so both
+/// rank identical states identically.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rank_candidate(
+    objective: &Objective,
+    constraints: &BuildConstraints,
+    baseline: &Baseline,
+    target: &TargetProfile,
+    cand: &Build,
+    fold: &SkillFold,
+    scratch: &mut EvalScratch,
+    ev: &Evaluator,
+) -> RankKey {
+    match survival_targets(objective) {
+        Some(targets) => {
+            let results = ev.score_targets_with_sets(
+                &scratch.work,
+                cand,
+                &targets,
+                &fold.combat_stats,
+                &mut scratch.dps_scratch,
+            );
+            survival_rank(objective, constraints, results, &scratch.work, cand, ev)
+        }
+        None => match ensemble_targets(objective) {
+            Some(targets) => {
+                let results = ev.score_targets_with_sets(
+                    &scratch.work,
+                    cand,
+                    &targets,
+                    &fold.combat_stats,
+                    &mut scratch.dps_scratch,
+                );
+                ensemble_rank(objective, constraints, results)
+            }
+            None => {
+                let result = ev.score_target_with_sets(
+                    &scratch.work,
+                    cand,
+                    target,
+                    &fold.combat_stats,
+                    &mut scratch.dps_scratch,
+                );
+                rank_build(objective, baseline, constraints, &result)
+            }
+        },
     }
 }
 
@@ -1380,7 +1403,7 @@ fn survival_ratio(baseline: &Baseline, result: &BuildResult) -> f32 {
 
 /// The ensemble profiles' targets when the objective carries an
 /// `EnsembleConfig` (both `Objective::Ensemble` and `Objective::Clear`).
-fn ensemble_targets(objective: &Objective) -> Option<Vec<TargetProfile>> {
+pub(crate) fn ensemble_targets(objective: &Objective) -> Option<Vec<TargetProfile>> {
     match objective {
         Objective::Ensemble(cfg) | Objective::Clear(cfg) => {
             Some(cfg.profiles.iter().map(|p| p.target).collect())
@@ -1391,7 +1414,7 @@ fn ensemble_targets(objective: &Objective) -> Option<Vec<TargetProfile>> {
 
 /// The scenario outgoing targets when the objective is survival (the leech
 /// source profiles of the M17 scenarios).
-fn survival_targets(objective: &Objective) -> Option<Vec<TargetProfile>> {
+pub(crate) fn survival_targets(objective: &Objective) -> Option<Vec<TargetProfile>> {
     match objective {
         Objective::Survival(cfg) => Some(
             cfg.scenarios

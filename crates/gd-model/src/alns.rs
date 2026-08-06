@@ -59,6 +59,12 @@ impl OperatorKind {
 /// operator improved the incumbent / set a new chain best / was accepted,
 /// plus the evaluations and wall time the operator consumed. The success
 /// rates are `improved / uses`, `new_best / uses`, `accepted / uses`.
+///
+/// M14: `trap_uses` / `trap_closes` count the pairs that ran while a
+/// requirements trap held on the incumbent (some candidate-pool item's
+/// requirements unmet at the incumbent's attributes) and the pairs that
+/// moved the incumbent out of the trap. The trap is the joint attrs+gear
+/// deadlock the M14 oracle repairs (see `crate::oracle`).
 #[derive(Debug, Clone, Copy)]
 pub struct OperatorStat {
     pub name: &'static str,
@@ -69,6 +75,8 @@ pub struct OperatorStat {
     pub accepted: u64,
     pub evals: u64,
     pub runtime: Duration,
+    pub trap_uses: u64,
+    pub trap_closes: u64,
 }
 
 impl OperatorStat {
@@ -82,6 +90,8 @@ impl OperatorStat {
             accepted: 0,
             evals: 0,
             runtime: Duration::ZERO,
+            trap_uses: 0,
+            trap_closes: 0,
         }
     }
 }
@@ -96,7 +106,8 @@ pub struct WeightSample {
 }
 
 /// The M13 measurement block, returned in `SearchOutcome.alns_stats` and
-/// aggregated by the benchmark harness across seeds/restarts.
+/// aggregated by the benchmark harness across seeds/restarts. The M14 trap
+/// counters (see `OperatorStat`) feed the per-repair-class failure table.
 #[derive(Debug, Clone)]
 pub struct AlnsStats {
     pub iterations: u64,
@@ -109,6 +120,10 @@ pub struct AlnsStats {
     pub final_destroy_weights: Vec<(&'static str, f32)>,
     /// Final repair weights.
     pub final_repair_weights: Vec<(&'static str, f32)>,
+    /// M14: iterations whose incumbent held a requirements trap.
+    pub trap_iterations: u64,
+    /// M14: trap iterations whose pair moved the incumbent out of the trap.
+    pub trap_closures: u64,
 }
 
 impl AlnsStats {
@@ -133,6 +148,8 @@ impl AlnsStats {
             weight_samples: Vec::new(),
             final_destroy_weights: Vec::new(),
             final_repair_weights: Vec::new(),
+            trap_iterations: 0,
+            trap_closures: 0,
         }
     }
 
@@ -147,6 +164,8 @@ impl AlnsStats {
         self.accepted += other.accepted;
         self.rejected += other.rejected;
         self.restarts += other.restarts;
+        self.trap_iterations += other.trap_iterations;
+        self.trap_closures += other.trap_closures;
         for (a, b) in self.operators.iter_mut().zip(other.operators.iter()) {
             debug_assert_eq!(a.name, b.name);
             a.uses += b.uses;
@@ -155,6 +174,8 @@ impl AlnsStats {
             a.accepted += b.accepted;
             a.evals += b.evals;
             a.runtime += b.runtime;
+            a.trap_uses += b.trap_uses;
+            a.trap_closes += b.trap_closes;
         }
         // Keep the sampled evolution bounded: prefer later samples (the
         // evolution "settles" toward the final weights).
@@ -179,8 +200,17 @@ impl AlnsStats {
             self.iterations, self.accepted, accepted_rate, self.rejected, self.restarts
         ));
         out.push_str(&format!(
-            "  {:<20} {:<8} {:>7} {:>9} {:>9} {:>9} {:>9} {:>9}\n",
-            "operator", "kind", "uses", "improved", "new-best", "accepted", "evals", "avg-ms"
+            "  {:<20} {:<8} {:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n",
+            "operator",
+            "kind",
+            "uses",
+            "improved",
+            "new-best",
+            "accepted",
+            "evals",
+            "avg-ms",
+            "trap-use",
+            "trap-close"
         ));
         for op in &self.operators {
             let avg_ms = if op.uses > 0 {
@@ -189,7 +219,7 @@ impl AlnsStats {
                 0.0
             };
             out.push_str(&format!(
-                "  {:<20} {:<8} {:>7} {:>9} {:>9} {:>9} {:>9} {:>9.2}\n",
+                "  {:<20} {:<8} {:>7} {:>9} {:>9} {:>9} {:>9} {:>9.2} {:>9} {:>9}\n",
                 op.name,
                 op.kind.name(),
                 op.uses,
@@ -197,7 +227,9 @@ impl AlnsStats {
                 op.new_best,
                 op.accepted,
                 op.evals,
-                avg_ms
+                avg_ms,
+                op.trap_uses,
+                op.trap_closes
             ));
         }
         let fmt_weights = |w: &[(&'static str, f32)]| {
@@ -227,7 +259,75 @@ impl AlnsStats {
         }
         out
     }
+
+    /// M14: the failure table per repair class (the brief's measurement
+    /// deliverable). Each class aggregates its serving operators' counters;
+    /// `failure-rate` is the pair-level failure share (`1 - improved/uses`)
+    /// and the trap columns count the joint attrs+gear deadlock
+    /// (`trap-uses` = pairs that ran while a requirements trap held,
+    /// `trap-closes` = pairs that moved the incumbent out of the trap).
+    pub fn render_failures(&self) -> String {
+        let mut out = String::new();
+        out.push_str(&format!(
+            "repair-class failures: {} trapped iterations, {} trap closures, {} operators\n",
+            self.trap_iterations,
+            self.trap_closures,
+            self.operators.len()
+        ));
+        out.push_str(&format!(
+            "  {:<24} {:<52} {:>7} {:>9} {:>10} {:>9} {:>9}\n",
+            "class", "operators", "uses", "improved", "failure%", "trap-use", "trap-close"
+        ));
+        for (class, ops) in REPAIR_CLASSES {
+            let mut uses = 0u64;
+            let mut improved = 0u64;
+            let mut trap_uses = 0u64;
+            let mut trap_closes = 0u64;
+            for op in &self.operators {
+                if ops.contains(&op.name) {
+                    uses += op.uses;
+                    improved += op.improved;
+                    trap_uses += op.trap_uses;
+                    trap_closes += op.trap_closes;
+                }
+            }
+            let failure = if uses > 0 {
+                (uses - improved) as f64 / uses as f64 * 100.0
+            } else {
+                0.0
+            };
+            out.push_str(&format!(
+                "  {:<24} {:<52} {:>7} {:>9} {:>9.2}% {:>9} {:>9}\n",
+                class,
+                ops.join(", "),
+                uses,
+                improved,
+                failure,
+                trap_uses,
+                trap_closes
+            ));
+        }
+        out
+    }
 }
+
+/// M14: the brief's candidate repair classes mapped to their serving ALNS
+/// repair operators (a class may be served by several operators; the
+/// `requirements` class is the one the M14 oracle joins).
+pub const REPAIR_CLASSES: [(&str, &[&str]); 9] = [
+    ("resistance_completion", &["constraint_first"]),
+    ("slot_compatibility", &["gear_beam"]),
+    ("set_counts", &["set_completion"]),
+    (
+        "requirements",
+        &["attrs_gear_joint", "attributes", "gear_beam"],
+    ),
+    ("skill_budgets", &["skills_exact", "skills_greedy"]),
+    ("addon_legality", &["constraint_first"]),
+    ("energy", &["energy"]),
+    ("button_burden", &["button_burden"]),
+    ("devotion_layout", &["devotions"]),
+];
 
 /// Per-outcome segment score: a pair that sets a new chain best scores
 /// highest, an incumbent improvement less, a mere acceptance least, and a
@@ -377,7 +477,9 @@ impl AlnsController {
     }
 
     /// Record one iteration for the destroy/repair pair: segment scores,
-    /// per-operator counters, and the chain-wide counters.
+    /// per-operator counters, and the chain-wide counters. `trapped` is
+    /// whether a requirements trap held on the incumbent when the pair
+    /// started; `still` whether it held on the pair's candidate (M14).
     #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
@@ -388,11 +490,20 @@ impl AlnsController {
         repair_evals: u64,
         destroy_runtime: Duration,
         repair_runtime: Duration,
+        trapped: bool,
+        still: bool,
     ) {
         self.stats.iterations += 1;
         match outcome {
             Outcome::Rejected => self.stats.rejected += 1,
             _ => self.stats.accepted += 1,
+        }
+        let closed = trapped && outcome != Outcome::Rejected && !still;
+        if trapped {
+            self.stats.trap_iterations += 1;
+            if closed {
+                self.stats.trap_closures += 1;
+            }
         }
         let score = match outcome {
             Outcome::NewBest => SCORE_NEW_BEST,
@@ -411,6 +522,12 @@ impl AlnsController {
             } else {
                 repair_runtime
             };
+            if trapped {
+                op.trap_uses += 1;
+                if closed {
+                    op.trap_closes += 1;
+                }
+            }
             match outcome {
                 Outcome::Rejected => {}
                 Outcome::Accepted => op.accepted += 1,

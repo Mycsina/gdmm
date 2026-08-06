@@ -5,6 +5,72 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-06 — M14: joint attrs+gear repair oracle (search-coverage change; the brief's "(b) built" path)
+
+**Measurement first (the M14 progression rule).** The failure table
+(`bench --search-mode alns --report-failures`) over the restricted library
+finds exactly ONE demonstrated repair-class bottleneck: the brief's
+`requirements` class on `restricted-r8-requirements`. Every other candidate
+class (resistance completion, slot compatibility, set counts, skill budgets,
+component/augment legality) shows zero requirements traps across the library
+and holds its optimum at 0.00% in ALNS mode (R3's 2.12% and grenado's 3.16%
+coordinate plateaus were already closed by M13's skill repairs; the M14 sweep
+re-measures them at 0.00%). R8: 2,849 trapped iterations across 12 seeds
+(the attribute allocator's DPS-tie returns the first distribution and the
+gear beam cannot equip the strength-required amulet at those attributes);
+the beam-only repairs close ZERO traps; the M13 gap 194.92 vs 196.28 (0.69%)
+persists deterministically.
+
+**Tool decision: no OR-Tools.** The brief's ref [5] itself notes integer
+constraints cannot represent the exact nonlinear DPS model, and its
+integration rule makes the oracle result a candidate that the exact evaluator
+re-scores — a linear surrogate would add approximation with zero fidelity.
+The demonstrated joint space is tiny (R8: 6 attribute distributions x 20
+candidates), so the smallest exact solver is a hand-rolled enumeration over
+the joint attrs x slot space (`gd_model::oracle::JointAttrGearOracle`): every
+candidate's own fully folded base and the evaluator's exact rank decide
+(identical to the exhaustive solver's legality), 69 exact evaluations close
+the gap, and no new dependency enters the workspace.
+
+**Oracle design.** New repair operator `attrs_gear_joint` (the ALNS repair
+pool grows from 9 to 10): when a candidate-pool item's requirements are unmet
+at the build's current attributes (the "requirements trap", measured by a
+cheap character+gear fold), enumerate the affected slots' pools (the gear
+beam's prefiltered candidates plus every requirement-bearing item the
+prefilter dropped) x attribute distributions, and apply the exact-rank winner
+when it strictly improves the state. Small attribute budgets (<= 20 points)
+enumerate the FULL distribution set (R8 exact); the level-100 budget (109
+points -> 6105 distributions) uses the requirements frontier (the minimal
+distributions satisfying each interesting item's requirements) because the
+full product is not an inner-loop cost — the exact attribute allocator then
+refines the distribution on the new gear, so the joint move is exact at the
+point of coupling. A slot swap clears the slot's affixes/addons (they belong
+to the old base item); candidates are checked against their own folded base
+with the exhaustive solver's `gear_requirements_met` rule; the oracle never
+ranks against the incumbent (the loop's exact evaluation and SA acceptance
+decide) and its reported builds pass the full validator (tested).
+
+**Measurement surface.** `AlnsStats`/`OperatorStat` gain the requirements-trap
+counters (trap iterations/closures per chain and per operator) and
+`render_failures()` prints the per-class failure table; `bench
+--report-failures` exposes it. The measurement overhead is two char+gear
+folds per ALNS iteration.
+
+**Search-coverage impact.** The ALNS chain can now reach states the
+coordinate phase order cannot: joint attrs+gear moves that are unreachable
+by any beam-only destroy+repair combination. Headline: R8 ALNS gap closes
+0.69% -> 0.00% (best 196.28 = exhaustive optimum at 1 s and 10 s, 12/12
+seeds; coordinate mode unchanged at 0.69%, as the oracle is ALNS-scoped).
+The already-solved instances hold their optima in ALNS mode; feasible-set
+semantics are unchanged (the oracle enforces the same legality the solver
+does; no constraint changes).
+
+**Open items**: the frontier mode's leftover-point placement is a 3-variant
+sample of the full simplex (bounded for the level-100 budget; the exact
+attribute allocator refines afterwards) and the trap base excludes
+skill/devotion-granted attributes (over-reports on real data only — the
+per-candidate checks are exact); both are documented in `oracle.rs`.
+
 ## 2026-08-06 — M18: Pareto archive + user-facing presets (output/objective surface change)
 
 **The scalar-objective surface is replaced by an epsilon-dominance Pareto
