@@ -38,25 +38,64 @@ contribution has a record, engine, or state-dependent explanation.
    results. Row per mechanic: supported / partial / unsupported; column:
    source (data rule / unit test / in-game capture / none). Skeleton
    buildable today; campaign fills the capture column.
-5. **v11 save crack** (FIRST — owner locked): the level-100 Sorcerer's save
-   is v11-layout and import-save rejects it; every fresh capture will be
-   v11. Crack the v11 inventory block (item encoding per slot, affix/addon
-   attachments, seeds) so `gdmm import-save` handles v11 saves. This is a
-   standalone sub-task runnable in parallel with the other M21a tooling.
-   **Graduated success criteria** (byte-exactness is NOT a prerequisite —
-   it only makes sense if unknown fields, padding, checksums, record
-   ordering, scrambling state, and version metadata are fully preserved):
-   1. **Parse success**: all v11 equipped + inventory items decode.
+5. **Save-format delta work (was "v11 crack")** (FIRST — owner locked): the
+   level-100 Sorcerer's save does not import; every fresh capture will be
+   current-format. The "v11" label is our internal term and MUST NOT be
+   assumed to mean archive version 11 or inventory-block version 11 — the
+   public GDCX reference (Grim Dawn 1.2.1.6) documents archive version 8,
+   inventory as block kind 3 version 4, stash as kind 4 version 6, and a
+   version-11 block that is kind 16 (play summary). This is a
+   **version-delta investigation, not blind reverse engineering**:
+
+   1. **Audit the public references first** (before writing any parser):
+      - **GDCX** (codeberg.org/alex-ilchukov/gdcx, MIT, Go, decode+encode):
+        the strongest source — magic `GDCX`, archive header/versioning,
+        decryption state, primitive serialization, numbered blocks,
+        inventory/equipment/weapon-sets/stash, item (base/prefix/suffix/
+        crafting bonus/illusion/seeds/component/augment/relic bonus/
+        amount). Treat as a REFERENCE implementation, not a runtime
+        dependency. If `go` is available, run it as an external oracle
+        (decode → encode → compare; cross-check against gdmm's parser);
+        if not, read the Go source as executable documentation.
+      - **gd-edit** (Odie's editor, `gdc_reader.clj` Clojure DSL): second,
+        older cross-check for field ordering, block framing, historical
+        versions, unknown-field handling, decryption — two independently
+        written parsers agreeing is strong evidence.
+      - **Public decryption tools** (v1.1.9.1-era): validate the
+        encryption stream and block framing only; too old for the current
+        inventory structure.
+   2. **Version/block dump**: before any change, print per save: archive
+      version; per-block kind + block version; declared block size; start
+      offset; end offset; decryption state before/after. Classify each
+      bottle save by (archive version, block kinds+versions). Determine
+      precisely what "our v11" actually is.
+   3. **Verify gdmm's decryption stream** against the public
+      implementations (seed → state → translation table).
+   4. **Run GDCX against the v4 corpus AND the current-format corpus**;
+      locate the FIRST structural divergence byte in current saves.
+   5. **Port the known inventory/item schema** into explicit VERSIONED
+      readers (archive v8: block kinds 1-17 with their versions, per
+      GDCX); reverse-engineer ONLY the newly inserted/removed/reordered
+      fields between the documented 1.2.1.6 format and the current
+      format.
+   6. **Preserve unknown bytes and block tails losslessly** (never guess
+      their meaning; keep them on write).
+   **Graduated success criteria** (byte-exactness is NOT a prerequisite):
+   1. **Parse success**: current saves decode at the block level; equipped
+      + inventory items parse.
    2. **Semantic success**: items, affixes, components, augments, seeds
       round-trip semantically.
    3. **Non-destructive patch success**: modifying one known item preserves
       all unrelated bytes/fields.
    4. **Byte-exact success**: untouched parse-and-write reproduces the
-      original file.
+      original file (only meaningful if unknown fields, padding,
+      checksums, record ordering, scrambling state, version metadata are
+      fully understood).
    The agent is useful at levels 1-2. ALSO: preserve a corpus of original
-   v11 save files and decoded summaries (results/v11-corpus/) so a
-   plausible-but-wrong parser cannot silently pass against its own
-   serializer (decode summaries are reviewed independently of the codec).
+   current-format save files and decoded summaries (results/v11-corpus/)
+   so a plausible-but-wrong parser cannot silently pass against its own
+   serializer; cross-validate summaries against GDCX's decode where
+   possible.
 
 ## Scope (Track B — owner provides)
 
