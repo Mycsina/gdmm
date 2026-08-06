@@ -318,6 +318,14 @@ impl Archive {
         self.rebuild_index();
     }
 
+    /// Remove the entry at `idx` and return it (the shared archive's
+    /// eviction path: the caller retains the entry in the evicted history).
+    pub fn remove_entry(&mut self, idx: usize) -> ArchiveEntry {
+        let entry = self.entries.remove(idx);
+        self.rebuild_index();
+        entry
+    }
+
     /// True iff `new` beats the current cell representative on the primary
     /// dimension (deterministic: max dps, tie: lower canonical hash).
     fn better_representative(
