@@ -96,6 +96,57 @@ final tooltip maximum             ...
    ledger decomposition must be extended. A difference that survives with
    no explanation is a bug report, not a fudge.
 
+## Tooling additions (M21a Track A — `compare-capture`, `capture-rolls`, `mechanics-matrix`)
+
+The tooling accepts ONLY the `gdmm-capture-set-v1` schema; any other schema
+version is rejected with a clear error. All validation is fail-closed:
+unsupplied fields render **pending** and are never inferred.
+
+**Added optional manifest fields** (the template above stays valid):
+
+- `main_skill` (top level): the record path or name fragment of the skill
+  the tooltip comparison targets. `compare-capture` requires it to run the
+  ledger and errors without it.
+- `game_derived` (per state, optional object): the owner's recorded game
+  values keyed by term key (below). A missing key renders "pending".
+  Values must be numbers. A key that matches neither a term nor a ledger
+  line is reported as an error (typo, or a term the skill does not have).
+
+**Term keys** (the stable identities `game_derived` keys into; `{type}` is
+the lowercase display name: `physical`, `fire`, `lightning`, ...):
+
+| key | model value |
+|---|---|
+| `raw_skill_damage.{type}` | the skill + tree modifiers' own flat damage at the effective level (average) |
+| `flat_modifier_pool.{type}` | item skill modifiers + global (non-weapon) flat damage |
+| `converted_{src}_to_{type}` | flat damage converted into the type (one row per nonzero source) |
+| `pct_pool.{type}` | the effective % damage pool (offensive{Type}Modifier + elemental + global + skill-side terms) |
+| `total_damage_multiplier` | offensiveDamageMultModifier + offensiveTotalDamageModifier |
+| `final_tooltip_min.{type}` / `final_tooltip_max.{type}` | the tooltip's displayed per-hit range (post-% pool, pre-resist/pre-crit) |
+
+Every ledger line is appended as a row too ("+ any ledger terms"). The
+model's final-tooltip min/max are the pipeline's min/max sides carried
+through conversions and the % pool; in the unclamped case they average
+exactly to the ledger's per-type hit.
+
+**Save-derived life/energy are BASE inputs, not final-sheet truth.** The
+save's block-2 health/energy are the naked (pre-gear) quantities (energy =
+250 + 2×(spirit−50) exactly; health's formula is still open — the naked
+captures arbitrate). `compare-capture` prints them labeled "BASE, pre-gear".
+
+**Roll observations** (`rolls_observed`): each entry needs `item`, `slot`
+(friendly: `neck`, `ring 1`, `main hand`, ...), `stat` (`fire_damage`,
+`fire_percent`, or the exact data field name such as
+`characterDefensiveAbility`), `nominal`, `min`, `max`, and `observed`.
+`observed` and `nominal` must lie inside `[min, max]`. `capture-rolls`
+attaches each observation to the corpus triple it uniquely describes (same
+canonical slot/stat, range within half a unit of the data range); unmatched
+or ambiguous observations fail the run — nothing is dropped silently.
+With >= 100 observed rolls the four-question analysis (uniformity via KS,
+quantization, same-item cross-stat correlation, seed-dependence) runs and
+writes the verdict document; below that the run reports
+"insufficient — need N more" and makes no inference.
+
 ## Acceptance (M21a)
 
 - A capture bundle exists: manifest + saves + screenshots, fingerprint-valid.

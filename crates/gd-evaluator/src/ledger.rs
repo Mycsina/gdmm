@@ -1619,6 +1619,155 @@ pub fn verify_against_evaluator(
     }
 }
 
+/// The capture-comparison extraction over a build's main skill: the
+/// protocol's per-term table (docs/capture-protocol.md) plus the full
+/// ledger it derives from. The ledger must reconcile with the evaluator
+/// exactly; any residual is an error, never a fudge factor.
+///
+/// Term keys (stable identities the manifest's `game_derived` map keys
+/// into; the game side is filled by the CLI from the manifest, never
+/// inferred):
+/// - `raw_skill_damage.{type}` — the skill + tree modifiers' own flat
+///   damage at the effective level;
+/// - `flat_modifier_pool.{type}` — item skill modifiers + global (non
+///   weapon) flat damage;
+/// - `converted_{src}_to_{type}` — flat damage converted into the type;
+/// - `pct_pool.{type}` — the effective % damage pool of the type
+///   (offensive{Type}Modifier + elemental + global + skill-side terms);
+/// - `total_damage_multiplier` — offensiveDamageMultModifier +
+///   offensiveTotalDamageModifier;
+/// - `final_tooltip_min.{type}` / `final_tooltip_max.{type}` — the
+///   tooltip's displayed per-hit range (post-% pool, pre-resist/pre-crit).
+#[derive(Debug, Clone)]
+pub struct CaptureTerms {
+    /// The fixed protocol terms.
+    pub terms: Vec<CaptureTerm>,
+    /// Every ledger line (the "+ any ledger terms" rows of the table).
+    pub ledger: DamageLedger,
+    /// Ledger dps minus evaluator dps (zero by contract).
+    pub dps_residual: f32,
+}
+
+/// One row of the capture-comparison table: canonical key, display label,
+/// and the model's value.
+#[derive(Debug, Clone)]
+pub struct CaptureTerm {
+    pub key: String,
+    pub label: String,
+    pub model: f32,
+}
+
+/// Extract the compare-capture terms of a build's main skill. Runs the
+/// ledger's own verification first, so a nonzero residual fails the
+/// extraction before any term is reported.
+pub fn capture_terms(
+    ev: &Evaluator,
+    build: &Build,
+    skill_path: &str,
+    target: &TargetProfile,
+    cfg: &CharConfig,
+) -> Result<CaptureTerms, String> {
+    verify_against_evaluator(ev, build, skill_path, target, &[], true, cfg)?;
+    let ledger = build_ledger(ev, build, skill_path, target, &[], true, cfg)?;
+    let result = ev.evaluate_target(build, Some(skill_path), target, cfg);
+
+    // The final-tooltip min/max rows need the pipeline's min/max sides,
+    // which only the HitResult carries.
+    let skill = ev
+        .find_skill(skill_path)
+        .ok_or_else(|| format!("main skill {skill_path} not indexed"))?;
+    let mut scratch = Vec::new();
+    let (folded, folded_combat) = crate::build::fold_build_base(ev, build, cfg);
+    let inputs = ev.collect_skill_inputs(&folded, build, skill, &folded_combat, &mut scratch);
+    let base = scratch.as_slice();
+    let gear_convs = ev.gear_conversions(build, true);
+    let hr = ev.compute_hit(base, &inputs, &gear_convs, build, inputs.level, skill);
+
+    let type_key = |t: u8| gd_model::capture::type_key(t);
+    let type_name = |t: u8| damage::type_name(t);
+    let sum_lines = |prefix: &str| -> f32 {
+        ledger
+            .lines
+            .iter()
+            .filter(|l| l.key.starts_with(prefix))
+            .map(|l| l.value)
+            .sum()
+    };
+    let has_content = |t: u8| {
+        // A type is in the table when the skill deals any of it: flat
+        // damage, converted-in damage, or a nonzero final range. A % pool
+        // on a type with no damage at all contributes nothing to the
+        // tooltip and renders no rows.
+        hr.hit[t as usize] != 0.0
+            || ledger.lines.iter().any(|l| {
+                l.dmg_type == t && matches!(l.stage, "base" | "conv") && l.value.abs() > 1e-4
+            })
+    };
+    let clean = |v: f32| if v == 0.0 { 0.0 } else { v };
+
+    let mut terms: Vec<CaptureTerm> = Vec::new();
+    let active: Vec<u8> = (0..N_TYPES as u8).filter(|&t| has_content(t)).collect();
+    if active.is_empty() {
+        return Err(format!(
+            "main skill {skill_path} has no damage terms; nothing to compare"
+        ));
+    }
+    for &t in &active {
+        let tk = type_key(t);
+        let tn = type_name(t);
+        terms.push(CaptureTerm {
+            key: format!("raw_skill_damage.{tk}"),
+            label: format!("raw skill damage ({tn})"),
+            model: clean(sum_lines(&format!("base:{t}:skill:"))),
+        });
+        terms.push(CaptureTerm {
+            key: format!("flat_modifier_pool.{tk}"),
+            label: format!("flat modifier pool ({tn})"),
+            model: clean(
+                sum_lines(&format!("base:{t}:itemmod:")) + sum_lines(&format!("base:{t}:global:")),
+            ),
+        });
+        for src in 0..N_TYPES as u8 {
+            let v = sum_lines(&format!("conv:{src}:{t}:"));
+            if v.abs() > 1e-4 {
+                terms.push(CaptureTerm {
+                    key: format!("converted_{}_to_{}", type_key(src), tk),
+                    label: format!("converted {} -> {tn}", type_name(src)),
+                    model: clean(v),
+                });
+            }
+        }
+        terms.push(CaptureTerm {
+            key: format!("pct_pool.{tk}"),
+            label: format!("{tn} percentage pool"),
+            model: clean(sum_lines(&format!("pct:{t}:"))),
+        });
+        terms.push(CaptureTerm {
+            key: format!("final_tooltip_min.{tk}"),
+            label: format!("final tooltip minimum ({tn})"),
+            model: clean(hr.hit_min[t as usize]),
+        });
+        terms.push(CaptureTerm {
+            key: format!("final_tooltip_max.{tk}"),
+            label: format!("final tooltip maximum ({tn})"),
+            model: clean(hr.hit_max[t as usize]),
+        });
+    }
+    terms.push(CaptureTerm {
+        key: "total_damage_multiplier".to_string(),
+        label:
+            "total-damage multiplier (offensiveDamageMultModifier + offensiveTotalDamageModifier)"
+                .to_string(),
+        model: clean(hr.global_pct),
+    });
+    let dps_residual = ledger.dps - result.dps;
+    Ok(CaptureTerms {
+        terms,
+        ledger,
+        dps_residual,
+    })
+}
+
 /// Align two ledgers by line key.
 #[derive(Debug, Clone, Default)]
 pub struct LedgerDiff {
@@ -2022,6 +2171,81 @@ mod tests {
         for line in &ledger.lines {
             assert!(!line.source.is_empty(), "every line has a source chain");
         }
+    }
+
+    /// M21a: the capture-comparison table on the M3 conversion fixture —
+    /// the protocol terms (raw skill damage, flat pool, converted,
+    /// % pool, total-damage multiplier, final tooltip min/max) carry the
+    /// model's values, the min/max sides average to the pipeline hit, and
+    /// the ledger reconciles with the evaluator.
+    #[test]
+    fn capture_terms_extract_the_protocol_table_and_minmax_reconcile() {
+        let (vocab, trees, items, build) = fixture();
+        let cfg = CharConfig::default();
+        let ev = evaluator(&trees, &vocab, &items);
+        let ct = capture_terms(&ev, &build, "records/skills/main.dbr", &target0(), &cfg)
+            .expect("capture terms");
+        assert!(ct.dps_residual.abs() < 1e-3, "residual {}", ct.dps_residual);
+        let get = |key: &str| {
+            ct.terms
+                .iter()
+                .find(|t| t.key == key)
+                .map(|t| t.model)
+                .unwrap_or_else(|| panic!("missing term {key}"))
+        };
+        assert_eq!(get("raw_skill_damage.physical"), 100.0);
+        assert_eq!(get("flat_modifier_pool.fire"), 50.0);
+        assert_eq!(get("converted_physical_to_fire"), 100.0);
+        assert_eq!(get("pct_pool.fire"), 300.0);
+        assert_eq!(get("pct_pool.physical"), 100.0);
+        assert_eq!(get("final_tooltip_min.fire"), 600.0);
+        assert_eq!(get("final_tooltip_max.fire"), 600.0);
+        assert_eq!(get("total_damage_multiplier"), 0.0);
+        assert_eq!(get("final_tooltip_min.physical"), 0.0);
+        assert_eq!(get("final_tooltip_max.physical"), 0.0);
+
+        // The min/max sides average to the ledger's per-type hit exactly
+        // (single-value flat on both sides: min == max here).
+        let hit_fire = ct
+            .ledger
+            .lines
+            .iter()
+            .find(|l| l.key == format!("hit:{}", damage::FIRE))
+            .expect("hit line")
+            .value;
+        let avg = (get("final_tooltip_min.fire") + get("final_tooltip_max.fire")) / 2.0;
+        assert!((avg - hit_fire).abs() < 1e-3, "avg {avg} vs hit {hit_fire}");
+
+        // A type with no damage terms at all is not in the table.
+        assert!(!ct.terms.iter().any(|t| t.key.ends_with(".poison")));
+        assert!(
+            ct.terms
+                .iter()
+                .all(|t| !t.label.is_empty() && !t.key.is_empty())
+        );
+    }
+
+    /// M21a: capture_terms refuses a skill with no damage terms (a pure
+    /// utility skill cannot produce a tooltip comparison).
+    #[test]
+    fn capture_terms_rejects_damageless_skills() {
+        let (mut vocab, trees, items, build) = fixture();
+        let cfg = CharConfig::default();
+        let life = vocab.intern("characterLife");
+        let mut dud = make_skill("records/skills/dud.dbr", vec![vec![(life, 10.0)]]);
+        dud.type_name = "Skill_Passive".to_string();
+        let mut trees = trees;
+        trees[0].skills.push(dud);
+        let ev = evaluator(&trees, &vocab, &items);
+        let mut b = build;
+        b.skills.points.clear();
+        b.gear.items.clear();
+        b.skills
+            .points
+            .insert("records/skills/dud.dbr".to_string(), 1);
+        let err = capture_terms(&ev, &b, "records/skills/dud.dbr", &target0(), &cfg)
+            .expect_err("no damage terms");
+        assert!(err.contains("no damage terms"), "{err}");
     }
 
     /// M12 provenance: every folded stat's sources sum to its value in the

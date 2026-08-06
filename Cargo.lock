@@ -241,6 +241,7 @@ dependencies = [
  "bincode",
  "gd-data",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

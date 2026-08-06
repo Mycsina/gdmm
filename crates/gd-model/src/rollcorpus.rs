@@ -453,6 +453,214 @@ pub fn jitter_census(
         .collect()
 }
 
+// ---- the four-question roll analysis (M21a) ----
+
+/// Pearson correlation over two samples; `None` when either sample has
+/// zero variance or fewer than two points.
+pub fn pearson(x: &[f64], y: &[f64]) -> Option<f64> {
+    let n = x.len().min(y.len());
+    if n < 2 {
+        return None;
+    }
+    let mx = x.iter().take(n).sum::<f64>() / n as f64;
+    let my = y.iter().take(n).sum::<f64>() / n as f64;
+    let (mut sxy, mut sxx, mut syy) = (0.0, 0.0, 0.0);
+    for i in 0..n {
+        let dx = x[i] - mx;
+        let dy = y[i] - my;
+        sxy += dx * dy;
+        sxx += dx * dx;
+        syy += dy * dy;
+    }
+    if sxx == 0.0 || syy == 0.0 {
+        return None;
+    }
+    Some(sxy / (sxx * syy).sqrt())
+}
+
+/// Rank a sample with average ranks for ties (Spearman's rank transform).
+fn ranks(vals: &[f64]) -> Vec<f64> {
+    let mut order: Vec<usize> = (0..vals.len()).collect();
+    order.sort_by(|&a, &b| vals[a].total_cmp(&vals[b]));
+    let mut out = vec![0.0; vals.len()];
+    let mut i = 0;
+    while i < order.len() {
+        let mut j = i + 1;
+        while j < order.len() && vals[order[j]] == vals[order[i]] {
+            j += 1;
+        }
+        let avg = (i + 1 + j) as f64 / 2.0; // mean of ranks i+1 ..= j
+        for &k in &order[i..j] {
+            out[k] = avg;
+        }
+        i = j;
+    }
+    out
+}
+
+/// Spearman rank correlation between two samples; `None` when either sample
+/// has constant values (all ranks tied) or fewer than two points.
+pub fn spearman(x: &[f64], y: &[f64]) -> Option<f64> {
+    let n = x.len().min(y.len());
+    if n < 2 {
+        return None;
+    }
+    let (rx, ry) = (ranks(&x[..n]), ranks(&y[..n]));
+    if rx.iter().all(|r| *r == rx[0]) || ry.iter().all(|r| *r == ry[0]) {
+        return None;
+    }
+    pearson(&rx, &ry)
+}
+
+/// The M21a four-question analysis over observed rolls: uniformity within
+/// the data range (KS), quantization to a discrete grid, same-item
+/// cross-stat correlation (independent vs sequential draws), and
+/// seed-dependence. Every statistic is computed only from triples with an
+/// observed roll; with too few observations the caller reports
+/// insufficiency instead of quoting these numbers.
+#[derive(Debug, Clone, Default)]
+pub struct RollAnalysis {
+    /// Observed rolls analyzed.
+    pub n: usize,
+    /// Two-sided KS statistic + asymptotic p-value against uniform(0,1)
+    /// over observed positions.
+    pub ks_uniform: Option<(f64, f64)>,
+    /// Number of distinct positions (after 1e-6 rounding).
+    pub distinct_positions: usize,
+    /// True when fewer than half of the positions are distinct: the rolls
+    /// land on a discrete grid, not a continuum.
+    pub quantized: bool,
+    /// Typical grid step between consecutive distinct positions (median of
+    /// the sorted unique gaps), when quantized.
+    pub quantized_step: Option<f64>,
+    /// Number of same-item stat pairs with >= 5 item instances.
+    pub cross_stat_pairs: usize,
+    /// Mean Pearson r of same-item cross-stat position pairs.
+    pub cross_stat_mean_r: Option<f64>,
+    /// Mean absolute Pearson r of those pairs.
+    pub cross_stat_mean_abs_r: Option<f64>,
+    /// Spearman(seed, position) over all observed triples.
+    pub seed_spearman: Option<f64>,
+    /// Spearman(seed, position) per family, for families with >= 20
+    /// observed triples.
+    pub seed_family_spearman: Vec<(StatFamily, f64)>,
+}
+
+/// Minimum observations for the four-question analysis (the M21a brief:
+/// with fewer than this, report "insufficient — need N more", no
+/// inference).
+pub const ROLL_ANALYSIS_MIN: usize = 100;
+
+/// Minimum per-family count for a per-family seed statistic.
+const FAMILY_MIN: usize = 20;
+
+/// Minimum item-instance count for a same-item stat pair correlation.
+const PAIR_MIN: usize = 5;
+
+/// The stat identity used for cross-stat pairing: the canonical capture key
+/// when the field is a damage field, else the field name lowercased.
+fn stat_key(t: &CorpusTriple) -> String {
+    crate::capture::canonical_stat(&t.stat).unwrap_or_else(|| t.stat.to_ascii_lowercase())
+}
+
+/// Run the four-question analysis. Statistic fields are `None`/empty when
+/// the data cannot support them (e.g. all seeds equal, no co-occurring
+/// stat pairs); `n` reports exactly how many observed rolls were used.
+pub fn analyze_rolls(triples: &[CorpusTriple]) -> RollAnalysis {
+    let observed: Vec<&CorpusTriple> = triples.iter().filter(|t| t.roll.is_some()).collect();
+    let n = observed.len();
+    let mut out = RollAnalysis {
+        n,
+        ..Default::default()
+    };
+    if n == 0 {
+        return out;
+    }
+
+    // 1. Uniformity: KS against uniform(0,1) over positions.
+    let positions: Vec<f64> = observed.iter().filter_map(|t| t.position()).collect();
+    out.ks_uniform = ks_uniform(&positions);
+
+    // 2. Quantization: distinct positions vs the observation count.
+    let mut uniq: Vec<f64> = positions.clone();
+    uniq.sort_by(f64::total_cmp);
+    uniq.dedup_by(|a, b| (*a - *b).abs() <= 1e-6);
+    out.distinct_positions = uniq.len();
+    out.quantized = uniq.len() * 2 < n;
+    if out.quantized && uniq.len() > 1 {
+        let mut gaps: Vec<f64> = uniq.windows(2).map(|w| w[1] - w[0]).collect();
+        gaps.sort_by(f64::total_cmp);
+        out.quantized_step = Some(gaps[gaps.len() / 2]);
+    }
+
+    // 3. Same-item cross-stat correlation: for stat pairs co-occurring on
+    //    >= PAIR_MIN item instances, Pearson over the items' positions.
+    let mut items: BTreeMap<(String, String, u32), Vec<&CorpusTriple>> = BTreeMap::new();
+    for t in &observed {
+        items
+            .entry((t.save_label.clone(), t.slot.clone(), t.seed))
+            .or_default()
+            .push(t);
+    }
+    let mut pairs: HashMap<(String, String), Vec<(f64, f64)>> = HashMap::new();
+    for group in items.values() {
+        let stats: Vec<(String, f64)> = group
+            .iter()
+            .filter_map(|t| Some((stat_key(t), t.position()?)))
+            .collect();
+        for i in 0..stats.len() {
+            for j in (i + 1)..stats.len() {
+                let (a, pa) = &stats[i];
+                let (b, pb) = &stats[j];
+                if a == b {
+                    continue;
+                }
+                let key = if a < b {
+                    (a.clone(), b.clone())
+                } else {
+                    (b.clone(), a.clone())
+                };
+                pairs.entry(key).or_default().push((*pa, *pb));
+            }
+        }
+    }
+    let mut rs: Vec<f64> = Vec::new();
+    for xy in pairs.values() {
+        if xy.len() < PAIR_MIN {
+            continue;
+        }
+        let (xs, ys): (Vec<f64>, Vec<f64>) = xy.iter().copied().unzip();
+        if let Some(r) = pearson(&xs, &ys) {
+            rs.push(r);
+        }
+    }
+    out.cross_stat_pairs = rs.len();
+    if !rs.is_empty() {
+        out.cross_stat_mean_r = Some(rs.iter().sum::<f64>() / rs.len() as f64);
+        out.cross_stat_mean_abs_r = Some(rs.iter().map(|r| r.abs()).sum::<f64>() / rs.len() as f64);
+    }
+
+    // 4. Seed-dependence: Spearman(seed, position) overall and per family
+    //    (>= FAMILY_MIN observations).
+    let seeds: Vec<f64> = observed.iter().map(|t| f64::from(t.seed)).collect();
+    out.seed_spearman = spearman(&seeds, &positions);
+    let mut by_family: BTreeMap<StatFamily, (Vec<f64>, Vec<f64>)> = BTreeMap::new();
+    for (i, t) in observed.iter().enumerate() {
+        if let Some(p) = t.position() {
+            by_family.entry(t.family).or_default().0.push(seeds[i]);
+            by_family.entry(t.family).or_default().1.push(p);
+        }
+    }
+    for (family, (fs, ps)) in by_family {
+        if fs.len() >= FAMILY_MIN
+            && let Some(r) = spearman(&fs, &ps)
+        {
+            out.seed_family_spearman.push((family, r));
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -755,6 +963,139 @@ mod tests {
             vec![(20.0, 2), (33.0, 1)],
             "jitter 0 records are excluded"
         );
+    }
+
+    fn observed_triple(save: &str, slot: &str, seed: u32, stat: &str, roll: f32) -> CorpusTriple {
+        CorpusTriple {
+            save_label: save.to_string(),
+            slot: slot.to_string(),
+            base: "records/items/gear/x.dbr".to_string(),
+            prefix: String::new(),
+            suffix: String::new(),
+            seed,
+            component_seed: 0,
+            augment_seed: 0,
+            source: StatSource::Prefix,
+            stat: stat.to_string(),
+            family: StatFamily::classify(stat),
+            nominal: 10.0,
+            min: 5.0,
+            max: 15.0,
+            jitter_pct: 50.0,
+            roll: Some(roll),
+            data_fingerprint: "f".repeat(64),
+            game_version: "test".to_string(),
+        }
+    }
+
+    #[test]
+    fn spearman_matches_hand_computed_monotone_and_random_cases() {
+        // Perfectly monotone: r = 1.
+        let x: Vec<f64> = (1..=10).map(|i| i as f64).collect();
+        let y: Vec<f64> = x.iter().map(|v| v * 2.0 + 7.0).collect();
+        assert!((spearman(&x, &y).unwrap() - 1.0).abs() < 1e-9);
+
+        // Perfectly anti-monotone: r = -1.
+        let y2: Vec<f64> = x.iter().rev().copied().collect();
+        assert!((spearman(&x, &y2).unwrap() + 1.0).abs() < 1e-9);
+
+        // Ties get average ranks; constant samples yield None.
+        let ties = vec![1.0, 1.0, 2.0, 2.0, 3.0, 3.0];
+        assert!(spearman(&ties, &x).is_some());
+        assert!(spearman(&[1.0; 5], &x).is_none());
+        assert!(spearman(&x, &[1.0; 5]).is_none());
+        assert!(spearman(&[], &[]).is_none());
+    }
+
+    #[test]
+    fn analysis_reports_uniformity_quantization_and_seed_behavior() {
+        // 120 observed rolls: uniformly spread positions, quantized to a
+        // 0.1 grid, seeds uncorrelated with position, two co-occurring
+        // stats per item with an identical (correlated) pattern.
+        let mut triples = Vec::new();
+        for i in 0..60 {
+            let pos = ((i % 10) as f64 + 0.5) / 10.0; // 0.05, 0.15, ... 0.95 grid
+            let roll = 5.0 + pos * 10.0;
+            let seed = i as u32; // deliberately NOT correlated with pos
+            triples.push(observed_triple(
+                "S",
+                "Amulet",
+                seed,
+                "offensiveFire",
+                roll as f32,
+            ));
+            triples.push(observed_triple(
+                "S",
+                "Amulet",
+                seed,
+                "offensiveLightning",
+                roll as f32,
+            ));
+        }
+        let a = analyze_rolls(&triples);
+        assert_eq!(a.n, 120);
+        let (d, p) = a.ks_uniform.unwrap();
+        assert!(d < 0.15, "uniform positions D = {d}");
+        assert!(p > 0.05, "uniform p = {p}");
+        assert!(a.quantized, "0.1 grid is a quantization");
+        assert!((a.quantized_step.unwrap() - 0.1).abs() < 1e-6);
+        // Same-item cross-stat correlation: the two stats move together
+        // exactly (identical rolls), so mean |r| = 1.
+        assert_eq!(a.cross_stat_pairs, 1);
+        assert!((a.cross_stat_mean_abs_r.unwrap() - 1.0).abs() < 1e-9);
+        // Seeds are sequential but positions are a fixed grid: the rank
+        // correlation is essentially zero.
+        let sr = a.seed_spearman.unwrap();
+        assert!(sr.abs() < 0.2, "seed spearman {sr}");
+    }
+
+    #[test]
+    fn analysis_detects_seed_correlated_rolls_and_family_gating() {
+        // Positions that INCREASE with the seed: strong seed-dependence.
+        let mut triples = Vec::new();
+        for i in 0..40 {
+            let pos = i as f64 / 39.0;
+            let roll = 5.0 + pos * 10.0;
+            triples.push(observed_triple(
+                "S",
+                "Amulet",
+                1000 + i,
+                "offensiveFire",
+                roll as f32,
+            ));
+        }
+        let a = analyze_rolls(&triples);
+        let sr = a.seed_spearman.unwrap();
+        assert!(sr > 0.9, "monotone seed dependence r = {sr}");
+        // The damage family has 40 >= FAMILY_MIN observations.
+        assert!(
+            a.seed_family_spearman
+                .iter()
+                .any(|(f, r)| *f == StatFamily::Damage && *r > 0.9)
+        );
+
+        // Family gating: a family with only 5 observations is not reported.
+        let mut triples = Vec::new();
+        for i in 0..5 {
+            triples.push(observed_triple("S", "Amulet", i, "defensiveLife", 10.0));
+        }
+        let a = analyze_rolls(&triples);
+        assert!(a.seed_family_spearman.is_empty());
+    }
+
+    #[test]
+    fn analysis_returns_empty_statistics_without_observed_rolls() {
+        let mut triples = Vec::new();
+        for i in 0..10 {
+            let mut t = observed_triple("S", "Amulet", i, "offensiveFire", 10.0);
+            t.roll = None;
+            triples.push(t);
+        }
+        let a = analyze_rolls(&triples);
+        assert_eq!(a.n, 0);
+        assert!(a.ks_uniform.is_none());
+        assert!(!a.quantized);
+        assert!(a.seed_spearman.is_none());
     }
 
     #[test]

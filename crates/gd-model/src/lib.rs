@@ -1,6 +1,7 @@
 pub mod animations;
 pub mod audit;
 pub mod build_spec;
+pub mod capture;
 pub mod census;
 pub mod charsheet;
 pub mod clear;

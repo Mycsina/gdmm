@@ -118,6 +118,44 @@ enum Command {
         #[arg(long)]
         report: bool,
     },
+    /// M21a: compare a capture manifest's per-state model terms against the
+    /// owner-recorded game values (docs/capture-protocol.md). For each state
+    /// the save is imported, the ledger runs, and the per-term table renders
+    /// with `game-derived` filled ONLY from the manifest's recorded values —
+    /// unsupplied fields stay "pending", never inferred. The manifest must
+    /// be schema gdmm-capture-set-v1, the fingerprint must match the loaded
+    /// data, and every state must carry the state-discipline fields.
+    CompareCapture {
+        /// Path to the capture manifest (gdmm-capture-set-v1).
+        manifest: PathBuf,
+    },
+    /// M21a: ingest a manifest's `rolls_observed` into the roll corpus:
+    /// every observation is attached to the matching corpus triple (same
+    /// canonical slot/stat, range within half a unit of the data range) as
+    /// `roll: Some(value)`, and the corpus stats report. Unmatched or
+    /// ambiguous observations fail the run — nothing is dropped silently.
+    /// With >= 100 observed rolls the four-question analysis (uniformity,
+    /// quantization, same-item cross-stat correlation, seed-dependence)
+    /// runs and writes the verdict document.
+    CaptureRolls {
+        /// Path to the capture manifest (gdmm-capture-set-v1).
+        manifest: PathBuf,
+        /// Verdict document path (written only when >= 100 observed rolls
+        /// exist; with fewer the run reports the shortfall instead).
+        #[arg(long, default_value = "docs/roll-analysis-verdict.md")]
+        verdict: PathBuf,
+    },
+    /// M21a: regenerate the mechanics/confidence matrix
+    /// (docs/mechanics-matrix.md): one row per mechanic, with the source of
+    /// truth per column (data rule / unit test / in-game capture). Data-rule
+    /// cells come from the M1 coverage audit, unit-test cells from the
+    /// repo's test names, and capture cells stay "pending capture" until the
+    /// M21a campaign fills them.
+    MechanicsMatrix {
+        /// Output path (default: docs/mechanics-matrix.md).
+        #[arg(long, default_value = "docs/mechanics-matrix.md")]
+        output: PathBuf,
+    },
     /// Walk Grim Dawn save files block by block and print the version/block
     /// dump (M21a): per save the header version, expansion bitset, archive
     /// version, and per block its kind, version, declared size, content
@@ -1017,6 +1055,11 @@ fn main() -> Result<()> {
         )?,
         Command::ImportSave { save, output } => import_save(&game_dir, &save, output.as_deref())?,
         Command::RollCorpus { saves, report } => roll_corpus(&game_dir, &saves, report)?,
+        Command::CompareCapture { manifest } => compare_capture(&game_dir, &manifest)?,
+        Command::CaptureRolls { manifest, verdict } => {
+            capture_rolls_from_manifest(&game_dir, &manifest, &verdict)?
+        }
+        Command::MechanicsMatrix { output } => mechanics_matrix(&game_dir, &output)?,
         Command::DumpSave { saves } => dump_saves(&game_dir, &saves)?,
         Command::V11Corpus { saves, out } => v11_corpus(&game_dir, &saves, &out)?,
         Command::Path { spec, from_layout } => {
@@ -5282,75 +5325,7 @@ fn roll_corpus(game_dir: &std::path::Path, saves: &[PathBuf], report: bool) -> R
     let observed: Vec<&gd_model::rollcorpus::CorpusTriple> =
         all_triples.iter().filter(|t| t.roll.is_some()).collect();
 
-    println!("\n== roll corpus ==");
-    for (label, status) in &per_save {
-        println!("  {label}: {status}");
-    }
-    println!("  ---");
-    println!(
-        "  total triples: {} (observed rolls: {})",
-        all_triples.len(),
-        observed.len()
-    );
-
-    println!("\n== triples by stat family ==");
-    let mut by_family: std::collections::BTreeMap<gd_model::rollcorpus::StatFamily, usize> =
-        std::collections::BTreeMap::new();
-    for triple in &all_triples {
-        *by_family.entry(triple.family).or_default() += 1;
-    }
-    for (family, count) in &by_family {
-        println!("  {:<8} {count}", family.label());
-    }
-
-    println!("\n== triples by data version ==");
-    let mut by_version: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
-    for triple in &all_triples {
-        *by_version.entry(&triple.data_fingerprint).or_default() += 1;
-    }
-    for (fp, count) in &by_version {
-        println!(
-            "  {count} triples @ {} ({})",
-            &fp[..12.min(fp.len())],
-            game_version
-        );
-    }
-
-    println!("\n== jitter census (data-defined roll ranges) ==");
-    let census =
-        gd_model::rollcorpus::jitter_census(&items.prefixes, &items.suffixes, &items.relic_bonuses);
-    if census.is_empty() {
-        println!("  no nonzero-lootRandomizerJitter affix records in the loaded data");
-    } else {
-        for (jitter, records) in &census {
-            println!("  {jitter:>5.0}% jitter on {records} affix/relic-bonus records");
-        }
-    }
-
-    let fit = gd_model::rollcorpus::fit_positions(&all_triples);
-    println!("\n== distribution fit (KS vs uniform over [min, max]) ==");
-    if fit.n_observed == 0 {
-        println!("  no observed rolls: the fit cannot run. Every save layout read so far");
-        println!("  (inventory blocks v4 and v11, GDCX-documented) stores only the roll seeds");
-        println!("  (`item_seed`/`component_seed`/`augment_seed`) plus reroll counters, never");
-        println!("  rolled values, so every corpus triple's `roll` is unobserved. Observed");
-        println!("  per-item values need in-game v1.3 tooltip captures of the acceptance");
-        println!("  character's items (the M21a capture campaign).");
-    } else {
-        let p = |x: Option<(f64, f64)>| match x {
-            Some((d, p)) => format!("D = {d:.4}, p = {p:.4}"),
-            None => "n/a".to_string(),
-        };
-        println!("  observed triples: {}", fit.n_observed);
-        println!(
-            "  mean position: {:.4} (std {:.4}; uniform mean 0.5, std 0.2887)",
-            fit.mean_position.unwrap_or(f64::NAN),
-            fit.std_position.unwrap_or(f64::NAN)
-        );
-        println!("  KS all:       {}", p(fit.ks_all));
-        println!("  KS fit half:  {}", p(fit.ks_fit));
-        println!("  KS held-out:  {}", p(fit.ks_held_out));
-    }
+    let fit = report_corpus(&all_triples, &per_save, &game_version, &items);
 
     println!("\n== seed reconstruction status ==");
     println!("  available seed fields per item: item_seed, component_seed, augment_seed");
@@ -5385,6 +5360,88 @@ fn roll_corpus(game_dir: &std::path::Path, saves: &[PathBuf], report: bool) -> R
     Ok(())
 }
 
+/// The shared corpus report (used by `roll-corpus` and `capture-rolls`):
+/// per-save status, totals, per-family, per-version, the jitter census, and
+/// the held-out distribution fit. Returns the fit so callers can render
+/// their own verdict.
+fn report_corpus(
+    all_triples: &[gd_model::rollcorpus::CorpusTriple],
+    per_save: &[(String, String)],
+    game_version: &str,
+    items: &gd_model::items::ItemDb,
+) -> gd_model::rollcorpus::FitReport {
+    println!("\n== roll corpus ==");
+    for (label, status) in per_save {
+        println!("  {label}: {status}");
+    }
+    println!("  ---");
+    println!(
+        "  total triples: {} (observed rolls: {})",
+        all_triples.len(),
+        all_triples.iter().filter(|t| t.roll.is_some()).count()
+    );
+
+    println!("\n== triples by stat family ==");
+    let mut by_family: std::collections::BTreeMap<gd_model::rollcorpus::StatFamily, usize> =
+        std::collections::BTreeMap::new();
+    for triple in all_triples {
+        *by_family.entry(triple.family).or_default() += 1;
+    }
+    for (family, count) in &by_family {
+        println!("  {:<8} {count}", family.label());
+    }
+
+    println!("\n== triples by data version ==");
+    let mut by_version: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for triple in all_triples {
+        *by_version.entry(&triple.data_fingerprint).or_default() += 1;
+    }
+    for (fp, count) in &by_version {
+        println!(
+            "  {count} triples @ {} ({})",
+            &fp[..12.min(fp.len())],
+            game_version
+        );
+    }
+
+    println!("\n== jitter census (data-defined roll ranges) ==");
+    let census =
+        gd_model::rollcorpus::jitter_census(&items.prefixes, &items.suffixes, &items.relic_bonuses);
+    if census.is_empty() {
+        println!("  no nonzero-lootRandomizerJitter affix records in the loaded data");
+    } else {
+        for (jitter, records) in &census {
+            println!("  {jitter:>5.0}% jitter on {records} affix/relic-bonus records");
+        }
+    }
+
+    let fit = gd_model::rollcorpus::fit_positions(all_triples);
+    println!("\n== distribution fit (KS vs uniform over [min, max]) ==");
+    if fit.n_observed == 0 {
+        println!("  no observed rolls: the fit cannot run. Every save layout read so far");
+        println!("  (inventory blocks v4 and v11, GDCX-documented) stores only the roll seeds");
+        println!("  (`item_seed`/`component_seed`/`augment_seed`) plus reroll counters, never");
+        println!("  rolled values, so every corpus triple's `roll` is unobserved. Observed");
+        println!("  per-item values need in-game v1.3 tooltip captures of the acceptance");
+        println!("  character's items (the M21a capture campaign).");
+    } else {
+        let p = |x: Option<(f64, f64)>| match x {
+            Some((d, p)) => format!("D = {d:.4}, p = {p:.4}"),
+            None => "n/a".to_string(),
+        };
+        println!("  observed triples: {}", fit.n_observed);
+        println!(
+            "  mean position: {:.4} (std {:.4}; uniform mean 0.5, std 0.2887)",
+            fit.mean_position.unwrap_or(f64::NAN),
+            fit.std_position.unwrap_or(f64::NAN)
+        );
+        println!("  KS all:       {}", p(fit.ks_all));
+        println!("  KS fit half:  {}", p(fit.ks_fit));
+        println!("  KS held-out:  {}", p(fit.ks_held_out));
+    }
+    fit
+}
+
 /// Number of distinct equipped items a triple set came from.
 fn triples_n_items(triples: &[gd_model::rollcorpus::CorpusTriple]) -> usize {
     let mut seen = std::collections::HashSet::new();
@@ -5392,6 +5449,1134 @@ fn triples_n_items(triples: &[gd_model::rollcorpus::CorpusTriple]) -> usize {
         seen.insert((t.slot.as_str(), t.base.as_str(), t.seed));
     }
     seen.len()
+}
+
+/// Resolve a manifest-relative path (absolute paths pass through).
+fn manifest_path_resolve(manifest_dir: &Path, p: &str) -> PathBuf {
+    let path = Path::new(p);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        manifest_dir.join(path)
+    }
+}
+
+/// M21a: `gdmm compare-capture <manifest.json>` — for every state, import
+/// the save, run the ledger, and render the per-term model-vs-game table
+/// exactly per docs/capture-protocol.md. `game-derived` is filled ONLY from
+/// the manifest's recorded values; unsupplied fields render "pending" and
+/// are never inferred. Exits nonzero on any validation failure.
+fn compare_capture(game_dir: &Path, manifest_path: &Path) -> Result<()> {
+    let manifest_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    let raw = std::fs::read_to_string(manifest_path)
+        .with_context(|| format!("reading manifest {}", manifest_path.display()))?;
+    let manifest = gd_model::capture::CaptureManifest::from_json(&raw).map_err(|problems| {
+        anyhow::anyhow!(
+            "manifest {} failed validation:\n  {}",
+            manifest_path.display(),
+            problems.join("\n  ")
+        )
+    })?;
+    let main_skill = manifest.main_skill.clone().ok_or_else(|| {
+        anyhow::anyhow!(
+            "manifest {} sets no main_skill; compare-capture needs it to run the ledger \
+             (add \"main_skill\": \"<record path or name fragment>\" to the manifest)",
+            manifest_path.display()
+        )
+    })?;
+
+    let LoadedModel {
+        store,
+        mut vocab,
+        mut trees,
+        items,
+        devotions,
+    } = load_model(game_dir)?;
+    let fingerprint = store.provenance.fingerprint();
+    if fingerprint != manifest.game_fingerprint {
+        bail!(
+            "manifest game_fingerprint {} does not match the loaded data fingerprint {}; \
+             the capture was taken against different data and its terms are not comparable",
+            manifest.game_fingerprint,
+            fingerprint
+        );
+    }
+    let game_version = store.provenance.game_version.clone();
+
+    println!(
+        "== compare-capture: {} ({} states, level {}, {}) ==",
+        manifest.character,
+        manifest.states.len(),
+        manifest.level,
+        manifest.difficulty
+    );
+    let mut states_out: Vec<serde_json::Value> = Vec::new();
+    let mut problems: Vec<String> = Vec::new();
+
+    for state in &manifest.states {
+        let save_path = manifest_path_resolve(manifest_dir, &state.save_path);
+        let data = match std::fs::read(&save_path) {
+            Ok(d) => d,
+            Err(e) => {
+                problems.push(format!(
+                    "state {}: reading save {}: {e}",
+                    state.name,
+                    save_path.display()
+                ));
+                continue;
+            }
+        };
+        let character = match gd_model::save::parse_save(&data) {
+            Ok(c) => c,
+            Err(e) => {
+                problems.push(format!(
+                    "state {}: importing save {}: {e}",
+                    state.name,
+                    save_path.display()
+                ));
+                continue;
+            }
+        };
+        if character.level != manifest.level {
+            problems.push(format!(
+                "state {}: save {} holds level {}, but the manifest declares level {}",
+                state.name,
+                save_path.display(),
+                character.level,
+                manifest.level
+            ));
+            continue;
+        }
+        let mut spec =
+            match character_spec(&character, &items, &save_path, &fingerprint, &game_version) {
+                Ok(s) => s,
+                Err(e) => {
+                    problems.push(format!("state {}: building the spec: {e}", state.name));
+                    continue;
+                }
+            };
+        spec["main_skill"] = serde_json::Value::from(main_skill.clone());
+        let (build, resolved_main, target, char_cfg) =
+            match parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions) {
+                Ok(v) => v,
+                Err(e) => {
+                    problems.push(format!(
+                        "state {}: parsing the imported build (main_skill {main_skill:?}): {e}",
+                        state.name
+                    ));
+                    continue;
+                }
+            };
+        let Some(resolved_main) = resolved_main else {
+            problems.push(format!(
+                "state {}: main_skill {main_skill:?} did not resolve to a skill",
+                state.name
+            ));
+            continue;
+        };
+        let ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        let ct = match gd_evaluator::ledger::capture_terms(
+            &ev,
+            &build,
+            &resolved_main,
+            &target,
+            &char_cfg,
+        ) {
+            Ok(ct) => ct,
+            Err(e) => {
+                problems.push(format!("state {}: ledger failed: {e}", state.name));
+                continue;
+            }
+        };
+
+        // Merge the manifest's game-derived values: term keys first, then
+        // ledger-line keys; anything else is an unmatched (typo) key.
+        let mut key_set = std::collections::BTreeSet::new();
+        let mut game_by_key: std::collections::BTreeMap<&str, f32> =
+            std::collections::BTreeMap::new();
+        for (k, v) in &state.game_derived {
+            let Some(n) = v.as_f64() else {
+                problems.push(format!(
+                    "state {}: game_derived[{k:?}] must be a number",
+                    state.name
+                ));
+                continue;
+            };
+            game_by_key.insert(k.as_str(), n as f32);
+        }
+        let mut terms_json: Vec<serde_json::Value> = Vec::new();
+        for term in &ct.terms {
+            key_set.insert(term.key.as_str());
+            let game = game_by_key.get(term.key.as_str()).copied();
+            let difference = game.map(|g| g - term.model);
+            terms_json.push(serde_json::json!({
+                "key": term.key,
+                "label": term.label,
+                "model": term.model,
+                "game": game,
+                "difference": difference,
+            }));
+        }
+        let mut ledger_json: Vec<serde_json::Value> = Vec::new();
+        for line in &ct.ledger.lines {
+            key_set.insert(line.key.as_str());
+            let game = game_by_key.get(line.key.as_str()).copied();
+            let difference = game.map(|g| g - line.value);
+            ledger_json.push(serde_json::json!({
+                "key": line.key,
+                "stage": line.stage,
+                "type": if line.dmg_type < gd_model::damage::N_TYPES as u8 {
+                    gd_model::damage::type_name(line.dmg_type)
+                } else {
+                    "-"
+                },
+                "source": line.source,
+                "model": line.value,
+                "game": game,
+                "difference": difference,
+            }));
+        }
+        let mut unused: Vec<&str> = state
+            .game_derived
+            .keys()
+            .filter(|k| !key_set.contains(k.as_str()))
+            .map(|k| k.as_str())
+            .collect();
+        unused.sort();
+        for k in &unused {
+            problems.push(format!(
+                "state {}: game_derived[{k:?}] matches no term and no ledger line (typo, or the term does not exist for this skill)",
+                state.name
+            ));
+        }
+
+        println!("\n== state: {} ==", state.name);
+        println!(
+            "  save: {} (character {}, level {})",
+            save_path.display(),
+            character.name,
+            character.level
+        );
+        println!(
+            "  save base life/energy (BASE, pre-gear — the naked captures arbitrate the final sheet): {:.0} / {:.0}",
+            character.health, character.energy
+        );
+        println!("  main skill: {resolved_main}");
+        let form_label = match &state.form {
+            gd_model::capture::FormState::Null => "null".to_string(),
+            gd_model::capture::FormState::Value(v) => v.to_string(),
+        };
+        println!(
+            "  toggles: {:?}  form: {}  notes: {:?}",
+            state.toggles, form_label, state.notes
+        );
+        println!();
+        println!(
+            "{:<44} {:>12} {:>18} {:>12}",
+            "term", "model", "game-derived", "difference"
+        );
+        for t in &terms_json {
+            let game = match t["game"].as_f64() {
+                Some(v) => format!("{v:>14.1}"),
+                None => "          pending".to_string(),
+            };
+            let diff = match t["difference"].as_f64() {
+                Some(v) => format!("{v:>+12.1}"),
+                None => "           -".to_string(),
+            };
+            println!(
+                "{:<44} {:>12.1} {} {}",
+                t["label"].as_str().unwrap(),
+                t["model"].as_f64().unwrap(),
+                game,
+                diff
+            );
+        }
+        if !ledger_json.is_empty() {
+            println!("  -- ledger terms --");
+            for l in &ledger_json {
+                let game = match l["game"].as_f64() {
+                    Some(v) => format!("{v:>14.1}"),
+                    None => "          pending".to_string(),
+                };
+                let diff = match l["difference"].as_f64() {
+                    Some(v) => format!("{v:>+12.1}"),
+                    None => "           -".to_string(),
+                };
+                println!(
+                    "{:<44} {:>12.1} {} {}   {}",
+                    format!(
+                        "{} {}",
+                        l["type"].as_str().unwrap(),
+                        l["stage"].as_str().unwrap()
+                    ),
+                    l["model"].as_f64().unwrap(),
+                    game,
+                    diff,
+                    l["source"].as_str().unwrap()
+                );
+            }
+        }
+        println!(
+            "  ledger dps {:.1}  evaluator dps {:.1}  residual {:.6}",
+            ct.ledger.dps,
+            ct.ledger.dps - ct.dps_residual,
+            ct.dps_residual
+        );
+
+        states_out.push(serde_json::json!({
+            "state": state.name,
+            "save_path": save_path.display().to_string(),
+            "imported_character": character.name,
+            "imported_level": character.level,
+            "save_base_life": character.health,
+            "save_base_energy": character.energy,
+            "main_skill": resolved_main,
+            "toggles": state.toggles,
+            "form": match &state.form {
+                gd_model::capture::FormState::Null => serde_json::Value::Null,
+                gd_model::capture::FormState::Value(v) => v.clone(),
+            },
+            "notes": state.notes,
+            "terms": terms_json,
+            "ledger_lines": ledger_json,
+            "dps": ct.ledger.dps,
+            "dps_residual": ct.dps_residual,
+        }));
+    }
+
+    let output = serde_json::json!({
+        "schema": gd_model::capture::CAPTURE_SCHEMA,
+        "character": manifest.character,
+        "game_fingerprint": fingerprint,
+        "game_version": game_version,
+        "difficulty": manifest.difficulty,
+        "level": manifest.level,
+        "main_skill": main_skill,
+        "states": states_out,
+    });
+    println!("\n== capture JSON ==");
+    println!("{}", serde_json::to_string_pretty(&output)?);
+
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        bail!(
+            "compare-capture found {} problem(s):\n  {}",
+            problems.len(),
+            problems.join("\n  ")
+        );
+    }
+}
+
+/// M21a: `gdmm capture-rolls <manifest.json>` — ingest the manifest's
+/// `rolls_observed` into the roll corpus (each observation attaches to the
+/// corpus triple it uniquely describes, as `roll: Some(value)`), report the
+/// corpus stats, and run the four-question roll analysis when >= 100
+/// observed rolls exist. With fewer, the run reports the shortfall and
+/// makes no inference.
+fn capture_rolls_from_manifest(
+    game_dir: &Path,
+    manifest_path: &Path,
+    verdict_path: &Path,
+) -> Result<()> {
+    let manifest_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    let raw = std::fs::read_to_string(manifest_path)
+        .with_context(|| format!("reading manifest {}", manifest_path.display()))?;
+    let manifest = gd_model::capture::CaptureManifest::from_json(&raw).map_err(|problems| {
+        anyhow::anyhow!(
+            "manifest {} failed validation:\n  {}",
+            manifest_path.display(),
+            problems.join("\n  ")
+        )
+    })?;
+
+    let LoadedModel {
+        store,
+        vocab,
+        items,
+        ..
+    } = load_model(game_dir)?;
+    let fingerprint = store.provenance.fingerprint();
+    if fingerprint != manifest.game_fingerprint {
+        bail!(
+            "manifest game_fingerprint {} does not match the loaded data fingerprint {}; \
+             the observed rolls were taken against different data and cannot be ingested",
+            manifest.game_fingerprint,
+            fingerprint
+        );
+    }
+    let game_version = store.provenance.game_version.clone();
+
+    // Collect the corpus over every state save of the manifest.
+    let mut all_triples: Vec<gd_model::rollcorpus::CorpusTriple> = Vec::new();
+    let mut per_save: Vec<(String, String)> = Vec::new();
+    for state in &manifest.states {
+        let save_path = manifest_path_resolve(manifest_dir, &state.save_path);
+        let data = std::fs::read(&save_path).with_context(|| {
+            format!("state {}: reading save {}", state.name, save_path.display())
+        })?;
+        let character = gd_model::save::parse_save(&data).with_context(|| {
+            format!(
+                "state {}: importing save {}",
+                state.name,
+                save_path.display()
+            )
+        })?;
+        let save_label = format!("{} ({})", character.name, save_path.display());
+        let (triples, warnings) =
+            gd_model::rollcorpus::collect_corpus(gd_model::rollcorpus::CorpusInput {
+                save: &character,
+                save_label: save_label.clone(),
+                items: &items,
+                vocab: &vocab,
+                data_fingerprint: fingerprint.clone(),
+                game_version: game_version.clone(),
+            });
+        for warning in &warnings {
+            println!("  warn: {warning}");
+        }
+        let n = triples.len();
+        per_save.push((save_label, format!("{n} jittered stats")));
+        all_triples.extend(triples);
+    }
+
+    // Attach every observation; unmatched or ambiguous ones fail the run.
+    let mut matched: Vec<String> = Vec::new();
+    let mut unmatched: Vec<String> = Vec::new();
+    let mut ambiguous: Vec<String> = Vec::new();
+    for obs in &manifest.rolls_observed {
+        let outcome = gd_model::capture::match_observation(obs, &all_triples);
+        match outcome {
+            gd_model::capture::ObservedMatch::Matched { triple } => {
+                let idx = all_triples
+                    .iter()
+                    .position(|t| std::ptr::eq(t, triple))
+                    .expect("matched triple is in the corpus");
+                all_triples[idx].roll = Some(obs.observed);
+                let t = &all_triples[idx];
+                matched.push(format!(
+                    "  {} {} {} = {} (range [{}, {}], nominal {})",
+                    t.save_label, t.slot, t.stat, obs.observed, obs.min, obs.max, obs.nominal
+                ));
+            }
+            gd_model::capture::ObservedMatch::Unmatched { reason } => unmatched.push(format!(
+                "  {} ({} {}): {reason}",
+                obs.item, obs.slot, obs.stat
+            )),
+            gd_model::capture::ObservedMatch::Ambiguous { candidates } => {
+                let c: Vec<String> = candidates
+                    .iter()
+                    .map(|t| format!("{} {} {}", t.save_label, t.slot, t.stat))
+                    .collect();
+                ambiguous.push(format!(
+                    "  {} ({} {}): {} candidate triples — {}",
+                    obs.item,
+                    obs.slot,
+                    obs.stat,
+                    c.len(),
+                    c.join("; ")
+                ));
+            }
+        }
+    }
+    if !unmatched.is_empty() || !ambiguous.is_empty() {
+        bail!(
+            "capture-rolls: {} observations matched, {} unmatched, {} ambiguous — \
+             no observation is dropped silently:\n{}\n{}",
+            matched.len(),
+            unmatched.len(),
+            ambiguous.len(),
+            unmatched.join("\n"),
+            ambiguous.join("\n")
+        );
+    }
+
+    let fit = report_corpus(&all_triples, &per_save, &game_version, &items);
+    if matched.is_empty() {
+        println!(
+            "\nnote: the manifest has no rolls_observed; only the seed-carrying triples are reported."
+        );
+    } else {
+        println!("\n== observed rolls ingested ==");
+        for line in &matched {
+            println!("{line}");
+        }
+    }
+
+    // The four-question analysis. Below the threshold: insufficiency, no
+    // inference, no document.
+    let analysis = gd_model::rollcorpus::analyze_rolls(&all_triples);
+    if analysis.n < gd_model::rollcorpus::ROLL_ANALYSIS_MIN {
+        println!("\n== roll analysis (four questions) ==");
+        println!(
+            "  insufficient — need {} more observed rolls ({} < {})",
+            gd_model::rollcorpus::ROLL_ANALYSIS_MIN - analysis.n,
+            analysis.n,
+            gd_model::rollcorpus::ROLL_ANALYSIS_MIN
+        );
+        println!(
+            "  no inference until the corpus reaches at least {} observed values",
+            gd_model::rollcorpus::ROLL_ANALYSIS_MIN
+        );
+        println!("  (the verdict document is only written when the analysis can run)");
+    } else {
+        print_roll_analysis(&analysis);
+        write_roll_analysis_verdict(
+            verdict_path,
+            &manifest,
+            &fingerprint,
+            &game_version,
+            &analysis,
+            &all_triples,
+        )?;
+    }
+    let _ = fit;
+    Ok(())
+}
+
+/// Render the four-question analysis to stdout.
+fn print_roll_analysis(analysis: &gd_model::rollcorpus::RollAnalysis) {
+    println!("\n== roll analysis (four questions) ==");
+    println!("  observed rolls: {}", analysis.n);
+    let p = |x: Option<(f64, f64)>| match x {
+        Some((d, p)) => format!("D = {d:.4}, p = {p:.4}"),
+        None => "n/a".to_string(),
+    };
+    println!(
+        "  1. uniformity within the published range: {}",
+        p(analysis.ks_uniform)
+    );
+    println!(
+        "  2. quantization: {} distinct positions of {} observations{}",
+        analysis.distinct_positions,
+        analysis.n,
+        analysis
+            .quantized_step
+            .map(|s| format!(" (typical step {s:.4})"))
+            .unwrap_or_default()
+    );
+    if analysis.cross_stat_pairs > 0 {
+        println!(
+            "  3. same-item cross-stat correlation: {} stat pairs, mean r = {:.3}, mean |r| = {:.3}",
+            analysis.cross_stat_pairs,
+            analysis.cross_stat_mean_r.unwrap_or(f64::NAN),
+            analysis.cross_stat_mean_abs_r.unwrap_or(f64::NAN)
+        );
+    } else {
+        println!("  3. same-item cross-stat correlation: no stat pair co-occurs on >= 5 items");
+    }
+    let seed = analysis
+        .seed_spearman
+        .map(|r| format!("{r:.3}"))
+        .unwrap_or_else(|| "n/a (all seeds equal)".to_string());
+    println!("  4. seed-dependence: Spearman(seed, position) = {seed}");
+    for (family, r) in &analysis.seed_family_spearman {
+        println!("       {} family: {r:.3}", family.label());
+    }
+}
+
+/// Write the verdict document (only called with >= ROLL_ANALYSIS_MIN
+/// observed rolls — below that the run makes no inference and writes
+/// nothing).
+fn write_roll_analysis_verdict(
+    verdict_path: &Path,
+    manifest: &gd_model::capture::CaptureManifest,
+    fingerprint: &str,
+    game_version: &str,
+    analysis: &gd_model::rollcorpus::RollAnalysis,
+    triples: &[gd_model::rollcorpus::CorpusTriple],
+) -> Result<()> {
+    let p = |x: Option<(f64, f64)>| match x {
+        Some((d, p)) => format!("D = {d:.4}, p = {p:.4}"),
+        None => "n/a".to_string(),
+    };
+    let mut out = String::new();
+    out.push_str(&format!(
+        "# Roll analysis verdict — {} (M21a)\n\n",
+        manifest.character
+    ));
+    out.push_str("Generated by `gdmm capture-rolls`.\n");
+    out.push_str(&format!("- character: `{}`\n", manifest.character));
+    out.push_str(&format!(
+        "- observed rolls: {} (of {} corpus triples)\n",
+        analysis.n,
+        triples.len()
+    ));
+    out.push_str(&format!(
+        "- data fingerprint: `{fingerprint}` (game `{game_version}`)\n"
+    ));
+    out.push_str(&format!(
+        "- difficulty: {} (level {})\n\n",
+        manifest.difficulty, manifest.level
+    ));
+    out.push_str("## 1. Uniformity within the published range\n\n");
+    out.push_str(&format!(
+        "Two-sided Kolmogorov-Smirnov of the observed positions against uniform(0,1): {}.\n\n",
+        p(analysis.ks_uniform)
+    ));
+    if let Some((_, pv)) = analysis.ks_uniform {
+        if pv >= 0.05 {
+            out.push_str("Uniformity is not rejected at the 5% level.\n");
+        } else {
+            out.push_str("Uniformity is rejected at the 5% level.\n");
+        }
+    }
+    out.push_str("\n## 2. Quantization\n\n");
+    out.push_str(&format!(
+        "{} distinct positions over {} observations{}.\n\n",
+        analysis.distinct_positions,
+        analysis.n,
+        if analysis.quantized {
+            format!(
+                " — quantized (typical step {})",
+                analysis
+                    .quantized_step
+                    .map(|s| format!("{s:.4}"))
+                    .unwrap_or_else(|| "n/a".to_string())
+            )
+        } else {
+            " — no quantization detected".to_string()
+        }
+    ));
+    out.push_str("\n## 3. Same-item cross-stat correlation\n\n");
+    if analysis.cross_stat_pairs > 0 {
+        out.push_str(&format!(
+            "{} stat pairs co-occurring on >= 5 item instances: mean r = {:.3}, mean |r| = {:.3}.\n\n",
+            analysis.cross_stat_pairs,
+            analysis.cross_stat_mean_r.unwrap_or(f64::NAN),
+            analysis.cross_stat_mean_abs_r.unwrap_or(f64::NAN)
+        ));
+    } else {
+        out.push_str(
+            "No stat pair co-occurs on >= 5 item instances; this question stays open.\n\n",
+        );
+    }
+    out.push_str("\n## 4. Seed-dependence\n\n");
+    out.push_str(&format!(
+        "Spearman(seed, position): {}.\n\n",
+        analysis
+            .seed_spearman
+            .map(|r| format!("{r:.3}"))
+            .unwrap_or_else(|| "n/a (all seeds equal)".to_string())
+    ));
+    for (family, r) in &analysis.seed_family_spearman {
+        out.push_str(&format!("- {} family: {r:.3}\n", family.label()));
+    }
+    out.push_str("\n## Verdict\n\n");
+    out.push_str("The four questions are answered by the statistics above; the M21b interpretation step consumes them. Nothing here is fitted: every number is a direct statistic over the observed positions.\n");
+    if let Some(parent) = verdict_path.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+    std::fs::write(verdict_path, out)
+        .with_context(|| format!("writing verdict {}", verdict_path.display()))?;
+    println!("verdict document written to {}", verdict_path.display());
+    Ok(())
+}
+
+/// One row of the mechanics/confidence matrix: a mechanic, the data fields
+/// its rule reads (for the M1 coverage audit), the unit tests that lock its
+/// behavior, the capture state that arbitrates it in-game, and the M5
+/// archetype tags covering it.
+struct MechanicRow {
+    mechanic: &'static str,
+    description: &'static str,
+    fields: &'static [&'static str],
+    tests: &'static [&'static str],
+    /// The 11-state protocol state that arbitrates this mechanic in-game
+    /// (None = no capture state arbitrates it directly).
+    capture_state: Option<&'static str>,
+    /// M5 archetype fixture tags covering the mechanic.
+    tags: &'static [&'static str],
+}
+
+const MECHANICS: &[MechanicRow] = &[
+    MechanicRow {
+        mechanic: "raw skill damage per level",
+        description: "flat damage fields of the skill record at its effective level",
+        fields: &["offensivePhysicalMin", "offensiveLightningMax"],
+        tests: &["main_skill_damage_uses_gear_bonus_on_modifier_level"],
+        capture_state: Some("naked"),
+        tags: &["cooldown-caster", "cast-time-rate"],
+    },
+    MechanicRow {
+        mechanic: "skill-tree modifier flat",
+        description: "flat damage added by allocated tree modifiers",
+        fields: &["offensiveFireMin"],
+        tests: &["skill_pool_terms_add_the_tree_percent_modifiers"],
+        capture_state: Some("naked"),
+        tags: &["cooldown-caster"],
+    },
+    MechanicRow {
+        mechanic: "flat modifier pool (item skill modifiers)",
+        description: "item-granted flat damage local to the skill",
+        fields: &["offensiveFireMin"],
+        tests: &["item_skill_modifiers_are_local_and_cover_all_gear_sources"],
+        capture_state: Some("+flatmod"),
+        tags: &["cooldown-caster"],
+    },
+    MechanicRow {
+        mechanic: "global flat damage",
+        description: "flat damage from gear, affixes, components, augments, devotions",
+        fields: &["offensiveLightningMin"],
+        tests: &["roll_modes_scale_affix_stats_into_the_jitter_range"],
+        capture_state: Some("equipped"),
+        tags: &["cooldown-caster"],
+    },
+    MechanicRow {
+        mechanic: "weapon damage pool",
+        description: "weaponDamagePct x the weapon's flat, two-hand factor, weapon APS",
+        fields: &[
+            "weaponDamagePct",
+            "2hWeaponDamageFactor",
+            "characterBaseAttackSpeed",
+        ],
+        tests: &["displayed_speed_factor_handles_unarmed_single_and_dual_ranged"],
+        capture_state: Some("equipped"),
+        tags: &["weapon-pool-distribution", "default-attack-replacer"],
+    },
+    MechanicRow {
+        mechanic: "% damage pool per type",
+        description: "offensive{Type}Modifier folded from every source",
+        fields: &["offensiveLightningModifier"],
+        tests: &[
+            "item_modifier_percent_stats_are_not_double_counted_in_the_terms",
+            "skill_pool_terms_add_the_tree_percent_modifiers",
+        ],
+        capture_state: Some("+lightning"),
+        tags: &["cooldown-caster"],
+    },
+    MechanicRow {
+        mechanic: "elemental % pool",
+        description: "offensiveElementalModifier splits into fire/cold/lightning",
+        fields: &["offensiveElementalModifier"],
+        tests: &["flat_elemental_splits_into_three_types"],
+        capture_state: Some("+lightning"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "total-damage multiplier",
+        description: "offensiveDamageMultModifier + offensiveTotalDamageModifier",
+        fields: &[
+            "offensiveDamageMultModifier",
+            "offensiveTotalDamageModifier",
+        ],
+        tests: &["converted_damage_gets_only_the_new_types_percentage_bonuses"],
+        capture_state: Some("+alldmg"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "skill (local) conversions",
+        description: "transmuter/skill-record conversion percentages",
+        fields: &["conversionPercentage"],
+        tests: &["converted_damage_gets_only_the_new_types_percentage_bonuses"],
+        capture_state: Some("+conv-local"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "gear conversions",
+        description: "global + item-local conversion percentages from gear",
+        fields: &["conversionPercentage"],
+        tests: &[
+            "gear_conversions_include_components_and_augments",
+            "gear_conversions_include_set_conversion_once",
+        ],
+        capture_state: Some("+conv-global"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "armor piercing",
+        description: "pierceRatio converts the weapon-damage pool's physical",
+        fields: &["offensivePierceRatioMin"],
+        tests: &["converted_damage_gets_only_the_new_types_percentage_bonuses"],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "conversion order",
+        description: "skill conversions, then gear conversions, then armor piercing",
+        fields: &[],
+        tests: &["converted_damage_gets_only_the_new_types_percentage_bonuses"],
+        capture_state: Some("+conv-global"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "% bonuses apply post-conversion to the new type only",
+        description: "a % bonus does not follow damage into its converted type",
+        fields: &["offensiveFireModifier"],
+        tests: &["converted_damage_gets_only_the_new_types_percentage_bonuses"],
+        capture_state: Some("+conv-global"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "RR: -X% resistance (stacking)",
+        description: "the additive resistance-reduction family",
+        fields: &["offensivePhysicalReductionPercentMin"],
+        tests: &["resistance_reduction_can_drive_resistance_negative"],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "RR: % reduced (strongest)",
+        description: "strongest-only multiplicative reduction",
+        fields: &["offensivePhysicalResistanceReductionPercentMin"],
+        tests: &["resists_only_entry_points_delegate_to_zero_defense_target"],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "RR: flat reduced (strongest)",
+        description: "strongest-only absolute reduction",
+        fields: &["offensivePhysicalResistanceReductionAbsoluteMin"],
+        tests: &["resists_only_entry_points_delegate_to_zero_defense_target"],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "debuff RR from non-sheet skills",
+        description: "negative defensive{Type} on allocated actives applies as -X%",
+        fields: &["defensiveFire"],
+        tests: &["resists_only_entry_points_delegate_to_zero_defense_target"],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "pet debuff RR",
+        description: "pet-debuff stats overlaid as -X% resistance",
+        fields: &["defensiveFire"],
+        tests: &["pet_bonus_stats_never_leak_into_player_and_vice_versa"],
+        capture_state: Some("equipped"),
+        tags: &["pet-stats"],
+    },
+    MechanicRow {
+        mechanic: "DoT stacking per source",
+        description: "DoTs from different sources stack independently",
+        fields: &["offensiveSlowFireMin"],
+        tests: &["dot_sources_stack_independently_with_their_own_durations"],
+        capture_state: Some("equipped"),
+        tags: &["dot-stacking", "per-source-independence", "duration"],
+    },
+    MechanicRow {
+        mechanic: "crit chance and multiplier",
+        description: "OA-vs-DA crit chance, offensiveCritDamageModifier",
+        fields: &["offensiveCritDamageModifier"],
+        tests: &[
+            "crit_chance_uses_oa_against_target_da",
+            "crit_mult_scales_with_crit_damage",
+        ],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "cooldown and CDR stages",
+        description: "targeted and global cooldown reduction as separate stages",
+        fields: &["skillCooldownReduction"],
+        tests: &["cooldown_and_energy_cost_keep_global_and_targeted_modifiers_separate"],
+        capture_state: Some("equipped"),
+        tags: &["cooldown-caster"],
+    },
+    MechanicRow {
+        mechanic: "chance-for-100%-CDR reset chains",
+        description: "skillCooldownReductionChance with >= 100% reduction",
+        fields: &["skillCooldownReductionChance"],
+        tests: &[
+            "reset_passive_evaluates_to_isolated_sustained_rate",
+            "reset_rate_formula_matches_hand_computed_fixture_numbers",
+        ],
+        capture_state: None,
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "cast speed / channeled tick rate",
+        description: "cast-time-limited rate, channel tick interval",
+        fields: &["characterSpellCastSpeedMaxModifier"],
+        tests: &[
+            "cast_time_limited_spam_rate_uses_the_animation",
+            "channeled_skills_tick_and_drain_per_second",
+        ],
+        capture_state: Some("equipped"),
+        tags: &["cast-time-rate", "channeling", "per-tick-damage"],
+    },
+    MechanicRow {
+        mechanic: "energy cost and reserves",
+        description: "mana cost, targeted/global reduction, toggle reserves",
+        fields: &[
+            "characterManaCostModifier",
+            "characterManaLimitReserveModifier",
+        ],
+        tests: &[
+            "charge_skill_cost_is_normalized_by_base_cooldown",
+            "toggle_reserve_sums_allocated_skill_reserves_at_effective_level",
+            "burst_verdict_uses_available_energy_and_net_burn",
+        ],
+        capture_state: Some("toggle"),
+        tags: &["energy-per-use", "energy-per-second"],
+    },
+    MechanicRow {
+        mechanic: "toggle stats",
+        description: "toggled buff stats fold only while the toggle is on",
+        fields: &["offensiveFireModifier"],
+        tests: &["toggle_reserve_sums_allocated_skill_reserves_at_effective_level"],
+        capture_state: Some("toggle"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "form/shapeshift stats",
+        description: "form record stats replace/fold on the sheet",
+        fields: &["characterLife"],
+        tests: &["form_stats_fold_into_the_sheet_exactly"],
+        capture_state: Some("form"),
+        tags: &["shapeshift", "form-state", "granted-attack", "uptime"],
+    },
+    MechanicRow {
+        mechanic: "+skill from gear",
+        description: "augmentSkill fields raise the effective level",
+        fields: &["augmentSkillLevel1"],
+        tests: &[
+            "gear_skill_bonus_includes_affixes_augments_and_components",
+            "main_skill_damage_uses_gear_bonus_on_modifier_level",
+        ],
+        capture_state: Some("+skill"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "set bonuses",
+        description: "piece-count tiers apply once per set",
+        fields: &["itemSetName"],
+        tests: &[
+            "fold_sets_applies_once_per_set_by_piece_count",
+            "evaluate_folds_set_bonus_in_full_evaluation",
+        ],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "exclusive skills",
+        description: "only the highest-level exclusive contributes",
+        fields: &[],
+        tests: &["only_the_highest_level_exclusive_contributes_stats"],
+        capture_state: Some("toggle"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "life/energy sheet",
+        description: "characterLife/characterMana folding; save block-2 health/energy are BASE, not final sheet (naked captures arbitrate)",
+        fields: &["characterLife", "characterMana"],
+        tests: &[
+            "final_attributes_drive_life_energy_oa_and_da",
+            "character_resources_do_not_receive_bogus_level_flat_values",
+        ],
+        capture_state: Some("naked"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "resist cap and overcap",
+        description: "display caps with raw overcap preserved",
+        fields: &["defensiveAllMaxResist"],
+        tests: &["sheet_resistance_view_preserves_raw_overcap_and_caps_only_display"],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "OA/DA",
+        description: "characterOffensiveAbilityModifier and the defensive counterpart",
+        fields: &["characterOffensiveAbilityModifier"],
+        tests: &["final_attributes_drive_life_energy_oa_and_da"],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "armor and absorption",
+        description: "region-weighted armor, absorption percent",
+        fields: &["defensiveProtectionModifier", "defensiveAbsorptionModifier"],
+        tests: &[
+            "armor_absorption_applies_to_the_covered_part_of_the_hit",
+            "local_bonus_armor_is_region_weighted_and_belt_armor_is_global",
+        ],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "weapon APS",
+        description: "attack-speed tags + record offsets on the 1.5 baseline",
+        fields: &["characterBaseAttackSpeed"],
+        tests: &["displayed_speed_factor_handles_unarmed_single_and_dual_ranged"],
+        capture_state: Some("equipped"),
+        tags: &["attack-speed-rate"],
+    },
+    MechanicRow {
+        mechanic: "attribute progression",
+        description: "level-derived attribute/stat progression (the model's level table, VALIDATED against live data)",
+        fields: &[],
+        tests: &["level_100_progression_matches_live_game_data"],
+        capture_state: Some("+spirit"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "retaliation",
+        description: "on-hit retaliation attacks and RATA",
+        fields: &["retaliationGlobalChance"],
+        tests: &[],
+        capture_state: Some("equipped"),
+        tags: &["retaliation", "rata", "on-hit-retaliation"],
+    },
+    MechanicRow {
+        mechanic: "rotation multi-skill rate",
+        description: "priority rotation scheduling over multiple skills",
+        fields: &[],
+        tests: &["two_skill_rotation_matches_hand_computed_schedule"],
+        capture_state: None,
+        tags: &["multi-skill-rate"],
+    },
+];
+
+/// M21a: regenerate the mechanics/confidence matrix document — one row per
+/// mechanic, one column per source of truth (data rule / unit test /
+/// in-game capture). Data-rule cells come from the M1 coverage audit,
+/// unit-test cells from the repo's own test names, archetype cells from the
+/// M5 fixture tags, and capture cells are "pending capture" until the M21a
+/// campaign fills them.
+fn mechanics_matrix(game_dir: &Path, output: &Path) -> Result<()> {
+    let LoadedModel { store, .. } = load_model(game_dir)?;
+    let audit = gd_model::audit::audit_fields(&store);
+
+    // M5 archetype fixture tags: fixture name -> mechanics tags.
+    let mut fixture_tags: Vec<(String, Vec<String>)> = Vec::new();
+    if let Ok(dir) = archetypes::fixtures_dir()
+        && let Ok(entries) = std::fs::read_dir(&dir)
+    {
+        let mut files: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        files.sort();
+        for path in files {
+            let Ok(raw) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            if let Some(tags) = value["mechanics"].as_array() {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                fixture_tags.push((
+                    name,
+                    tags.iter()
+                        .filter_map(|t| t.as_str().map(str::to_string))
+                        .collect(),
+                ));
+            }
+        }
+    }
+
+    // The 11-state protocol list, for the capture-state column legend.
+    let states = [
+        "naked",
+        "equipped",
+        "+lightning",
+        "+alldmg",
+        "+spirit",
+        "+skill",
+        "+flatmod",
+        "+conv-global",
+        "+conv-local",
+        "toggle",
+        "form",
+    ];
+
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("# Mechanics / confidence matrix (M21a)\n".to_string());
+    lines.push(
+        "Generated by `gdmm mechanics-matrix` from the M1 coverage audit, the M5 archetype\nfixture tags, and the M21a 11-state capture protocol. A cell is a claim only when a\ncolumn source establishes it; capture cells read \"pending capture\" until the owner\nrecords game values in a capture manifest.\n".to_string(),
+    );
+    lines.push("## Capture states\n".to_string());
+    lines.push(format!("`{}`\n", states.join("`, `")));
+    lines.push("## Matrix\n".to_string());
+    lines.push(
+        "| mechanic | data rule (M1) | unit test | archetype fixture (M5) | in-game capture |"
+            .to_string(),
+    );
+    lines.push("|---|---|---|---|---|".to_string());
+
+    for row in MECHANICS {
+        // Data rule cell: the field support from the coverage audit.
+        let data_cell = if row.fields.is_empty() {
+            "— (rule only)".to_string()
+        } else {
+            let mut parts: Vec<String> = Vec::new();
+            for field in row.fields {
+                match audit.fields.get(*field) {
+                    Some((gd_data::coverage::FieldSupport::Supported, n, _)) => {
+                        parts.push(format!("`{field}` ✓ ({n} records)"));
+                    }
+                    Some((gd_data::coverage::FieldSupport::Ignored, n, _)) => {
+                        parts.push(format!("`{field}` ignored ({n})"));
+                    }
+                    Some((gd_data::coverage::FieldSupport::Unsupported, n, _)) => {
+                        parts.push(format!("`{field}` ✗ unsupported ({n})"));
+                    }
+                    None => parts.push(format!("`{field}` — not in data")),
+                }
+            }
+            parts.join("<br>")
+        };
+        // Unit test cell.
+        let test_cell = if row.tests.is_empty() {
+            "—".to_string()
+        } else {
+            row.tests
+                .iter()
+                .map(|t| format!("`{t}`"))
+                .collect::<Vec<_>>()
+                .join("<br>")
+        };
+        // Archetype fixture cell.
+        let fixtures: Vec<&str> = fixture_tags
+            .iter()
+            .filter(|(_, tags)| row.tags.iter().any(|t| tags.iter().any(|f| f == t)))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let fixture_cell = if fixtures.is_empty() {
+            "—".to_string()
+        } else {
+            fixtures
+                .iter()
+                .map(|f| format!("`{f}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        // Capture cell.
+        let capture_cell = match row.capture_state {
+            Some(state) => format!("`{state}` — pending capture"),
+            None => "— (no capture state arbitrates this directly)".to_string(),
+        };
+        lines.push(format!(
+            "| {} — {} | {} | {} | {} | {} |",
+            row.mechanic, row.description, data_cell, test_cell, fixture_cell, capture_cell
+        ));
+    }
+
+    lines.push("\n## Legend\n".to_string());
+    lines.push(
+        "- **data rule**: the fields the mechanic reads and their M1 coverage status (`✓` = supported, `ignored` = deliberately not consumed, `✗` = unsupported, `— not in data` = the field never appears).\n- **unit test**: the repository test that locks the mechanic's behavior.\n- **archetype fixture (M5)**: the fixture whose `mechanics` tags cover the mechanic.\n- **in-game capture**: the M21a protocol state that arbitrates the mechanic; every cell is `pending capture` until a manifest supplies game values.\n".to_string(),
+    );
+    lines.push(format!(
+        "Mechanics: {} rows; capture cells pending: {} of {}.",
+        MECHANICS.len(),
+        MECHANICS
+            .iter()
+            .filter(|r| r.capture_state.is_some())
+            .count(),
+        MECHANICS.len()
+    ));
+
+    let doc = lines.join("\n");
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+    std::fs::write(output, &doc).with_context(|| format!("writing {}", output.display()))?;
+    println!("mechanics matrix written to {}", output.display());
+    Ok(())
 }
 
 /// M21a version/block dump: for every save (given paths, or the bottle's

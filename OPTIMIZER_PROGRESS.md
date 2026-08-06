@@ -5,6 +5,51 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-06 — M21a (Track A): capture-ingestion tooling — compare-capture, capture-rolls, mechanics matrix (no evaluation semantics changed)
+
+**Tooling shipped** (all fail-closed, no values ever inferred):
+- `gdmm compare-capture <manifest.json>`: validates the `gdmm-capture-set-v1`
+  manifest (schema version, fingerprint match vs the loaded data, level
+  match, state-discipline fields `toggles`/`form`/`notes`/`screenshots`
+  present, roll-observation integrity), imports each state's save (v11
+  capable), runs the ledger, and renders the protocol's per-term table —
+  raw skill damage, flat modifier pool, converted-in, % pool,
+  total-damage multiplier, final tooltip min/max (the pipeline's min/max
+  sides carried through conversions and the % pool, averaging to the ledger
+  hit exactly) — plus every ledger line. `game-derived` fills ONLY from the
+  manifest's recorded `game_derived` map; unsupplied fields render
+  "pending". JSON + rendered table; nonzero exit on any validation failure.
+- `gdmm capture-rolls <manifest.json>`: attaches `rolls_observed` to the
+  matching corpus triple (canonical slot/stat, range within half a unit of
+  the data range) as `roll: Some(v)`; unmatched or ambiguous observations
+  fail the run. At >= 100 observed rolls the four-question analysis
+  (KS uniformity via the M20 machinery, quantization, same-item cross-stat
+  correlation, seed-dependence via Spearman) runs and writes
+  `docs/roll-analysis-verdict.md`; below that: "insufficient — need N more",
+  no inference.
+- `gdmm mechanics-matrix`: regenerates `docs/mechanics-matrix.md` from the
+  M1 coverage audit (data-rule cells), the repo's unit-test names, the M5
+  archetype fixture tags, and the 11 capture states (all cells "pending
+  capture").
+
+**Model surface added** (no evaluation semantics moved): `compute_hit` now
+carries `hit_min`/`hit_max` (per-type tooltip-range sides; in the unclamped
+case they average to `hit` exactly); `ledger::capture_terms` extracts the
+protocol terms and verifies the ledger reconciles before emitting anything.
+Feasible set / ranking / DPS numbers unchanged. **First live numbers from
+the REAL v11 Sorcerer save** (Grenado, 12 pts + 14 gear): model lightning
+% pool 2374, converted phys→lightning 2827 + fire→lightning 466, final
+tooltip lightning range 82426.7–95563.6 — the comparison the campaign's
+screenshots will resolve; the review's 354-pt gap and ~44.8× multiplier
+remain open until the owner records game values.
+
+**Open items**: no observed rolls yet (0 < 100 → verdict document not yet
+written, correctly); block-2 health formula still open (energy solved);
+the debug-only `dev_mode_rejects_unknown_fields_on_installed_data` test
+fails against the installed data (NPC-gear fields `armorClassification`,
+`characterEnergyAbsorptionPercent` unconsumed — pre-existing, excluded from
+release gates).
+
 ## 2026-08-06 — M21a: save-format delta ("v11 crack") — current-format saves import (importer-coverage change)
 
 The level-100 Sorcerer's save and every other current-format bottle save now

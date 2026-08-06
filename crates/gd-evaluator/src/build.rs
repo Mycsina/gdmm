@@ -2069,6 +2069,14 @@ impl<'a> Evaluator<'a> {
         for t in 0..N_TYPES {
             flat[t] += (inputs.flat_min[t] + inputs.flat_max[t]) * 0.5;
         }
+        // Min/max sides of the same pool: single-value flat fills both sides
+        // and Min-only sources already filled both sides in the collector.
+        let mut flat_min_eff = inputs.flat_single;
+        let mut flat_max_eff = inputs.flat_single;
+        for t in 0..N_TYPES {
+            flat_min_eff[t] += inputs.flat_min[t];
+            flat_max_eff[t] += inputs.flat_max[t];
+        }
 
         // % damage bonuses (main skill + modifiers + passives + gear +
         // devotions), by type and global. Damage-% folded from OTHER skills'
@@ -2103,6 +2111,11 @@ impl<'a> Evaluator<'a> {
         let mut weapon_min = [0.0; N_TYPES];
         let mut weapon_max = [0.0; N_TYPES];
         let mut weapon_single = [0.0; N_TYPES];
+        // Min/max sides of the weapon pool (with the single-value flat
+        // filled in and the item's own conversions applied), consumed by the
+        // hit loop below.
+        let mut weapon_min_s = weapon_min;
+        let mut weapon_max_s = weapon_max;
         let mut weapon_ele_min = 0.0;
         let mut weapon_ele_max = 0.0;
         let mut weapon_ele_single = 0.0;
@@ -2170,10 +2183,23 @@ impl<'a> Evaluator<'a> {
                 };
                 weapon[t] = (weapon_min[t] + weapon_single[t] + mx + weapon_single[t]) * 0.5;
             }
+            // Min/max sides of the weapon pool (single-value flat fills both
+            // sides); the item's own conversions apply to the sides exactly
+            // like they do to the average.
+            for t in 0..N_TYPES {
+                weapon_min_s[t] += weapon_single[t];
+                weapon_max_s[t] += weapon_single[t];
+            }
             for &(src, dst, pct) in &item.conversions {
                 let amount = weapon[src as usize] * pct / 100.0;
                 weapon[src as usize] -= amount;
                 weapon[dst as usize] += amount;
+                let a_min = weapon_min_s[src as usize] * pct / 100.0;
+                weapon_min_s[src as usize] -= a_min;
+                weapon_min_s[dst as usize] += a_min;
+                let a_max = weapon_max_s[src as usize] * pct / 100.0;
+                weapon_max_s[src as usize] -= a_max;
+                weapon_max_s[dst as usize] += a_max;
             }
         }
         // A weapon in the off hand contributes its flat damage only through
@@ -2217,6 +2243,13 @@ impl<'a> Evaluator<'a> {
         // subtracting it here would erase real global flat via the clamp —
         // the double-subtraction bug this replaces.
         let mut global_flat = [0.0; N_TYPES];
+        // Min/max sides of the global flat pool. The pipeline clamps the
+        // pooled AVERAGE (`(gmin + mx).max(0.0)`); the sides carry the raw
+        // side values so the capture tooling can compare tooltip ranges. In
+        // the unclamped case (every real build) the sides average exactly to
+        // `global_flat`.
+        let mut global_flat_min = [0.0; N_TYPES];
+        let mut global_flat_max = [0.0; N_TYPES];
         for t in 0..N_TYPES {
             let mut gmin = 0.0;
             let mut gmax = 0.0;
@@ -2241,6 +2274,8 @@ impl<'a> Evaluator<'a> {
             }
             let mx = if gmax > 0.0 { gmax } else { gmin };
             global_flat[t] = single + (gmin + mx).max(0.0) * 0.5;
+            global_flat_min[t] = single + gmin;
+            global_flat_max[t] = single + mx;
         }
         // Global flat elemental damage: the folded base's elemental flat
         // (gear/devotions/mastery) minus the skill-side (item-modifier)
@@ -2267,8 +2302,12 @@ impl<'a> Evaluator<'a> {
                 - inputs.itemmod_flat_single[damage::FIRE as usize] * 3.0;
             let mx = if emx > 0.0 { emx } else { emn };
             let elem = esg + (emn + mx).max(0.0) * 0.5;
+            let elem_min_side = esg + emn;
+            let elem_max_side = esg + mx;
             for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
                 global_flat[t as usize] += elem / 3.0;
+                global_flat_min[t as usize] += elem_min_side / 3.0;
+                global_flat_max[t as usize] += elem_max_side / 3.0;
             }
         }
 
@@ -2296,9 +2335,16 @@ impl<'a> Evaluator<'a> {
         }
 
         let mut hit = [0.0; N_TYPES];
+        let mut hit_min = [0.0; N_TYPES];
+        let mut hit_max = [0.0; N_TYPES];
         let mut pre_pct = [0.0; N_TYPES];
         for t in 0..N_TYPES {
             let mut d = flat[t] + global_flat[t] + weapon[t] * wpct_factor;
+            // Min/max sides of the same pool, mirroring the average exactly
+            // (conversions apply the same percentages, weapon-damage scales
+            // both sides by wpct_factor).
+            let mut d_min = flat_min_eff[t] + global_flat_min[t] + weapon_min_s[t] * wpct_factor;
+            let mut d_max = flat_max_eff[t] + global_flat_max[t] + weapon_max_s[t] * wpct_factor;
             // Skill conversions first (transmuters), then gear conversions,
             // then armor piercing (lowest priority, per the forums).
             for &(src, dst, pct) in &inputs.skill_conversions {
@@ -2306,6 +2352,12 @@ impl<'a> Evaluator<'a> {
                     let amount = d * pct / 100.0;
                     d -= amount;
                     hit[dst as usize] += amount;
+                    let a_min = d_min * pct / 100.0;
+                    d_min -= a_min;
+                    hit_min[dst as usize] += a_min;
+                    let a_max = d_max * pct / 100.0;
+                    d_max -= a_max;
+                    hit_max[dst as usize] += a_max;
                 }
             }
             for &(src, dst, pct) in gear_convs {
@@ -2313,6 +2365,12 @@ impl<'a> Evaluator<'a> {
                     let amount = d * pct / 100.0;
                     d -= amount;
                     hit[dst as usize] += amount;
+                    let a_min = d_min * pct / 100.0;
+                    d_min -= a_min;
+                    hit_min[dst as usize] += a_min;
+                    let a_max = d_max * pct / 100.0;
+                    d_max -= a_max;
+                    hit_max[dst as usize] += a_max;
                 }
             }
             if t as u8 == damage::PHYS && ap_pct > 0.0 {
@@ -2322,9 +2380,19 @@ impl<'a> Evaluator<'a> {
                 let amount = pool * ap_pct / 100.0;
                 d -= amount;
                 hit[damage::PIERCE as usize] += amount;
+                let pool_min = global_flat_min[t] + weapon_min_s[t] * wpct_factor;
+                let a_min = pool_min * ap_pct / 100.0;
+                d_min -= a_min;
+                hit_min[damage::PIERCE as usize] += a_min;
+                let pool_max = global_flat_max[t] + weapon_max_s[t] * wpct_factor;
+                let a_max = pool_max * ap_pct / 100.0;
+                d_max -= a_max;
+                hit_max[damage::PIERCE as usize] += a_max;
             }
             pre_pct[t] = d;
             hit[t] += d;
+            hit_min[t] += d_min;
+            hit_max[t] += d_max;
         }
         // Percentage bonuses apply AFTER conversion, and only to the damage
         // type they name: a +% physical bonus does NOT follow the damage
@@ -2333,7 +2401,10 @@ impl<'a> Evaluator<'a> {
         // new type's bonuses). Fixture-verified: 100 phys, 100% phys->fire,
         // +100% phys, +300% fire => 400 fire.
         for t in 0..N_TYPES {
-            hit[t] *= 1.0 + (pct[t] + global_pct + terms[t].abs()) / 100.0;
+            let mult = 1.0 + (pct[t] + global_pct + terms[t].abs()) / 100.0;
+            hit[t] *= mult;
+            hit_min[t] *= mult;
+            hit_max[t] *= mult;
         }
         if crate::build::dbg_enabled() {
             let elemental = self
@@ -2415,6 +2486,8 @@ impl<'a> Evaluator<'a> {
             terms,
             pre_pct,
             hit,
+            hit_min,
+            hit_max,
             is_weapon_skill,
             base_aps,
             ap_pct,
@@ -3649,6 +3722,11 @@ pub struct HitResult {
     pub pre_pct: [f32; N_TYPES],
     /// Per-type damage after % bonuses, before target resists.
     pub hit: [f32; N_TYPES],
+    /// Min/max sides of `hit` (the tooltip's displayed range): the same
+    /// pipeline with the flat min/max sides carried through conversions and
+    /// the % pool. In the unclamped case `(hit_min + hit_max) / 2 == hit`.
+    pub hit_min: [f32; N_TYPES],
+    pub hit_max: [f32; N_TYPES],
     pub is_weapon_skill: bool,
     /// Attacks per second of the equipped weapon (or unarmed 1.5).
     pub base_aps: f32,
