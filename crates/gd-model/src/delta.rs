@@ -728,6 +728,9 @@ mod tests {
             ascended_tables: HashMap::new(),
             by_slot: std::array::from_fn(|_| Vec::new()),
             sets: HashMap::new(),
+            augment_by_path: HashMap::new(),
+            component_by_path: HashMap::new(),
+            affix_by_path: HashMap::new(),
         };
         for (i, p) in ["items/boots-a.dbr", "items/boots-b.dbr"]
             .iter()

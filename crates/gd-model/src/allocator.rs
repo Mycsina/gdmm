@@ -898,18 +898,26 @@ impl<'a> SkillAllocator<'a> {
         evals: &mut u64,
     ) -> RankKey {
         let results = self.eval_state(table, base_const, state, cand, scratch, evals);
-        self.rank_results(results)
+        self.rank_results(results, &scratch.work, cand)
     }
 
     /// Rank an evaluated state: the M15 ensemble rank (per-profile scores
     /// with the robustness/clear deficits folded into the constraint report)
     /// when an ensemble objective is configured, else the single-target
     /// lexicographic rank.
-    fn rank_results(&self, results: Vec<BuildResult>) -> RankKey {
+    fn rank_results(&self, results: Vec<BuildResult>, base: &[f32], cand: &Build) -> RankKey {
         match &self.objective {
             Objective::Ensemble(_) | Objective::Clear(_) => {
                 ensemble_rank(&self.objective, self.constraints, results)
             }
+            Objective::Survival(_) => survival_rank(
+                &self.objective,
+                self.constraints,
+                results,
+                base,
+                cand,
+                self.ev,
+            ),
             Objective::Dps | Objective::Balanced { .. } => rank_build(
                 &self.objective,
                 &self.baseline,
@@ -1004,7 +1012,7 @@ impl<'a> SkillAllocator<'a> {
         let fold = self.ev.fold_skills_scoped(&mut scratch.work, cand);
         scratch.fold = fold;
         *evals += 1;
-        match ensemble_targets(&self.objective) {
+        match survival_targets(&self.objective) {
             Some(targets) => self.ev.score_targets_with_sets(
                 &scratch.work,
                 cand,
@@ -1012,13 +1020,22 @@ impl<'a> SkillAllocator<'a> {
                 &scratch.fold.combat_stats,
                 &mut scratch.dps_scratch,
             ),
-            None => vec![self.ev.score_target_with_sets(
-                &scratch.work,
-                cand,
-                &self.target,
-                &scratch.fold.combat_stats,
-                &mut scratch.dps_scratch,
-            )],
+            None => match ensemble_targets(&self.objective) {
+                Some(targets) => self.ev.score_targets_with_sets(
+                    &scratch.work,
+                    cand,
+                    &targets,
+                    &scratch.fold.combat_stats,
+                    &mut scratch.dps_scratch,
+                ),
+                None => vec![self.ev.score_target_with_sets(
+                    &scratch.work,
+                    cand,
+                    &self.target,
+                    &scratch.fold.combat_stats,
+                    &mut scratch.dps_scratch,
+                )],
+            },
         }
     }
 
@@ -1210,7 +1227,7 @@ impl<'a> AttributeAllocator<'a> {
                     continue;
                 }
                 *evals += 1;
-                let r = match ensemble_targets(&self.objective) {
+                let r = match survival_targets(&self.objective) {
                     Some(targets) => {
                         let results = self.ev.score_targets_with_sets(
                             &scratch.work,
@@ -1219,18 +1236,37 @@ impl<'a> AttributeAllocator<'a> {
                             &fold.combat_stats,
                             &mut scratch.dps_scratch,
                         );
-                        ensemble_rank(&self.objective, self.constraints, results)
-                    }
-                    None => {
-                        let result = self.ev.score_target_with_sets(
+                        survival_rank(
+                            &self.objective,
+                            self.constraints,
+                            results,
                             &scratch.work,
                             &cand,
-                            &self.target,
-                            &fold.combat_stats,
-                            &mut scratch.dps_scratch,
-                        );
-                        rank_build(&self.objective, &self.baseline, self.constraints, &result)
+                            self.ev,
+                        )
                     }
+                    None => match ensemble_targets(&self.objective) {
+                        Some(targets) => {
+                            let results = self.ev.score_targets_with_sets(
+                                &scratch.work,
+                                &cand,
+                                &targets,
+                                &fold.combat_stats,
+                                &mut scratch.dps_scratch,
+                            );
+                            ensemble_rank(&self.objective, self.constraints, results)
+                        }
+                        None => {
+                            let result = self.ev.score_target_with_sets(
+                                &scratch.work,
+                                &cand,
+                                &self.target,
+                                &fold.combat_stats,
+                                &mut scratch.dps_scratch,
+                            );
+                            rank_build(&self.objective, &self.baseline, self.constraints, &result)
+                        }
+                    },
                 };
                 if best_rank.is_none_or(|br| r > br) {
                     best_rank = Some(r);
@@ -1314,6 +1350,9 @@ pub(crate) fn rank_build(
             Objective::Ensemble(_) | Objective::Clear(_) => {
                 unreachable!("ensemble objectives route through ensemble_rank")
             }
+            Objective::Survival(_) => {
+                unreachable!("survival objectives route through survival_rank")
+            }
         };
         let objective =
             raw * (1.0 - 0.5 * (report.overcap_waste + report.complexity_waste)).max(0.05);
@@ -1344,7 +1383,22 @@ fn ensemble_targets(objective: &Objective) -> Option<Vec<TargetProfile>> {
         Objective::Ensemble(cfg) | Objective::Clear(cfg) => {
             Some(cfg.profiles.iter().map(|p| p.target).collect())
         }
-        Objective::Dps | Objective::Balanced { .. } => None,
+        Objective::Dps | Objective::Balanced { .. } | Objective::Survival(_) => None,
+    }
+}
+
+/// The scenario outgoing targets when the objective is survival (the leech
+/// source profiles of the M17 scenarios).
+fn survival_targets(objective: &Objective) -> Option<Vec<TargetProfile>> {
+    match objective {
+        Objective::Survival(cfg) => Some(
+            cfg.scenarios
+                .iter()
+                .filter_map(|s| crate::survival::Scenario::preset(s.name))
+                .map(|s| s.outgoing)
+                .collect(),
+        ),
+        _ => None,
     }
 }
 
@@ -1387,7 +1441,7 @@ fn ensemble_rank(
     let raw = match objective {
         Objective::Ensemble(_) => scores.aggregate,
         Objective::Clear(_) => scores.clear_aggregate,
-        Objective::Dps | Objective::Balanced { .. } => unreachable!(),
+        Objective::Dps | Objective::Balanced { .. } | Objective::Survival(_) => unreachable!(),
     };
     if report.feasible {
         (
@@ -1414,7 +1468,7 @@ fn bundle_ensemble_results(
 ) -> (BuildResult, crate::ensemble::EnsembleScores) {
     let ecfg = match objective {
         Objective::Ensemble(cfg) | Objective::Clear(cfg) => cfg,
-        Objective::Dps | Objective::Balanced { .. } => unreachable!(),
+        Objective::Dps | Objective::Balanced { .. } | Objective::Survival(_) => unreachable!(),
     };
     let primary = ecfg
         .primary_index()
@@ -1424,6 +1478,89 @@ fn bundle_ensemble_results(
     let profile_clear: Vec<f32> = results.iter().map(|r| r.clear.score).collect();
     let scores = crate::ensemble::EnsembleScores::compute(ecfg, &profile_dps, &profile_clear);
     (primary.clone(), scores)
+}
+
+/// M17 survival rank used by the allocator passes: the per-scenario results
+/// (outgoing-target DPS, the leech source), the folded defense, and the
+/// candidate's circuit breakers produce the per-scenario outcomes exactly as
+/// `Evaluator::evaluate_survival` does in the whole-build path; the floor
+/// deficits fold into the constraint report as hard violations and the
+/// aggregated scenario score is the objective.
+///
+/// The allocator's fast path is static (rotation mode is a whole-build
+/// concern — the M16 scheduler runs on the final builds), so the active-buff
+/// breaker windows use the static cadence here; the whole-build path uses
+/// the M16 action stream.
+#[allow(clippy::too_many_arguments)]
+fn survival_rank(
+    objective: &Objective,
+    constraints: &BuildConstraints,
+    results: Vec<BuildResult>,
+    base: &[f32],
+    cand: &Build,
+    ev: &Evaluator,
+) -> RankKey {
+    use crate::survival::{
+        PlayerDefense, Scenario, ScenarioOutcome, SurvivalScores, SustainInput,
+        subtract_active_buff_leaks,
+    };
+    let cfg = match objective {
+        Objective::Survival(cfg) => cfg,
+        _ => unreachable!(),
+    };
+    let sheet = crate::charsheet::compute_sheet_refs(base, &ev.sheet_refs);
+    let mut defense = PlayerDefense::from_sheet(&sheet);
+    let adjustment = cfg.difficulty.resistance_adjustment();
+    for (resist, adj) in defense.resists.iter_mut().zip(adjustment) {
+        *resist += adj;
+    }
+    let breakers = ev.circuit_breakers(cand, base, &sheet, None);
+    subtract_active_buff_leaks(&breakers, &mut defense);
+
+    let mut outcomes: Vec<ScenarioOutcome> = Vec::with_capacity(cfg.scenarios.len());
+    for (i, spec) in cfg.scenarios.iter().enumerate() {
+        let Some(scenario) = Scenario::preset(spec.name) else {
+            continue;
+        };
+        let dps = results.get(i).map(|r| r.dps).unwrap_or(0.0);
+        let sustain = SustainInput {
+            life_regen: defense.life_regen,
+            leech_per_sec: defense.life_leech_pct / 100.0 * dps,
+        };
+        outcomes.push(crate::survival::evaluate_scenario(
+            &scenario,
+            &defense,
+            sustain,
+            breakers.clone(),
+        ));
+    }
+    let scores = SurvivalScores::compute(cfg, outcomes);
+    let mut report = constraints.evaluate(results.first().expect("survival results"));
+    report.survival_floor_deficit = scores.floor_deficit;
+    if scores.floor_deficit > 0.0 {
+        let target = report.total_normalized_deficit.max(1.0);
+        report.violation_count += 1;
+        report.total_normalized_deficit += scores.floor_deficit / target;
+        report.minimum_normalized_margin = report
+            .minimum_normalized_margin
+            .min(-scores.floor_deficit / target);
+        report.feasible = false;
+    }
+    if report.feasible {
+        (
+            1,
+            scores.aggregate * (1.0 - 0.5 * report.overcap_waste).max(0.05),
+            report.minimum_normalized_margin,
+            0.0,
+        )
+    } else {
+        (
+            0,
+            -(report.violation_count as f32),
+            -report.total_normalized_deficit,
+            scores.aggregate,
+        )
+    }
 }
 #[cfg(test)]
 mod tests {
@@ -1450,6 +1587,9 @@ mod tests {
             by_slot: std::array::from_fn(|_| Vec::new()),
             ascended_tables: HashMap::new(),
             sets: HashMap::new(),
+            augment_by_path: HashMap::new(),
+            component_by_path: HashMap::new(),
+            affix_by_path: HashMap::new(),
         }
     }
 

@@ -1170,6 +1170,14 @@ pub struct ItemDb {
     /// Affixes: (prefix, stats, conversions, name).
     pub prefixes: Vec<Item>,
     pub suffixes: Vec<Item>,
+    /// Path indexes over the augments/components/affix pools (the pools are
+    /// linearly scanned in the hot paths — `gear_skill_bonus` per allocated
+    /// skill — so the lookups are indexed). The affix index carries the
+    /// pool tag (`0` = prefix, `1` = suffix) because the pools are separate:
+    /// a position is only valid inside its own pool.
+    pub augment_by_path: std::collections::HashMap<String, u32>,
+    pub component_by_path: std::collections::HashMap<String, u32>,
+    pub affix_by_path: std::collections::HashMap<String, (u8, u32)>,
     /// Legal relic completion-bonus leaves (`LootRandomizer` records).
     pub relic_bonuses: Vec<Item>,
     /// Loot-randomizer table path -> recursively reachable `LootRandomizer`
@@ -1272,6 +1280,9 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
         by_slot: std::array::from_fn(|_| Vec::new()),
         ascended_tables: std::collections::HashMap::new(),
         sets: std::collections::HashMap::new(),
+        augment_by_path: std::collections::HashMap::new(),
+        component_by_path: std::collections::HashMap::new(),
+        affix_by_path: std::collections::HashMap::new(),
     };
 
     for rec in store.records.values() {
@@ -1329,6 +1340,8 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 block_chance: 0.0,
                 two_hand: false,
             });
+            db.augment_by_path
+                .insert(rec.path.clone(), (db.augments.len() - 1) as u32);
             continue;
         }
         if t == "ItemRelic" && float_last(rec, "craftingMaterial") == 1.0 {
@@ -1390,6 +1403,8 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 block_chance: 0.0,
                 two_hand: false,
             });
+            db.component_by_path
+                .insert(rec.path.clone(), (db.components.len() - 1) as u32);
             continue;
         }
         if t == "LootRandomizer" {
@@ -1451,6 +1466,11 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 // prefix/suffix swap lists), so they enter both pools.
                 db.prefixes.push(item.clone());
                 db.suffixes.push(item);
+            }
+            if let Some(idx) = db.prefixes.iter().position(|a| a.path == rec.path) {
+                db.affix_by_path.insert(rec.path.clone(), (0, idx as u32));
+            } else if let Some(idx) = db.suffixes.iter().position(|a| a.path == rec.path) {
+                db.affix_by_path.insert(rec.path.clone(), (1, idx as u32));
             }
             continue;
         }

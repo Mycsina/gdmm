@@ -491,6 +491,7 @@ impl BuildConstraints {
             ensemble_floor_deficit: 0.0,
             ensemble_min_dps_deficit: 0.0,
             clear_deficit: 0.0,
+            survival_floor_deficit: 0.0,
         }
     }
 }
@@ -555,6 +556,9 @@ pub struct ConstraintReport {
     /// M15 clear-floor deficit: how far the aggregated clear score falls
     /// below `--min-clear` (0 when unset or satisfied).
     pub clear_deficit: f32,
+    /// M17 survival-floor deficit: the normalized sum of the per-scenario
+    /// TTW-with-sustain floor deficits (0 when unset or satisfied).
+    pub survival_floor_deficit: f32,
 }
 
 /// Energy budget verdicts for one build.

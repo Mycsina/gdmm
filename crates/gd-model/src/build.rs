@@ -647,12 +647,12 @@ impl<'a> Evaluator<'a> {
                 }
             }
             if let Some(path) = build.gear.augment.get(slot)
-                && let Some(augment) = self.items.augments.iter().find(|a| a.path == *path)
+                && let Some(augment) = self.find_augment(path)
             {
                 bonus = bonus.saturating_add(self.item_skill_bonus(augment, skill_path));
             }
             if let Some(path) = build.gear.component.get(slot)
-                && let Some(component) = self.items.components.iter().find(|a| a.path == *path)
+                && let Some(component) = self.find_component(path)
             {
                 bonus = bonus.saturating_add(self.item_skill_bonus(component, skill_path));
             }
@@ -1145,12 +1145,12 @@ impl<'a> Evaluator<'a> {
                 }
             }
             if let Some(apath) = build.gear.augment.get(slot)
-                && let Some(aug) = self.items.augments.iter().find(|a| a.path == *apath)
+                && let Some(aug) = self.find_augment(apath)
             {
                 self.fold_slot_stats(base, &aug.stats, *slot, 0.0);
             }
             if let Some(cpath) = build.gear.component.get(slot)
-                && let Some(comp) = self.items.components.iter().find(|c| c.path == *cpath)
+                && let Some(comp) = self.find_component(cpath)
             {
                 self.fold_slot_stats(base, &comp.stats, *slot, 0.0);
             }
@@ -1166,12 +1166,44 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn find_affix(&self, path: &str) -> Option<&Item> {
+    pub(crate) fn find_affix(&self, path: &str) -> Option<&Item> {
+        if self.items.affix_by_path.is_empty() {
+            // Synthetic/partial item databases (unit fixtures) bypass
+            // `build_item_db` and carry no index: fall back to the scan.
+            return self
+                .items
+                .prefixes
+                .iter()
+                .chain(self.items.suffixes.iter())
+                .find(|a| a.path == path);
+        }
         self.items
-            .prefixes
-            .iter()
-            .chain(self.items.suffixes.iter())
-            .find(|a| a.path == path)
+            .affix_by_path
+            .get(path)
+            .and_then(|&(pool, i)| match pool {
+                0 => self.items.prefixes.get(i as usize),
+                _ => self.items.suffixes.get(i as usize),
+            })
+    }
+
+    pub(crate) fn find_augment(&self, path: &str) -> Option<&Item> {
+        if self.items.augment_by_path.is_empty() {
+            return self.items.augments.iter().find(|a| a.path == path);
+        }
+        self.items
+            .augment_by_path
+            .get(path)
+            .and_then(|&i| self.items.augments.get(i as usize))
+    }
+
+    pub(crate) fn find_component(&self, path: &str) -> Option<&Item> {
+        if self.items.component_by_path.is_empty() {
+            return self.items.components.iter().find(|a| a.path == path);
+        }
+        self.items
+            .component_by_path
+            .get(path)
+            .and_then(|&i| self.items.components.get(i as usize))
     }
 
     /// Item skill modifiers equipped anywhere in the build whose target is
@@ -1210,12 +1242,12 @@ impl<'a> Evaluator<'a> {
                 }
             }
             if let Some(path) = build.gear.augment.get(slot)
-                && let Some(augment) = self.items.augments.iter().find(|a| a.path == *path)
+                && let Some(augment) = self.find_augment(path)
             {
                 collect(augment);
             }
             if let Some(path) = build.gear.component.get(slot)
-                && let Some(component) = self.items.components.iter().find(|c| c.path == *path)
+                && let Some(component) = self.find_component(path)
             {
                 collect(component);
             }
@@ -3115,12 +3147,12 @@ impl<'a> Evaluator<'a> {
                         }
                     }
                     if let Some(apath) = build.gear.augment.get(slot)
-                        && let Some(aug) = self.items.augments.iter().find(|a| a.path == *apath)
+                        && let Some(aug) = self.find_augment(apath)
                     {
                         fold(&aug.pet_bonus);
                     }
                     if let Some(cpath) = build.gear.component.get(slot)
-                        && let Some(comp) = self.items.components.iter().find(|c| c.path == *cpath)
+                        && let Some(comp) = self.find_component(cpath)
                     {
                         fold(&comp.pet_bonus);
                     }
@@ -4101,6 +4133,9 @@ mod tests {
             by_slot: std::array::from_fn(|_| Vec::new()),
             ascended_tables: HashMap::new(),
             sets: HashMap::new(),
+            augment_by_path: HashMap::new(),
+            component_by_path: HashMap::new(),
+            affix_by_path: HashMap::new(),
         }
     }
 

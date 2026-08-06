@@ -227,48 +227,59 @@ pub fn aggregate(cfg: &EnsembleConfig, scores: &[f32]) -> f32 {
         .filter(|(p, _)| p.weight > 0.0)
         .map(|(p, s)| (p.weight, *s))
         .collect();
-    if entries.is_empty() {
+    aggregate_with(
+        cfg.aggregation,
+        &entries,
+        cfg.primary_index().map(|i| scores[i]),
+    )
+}
+
+/// The M15 aggregation modes over an arbitrary score vector: the weights are
+/// aligned with the scores (already filtered for zero weights), and `primary`
+/// is the primary profile's raw score when one is configured. Shared with the
+/// M17 scenario survival ensemble so both reuse the identical modes.
+pub fn aggregate_with(
+    aggregation: Aggregation,
+    weighted: &[(f32, f32)],
+    primary: Option<f32>,
+) -> f32 {
+    if weighted.is_empty() {
         return 0.0;
     }
-    match cfg.aggregation {
+    match aggregation {
         Aggregation::WeightedAverage => {
-            let wsum: f32 = entries.iter().map(|(w, _)| w).sum();
+            let wsum: f32 = weighted.iter().map(|(w, _)| w).sum();
             if wsum <= 0.0 {
                 return 0.0;
             }
-            entries.iter().map(|(w, s)| w * s).sum::<f32>() / wsum
+            weighted.iter().map(|(w, s)| w * s).sum::<f32>() / wsum
         }
         Aggregation::GeometricMean => {
-            let wsum: f32 = entries.iter().map(|(w, _)| w).sum();
+            let wsum: f32 = weighted.iter().map(|(w, _)| w).sum();
             if wsum <= 0.0 {
                 return 0.0;
             }
             let mut acc = 0.0;
-            let mut count = 0u32;
-            for (w, s) in &entries {
+            for (w, s) in weighted {
                 if *s <= 0.0 {
                     return 0.0;
                 }
                 acc += w * s.ln();
-                count += 1;
             }
-            if count == 0 { 0.0 } else { (acc / wsum).exp() }
+            (acc / wsum).exp()
         }
-        Aggregation::WorstProfile => entries
+        Aggregation::WorstProfile => weighted
             .iter()
             .map(|(_, s)| *s)
             .fold(f32::INFINITY, f32::min),
         Aggregation::Cvar20 => {
-            let mut vals: Vec<f32> = entries.iter().map(|(_, s)| *s).collect();
+            let mut vals: Vec<f32> = weighted.iter().map(|(_, s)| *s).collect();
             vals.sort_by(|a, b| a.partial_cmp(b).unwrap());
             let n = vals.len();
             let k = ((n as f32 * 0.2).ceil() as usize).max(1);
             vals.iter().take(k).sum::<f32>() / k as f32
         }
-        Aggregation::PrimaryWithFloor => cfg
-            .primary_index()
-            .and_then(|i| scores.get(i).copied())
-            .unwrap_or(0.0),
+        Aggregation::PrimaryWithFloor => primary.unwrap_or(0.0),
     }
 }
 

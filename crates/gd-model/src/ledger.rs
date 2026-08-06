@@ -1966,6 +1966,9 @@ mod tests {
             ascended_tables: std::collections::HashMap::new(),
             by_slot: std::array::from_fn(|_| Vec::new()),
             sets: std::collections::HashMap::new(),
+            augment_by_path: std::collections::HashMap::new(),
+            component_by_path: std::collections::HashMap::new(),
+            affix_by_path: std::collections::HashMap::new(),
         };
         let mut helm = item("helm", Slot::Head);
         helm.classification = Classification::Magical;
