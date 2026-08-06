@@ -893,6 +893,7 @@ fn best_alternative_for_slot(
         result: base.clone(),
         ensemble: None,
         survival: None,
+        farm: None,
         hash: None,
     };
     let chosen_score = engine.objective(&chosen_out);
@@ -914,6 +915,7 @@ fn best_alternative_for_slot(
                 result: inc,
                 ensemble: None,
                 survival: None,
+                farm: None,
                 hash: None,
             };
             let rank = engine.rank(&out);

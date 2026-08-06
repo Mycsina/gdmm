@@ -466,6 +466,54 @@ enum Command {
         /// selection, "dim=weight" (repeatable; default 1.0 per dimension).
         #[arg(long)]
         balanced_weight: Vec<String>,
+        /// M21c: the objective-diverse mode's chain count. The nine
+        /// canonical scalarizations run first (pure dps/clear/survival,
+        /// floored dps/clear, low-complexity, low-farm, Dirichlet, and
+        /// epsilon-constrained); extras are seeded Dirichlet draws.
+        #[arg(long, default_value_t = 9)]
+        chains: usize,
+        /// M21c: worker pool size for the chains (default
+        /// min(10, cores - 2)).
+        #[arg(long)]
+        workers: Option<usize>,
+        /// M21c: hard cap on shared-archive entries (the discovered view
+        /// evicts the weakest entry beyond the cap).
+        #[arg(long, default_value_t = 1024)]
+        archive_max_entries: usize,
+        /// M21c: cap on the retained evicted history (the offline
+        /// compaction's extra pool).
+        #[arg(long, default_value_t = 512)]
+        archive_evicted_cap: usize,
+        /// M21c: wall-clock interval between archive checkpoint writes
+        /// (never per-candidate).
+        #[arg(long, default_value_t = 30)]
+        archive_interval: u64,
+        /// M21c: optional compressed event journal (one line per archive
+        /// mutation).
+        #[arg(long)]
+        archive_journal: Option<PathBuf>,
+        /// M21c: override one dimension's hypervolume reference,
+        /// "dim=value" (repeatable; defaults: 0 for the maximized dims,
+        /// buttons 10, apm 300, farm 10). Fixed before the run — never
+        /// derived from the observed front.
+        #[arg(long)]
+        hv_reference: Vec<String>,
+        /// M21c: the hypervolume's dimension subset (default
+        /// dps,survival,clear).
+        #[arg(long, default_value = "dps,survival,clear")]
+        hv_dims: String,
+        /// M21c: user-named target dimensions for the target-cell repair,
+        /// "dim=value" (repeatable; default picks the least-populated recent
+        /// epsilon cell automatically).
+        #[arg(long)]
+        bias_dims: Vec<String>,
+        /// M21c: the direction-bias strength (roulette multiplier
+        /// 1 + strength x overlap).
+        #[arg(long, default_value_t = 4.0)]
+        bias_strength: f32,
+        /// M21c: the target-cell repair cadence (ALNS iterations).
+        #[arg(long, default_value_t = 32)]
+        repair_interval: u64,
     },
     /// M18: render a Pareto archive file (`search --archive`) as a table or
     /// CSV over a dimension subset. Reads the file only — no game data
@@ -1105,6 +1153,17 @@ fn main() -> Result<()> {
             preset,
             archive_eps,
             balanced_weight,
+            chains,
+            workers,
+            archive_max_entries,
+            archive_evicted_cap,
+            archive_interval,
+            archive_journal,
+            hv_reference,
+            hv_dims,
+            bias_dims,
+            bias_strength,
+            repair_interval,
         } => {
             let mut er = [0.0; gd_model::damage::N_TYPES];
             if let Some(s) = enemy_resists.as_deref() {
@@ -1188,6 +1247,17 @@ fn main() -> Result<()> {
                 preset.as_deref(),
                 &archive_eps,
                 &balanced_weight,
+                chains,
+                workers,
+                archive_max_entries,
+                archive_evicted_cap,
+                archive_interval,
+                archive_journal.as_deref(),
+                &hv_reference,
+                &hv_dims,
+                &bias_dims,
+                bias_strength,
+                repair_interval,
             )?;
         }
         Command::Archive {
@@ -2047,6 +2117,17 @@ fn search(
     preset: Option<&str>,
     archive_eps: &[String],
     balanced_weight: &[String],
+    chains: usize,
+    workers: Option<usize>,
+    archive_max_entries: usize,
+    archive_evicted_cap: usize,
+    archive_interval: u64,
+    archive_journal: Option<&std::path::Path>,
+    hv_reference: &[String],
+    hv_dims: &str,
+    bias_dims: &[String],
+    bias_strength: f32,
+    repair_interval: u64,
 ) -> Result<()> {
     use gd_search::archive::{ArchiveConfig, ArchiveFile, Preset, select_preset};
     use gd_search::search::{Objective, SearchConfig, SearchEngine};
@@ -2128,8 +2209,16 @@ fn search(
         })?),
     };
     let mut objective_preset: Option<Preset> = None;
+    let mut diverse_requested = false;
     let objective_enum = match objective {
         "dps" => Objective::Dps,
+        "diverse" => {
+            // M21c: handled by the dedicated driver after the config is
+            // built (the chains replace the objective with their own
+            // scalarizations).
+            diverse_requested = true;
+            Objective::Dps
+        }
         "balanced" => {
             eprintln!(
                 "note: --objective balanced (M18) reports the archive's balanced selection: the \
@@ -2288,6 +2377,7 @@ fn search(
         rotation,
         search_mode,
         archive: archive_enabled.then_some(archive_config.clone()),
+        diverse: None,
     };
     let mut evaluator = gd_evaluator::build::Evaluator {
         trees: &trees,
@@ -2308,6 +2398,28 @@ fn search(
         cache: Default::default(),
     };
     evaluator.build_index();
+    if diverse_requested {
+        return search_diverse(
+            &cfg,
+            &evaluator,
+            &items,
+            &target,
+            chains,
+            workers,
+            archive_max_entries,
+            archive_evicted_cap,
+            archive_interval,
+            archive_journal,
+            hv_reference,
+            hv_dims,
+            bias_dims,
+            bias_strength,
+            repair_interval,
+            archive,
+            preset_enum,
+            &balanced_weights,
+        );
+    }
     let mut engine = SearchEngine::new(evaluator, cfg);
     println!(
         "searching {}+{} main skill {:?} objective {} budget {}s beam {}",
@@ -2464,6 +2576,9 @@ fn search(
                     cfg.aggregation.name()
                 );
             }
+            Objective::Diverse(_) => {
+                println!("\n===== build #{} scalarized score {f:.3} =====", rank + 1);
+            }
         }
         if let Some(es) = ensemble {
             println!("== per-profile (ensemble) ==");
@@ -2558,6 +2673,7 @@ fn search(
             result: result.clone(),
             ensemble: ensemble.clone(),
             survival: None,
+            farm: None,
             hash: None,
         };
         let report = engine.constraint_report(&out);
@@ -2784,8 +2900,242 @@ fn search(
     Ok(())
 }
 
-/// Today's date as an ISO string (the civil-from-days conversion of the
-/// current Unix time; no date crate in the workspace).
+/// M21c: the objective-diverse search driver — `--objective diverse` runs
+/// the parallel scalarized chains into one shared archive, then reports the
+/// three archive views (as-discovered, after offline epsilon-compaction,
+/// preset-selected-from-archive) and the hypervolume against the fixed
+/// reference, and writes the compacted front to `--archive`.
+#[allow(clippy::too_many_arguments)]
+fn search_diverse(
+    base: &gd_search::search::SearchConfig,
+    ev: &gd_evaluator::build::Evaluator,
+    items: &gd_model::items::ItemDb,
+    target: &gd_model::damage::TargetProfile,
+    chains: usize,
+    workers: Option<usize>,
+    max_entries: usize,
+    evicted_cap: usize,
+    interval_secs: u64,
+    journal: Option<&std::path::Path>,
+    hv_reference: &[String],
+    hv_dims: &str,
+    bias_dims: &[String],
+    bias_strength: f32,
+    repair_interval: u64,
+    archive: Option<&std::path::Path>,
+    preset_enum: Option<gd_search::archive::Preset>,
+    balanced_weights: &[f32; 8],
+) -> Result<()> {
+    use gd_search::archive::{ArchiveFile, Dimension, Preset, select_preset};
+    use gd_search::diverse::DiverseConfig;
+    if chains == 0 {
+        bail!("--chains must be at least 1");
+    }
+    if max_entries == 0 {
+        bail!("--archive-max-entries must be at least 1");
+    }
+    if !bias_strength.is_finite() || bias_strength < 0.0 {
+        bail!("--bias-strength must be a finite non-negative number");
+    }
+    if repair_interval == 0 {
+        bail!("--repair-interval must be at least 1");
+    }
+    if interval_secs == 0 {
+        bail!("--archive-interval must be at least 1 second");
+    }
+    // The fixed hypervolume reference: per-dimension overrides onto the
+    // documented defaults, validated before the run.
+    let mut reference = gd_search::diverse::default_reference();
+    for item in hv_reference {
+        let (name, value) = item.split_once('=').ok_or_else(|| {
+            anyhow::anyhow!("--hv-reference entries must be \"dim=value\", got {item:?}")
+        })?;
+        let value: f32 = value.trim().parse().map_err(|_| {
+            anyhow::anyhow!("--hv-reference value for {name:?} must be a number, got {value:?}")
+        })?;
+        if !value.is_finite() {
+            bail!("--hv-reference for {name:?} must be finite");
+        }
+        let dim = Dimension::parse(name.trim())
+            .ok_or_else(|| anyhow::anyhow!("unknown dimension {name:?} in --hv-reference"))?;
+        reference[dim as usize] = value;
+    }
+    // The hypervolume's dimension subset.
+    let mut hv_dim_list: Vec<Dimension> = Vec::new();
+    for token in hv_dims.split(',') {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let dim = Dimension::parse(token)
+            .ok_or_else(|| anyhow::anyhow!("unknown dimension {token:?} in --hv-dims"))?;
+        if !hv_dim_list.contains(&dim) {
+            hv_dim_list.push(dim);
+        }
+    }
+    if hv_dim_list.is_empty() {
+        bail!("--hv-dims must name at least one dimension");
+    }
+    // The user-named target dimensions for the repair (raw weights).
+    let bias_raw = if bias_dims.is_empty() {
+        None
+    } else {
+        let mut raw = [0.0f32; 8];
+        for item in bias_dims {
+            let (name, value) = item.split_once('=').ok_or_else(|| {
+                anyhow::anyhow!("--bias-dims entries must be \"dim=value\", got {item:?}")
+            })?;
+            let value: f32 = value.trim().parse().map_err(|_| {
+                anyhow::anyhow!("--bias-dims value for {name:?} must be a number, got {value:?}")
+            })?;
+            if !value.is_finite() {
+                bail!("--bias-dims for {name:?} must be finite");
+            }
+            let dim = Dimension::parse(name.trim())
+                .ok_or_else(|| anyhow::anyhow!("unknown dimension {name:?} in --bias-dims"))?;
+            raw[dim as usize] = value;
+        }
+        Some(raw)
+    };
+    let archive_config = base.archive.as_ref().cloned().unwrap_or_default();
+    let cfg = DiverseConfig {
+        chain_count: chains,
+        workers: workers.unwrap_or_else(gd_search::diverse::default_workers),
+        seed: base.seed,
+        archive: archive_config,
+        max_entries,
+        evicted_cap,
+        checkpoint: archive.map(|path| gd_search::diverse::CheckpointConfig {
+            path: path.to_path_buf(),
+            every: std::time::Duration::from_secs(interval_secs),
+            target: *target,
+            generated: today_string(),
+        }),
+        journal: journal.map(|p| p.to_path_buf()),
+        reference,
+        repair_interval,
+        recent_window: gd_search::diverse::DEFAULT_RECENT_WINDOW,
+        bias_strength,
+        bias_dims: bias_raw,
+    };
+    let outcome = gd_search::diverse::run_diverse_search(base, ev, items, &cfg)
+        .map_err(anyhow::Error::msg)?;
+    let chains_report = outcome
+        .chains
+        .iter()
+        .map(|c| {
+            format!(
+                "  {:<22} iters {:>7} accepted {:>7} inserts {:>6} bias {:>4} reseeds {:>4} best {:.1}",
+                c.name,
+                c.iterations,
+                c.accepted,
+                c.inserts,
+                c.bias_events,
+                c.reseeds,
+                c.best_fitness
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    println!("\n== objective-diverse search ==");
+    println!(
+        "chains: {} (workers {})",
+        outcome.chains.len(),
+        workers.unwrap_or_else(gd_search::diverse::default_workers)
+    );
+    println!("{chains_report}");
+    let per_chain = outcome
+        .shared_stats
+        .per_chain_inserts
+        .iter()
+        .enumerate()
+        .map(|(i, n)| format!("{}={n}", outcome.chains[i].name))
+        .collect::<Vec<_>>()
+        .join(" ");
+    println!(
+        "shared archive: {} inserts, {} rejected, {} evictions, {} entries, {} cells ({per_chain})",
+        outcome.shared_stats.inserts,
+        outcome.shared_stats.rejected,
+        outcome.shared_stats.evictions,
+        outcome.shared_stats.entries,
+        outcome.shared_stats.cells
+    );
+    println!(
+        "evicted history retained: {} (cap {})",
+        outcome.shared_stats.evicted_retained, evicted_cap
+    );
+    // The three views.
+    println!("\n== view 1: archive-as-discovered ==");
+    print_archive_view(&outcome.discovered);
+    println!("\n== view 2: archive-after-offline-epsilon-compaction ==");
+    print_archive_view(&outcome.compacted);
+    // Hypervolume against the fixed reference.
+    println!(
+        "\n== hypervolume ({} vs fixed reference {}) ==",
+        outcome
+            .hv_dims
+            .iter()
+            .map(|d| d.name())
+            .collect::<Vec<_>>()
+            .join(","),
+        gd_search::archive::DIMENSIONS
+            .iter()
+            .map(|d| format!("{}={}", d.name(), outcome.hv_reference[*d as usize]))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    println!("  as-discovered: {:.4}", outcome.hv_discovered);
+    println!("  after compaction: {:.4}", outcome.hv_compacted);
+    // View 3: the preset selection from the compacted front.
+    let chosen_preset = preset_enum.unwrap_or(Preset::Balanced);
+    println!("\n== view 3: preset-selected-from-archive (compacted front) ==");
+    match select_preset(&outcome.compacted, chosen_preset, balanced_weights) {
+        Some(idx) => {
+            let e = &outcome.compacted.entries()[idx];
+            println!(
+                "selection ({}) = entry #{}  dps {:.0}  clear {:.3}  survival {:.1}s  burst {:.2}  energy {:.2}  buttons {:.0}  apm {:.0}  farm {:.2}  hash {:016x}",
+                chosen_preset.name(),
+                idx + 1,
+                e.point.dps(),
+                e.point.value(Dimension::Clear),
+                e.point.value(Dimension::Survival),
+                e.point.value(Dimension::Burst),
+                e.point.value(Dimension::Energy),
+                e.point.value(Dimension::Buttons),
+                e.point.value(Dimension::Apm),
+                e.point.value(Dimension::Farm),
+                e.hash,
+            );
+        }
+        None => {
+            println!(
+                "selection ({}): no entry satisfies the rule (front empty or below its floor)",
+                chosen_preset.name()
+            );
+        }
+    }
+    let all_dims: Vec<Dimension> = gd_search::archive::DIMENSIONS.to_vec();
+    let compacted_file = ArchiveFile::from_archive(&outcome.compacted, target, today_string());
+    if let Some(path) = archive {
+        std::fs::write(path, serde_json::to_string_pretty(&compacted_file)?)?;
+        println!("wrote compacted Pareto front to {}", path.display());
+        println!("render with: gdmm archive {}", path.display());
+    }
+    print!("{}", compacted_file.render_table(&all_dims));
+    Ok(())
+}
+
+/// Print one archive view's summary line (the shared print of the three
+/// views' entry counts and cells).
+fn print_archive_view(archive: &gd_search::archive::Archive) {
+    let cells: std::collections::HashSet<Vec<i64>> = archive
+        .entries()
+        .iter()
+        .map(|e| archive.config.cell(&e.point))
+        .collect();
+    println!("{} entries, {} cells", archive.len(), cells.len());
+}
+
 fn today_string() -> String {
     let days = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

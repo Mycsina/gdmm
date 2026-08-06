@@ -260,6 +260,7 @@ dependencies = [
  "gd-model",
  "gd-rotation",
  "gd-survival",
+ "lz4_flex",
  "rand",
  "rayon",
  "serde",

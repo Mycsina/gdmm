@@ -171,6 +171,7 @@ impl Instance {
             rotation: rotation.then(gd_rotation::RotationConfig::default),
             search_mode: crate::alns::SearchMode::Coordinate,
             archive: Some(crate::archive::ArchiveConfig::default()),
+            diverse: None,
         }
     }
 
@@ -218,7 +219,7 @@ fn devotion_rules(inst: &Instance) -> DevotionRules<'_> {
 // Synthetic model builders
 // ---------------------------------------------------------------------------
 
-fn skill(
+pub(crate) fn skill(
     path: &str,
     type_name: &str,
     max_level: u8,
@@ -258,7 +259,7 @@ fn skill(
     }
 }
 
-fn mastery(path: &str, max_level: u8, level_stats: Vec<Vec<SparseStat>>) -> Skill {
+pub(crate) fn mastery(path: &str, max_level: u8, level_stats: Vec<Vec<SparseStat>>) -> Skill {
     skill(
         path,
         "Skill_Mastery",
@@ -275,7 +276,7 @@ fn mastery(path: &str, max_level: u8, level_stats: Vec<Vec<SparseStat>>) -> Skil
 /// still satisfies the two-class `Build` model. The bar's stats are a single
 /// empty entry: `fold_skills_scoped` indexes it only when points > 0, and the
 /// random init can transiently hold points there before the allocator clamps.
-fn empty_tree(id: u8) -> ClassTree {
+pub(crate) fn empty_tree(id: u8) -> ClassTree {
     ClassTree {
         id,
         name: format!("Empty{id}"),
@@ -365,7 +366,7 @@ fn archetype_instances() -> Vec<Instance> {
 /// Loose constraints shared by every known-optimum instance: no resistance,
 /// life, DA, armor, energy, or actives requirements, so the only feasibility
 /// interactions are the instance's own (exclusive reserve, requirements).
-fn loose_constraints() -> BuildConstraints {
+pub(crate) fn loose_constraints() -> BuildConstraints {
     let mut c = BuildConstraints::ultimate();
     c.min_resists = [0.0; N_TYPES];
     c.min_overcap = [0.0; N_TYPES];
@@ -379,7 +380,7 @@ fn loose_constraints() -> BuildConstraints {
 }
 
 /// The default target: zero resists, DA, armor, absorption.
-fn bare_target() -> TargetProfile {
+pub(crate) fn bare_target() -> TargetProfile {
     TargetProfile::from_resists(&[0.0; N_TYPES])
 }
 
@@ -771,7 +772,7 @@ pub fn archive_front_instance() -> Instance {
     )
 }
 
-fn empty_items() -> ItemDb {
+pub(crate) fn empty_items() -> ItemDb {
     ItemDb {
         items: vec![],
         by_path: HashMap::new(),
@@ -790,7 +791,7 @@ fn empty_items() -> ItemDb {
     }
 }
 
-fn gear_item(
+pub(crate) fn gear_item(
     id: u32,
     path: &str,
     slot: Slot,
@@ -3417,6 +3418,57 @@ pub fn table_entry<'a>(table: &'a OptimaTable, name: &str) -> Option<&'a Optimum
     table.instances.iter().find(|e| e.name == name)
 }
 
+/// Evaluate every candidate of a tiny instance's space and produce its
+/// archive point (the same `archive_point` the search uses, so the
+/// enumerated front is comparable to the search's). Crate-public (test
+/// build): the M21c diverse-mode fixture tests verify their fronts against
+/// it.
+#[cfg(test)]
+pub(crate) fn enumerate_archive_points(
+    inst: &Instance,
+) -> Vec<(u64, crate::archive::ArchivePoint)> {
+    let ev = inst.evaluator();
+    let (allocs, paths) = enumerate_skill_allocations(inst);
+    let mut out = Vec::new();
+    for alloc in &allocs {
+        let mut build = Build {
+            level: inst.level,
+            classes: inst.classes,
+            mastery: [0, 0],
+            attributes: [0, 0, 0],
+            skills: SkillPoints {
+                points: HashMap::new(),
+            },
+            devotions: Default::default(),
+            gear: Default::default(),
+            main_skill: Some(inst.main_skill.clone()),
+        };
+        build.mastery = [alloc.mastery, 0];
+        for &(i, p) in &alloc.points {
+            build.skills.points.insert(paths[i as usize].clone(), p);
+        }
+        let cfg = CharConfig::from_allocations(inst.level, build.attributes, build.mastery);
+        let result = ev.evaluate_target(&build, Some(&inst.main_skill), &inst.target, &cfg);
+        if !inst.constraints.evaluate(&result).feasible {
+            continue;
+        }
+        let point = crate::archive::archive_point(
+            &ev,
+            &build,
+            Some(&inst.main_skill),
+            &cfg,
+            None,
+            result.dps_total(),
+            &result.metrics,
+            result.sheet.energy_regen,
+            result.energy_cost_per_sec,
+            result.sheet.life,
+        );
+        out.push((ev.build_hash(&build), point));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3809,7 +3861,11 @@ mod tests {
             stats.iterations,
             stats.restarts
         );
-        assert_eq!(stats.operators.len(), 6 + 10, "six destroys + ten repairs");
+        assert_eq!(
+            stats.operators.len(),
+            6 + 11,
+            "six destroys + eleven repairs (M21c adds farmability_repair)"
+        );
         for op in &stats.operators {
             assert!(op.uses > 0, "{} must be used (weight floor)", op.name);
             assert!(
@@ -4040,52 +4096,6 @@ mod tests {
                 "the failure table must carry the {class} class"
             );
         }
-    }
-
-    /// Evaluate every candidate of the tiny archive-front instance's space
-    /// and produce its archive point (the same `archive_point` the search
-    /// uses, so the enumerated front is comparable to the search's).
-    fn enumerate_archive_points(inst: &Instance) -> Vec<(u64, crate::archive::ArchivePoint)> {
-        let ev = inst.evaluator();
-        let (allocs, paths) = enumerate_skill_allocations(inst);
-        let mut out = Vec::new();
-        for alloc in &allocs {
-            let mut build = Build {
-                level: inst.level,
-                classes: inst.classes,
-                mastery: [0, 0],
-                attributes: [0, 0, 0],
-                skills: SkillPoints {
-                    points: HashMap::new(),
-                },
-                devotions: Default::default(),
-                gear: Default::default(),
-                main_skill: Some(inst.main_skill.clone()),
-            };
-            build.mastery = [alloc.mastery, 0];
-            for &(i, p) in &alloc.points {
-                build.skills.points.insert(paths[i as usize].clone(), p);
-            }
-            let cfg = CharConfig::from_allocations(inst.level, build.attributes, build.mastery);
-            let result = ev.evaluate_target(&build, Some(&inst.main_skill), &inst.target, &cfg);
-            if !inst.constraints.evaluate(&result).feasible {
-                continue;
-            }
-            let point = crate::archive::archive_point(
-                &ev,
-                &build,
-                Some(&inst.main_skill),
-                &cfg,
-                None,
-                result.dps_total(),
-                &result.metrics,
-                result.sheet.energy_regen,
-                result.energy_cost_per_sec,
-                result.sheet.life,
-            );
-            out.push((ev.build_hash(&build), point));
-        }
-        out
     }
 
     /// The reference epsilon-front over a point list: the points whose

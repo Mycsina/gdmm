@@ -124,6 +124,12 @@ pub struct AlnsStats {
     pub trap_iterations: u64,
     /// M14: trap iterations whose pair moved the incumbent out of the trap.
     pub trap_closures: u64,
+    /// M21c: how many times the chain's direction bias was (re)set by the
+    /// target-cell repair.
+    pub bias_events: u64,
+    /// M21c: how many times the chain re-seeded its incumbent from a
+    /// shared-archive entry chosen by the target-cell repair.
+    pub reseeds: u64,
 }
 
 impl AlnsStats {
@@ -150,6 +156,8 @@ impl AlnsStats {
             final_repair_weights: Vec::new(),
             trap_iterations: 0,
             trap_closures: 0,
+            bias_events: 0,
+            reseeds: 0,
         }
     }
 
@@ -166,6 +174,8 @@ impl AlnsStats {
         self.restarts += other.restarts;
         self.trap_iterations += other.trap_iterations;
         self.trap_closures += other.trap_closures;
+        self.bias_events += other.bias_events;
+        self.reseeds += other.reseeds;
         for (a, b) in self.operators.iter_mut().zip(other.operators.iter()) {
             debug_assert_eq!(a.name, b.name);
             a.uses += b.uses;
@@ -199,6 +209,12 @@ impl AlnsStats {
             "ALNS: {} iterations, {} accepted ({:.1}%), {} rejected, {} restarts\n",
             self.iterations, self.accepted, accepted_rate, self.rejected, self.restarts
         ));
+        if self.bias_events > 0 || self.reseeds > 0 {
+            out.push_str(&format!(
+                "  direction bias: {} (re)sets, {} incumbent re-seeds\n",
+                self.bias_events, self.reseeds
+            ));
+        }
         out.push_str(&format!(
             "  {:<20} {:<8} {:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n",
             "operator",
@@ -329,6 +345,102 @@ pub const REPAIR_CLASSES: [(&str, &[&str]); 9] = [
     ("devotion_layout", &["devotions"]),
 ];
 
+/// M21c: the per-chain direction bias. The chain's target-cell repair
+/// (see `crate::diverse`) sets a direction vector over the eight archive
+/// dimensions plus a strength; the controller then modulates the operator
+/// roulette by each operator's signature overlap with the direction. The
+/// adaptive weights themselves are untouched — the bias is applied at
+/// selection time, so the M13 weight update machinery keeps its semantics.
+#[derive(Debug, Clone, Copy)]
+pub struct DirectionBias {
+    /// Per-archive-dimension deficiency direction (all entries >= 0,
+    /// normalized so they sum to 1 when non-neutral).
+    pub direction: [f32; 8],
+    /// The roulette-shift magnitude: the selection weight of an operator
+    /// whose signature fully overlaps the direction is multiplied by
+    /// `1 + strength` (0 = neutral).
+    pub strength: f32,
+}
+
+impl DirectionBias {
+    pub fn neutral() -> Self {
+        Self {
+            direction: [0.0; 8],
+            strength: 0.0,
+        }
+    }
+
+    pub fn is_neutral(&self) -> bool {
+        self.strength <= 0.0
+    }
+
+    /// The overlap of an operator's signature with the direction: the dot
+    /// product `sum_d direction[d] * signature[d]` (both normalized, so the
+    /// overlap lies in 0..=1).
+    pub fn overlap(&self, signature: &[f32; 8]) -> f32 {
+        self.direction
+            .iter()
+            .zip(signature.iter())
+            .map(|(d, s)| d * s)
+            .sum()
+    }
+
+    /// Build a normalized direction from a raw per-dimension deficiency
+    /// vector (negative entries are clamped to zero; a zero vector yields a
+    /// neutral bias).
+    pub fn normalize(raw: [f32; 8]) -> [f32; 8] {
+        let total: f32 = raw.iter().map(|v| v.max(0.0)).sum();
+        if total <= 1e-9 {
+            return [0.0; 8];
+        }
+        raw.map(|v| v.max(0.0) / total)
+    }
+}
+
+/// M21c: each operator's signature over the eight archive dimensions
+/// (aligned with `crate::archive::DIMENSIONS` order): how strongly the
+/// operator opens up the structure that dimension lives on. Signatures are
+/// qualitative (documented per row), normalized to sum 1, and only ever used
+/// as the overlap of the direction bias. `(name, signature)`; names must
+/// match the operator pools of `crate::search::SearchEngine`.
+pub const OPERATOR_SIGNATURES: [(&str, [f32; 8]); 17] = [
+    // Destroys.
+    ("random_slots", [0.0, 0.0, 0.2, 0.0, 0.0, 0.2, 0.0, 0.6]), // clearing slots clears affixes
+    ("resist_deficit", [0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0]), // closes resist deficits
+    ("set_package", [0.4, 0.0, 0.4, 0.0, 0.0, 0.0, 0.0, 0.2]), // set restructures carry dps/survival
+    ("skill_branch", [0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0]), // rotation branches removed
+    ("devotion_region", [0.3, 0.3, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0]), // devotions grant all three
+    (
+        "components_augments",
+        [0.0, 0.0, 0.5, 0.0, 0.5, 0.0, 0.0, 0.0],
+    ), // resists/regen addons
+    // Repairs.
+    ("constraint_first", [0.0, 0.0, 0.6, 0.0, 0.0, 0.0, 0.0, 0.4]), // resist completion + affix re-pick
+    ("set_completion", [0.5, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]),   // set tiers
+    ("skills_exact", [0.6, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]), // allocator plants main-line/AoE modifiers
+    ("skills_greedy", [0.6, 0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+    ("devotions", [0.3, 0.4, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0]), // layout search
+    ("gear_beam", [0.5, 0.0, 0.3, 0.0, 0.0, 0.0, 0.0, 0.2]), // item selection
+    ("attributes", [0.5, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]), // attributes grant damage + life/DA
+    ("energy", [0.0, 0.0, 0.4, 0.0, 0.6, 0.0, 0.0, 0.0]),
+    ("button_burden", [0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0]),
+    ("attrs_gear_joint", [0.5, 0.0, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0]), // requirements closure
+    (
+        "farmability_repair",
+        [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+    ), // affix burden re-pick
+];
+
+/// The signature of an operator by name (`[0.0; 8]` when unknown — an
+/// operator without a row is never biased).
+pub fn operator_signature(name: &str) -> [f32; 8] {
+    OPERATOR_SIGNATURES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, s)| *s)
+        .unwrap_or([0.0; 8])
+}
+
 /// Per-outcome segment score: a pair that sets a new chain best scores
 /// highest, an incumbent improvement less, a mere acceptance least, and a
 /// rejection nothing. The weight update normalizes these so the roulette
@@ -392,6 +504,9 @@ pub struct AlnsController {
     /// Cumulative use counter per operator.
     total_uses: Vec<u64>,
     temperature: f32,
+    /// M21c: the chain's direction bias (set by the target-cell repair;
+    /// neutral in single-objective mode, where the roulette is unchanged).
+    bias: DirectionBias,
     debug: bool,
     stats: AlnsStats,
 }
@@ -415,6 +530,7 @@ impl AlnsController {
             total_scores: vec![0.0; n],
             total_uses: vec![0; n],
             temperature,
+            bias: DirectionBias::neutral(),
             debug,
             stats: AlnsStats::new(destroy_names, repair_names),
         }
@@ -432,12 +548,61 @@ impl AlnsController {
         &self.repair_weights
     }
 
-    pub fn choose_destroy(&mut self) -> usize {
-        let weights = &self.destroy_weights;
-        let total: f32 = weights.iter().sum();
-        let mut r = self.rng.gen_range(0.0..total);
+    /// The chain's current direction bias.
+    pub fn bias(&self) -> &DirectionBias {
+        &self.bias
+    }
+
+    /// M21c: set the chain's direction bias (the target-cell repair's
+    /// outcome). The bias modulates the operator roulette at selection time;
+    /// the adaptive weights are untouched. A neutral direction resets the
+    /// chain to the unbiased roulette.
+    pub fn set_bias(&mut self, direction: [f32; 8], strength: f32) {
+        let direction = DirectionBias::normalize(direction);
+        // A zero direction (or a zero strength) resets the chain to the
+        // unbiased roulette.
+        let strength = if direction.iter().all(|d| *d == 0.0) {
+            0.0
+        } else {
+            strength
+        };
+        self.bias = DirectionBias {
+            direction,
+            strength,
+        };
+        self.stats.bias_events += 1;
+    }
+
+    /// M21c: record one incumbent re-seed from a shared-archive entry (the
+    /// target-cell repair's nearest-build selection).
+    pub fn record_reseed(&mut self) {
+        self.stats.reseeds += 1;
+    }
+
+    /// The biased selection multiplier of one operator: `1 + strength *
+    /// overlap` (1.0 when the chain is unbiased).
+    pub fn selection_multiplier(&self, name: &str) -> f32 {
+        if self.bias.is_neutral() {
+            return 1.0;
+        }
+        1.0 + self.bias.strength * self.bias.overlap(&operator_signature(name))
+    }
+
+    /// Weighted roulette over `weights` with the direction bias applied.
+    /// `offset` is 0 for destroys and `n_destroy` for repairs (the operator
+    /// names live in `stats.operators`).
+    fn choose(&mut self, weights: &[f32], offset: usize) -> usize {
+        let mut total = 0.0f32;
+        let mut scaled: Vec<f32> = Vec::with_capacity(weights.len());
         for (i, w) in weights.iter().enumerate() {
-            r -= w;
+            let name = self.stats.operators[offset + i].name;
+            let s = w * self.selection_multiplier(name);
+            scaled.push(s);
+            total += s;
+        }
+        let mut r = self.rng.gen_range(0.0..total);
+        for (i, s) in scaled.iter().enumerate() {
+            r -= s;
             if r <= 0.0 {
                 return i;
             }
@@ -445,17 +610,15 @@ impl AlnsController {
         weights.len() - 1
     }
 
+    pub fn choose_destroy(&mut self) -> usize {
+        let weights = self.destroy_weights.clone();
+        self.choose(&weights, 0)
+    }
+
     pub fn choose_repair(&mut self) -> usize {
-        let weights = &self.repair_weights;
-        let total: f32 = weights.iter().sum();
-        let mut r = self.rng.gen_range(0.0..total);
-        for (i, w) in weights.iter().enumerate() {
-            r -= w;
-            if r <= 0.0 {
-                return i;
-            }
-        }
-        weights.len() - 1
+        let n_destroy = self.destroy_weights.len();
+        let weights = self.repair_weights.clone();
+        self.choose(&weights, n_destroy)
     }
 
     /// SA acceptance on the fitness delta of the candidate vs the incumbent.
@@ -672,5 +835,142 @@ impl AlnsController {
                 )
             })
             .collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// M21c: the direction bias multiplies the roulette selection of the
+    /// operators whose signature overlaps the direction, so the four
+    /// target-cell bias menus (survival -> defensive slot packages, buttons
+    /// -> rotation branches, farm -> affix burden, clear -> AoE
+    /// skills/devotions) demonstrably shift the operator distribution.
+    #[test]
+    fn direction_bias_shifts_operator_selection_weights() {
+        let destroys = [
+            "random_slots",
+            "resist_deficit",
+            "set_package",
+            "skill_branch",
+            "devotion_region",
+            "components_augments",
+        ];
+        let repairs = [
+            "constraint_first",
+            "set_completion",
+            "skills_exact",
+            "skills_greedy",
+            "devotions",
+            "gear_beam",
+            "attributes",
+            "energy",
+            "button_burden",
+            "attrs_gear_joint",
+            "farmability_repair",
+        ];
+        let neutral = AlnsController::new(1, 100.0, &destroys, &repairs, false);
+        let multiplier = |ctl: &AlnsController, name: &str| ctl.selection_multiplier(name);
+        let over = |dir: [f32; 8]| {
+            let mut c = AlnsController::new(1, 100.0, &destroys, &repairs, false);
+            c.set_bias(dir, 4.0);
+            c
+        };
+        // Menu 1: survival direction boosts the defensive-slot-package ops.
+        let mut surv = [0.0f32; 8];
+        surv[2] = 1.0;
+        let c = over(surv);
+        assert_eq!(multiplier(&neutral, "resist_deficit"), 1.0);
+        assert_eq!(multiplier(&neutral, "skill_branch"), 1.0);
+        assert!(multiplier(&c, "resist_deficit") > multiplier(&c, "skill_branch"));
+        assert!(
+            (multiplier(&c, "resist_deficit") - 5.0).abs() < 1e-6,
+            "1 + 4 x 1.0"
+        );
+        // Menu 2: buttons direction boosts the rotation-branch ops.
+        let mut btn = [0.0f32; 8];
+        btn[5] = 1.0;
+        let c = over(btn);
+        assert!(
+            multiplier(&c, "skill_branch") > multiplier(&c, "set_completion"),
+            "rotation branches over set structure"
+        );
+        // Menu 3: farm direction boosts the affix-burden ops (the
+        // farmability repair's signature is farm-only).
+        let mut farm = [0.0f32; 8];
+        farm[7] = 1.0;
+        let c = over(farm);
+        assert!(
+            multiplier(&c, "farmability_repair") > multiplier(&c, "skills_exact"),
+            "farmability repair is the farm menu's spearhead"
+        );
+        // Menu 4: clear direction boosts the AoE-skill/devotion ops.
+        let mut clear = [0.0f32; 8];
+        clear[1] = 1.0;
+        let c = over(clear);
+        assert!(
+            multiplier(&c, "devotions") > multiplier(&c, "gear_beam"),
+            "devotions over the gear beam under the clear direction"
+        );
+        // A neutral direction is a no-op, and a zero vector resets the bias.
+        let mut c = over(surv);
+        c.set_bias([0.0f32; 8], 4.0);
+        assert!(c.bias().is_neutral());
+        assert_eq!(c.selection_multiplier("resist_deficit"), 1.0);
+        // The biased roulette actually samples: a heavily biased controller
+        // picks the target operator overwhelmingly often.
+        let mut c = over(farm);
+        let mut uses = 0u64;
+        for _ in 0..2000 {
+            if c.choose_repair()
+                == repairs
+                    .iter()
+                    .position(|n| *n == "farmability_repair")
+                    .unwrap()
+            {
+                uses += 1;
+            }
+        }
+        assert!(
+            uses > 400,
+            "the farm direction must dominate the roulette: {uses}/2000"
+        );
+        assert_eq!(c.stats().bias_events, 1, "one bias event recorded");
+    }
+
+    #[test]
+    fn operator_signatures_cover_the_full_pools() {
+        let destroys = [
+            "random_slots",
+            "resist_deficit",
+            "set_package",
+            "skill_branch",
+            "devotion_region",
+            "components_augments",
+        ];
+        let repairs = [
+            "constraint_first",
+            "set_completion",
+            "skills_exact",
+            "skills_greedy",
+            "devotions",
+            "gear_beam",
+            "attributes",
+            "energy",
+            "button_burden",
+            "attrs_gear_joint",
+            "farmability_repair",
+        ];
+        for name in destroys.iter().chain(repairs.iter()) {
+            let sig = operator_signature(name);
+            assert!(
+                sig.iter().any(|v| *v > 0.0),
+                "{name} must carry a documented direction signature"
+            );
+            let total: f32 = sig.iter().sum();
+            assert!((total - 1.0).abs() < 1e-6, "{name} signature normalizes");
+        }
+        assert_eq!(operator_signature("bogus"), [0.0; 8]);
     }
 }

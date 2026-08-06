@@ -75,6 +75,119 @@ pub enum Objective {
     /// TTW-with-sustain scores (M15 aggregation machinery reused). The
     /// per-scenario floors are hard constraints.
     Survival(gd_survival::SurvivalConfig),
+    /// M21c: the scalarized objective of one diverse chain — a weight vector
+    /// over the eight archive dimensions plus optional hard floors. The
+    /// per-dimension score is the same fixed transform the hypervolume uses
+    /// (`(v − reference) / epsilon` for maximized dimensions, the negated
+    /// form for minimized ones), so the chain's fitness is expressed in
+    /// epsilon cells above the reference. Weights on maximized dimensions
+    /// add; weights on minimized dimensions subtract (fewer buttons is
+    /// better). The floors fold into the constraint report as hard
+    /// violations, so a chain never trades them away.
+    Diverse(DiverseScalar),
+}
+
+/// M21c: one diverse chain's scalarization (see `Objective::Diverse`). The
+/// driver constructs one per chain from the canonical chain list (see
+/// `crate::diverse::canonical_chains`); `epsilons` and `reference` are the
+/// archive's grid and the fixed per-dimension hypervolume reference,
+/// declared before the run.
+#[derive(Debug, Clone)]
+pub struct DiverseScalar {
+    /// Per-archive-dimension weights (aligned with
+    /// `crate::archive::DIMENSIONS`).
+    pub weights: [f32; 8],
+    /// The archive epsilons of the run (the scalarization's grid).
+    pub epsilons: [f32; 8],
+    /// The fixed per-dimension reference of the run.
+    pub reference: [f32; 8],
+    /// Hard worst-scenario TTW-with-sustain floor (seconds) when set.
+    pub survival_floor: Option<f32>,
+    /// Hard aggregated-clear floor when set.
+    pub clear_floor: Option<f32>,
+    /// Hard rotation-button ceiling when set.
+    pub max_buttons: Option<f32>,
+    /// Hard APM ceiling when set.
+    pub max_apm: Option<f32>,
+    /// Hard farmability-cost ceiling when set.
+    pub max_farm: Option<f32>,
+}
+
+impl DiverseScalar {
+    /// Whether the scalarization reads the clear dimension (a nonzero clear
+    /// weight or a clear floor): the eval must produce the default ensemble.
+    pub fn uses_clear(&self) -> bool {
+        self.weights[crate::archive::Dimension::Clear as usize] > 0.0 || self.clear_floor.is_some()
+    }
+
+    /// Whether the scalarization reads the survival/burst dimensions (a
+    /// nonzero weight or a survival floor): the eval must produce the
+    /// default scenario ensemble.
+    pub fn uses_survival(&self) -> bool {
+        self.weights[crate::archive::Dimension::Survival as usize] > 0.0
+            || self.weights[crate::archive::Dimension::Burst as usize] > 0.0
+            || self.survival_floor.is_some()
+    }
+
+    /// The scalarized score of a build's eight archive-dimension values: the
+    /// weight-weighted sum of the fixed normalized transforms.
+    pub fn score(&self, values: &[f32; 8]) -> f32 {
+        let mut score = 0.0f32;
+        for dim in crate::archive::DIMENSIONS {
+            let w = self.weights[dim as usize];
+            if w == 0.0 {
+                continue;
+            }
+            let eps = self.epsilons[dim as usize];
+            if eps <= 0.0 {
+                continue;
+            }
+            let v = values[dim as usize];
+            let t = if dim.is_maximized() {
+                (v - self.reference[dim as usize]) / eps
+            } else {
+                (self.reference[dim as usize] - v) / eps
+            };
+            score += w * t;
+        }
+        score
+    }
+
+    /// The normalized dimension values of an outcome (the eval-computed
+    /// ensemble/survival feed the clear/survival/burst slots; `None` reads
+    /// zero, so a fast path that did not evaluate them contributes nothing).
+    pub fn values(&self, out: &EvalOutcome) -> [f32; 8] {
+        let result = &out.result;
+        let life = result.sheet.life;
+        let burst = out
+            .survival
+            .as_ref()
+            .map(|s| {
+                s.outcomes
+                    .iter()
+                    .map(|o| life / o.burst_damage_percentile.max(1.0))
+                    .fold(f32::INFINITY, f32::min)
+            })
+            .unwrap_or(0.0);
+        [
+            result.dps_total(),
+            out.ensemble
+                .as_ref()
+                .map(|e| e.clear_aggregate)
+                .unwrap_or(0.0),
+            out.survival.as_ref().map(|s| s.aggregate).unwrap_or(0.0),
+            burst,
+            (result.sheet.energy_regen - result.energy_cost_per_sec)
+                / result
+                    .sheet
+                    .energy_regen
+                    .max(result.energy_cost_per_sec)
+                    .max(1.0),
+            f32::from(result.metrics.rotation_buttons),
+            result.metrics.estimated_apm,
+            out.farm.unwrap_or(0.0),
+        ]
+    }
 }
 
 pub struct SearchConfig {
@@ -139,6 +252,39 @@ pub struct SearchConfig {
     /// `crate::archive`). `None` keeps the search free of the archive
     /// evaluation cost.
     pub archive: Option<crate::archive::ArchiveConfig>,
+    /// M21c: the diverse-chain sink — the shared epsilon-dominance archive
+    /// plus the target-cell repair parameters (see `crate::diverse`). When
+    /// set, the chain archives every accepted incumbent and every candidate
+    /// whose cheap signature lands in a new epsilon cell into the shared
+    /// archive, and re-weights its operator roulette toward the
+    /// underrepresented region at a fixed interval.
+    pub diverse: Option<DiverseSink>,
+}
+
+/// M21c: a diverse chain's hook into the shared archive (see
+/// `crate::diverse::SharedArchive`). One per chain; the archive is shared
+/// across chains behind a mutex (the simplest correct design; the archive's
+/// own invariants are insertion-order independent, the cap/eviction policy
+/// is not — documented there).
+pub struct DiverseSink {
+    /// The chain's index (0-based), used for the per-chain insert counters.
+    pub chain: usize,
+    /// The shared archive all chains write into.
+    pub shared: std::sync::Arc<std::sync::Mutex<crate::diverse::SharedArchive>>,
+    /// Target-cell repair cadence: every N ALNS iterations the chain picks
+    /// the least-populated epsilon cell among the recent inserts, re-seeds
+    /// its incumbent from the nearest archive build, and re-weights its
+    /// operator roulette toward the cell. 0 disables the repair.
+    pub repair_interval: u64,
+    /// The recent-insert window (accepted inserts) the least-populated cell
+    /// is chosen from.
+    pub recent_window: usize,
+    /// The direction-bias strength (the operator roulette multiplier is
+    /// `1 + strength × overlap`).
+    pub bias_strength: f32,
+    /// User-named target dimensions (raw per-dimension weights; `None` picks
+    /// the least-populated recent cell automatically).
+    pub bias_dims: Option<[f32; 8]>,
 }
 
 impl Default for SearchConfig {
@@ -168,6 +314,7 @@ impl Default for SearchConfig {
             rotation: None,
             search_mode: SearchMode::Coordinate,
             archive: None,
+            diverse: None,
         }
     }
 }
@@ -381,6 +528,10 @@ pub struct EvalOutcome {
     pub ensemble: Option<gd_evaluator::ensemble::EnsembleScores>,
     /// M17 survival scores when the objective is `Objective::Survival`.
     pub survival: Option<gd_survival::SurvivalScores>,
+    /// M21c: the build's M11 farmability cost when the outcome came from a
+    /// whole-build evaluation (the cheap per-build affix scan; `None` on the
+    /// gear beam's fast-path outcomes).
+    pub farm: Option<f32>,
     /// Canonical full build hash when the outcome came from a whole-build
     /// evaluation ([`SearchEngine::eval`]); `None` for the gear beam's
     /// fast-path outcomes, whose pre-folded base is not a function of the
@@ -589,16 +740,32 @@ impl<'a> SearchEngine<'a> {
     fn ensemble_config(&self) -> Option<&gd_evaluator::ensemble::EnsembleConfig> {
         match &self.cfg.objective {
             Objective::Ensemble(cfg) | Objective::Clear(cfg) => Some(cfg),
-            Objective::Dps | Objective::Balanced { .. } | Objective::Survival(_) => None,
+            Objective::Dps
+            | Objective::Balanced { .. }
+            | Objective::Survival(_)
+            | Objective::Diverse(_) => None,
         }
     }
 
     /// The ensemble profiles' target list (the single-profile case keeps the
-    /// configured target).
+    /// configured target). Under the M21c diverse objective the fast paths
+    /// score the configured target plus the default ensemble's profiles when
+    /// the chain's scalarization reads the clear dimension (the beam's
+    /// candidate ranking then sees the clear signal; the survival signal
+    /// reaches the beam only through the whole-build evaluation, exactly
+    /// like the M17 survival objective's beam).
     fn ensemble_targets(&self) -> Vec<TargetProfile> {
         match self.ensemble_config() {
             Some(cfg) => cfg.profiles.iter().map(|p| p.target).collect(),
-            None => vec![self.target()],
+            None => match &self.cfg.objective {
+                Objective::Diverse(sc) if sc.uses_clear() => {
+                    let mut out = vec![self.target()];
+                    let ecfg = gd_evaluator::ensemble::EnsembleConfig::default();
+                    out.extend(ecfg.profiles.iter().map(|p| p.target));
+                    out
+                }
+                _ => vec![self.target()],
+            },
         }
     }
 
@@ -640,6 +807,57 @@ impl<'a> SearchEngine<'a> {
                 result: primary,
                 ensemble: None,
                 survival: Some(report.scores),
+                farm: Some(crate::archive::farmability_score(&self.ev, build)),
+                hash: Some(self.ev.build_hash(build)),
+            };
+        }
+        // M21c: the scalarized chain's whole-build evaluation. The primary
+        // result is the configured target's (the archive's dps dimension);
+        // the default ensemble and the default scenario ensemble are
+        // evaluated exactly when the scalarization reads them, so the
+        // outcome's pieces are exactly the archive's clear/survival/burst
+        // dimensions (the archive insert reuses them).
+        if let Objective::Diverse(sc) = &self.cfg.objective {
+            let primary = match &self.cfg.rotation {
+                Some(rot) => gd_rotation::evaluate_rotation_targets(
+                    &self.ev,
+                    build,
+                    main_skill,
+                    &[self.target()],
+                    &cfg,
+                    rot,
+                )
+                .into_iter()
+                .next()
+                .unwrap(),
+                None => self
+                    .ev
+                    .evaluate_target(build, main_skill, &self.target(), &cfg),
+            };
+            let ensemble = if sc.uses_clear() {
+                Some(self.diverse_ensemble_scores(build, main_skill, &cfg))
+            } else {
+                None
+            };
+            let survival = if sc.uses_survival() {
+                let scfg = gd_survival::SurvivalConfig::default();
+                let report = gd_survival::evaluate_survival(
+                    &self.ev,
+                    build,
+                    main_skill,
+                    &cfg,
+                    &scfg,
+                    self.cfg.rotation.as_ref(),
+                );
+                Some(report.scores)
+            } else {
+                None
+            };
+            return EvalOutcome {
+                result: primary,
+                ensemble,
+                survival,
+                farm: Some(crate::archive::farmability_score(&self.ev, build)),
                 hash: Some(self.ev.build_hash(build)),
             };
         }
@@ -661,10 +879,41 @@ impl<'a> SearchEngine<'a> {
     /// constraint reports must not be cached under the build hash).
     fn bundle_results(&self, results: Vec<BuildResult>, hash: Option<u64>) -> EvalOutcome {
         let Some(ecfg) = self.ensemble_config() else {
+            // M21c: the diverse fast path (the gear beam) scores the
+            // configured target plus the default ensemble's profiles (the
+            // split is the scalarization's clear need; the beam is
+            // survival-blind exactly like the M17 survival beam). The
+            // survival/farm slots stay `None` on the fast path (zero in the
+            // scalarization); the whole-build evaluation carries them.
+            if let Objective::Diverse(sc) = &self.cfg.objective {
+                let mut it = results.into_iter();
+                let primary = it.next().unwrap();
+                let ensemble = if sc.uses_clear() {
+                    let rest: Vec<BuildResult> = it.collect();
+                    let profile_dps: Vec<f32> = rest.iter().map(|r| r.dps_total()).collect();
+                    let profile_clear: Vec<f32> = rest.iter().map(|r| r.clear.score).collect();
+                    let ecfg = gd_evaluator::ensemble::EnsembleConfig::default();
+                    Some(gd_evaluator::ensemble::EnsembleScores::compute(
+                        &ecfg,
+                        &profile_dps,
+                        &profile_clear,
+                    ))
+                } else {
+                    None
+                };
+                return EvalOutcome {
+                    result: primary,
+                    ensemble,
+                    survival: None,
+                    farm: None,
+                    hash,
+                };
+            }
             return EvalOutcome {
                 result: results.into_iter().next().unwrap(),
                 ensemble: None,
                 survival: None,
+                farm: None,
                 hash,
             };
         };
@@ -680,8 +929,31 @@ impl<'a> SearchEngine<'a> {
             result: primary.clone(),
             ensemble: Some(scores),
             survival: None,
+            farm: None,
             hash,
         }
+    }
+
+    /// The default ensemble's aggregated clear score of a build (the M21c
+    /// chains' clear dimension; the same evaluation the M18 archive point
+    /// performs).
+    fn diverse_ensemble_scores(
+        &self,
+        build: &Build,
+        main_skill: Option<&str>,
+        cfg: &CharConfig,
+    ) -> gd_evaluator::ensemble::EnsembleScores {
+        let ecfg = gd_evaluator::ensemble::EnsembleConfig::default();
+        let targets: Vec<TargetProfile> = ecfg.profiles.iter().map(|p| p.target).collect();
+        let results = match &self.cfg.rotation {
+            Some(rot) => gd_rotation::evaluate_rotation_targets(
+                &self.ev, build, main_skill, &targets, cfg, rot,
+            ),
+            None => self.ev.evaluate_targets(build, main_skill, &targets, cfg),
+        };
+        let profile_dps: Vec<f32> = results.iter().map(|r| r.dps_total()).collect();
+        let profile_clear: Vec<f32> = results.iter().map(|r| r.clear.score).collect();
+        gd_evaluator::ensemble::EnsembleScores::compute(&ecfg, &profile_dps, &profile_clear)
     }
 
     /// Survivability ratio vs the baseline: geometric mean of the life,
@@ -721,6 +993,7 @@ impl<'a> SearchEngine<'a> {
                 .map(|e| e.clear_aggregate)
                 .unwrap_or(0.0),
             Objective::Survival(_) => out.survival.as_ref().map(|s| s.aggregate).unwrap_or(0.0),
+            Objective::Diverse(sc) => sc.score(&sc.values(out)),
         }
     }
 
@@ -741,7 +1014,9 @@ impl<'a> SearchEngine<'a> {
     /// survival objective).
     fn archive_dps(&self, out: &EvalOutcome) -> f32 {
         match &self.cfg.objective {
-            Objective::Dps | Objective::Balanced { .. } => out.result.dps_total(),
+            Objective::Dps | Objective::Balanced { .. } | Objective::Diverse(_) => {
+                out.result.dps_total()
+            }
             Objective::Ensemble(_) | Objective::Clear(_) => out
                 .ensemble
                 .as_ref()
@@ -778,6 +1053,105 @@ impl<'a> SearchEngine<'a> {
         )
     }
 
+    /// M21c: the archive point derivable from a chain's own `EvalOutcome`
+    /// alone (dps, energy, buttons, apm, farm). The clear/survival/burst
+    /// slots read zero — this point is only ever used for the cheap
+    /// signature gate: a candidate whose cheap signature lands in an
+    /// epsilon-cell no current archive entry occupies is *guaranteed* to
+    /// land in a new full cell (a full-cell match would imply a matching
+    /// projection), so the gate never misses a genuine new-cell candidate.
+    fn archive_point_cheap(
+        &self,
+        build: &Build,
+        out: &EvalOutcome,
+    ) -> crate::archive::ArchivePoint {
+        let energy = (out.result.sheet.energy_regen - out.result.energy_cost_per_sec)
+            / out
+                .result
+                .sheet
+                .energy_regen
+                .max(out.result.energy_cost_per_sec)
+                .max(1.0);
+        crate::archive::ArchivePoint::new([
+            out.result.dps_total(),
+            0.0,
+            0.0,
+            0.0,
+            energy,
+            f32::from(out.result.metrics.rotation_buttons),
+            out.result.metrics.estimated_apm,
+            out.farm
+                .unwrap_or_else(|| crate::archive::farmability_score(&self.ev, build)),
+        ])
+    }
+
+    /// M21c: the full archive point of a build, reusing the outcome's own
+    /// default-ensemble and default-scenario scores when the chain computed
+    /// them (`Objective::Diverse` chains compute exactly the default configs,
+    /// so the outcome's pieces are the archive's dimensions); the M18
+    /// evaluation fills any missing piece.
+    fn archive_point_for(&self, build: &Build, out: &EvalOutcome) -> crate::archive::ArchivePoint {
+        let main_skill = build
+            .main_skill
+            .as_deref()
+            .or(self.cfg.main_skill.as_deref());
+        let cfg = self.char_config(build);
+        let clear = match &out.ensemble {
+            Some(e) => e.clear_aggregate,
+            None => {
+                self.diverse_ensemble_scores(build, main_skill, &cfg)
+                    .clear_aggregate
+            }
+        };
+        let life = out.result.sheet.life;
+        let (survival, burst) = match &out.survival {
+            Some(s) => {
+                let burst = s
+                    .outcomes
+                    .iter()
+                    .map(|o| life / o.burst_damage_percentile.max(1.0))
+                    .fold(f32::INFINITY, f32::min);
+                (s.aggregate, burst)
+            }
+            None => {
+                let scfg = gd_survival::SurvivalConfig::default();
+                let surv = gd_survival::evaluate_survival(
+                    &self.ev,
+                    build,
+                    main_skill,
+                    &cfg,
+                    &scfg,
+                    self.cfg.rotation.as_ref(),
+                );
+                let burst = surv
+                    .scores
+                    .outcomes
+                    .iter()
+                    .map(|o| life / o.burst_damage_percentile.max(1.0))
+                    .fold(f32::INFINITY, f32::min);
+                (surv.scores.aggregate, burst)
+            }
+        };
+        let energy = (out.result.sheet.energy_regen - out.result.energy_cost_per_sec)
+            / out
+                .result
+                .sheet
+                .energy_regen
+                .max(out.result.energy_cost_per_sec)
+                .max(1.0);
+        crate::archive::ArchivePoint::new([
+            self.archive_dps(out),
+            clear,
+            survival,
+            burst,
+            energy,
+            f32::from(out.result.metrics.rotation_buttons),
+            out.result.metrics.estimated_apm,
+            out.farm
+                .unwrap_or_else(|| crate::archive::farmability_score(&self.ev, build)),
+        ])
+    }
+
     /// The constraint report of an evaluated build: the base feasibility
     /// report plus the ensemble robustness deficits (floor, per-profile
     /// minimums, clear floor) folded in as hard violations. Whole-build
@@ -803,7 +1177,8 @@ impl<'a> SearchEngine<'a> {
     fn constraint_report_uncached(&self, out: &EvalOutcome) -> ConstraintReport {
         let mut report = self.cfg.constraints.evaluate(&out.result);
         let Some(es) = &out.ensemble else {
-            return self.survival_constraint_report(out, report);
+            let report = self.survival_constraint_report(out, report);
+            return self.diverse_constraint_report(out, report);
         };
         let mut deficits: Vec<(f32, &str)> = Vec::new();
         if es.floor_deficit > 0.0 {
@@ -816,7 +1191,8 @@ impl<'a> SearchEngine<'a> {
             deficits.push((es.clear_deficit, "clear"));
         }
         if deficits.is_empty() {
-            return report;
+            let report = self.survival_constraint_report(out, report);
+            return self.diverse_constraint_report(out, report);
         }
         let target = report.total_normalized_deficit.max(1.0);
         for (deficit, _) in &deficits {
@@ -828,6 +1204,69 @@ impl<'a> SearchEngine<'a> {
         report.ensemble_floor_deficit = es.floor_deficit;
         report.ensemble_min_dps_deficit = es.min_dps_deficit;
         report.clear_deficit = es.clear_deficit;
+        report.feasible = report.violation_count == 0;
+        let report = self.survival_constraint_report(out, report);
+        self.diverse_constraint_report(out, report)
+    }
+
+    /// M21c: the diverse chains' hard scalar floors — worst-scenario
+    /// survival, aggregated clear, rotation buttons, APM, and farm cost.
+    /// Each folds in like the ensemble floors: the deficit adds a violation
+    /// and a normalized deficit term, so a chain never trades a floor away
+    /// for its weighted score.
+    fn diverse_constraint_report(
+        &self,
+        out: &EvalOutcome,
+        mut report: ConstraintReport,
+    ) -> ConstraintReport {
+        let Objective::Diverse(sc) = &self.cfg.objective else {
+            return report;
+        };
+        let mut deficits: Vec<(f32, &str)> = Vec::new();
+        if let Some(floor) = sc.survival_floor {
+            let agg = out.survival.as_ref().map(|s| s.aggregate).unwrap_or(0.0);
+            if agg < floor {
+                deficits.push((floor - agg, "survival-floor"));
+            }
+        }
+        if let Some(floor) = sc.clear_floor {
+            let clear = out
+                .ensemble
+                .as_ref()
+                .map(|e| e.clear_aggregate)
+                .unwrap_or(0.0);
+            if clear < floor {
+                deficits.push((floor - clear, "clear-floor"));
+            }
+        }
+        if let Some(cap) = sc.max_buttons {
+            let v = f32::from(out.result.metrics.rotation_buttons);
+            if v > cap {
+                deficits.push((v - cap, "buttons"));
+            }
+        }
+        if let Some(cap) = sc.max_apm {
+            let v = out.result.metrics.estimated_apm;
+            if v > cap {
+                deficits.push((v - cap, "apm"));
+            }
+        }
+        if let Some(cap) = sc.max_farm {
+            let v = out.farm.unwrap_or(0.0);
+            if v > cap {
+                deficits.push((v - cap, "farm"));
+            }
+        }
+        if deficits.is_empty() {
+            return report;
+        }
+        let target = report.total_normalized_deficit.max(1.0);
+        for (deficit, _) in &deficits {
+            report.violation_count += 1;
+            report.total_normalized_deficit += deficit / target;
+            report.minimum_normalized_margin =
+                report.minimum_normalized_margin.min(-deficit / target);
+        }
         report.feasible = report.violation_count == 0;
         report
     }
@@ -1024,6 +1463,7 @@ impl<'a> SearchEngine<'a> {
                     result: res,
                     ensemble: ensemble.clone(),
                     survival: survival.clone(),
+                    farm: None,
                     hash: Some(self.ev.build_hash(&b)),
                 };
                 ensemble_scores.push(ensemble);
@@ -1069,9 +1509,11 @@ impl<'a> SearchEngine<'a> {
     /// (M10), the gear beam, set completion, the attribute allocator,
     /// constraint-first resistance completion, the DPS-biased reconstruction
     /// (the review's repair list), the M6 energy / M-A button-burden
-    /// repairs, and M14's joint attrs+gear oracle repair (the demonstrated
-    /// requirements-class bottleneck: R8's joint move).
-    pub const REPAIR_OPERATORS: [&'static str; 10] = [
+    /// repairs, M14's joint attrs+gear oracle repair (the demonstrated
+    /// requirements-class bottleneck: R8's joint move), and M21c's
+    /// farmability-biased affix repair (the review's list; the M21c
+    /// target-cell bias menu for poor attainability).
+    pub const REPAIR_OPERATORS: [&'static str; 11] = [
         "constraint_first",
         "set_completion",
         "skills_exact",
@@ -1082,6 +1524,7 @@ impl<'a> SearchEngine<'a> {
         "energy",
         "button_burden",
         "attrs_gear_joint",
+        "farmability_repair",
     ];
 
     /// Safety cap on ALNS iterations per restart (the wall-clock deadline
@@ -1121,6 +1564,17 @@ impl<'a> SearchEngine<'a> {
             .archive
             .as_ref()
             .map(|config| crate::archive::Archive::new(config.clone()));
+        // M21c: the shared diverse archive (the chains' insertion hook; the
+        // per-chain sink carries the repair parameters).
+        let diverse: Option<std::sync::Arc<std::sync::Mutex<crate::diverse::SharedArchive>>> =
+            self.cfg.diverse.as_ref().map(|d| d.shared.clone());
+        let chain = self.cfg.diverse.as_ref().map(|d| d.chain).unwrap_or(0);
+        let repair_interval = self
+            .cfg
+            .diverse
+            .as_ref()
+            .map(|d| d.repair_interval)
+            .unwrap_or(0);
 
         let mut restart = 0u32;
         while Instant::now() < deadline {
@@ -1140,6 +1594,18 @@ impl<'a> SearchEngine<'a> {
             let mut incumbent_f = self.fitness(&warm);
             let mut best = incumbent.clone();
             let mut best_f = incumbent_f;
+            // M21c: the warm-up final is the chain's first incumbent —
+            // archive it like every accepted state.
+            if let Some(shared) = &diverse
+                && self.constraint_report(&warm).feasible
+            {
+                let hash = warm.hash.unwrap_or_else(|| self.ev.build_hash(&incumbent));
+                let point = self.archive_point_for(&incumbent, &warm);
+                shared
+                    .lock()
+                    .unwrap()
+                    .insert(chain, hash, incumbent.clone(), point);
+            }
             let mut ctl = AlnsController::new(
                 self.cfg.seed ^ (restart as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
                 incumbent_f,
@@ -1185,6 +1651,30 @@ impl<'a> SearchEngine<'a> {
                 let f = self.fitness(&out);
                 let delta = f - incumbent_f;
                 let accepted = ctl.accept(delta);
+                // M21c: archive more states — every accepted incumbent and
+                // every operator-produced candidate whose cheap signature
+                // lands in an epsilon-cell no archive entry occupies (the
+                // gate is exact for "new full cell": a full-cell match
+                // implies a matching cheap projection). The archive itself
+                // enforces the bounds and the epsilon-dominance filter, so
+                // dominated inserts are rejected here.
+                if let Some(shared) = &diverse
+                    && self.constraint_report(&out).feasible
+                {
+                    let cheap = self.archive_point_cheap(&cand, &out);
+                    let want = {
+                        let s = shared.lock().unwrap();
+                        accepted || !s.contains_projection(&cheap)
+                    };
+                    if want {
+                        let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
+                        let point = self.archive_point_for(&cand, &out);
+                        shared
+                            .lock()
+                            .unwrap()
+                            .insert(chain, hash, cand.clone(), point);
+                    }
+                }
                 let unchanged = builds_equal(&cand, &incumbent);
                 let outcome = if unchanged || !accepted {
                     crate::alns::Outcome::Rejected
@@ -1199,6 +1689,20 @@ impl<'a> SearchEngine<'a> {
                     di, ri, outcome, d_evals, r_evals, d_runtime, r_runtime, trapped, still,
                 );
                 ctl.iteration();
+                // M21c: the target-cell repair — periodically pick an
+                // underrepresented region of the shared archive, re-seed the
+                // incumbent from the nearest build, and re-weight the
+                // operator roulette toward the deficient dimensions.
+                if repair_interval > 0 && ctl.stats().iterations.is_multiple_of(repair_interval) {
+                    self.diverse_repair(
+                        &mut ctl,
+                        &mut incumbent,
+                        &mut incumbent_f,
+                        diverse.as_ref().expect("repair requires a sink"),
+                        &mut evals,
+                        deadline,
+                    );
+                }
                 if accepted {
                     incumbent = cand;
                     incumbent_f = f;
@@ -1233,8 +1737,17 @@ impl<'a> SearchEngine<'a> {
                 }
                 // M18: archive insertion hook — every restart-final feasible
                 // build is a candidate for the front (same hook as the
-                // coordinate pipeline's).
-                if let Some(a) = archive.as_mut() {
+                // coordinate pipeline's). M21c: the diverse chains archive
+                // their finals into the shared sink (the hash dedup makes
+                // the already-inserted accepted states a no-op).
+                if let Some(shared) = &diverse {
+                    let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&best));
+                    let point = self.archive_point_for(&best, &out);
+                    shared
+                        .lock()
+                        .unwrap()
+                        .insert(chain, hash, best.clone(), point);
+                } else if let Some(a) = archive.as_mut() {
                     let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&best));
                     let point = self.archive_point(&best, &out);
                     a.insert(hash, best.clone(), point);
@@ -1281,6 +1794,7 @@ impl<'a> SearchEngine<'a> {
                     result: res,
                     ensemble: ensemble.clone(),
                     survival: survival.clone(),
+                    farm: None,
                     hash: Some(self.ev.build_hash(&b)),
                 };
                 ensemble_scores.push(ensemble);
@@ -1303,6 +1817,64 @@ impl<'a> SearchEngine<'a> {
             alns_stats: Some(global),
             archive: archive_entries,
         }
+    }
+
+    /// M21c: one target-cell repair step. Reads the shared archive's
+    /// underrepresented region (the least-populated epsilon cell among the
+    /// recent inserts, or the user-named target dimensions), selects the
+    /// nearest archive build, re-seeds the incumbent from it when the build
+    /// is feasible under this chain's floors, and re-weights the operator
+    /// roulette toward the deficient dimensions. The chain's hard floors are
+    /// untouched: the re-seed is gated on the chain's own constraint report,
+    /// and the direction bias only shifts the operator selection.
+    #[allow(clippy::too_many_arguments)]
+    fn diverse_repair(
+        &mut self,
+        ctl: &mut AlnsController,
+        incumbent: &mut Build,
+        incumbent_f: &mut f32,
+        shared: &std::sync::Mutex<crate::diverse::SharedArchive>,
+        evals: &mut u64,
+        deadline: Instant,
+    ) {
+        if Instant::now() >= deadline {
+            return;
+        }
+        let sink = self
+            .cfg
+            .diverse
+            .as_ref()
+            .expect("diverse repair requires a sink");
+        let (recent_window, bias_dims, bias_strength) =
+            (sink.recent_window, sink.bias_dims, sink.bias_strength);
+        let target = {
+            let s = shared.lock().unwrap();
+            s.repair_target(recent_window, bias_dims)
+        };
+        let Some(target) = target else {
+            return;
+        };
+        let nearest = {
+            let s = shared.lock().unwrap();
+            s.nearest_entry(&target.cell)
+                .map(|idx| s.archive.entries()[idx].clone())
+        };
+        if let Some(entry) = nearest {
+            // The archived build may predate the chain's own legalization;
+            // restore the search invariants before the re-seed evaluation.
+            let mut b = entry.build.clone();
+            self.spend_remaining(&mut b);
+            self.legalize_skills(&mut b);
+            self.legalize_devotions(&mut b);
+            let out = self.eval(&b);
+            *evals += 1;
+            if self.constraint_report(&out).feasible && !builds_equal(incumbent, &b) {
+                *incumbent = b;
+                *incumbent_f = self.fitness(&out);
+                ctl.record_reseed();
+            }
+        }
+        ctl.set_bias(target.direction, bias_strength);
     }
 
     /// The class index (into `Build::mastery`) of a skill's tree.
@@ -1411,7 +1983,8 @@ impl<'a> SearchEngine<'a> {
             6 => self.attributes_exact(build, evals, deadline),
             7 => self.repair_energy(build, evals, deadline),
             8 => self.repair_button_burden(build, evals, deadline),
-            _ => self.repair_attrs_gear_joint(build, pools, evals, deadline),
+            9 => self.repair_attrs_gear_joint(build, pools, evals, deadline),
+            _ => self.repair_farmability(build, evals, deadline),
         }
     }
 
@@ -1930,6 +2503,195 @@ impl<'a> SearchEngine<'a> {
             self.cfg.attribute_budget,
         );
         oracle.repair(build, pools, &prefiltered, evals, deadline);
+    }
+
+    /// M21c: the farmability-biased affix repair (the review's repair list).
+    /// On the two equipped slots with the highest M11 farm burden (ascended
+    /// affixes first, then high-jitter affixes), re-pick the prefix/suffix
+    /// pair minimizing the farm cost among the pairs that do not regress the
+    /// slot's rank (the empty pair included — a slot can shed its affixes
+    /// entirely). The chain's own evaluation and acceptance decide whether
+    /// the candidate sticks.
+    fn repair_farmability(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        if Instant::now() >= deadline {
+            return;
+        }
+        let farm = |affix_path: &str, pool: &[gd_model::items::Item]| -> f32 {
+            let Some(affix) = pool.iter().find(|a| a.path == affix_path) else {
+                return 0.0;
+            };
+            if gd_model::items::affix_ascended_tier(self.ev.items, affix_path).is_some() {
+                1.0
+            } else {
+                0.25 + affix.jitter.abs() / 100.0
+            }
+        };
+        let mut scored: Vec<(f32, Slot)> = build
+            .gear
+            .items
+            .keys()
+            .filter_map(|s| {
+                let mut cost = 0.0f32;
+                if let Some(path) = build.gear.prefix.get(s) {
+                    cost += farm(path, &self.ev.items.prefixes);
+                }
+                if let Some(path) = build.gear.suffix.get(s) {
+                    cost += farm(path, &self.ev.items.suffixes);
+                }
+                (cost > 0.0).then_some((cost, *s))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let n = 2.min(scored.len());
+        let eval_count = std::sync::atomic::AtomicU64::new(0);
+        for (_, s) in &scored[..n] {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let (prefix, suffix) = self.pick_affix_farm_best(*s, build, &eval_count, deadline);
+            match prefix {
+                Some(path) => build.gear.prefix.insert(*s, path),
+                None => build.gear.prefix.remove(s),
+            };
+            match suffix {
+                Some(path) => build.gear.suffix.insert(*s, path),
+                None => build.gear.suffix.remove(s),
+            };
+        }
+        *evals += eval_count.load(std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The farm-cost-minimizing prefix/suffix pair of one equipped slot:
+    /// among the pairs whose rank is at least the slot's current pair's rank
+    /// (feasibility-lexicographic, so a pair that closes deficits always
+    /// qualifies), the one with the lowest farm cost; ties go to the better
+    /// rank. Falls back to the current affixes when nothing qualifies.
+    fn pick_affix_farm_best(
+        &self,
+        slot: Slot,
+        build: &Build,
+        evals: &std::sync::atomic::AtomicU64,
+        deadline: Instant,
+    ) -> (Option<String>, Option<String>) {
+        let Some(equipped) = build
+            .gear
+            .items
+            .get(&slot)
+            .and_then(|path| self.ev.items.by_path.get(path))
+            .and_then(|&id| self.ev.items.items.get(id as usize))
+        else {
+            return (None, None);
+        };
+        let families = items::affix_families_for_item(equipped);
+        if families.is_empty() {
+            return (None, None);
+        }
+        if !matches!(
+            equipped.classification,
+            items::Classification::Common
+                | items::Classification::Magical
+                | items::Classification::Rare
+        ) {
+            return (None, None);
+        }
+        let mut prefix_pool: Vec<u32> = Vec::new();
+        let mut suffix_pool: Vec<u32> = Vec::new();
+        for family in &families {
+            prefix_pool.extend(self.affix_prefix_pools[family.index()].iter().copied());
+            suffix_pool.extend(self.affix_suffix_pools[family.index()].iter().copied());
+        }
+        prefix_pool.sort_unstable();
+        prefix_pool.dedup();
+        suffix_pool.sort_unstable();
+        suffix_pool.dedup();
+        prefix_pool.retain(|&id| self.ev.items.prefixes[id as usize].reqs[0] <= self.cfg.level);
+        suffix_pool.retain(|&id| self.ev.items.suffixes[id as usize].reqs[0] <= self.cfg.level);
+        let k = (self.cfg.beam_width * 4).max(64);
+        let prefix_pool = top_affixes(self, &self.ev.items.prefixes, prefix_pool, k);
+        let suffix_pool = top_affixes(self, &self.ev.items.suffixes, suffix_pool, k);
+        let mut cand = build.clone();
+        let current_prefix = build.gear.prefix.get(&slot).cloned();
+        let current_suffix = build.gear.suffix.get(&slot).cloned();
+        cand.gear.prefix.remove(&slot);
+        cand.gear.suffix.remove(&slot);
+        // The slot's current pair's rank (the bar the farm re-pick must not
+        // regress).
+        let current_rank = {
+            if let Some(p) = &current_prefix {
+                cand.gear.prefix.insert(slot, p.clone());
+            }
+            if let Some(s) = &current_suffix {
+                cand.gear.suffix.insert(slot, s.clone());
+            }
+            evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let r = self.rank(&self.eval(&cand));
+            cand.gear.prefix.remove(&slot);
+            cand.gear.suffix.remove(&slot);
+            r
+        };
+        let farm_cost = |is_prefix: bool, id: u32| -> f32 {
+            let path = if is_prefix {
+                &self.ev.items.prefixes[id as usize].path
+            } else {
+                &self.ev.items.suffixes[id as usize].path
+            };
+            if items::affix_ascended_tier(self.ev.items, path).is_some() {
+                1.0
+            } else {
+                let affix = if is_prefix {
+                    &self.ev.items.prefixes[id as usize]
+                } else {
+                    &self.ev.items.suffixes[id as usize]
+                };
+                0.25 + affix.jitter.abs() / 100.0
+            }
+        };
+        let mut best: Option<(f32, RankKey, Option<u32>, Option<u32>)> = None;
+        for (prefix, suffix) in affix_pairs(&prefix_pool, &suffix_pool) {
+            if Instant::now() >= deadline {
+                break;
+            }
+            if let Some(id) = prefix {
+                cand.gear
+                    .prefix
+                    .insert(slot, self.ev.items.prefixes[id as usize].path.clone());
+            }
+            if let Some(id) = suffix {
+                cand.gear
+                    .suffix
+                    .insert(slot, self.ev.items.suffixes[id as usize].path.clone());
+            }
+            evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let rank = self.rank(&self.eval(&cand));
+            let cost = prefix.map_or(0.0, |id| farm_cost(true, id))
+                + suffix.map_or(0.0, |id| farm_cost(false, id));
+            if rank >= current_rank
+                && best.is_none_or(|(bc, br, _, _)| cost < bc || (cost == bc && rank > br))
+            {
+                best = Some((cost, rank, prefix, suffix));
+            }
+            cand.gear.prefix.remove(&slot);
+            cand.gear.suffix.remove(&slot);
+        }
+        match best {
+            Some((_, _, prefix, suffix)) => (
+                prefix.and_then(|id| {
+                    self.ev
+                        .items
+                        .prefixes
+                        .get(id as usize)
+                        .map(|a| a.path.clone())
+                }),
+                suffix.and_then(|id| {
+                    self.ev
+                        .items
+                        .suffixes
+                        .get(id as usize)
+                        .map(|a| a.path.clone())
+                }),
+            ),
+            None => (current_prefix, current_suffix),
+        }
     }
 
     /// M14: whether a requirements trap holds: some candidate-pool item
@@ -2758,6 +3520,7 @@ impl<'a> SearchEngine<'a> {
                 equipped,
             )
         });
+
         suffix_pool.retain(|&id| {
             items::ascended_affix_allowed_on(
                 self.ev.items,
@@ -2765,6 +3528,7 @@ impl<'a> SearchEngine<'a> {
                 equipped,
             )
         });
+
         let k = (self.cfg.beam_width * 4).max(64);
         let prefix_pool = top_affixes(self, &self.ev.items.prefixes, prefix_pool, k);
         let suffix_pool = top_affixes(self, &self.ev.items.suffixes, suffix_pool, k);
@@ -4087,6 +4851,7 @@ mod tests {
             result,
             ensemble: None,
             survival: None,
+            farm: None,
             hash: None,
         }
     }

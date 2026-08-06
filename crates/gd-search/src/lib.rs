@@ -3,5 +3,7 @@ pub mod allocator;
 pub mod alns;
 pub mod archive;
 pub mod bench;
+pub mod diverse;
+pub mod journal;
 pub mod oracle;
 pub mod search;
