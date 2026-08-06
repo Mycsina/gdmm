@@ -10,6 +10,7 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 use crate::allocator::{AttributeAllocator, SkillAllocator};
+use crate::alns::{AlnsController, AlnsStats, SearchMode};
 use crate::charsheet::{self, CharConfig};
 #[cfg(test)]
 use crate::clear::ClearMeta;
@@ -127,6 +128,12 @@ pub struct SearchConfig {
     /// stream (rotation-aware proc binding included). `None` keeps the
     /// static model.
     pub rotation: Option<crate::rotation::RotationConfig>,
+    /// M13: the top-level search architecture. `SearchMode::Coordinate`
+    /// (the default) is the pre-M13 phase pipeline; `SearchMode::Alns` runs
+    /// the M13 destroy/repair loop with adaptive operator selection. The
+    /// coordinate pipeline remains fully available for the benchmark
+    /// comparison.
+    pub search_mode: SearchMode,
 }
 
 impl Default for SearchConfig {
@@ -154,6 +161,7 @@ impl Default for SearchConfig {
             attribute_budget: None,
             devotion_budget: None,
             rotation: None,
+            search_mode: SearchMode::Coordinate,
         }
     }
 }
@@ -339,6 +347,10 @@ pub struct SearchOutcome {
     /// Milestone B: per-build per-slot runner-up tables (aligned with
     /// `builds`), retained from the gear pass that produced each build.
     pub slot_runner_ups: Vec<Vec<SlotRunnerUps>>,
+    /// M13: the ALNS measurement block (per-operator success rates, evals,
+    /// runtimes, and the weight evolution samples). `None` in coordinate
+    /// mode.
+    pub alns_stats: Option<AlnsStats>,
 }
 
 /// One entry of the search's reported-top list: the rank, the build, its
@@ -814,7 +826,21 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
+    /// The top-level search entry. Dispatches to the coordinate phase
+    /// pipeline (the pre-M13 architecture, default) or the M13 ALNS loop
+    /// according to `cfg.search_mode`.
     pub fn run(&mut self, items: &ItemDb) -> SearchOutcome {
+        match self.cfg.search_mode {
+            SearchMode::Coordinate => self.run_coordinate(items),
+            SearchMode::Alns => self.run_alns(items),
+        }
+    }
+
+    /// The pre-M13 coordinate pipeline: restarts of three passes of
+    /// skills -> devotions -> attributes -> gear beam -> set repair ->
+    /// affixes -> spend. Kept verbatim (behind `--search-mode coordinate`)
+    /// as the benchmark comparison baseline.
+    fn run_coordinate(&mut self, items: &ItemDb) -> SearchOutcome {
         let pools = self.build_pools(items);
         let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.devotion_rules);
         let start = Instant::now();
@@ -837,53 +863,9 @@ impl<'a> SearchEngine<'a> {
             // no gear, and the expensive gear beam refolds everything anyway,
             // so they run first: each gear pass then works on an already
             // well-specified build instead of a stat-poor skeleton.
-            let mut gear_done = false;
-            for pass in 0..3 {
-                self.pass_index = pass as u8;
-                if Instant::now() >= deadline {
-                    break;
-                }
-                self.skills_exact(&mut build, &mut evals, deadline);
-                if Instant::now() >= deadline {
-                    break;
-                }
-                self.devotions_beam(&mut build, &mut evals, deadline);
-                if Instant::now() >= deadline {
-                    break;
-                }
-                self.attributes_exact(&mut build, &mut evals, deadline);
-                if Instant::now() >= deadline {
-                    break;
-                }
-                self.gear_beam(&mut build, &pools, &mut evals, deadline);
-                gear_done = true;
-                if debug {
-                    eprintln!(
-                        "[search] restart {restart} pass {pass} gear done, evals {evals}, elapsed {:.1}s",
-                        start.elapsed().as_secs_f64()
-                    );
-                }
-                if Instant::now() >= deadline {
-                    break;
-                }
-                self.set_repair(&mut build, &pools, items, &mut evals, deadline);
-                if Instant::now() >= deadline {
-                    break;
-                }
-                // Affixes depend on the final items, so they are picked after
-                // the beam and set_repair, never during the item scan.
-                self.pick_affixes(&mut build, &mut evals, deadline);
-                if Instant::now() >= deadline {
-                    break;
-                }
-                self.spend_remaining(&mut build);
-                if debug {
-                    eprintln!(
-                        "[search] restart {restart} pass {pass} done, pass took {:.1}s",
-                        pass_start.elapsed().as_secs_f64()
-                    );
-                }
-            }
+            let gear_done = self.coordinate_passes(
+                &mut build, &pools, items, &mut evals, deadline, debug, restart, pass_start, start,
+            );
             // Final full evaluation. A restart killed by the deadline before
             // its first gear pass is a stat-poor skeleton (no items at all),
             // not a build worth reporting.
@@ -974,7 +956,890 @@ impl<'a> SearchEngine<'a> {
             cache_hits: self.ev.cache.stats().total_hits(),
             cache_stats: self.ev.cache.stats(),
             slot_runner_ups,
+            alns_stats: None,
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // M13: ALNS — the whole-build destroy/repair loop with adaptive operator
+    // selection (ref [6]). The six destroys are the review's initial
+    // operator set; the repairs reuse the M8/M10 exact components plus the
+    // constraint-driven and DPS-biased reconstructions.
+    // ---------------------------------------------------------------------
+
+    /// The initial destroy operator set (M13 scope: no more than six).
+    pub const DESTROY_OPERATORS: [&'static str; 6] = [
+        "random_slots",
+        "resist_deficit",
+        "set_package",
+        "skill_branch",
+        "devotion_region",
+        "components_augments",
+    ];
+
+    /// The repair pool: exact skill allocator (M8), devotion layout search
+    /// (M10), the gear beam, set completion, the attribute allocator,
+    /// constraint-first resistance completion, the DPS-biased reconstruction
+    /// (the review's repair list), and the M6 energy / M-A button-burden
+    /// repairs.
+    pub const REPAIR_OPERATORS: [&'static str; 9] = [
+        "constraint_first",
+        "set_completion",
+        "skills_exact",
+        "skills_greedy",
+        "devotions",
+        "gear_beam",
+        "attributes",
+        "energy",
+        "button_burden",
+    ];
+
+    /// Safety cap on ALNS iterations per restart (the wall-clock deadline
+    /// normally ends the chain first; the cap keeps a cheap-instance chain
+    /// from monopolizing the whole budget and starving restarts).
+    const MAX_ALNS_ITERATIONS_PER_RESTART: u64 = 20_000;
+    /// Eval budget of one `skills_greedy` call (a full-scale reconstruction
+    /// is bounded so the operator stays a repair, not a restart).
+    const GREEDY_EVAL_BUDGET: u64 = 3_000;
+    /// Randomized top-K of the greedy's placement ranking.
+    const GREEDY_TOP_K: usize = 3;
+
+    /// The M13 top-level loop. Per restart: one coordinate warm-up pass
+    /// (skills -> devotions -> attributes -> gear -> set repair -> affixes)
+    /// seeds a strong incumbent; the ALNS chain then destroys and repairs
+    /// it until the deadline. The chain's best is reported like a coordinate
+    /// restart's build; the per-operator measurement and weight evolution
+    /// are returned in `SearchOutcome::alns_stats`.
+    fn run_alns(&mut self, items: &ItemDb) -> SearchOutcome {
+        let pools = self.build_pools(items);
+        let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.devotion_rules);
+        let start = Instant::now();
+        let deadline = start + self.cfg.timeout;
+        let mut evals = 0u64;
+        let mut first_feasible: Option<Duration> = None;
+        let mut feasible_restarts = 0u32;
+        let top_n = self.cfg.top_n.max(1);
+        let mut top: Vec<TopEntry> = Vec::new();
+        let debug = crate::build::dbg_enabled();
+        let mut global: AlnsStats =
+            AlnsStats::new(&Self::DESTROY_OPERATORS, &Self::REPAIR_OPERATORS);
+
+        let mut restart = 0u32;
+        while Instant::now() < deadline {
+            let pass_start = Instant::now();
+            let mut build = self.random_init(restart);
+            // Warm-up: the full coordinate restart (three passes). ALNS
+            // refines from here; the incumbent tracking guarantees the chain
+            // never reports worse than this pass.
+            let gear_done = self.coordinate_passes(
+                &mut build, &pools, items, &mut evals, deadline, debug, restart, pass_start, start,
+            );
+            if !gear_done {
+                break;
+            }
+            let warm = self.eval(&build);
+            let mut incumbent = build;
+            let mut incumbent_f = self.fitness(&warm);
+            let mut best = incumbent.clone();
+            let mut best_f = incumbent_f;
+            let mut ctl = AlnsController::new(
+                self.cfg.seed ^ (restart as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
+                incumbent_f,
+                &Self::DESTROY_OPERATORS,
+                &Self::REPAIR_OPERATORS,
+                debug,
+            );
+            if debug {
+                eprintln!(
+                    "[alns] restart {restart} warm-up fitness {incumbent_f:.2}, evals {evals}"
+                );
+            }
+            while Instant::now() < deadline
+                && ctl.stats().iterations < Self::MAX_ALNS_ITERATIONS_PER_RESTART
+            {
+                let di = ctl.choose_destroy();
+                let ri = ctl.choose_repair();
+                let mut cand = incumbent.clone();
+                let d_start = Instant::now();
+                let d_evals0 = evals;
+                self.apply_destroy(&mut cand, di);
+                // Destroy operators can remove mastery bars / supporting
+                // constellations; legalize before any repair runs so the
+                // candidate never carries gated points (the evaluator folds
+                // them, inflating the score) or an illegal devotion layout.
+                self.legalize_skills(&mut cand);
+                self.legalize_devotions(&mut cand);
+                let d_evals = evals - d_evals0;
+                let d_runtime = d_start.elapsed();
+                let r_start = Instant::now();
+                let r_evals0 = evals;
+                self.apply_repair(&mut cand, ri, &pools, items, &mut evals, deadline);
+                let r_evals = evals - r_evals0;
+                let r_runtime = r_start.elapsed();
+                self.spend_remaining(&mut cand);
+                let out = self.eval(&cand);
+                let f = self.fitness(&out);
+                let delta = f - incumbent_f;
+                let accepted = ctl.accept(delta);
+                let unchanged = builds_equal(&cand, &incumbent);
+                let outcome = if unchanged || !accepted {
+                    crate::alns::Outcome::Rejected
+                } else if f > best_f {
+                    crate::alns::Outcome::NewBest
+                } else if f > incumbent_f {
+                    crate::alns::Outcome::Improved
+                } else {
+                    crate::alns::Outcome::Accepted
+                };
+                ctl.record(di, ri, outcome, d_evals, r_evals, d_runtime, r_runtime);
+                ctl.iteration();
+                if accepted {
+                    incumbent = cand;
+                    incumbent_f = f;
+                    if f > best_f {
+                        best = incumbent.clone();
+                        best_f = f;
+                    }
+                }
+            }
+            ctl.finish_chain();
+            if debug {
+                eprintln!(
+                    "[alns] restart {restart} best {best_f:.2} ({} iters, {:.1}s), evals {evals}",
+                    ctl.stats().iterations,
+                    pass_start.elapsed().as_secs_f64()
+                );
+            }
+            // Report the chain's best: spend the remaining points (the skill
+            // repairs already spend, but the reported build must satisfy the
+            // coordinate report contract) and validate it. The defensive
+            // legalize re-establishes the validator invariant no matter
+            // which repair ran last.
+            self.spend_remaining(&mut best);
+            self.legalize_skills(&mut best);
+            self.legalize_devotions(&mut best);
+            let out = self.eval(&best);
+            let r = self.rank(&out);
+            if self.constraint_report(&out).feasible {
+                feasible_restarts += 1;
+                if first_feasible.is_none() {
+                    first_feasible = Some(start.elapsed());
+                }
+            }
+            if validator.is_valid(&best)
+                && !top.iter().any(|(_, b, _, _, _, _)| builds_equal(b, &best))
+            {
+                let runner_ups = self.runner_ups.clone();
+                top.push((r, best, out.result, out.ensemble, out.survival, runner_ups));
+                top.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
+                top.truncate(top_n);
+            } else if debug && !validator.is_valid(&best) {
+                let reasons: Vec<String> = validator
+                    .validate(&best)
+                    .iter()
+                    .map(|v| format!("{:?}", v.code))
+                    .collect();
+                eprintln!(
+                    "[alns] restart {restart} REJECTED by validator: {reasons:?} fitness {best_f:.2}"
+                );
+            }
+            global.merge(ctl.stats());
+            restart += 1;
+        }
+
+        let mut ensemble_scores = Vec::new();
+        let mut survival_scores = Vec::new();
+        let mut slot_runner_ups: Vec<Vec<SlotRunnerUps>> = Vec::new();
+        let builds: Vec<(f32, Build, BuildResult)> = top
+            .into_iter()
+            .map(|(_, b, res, ensemble, survival, runner_ups)| {
+                let out = EvalOutcome {
+                    result: res,
+                    ensemble: ensemble.clone(),
+                    survival: survival.clone(),
+                    hash: Some(self.ev.build_hash(&b)),
+                };
+                ensemble_scores.push(ensemble);
+                survival_scores.push(survival);
+                slot_runner_ups.push(runner_ups);
+                (self.objective(&out), b, out.result)
+            })
+            .collect();
+        SearchOutcome {
+            builds,
+            ensemble_scores,
+            survival_scores,
+            evals,
+            elapsed: start.elapsed(),
+            first_feasible,
+            feasible_restarts,
+            cache_hits: self.ev.cache.stats().total_hits(),
+            cache_stats: self.ev.cache.stats(),
+            slot_runner_ups,
+            alns_stats: Some(global),
+        }
+    }
+
+    /// The class index (into `Build::mastery`) of a skill's tree.
+    fn tree_index_of(&self, skill_path: &str) -> Option<usize> {
+        let id = self
+            .ev
+            .trees
+            .iter()
+            .find(|t| t.skills.iter().any(|s| s.path == skill_path))
+            .map(|t| t.id)?;
+        self.cfg.classes.iter().position(|c| *c == id)
+    }
+
+    /// Zero every invested skill whose tree mastery no longer meets its
+    /// `mastery_req`. Destroy operators can remove mastery bars, and the
+    /// evaluator folds a gated skill's stats regardless of its requirement —
+    /// an unrepaired state would score "free" points and be accepted by the
+    /// SA criterion while failing the validator. The greedy/allocator
+    /// repairs then re-invest the freed points legally.
+    fn legalize_skills(&self, build: &mut Build) -> u32 {
+        let mut removed = 0u32;
+        for skill in self.ev.trees.iter().flat_map(|t| &t.skills) {
+            if build.skills.points.get(&skill.path).copied().unwrap_or(0) == 0 {
+                continue;
+            }
+            let gated = self
+                .tree_index_of(&skill.path)
+                .is_some_and(|ci| build.mastery[ci] < u16::from(skill.mastery_req));
+            if gated {
+                if let Some(&pts) = build.skills.points.get(&skill.path) {
+                    removed += u32::from(pts);
+                }
+                build.skills.points.remove(&skill.path);
+            }
+        }
+        removed
+    }
+
+    /// Restore final-layout devotion legality after a destroy removed
+    /// supporting constellations: repeatedly drop constellations whose
+    /// affinity requirement is unmet by the remaining pool (the
+    /// self-support rule included, matching `DevotionRules::violations`).
+    /// The M10 layout repair can re-add better feeders afterwards.
+    fn legalize_devotions(&self, build: &mut Build) -> u32 {
+        let mut removed = 0u32;
+        loop {
+            let mut pool = [0.0f32; 5];
+            for path in &build.devotions.constellations {
+                if let Some(aff) = self.ev.affinity.get(path) {
+                    for k in 0..5 {
+                        pool[k] += aff[k].0;
+                    }
+                }
+            }
+            let mut drop: Option<usize> = None;
+            for (i, path) in build.devotions.constellations.iter().enumerate() {
+                if let Some(aff) = self.ev.affinity.get(path)
+                    && (0..5).any(|k| aff[k].1 > pool[k])
+                {
+                    drop = Some(i);
+                    break;
+                }
+            }
+            match drop {
+                Some(i) => {
+                    build.devotions.constellations.remove(i);
+                    removed += 1;
+                }
+                None => break,
+            }
+        }
+        removed
+    }
+
+    /// Dispatch to the named destroy operator. Returns the number of
+    /// elements the operator removed (0 = no-op, e.g. set destruction on a
+    /// set-less build).
+    fn apply_destroy(&mut self, build: &mut Build, idx: usize) -> u32 {
+        match idx {
+            0 => self.destroy_random_slots(build),
+            1 => self.destroy_resist_deficit_slots(build),
+            2 => self.destroy_set_package(build),
+            3 => self.destroy_skill_branch(build),
+            4 => self.destroy_devotion_region(build),
+            _ => self.destroy_components_augments(build),
+        }
+    }
+
+    /// Dispatch to the named repair operator.
+    fn apply_repair(
+        &mut self,
+        build: &mut Build,
+        idx: usize,
+        pools: &Pools,
+        items: &ItemDb,
+        evals: &mut u64,
+        deadline: Instant,
+    ) {
+        match idx {
+            0 => self.repair_constraint_first(build, pools, evals, deadline),
+            1 => self.set_repair(build, pools, items, evals, deadline),
+            2 => self.repair_skills_exact(build, evals, deadline),
+            3 => self.repair_skills_greedy(build, evals, deadline),
+            4 => self.devotions_beam(build, evals, deadline),
+            5 => self.gear_beam(build, pools, evals, deadline),
+            6 => self.attributes_exact(build, evals, deadline),
+            7 => self.repair_energy(build, evals, deadline),
+            _ => self.repair_button_burden(build, evals, deadline),
+        }
+    }
+
+    /// Remove one equipped slot's item, affixes, and addons.
+    fn clear_slot(build: &mut Build, slot: Slot) {
+        build.gear.items.remove(&slot);
+        build.gear.prefix.remove(&slot);
+        build.gear.suffix.remove(&slot);
+        build.gear.augment.remove(&slot);
+        build.gear.component.remove(&slot);
+    }
+
+    /// Random 2-4 gear slots (with their affixes and addons).
+    fn destroy_random_slots(&mut self, build: &mut Build) -> u32 {
+        let mut slots: Vec<Slot> = SLOTS
+            .iter()
+            .copied()
+            .filter(|s| build.gear.items.contains_key(s))
+            .collect();
+        if slots.is_empty() {
+            return 0;
+        }
+        let n = (2 + self.rng.gen_range(0..3)).min(slots.len());
+        for i in 0..n {
+            let j = self.rng.gen_range(i..slots.len());
+            slots.swap(i, j);
+        }
+        for s in &slots[..n] {
+            Self::clear_slot(build, *s);
+        }
+        n as u32
+    }
+
+    /// The equipped slots contributing least to the current resistance
+    /// deficits (the review's "resistance-deficit items"). Falls back to
+    /// `destroy_random_slots` when no deficit exists.
+    fn destroy_resist_deficit_slots(&mut self, build: &mut Build) -> u32 {
+        let out = self.eval(build);
+        let report = self.constraint_report(&out);
+        let deficits = report.resistance_deficits;
+        if deficits.iter().all(|d| *d <= 1e-3) {
+            return self.destroy_random_slots(build);
+        }
+        let mut scored: Vec<(f32, Slot)> = build
+            .gear
+            .items
+            .keys()
+            .map(|s| {
+                let item = self
+                    .ev
+                    .items
+                    .by_path
+                    .get(&build.gear.items[s])
+                    .and_then(|&id| self.ev.items.items.get(id as usize));
+                let mut contrib = 0.0f32;
+                if let Some(item) = item {
+                    for (t, d) in deficits.iter().enumerate() {
+                        if *d <= 1e-3 {
+                            continue;
+                        }
+                        let flat = self.ev.sheet_refs.resists[t];
+                        let pct = self.ev.sheet_refs.resists_mod[t];
+                        for &(i, v) in &item.stats {
+                            if (flat != u16::MAX && i == flat) || (pct != u16::MAX && i == pct) {
+                                contrib += v.max(0.0) * d;
+                            }
+                        }
+                    }
+                }
+                (contrib, *s)
+            })
+            .collect();
+        scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let n = (2 + self.rng.gen_range(0..2)).min(scored.len());
+        for (_, s) in &scored[..n] {
+            Self::clear_slot(build, *s);
+        }
+        n as u32
+    }
+
+    /// A complete set package: every equipped piece of one randomly chosen
+    /// set. Falls back to `destroy_random_slots` when nothing is equipped.
+    fn destroy_set_package(&mut self, build: &mut Build) -> u32 {
+        let equipped_sets: Vec<&String> = self
+            .ev
+            .sets
+            .iter()
+            .filter(|(_, set)| build.gear.items.values().any(|p| set.members.contains(p)))
+            .map(|(path, _)| path)
+            .collect();
+        if equipped_sets.is_empty() {
+            return self.destroy_random_slots(build);
+        }
+        let set_path = equipped_sets[self.rng.gen_range(0..equipped_sets.len())];
+        let members = &self.ev.sets[set_path].members;
+        let mut changed = 0u32;
+        for s in SLOTS.iter().copied() {
+            if let Some(path) = build.gear.items.get(&s)
+                && members.contains(path)
+            {
+                Self::clear_slot(build, s);
+                changed += 1;
+            }
+        }
+        changed
+    }
+
+    /// A skill branch: one invested skill plus its modifiers, and (with
+    /// probability 1/2) the tree's mastery bar.
+    fn destroy_skill_branch(&mut self, build: &mut Build) -> u32 {
+        let candidates: Vec<&crate::skills::Skill> = self
+            .ev
+            .trees
+            .iter()
+            .flat_map(|t| &t.skills)
+            .filter(|s| build.skills.points.get(&s.path).copied().unwrap_or(0) > 0)
+            .collect();
+        if candidates.is_empty() {
+            return 0;
+        }
+        let skill = candidates[self.rng.gen_range(0..candidates.len())];
+        let mut changed = 0u32;
+        for path in std::iter::once(&skill.path).chain(skill.modifiers.iter()) {
+            if let Some(&pts) = build.skills.points.get(path) {
+                build.skills.points.remove(path);
+                changed += u32::from(pts);
+            }
+        }
+        if self.rng.gen_bool(0.5) {
+            let tree_id = self
+                .ev
+                .trees
+                .iter()
+                .find(|t| t.skills.iter().any(|s| s.path == skill.path))
+                .map(|t| t.id);
+            if let Some(class) =
+                tree_id.and_then(|id| self.cfg.classes.iter().position(|c| *c == id))
+            {
+                changed += u32::from(build.mastery[class]);
+                build.mastery[class] = 0;
+            }
+        }
+        changed
+    }
+
+    /// A devotion region: 1-3 randomly selected constellations. The devotion
+    /// repair (M10's layout search) re-solves the layout from the reduced
+    /// star set.
+    fn destroy_devotion_region(&mut self, build: &mut Build) -> u32 {
+        let n = build.devotions.constellations.len();
+        if n == 0 {
+            return 0;
+        }
+        let k = (1 + self.rng.gen_range(0..3)).min(n);
+        let mut idxs: Vec<usize> = (0..n).collect();
+        for i in 0..k {
+            let j = self.rng.gen_range(i..n);
+            idxs.swap(i, j);
+        }
+        let removed: Vec<String> = idxs[..k]
+            .iter()
+            .map(|&i| build.devotions.constellations[i].clone())
+            .collect();
+        build
+            .devotions
+            .constellations
+            .retain(|c| !removed.contains(c));
+        k as u32
+    }
+
+    /// Components and augments: either every addon-bearing slot or a random
+    /// 2-4 slot subset.
+    fn destroy_components_augments(&mut self, build: &mut Build) -> u32 {
+        let mut slots: Vec<Slot> = SLOTS
+            .iter()
+            .copied()
+            .filter(|s| build.gear.component.contains_key(s) || build.gear.augment.contains_key(s))
+            .collect();
+        if slots.is_empty() {
+            return 0;
+        }
+        let k = if self.rng.gen_bool(0.5) {
+            slots.len()
+        } else {
+            (2 + self.rng.gen_range(0..3)).min(slots.len())
+        };
+        for i in 0..k {
+            let j = self.rng.gen_range(i..slots.len());
+            slots.swap(i, j);
+        }
+        let mut changed = 0u32;
+        for s in &slots[..k] {
+            if build.gear.component.remove(s).is_some() {
+                changed += 1;
+            }
+            if build.gear.augment.remove(s).is_some() {
+                changed += 1;
+            }
+        }
+        changed
+    }
+
+    /// Constraint-first repair: on the slots contributing least to the
+    /// current resistance deficits, re-pick affixes and components/augments
+    /// with the per-slot best-rank scans (the same machinery the coordinate
+    /// pipeline's `pick_affixes`/addon scans use; ranking is
+    /// constraint-first, so a slot's repair closes deficits before chasing
+    /// DPS).
+    fn repair_constraint_first(
+        &mut self,
+        build: &mut Build,
+        pools: &Pools,
+        evals: &mut u64,
+        deadline: Instant,
+    ) {
+        if Instant::now() >= deadline {
+            return;
+        }
+        let out = self.eval(build);
+        let report = self.constraint_report(&out);
+        let deficits = report.resistance_deficits;
+        let slots: Vec<Slot> = SLOTS
+            .iter()
+            .copied()
+            .filter(|s| build.gear.items.contains_key(s))
+            .collect();
+        if slots.is_empty() || deficits.iter().all(|d| *d <= 1e-3) {
+            return;
+        }
+        let mut scored: Vec<(f32, Slot)> = slots
+            .iter()
+            .map(|s| {
+                let item = self
+                    .ev
+                    .items
+                    .by_path
+                    .get(&build.gear.items[s])
+                    .and_then(|&id| self.ev.items.items.get(id as usize));
+                let mut contrib = 0.0f32;
+                if let Some(item) = item {
+                    for (t, d) in deficits.iter().enumerate() {
+                        if *d <= 1e-3 {
+                            continue;
+                        }
+                        let flat = self.ev.sheet_refs.resists[t];
+                        let pct = self.ev.sheet_refs.resists_mod[t];
+                        for &(i, v) in &item.stats {
+                            if (flat != u16::MAX && i == flat) || (pct != u16::MAX && i == pct) {
+                                contrib += v.max(0.0) * d;
+                            }
+                        }
+                    }
+                }
+                (contrib, *s)
+            })
+            .collect();
+        scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let n = 4.min(scored.len());
+        let eval_count = std::sync::atomic::AtomicU64::new(0);
+        for (_, s) in &scored[..n] {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let (prefix, suffix) = self.pick_affix_best(*s, build, &eval_count, deadline);
+            if let Some(path) = prefix {
+                build.gear.prefix.insert(*s, path);
+            } else {
+                build.gear.prefix.remove(s);
+            }
+            if let Some(path) = suffix {
+                build.gear.suffix.insert(*s, path);
+            } else {
+                build.gear.suffix.remove(s);
+            }
+            let slot_idx = *s as usize;
+            let (aug, comp) = self.pick_addon_best(
+                *s,
+                &pools.augments[slot_idx],
+                &pools.components[slot_idx],
+                build,
+                &eval_count,
+                deadline,
+            );
+            if let Some(path) = aug {
+                build.gear.augment.insert(*s, path);
+            } else {
+                build.gear.augment.remove(s);
+            }
+            if let Some(path) = comp {
+                build.gear.component.insert(*s, path);
+            } else {
+                build.gear.component.remove(s);
+            }
+        }
+        *evals += eval_count.load(std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Exact skill allocator (M8) as a repair: full beam (not refine mode).
+    fn repair_skills_exact(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        self.pass_index = 0;
+        self.skills_exact(build, evals, deadline);
+    }
+
+    /// Exact skill allocator (M8) in refine mode: the cheap re-optimization
+    /// used after a local perturbation (energy/button repairs).
+    fn repair_skills_refine(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        self.pass_index = 1;
+        self.skills_exact(build, evals, deadline);
+    }
+
+    /// DPS-biased reconstruction (the review's first repair operator): from
+    /// the current — possibly destroyed — allocation, spend the remaining
+    /// budget one placement at a time, every placement evaluated exactly
+    /// (multi-point: +1 and to-cap, so the level-1 clamp cannot hide a
+    /// real marginal), picking among the randomized top-K by rank. The
+    /// randomization keeps the reconstruction from deterministically
+    /// re-converging to the exact allocator's basin (the M9 plateau
+    /// escapes).
+    fn repair_skills_greedy(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        let budget = self.skill_budget();
+        let mut used = 0u64;
+        loop {
+            if Instant::now() >= deadline || used >= Self::GREEDY_EVAL_BUDGET {
+                break;
+            }
+            let spent: u32 = u32::from(build.mastery[0])
+                + u32::from(build.mastery[1])
+                + build
+                    .skills
+                    .points
+                    .values()
+                    .map(|&p| u32::from(p))
+                    .sum::<u32>();
+            if spent >= budget {
+                break;
+            }
+            let mut cands: Vec<(RankKey, Build)> = Vec::new();
+            for (ci, &class) in self.cfg.classes.iter().enumerate() {
+                let tree = self.ev.tree(class);
+                if build.mastery[ci] < u16::from(tree.mastery.max_level) {
+                    let mut c = build.clone();
+                    c.mastery[ci] += 1;
+                    let out = self.eval(&c);
+                    cands.push((self.rank(&out), c));
+                }
+                for skill in &tree.skills {
+                    let cur = build.skills.points.get(&skill.path).copied().unwrap_or(0);
+                    if cur >= skill.max_level {
+                        continue;
+                    }
+                    if build.mastery[ci] < u16::from(skill.mastery_req) {
+                        continue;
+                    }
+                    // One-exclusive rule: never place points in a second
+                    // exclusive skill (the exact allocator's legality guard,
+                    // mirrored here so the reconstruction cannot produce a
+                    // validator-invalid allocation).
+                    if skill.exclusive
+                        && self.ev.trees.iter().flat_map(|t| &t.skills).any(|s| {
+                            s.exclusive
+                                && s.path != skill.path
+                                && build.skills.points.get(&s.path).copied().unwrap_or(0) > 0
+                        })
+                    {
+                        continue;
+                    }
+                    let room = u32::from(skill.max_level - cur).min(budget - spent);
+                    for k in [1u32, room] {
+                        let mut c = build.clone();
+                        c.skills.points.insert(skill.path.clone(), cur + k as u8);
+                        let out = self.eval(&c);
+                        cands.push((self.rank(&out), c));
+                    }
+                }
+            }
+            if cands.is_empty() {
+                break;
+            }
+            used += cands.len() as u64;
+            *evals += cands.len() as u64;
+            cands.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+            let k = Self::GREEDY_TOP_K.min(cands.len());
+            let idx = if k <= 1 { 0 } else { self.rng.gen_range(0..k) };
+            *build = cands[idx].1.clone();
+        }
+    }
+
+    /// M6 energy-aware repair: when the energy verdicts carry a deficit,
+    /// drop the most expensive allocated skill (per-use mana cost) and
+    /// re-allocate with the exact allocator, whose constraint-first ranking
+    /// enforces the energy verdicts (sustained/burst/recovery/reserve).
+    fn repair_energy(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        if Instant::now() >= deadline {
+            return;
+        }
+        let out = self.eval(build);
+        let report = self.constraint_report(&out);
+        if report.energy_deficit <= 0.0
+            && report.burst_deficit <= 0.0
+            && report.recovery_deficit <= 0.0
+            && report.reserved_deficit <= 0.0
+        {
+            return;
+        }
+        let mut most_expensive: Option<(&str, f32)> = None;
+        for tree in self.ev.trees.iter() {
+            for skill in &tree.skills {
+                let pts = build.skills.points.get(&skill.path).copied().unwrap_or(0);
+                if pts == 0 {
+                    continue;
+                }
+                if most_expensive.is_none_or(|(_, cost)| skill.mana_cost > cost) {
+                    most_expensive = Some((skill.path.as_str(), skill.mana_cost));
+                }
+            }
+        }
+        if let Some((path, _)) = most_expensive {
+            build.skills.points.remove(path);
+        }
+        self.repair_skills_refine(build, evals, deadline);
+    }
+
+    /// M-A button-burden-aware repair: close the rotation/ground-targeted/
+    /// APM/movement deficits by zeroing excess button skills (never the main
+    /// skill) and planting the required movement skill, then re-allocate
+    /// with the exact allocator.
+    fn repair_button_burden(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        if Instant::now() >= deadline {
+            return;
+        }
+        let out = self.eval(build);
+        let report = self.constraint_report(&out);
+        let has_deficit = report.rotation_buttons_deficit > 0.0
+            || report.ground_targeted_deficit > 0.0
+            || report.apm_deficit > 0.0
+            || report.movement_deficit > 0.0;
+        if !has_deficit {
+            return;
+        }
+        let max_rotation = self.cfg.constraints.max_rotation_buttons;
+        let max_ground = self.cfg.constraints.max_ground_targeted;
+        let mut rotation_count = 0u16;
+        let mut ground_count = 0u16;
+        for tree in self.ev.trees.iter() {
+            for skill in &tree.skills {
+                let pts = build.skills.points.get(&skill.path).copied().unwrap_or(0);
+                if pts == 0 {
+                    continue;
+                }
+                let is_main = self.cfg.main_skill.as_deref() == Some(skill.path.as_str());
+                if is_main {
+                    continue;
+                }
+                let button = crate::skills::button_class(skill);
+                if button == crate::skills::ButtonClass::Rotation {
+                    if max_rotation.is_some_and(|m| rotation_count >= m) {
+                        build.skills.points.remove(&skill.path);
+                        continue;
+                    }
+                    rotation_count += 1;
+                }
+                if skill.clear_meta.ground_targeted || skill.targeting_mode_point {
+                    if max_ground.is_some_and(|m| ground_count >= m) {
+                        build.skills.points.remove(&skill.path);
+                        continue;
+                    }
+                    ground_count += 1;
+                }
+            }
+        }
+        if report.movement_deficit > 0.0
+            && let Some(movement) =
+                self.ev.trees.iter().flat_map(|t| &t.skills).find(|s| {
+                    crate::skills::button_class(s) == crate::skills::ButtonClass::Movement
+                })
+        {
+            build
+                .skills
+                .points
+                .entry(movement.path.clone())
+                .or_insert(1);
+        }
+        self.repair_skills_refine(build, evals, deadline);
+    }
+
+    /// One restart's coordinate passes: three iterations of skills ->
+    /// devotions -> attributes -> gear beam -> set repair -> affixes ->
+    /// spend (the pre-M13 phase sequence, shared by `run_coordinate` and the
+    /// ALNS warm-up). Returns whether at least one gear pass completed — a
+    /// restart killed before its first gear pass is a stat-poor skeleton,
+    /// not a build worth reporting. A gear pass that overshoots the deadline
+    /// still yields a reportable build: the phases after the beam run
+    /// without a hard break, mirroring the coordinate semantics.
+    #[allow(clippy::too_many_arguments)]
+    fn coordinate_passes(
+        &mut self,
+        build: &mut Build,
+        pools: &Pools,
+        items: &ItemDb,
+        evals: &mut u64,
+        deadline: Instant,
+        debug: bool,
+        restart: u32,
+        pass_start: Instant,
+        start: Instant,
+    ) -> bool {
+        let mut gear_done = false;
+        for pass in 0..3 {
+            self.pass_index = pass as u8;
+            if Instant::now() >= deadline {
+                break;
+            }
+            self.skills_exact(build, evals, deadline);
+            if Instant::now() >= deadline {
+                break;
+            }
+            self.devotions_beam(build, evals, deadline);
+            if Instant::now() >= deadline {
+                break;
+            }
+            self.attributes_exact(build, evals, deadline);
+            if Instant::now() >= deadline {
+                break;
+            }
+            self.gear_beam(build, pools, evals, deadline);
+            gear_done = true;
+            if debug {
+                eprintln!(
+                    "[search] restart {restart} pass {pass} gear done, evals {evals}, elapsed {:.1}s",
+                    start.elapsed().as_secs_f64()
+                );
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            self.set_repair(build, pools, items, evals, deadline);
+            if Instant::now() >= deadline {
+                break;
+            }
+            // Affixes depend on the final items, so they are picked after
+            // the beam and set_repair, never during the item scan.
+            self.pick_affixes(build, evals, deadline);
+            if Instant::now() >= deadline {
+                break;
+            }
+            self.spend_remaining(build);
+            if debug {
+                eprintln!(
+                    "[search] restart {restart} pass {pass} done, pass took {:.1}s",
+                    pass_start.elapsed().as_secs_f64()
+                );
+            }
+        }
+        gear_done
     }
 
     /// The skill/mastery point budget of the current run: the benchmark

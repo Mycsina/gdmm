@@ -167,6 +167,7 @@ impl Instance {
             attribute_budget: Some(self.attribute_budget),
             devotion_budget: Some(self.devotion_budget),
             rotation: rotation.then(crate::rotation::RotationConfig::default),
+            search_mode: crate::alns::SearchMode::Coordinate,
         }
     }
 
@@ -2889,6 +2890,9 @@ pub struct SeedRun {
     pub cache_hits: u64,
     /// M12 per-tier cache counters of the run's search.
     pub cache_stats: crate::cache::CacheStats,
+    /// M13: the run's ALNS measurement (per-operator counters of the search
+    /// chain); `None` in coordinate mode.
+    pub alns_stats: Option<crate::alns::AlnsStats>,
 }
 
 /// The aggregated metrics of one instance (the review's eight).
@@ -2911,6 +2915,11 @@ pub struct BenchReport {
     /// M12 per-tier cache counters aggregated over the runs (present when
     /// the runs were produced by the M12 search).
     pub cache_breakdown: Option<crate::cache::CacheStats>,
+    /// M13: the search architecture the runs used.
+    pub search_mode: crate::alns::SearchMode,
+    /// M13: per-operator ALNS measurement aggregated over the runs (present
+    /// in alns mode).
+    pub alns: Option<crate::alns::AlnsStats>,
 }
 
 pub struct TimePoint {
@@ -2930,9 +2939,11 @@ fn run_one(
     timeout: Duration,
     seed: u64,
     rotation: bool,
+    mode: crate::alns::SearchMode,
 ) -> (SeedRun, Vec<(Build, crate::build::BuildResult)>) {
     let items = &inst.synthetic.as_ref().expect("synthetic instance").items;
-    let cfg = inst.search_config(timeout, seed, rotation);
+    let mut cfg = inst.search_config(timeout, seed, rotation);
+    cfg.search_mode = mode;
     // The search's gear beam is itself rayon-parallel. The harness runs many
     // searches concurrently; without scoping, each search would fan out over
     // the whole machine and the wall-clock deadline would make the completed
@@ -2983,6 +2994,7 @@ fn run_one(
         first_feasible: outcome.first_feasible,
         cache_hits: outcome.cache_hits,
         cache_stats: outcome.cache_stats,
+        alns_stats: outcome.alns_stats,
     };
     (run, measured)
 }
@@ -2997,6 +3009,7 @@ pub fn run_bench(
     _threads: usize,
     optimum: Option<ExhaustiveResult>,
     rotation: bool,
+    mode: crate::alns::SearchMode,
 ) -> BenchReport {
     let mut jobs: Vec<(u64, u64)> = Vec::new();
     for &t in timeouts {
@@ -3007,7 +3020,7 @@ pub fn run_bench(
     let results: Vec<(SeedRun, Vec<(Build, crate::build::BuildResult)>)> = jobs
         .into_par_iter()
         .with_min_len(1)
-        .map(|(t, s)| run_one(inst, Duration::from_secs(t), s, rotation))
+        .map(|(t, s)| run_one(inst, Duration::from_secs(t), s, rotation, mode))
         .collect();
 
     let mut all_builds: Vec<(Build, crate::build::BuildResult)> = Vec::new();
@@ -3028,6 +3041,7 @@ pub fn run_bench(
 /// The same aggregation for a real-data instance (full-scale): `inst` is the
 /// definition, the evaluator/items come from the loaded game data, and the
 /// score is the main-skill dps.
+#[allow(clippy::too_many_arguments)]
 pub fn run_bench_full(
     inst: &Instance,
     ev: Evaluator<'_>,
@@ -3036,6 +3050,7 @@ pub fn run_bench_full(
     seed_count: usize,
     _threads: usize,
     rotation: bool,
+    mode: crate::alns::SearchMode,
 ) -> BenchReport {
     let jobs: Vec<(u64, u64)> = timeouts
         .iter()
@@ -3064,7 +3079,8 @@ pub fn run_bench_full(
                 cache: Default::default(),
             };
             ev2.build_index();
-            let cfg = inst.search_config(Duration::from_secs(t), s, rotation);
+            let mut cfg = inst.search_config(Duration::from_secs(t), s, rotation);
+            cfg.search_mode = mode;
             let mut engine = SearchEngine::new(ev2, cfg);
             let outcome = rayon::ThreadPoolBuilder::new()
                 .num_threads(1)
@@ -3106,6 +3122,7 @@ pub fn run_bench_full(
                     first_feasible: outcome.first_feasible,
                     cache_hits: outcome.cache_hits,
                     cache_stats: outcome.cache_stats,
+                    alns_stats: outcome.alns_stats,
                 },
                 measured,
             )
@@ -3171,6 +3188,28 @@ fn aggregate_report(
     let first_feasible = runs.iter().filter_map(|r| r.first_feasible).min();
     let feasible_runs = runs.iter().filter(|r| r.feasible).count();
     let nondominated = nondominated_count(&all_builds, constraints);
+    let search_mode = runs
+        .first()
+        .map(|r| {
+            r.alns_stats
+                .as_ref()
+                .map(|_| crate::alns::SearchMode::Alns)
+                .unwrap_or(crate::alns::SearchMode::Coordinate)
+        })
+        .unwrap_or(crate::alns::SearchMode::Coordinate);
+    let mut alns: Option<crate::alns::AlnsStats> = None;
+    if search_mode == crate::alns::SearchMode::Alns {
+        let mut agg = runs
+            .iter()
+            .filter_map(|r| r.alns_stats.as_ref())
+            .next()
+            .cloned()
+            .expect("alns runs carry stats");
+        for r in runs.iter().filter_map(|r| r.alns_stats.as_ref()).skip(1) {
+            agg.merge(r);
+        }
+        alns = Some(agg);
+    }
     BenchReport {
         instance,
         optimum,
@@ -3190,6 +3229,8 @@ fn aggregate_report(
             ledger_hits: runs.iter().map(|r| r.cache_stats.ledger_hits).sum(),
             evictions: runs.iter().map(|r| r.cache_stats.evictions).sum(),
         }),
+        search_mode,
+        alns,
     }
 }
 
@@ -3312,7 +3353,6 @@ pub fn table_entry<'a>(table: &'a OptimaTable, name: &str) -> Option<&'a Optimum
 mod tests {
     use super::*;
 
-    /// The default scoping knobs must leave the level-100 behavior untouched.
     #[test]
     fn search_scoping_defaults_are_off() {
         let cfg = SearchConfig::default();
@@ -3426,7 +3466,13 @@ mod tests {
             .iter()
             .find(|i| i.name == "restricted-r1-skills")
             .unwrap();
-        let (run, builds) = run_one(r1, Duration::from_secs(5), 42, false);
+        let (run, builds) = run_one(
+            r1,
+            Duration::from_secs(5),
+            42,
+            false,
+            crate::alns::SearchMode::Coordinate,
+        );
         assert!(run.best_score > 0.0, "search found a positive score");
         assert!(
             run.feasible,
@@ -3447,7 +3493,13 @@ mod tests {
             .find(|i| i.name == "restricted-r8-requirements")
             .unwrap();
         let opt = solve_exhaustive(r8, 8);
-        let (run, _) = run_one(r8, Duration::from_secs(20), 42, false);
+        let (run, _) = run_one(
+            r8,
+            Duration::from_secs(20),
+            42,
+            false,
+            crate::alns::SearchMode::Coordinate,
+        );
         let gap = (opt.score - run.best_score).abs() / opt.score.max(1e-9);
         assert!(
             gap < 0.01,
@@ -3469,7 +3521,13 @@ mod tests {
             .find(|i| i.name == "archetype-pet")
             .expect("pet instance");
         let opt = solve_exhaustive(pet, 8);
-        let (run, builds) = run_one(pet, Duration::from_secs(20), 42, false);
+        let (run, builds) = run_one(
+            pet,
+            Duration::from_secs(20),
+            42,
+            false,
+            crate::alns::SearchMode::Coordinate,
+        );
         let gap = (opt.score - run.best_score).abs() / opt.score.max(1e-9);
         assert!(
             gap < 0.01,
@@ -3509,7 +3567,13 @@ mod tests {
             "the exhaustive optimum allocates {} rotation buttons under a ceiling of 2",
             metrics.rotation_buttons
         );
-        let (run, _) = run_one(r9, Duration::from_secs(20), 42, false);
+        let (run, _) = run_one(
+            r9,
+            Duration::from_secs(20),
+            42,
+            false,
+            crate::alns::SearchMode::Coordinate,
+        );
         let gap = (opt.score - run.best_score).abs() / opt.score.max(1e-9);
         assert!(
             gap < 0.01,
@@ -3547,7 +3611,13 @@ mod tests {
             .into_par_iter()
             .map(|(name, floor)| {
                 let inst = lib.iter().find(|i| i.name == name).expect("instance");
-                let (run, _) = run_one(inst, Duration::from_secs(60), 42, false);
+                let (run, _) = run_one(
+                    inst,
+                    Duration::from_secs(60),
+                    42,
+                    false,
+                    crate::alns::SearchMode::Coordinate,
+                );
                 (name, run.best_score, floor)
             })
             .collect();
@@ -3586,7 +3656,13 @@ mod tests {
         for name in ["restricted-r1-skills", "archetype-grenado"] {
             let inst = lib.iter().find(|i| i.name == name).expect("instance");
             let entry = table_entry(&table, name).expect("table entry");
-            let (run, _) = run_one(inst, Duration::from_secs(60), 42, true);
+            let (run, _) = run_one(
+                inst,
+                Duration::from_secs(60),
+                42,
+                true,
+                crate::alns::SearchMode::Coordinate,
+            );
             assert!(
                 run.best_score >= entry.score * 0.9,
                 "{name}: rotation-mode 60 s best {:.2} below the static floor {:.2}",
@@ -3598,6 +3674,172 @@ mod tests {
                 "{name}: rotation-mode best {:.2} exceeds the static optimum {:.2}",
                 run.best_score,
                 entry.score
+            );
+        }
+    }
+
+    /// M13: ALNS must close the M9 plateau gaps. The five instances whose
+    /// coordinate search plateaus (R3 2.12%, grenado 3.16%, spam 4.53%,
+    /// aar 3.41%, R8 0.69%) must reach within 1% of the exhaustive optimum
+    /// in ALNS mode. The plateau escapes are the destroy/repair mechanics:
+    /// the skill-branch destroy + DPS-biased reconstruction/allocator
+    /// repairs reach allocations the exact allocator's basin cannot.
+    #[test]
+    fn alns_reaches_the_plateau_optima() {
+        let path = default_table_path();
+        let table = load_table(&path).expect("fixtures/bench/optima.json must exist");
+        let lib = library();
+        for name in [
+            "restricted-r3-devotions",
+            "restricted-r8-requirements",
+            "archetype-grenado",
+            "archetype-spam",
+            "archetype-aar",
+        ] {
+            let inst = lib.iter().find(|i| i.name == name).expect("instance");
+            let entry = table_entry(&table, name).expect("table entry");
+            let (run, _) = run_one(
+                inst,
+                Duration::from_secs(20),
+                42,
+                false,
+                crate::alns::SearchMode::Alns,
+            );
+            let gap = (entry.score - run.best_score).max(0.0) / entry.score;
+            assert!(
+                gap < 0.01,
+                "{name}: ALNS 20 s best {:.2} still {:.2}% below the optimum {:.2}",
+                run.best_score,
+                gap * 100.0,
+                entry.score
+            );
+        }
+    }
+
+    /// M13: the ALNS measurement contract — the reported block carries
+    /// per-operator success rates, evals, runtimes, and a non-empty weight
+    /// evolution, with every operator visited (the weight floor keeps the
+    /// roulette from starving anyone) and the counters consistent.
+    #[test]
+    fn alns_reports_operator_stats_and_weight_evolution() {
+        let lib = library();
+        let r1 = lib
+            .iter()
+            .find(|i| i.name == "restricted-r1-skills")
+            .unwrap();
+        let (run, _) = run_one(
+            r1,
+            Duration::from_secs(8),
+            42,
+            false,
+            crate::alns::SearchMode::Alns,
+        );
+        let stats = run.alns_stats.expect("alns runs carry stats");
+        assert!(
+            stats.iterations > 0 && stats.restarts > 0,
+            "the chain must iterate: {} iterations, {} restarts",
+            stats.iterations,
+            stats.restarts
+        );
+        assert_eq!(stats.operators.len(), 6 + 9, "six destroys + nine repairs");
+        for op in &stats.operators {
+            assert!(op.uses > 0, "{} must be used (weight floor)", op.name);
+            assert!(
+                op.improved <= op.accepted,
+                "{}: improved <= accepted",
+                op.name
+            );
+            assert!(op.accepted <= op.uses, "{}: accepted <= uses", op.name);
+        }
+        assert!(
+            !stats.weight_samples.is_empty(),
+            "weight evolution must be sampled"
+        );
+        let max_w = stats
+            .final_destroy_weights
+            .iter()
+            .chain(stats.final_repair_weights.iter())
+            .map(|(_, w)| *w)
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_w > 0.05 + 1e-3,
+            "weights must differentiate (max {max_w:.3})"
+        );
+        for (_, w) in stats
+            .final_destroy_weights
+            .iter()
+            .chain(stats.final_repair_weights.iter())
+        {
+            assert!(*w >= 0.05 - 1e-3, "no operator may starve below the floor");
+        }
+    }
+
+    /// M13: no feasible-set regressions — every build the ALNS chain reports
+    /// must pass the shared validator (the destroy operators legalize before
+    /// repair, so gated skill points and broken devotion layouts never reach
+    /// the reported builds).
+    #[test]
+    fn alns_reported_builds_pass_the_validator() {
+        let lib = library();
+        for name in ["restricted-r3-devotions", "archetype-grenado"] {
+            let inst = lib.iter().find(|i| i.name == name).expect("instance");
+            let ev = inst.evaluator();
+            let rules = crate::devotions::DevotionRules::new(
+                ev.constellations,
+                ev.affinity,
+                ev.devotion_names,
+            );
+            let validator = crate::validation::BuildValidator::new(ev.trees, ev.items, rules);
+            let (_, builds) = run_one(
+                inst,
+                Duration::from_secs(10),
+                7,
+                false,
+                crate::alns::SearchMode::Alns,
+            );
+            assert!(!builds.is_empty(), "{name}: the chain must report builds");
+            for (b, _) in &builds {
+                assert!(
+                    validator.is_valid(b),
+                    "{name}: ALNS build failed validation: {:?}",
+                    validator
+                        .validate(b)
+                        .iter()
+                        .map(|x| x.code)
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+
+    /// M13: ALNS must not regress the instances the coordinate pipeline
+    /// already solves exactly: the search-mode flag keeps the default
+    /// behavior unchanged (SearchConfig default is coordinate), and the
+    /// ALNS chain includes the coordinate warm-up, so the optimum instances
+    /// hold their optima in both modes.
+    #[test]
+    fn alns_holds_the_already_solved_instances() {
+        let lib = library();
+        for name in [
+            "restricted-r1-skills",
+            "restricted-r2-gear",
+            "restricted-r4-full",
+        ] {
+            let inst = lib.iter().find(|i| i.name == name).expect("instance");
+            let (run, _) = run_one(
+                inst,
+                Duration::from_secs(10),
+                42,
+                false,
+                crate::alns::SearchMode::Alns,
+            );
+            let opt = solve_exhaustive(inst, 8);
+            let gap = (opt.score - run.best_score).max(0.0) / opt.score;
+            assert!(
+                gap < 0.01,
+                "{name}: ALNS 10 s best {:.2} below the optimum {:.2}",
+                run.best_score,
+                opt.score
             );
         }
     }

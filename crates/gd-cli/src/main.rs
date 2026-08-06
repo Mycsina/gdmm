@@ -414,6 +414,11 @@ enum Command {
         /// (0..1, default 0).
         #[arg(long)]
         movement_uptime_loss: Option<f32>,
+        /// M13: top-level search architecture. "coordinate" (default) is the
+        /// pre-M13 phase pipeline; "alns" runs the destroy/repair loop with
+        /// adaptive operator selection.
+        #[arg(long, default_value = "coordinate")]
+        search_mode: String,
     },
     /// M9: the search benchmark harness. Runs the current search pipeline on
     /// the instance library (restricted synthetic instances with exhaustive
@@ -456,6 +461,10 @@ enum Command {
         /// the instance floors.
         #[arg(long)]
         rotation: bool,
+        /// M13: search architecture under benchmark ("coordinate" or
+        /// "alns"; default coordinate, the M9 contract baseline).
+        #[arg(long, default_value = "coordinate")]
+        search_mode: String,
     },
 }
 
@@ -1015,6 +1024,7 @@ fn main() -> Result<()> {
             rotation_seconds,
             max_actions_per_minute,
             movement_uptime_loss,
+            search_mode,
         } => {
             let mut er = [0.0; gd_model::damage::N_TYPES];
             if let Some(s) = enemy_resists.as_deref() {
@@ -1093,6 +1103,7 @@ fn main() -> Result<()> {
                     max_actions_per_minute,
                     movement_uptime_loss,
                 )?,
+                &search_mode,
             )?;
         }
         Command::Bench {
@@ -1105,6 +1116,7 @@ fn main() -> Result<()> {
             threads,
             table,
             rotation,
+            search_mode,
         } => {
             bench(
                 &game_dir,
@@ -1117,6 +1129,7 @@ fn main() -> Result<()> {
                 threads,
                 table.as_deref(),
                 rotation,
+                &search_mode,
             )?;
         }
     }
@@ -1553,6 +1566,7 @@ fn bench(
     threads: Option<usize>,
     table: Option<&std::path::Path>,
     rotation: bool,
+    search_mode: &str,
 ) -> Result<()> {
     use gd_model::bench::BENCH_FINGERPRINT;
 
@@ -1562,6 +1576,11 @@ fn bench(
     if seed_count == 0 {
         bail!("--seed-count must be at least 1");
     }
+    let search_mode = gd_model::alns::SearchMode::parse(search_mode).ok_or_else(|| {
+        anyhow::anyhow!(
+            "invalid --search-mode {search_mode:?}; expected \"coordinate\" or \"alns\""
+        )
+    })?;
     let mut timeouts: Vec<u64> = vec![1, 10, seconds];
     timeouts.sort_unstable();
     timeouts.dedup();
@@ -1621,7 +1640,15 @@ fn bench(
     let mut rows: Vec<String> = Vec::new();
     for name in &requested {
         if name == "full-scale-grenado" {
-            bench_full_scale(game_dir, seconds, seed_count, threads, &timeouts, rotation)?;
+            bench_full_scale(
+                game_dir,
+                seconds,
+                seed_count,
+                threads,
+                &timeouts,
+                rotation,
+                search_mode,
+            )?;
             continue;
         }
         let inst = all_synthetic
@@ -1682,6 +1709,7 @@ fn bench(
                 threads,
                 Some(optimum),
                 rotation,
+                search_mode,
             )
         });
         let rendered = render_report(&report);
@@ -1708,6 +1736,7 @@ fn bench_full_scale(
     threads: usize,
     timeouts: &[u64],
     rotation: bool,
+    search_mode: gd_model::alns::SearchMode,
 ) -> Result<()> {
     let LoadedModel {
         vocab,
@@ -1746,7 +1775,16 @@ fn bench_full_scale(
         "== full-scale-grenado ==  real data, full budgets, honest celestial target; no known optimum"
     );
     let report = install_pool(threads, || {
-        gd_model::bench::run_bench_full(&inst, ev, &items, timeouts, seed_count, threads, rotation)
+        gd_model::bench::run_bench_full(
+            &inst,
+            ev,
+            &items,
+            timeouts,
+            seed_count,
+            threads,
+            rotation,
+            search_mode,
+        )
     });
     print!("{}", render_report(&report));
     Ok(())
@@ -1765,7 +1803,11 @@ fn install_pool<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
 /// One instance's rendered metrics block.
 fn render_report(report: &gd_model::bench::BenchReport) -> String {
     let mut out = String::new();
-    out.push_str(&format!("\n== {} ==\n", report.instance));
+    out.push_str(&format!(
+        "\n== {} ==  (search mode: {})\n",
+        report.instance,
+        report.search_mode.name()
+    ));
     match &report.optimum {
         Some(opt) => out.push_str(&format!(
             "optimum: score {:.2} (dps {:.2}, feasible {}) | space {} candidates, {} evaluated, {} feasible | solver {:.1}s\n",
@@ -1804,6 +1846,9 @@ fn render_report(report: &gd_model::bench::BenchReport) -> String {
             stats.ledger_requests,
             stats.evictions,
         ));
+    }
+    if let Some(alns) = &report.alns {
+        out.push_str(&alns.render());
     }
     out.push_str("  t    best      mean      sd        min       max       gap      evals/s\n");
     for tp in &report.timepoints {
@@ -1880,6 +1925,7 @@ fn search(
     profile_weight: &[String],
     min_survival: &[String],
     rotation: Option<gd_model::rotation::RotationConfig>,
+    search_mode: &str,
 ) -> Result<()> {
     use gd_model::search::{Objective, SearchConfig, SearchEngine};
 
@@ -1892,6 +1938,11 @@ fn search(
     if beam == Some(0) {
         bail!("--beam must be at least 1");
     }
+    let search_mode = gd_model::alns::SearchMode::parse(search_mode).ok_or_else(|| {
+        anyhow::anyhow!(
+            "invalid --search-mode {search_mode:?}; expected \"coordinate\" or \"alns\""
+        )
+    })?;
     let target = make_target(
         enemy_resists,
         enemy_da,
@@ -2102,6 +2153,7 @@ fn search(
         attribute_budget: None,
         devotion_budget: None,
         rotation,
+        search_mode,
     };
     let mut evaluator = gd_model::build::Evaluator {
         trees: &trees,
@@ -2221,6 +2273,9 @@ fn search(
         outcome.elapsed.as_secs_f64(),
         outcome.evals
     );
+    if let Some(alns) = &outcome.alns_stats {
+        print!("{}", alns.render());
+    }
     if let Some(path) = save {
         println!(
             "per-slot ablation report for the saved build: gdmm explain {}",
