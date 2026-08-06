@@ -518,11 +518,11 @@ fn rotation_config(
     seconds: Option<f64>,
     mapm: Option<f32>,
     movement: Option<f32>,
-) -> Result<Option<gd_model::rotation::RotationConfig>> {
+) -> Result<Option<gd_rotation::RotationConfig>> {
     if !enabled {
         return Ok(None);
     }
-    let mut cfg = gd_model::rotation::RotationConfig::default();
+    let mut cfg = gd_rotation::RotationConfig::default();
     if let Some(spec) = spec {
         let Some(block) = spec.get("rotation") else {
             return finish_rotation_config(cfg, seconds, mapm, movement);
@@ -552,11 +552,11 @@ fn rotation_config(
 
 /// Apply the CLI overrides and validate a parsed rotation configuration.
 fn finish_rotation_config(
-    mut cfg: gd_model::rotation::RotationConfig,
+    mut cfg: gd_rotation::RotationConfig,
     seconds: Option<f64>,
     mapm: Option<f32>,
     movement: Option<f32>,
-) -> Result<Option<gd_model::rotation::RotationConfig>> {
+) -> Result<Option<gd_rotation::RotationConfig>> {
     if let Some(s) = seconds {
         cfg.duration_seconds = s;
     }
@@ -1513,7 +1513,7 @@ fn parse_name_value(spec: &str, flag: &str) -> Result<(String, f32)> {
 
 /// Render one scenario's outcome table (shared by `build --scenarios` and
 /// the robust/survival search results).
-fn print_survival_scores(sv: &gd_model::survival::SurvivalScores) {
+fn print_survival_scores(sv: &gd_survival::SurvivalScores) {
     println!("== per-scenario survival ==");
     println!(
         "  {:<15} {:>7} {:>7} {:>8} {:>8} {:>8} {:>8} {:>6} {:>7} {:>7} {:>6} {:>6} {:>7}",
@@ -1578,9 +1578,9 @@ fn make_survival(
     floor: Option<&str>,
     min_clear: Option<f32>,
     min_survival: &[String],
-) -> Result<gd_model::survival::SurvivalConfig> {
+) -> Result<gd_survival::SurvivalConfig> {
     use gd_model::ensemble::Aggregation;
-    use gd_model::survival::{Scenario, SurvivalConfig};
+    use gd_survival::{Scenario, SurvivalConfig};
 
     let aggregation = Aggregation::parse(aggregation)
         .ok_or_else(|| anyhow::anyhow!("unknown aggregation {aggregation:?}"))?;
@@ -1625,7 +1625,7 @@ fn make_survival(
         add_floor(spec, "min-survival")?;
     }
     Ok(SurvivalConfig {
-        scenarios: gd_model::survival::default_scenarios(),
+        scenarios: gd_survival::default_scenarios(),
         aggregation,
         primary: primary.map(str::to_string),
         floors,
@@ -2014,7 +2014,7 @@ fn search(
     min_profile_dps: &[String],
     profile_weight: &[String],
     min_survival: &[String],
-    rotation: Option<gd_model::rotation::RotationConfig>,
+    rotation: Option<gd_rotation::RotationConfig>,
     search_mode: &str,
     archive: Option<&std::path::Path>,
     preset: Option<&str>,
@@ -3077,7 +3077,7 @@ fn evaluate_spec_file(
     game_dir: &std::path::Path,
     spec_path: &std::path::Path,
     roll_mode: gd_model::rolls::RollMode,
-    rotation: Option<&gd_model::rotation::RotationConfig>,
+    rotation: Option<&gd_rotation::RotationConfig>,
     scenarios: Option<&str>,
 ) -> Result<()> {
     use gd_model::build::Evaluator;
@@ -3177,10 +3177,16 @@ fn evaluate_spec_file(
     };
     ev.build_index();
     let res = match rotation {
-        Some(rot) => ev
-            .evaluate_rotation_targets(&build, main_skill.as_deref(), &[target], &char_cfg, rot)
-            .pop()
-            .unwrap(),
+        Some(rot) => gd_rotation::evaluate_rotation_targets(
+            &ev,
+            &build,
+            main_skill.as_deref(),
+            &[target],
+            &char_cfg,
+            rot,
+        )
+        .pop()
+        .unwrap(),
         None => ev.evaluate_target(&build, main_skill.as_deref(), &target, &char_cfg),
     };
     gd_model::build::print_result(&vocab, &res);
@@ -3205,18 +3211,24 @@ fn evaluate_spec_file(
         res.resists_ok, res.dps
     );
     if let Some(list) = scenarios {
-        let scenarios =
-            gd_model::survival::Scenario::parse_list(list).map_err(anyhow::Error::msg)?;
-        let cfg = gd_model::survival::SurvivalConfig {
-            scenarios: gd_model::survival::Scenario::PRESETS
+        let scenarios = gd_survival::Scenario::parse_list(list).map_err(anyhow::Error::msg)?;
+        let cfg = gd_survival::SurvivalConfig {
+            scenarios: gd_survival::Scenario::PRESETS
                 .iter()
                 .filter(|n| scenarios.iter().any(|s| s.name == **n))
-                .filter_map(|n| gd_model::survival::ScenarioSpec::preset(n))
+                .filter_map(|n| gd_survival::ScenarioSpec::preset(n))
                 .collect(),
             difficulty,
-            ..gd_model::survival::SurvivalConfig::default()
+            ..gd_survival::SurvivalConfig::default()
         };
-        let report = ev.evaluate_survival(&build, main_skill.as_deref(), &char_cfg, &cfg, rotation);
+        let report = gd_survival::evaluate_survival(
+            &ev,
+            &build,
+            main_skill.as_deref(),
+            &char_cfg,
+            &cfg,
+            rotation,
+        );
         println!("== scenario survival (M17) ==");
         println!(
             "defense: life {:.0}  DA {:.0}  armor {:.0} ({:.1}% absorption)  leech {:.1}%  block {:.0} ({:.0}%)  dodge {:.1}%  CC resist {:.0}/{:.0}  absorbed {:.0} + {:.1}%",
@@ -3694,12 +3706,12 @@ pub(crate) fn parse_build_spec(
     items: &gd_model::items::ItemDb,
     devotions: &gd_model::devotions::DevotionDb,
 ) -> Result<(
-    gd_model::build::Build,
+    gd_model::build_spec::Build,
     Option<String>,
     gd_model::damage::TargetProfile,
     gd_model::charsheet::CharConfig,
 )> {
-    use gd_model::build::Build;
+    use gd_model::build_spec::Build;
     use gd_model::charsheet::CharConfig;
 
     let [c1, c2] = parse_classes(spec, store)?;
@@ -4076,7 +4088,7 @@ pub(crate) fn parse_build_spec(
 /// against the full evaluator.
 fn print_ledger(
     ev: &gd_model::build::Evaluator,
-    build: &gd_model::build::Build,
+    build: &gd_model::build_spec::Build,
     skill_path: &str,
     target: &gd_model::damage::TargetProfile,
     cfg: &gd_model::charsheet::CharConfig,
@@ -4143,7 +4155,7 @@ fn run_ledger_experiments(
     trees: &[gd_model::skills::ClassTree],
     devotions: &gd_model::devotions::DevotionDb,
 ) -> Result<()> {
-    use gd_model::build::Build;
+    use gd_model::build_spec::Build;
     use gd_model::charsheet::CharConfig;
     use gd_model::items::{Classification, Item, ItemSkillModifier, Slot};
 
@@ -4690,7 +4702,7 @@ fn why_stat(game_dir: &std::path::Path, spec_path: &std::path::Path, stat: &str)
 fn explain(
     game_dir: &std::path::Path,
     spec_path: &std::path::Path,
-    rotation: Option<&gd_model::rotation::RotationConfig>,
+    rotation: Option<&gd_rotation::RotationConfig>,
 ) -> Result<()> {
     use gd_search::search::{Objective, SearchConfig, SearchEngine};
 
@@ -5520,7 +5532,7 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
     } = load_model(game_dir)?;
     println!("model loaded in {:.1}s", t.elapsed().as_secs_f64());
 
-    let build = gd_model::build::Build {
+    let build = gd_model::build_spec::Build {
         level: 100,
         classes: [2, 5],
         mastery: [50, 50],
@@ -5570,7 +5582,7 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
         vocab.len()
     );
 
-    let mut build = gd_model::build::Build {
+    let mut build = gd_model::build_spec::Build {
         level: 100,
         classes: [1, 3],
         mastery: [50, 0],

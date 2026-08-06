@@ -24,51 +24,10 @@ use crate::items::{self, Item, ItemDb, ItemSkillModifier, SLOTS, Slot};
 use crate::skills::{ClassTree, Skill};
 use crate::vocab::{SparseStat, StatVocab};
 
-#[derive(Debug, Clone, Default)]
-pub struct SkillPoints {
-    /// skill path -> hard points invested
-    pub points: HashMap<String, u8>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct DevotionSet {
-    /// Fully selected constellations, used by optimizer-generated builds.
-    pub constellations: Vec<String>,
-    /// Exact selected devotion star skill paths, used by imported/manual
-    /// builds. This representation is mutually exclusive with
-    /// `constellations`; validation rejects builds that populate both.
-    pub stars: Vec<String>,
-    /// Points spent (defaults to the selected star count if 0).
-    pub points_spent: u32,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct GearChoice {
-    /// base item path per slot
-    pub items: HashMap<Slot, String>,
-    /// prefix/suffix affix paths per slot
-    pub prefix: HashMap<Slot, String>,
-    pub suffix: HashMap<Slot, String>,
-    /// augment path per slot
-    pub augment: HashMap<Slot, String>,
-    /// component path per slot
-    pub component: HashMap<Slot, String>,
-    /// Selected relic completion-bonus LootRandomizer leaf.
-    pub relic_bonus: Option<String>,
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct Build {
-    pub level: u32,
-    pub classes: [u8; 2],
-    pub mastery: [u16; 2],
-    pub attributes: [u16; 3], // physique, cunning, spirit
-    pub skills: SkillPoints,
-    pub devotions: DevotionSet,
-    pub gear: GearChoice,
-    /// Explicit main skill path (used by the search engine).
-    pub main_skill: Option<String>,
-}
+// The build specification (the 4 pure-data structs) lives in `build_spec`;
+// re-exported so `crate::build::Build` keeps resolving for callers that
+// have not been migrated to `crate::build_spec::` yet.
+pub use crate::build_spec::*;
 
 pub struct DpsContext<'a> {
     pub target: &'a TargetProfile,
@@ -222,7 +181,7 @@ pub struct Evaluator<'a> {
 
 /// Charge skills (engine constants, not in the dbr): the game normalizes
 /// their per-use energy cost by the base cooldown at profile load.
-pub(crate) fn charge_skill(path: &str) -> bool {
+pub fn charge_skill(path: &str) -> bool {
     matches!(
         path,
         "records/skills/playerclass02/grenado1.dbr"
@@ -1166,7 +1125,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    pub(crate) fn find_affix(&self, path: &str) -> Option<&Item> {
+    pub fn find_affix(&self, path: &str) -> Option<&Item> {
         if self.items.affix_by_path.is_empty() {
             // Synthetic/partial item databases (unit fixtures) bypass
             // `build_item_db` and carry no index: fall back to the scan.
@@ -1186,7 +1145,7 @@ impl<'a> Evaluator<'a> {
             })
     }
 
-    pub(crate) fn find_augment(&self, path: &str) -> Option<&Item> {
+    pub fn find_augment(&self, path: &str) -> Option<&Item> {
         if self.items.augment_by_path.is_empty() {
             return self.items.augments.iter().find(|a| a.path == path);
         }
@@ -1196,7 +1155,7 @@ impl<'a> Evaluator<'a> {
             .and_then(|&i| self.items.augments.get(i as usize))
     }
 
-    pub(crate) fn find_component(&self, path: &str) -> Option<&Item> {
+    pub fn find_component(&self, path: &str) -> Option<&Item> {
         if self.items.component_by_path.is_empty() {
             return self.items.components.iter().find(|a| a.path == path);
         }
@@ -1464,7 +1423,7 @@ impl<'a> Evaluator<'a> {
     /// Apply the equipped-weapon ratio to the displayed attack-speed percent.
     /// Called after the DPS pipeline so the rate/APS math keeps the unarmed
     /// (factor-free) value.
-    pub(crate) fn apply_attack_speed_display(&self, sheet: &mut Sheet, build: &Build) {
+    pub fn apply_attack_speed_display(&self, sheet: &mut Sheet, build: &Build) {
         let weapon = |slot: Slot| {
             build
                 .gear
@@ -1813,7 +1772,7 @@ impl<'a> Evaluator<'a> {
     /// crit roll, and the target's armor/absorption (never the player's sheet
     /// armor) for physical mitigation.
     #[allow(clippy::needless_range_loop)]
-    pub(crate) fn main_skill_dps(
+    pub fn main_skill_dps(
         &self,
         base: &[f32],
         _sheet: &Sheet,
@@ -1840,7 +1799,7 @@ impl<'a> Evaluator<'a> {
     /// allocation per evaluation (macOS libmalloc serializes that size band —
     /// see knowledge/10 item 12).
     #[allow(clippy::needless_range_loop, clippy::too_many_arguments)]
-    pub(crate) fn main_skill_dps_inner(
+    pub fn main_skill_dps_inner(
         &self,
         base: &[f32],
         _sheet: &Sheet,
@@ -2074,7 +2033,7 @@ impl<'a> Evaluator<'a> {
 
     /// The clear metadata of the main skill plus its tree modifiers
     /// (element-wise max: a modifier can add radius, projectiles, or chain).
-    pub(crate) fn combined_clear_meta(&self, skill: &Skill) -> ClearMeta {
+    pub fn combined_clear_meta(&self, skill: &Skill) -> ClearMeta {
         let mut meta = skill.clear_meta;
         for path in &skill.modifiers {
             if let Some(mod_skill) = self.find_skill(path) {
@@ -3914,7 +3873,7 @@ pub struct BuildResult {
     pub clear: ClearScore,
     /// M16 rotation report when the build was evaluated in rotation mode
     /// (`--rotation`); `None` in static mode.
-    pub rotation: Option<crate::rotation::RotationReport>,
+    pub rotation: Option<crate::rotation_report::RotationReport>,
 }
 
 impl BuildResult {
@@ -4087,7 +4046,7 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
     );
     println!("resists_ok: {}", result.resists_ok);
     if let Some(rot) = &result.rotation {
-        crate::rotation::print_report(rot);
+        crate::rotation_report::print_report(rot);
     }
 }
 

@@ -59,7 +59,7 @@
 
 use std::collections::HashMap;
 
-use crate::build::Build;
+use crate::build_spec::Build;
 use crate::charsheet;
 #[cfg(test)]
 use crate::clear::ClearMeta;
@@ -1030,7 +1030,7 @@ fn violation(severity: Severity, code: ViolationCode, message: String) -> BuildV
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build::Build;
+    use crate::build_spec::Build;
     use crate::items::Classification;
     use crate::skills::{ClassTree, Skill};
 

@@ -26,7 +26,9 @@
 
 use std::collections::HashMap;
 
-use crate::build::{Build, BuildResult, Evaluator};
+use crate::build::BuildResult;
+use crate::build::Evaluator;
+use crate::build_spec::Build;
 use crate::charsheet::{self, CharConfig};
 use crate::damage::TargetProfile;
 use crate::items::{SLOTS, Slot};

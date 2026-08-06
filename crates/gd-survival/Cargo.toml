@@ -1,0 +1,9 @@
+[package]
+name = "gd-survival"
+version.workspace = true
+edition.workspace = true
+description = "M17 scenario-based survival + circuit breakers"
+
+[dependencies]
+gd-model = { path = "../gd-model" }
+gd-rotation = { path = "../gd-rotation" }

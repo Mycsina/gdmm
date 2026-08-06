@@ -447,7 +447,7 @@ fn press_interval(skill: &Skill) -> Option<f32> {
 
 /// Compute the button-burden metrics of a build over its two class trees.
 pub fn count_button_metrics(
-    build: &crate::build::Build,
+    build: &crate::build_spec::Build,
     trees: &[ClassTree],
     main: Option<(&Skill, f32)>,
 ) -> ButtonMetrics {
@@ -519,7 +519,7 @@ pub fn count_button_metrics(
 /// `--actives` semantics: the sum over `LEGACY_ACTIVE_CLASSES` (every class
 /// the old `is_active_skill` families map onto, plus the documented
 /// new-button families M-A added).
-pub fn count_active_skills(build: &crate::build::Build, trees: &[ClassTree]) -> u16 {
+pub fn count_active_skills(build: &crate::build_spec::Build, trees: &[ClassTree]) -> u16 {
     count_button_metrics(build, trees, None).legacy_active_count
 }
 
@@ -1832,7 +1832,7 @@ mod tests {
             new_skill("f", "Skill_AttackRadiusLeap"),
             new_skill("g", "Skill_DispelMagic"),
         ];
-        let mut build = crate::build::Build {
+        let mut build = crate::build_spec::Build {
             classes: [1, 2],
             ..Default::default()
         };
@@ -1883,7 +1883,7 @@ mod tests {
         let mut fire_strike = new_skill("fs", "Skill_WeaponPool_BasicAttack");
         let _ = &mut fire_strike;
         tree.skills = vec![grenado, leap, toggle, spam, fire_strike];
-        let mut build = crate::build::Build {
+        let mut build = crate::build_spec::Build {
             classes: [1, 2],
             ..Default::default()
         };
@@ -1929,7 +1929,7 @@ mod tests {
         always.cooldown_seconds = 8.0;
         always.duration_seconds = 60.0;
         tree.skills = vec![overguard, always];
-        let mut build = crate::build::Build {
+        let mut build = crate::build_spec::Build {
             classes: [1, 2],
             ..Default::default()
         };
@@ -1960,7 +1960,7 @@ mod tests {
         let mut plain = skill_of("Skill_AttackProjectile");
         plain.path = "plain".to_string();
         tree.skills = vec![grenado, curse, plain];
-        let mut build = crate::build::Build {
+        let mut build = crate::build_spec::Build {
             classes: [1, 2],
             ..Default::default()
         };

@@ -18,7 +18,7 @@
 //! transposition table compares layouts. A hash collision can only cost a
 //! missed reuse, never a wrong result.
 
-use crate::build::{Build, DevotionSet, GearChoice, SkillPoints};
+use crate::build_spec::{Build, DevotionSet, GearChoice, SkillPoints};
 use crate::damage::TargetProfile;
 use crate::devotions::SplitMix64;
 use crate::items::SLOTS;

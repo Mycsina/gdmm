@@ -656,7 +656,7 @@ pub fn archive_point(
     build: &Build,
     main_skill: Option<&str>,
     char_cfg: &gd_model::charsheet::CharConfig,
-    rotation: Option<&gd_model::rotation::RotationConfig>,
+    rotation: Option<&gd_rotation::RotationConfig>,
     dps: f32,
     metrics: &gd_model::skills::ButtonMetrics,
     regen: f32,
@@ -666,14 +666,16 @@ pub fn archive_point(
     let ecfg = gd_model::ensemble::EnsembleConfig::default();
     let targets: Vec<TargetProfile> = ecfg.profiles.iter().map(|p| p.target).collect();
     let results = match rotation {
-        Some(rot) => ev.evaluate_rotation_targets(build, main_skill, &targets, char_cfg, rot),
+        Some(rot) => {
+            gd_rotation::evaluate_rotation_targets(ev, build, main_skill, &targets, char_cfg, rot)
+        }
         None => ev.evaluate_targets(build, main_skill, &targets, char_cfg),
     };
     let profile_clear: Vec<f32> = results.iter().map(|r| r.clear.score).collect();
     let clear = gd_model::ensemble::aggregate_clear(&ecfg, &profile_clear);
 
-    let scfg = gd_model::survival::SurvivalConfig::default();
-    let surv = ev.evaluate_survival(build, main_skill, char_cfg, &scfg, rotation);
+    let scfg = gd_survival::SurvivalConfig::default();
+    let surv = gd_survival::evaluate_survival(ev, build, main_skill, char_cfg, &scfg, rotation);
     let survival = surv.scores.aggregate;
     let burst = surv
         .scores
@@ -1295,7 +1297,7 @@ mod tests {
 
     #[test]
     fn farmability_score_counts_affixes_and_ascended_affixes() {
-        use gd_model::build::GearChoice;
+        use gd_model::build_spec::GearChoice;
         use gd_model::items::Item;
         use gd_model::items::Slot;
         use std::collections::HashMap;

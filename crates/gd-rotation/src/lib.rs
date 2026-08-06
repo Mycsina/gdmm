@@ -69,12 +69,16 @@
 //!   `*_skill.dbr` stars exactly for this reason). Every binding decision
 //!   carries its ledger: all candidate skills and their trigger rates.
 
-use crate::build::{Build, BuildResult, DpsContext, Evaluator, SkillInputs};
-use crate::charsheet::CharConfig;
-use crate::damage::{self, N_TYPES, TargetProfile};
-use crate::devotions::{ProcTrigger, StarProc};
-use crate::skills::{self, Skill};
-use crate::vocab::SparseStat;
+use gd_model::build::{BuildResult, DpsContext, Evaluator, SkillInputs};
+use gd_model::build_spec::Build;
+use gd_model::charsheet::CharConfig;
+use gd_model::damage::{self, N_TYPES, TargetProfile};
+use gd_model::devotions::{ProcTrigger, StarProc};
+use gd_model::rotation_report::{
+    Action, ActionKind, EnergySample, ProcBinding, RotationReport, SkillDpsTerm,
+};
+use gd_model::skills::{self, Skill};
+use gd_model::vocab::SparseStat;
 
 /// Rotation scheduler configuration.
 #[derive(Debug, Clone)]
@@ -132,123 +136,6 @@ impl RotationConfig {
         }
         None
     }
-}
-
-/// One action in the simulated rotation's action log.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Action {
-    /// Simulated time of the action (seconds from engagement start).
-    pub t: f64,
-    /// The skill path for cast/hold actions; `None` for movement pauses
-    /// and the dry-out marker.
-    pub skill: Option<String>,
-    pub kind: ActionKind,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ActionKind {
-    /// A cast started (or a channel began holding).
-    Cast,
-    /// A channel released its hold (higher-priority skill ready, movement
-    /// pause, or window end).
-    ChannelRelease,
-    /// A movement pause began (no casts start during it).
-    MovementPause,
-    /// A toggle was activated once at engagement start.
-    Toggle,
-    /// The energy pool hit zero (the M6 dry-out time).
-    DryOut,
-}
-
-/// One point of the energy trace: the M6 integral pool at a decision point.
-#[derive(Debug, Clone, PartialEq)]
-pub struct EnergySample {
-    pub t: f64,
-    /// Pool level at `t`: `clamp(available + (regen − cost/sec)·t)`.
-    pub pool: f64,
-    /// The stream's sustained cost per second.
-    pub cost_per_sec: f64,
-}
-
-/// One skill's ledger line: its achieved rate in the stream and the damage
-/// it contributes.
-#[derive(Debug, Clone)]
-pub struct SkillDpsTerm {
-    pub path: String,
-    /// Achieved cast rate (casts per second over the window; channeled
-    /// skills report the fraction of the window they held, with `per_cast`
-    /// being the channel's damage per held second).
-    pub rate: f64,
-    /// Expected post-resist, post-crit damage per cast.
-    pub per_cast: f64,
-    /// DoT damage per second from this skill's sources at the achieved rate.
-    pub dot: f64,
-    /// Sustained DPS contribution over the window.
-    pub dps: f64,
-}
-
-/// One proc's binding decision and its stream-derived expected value.
-#[derive(Debug, Clone)]
-pub struct ProcBinding {
-    /// The allocated proc star (`*_skill.dbr`).
-    pub star: String,
-    pub trigger: ProcTrigger,
-    /// Activation chance per trigger (percent).
-    pub chance: f64,
-    /// Proc internal cooldown in seconds.
-    pub icd: f64,
-    /// Buff/debuff window in seconds (0 for instantaneous damage procs).
-    pub duration: f64,
-    /// The skill the proc is bound to (maximizing the expected trigger
-    /// rate); `None` for defensive/incoming triggers, which the rotation
-    /// cannot bind.
-    pub bound_to: Option<String>,
-    /// Raw trigger rate of the bound skill on the stream: attacks, crits,
-    /// or hits per second (crits are target-dependent).
-    pub lambda: f64,
-    /// Expected proc triggers per second: `p·λ / (1 + p·λ·c)` (the renewal
-    /// rate with a proc internal cooldown; `p·λ` when there is none).
-    pub trigger_rate: f64,
-    /// The §8.1 uptime of the proc's effect, evaluated on the stream:
-    /// refreshable `1 - e^(-pλd)` when the proc has no internal cooldown,
-    /// cooldown `min(1, d/(c + 1/(pλ)))` when it has one. 0 for
-    /// instantaneous damage procs (no window to keep up).
-    pub uptime: f64,
-    /// Which §8.1 formula produced `uptime`.
-    pub uptime_formula: &'static str,
-    /// Expected damage per second of the proc's own payload:
-    /// `trigger_rate × per-trigger damage` (0 for pure buff procs).
-    pub damage_dps: f64,
-    /// The binding ledger: every candidate skill and its trigger rate.
-    pub ledger: Vec<(String, f64)>,
-}
-
-/// The full rotation report of one build.
-#[derive(Debug, Clone)]
-pub struct RotationReport {
-    /// Simulated window length in seconds.
-    pub window: f64,
-    /// Per-target rotation DPS (aligned with the evaluated target list);
-    /// the pet terms are carried separately in `pet_dps` (they fold into
-    /// the build's total via `BuildResult::dps_total`).
-    pub per_target_dps: Vec<f32>,
-    /// The action log (casts, holds, pauses, toggles, dry-out).
-    pub actions: Vec<Action>,
-    /// The energy trace (sampled at every decision point).
-    pub energy_trace: Vec<EnergySample>,
-    /// Dry-out time (the exact zero crossing of the integral pool — the M6
-    /// `burst_seconds` semantics); `None` when the rotation is sustainable.
-    pub dry_out: Option<f64>,
-    /// Sustained rotation energy cost per second (the M6
-    /// `sustained_cost_per_sec` on the stream).
-    pub energy_cost_per_sec: f64,
-    /// Per-skill ledger lines (rates + DPS terms), including the bound
-    /// procs' and pets' aggregate lines.
-    pub skills: Vec<SkillDpsTerm>,
-    /// Per-target proc binding tables (aligned with the target list).
-    pub procs: Vec<Vec<ProcBinding>>,
-    /// Per-target pet DPS (M5 model; summon uptime is M17).
-    pub pet_dps: Vec<f32>,
 }
 
 /// Owned per-skill damage-pipeline inputs: `collect_skill_inputs` returns
@@ -713,7 +600,7 @@ fn dummy_skill(path: String, type_name: String) -> Skill {
         granted_attack: None,
         sub_skill: None,
         name_tag: None,
-        clear_meta: crate::clear::ClearMeta::default(),
+        clear_meta: gd_model::clear::ClearMeta::default(),
         cooldown_seconds: 0.0,
         mana_cost: 0.0,
         duration_seconds: 0.0,
@@ -723,902 +610,896 @@ fn dummy_skill(path: String, type_name: String) -> Skill {
     }
 }
 
-impl<'b> Evaluator<'b> {
-    /// Rotation-aware evaluation: one stat fold, one action-stream
-    /// simulation, and the per-target DPS pipeline on the stream. The
-    /// returned `BuildResult`s carry `rotation: Some(...)` and their `dps`
-    /// is the rotation DPS of the profile (rotation replaces the static
-    /// rate DPS in the objective); pet terms stay in `result.pets` and
-    /// fold into the search-visible objective via `dps_total`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn evaluate_rotation_targets(
-        &self,
-        build: &Build,
-        main_skill: Option<&str>,
-        targets: &[TargetProfile],
-        cfg: &CharConfig,
-        rot: &RotationConfig,
-    ) -> Vec<BuildResult> {
-        let mut base = vec![0.0; self.vocab.len()];
-        crate::charsheet::fold_character(&mut base, self.vocab, cfg);
-        self.fold_gear(&mut base, build);
-        self.fold_sets(&mut base, build);
-        let skill_fold = self.fold_skills_scoped(&mut base, build);
-        let skill_points = skill_fold.points_spent;
-        let devotion_points = self.fold_devotions(&mut base, build);
-        let mut sheet = crate::charsheet::compute_sheet_refs(&base, &self.sheet_refs);
-        self.apply_attack_speed_display(&mut sheet, build);
-        let energy_reserved = self.toggle_reserved(build, &base);
-        let resists_ok = crate::charsheet::CONSTRAINT_RESISTS
-            .iter()
-            .all(|&t| sheet.resists[t as usize] >= 80.0);
-        let combat_stats = &skill_fold.combat_stats;
+pub fn evaluate_rotation_targets(
+    ev: &Evaluator<'_>,
+    build: &Build,
+    main_skill: Option<&str>,
+    targets: &[TargetProfile],
+    cfg: &CharConfig,
+    rot: &RotationConfig,
+) -> Vec<BuildResult> {
+    let mut base = vec![0.0; ev.vocab.len()];
+    gd_model::charsheet::fold_character(&mut base, ev.vocab, cfg);
+    ev.fold_gear(&mut base, build);
+    ev.fold_sets(&mut base, build);
+    let skill_fold = ev.fold_skills_scoped(&mut base, build);
+    let skill_points = skill_fold.points_spent;
+    let devotion_points = ev.fold_devotions(&mut base, build);
+    let mut sheet = gd_model::charsheet::compute_sheet_refs(&base, &ev.sheet_refs);
+    ev.apply_attack_speed_display(&mut sheet, build);
+    let energy_reserved = ev.toggle_reserved(build, &base);
+    let resists_ok = gd_model::charsheet::CONSTRAINT_RESISTS
+        .iter()
+        .all(|&t| sheet.resists[t as usize] >= 80.0);
+    let combat_stats = &skill_fold.combat_stats;
 
-        // The rotation's skills: the explicit priority list (each path must
-        // be an allocated castable active — unknown paths are dropped with
-        // a warning), else the allocated castables with the main skill
-        // first.
-        let castables = self.rotation_castables(build);
-        let skills: Vec<&Skill> = if rot.priority.is_empty() {
-            let mut skills = castables.clone();
-            if let Some(main) = main_skill
-                && let Some(pos) = skills.iter().position(|s| s.path == main)
-            {
-                let main_skill = skills.remove(pos);
-                skills.insert(0, main_skill);
+    // The rotation's skills: the explicit priority list (each path must
+    // be an allocated castable active — unknown paths are dropped with
+    // a warning), else the allocated castables with the main skill
+    // first.
+    let castables = rotation_castables(ev, build);
+    let skills: Vec<&Skill> = if rot.priority.is_empty() {
+        let mut skills = castables.clone();
+        if let Some(main) = main_skill
+            && let Some(pos) = skills.iter().position(|s| s.path == main)
+        {
+            let main_skill = skills.remove(pos);
+            skills.insert(0, main_skill);
+        }
+        skills
+    } else {
+        let mut skills = Vec::new();
+        for path in &rot.priority {
+            match castables.iter().find(|s| s.path == *path) {
+                Some(s) => skills.push(*s),
+                None => eprintln!(
+                    "warning: rotation priority {path} is not an allocated active skill; dropped"
+                ),
             }
-            skills
+        }
+        skills
+    };
+    if skills.is_empty() {
+        // No castable actives: rotation mode falls back to the static
+        // evaluation (the idle sheet is the same either way).
+        return ev.evaluate_targets(build, main_skill, targets, cfg);
+    }
+
+    let toggles: Vec<String> = ev
+        .trees
+        .iter()
+        .flat_map(|t| &t.skills)
+        .filter(|s| {
+            build.skills.points.get(&s.path).copied().unwrap_or(0) > 0
+                && skills::is_toggle_skill(&s.type_name)
+        })
+        .map(|s| s.path.clone())
+        .collect();
+
+    // Per-skill descriptors (target-independent).
+    let mut sim_skills: Vec<SimSkill> = Vec::with_capacity(skills.len());
+    for skill in &skills {
+        let mut scratch = Vec::new();
+        let inputs = ev.collect_skill_inputs(&base, build, skill, combat_stats, &mut scratch);
+        sim_skills.push(sim_skill(ev, build, skill, &inputs, &base, &sheet));
+    }
+    // Auto-priority: the first position (the main skill when one is
+    // set) stays; the rest order by isolated DPS descending.
+    if rot.priority.is_empty() && sim_skills.len() > 1 {
+        let keep_first = main_skill.is_some();
+        let first = sim_skills.remove(0);
+        sim_skills.sort_by(|a, b| {
+            b.isolated_dps
+                .partial_cmp(&a.isolated_dps)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        if keep_first {
+            sim_skills.insert(0, first);
         } else {
-            let mut skills = Vec::new();
-            for path in &rot.priority {
-                match castables.iter().find(|s| s.path == *path) {
-                    Some(s) => skills.push(*s),
-                    None => eprintln!(
-                        "warning: rotation priority {path} is not an allocated active skill; dropped"
-                    ),
-                }
-            }
-            skills
-        };
-        if skills.is_empty() {
-            // No castable actives: rotation mode falls back to the static
-            // evaluation (the idle sheet is the same either way).
-            return self.evaluate_targets(build, main_skill, targets, cfg);
+            sim_skills.insert(0, first);
+            // Without a main skill the first castable also leads (it
+            // was already at the front of the castables list).
         }
+    }
 
-        let toggles: Vec<String> = self
-            .trees
-            .iter()
-            .flat_map(|t| &t.skills)
-            .filter(|s| {
-                build.skills.points.get(&s.path).copied().unwrap_or(0) > 0
-                    && skills::is_toggle_skill(&s.type_name)
-            })
-            .map(|s| s.path.clone())
-            .collect();
+    // One deterministic stream per build (the stream is target-
+    // independent: cast/cooldown/energy terms do not depend on the
+    // profile; only damage and crit-gated proc rates do).
+    let sim = Simulator::new(
+        &sim_skills,
+        toggles,
+        rot,
+        sheet.energy,
+        energy_reserved,
+        sheet.energy_regen,
+    );
+    let stream = sim.run();
+    let cost_per_sec = stream.cost_per_sec;
 
-        // Per-skill descriptors (target-independent).
-        let mut sim_skills: Vec<SimSkill> = Vec::with_capacity(skills.len());
-        for skill in &skills {
-            let mut scratch = Vec::new();
-            let inputs = self.collect_skill_inputs(&base, build, skill, combat_stats, &mut scratch);
-            sim_skills.push(self.sim_skill(build, skill, &inputs, &base, &sheet));
-        }
-        // Auto-priority: the first position (the main skill when one is
-        // set) stays; the rest order by isolated DPS descending.
-        if rot.priority.is_empty() && sim_skills.len() > 1 {
-            let keep_first = main_skill.is_some();
-            let first = sim_skills.remove(0);
-            sim_skills.sort_by(|a, b| {
-                b.isolated_dps
-                    .partial_cmp(&a.isolated_dps)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            if keep_first {
-                sim_skills.insert(0, first);
-            } else {
-                sim_skills.insert(0, first);
-                // Without a main skill the first castable also leads (it
-                // was already at the front of the castables list).
-            }
-        }
-
-        // One deterministic stream per build (the stream is target-
-        // independent: cast/cooldown/energy terms do not depend on the
-        // profile; only damage and crit-gated proc rates do).
-        let sim = Simulator::new(
+    // Per-target DPS on the stream.
+    let mut per_target = Vec::with_capacity(targets.len());
+    for target in targets {
+        per_target.push(rotation_target_dps(
+            ev,
+            build,
+            main_skill,
+            target,
+            &base,
+            &sheet,
             &sim_skills,
-            toggles,
-            rot,
-            sheet.energy,
+            &stream,
+            combat_stats,
+            cost_per_sec,
             energy_reserved,
-            sheet.energy_regen,
-        );
-        let stream = sim.run();
-        let cost_per_sec = stream.cost_per_sec;
+            skill_points,
+            devotion_points,
+            resists_ok,
+        ));
+    }
+    let per_target_dps: Vec<f32> = per_target.iter().map(|r| r.result.dps).collect();
+    let procs_all: Vec<Vec<ProcBinding>> = per_target.iter().map(|r| r.procs.clone()).collect();
+    let pet_all: Vec<f32> = per_target.iter().map(|r| r.pet_dps).collect();
+    per_target
+        .into_iter()
+        .map(|mut r| {
+            r.result.rotation = Some(RotationReport {
+                window: stream.window,
+                per_target_dps: per_target_dps.clone(),
+                actions: stream.actions.clone(),
+                energy_trace: stream.trace.clone(),
+                dry_out: stream.dry_out,
+                energy_cost_per_sec: cost_per_sec,
+                skills: r.skills_ledger,
+                procs: procs_all.clone(),
+                pet_dps: pet_all.clone(),
+            });
+            r.result
+        })
+        .collect()
+}
 
-        // Per-target DPS on the stream.
-        let mut per_target = Vec::with_capacity(targets.len());
-        for target in targets {
-            per_target.push(self.rotation_target_dps(
-                build,
-                main_skill,
-                target,
-                &base,
-                &sheet,
-                &sim_skills,
-                &stream,
-                combat_stats,
-                cost_per_sec,
-                energy_reserved,
-                skill_points,
-                devotion_points,
-                resists_ok,
-            ));
+/// The castable rotation skills: allocated actives minus toggles. The
+/// shared `is_active_skill` classifier (M5) is extended here with
+/// `Skill_BuffSelfDuration` (a pressed duration buff such as Arcane
+/// Shield/Ascension — the classifier predates the scheduler); the
+/// classifier itself is untouched so actives counting is unchanged.
+fn rotation_castables<'b>(ev: &Evaluator<'b>, build: &Build) -> Vec<&'b Skill> {
+    ev.trees
+        .iter()
+        .flat_map(|t| &t.skills)
+        .filter(|s| {
+            build.skills.points.get(&s.path).copied().unwrap_or(0) > 0
+                && (skills::is_active_skill(&s.type_name)
+                    || s.type_name == "Skill_BuffSelfDuration")
+                && !skills::is_toggle_skill(&s.type_name)
+        })
+        .collect()
+}
+
+/// The scheduler's per-skill descriptor (all target-independent terms).
+fn sim_skill(
+    ev: &Evaluator<'_>,
+    build: &Build,
+    skill: &Skill,
+    inputs: &SkillInputs<'_>,
+    base: &[f32],
+    sheet: &gd_model::charsheet::Sheet,
+) -> SimSkill {
+    let r = &ev.refs;
+    let stats = &inputs.stats;
+    let raw_cooldown: f32 = stats
+        .iter()
+        .filter(|(i, _)| *i == r.cooldown)
+        .map(|(_, v)| *v)
+        .sum::<f32>()
+        .max(0.0);
+    let local_cdr: f32 = stats
+        .iter()
+        .filter(|(i, _)| *i == r.cooldown_reduction || *i == r.cooldown_reduction_modifier)
+        .map(|(_, v)| *v)
+        .sum();
+    let global_cdr = if r.cooldown_reduction == u16::MAX {
+        0.0
+    } else {
+        base[r.cooldown_reduction as usize]
+    };
+    let cooldown = (raw_cooldown
+        * (1.0 - local_cdr.clamp(0.0, 100.0) / 100.0)
+        * (1.0 - global_cdr.clamp(0.0, 100.0) / 100.0)) as f64;
+
+    // Cast/animation time: the M7 `a` (cast-speed scaled). Weapon
+    // skills (default-attack replacers) attack at the weapon APS.
+    let cast_time = if Evaluator::is_channeled_skill(skill) {
+        0.0
+    } else if let Some(aps) = weapon_aps(ev, build, skill, sheet) {
+        aps
+    } else if skill.cast_time_seconds > 0.0 {
+        skill.cast_time_seconds as f64 * 100.0 / sheet.cast_speed_pct.max(1.0) as f64
+    } else {
+        0.0
+    };
+
+    // Per-cast reset chance (M7): any allocated non-exclusive passive
+    // with `skillCooldownReduction >= 100` and a paired chance applies
+    // to this skill's casts (the isolated model's q, capped 0.95).
+    let reset_q = (reset_chance_total(ev, build).min(95.0) / 100.0) as f64;
+    let interval = if reset_q > 0.0 {
+        reset_q * cast_time + (1.0 - reset_q) * cooldown.max(cast_time)
+    } else if cooldown > 0.0 || cast_time > 0.0 {
+        cooldown.max(cast_time)
+    } else {
+        // Instant, no-cooldown: the default-animation fallback of the
+        // static model (rate = cast speed / 100).
+        100.0 / sheet.cast_speed_pct.max(1.0) as f64
+    };
+    let interval = interval.max(1e-9);
+
+    // Charges: `cooldownCharges` (data-defined where present, else 1)
+    // and the per-charge recharge time (else the cooldown).
+    let at = |idx: u16| -> f32 {
+        if idx == u16::MAX {
+            0.0
+        } else {
+            stats
+                .iter()
+                .filter(|(i, _)| *i == idx)
+                .map(|(_, v)| *v)
+                .sum()
         }
-        let per_target_dps: Vec<f32> = per_target.iter().map(|r| r.result.dps).collect();
-        let procs_all: Vec<Vec<ProcBinding>> = per_target.iter().map(|r| r.procs.clone()).collect();
-        let pet_all: Vec<f32> = per_target.iter().map(|r| r.pet_dps).collect();
-        per_target
-            .into_iter()
-            .map(|mut r| {
-                r.result.rotation = Some(RotationReport {
-                    window: stream.window,
-                    per_target_dps: per_target_dps.clone(),
-                    actions: stream.actions.clone(),
-                    energy_trace: stream.trace.clone(),
-                    dry_out: stream.dry_out,
-                    energy_cost_per_sec: cost_per_sec,
-                    skills: r.skills_ledger,
-                    procs: procs_all.clone(),
-                    pet_dps: pet_all.clone(),
-                });
-                r.result
-            })
-            .collect()
-    }
+    };
+    let charge_idx = ev.vocab.get("cooldownCharges");
+    let recharge_idx = ev.vocab.get("cooldownChargeRechargeTime");
+    let max_charges = charge_idx
+        .map(at)
+        .filter(|v| *v > 0.0)
+        .map(|v| v.round().max(1.0) as u32)
+        .unwrap_or(1);
 
-    /// The castable rotation skills: allocated actives minus toggles. The
-    /// shared `is_active_skill` classifier (M5) is extended here with
-    /// `Skill_BuffSelfDuration` (a pressed duration buff such as Arcane
-    /// Shield/Ascension — the classifier predates the scheduler); the
-    /// classifier itself is untouched so actives counting is unchanged.
-    fn rotation_castables(&self, build: &Build) -> Vec<&'b Skill> {
-        self.trees
-            .iter()
-            .flat_map(|t| &t.skills)
-            .filter(|s| {
-                build.skills.points.get(&s.path).copied().unwrap_or(0) > 0
-                    && (skills::is_active_skill(&s.type_name)
-                        || s.type_name == "Skill_BuffSelfDuration")
-                    && !skills::is_toggle_skill(&s.type_name)
-            })
-            .collect()
-    }
+    let buff_duration = at(r.skill_active_duration).max(0.0) as f64;
+    let channel = Evaluator::is_channeled_skill(skill);
+    let energy_cost = skill_energy_cost(ev, skill, stats, base, channel);
 
-    /// The scheduler's per-skill descriptor (all target-independent terms).
-    fn sim_skill(
-        &self,
-        build: &Build,
-        skill: &Skill,
-        inputs: &SkillInputs<'_>,
-        base: &[f32],
-        sheet: &crate::charsheet::Sheet,
-    ) -> SimSkill {
-        let r = &self.refs;
-        let stats = &inputs.stats;
-        let raw_cooldown: f32 = stats
+    // The ready-time policy after a cast:
+    // - multi-charge skills (max_charges > 1) can chain casts back to
+    //   back through their charge pool: the animation is the only gate,
+    //   and each spent charge recharges `recharge` later (the data's
+    //   `cooldownChargeRechargeTime`, else the cooldown).
+    // - single-charge skills are gated by the full interval (cooldown
+    //   or reset expectation); their charge returns exactly when the
+    //   next cast may start.
+    let recharge = match recharge_idx {
+        Some(idx) => at(idx),
+        None => 0.0,
+    };
+    let (recharge, ready_policy) = if max_charges > 1 {
+        let r = if recharge > 0.0 {
+            recharge as f64
+        } else {
+            cooldown
+        };
+        (r, cast_time)
+    } else {
+        let r = if recharge > 0.0 {
+            recharge as f64
+        } else {
+            interval
+        };
+        (r, interval)
+    };
+
+    // Isolated DPS against a reference profile: only the relative
+    // ordering matters for auto-priority.
+    let isolated_dps = isolated_skill_dps(ev, base, build, skill);
+
+    SimSkill {
+        path: skill.path.clone(),
+        skill: skill.clone(),
+        cast_time,
+        interval: ready_policy,
+        max_charges,
+        recharge,
+        energy_cost,
+        buff_duration,
+        channel,
+        isolated_dps,
+        inputs: OwnedInputs::from(inputs),
+    }
+}
+
+/// The per-attack interval of a weapon skill (attack-speed scaled APS);
+/// `None` for non-weapon skills.
+fn weapon_aps(
+    ev: &Evaluator<'_>,
+    build: &Build,
+    skill: &Skill,
+    sheet: &gd_model::charsheet::Sheet,
+) -> Option<f64> {
+    let is_weapon = skill.type_name.starts_with("Skill_WeaponPool")
+        || skill.type_name.starts_with("Skill_AttackWeapon")
+        || skill.type_name.starts_with("Skill_AttackWave")
+        || skill.type_name.starts_with("Skill_MeleeAttack")
+        || skill.type_name.starts_with("Skill_Targeted");
+    if !is_weapon {
+        return None;
+    }
+    let mut base_aps = 1.5f32;
+    if let Some(mh) = build.gear.items.get(&gd_model::items::Slot::MainHand)
+        && let Some(item) = ev
+            .items
+            .by_path
+            .get(mh)
+            .and_then(|&id| ev.items.items.get(id as usize))
+        && let Some(tag) = &item.attack_speed_tag
+    {
+        base_aps = damage::weapon_aps(Some(tag), item.base_attack_speed);
+    }
+    let aps = base_aps * sheet.attack_speed_pct / 100.0;
+    Some((1.0 / aps.max(0.001)) as f64)
+}
+
+/// The build-wide reset chance sum (M7): every allocated non-exclusive
+/// skill with `skillCooldownReduction >= 100` and a paired chance.
+fn reset_chance_total(ev: &Evaluator<'_>, build: &Build) -> f32 {
+    let r = &ev.refs;
+    let mut reset_chance = 0.0f32;
+    for (path, &pts) in &build.skills.points {
+        if pts == 0 {
+            continue;
+        }
+        let Some(s) = ev.find_skill(path) else {
+            continue;
+        };
+        if s.exclusive {
+            continue;
+        }
+        let level = (pts + ev.gear_skill_bonus(build, &s.path)).min(s.ultimate);
+        let mut chance = 0.0f32;
+        let mut reduction = 0.0f32;
+        for &(i, v) in ev.skill_at(s, level) {
+            if i == r.cooldown_reduction {
+                reduction = v;
+            } else if ev.vocab.name(i) == "skillCooldownReductionChance" {
+                chance = v;
+            }
+        }
+        if chance > 0.0 && reduction >= 100.0 {
+            reset_chance += chance;
+        }
+    }
+    reset_chance
+}
+
+/// Per-use energy cost mirroring `main_skill_dps_inner`: local + global
+/// mana-cost reduction, charge-skill normalization by the base cooldown.
+/// For channeled skills the per-second drain is returned (the scheduler
+/// charges it over hold time).
+fn skill_energy_cost(
+    ev: &Evaluator<'_>,
+    skill: &Skill,
+    stats: &[SparseStat],
+    base: &[f32],
+    channeled: bool,
+) -> f64 {
+    let r = &ev.refs;
+    let base_skill_cost: f32 = stats
+        .iter()
+        .filter(|(i, _)| *i == r.mana_cost)
+        .map(|(_, v)| *v)
+        .sum::<f32>()
+        .max(0.0);
+    let local_reduction: f32 = stats
+        .iter()
+        .filter(|(i, _)| *i == r.mana_cost_reduction || *i == r.mana_cost_reduction_modifier)
+        .map(|(_, v)| *v)
+        .sum();
+    let global_reduction = if r.mana_cost_reduction == u16::MAX {
+        0.0
+    } else {
+        base[r.mana_cost_reduction as usize]
+    };
+    let reduced_cost = |cost: f32| {
+        cost * (1.0 - local_reduction.clamp(0.0, 100.0) / 100.0)
+            * (1.0 - global_reduction.clamp(0.0, 100.0) / 100.0)
+    };
+    if channeled {
+        return reduced_cost(base_skill_cost) as f64;
+    }
+    if gd_model::build::charge_skill(&skill.path) {
+        let base_cooldown: f32 = stats
             .iter()
             .filter(|(i, _)| *i == r.cooldown)
             .map(|(_, v)| *v)
             .sum::<f32>()
-            .max(0.0);
-        let local_cdr: f32 = stats
+            .max(0.001);
+        return (base_skill_cost / base_cooldown) as f64;
+    }
+    reduced_cost(base_skill_cost) as f64
+}
+
+/// The isolated DPS of one skill against a reference profile — only its
+/// relative ordering is used (auto-priority).
+fn isolated_skill_dps(ev: &Evaluator<'_>, base: &[f32], build: &Build, skill: &Skill) -> f32 {
+    let target = TargetProfile::default();
+    let context = DpsContext {
+        target: &target,
+        include_set_bonuses: true,
+    };
+    let sheet = gd_model::charsheet::compute_sheet_refs(base, &ev.sheet_refs);
+    let mut scratch = Vec::new();
+    ev.main_skill_dps_inner(base, &sheet, build, skill, &[], context, &mut scratch)
+        .dps
+}
+
+/// One target's rotation-mode result (DPS, ledger, bindings, pets).
+/// `result.dps` is the rotation stream DPS (skills + bound procs); the
+/// pet terms live in `result.pets` and fold in via `dps_total`, exactly
+/// like the static mode.
+#[allow(clippy::too_many_arguments)]
+fn rotation_target_dps(
+    ev: &Evaluator<'_>,
+    build: &Build,
+    main_skill: Option<&str>,
+    target: &TargetProfile,
+    base: &[f32],
+    sheet: &gd_model::charsheet::Sheet,
+    sim_skills: &[SimSkill],
+    stream: &Simulation,
+    combat_stats: &[SparseStat],
+    cost_per_sec: f64,
+    energy_reserved: f32,
+    skill_points: u32,
+    devotion_points: u32,
+    resists_ok: bool,
+) -> TargetDpsResult {
+    let rr = ev.compute_rr(base, build, target.freeze_eligible);
+    let mut dmg = [0.0f32; N_TYPES];
+    let mut dot = [0.0f32; N_TYPES];
+    let mut dps = 0.0f32;
+    let mut skills_ledger = Vec::with_capacity(sim_skills.len());
+    let mut scratch = Vec::new();
+    for (si, ss) in sim_skills.iter().enumerate() {
+        let state = &stream.states[si];
+        let m = ev.main_skill_dps_inner(
+            base,
+            sheet,
+            build,
+            &ss.skill,
+            combat_stats,
+            DpsContext {
+                target,
+                include_set_bonuses: true,
+            },
+            &mut scratch,
+        );
+        let crit = damage::crit_mult(sheet.oa, target.da, sheet.crit_damage_pct) as f64;
+        let (rate, per_second) = if ss.channel {
+            let hold = state.hold_seconds / stream.window;
+            (
+                hold,
+                m.dmg_breakdown.iter().sum::<f32>() * m.ticks_per_sec.max(0.0),
+            )
+        } else {
+            (
+                state.casts as f64 / stream.window,
+                m.dmg_breakdown.iter().sum::<f32>(),
+            )
+        };
+        let hit_dps = rate * per_second as f64 * crit;
+        let inputs = ss.inputs.borrow();
+        let dot_rate = if ss.channel {
+            per_second * m.ticks_per_sec.max(0.0)
+        } else {
+            rate as f32
+        };
+        let dot_per_type = ev.compute_dot(base, &inputs, dot_rate, target, &rr);
+        let dot_total: f32 = dot_per_type.iter().sum();
+        let contribution = (hit_dps + dot_total as f64) as f32;
+        for t in 0..N_TYPES {
+            dmg[t] += m.dmg_breakdown[t] * rate as f32;
+            dot[t] += dot_per_type[t];
+        }
+        dps += contribution;
+        skills_ledger.push(SkillDpsTerm {
+            path: ss.path.clone(),
+            rate,
+            per_cast: per_second as f64 * crit,
+            dot: dot_total as f64,
+            dps: contribution as f64,
+        });
+    }
+
+    // Rotation-aware proc binding on this target's stream (7C).
+    let bindings = bind_procs(ev, build, target, stream, sim_skills, base, sheet);
+    let proc_dps: f64 = bindings.iter().map(|b| b.damage_dps).sum();
+    if proc_dps > 0.0 {
+        dps += proc_dps as f32;
+        skills_ledger.push(SkillDpsTerm {
+            path: "devotion procs (bound)".into(),
+            rate: 0.0,
+            per_cast: 0.0,
+            dot: 0.0,
+            dps: proc_dps,
+        });
+    }
+
+    let pets = if ev.has_allocated_pets(build) {
+        ev.pet_dps(build, target, &rr)
+    } else {
+        Vec::new()
+    };
+    let pet_dps: f32 = pets.iter().map(|p| p.dps).sum();
+    if pet_dps > 0.0 {
+        // The pets term stays out of `dps` (the rotation stream DPS) so
+        // `BuildResult::dps_total` folds it exactly like the static
+        // mode: `dps + sum(pets)`. The ledger entry keeps the term
+        // attributable (M4); summon uptime is M17.
+        skills_ledger.push(SkillDpsTerm {
+            path: "pets (M5 model)".into(),
+            rate: 0.0,
+            per_cast: 0.0,
+            dot: 0.0,
+            dps: pet_dps as f64,
+        });
+    }
+
+    // The main skill's static terms for the result's informational
+    // fields (rate is the achieved rotation rate).
+    let main_path: Option<String> = main_skill
+        .map(str::to_string)
+        .or_else(|| sim_skills.first().map(|s| s.path.clone()));
+    let main = main_path.as_deref().and_then(|p| ev.find_skill(p));
+    let main_si = main.and_then(|m| sim_skills.iter().position(|s| s.skill.path == m.path));
+    let (m_cooldown, m_reset, m_cast_time, m_chain) = match (main, main_si) {
+        (Some(skill), Some(si)) => {
+            let stats = sim_skills[si].inputs.borrow().stats;
+            let rt = ev.compute_rate(sheet, &stats, build, skill, false, 1.5, 0.0);
+            (
+                rt.cooldown,
+                rt.reset_chance,
+                rt.cast_time,
+                rt.reset_chain_casts,
+            )
+        }
+        _ => (0.0, 0.0, 0.0, 0.0),
+    };
+    let main_rate = main_si
+        .map(|si| stream.states[si].casts as f64 / stream.window)
+        .unwrap_or(0.0) as f32;
+    let main_energy_per_use = main_si
+        .map(|si| sim_skills[si].energy_cost as f32)
+        .unwrap_or(0.0);
+
+    let clear = main
+        .map(|m| {
+            gd_model::clear::clear_score(
+                &ev.combined_clear_meta(m),
+                &gd_model::clear::Pack::from_target(target),
+            )
+        })
+        .unwrap_or_default();
+
+    // The M-A metrics block (the achieved rotation rate stands in for the
+    // static rate model's APM term).
+    let metrics =
+        gd_model::skills::count_button_metrics(build, ev.trees, main.map(|m| (m, main_rate)));
+
+    let result = BuildResult {
+        sheet: sheet.clone(),
+        dps,
+        rate: main_rate,
+        dmg_breakdown: dmg,
+        dot_breakdown: dot,
+        dot_dps: dot.iter().sum(),
+        per_hit: dmg,
+        ticks_per_sec: 0.0,
+        rata_damage: 0.0,
+        pets,
+        skill_points,
+        devotion_points,
+        energy_cost_per_use: main_energy_per_use,
+        energy_cost_per_sec: cost_per_sec as f32,
+        energy_reserved,
+        main_skill_cooldown: m_cooldown,
+        reset_chance: m_reset,
+        cast_time: m_cast_time,
+        reset_chain_casts: m_chain,
+        active_skills: metrics.legacy_active_count,
+        metrics,
+        resists_ok,
+        clear,
+        rotation: None,
+    };
+    TargetDpsResult {
+        result,
+        skills_ledger,
+        procs: bindings,
+        pet_dps,
+    }
+}
+
+/// Rotation-aware devotion proc binding (7C): for every allocated proc
+/// star, compute the expected trigger rate of binding it to each
+/// rotation skill from the action stream, and bind it to the skill
+/// maximizing that rate. The §8.1 uptime formulas are evaluated on the
+/// resulting stream values. Every decision is ledger-attributable.
+fn bind_procs(
+    ev: &Evaluator<'_>,
+    build: &Build,
+    target: &TargetProfile,
+    stream: &Simulation,
+    sim_skills: &[SimSkill],
+    base: &[f32],
+    sheet: &gd_model::charsheet::Sheet,
+) -> Vec<ProcBinding> {
+    let allocated_stars: Vec<String> = if build.devotions.stars.is_empty() {
+        build
+            .devotions
+            .constellations
             .iter()
-            .filter(|(i, _)| *i == r.cooldown_reduction || *i == r.cooldown_reduction_modifier)
-            .map(|(_, v)| *v)
-            .sum();
-        let global_cdr = if r.cooldown_reduction == u16::MAX {
-            0.0
-        } else {
-            base[r.cooldown_reduction as usize]
-        };
-        let cooldown = (raw_cooldown
-            * (1.0 - local_cdr.clamp(0.0, 100.0) / 100.0)
-            * (1.0 - global_cdr.clamp(0.0, 100.0) / 100.0)) as f64;
-
-        // Cast/animation time: the M7 `a` (cast-speed scaled). Weapon
-        // skills (default-attack replacers) attack at the weapon APS.
-        let cast_time = if Self::is_channeled_skill(skill) {
-            0.0
-        } else if let Some(aps) = self.weapon_aps(build, skill, sheet) {
-            aps
-        } else if skill.cast_time_seconds > 0.0 {
-            skill.cast_time_seconds as f64 * 100.0 / sheet.cast_speed_pct.max(1.0) as f64
-        } else {
-            0.0
-        };
-
-        // Per-cast reset chance (M7): any allocated non-exclusive passive
-        // with `skillCooldownReduction >= 100` and a paired chance applies
-        // to this skill's casts (the isolated model's q, capped 0.95).
-        let reset_q = (self.reset_chance_total(build).min(95.0) / 100.0) as f64;
-        let interval = if reset_q > 0.0 {
-            reset_q * cast_time + (1.0 - reset_q) * cooldown.max(cast_time)
-        } else if cooldown > 0.0 || cast_time > 0.0 {
-            cooldown.max(cast_time)
-        } else {
-            // Instant, no-cooldown: the default-animation fallback of the
-            // static model (rate = cast speed / 100).
-            100.0 / sheet.cast_speed_pct.max(1.0) as f64
-        };
-        let interval = interval.max(1e-9);
-
-        // Charges: `cooldownCharges` (data-defined where present, else 1)
-        // and the per-charge recharge time (else the cooldown).
-        let at = |idx: u16| -> f32 {
-            if idx == u16::MAX {
-                0.0
-            } else {
-                stats
-                    .iter()
-                    .filter(|(i, _)| *i == idx)
-                    .map(|(_, v)| *v)
-                    .sum()
-            }
-        };
-        let charge_idx = self.vocab.get("cooldownCharges");
-        let recharge_idx = self.vocab.get("cooldownChargeRechargeTime");
-        let max_charges = charge_idx
-            .map(at)
-            .filter(|v| *v > 0.0)
-            .map(|v| v.round().max(1.0) as u32)
-            .unwrap_or(1);
-
-        let buff_duration = at(r.skill_active_duration).max(0.0) as f64;
-        let channel = Self::is_channeled_skill(skill);
-        let energy_cost = self.skill_energy_cost(skill, stats, base, channel);
-
-        // The ready-time policy after a cast:
-        // - multi-charge skills (max_charges > 1) can chain casts back to
-        //   back through their charge pool: the animation is the only gate,
-        //   and each spent charge recharges `recharge` later (the data's
-        //   `cooldownChargeRechargeTime`, else the cooldown).
-        // - single-charge skills are gated by the full interval (cooldown
-        //   or reset expectation); their charge returns exactly when the
-        //   next cast may start.
-        let recharge = match recharge_idx {
-            Some(idx) => at(idx),
-            None => 0.0,
-        };
-        let (recharge, ready_policy) = if max_charges > 1 {
-            let r = if recharge > 0.0 {
-                recharge as f64
-            } else {
-                cooldown
-            };
-            (r, cast_time)
-        } else {
-            let r = if recharge > 0.0 {
-                recharge as f64
-            } else {
-                interval
-            };
-            (r, interval)
-        };
-
-        // Isolated DPS against a reference profile: only the relative
-        // ordering matters for auto-priority.
-        let isolated_dps = self.isolated_skill_dps(base, build, skill);
-
-        SimSkill {
-            path: skill.path.clone(),
-            skill: skill.clone(),
-            cast_time,
-            interval: ready_policy,
-            max_charges,
-            recharge,
-            energy_cost,
-            buff_duration,
-            channel,
-            isolated_dps,
-            inputs: OwnedInputs::from(inputs),
-        }
-    }
-
-    /// The per-attack interval of a weapon skill (attack-speed scaled APS);
-    /// `None` for non-weapon skills.
-    fn weapon_aps(
-        &self,
-        build: &Build,
-        skill: &Skill,
-        sheet: &crate::charsheet::Sheet,
-    ) -> Option<f64> {
-        let is_weapon = skill.type_name.starts_with("Skill_WeaponPool")
-            || skill.type_name.starts_with("Skill_AttackWeapon")
-            || skill.type_name.starts_with("Skill_AttackWave")
-            || skill.type_name.starts_with("Skill_MeleeAttack")
-            || skill.type_name.starts_with("Skill_Targeted");
-        if !is_weapon {
-            return None;
-        }
-        let mut base_aps = 1.5f32;
-        if let Some(mh) = build.gear.items.get(&crate::items::Slot::MainHand)
-            && let Some(item) = self
-                .items
-                .by_path
-                .get(mh)
-                .and_then(|&id| self.items.items.get(id as usize))
-            && let Some(tag) = &item.attack_speed_tag
-        {
-            base_aps = damage::weapon_aps(Some(tag), item.base_attack_speed);
-        }
-        let aps = base_aps * sheet.attack_speed_pct / 100.0;
-        Some((1.0 / aps.max(0.001)) as f64)
-    }
-
-    /// The build-wide reset chance sum (M7): every allocated non-exclusive
-    /// skill with `skillCooldownReduction >= 100` and a paired chance.
-    fn reset_chance_total(&self, build: &Build) -> f32 {
-        let r = &self.refs;
-        let mut reset_chance = 0.0f32;
-        for (path, &pts) in &build.skills.points {
-            if pts == 0 {
-                continue;
-            }
-            let Some(s) = self.find_skill(path) else {
-                continue;
-            };
-            if s.exclusive {
-                continue;
-            }
-            let level = (pts + self.gear_skill_bonus(build, &s.path)).min(s.ultimate);
-            let mut chance = 0.0f32;
-            let mut reduction = 0.0f32;
-            for &(i, v) in self.skill_at(s, level) {
-                if i == r.cooldown_reduction {
-                    reduction = v;
-                } else if self.vocab.name(i) == "skillCooldownReductionChance" {
-                    chance = v;
-                }
-            }
-            if chance > 0.0 && reduction >= 100.0 {
-                reset_chance += chance;
-            }
-        }
-        reset_chance
-    }
-
-    /// Per-use energy cost mirroring `main_skill_dps_inner`: local + global
-    /// mana-cost reduction, charge-skill normalization by the base cooldown.
-    /// For channeled skills the per-second drain is returned (the scheduler
-    /// charges it over hold time).
-    fn skill_energy_cost(
-        &self,
-        skill: &Skill,
-        stats: &[SparseStat],
-        base: &[f32],
-        channeled: bool,
-    ) -> f64 {
-        let r = &self.refs;
-        let base_skill_cost: f32 = stats
-            .iter()
-            .filter(|(i, _)| *i == r.mana_cost)
-            .map(|(_, v)| *v)
-            .sum::<f32>()
-            .max(0.0);
-        let local_reduction: f32 = stats
-            .iter()
-            .filter(|(i, _)| *i == r.mana_cost_reduction || *i == r.mana_cost_reduction_modifier)
-            .map(|(_, v)| *v)
-            .sum();
-        let global_reduction = if r.mana_cost_reduction == u16::MAX {
-            0.0
-        } else {
-            base[r.mana_cost_reduction as usize]
-        };
-        let reduced_cost = |cost: f32| {
-            cost * (1.0 - local_reduction.clamp(0.0, 100.0) / 100.0)
-                * (1.0 - global_reduction.clamp(0.0, 100.0) / 100.0)
-        };
-        if channeled {
-            return reduced_cost(base_skill_cost) as f64;
-        }
-        if crate::build::charge_skill(&skill.path) {
-            let base_cooldown: f32 = stats
-                .iter()
-                .filter(|(i, _)| *i == r.cooldown)
-                .map(|(_, v)| *v)
-                .sum::<f32>()
-                .max(0.001);
-            return (base_skill_cost / base_cooldown) as f64;
-        }
-        reduced_cost(base_skill_cost) as f64
-    }
-
-    /// The isolated DPS of one skill against a reference profile — only its
-    /// relative ordering is used (auto-priority).
-    fn isolated_skill_dps(&self, base: &[f32], build: &Build, skill: &Skill) -> f32 {
-        let target = TargetProfile::default();
-        let context = DpsContext {
-            target: &target,
-            include_set_bonuses: true,
-        };
-        let sheet = crate::charsheet::compute_sheet_refs(base, &self.sheet_refs);
-        let mut scratch = Vec::new();
-        self.main_skill_dps_inner(base, &sheet, build, skill, &[], context, &mut scratch)
-            .dps
-    }
-
-    /// One target's rotation-mode result (DPS, ledger, bindings, pets).
-    /// `result.dps` is the rotation stream DPS (skills + bound procs); the
-    /// pet terms live in `result.pets` and fold in via `dps_total`, exactly
-    /// like the static mode.
-    #[allow(clippy::too_many_arguments)]
-    fn rotation_target_dps(
-        &self,
-        build: &Build,
-        main_skill: Option<&str>,
-        target: &TargetProfile,
-        base: &[f32],
-        sheet: &crate::charsheet::Sheet,
-        sim_skills: &[SimSkill],
-        stream: &Simulation,
-        combat_stats: &[SparseStat],
-        cost_per_sec: f64,
-        energy_reserved: f32,
-        skill_points: u32,
-        devotion_points: u32,
-        resists_ok: bool,
-    ) -> TargetDpsResult {
-        let rr = self.compute_rr(base, build, target.freeze_eligible);
-        let mut dmg = [0.0f32; N_TYPES];
-        let mut dot = [0.0f32; N_TYPES];
-        let mut dps = 0.0f32;
-        let mut skills_ledger = Vec::with_capacity(sim_skills.len());
-        let mut scratch = Vec::new();
-        for (si, ss) in sim_skills.iter().enumerate() {
-            let state = &stream.states[si];
-            let m = self.main_skill_dps_inner(
-                base,
-                sheet,
-                build,
-                &ss.skill,
-                combat_stats,
-                DpsContext {
-                    target,
-                    include_set_bonuses: true,
-                },
-                &mut scratch,
-            );
-            let crit = damage::crit_mult(sheet.oa, target.da, sheet.crit_damage_pct) as f64;
-            let (rate, per_second) = if ss.channel {
-                let hold = state.hold_seconds / stream.window;
-                (
-                    hold,
-                    m.dmg_breakdown.iter().sum::<f32>() * m.ticks_per_sec.max(0.0),
-                )
-            } else {
-                (
-                    state.casts as f64 / stream.window,
-                    m.dmg_breakdown.iter().sum::<f32>(),
-                )
-            };
-            let hit_dps = rate * per_second as f64 * crit;
-            let inputs = ss.inputs.borrow();
-            let dot_rate = if ss.channel {
-                per_second * m.ticks_per_sec.max(0.0)
-            } else {
-                rate as f32
-            };
-            let dot_per_type = self.compute_dot(base, &inputs, dot_rate, target, &rr);
-            let dot_total: f32 = dot_per_type.iter().sum();
-            let contribution = (hit_dps + dot_total as f64) as f32;
-            for t in 0..N_TYPES {
-                dmg[t] += m.dmg_breakdown[t] * rate as f32;
-                dot[t] += dot_per_type[t];
-            }
-            dps += contribution;
-            skills_ledger.push(SkillDpsTerm {
-                path: ss.path.clone(),
-                rate,
-                per_cast: per_second as f64 * crit,
-                dot: dot_total as f64,
-                dps: contribution as f64,
-            });
-        }
-
-        // Rotation-aware proc binding on this target's stream (7C).
-        let bindings = self.bind_procs(build, target, stream, sim_skills, base, sheet);
-        let proc_dps: f64 = bindings.iter().map(|b| b.damage_dps).sum();
-        if proc_dps > 0.0 {
-            dps += proc_dps as f32;
-            skills_ledger.push(SkillDpsTerm {
-                path: "devotion procs (bound)".into(),
-                rate: 0.0,
-                per_cast: 0.0,
-                dot: 0.0,
-                dps: proc_dps,
-            });
-        }
-
-        let pets = if self.has_allocated_pets(build) {
-            self.pet_dps(build, target, &rr)
-        } else {
-            Vec::new()
-        };
-        let pet_dps: f32 = pets.iter().map(|p| p.dps).sum();
-        if pet_dps > 0.0 {
-            // The pets term stays out of `dps` (the rotation stream DPS) so
-            // `BuildResult::dps_total` folds it exactly like the static
-            // mode: `dps + sum(pets)`. The ledger entry keeps the term
-            // attributable (M4); summon uptime is M17.
-            skills_ledger.push(SkillDpsTerm {
-                path: "pets (M5 model)".into(),
-                rate: 0.0,
-                per_cast: 0.0,
-                dot: 0.0,
-                dps: pet_dps as f64,
-            });
-        }
-
-        // The main skill's static terms for the result's informational
-        // fields (rate is the achieved rotation rate).
-        let main_path: Option<String> = main_skill
-            .map(str::to_string)
-            .or_else(|| sim_skills.first().map(|s| s.path.clone()));
-        let main = main_path.as_deref().and_then(|p| self.find_skill(p));
-        let main_si = main.and_then(|m| sim_skills.iter().position(|s| s.skill.path == m.path));
-        let (m_cooldown, m_reset, m_cast_time, m_chain) = match (main, main_si) {
-            (Some(skill), Some(si)) => {
-                let stats = sim_skills[si].inputs.borrow().stats;
-                let rt = self.compute_rate(sheet, &stats, build, skill, false, 1.5, 0.0);
-                (
-                    rt.cooldown,
-                    rt.reset_chance,
-                    rt.cast_time,
-                    rt.reset_chain_casts,
-                )
-            }
-            _ => (0.0, 0.0, 0.0, 0.0),
-        };
-        let main_rate = main_si
-            .map(|si| stream.states[si].casts as f64 / stream.window)
-            .unwrap_or(0.0) as f32;
-        let main_energy_per_use = main_si
-            .map(|si| sim_skills[si].energy_cost as f32)
-            .unwrap_or(0.0);
-
-        let clear = main
-            .map(|m| {
-                crate::clear::clear_score(
-                    &self.combined_clear_meta(m),
-                    &crate::clear::Pack::from_target(target),
-                )
+            .flat_map(|c| {
+                ev.constellations
+                    .get(c)
+                    .map(|s| s.iter())
+                    .into_iter()
+                    .flatten()
             })
-            .unwrap_or_default();
-
-        // The M-A metrics block (the achieved rotation rate stands in for the
-        // static rate model's APM term).
-        let metrics =
-            crate::skills::count_button_metrics(build, self.trees, main.map(|m| (m, main_rate)));
-
-        let result = BuildResult {
-            sheet: sheet.clone(),
-            dps,
-            rate: main_rate,
-            dmg_breakdown: dmg,
-            dot_breakdown: dot,
-            dot_dps: dot.iter().sum(),
-            per_hit: dmg,
-            ticks_per_sec: 0.0,
-            rata_damage: 0.0,
-            pets,
-            skill_points,
-            devotion_points,
-            energy_cost_per_use: main_energy_per_use,
-            energy_cost_per_sec: cost_per_sec as f32,
-            energy_reserved,
-            main_skill_cooldown: m_cooldown,
-            reset_chance: m_reset,
-            cast_time: m_cast_time,
-            reset_chain_casts: m_chain,
-            active_skills: metrics.legacy_active_count,
-            metrics,
-            resists_ok,
-            clear,
-            rotation: None,
+            .cloned()
+            .collect()
+    } else {
+        build.devotions.stars.clone()
+    };
+    let mut out = Vec::new();
+    for star in allocated_stars {
+        let Some(proc) = ev.procs.get(&star).cloned() else {
+            continue;
         };
-        TargetDpsResult {
-            result,
-            skills_ledger,
-            procs: bindings,
-            pet_dps,
+        out.push(bind_proc(
+            ev, build, target, stream, sim_skills, base, sheet, &proc,
+        ));
+    }
+    out
+}
+
+#[allow(clippy::too_many_arguments)]
+fn bind_proc(
+    ev: &Evaluator<'_>,
+    build: &Build,
+    target: &TargetProfile,
+    stream: &Simulation,
+    sim_skills: &[SimSkill],
+    base: &[f32],
+    sheet: &gd_model::charsheet::Sheet,
+    proc: &StarProc,
+) -> ProcBinding {
+    let p = proc.chance as f64 / 100.0;
+    let c = proc.icd as f64;
+    let d = proc.duration as f64;
+    let crit_chance = damage::crit_chance(sheet.oa, target.da) as f64;
+    // Raw per-second trigger rate of each candidate skill on the
+    // stream: attacks, crits, or hits per second.
+    let mut best: Option<(usize, f64)> = None;
+    let mut ledger: Vec<(String, f64)> = Vec::new();
+    for (si, ss) in sim_skills.iter().enumerate() {
+        if ss.channel {
+            continue;
+        }
+        let state = &stream.states[si];
+        let casts = state.casts as f64 / stream.window;
+        let hits_per_cast = expected_hits_per_cast(ev, &ss.skill, target);
+        let lambda = match proc.trigger {
+            ProcTrigger::OnAttack => casts,
+            ProcTrigger::OnCrit => casts * crit_chance,
+            ProcTrigger::OnAnyHit => casts * hits_per_cast,
+            ProcTrigger::Defensive => 0.0,
+        };
+        if lambda <= 0.0 {
+            continue;
+        }
+        let rate = p * lambda / (1.0 + p * lambda * c);
+        ledger.push((ss.path.clone(), rate));
+        if best.as_ref().is_none_or(|(_, r)| rate > *r) {
+            best = Some((si, rate));
         }
     }
-
-    /// Rotation-aware devotion proc binding (7C): for every allocated proc
-    /// star, compute the expected trigger rate of binding it to each
-    /// rotation skill from the action stream, and bind it to the skill
-    /// maximizing that rate. The §8.1 uptime formulas are evaluated on the
-    /// resulting stream values. Every decision is ledger-attributable.
-    fn bind_procs(
-        &self,
-        build: &Build,
-        target: &TargetProfile,
-        stream: &Simulation,
-        sim_skills: &[SimSkill],
-        base: &[f32],
-        sheet: &crate::charsheet::Sheet,
-    ) -> Vec<ProcBinding> {
-        let allocated_stars: Vec<String> = if build.devotions.stars.is_empty() {
-            build
-                .devotions
-                .constellations
-                .iter()
-                .flat_map(|c| {
-                    self.constellations
-                        .get(c)
-                        .map(|s| s.iter())
-                        .into_iter()
-                        .flatten()
-                })
-                .cloned()
-                .collect()
-        } else {
-            build.devotions.stars.clone()
-        };
-        let mut out = Vec::new();
-        for star in allocated_stars {
-            let Some(proc) = self.procs.get(&star).cloned() else {
-                continue;
-            };
-            out.push(self.bind_proc(build, target, stream, sim_skills, base, sheet, &proc));
-        }
-        out
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn bind_proc(
-        &self,
-        build: &Build,
-        target: &TargetProfile,
-        stream: &Simulation,
-        sim_skills: &[SimSkill],
-        base: &[f32],
-        sheet: &crate::charsheet::Sheet,
-        proc: &StarProc,
-    ) -> ProcBinding {
-        let p = proc.chance as f64 / 100.0;
-        let c = proc.icd as f64;
-        let d = proc.duration as f64;
-        let crit_chance = damage::crit_chance(sheet.oa, target.da) as f64;
-        // Raw per-second trigger rate of each candidate skill on the
-        // stream: attacks, crits, or hits per second.
-        let mut best: Option<(usize, f64)> = None;
-        let mut ledger: Vec<(String, f64)> = Vec::new();
-        for (si, ss) in sim_skills.iter().enumerate() {
-            if ss.channel {
-                continue;
-            }
-            let state = &stream.states[si];
-            let casts = state.casts as f64 / stream.window;
-            let hits_per_cast = self.expected_hits_per_cast(&ss.skill, target);
+    match best {
+        Some((si, trigger_rate)) => {
+            let path = sim_skills[si].path.clone();
+            let raw_rate = stream.states[si].casts as f64 / stream.window;
+            let hits_per_cast = expected_hits_per_cast(ev, &sim_skills[si].skill, target);
             let lambda = match proc.trigger {
-                ProcTrigger::OnAttack => casts,
-                ProcTrigger::OnCrit => casts * crit_chance,
-                ProcTrigger::OnAnyHit => casts * hits_per_cast,
+                ProcTrigger::OnAttack => raw_rate,
+                ProcTrigger::OnCrit => raw_rate * crit_chance,
+                ProcTrigger::OnAnyHit => raw_rate * hits_per_cast,
                 ProcTrigger::Defensive => 0.0,
             };
-            if lambda <= 0.0 {
-                continue;
-            }
-            let rate = p * lambda / (1.0 + p * lambda * c);
-            ledger.push((ss.path.clone(), rate));
-            if best.as_ref().is_none_or(|(_, r)| rate > *r) {
-                best = Some((si, rate));
-            }
-        }
-        match best {
-            Some((si, trigger_rate)) => {
-                let path = sim_skills[si].path.clone();
-                let raw_rate = stream.states[si].casts as f64 / stream.window;
-                let hits_per_cast = self.expected_hits_per_cast(&sim_skills[si].skill, target);
-                let lambda = match proc.trigger {
-                    ProcTrigger::OnAttack => raw_rate,
-                    ProcTrigger::OnCrit => raw_rate * crit_chance,
-                    ProcTrigger::OnAnyHit => raw_rate * hits_per_cast,
-                    ProcTrigger::Defensive => 0.0,
-                };
-                let (uptime_formula, uptime) = if d <= 0.0 {
-                    ("instant damage proc (no uptime)", 0.0)
-                } else if c > 0.0 {
-                    (
-                        "cooldown min(1, d/(c + 1/(p*lambda)))",
-                        (d / (c + 1.0 / (p * lambda))).min(1.0),
-                    )
-                } else {
-                    (
-                        "refreshable 1 - e^(-p*lambda*d)",
-                        1.0 - (-p * lambda * d).exp(),
-                    )
-                };
-                let damage_dps = if proc.has_damage {
-                    let per_trigger = self.proc_per_trigger(build, target, base, sheet, proc);
-                    let dot = self.proc_dot(build, target, base, proc, trigger_rate);
-                    trigger_rate * per_trigger + dot
-                } else {
-                    0.0
-                };
-                ProcBinding {
-                    star: proc.star.clone(),
-                    trigger: proc.trigger,
-                    chance: proc.chance as f64,
-                    icd: c,
-                    duration: d,
-                    bound_to: Some(path),
-                    lambda,
-                    trigger_rate,
-                    uptime,
-                    uptime_formula,
-                    damage_dps,
-                    ledger,
-                }
-            }
-            None => ProcBinding {
+            let (uptime_formula, uptime) = if d <= 0.0 {
+                ("instant damage proc (no uptime)", 0.0)
+            } else if c > 0.0 {
+                (
+                    "cooldown min(1, d/(c + 1/(p*lambda)))",
+                    (d / (c + 1.0 / (p * lambda))).min(1.0),
+                )
+            } else {
+                (
+                    "refreshable 1 - e^(-p*lambda*d)",
+                    1.0 - (-p * lambda * d).exp(),
+                )
+            };
+            let damage_dps = if proc.has_damage {
+                let per_trigger = proc_per_trigger(ev, build, target, base, sheet, proc);
+                let dot = proc_dot(ev, build, target, base, proc, trigger_rate);
+                trigger_rate * per_trigger + dot
+            } else {
+                0.0
+            };
+            ProcBinding {
                 star: proc.star.clone(),
                 trigger: proc.trigger,
                 chance: proc.chance as f64,
                 icd: c,
                 duration: d,
-                bound_to: None,
-                lambda: 0.0,
-                trigger_rate: 0.0,
-                uptime: 0.0,
-                uptime_formula: "no bindable stream (defensive trigger or no candidate)",
-                damage_dps: 0.0,
+                bound_to: Some(path),
+                lambda,
+                trigger_rate,
+                uptime,
+                uptime_formula,
+                damage_dps,
                 ledger,
-            },
-        }
-    }
-
-    /// The expected targets hit per cast of a skill against the target's
-    /// pack (the on-any-hit trigger multiplier): 1 on single-target packs.
-    fn expected_hits_per_cast(&self, skill: &Skill, target: &TargetProfile) -> f64 {
-        let pack = crate::clear::Pack::from_target(target);
-        let meta = self.combined_clear_meta(skill);
-        let expected = crate::clear::expected_targets(&meta, &pack);
-        expected.max(1.0) as f64
-    }
-
-    /// Expected post-resist, post-crit damage of one proc trigger, computed
-    /// with the evaluator's own hit pipeline (the star's level-1 stats, the
-    /// character's % bonuses and gear conversions, target resists/armor).
-    fn proc_per_trigger(
-        &self,
-        build: &Build,
-        target: &TargetProfile,
-        base: &[f32],
-        sheet: &crate::charsheet::Sheet,
-        proc: &StarProc,
-    ) -> f64 {
-        let (inputs, dummy) = self.proc_inputs(proc);
-        let gear_convs = self.gear_conversions(build, true);
-        let hit = self.compute_hit(base, &inputs, &gear_convs, build, 1, &dummy);
-        let rr = self.compute_rr(base, build, target.freeze_eligible);
-        let mut per_trigger = 0.0f64;
-        for t in 0..N_TYPES {
-            let resist =
-                damage::effective_resist(target.resists[t], rr.stack[t], rr.reduced[t], rr.flat[t]);
-            let mut d = hit.hit[t] * (1.0 - resist);
-            if t as u8 == damage::PHYS {
-                d *= damage::armor_factor(target.armor, target.absorption / 100.0, hit.hit[t]);
-            }
-            per_trigger += d as f64;
-        }
-        let crit = damage::crit_mult(sheet.oa, target.da, sheet.crit_damage_pct) as f64;
-        per_trigger * crit
-    }
-
-    /// The proc star's DoT per second at its achieved trigger rate
-    /// (same-source saturation, mirroring `compute_dot`'s per-source rule).
-    fn proc_dot(
-        &self,
-        build: &Build,
-        target: &TargetProfile,
-        base: &[f32],
-        proc: &StarProc,
-        trigger_rate: f64,
-    ) -> f64 {
-        let (inputs, _) = self.proc_inputs(proc);
-        let rr = self.compute_rr(base, build, target.freeze_eligible);
-        self.compute_dot(base, &inputs, trigger_rate as f32, target, &rr)
-            .iter()
-            .sum::<f32>() as f64
-    }
-
-    /// The star's `SkillInputs` (flat pools pooled per source, the star's
-    /// own % terms, its DoT sources) plus a dummy `Skill` for
-    /// `compute_hit`'s weapon/type detection.
-    #[allow(clippy::needless_range_loop)]
-    fn proc_inputs<'a>(&'a self, proc: &'a StarProc) -> (SkillInputs<'a>, Skill) {
-        let r = &self.refs;
-        let mut flat_min = [0.0f32; N_TYPES];
-        let mut flat_max = [0.0f32; N_TYPES];
-        let mut flat_single = [0.0f32; N_TYPES];
-        for t in 0..N_TYPES {
-            for &(i, v) in &proc.damage_stats {
-                if r.flat_min[t] != u16::MAX && i == r.flat_min[t] {
-                    flat_min[t] += v;
-                } else if r.flat_max[t] != u16::MAX && i == r.flat_max[t] {
-                    flat_max[t] += v;
-                } else if r.flat[t] != u16::MAX && i == r.flat[t] {
-                    flat_single[t] += v;
-                }
-            }
-            if flat_max[t] <= 0.0 {
-                flat_max[t] = flat_min[t];
             }
         }
-        // Flat elemental damage splits 1/3 into fire/cold/lightning.
-        let at = |idx: u16| -> f32 {
-            if idx == u16::MAX {
-                0.0
-            } else {
-                proc.damage_stats
-                    .iter()
-                    .filter(|(i, _)| *i == idx)
-                    .map(|(_, v)| *v)
-                    .sum()
-            }
-        };
-        for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
-            let t = t as usize;
-            let mn = at(r.ele_flat_min);
-            let mx = at(r.ele_flat_max).max(mn);
-            let sg = at(r.ele_flat);
-            flat_min[t] += (mn + sg) / 3.0;
-            flat_max[t] += (mx + sg) / 3.0;
-            flat_single[t] += sg / 3.0;
+        None => ProcBinding {
+            star: proc.star.clone(),
+            trigger: proc.trigger,
+            chance: proc.chance as f64,
+            icd: c,
+            duration: d,
+            bound_to: None,
+            lambda: 0.0,
+            trigger_rate: 0.0,
+            uptime: 0.0,
+            uptime_formula: "no bindable stream (defensive trigger or no candidate)",
+            damage_dps: 0.0,
+            ledger,
+        },
+    }
+}
+
+/// The expected targets hit per cast of a skill against the target's
+/// pack (the on-any-hit trigger multiplier): 1 on single-target packs.
+fn expected_hits_per_cast(ev: &Evaluator<'_>, skill: &Skill, target: &TargetProfile) -> f64 {
+    let pack = gd_model::clear::Pack::from_target(target);
+    let meta = ev.combined_clear_meta(skill);
+    let expected = gd_model::clear::expected_targets(&meta, &pack);
+    expected.max(1.0) as f64
+}
+
+/// Expected post-resist, post-crit damage of one proc trigger, computed
+/// with the evaluator's own hit pipeline (the star's level-1 stats, the
+/// character's % bonuses and gear conversions, target resists/armor).
+fn proc_per_trigger(
+    ev: &Evaluator<'_>,
+    build: &Build,
+    target: &TargetProfile,
+    base: &[f32],
+    sheet: &gd_model::charsheet::Sheet,
+    proc: &StarProc,
+) -> f64 {
+    let (inputs, dummy) = proc_inputs(ev, proc);
+    let gear_convs = ev.gear_conversions(build, true);
+    let hit = ev.compute_hit(base, &inputs, &gear_convs, build, 1, &dummy);
+    let rr = ev.compute_rr(base, build, target.freeze_eligible);
+    let mut per_trigger = 0.0f64;
+    for t in 0..N_TYPES {
+        let resist =
+            damage::effective_resist(target.resists[t], rr.stack[t], rr.reduced[t], rr.flat[t]);
+        let mut d = hit.hit[t] * (1.0 - resist);
+        if t as u8 == damage::PHYS {
+            d *= damage::armor_factor(target.armor, target.absorption / 100.0, hit.hit[t]);
         }
-        // The star's own % terms (its pct fields and elemental modifier).
-        let mut terms = [0.0f32; N_TYPES];
+        per_trigger += d as f64;
+    }
+    let crit = damage::crit_mult(sheet.oa, target.da, sheet.crit_damage_pct) as f64;
+    per_trigger * crit
+}
+
+/// The proc star's DoT per second at its achieved trigger rate
+/// (same-source saturation, mirroring `compute_dot`'s per-source rule).
+fn proc_dot(
+    ev: &Evaluator<'_>,
+    build: &Build,
+    target: &TargetProfile,
+    base: &[f32],
+    proc: &StarProc,
+    trigger_rate: f64,
+) -> f64 {
+    let (inputs, _) = proc_inputs(ev, proc);
+    let rr = ev.compute_rr(base, build, target.freeze_eligible);
+    ev.compute_dot(base, &inputs, trigger_rate as f32, target, &rr)
+        .iter()
+        .sum::<f32>() as f64
+}
+
+/// The star's `SkillInputs` (flat pools pooled per source, the star's
+/// own % terms, its DoT sources) plus a dummy `Skill` for
+/// `compute_hit`'s weapon/type detection.
+#[allow(clippy::needless_range_loop)]
+fn proc_inputs<'a>(ev: &'a Evaluator<'_>, proc: &'a StarProc) -> (SkillInputs<'a>, Skill) {
+    let r = &ev.refs;
+    let mut flat_min = [0.0f32; N_TYPES];
+    let mut flat_max = [0.0f32; N_TYPES];
+    let mut flat_single = [0.0f32; N_TYPES];
+    for t in 0..N_TYPES {
         for &(i, v) in &proc.damage_stats {
-            for t in 0..N_TYPES {
-                if r.pct[t] != u16::MAX && i == r.pct[t] {
-                    terms[t] += v;
-                }
+            if r.flat_min[t] != u16::MAX && i == r.flat_min[t] {
+                flat_min[t] += v;
+            } else if r.flat_max[t] != u16::MAX && i == r.flat_max[t] {
+                flat_max[t] += v;
+            } else if r.flat[t] != u16::MAX && i == r.flat[t] {
+                flat_single[t] += v;
             }
         }
-        if let Some(ele) = self.vocab.get("offensiveElementalModifier") {
-            let v: f32 = proc
-                .damage_stats
-                .iter()
-                .filter(|(i, _)| *i == ele)
-                .map(|(_, v)| *v)
-                .sum();
-            for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
-                terms[t as usize] += v;
-            }
+        if flat_max[t] <= 0.0 {
+            flat_max[t] = flat_min[t];
         }
-        let inputs = SkillInputs {
-            level: 1,
-            main_skill_stats: &proc.damage_stats,
-            stats: proc.damage_stats.clone(),
-            terms,
-            skill_conversions: Vec::new(),
-            item_modifiers: Vec::new(),
-            dot_sources: vec![(proc.star.clone(), proc.damage_stats.clone())],
-            itemmod_flat_min: [0.0; N_TYPES],
-            itemmod_flat_max: [0.0; N_TYPES],
-            itemmod_flat_single: [0.0; N_TYPES],
-            flat_min,
-            flat_max,
-            flat_single,
-        };
-        let dummy = dummy_skill(proc.star.clone(), proc.type_name.clone());
-        (inputs, dummy)
     }
+    // Flat elemental damage splits 1/3 into fire/cold/lightning.
+    let at = |idx: u16| -> f32 {
+        if idx == u16::MAX {
+            0.0
+        } else {
+            proc.damage_stats
+                .iter()
+                .filter(|(i, _)| *i == idx)
+                .map(|(_, v)| *v)
+                .sum()
+        }
+    };
+    for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
+        let t = t as usize;
+        let mn = at(r.ele_flat_min);
+        let mx = at(r.ele_flat_max).max(mn);
+        let sg = at(r.ele_flat);
+        flat_min[t] += (mn + sg) / 3.0;
+        flat_max[t] += (mx + sg) / 3.0;
+        flat_single[t] += sg / 3.0;
+    }
+    // The star's own % terms (its pct fields and elemental modifier).
+    let mut terms = [0.0f32; N_TYPES];
+    for &(i, v) in &proc.damage_stats {
+        for t in 0..N_TYPES {
+            if r.pct[t] != u16::MAX && i == r.pct[t] {
+                terms[t] += v;
+            }
+        }
+    }
+    if let Some(ele) = ev.vocab.get("offensiveElementalModifier") {
+        let v: f32 = proc
+            .damage_stats
+            .iter()
+            .filter(|(i, _)| *i == ele)
+            .map(|(_, v)| *v)
+            .sum();
+        for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
+            terms[t as usize] += v;
+        }
+    }
+    let inputs = SkillInputs {
+        level: 1,
+        main_skill_stats: &proc.damage_stats,
+        stats: proc.damage_stats.clone(),
+        terms,
+        skill_conversions: Vec::new(),
+        item_modifiers: Vec::new(),
+        dot_sources: vec![(proc.star.clone(), proc.damage_stats.clone())],
+        itemmod_flat_min: [0.0; N_TYPES],
+        itemmod_flat_max: [0.0; N_TYPES],
+        itemmod_flat_single: [0.0; N_TYPES],
+        flat_min,
+        flat_max,
+        flat_single,
+    };
+    let dummy = dummy_skill(proc.star.clone(), proc.type_name.clone());
+    (inputs, dummy)
 }
 
 /// One target's rotation-mode intermediate result (the report fields are
@@ -1630,113 +1511,15 @@ struct TargetDpsResult {
     pet_dps: f32,
 }
 
-/// Print a rotation report: the action log, the per-skill ledger, the
-/// energy trace, and the proc binding table.
-pub fn print_report(rot: &RotationReport) {
-    println!("== rotation ==");
-    println!(
-        "window {:.2}s  rotation DPS {:.0}  energy_cost {:.2}/s  dry-out {}",
-        rot.window,
-        rot.per_target_dps.first().copied().unwrap_or(0.0),
-        rot.energy_cost_per_sec,
-        match rot.dry_out {
-            Some(t) => format!("{t:.2}s"),
-            None => "none (sustainable)".to_string(),
-        }
-    );
-    let pet_total: f32 = rot.pet_dps.first().copied().unwrap_or(0.0);
-    if pet_total > 0.0 {
-        println!("pets (M5 model; summon uptime is M17): {pet_total:.0} DPS");
-    }
-    println!("action log ({} actions):", rot.actions.len());
-    let mut dry = false;
-    for a in &rot.actions {
-        match a.kind {
-            ActionKind::Cast => {
-                let note = if dry { " (dry)" } else { "" };
-                println!(
-                    "  t={:>7.3}s  cast {}{}",
-                    a.t,
-                    a.skill.as_deref().unwrap_or("?"),
-                    note
-                );
-            }
-            ActionKind::ChannelRelease => println!(
-                "  t={:>7.3}s  channel release {}",
-                a.t,
-                a.skill.as_deref().unwrap_or("?")
-            ),
-            ActionKind::MovementPause => println!("  t={:>7.3}s  movement pause", a.t),
-            ActionKind::Toggle => println!(
-                "  t={:>7.3}s  toggle on {}",
-                a.t,
-                a.skill.as_deref().unwrap_or("?")
-            ),
-            ActionKind::DryOut => {
-                dry = true;
-                println!("  t={:>7.3}s  energy dry-out", a.t);
-            }
-        }
-    }
-    println!("per-skill ledger:");
-    for term in &rot.skills {
-        println!(
-            "  {:<46} rate {:>7.3}/s  per_cast {:>9.1}  dot {:>8.1}/s  dps {:>10.1}",
-            term.path, term.rate, term.per_cast, term.dot, term.dps
-        );
-    }
-    println!("energy trace ({} samples):", rot.energy_trace.len());
-    let step = (rot.energy_trace.len() / 8).max(1);
-    for (i, e) in rot.energy_trace.iter().enumerate() {
-        if i % step == 0 || i + 1 == rot.energy_trace.len() {
-            println!(
-                "  t={:>7.3}s  pool {:>9.1}  cost {:.2}/s",
-                e.t, e.pool, e.cost_per_sec
-            );
-        }
-    }
-    if let Some(table) = rot.procs.first() {
-        println!(
-            "proc binding ({} procs, {} targets):",
-            table.len(),
-            rot.procs.len()
-        );
-        for b in table {
-            let bound = b
-                .bound_to
-                .as_deref()
-                .unwrap_or("(unbound: defensive/incoming trigger)");
-            println!(
-                "  {:<44} {:>9?} p {:.0}% icd {:.1}s dur {:.1}s -> {}  lambda {:.3}/s  trig {:.4}/s  uptime {:.3} ({})  dps {:.2}",
-                b.star,
-                b.trigger,
-                b.chance,
-                b.icd,
-                b.duration,
-                bound,
-                b.lambda,
-                b.trigger_rate,
-                b.uptime,
-                b.uptime_formula,
-                b.damage_dps,
-            );
-            if b.ledger.len() > 1 {
-                for (skill, rate) in &b.ledger {
-                    println!("      candidate {:<44} trigger rate {:.4}/s", skill, rate);
-                }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build::{Build, Evaluator};
-    use crate::charsheet;
-    use crate::items::{ItemDb, SetRecord};
-    use crate::skills::ClassTree;
-    use crate::vocab::StatVocab;
+    use gd_model::build::Evaluator;
+    use gd_model::build_spec::Build;
+    use gd_model::charsheet;
+    use gd_model::items::{ItemDb, SetRecord};
+    use gd_model::skills::ClassTree;
+    use gd_model::vocab::StatVocab;
     use std::collections::HashMap;
 
     fn empty_item_db() -> ItemDb {
@@ -1862,7 +1645,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
-            clear_meta: crate::clear::ClearMeta::default(),
+            clear_meta: gd_model::clear::ClearMeta::default(),
             cooldown_seconds: 0.0,
             mana_cost: 0.0,
             duration_seconds: 0.0,
@@ -1914,7 +1697,7 @@ mod tests {
         attack.max_level = 1;
         attack.ultimate = 1;
         attack.level_stats = vec![vec![(phys_min, 100.0), (phys_max, 100.0)]];
-        s.pet_spawn = Some(crate::skills::PetSpawn {
+        s.pet_spawn = Some(gd_model::skills::PetSpawn {
             attack: Box::new(attack),
             innate: None,
             attack_speed_tag: None,
@@ -1953,11 +1736,11 @@ mod tests {
             sets: Box::leak(Box::new(HashMap::<String, SetRecord>::new())),
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
-            refs: crate::build::StatRefs::default(),
+            refs: gd_model::build::StatRefs::default(),
             sheet_refs: charsheet::sheet_refs(vocab),
-            roll_mode: crate::rolls::RollMode::Nominal,
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: HashMap::new(),
-            cache: crate::cache::EvalCache::default(),
+            cache: gd_model::cache::EvalCache::default(),
         };
         ev.build_index();
         ev
@@ -1982,8 +1765,14 @@ mod tests {
         rot: &RotationConfig,
     ) -> RotationReport {
         let cfg = CharConfig::default();
-        let mut results =
-            ev.evaluate_rotation_targets(build, Some(main), &[TargetProfile::default()], &cfg, rot);
+        let mut results = evaluate_rotation_targets(
+            ev,
+            build,
+            Some(main),
+            &[TargetProfile::default()],
+            &cfg,
+            rot,
+        );
         results.pop().unwrap().rotation.expect("rotation report")
     }
 
@@ -2124,7 +1913,8 @@ mod tests {
             ..RotationConfig::default()
         };
         let cfg = CharConfig::default();
-        let mut results = ev.evaluate_rotation_targets(
+        let mut results = evaluate_rotation_targets(
+            &ev,
             &build,
             Some("skills/a.dbr"),
             &[TargetProfile::default()],
@@ -2253,10 +2043,10 @@ mod tests {
         };
         let target = TargetProfile::default();
         let cfg = CharConfig::default();
-        let result = ev
-            .evaluate_rotation_targets(&build, Some("skills/main.dbr"), &[target], &cfg, &rot)
-            .pop()
-            .unwrap();
+        let result =
+            evaluate_rotation_targets(&ev, &build, Some("skills/main.dbr"), &[target], &cfg, &rot)
+                .pop()
+                .unwrap();
         let report = result.rotation.as_ref().unwrap();
 
         // The stream's cost/sec: 40 per cast at one cast per 2.0s (the
@@ -2275,7 +2065,7 @@ mod tests {
         );
 
         // The M6 verdict on this very result must reproduce the dry-out.
-        let constraints = crate::quality::BuildConstraints::ascendant();
+        let constraints = gd_model::quality::BuildConstraints::ascendant();
         let report_m6 = constraints.evaluate(&result);
         assert!(
             (report.dry_out.unwrap() - report_m6.energy.burst_seconds as f64).abs() < 1e-5,

@@ -13,3 +13,5 @@ serde_json = "1"
 gd-data = { path = "../gd-data" }
 gd-model = { path = "../gd-model" }
 gd-search = { path = "../gd-search" }
+gd-rotation = { path = "../gd-rotation" }
+gd-survival = { path = "../gd-survival" }

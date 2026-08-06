@@ -1,0 +1,8 @@
+[package]
+name = "gd-rotation"
+version.workspace = true
+edition.workspace = true
+description = "M16 rotation scheduler: deterministic event-sim engine over an Evaluator"
+
+[dependencies]
+gd-model = { path = "../gd-model" }

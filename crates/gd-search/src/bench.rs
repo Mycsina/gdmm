@@ -168,7 +168,7 @@ impl Instance {
             skill_budget: Some(self.skill_budget),
             attribute_budget: Some(self.attribute_budget),
             devotion_budget: Some(self.devotion_budget),
-            rotation: rotation.then(gd_model::rotation::RotationConfig::default),
+            rotation: rotation.then(gd_rotation::RotationConfig::default),
             search_mode: crate::alns::SearchMode::Coordinate,
             archive: Some(crate::archive::ArchiveConfig::default()),
         }

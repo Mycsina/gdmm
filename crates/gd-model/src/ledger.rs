@@ -12,7 +12,8 @@
 
 use std::sync::Arc;
 
-use crate::build::{Build, Evaluator};
+use crate::build::Evaluator;
+use crate::build_spec::Build;
 use crate::charsheet::CharConfig;
 #[cfg(test)]
 use crate::clear::ClearMeta;
@@ -1795,7 +1796,7 @@ pub fn run_controlled_experiment(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build::Build;
+    use crate::build_spec::Build;
     use crate::charsheet::CharConfig;
     use crate::items::{Classification, Item, ItemDb, Slot};
     use crate::skills::ClassTree;

@@ -6,6 +6,8 @@ edition.workspace = true
 [dependencies]
 anyhow = { workspace = true }
 gd-model = { path = "../gd-model" }
+gd-rotation = { path = "../gd-rotation" }
+gd-survival = { path = "../gd-survival" }
 rand = "0.8"
 rayon = "1.10"
 serde = { workspace = true }

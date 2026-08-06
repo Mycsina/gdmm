@@ -74,7 +74,7 @@ pub enum Objective {
     /// M17 survival objective: the scenario ensemble over the per-scenario
     /// TTW-with-sustain scores (M15 aggregation machinery reused). The
     /// per-scenario floors are hard constraints.
-    Survival(gd_model::survival::SurvivalConfig),
+    Survival(gd_survival::SurvivalConfig),
 }
 
 pub struct SearchConfig {
@@ -127,7 +127,7 @@ pub struct SearchConfig {
     /// per-skill rate DPS with the rotation scheduler's DPS on the action
     /// stream (rotation-aware proc binding included). `None` keeps the
     /// static model.
-    pub rotation: Option<gd_model::rotation::RotationConfig>,
+    pub rotation: Option<gd_rotation::RotationConfig>,
     /// M13: the top-level search architecture. `SearchMode::Coordinate`
     /// (the default) is the pre-M13 phase pipeline; `SearchMode::Alns` runs
     /// the M13 destroy/repair loop with adaptive operator selection. The
@@ -336,7 +336,7 @@ pub struct SearchOutcome {
     pub ensemble_scores: Vec<Option<gd_model::ensemble::EnsembleScores>>,
     /// Per-build M17 survival scores (aligned with `builds`; `None` when no
     /// survival objective is configured).
-    pub survival_scores: Vec<Option<gd_model::survival::SurvivalScores>>,
+    pub survival_scores: Vec<Option<gd_survival::SurvivalScores>>,
     pub evals: u64,
     pub elapsed: Duration,
     /// Wall-clock time from `run` start to the first restart whose final
@@ -372,7 +372,7 @@ type TopEntry = (
     Build,
     BuildResult,
     Option<gd_model::ensemble::EnsembleScores>,
-    Option<gd_model::survival::SurvivalScores>,
+    Option<gd_survival::SurvivalScores>,
     Vec<SlotRunnerUps>,
 );
 
@@ -380,7 +380,7 @@ pub struct EvalOutcome {
     pub result: BuildResult,
     pub ensemble: Option<gd_model::ensemble::EnsembleScores>,
     /// M17 survival scores when the objective is `Objective::Survival`.
-    pub survival: Option<gd_model::survival::SurvivalScores>,
+    pub survival: Option<gd_survival::SurvivalScores>,
     /// Canonical full build hash when the outcome came from a whole-build
     /// evaluation ([`SearchEngine::eval`]); `None` for the gear beam's
     /// fast-path outcomes, whose pre-folded base is not a function of the
@@ -620,14 +620,16 @@ impl<'a> SearchEngine<'a> {
             .as_deref()
             .or(self.cfg.main_skill.as_deref());
         if let Objective::Survival(scfg) = &self.cfg.objective {
-            let report = self.ev.evaluate_survival(
+            let report = gd_survival::evaluate_survival(
+                &self.ev,
                 build,
                 main_skill,
                 &cfg,
                 scfg,
                 self.cfg.rotation.as_ref(),
             );
-            let primary = self.ev.survival_primary_result(
+            let primary = gd_survival::survival_primary_result(
+                &self.ev,
                 build,
                 main_skill,
                 &cfg,
@@ -643,9 +645,9 @@ impl<'a> SearchEngine<'a> {
         }
         let targets = self.ensemble_targets();
         let results = match &self.cfg.rotation {
-            Some(rot) => self
-                .ev
-                .evaluate_rotation_targets(build, main_skill, &targets, &cfg, rot),
+            Some(rot) => gd_rotation::evaluate_rotation_targets(
+                &self.ev, build, main_skill, &targets, &cfg, rot,
+            ),
             None => self.ev.evaluate_targets(build, main_skill, &targets, &cfg),
         };
         self.bundle_results(results, Some(self.ev.build_hash(build)))
@@ -5104,7 +5106,7 @@ mod tests {
             classes: [0, 0],
             main_skill: Some("main".to_string()),
             attributes: [109, 0, 0],
-            skills: gd_model::build::SkillPoints {
+            skills: gd_model::build_spec::SkillPoints {
                 points: HashMap::from([("main".to_string(), 1)]),
             },
             ..Build::default()
@@ -5113,7 +5115,7 @@ mod tests {
             classes: [0, 0],
             main_skill: Some("main".to_string()),
             attributes: [0, 109, 0],
-            skills: gd_model::build::SkillPoints {
+            skills: gd_model::build_spec::SkillPoints {
                 points: HashMap::from([("main".to_string(), 1)]),
             },
             ..Build::default()
@@ -5158,9 +5160,9 @@ mod tests {
 
         // A floor beyond the horizon is a hard violation: the same tanky
         // build becomes infeasible with --min-survival celestial=500.
-        let strict_cfg = gd_model::survival::SurvivalConfig {
+        let strict_cfg = gd_survival::SurvivalConfig {
             floors: vec![("celestial".to_string(), 500.0)],
-            ..gd_model::survival::SurvivalConfig::default()
+            ..gd_survival::SurvivalConfig::default()
         };
         let strict = SearchEngine::new(
             survival_ev(),
@@ -5999,7 +6001,7 @@ mod tests {
         let build = Build {
             classes: [0, 0],
             main_skill: Some("fire".to_string()),
-            skills: gd_model::build::SkillPoints {
+            skills: gd_model::build_spec::SkillPoints {
                 points: HashMap::from([("fire".to_string(), 1)]),
             },
             ..Default::default()
@@ -6050,7 +6052,7 @@ mod tests {
         let build = Build {
             classes: [0, 0],
             main_skill: Some("fire".to_string()),
-            skills: gd_model::build::SkillPoints {
+            skills: gd_model::build_spec::SkillPoints {
                 points: HashMap::from([("fire".to_string(), 1)]),
             },
             ..Default::default()
@@ -6068,7 +6070,7 @@ mod tests {
         let balanced_build = Build {
             classes: [0, 0],
             main_skill: Some("balanced".to_string()),
-            skills: gd_model::build::SkillPoints {
+            skills: gd_model::build_spec::SkillPoints {
                 points: HashMap::from([("balanced".to_string(), 1)]),
             },
             ..Default::default()
@@ -6149,7 +6151,7 @@ mod tests {
         let mk_build = |main: &str| Build {
             classes: [0, 0],
             main_skill: Some(main.to_string()),
-            skills: gd_model::build::SkillPoints {
+            skills: gd_model::build_spec::SkillPoints {
                 points: HashMap::from([(main.to_string(), 1)]),
             },
             ..Default::default()

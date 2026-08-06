@@ -36,8 +36,8 @@ use gd_model::delta::BuildDelta;
 use gd_model::devotions::{AFFINITY_NAMES, DevotionRules, DevotionViolation};
 use gd_model::items::{SLOTS, Slot, slot_index};
 use gd_model::quality::BuildConstraints;
-use gd_model::rotation::RotationConfig;
 use gd_model::vocab::SparseStat;
+use gd_rotation::RotationConfig;
 
 /// Tolerance convention for the honesty check, matching the M12 metamorphic
 /// test: relative 1e-3 plus a small absolute floor.
@@ -1206,7 +1206,7 @@ fn proc_info(
     target: &TargetProfile,
     cfg: &CharConfig,
     path: &str,
-    bindings: Option<&[Vec<gd_model::rotation::ProcBinding>]>,
+    bindings: Option<&[Vec<gd_model::rotation_report::ProcBinding>]>,
     main_skill: Option<&str>,
 ) -> Option<ProcInfo> {
     let const_stars = ev.constellations.get(path)?;
@@ -1223,7 +1223,7 @@ fn proc_info(
         };
         // Stream-derived binding: find this star in the rotation report.
         if let Some(rot) = bindings {
-            let mut found_binding: Option<&gd_model::rotation::ProcBinding> = None;
+            let mut found_binding: Option<&gd_model::rotation_report::ProcBinding> = None;
             for per_target in rot {
                 for b in per_target {
                     if b.star == *star {
@@ -1324,7 +1324,7 @@ fn ablate_devotion(
     rules: &DevotionRules,
     layout: &[String],
     path: &str,
-    bindings: Option<&[Vec<gd_model::rotation::ProcBinding>]>,
+    bindings: Option<&[Vec<gd_model::rotation_report::ProcBinding>]>,
     base_dps: f32,
     base_survival: f32,
     verified_states: &mut u32,
@@ -1452,10 +1452,10 @@ pub fn build_report(ctx: &AblationContext) -> AblationReport {
     // state is always honesty-verified (incremental vs full fold).
     let (base, bindings) = match ctx.rotation {
         Some(rot) => {
-            let res = ev
-                .evaluate_rotation_targets(build, main_skill, &[*target], cfg, rot)
-                .pop()
-                .unwrap();
+            let res =
+                gd_rotation::evaluate_rotation_targets(ev, build, main_skill, &[*target], cfg, rot)
+                    .pop()
+                    .unwrap();
             let mut delta = BuildDelta::new(ev, build.clone(), cfg.clone());
             let verified = evaluate_verified(ev, &mut delta, main_skill, target);
             verify(
@@ -1463,7 +1463,7 @@ pub fn build_report(ctx: &AblationContext) -> AblationReport {
                 "base build (rotation mode)",
                 &mut honesty_violations,
             );
-            let bindings: Vec<Vec<gd_model::rotation::ProcBinding>> = res
+            let bindings: Vec<Vec<gd_model::rotation_report::ProcBinding>> = res
                 .rotation
                 .as_ref()
                 .map(|r| r.procs.clone())

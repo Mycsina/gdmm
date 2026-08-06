@@ -1419,7 +1419,7 @@ pub(crate) fn survival_targets(objective: &Objective) -> Option<Vec<TargetProfil
         Objective::Survival(cfg) => Some(
             cfg.scenarios
                 .iter()
-                .filter_map(|s| gd_model::survival::Scenario::preset(s.name))
+                .filter_map(|s| gd_survival::Scenario::preset(s.name))
                 .map(|s| s.outgoing)
                 .collect(),
         ),
@@ -1525,7 +1525,7 @@ fn survival_rank(
     cand: &Build,
     ev: &Evaluator,
 ) -> RankKey {
-    use gd_model::survival::{
+    use gd_survival::{
         PlayerDefense, Scenario, ScenarioOutcome, SurvivalScores, SustainInput,
         subtract_active_buff_leaks,
     };
@@ -1539,7 +1539,7 @@ fn survival_rank(
     for (resist, adj) in defense.resists.iter_mut().zip(adjustment) {
         *resist += adj;
     }
-    let breakers = ev.circuit_breakers(cand, base, &sheet, None);
+    let breakers = gd_survival::circuit_breakers(ev, cand, base, &sheet, None);
     subtract_active_buff_leaks(&breakers, &mut defense);
 
     let mut outcomes: Vec<ScenarioOutcome> = Vec::with_capacity(cfg.scenarios.len());
@@ -1552,7 +1552,7 @@ fn survival_rank(
             life_regen: defense.life_regen,
             leech_per_sec: defense.life_leech_pct / 100.0 * dps,
         };
-        outcomes.push(gd_model::survival::evaluate_scenario(
+        outcomes.push(gd_survival::evaluate_scenario(
             &scenario,
             &defense,
             sustain,
@@ -1590,7 +1590,7 @@ fn survival_rank(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gd_model::build::Build;
+    use gd_model::build_spec::Build;
     use gd_model::charsheet::CharConfig;
     use gd_model::damage::{self, N_TYPES};
     use gd_model::items::{Item, ItemDb, SetRecord, Slot};
@@ -1969,7 +1969,7 @@ mod tests {
                     classes,
                     mastery: [m0, m1],
                     attributes: [0, 0, 0],
-                    skills: gd_model::build::SkillPoints {
+                    skills: gd_model::build_spec::SkillPoints {
                         points: points.iter().cloned().collect(),
                     },
                     main_skill: Some(main.to_string()),
@@ -2080,7 +2080,7 @@ mod tests {
         a.beam_width = 8;
         a.max_rounds = 10;
         a.improvements_per_round = 4;
-        let start = gd_model::build::Build {
+        let start = gd_model::build_spec::Build {
             level: 100,
             classes: [2, 5],
             main_skill: Some("grenado".to_string()),
@@ -2512,7 +2512,7 @@ mod tests {
             classes: [2, 5],
             mastery: [10, 10],
             attributes: [0, 0, 0],
-            skills: gd_model::build::SkillPoints {
+            skills: gd_model::build_spec::SkillPoints {
                 points: HashMap::from([
                     ("grenado".to_string(), 8),
                     ("grenado_mod1".to_string(), 6),

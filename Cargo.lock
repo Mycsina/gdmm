@@ -207,7 +207,9 @@ dependencies = [
  "clap",
  "gd-data",
  "gd-model",
+ "gd-rotation",
  "gd-search",
+ "gd-survival",
  "rayon",
  "serde",
  "serde_json",
@@ -234,15 +236,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "gd-rotation"
+version = "0.1.0"
+dependencies = [
+ "gd-model",
+]
+
+[[package]]
 name = "gd-search"
 version = "0.1.0"
 dependencies = [
  "anyhow",
  "gd-model",
+ "gd-rotation",
+ "gd-survival",
  "rand",
  "rayon",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "gd-survival"
+version = "0.1.0"
+dependencies = [
+ "gd-model",
+ "gd-rotation",
 ]
 
 [[package]]
