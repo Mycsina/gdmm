@@ -118,6 +118,11 @@ pub struct SearchConfig {
     /// M9 benchmark scoping: the devotion star-point budget of the instance.
     /// `None` keeps the standard 55.
     pub devotion_budget: Option<u32>,
+    /// M16 rotation mode: when set, every evaluation replaces the static
+    /// per-skill rate DPS with the rotation scheduler's DPS on the action
+    /// stream (rotation-aware proc binding included). `None` keeps the
+    /// static model.
+    pub rotation: Option<crate::rotation::RotationConfig>,
 }
 
 impl Default for SearchConfig {
@@ -144,6 +149,7 @@ impl Default for SearchConfig {
             skill_budget: None,
             attribute_budget: None,
             devotion_budget: None,
+            rotation: None,
         }
     }
 }
@@ -514,6 +520,10 @@ impl<'a> SearchEngine<'a> {
     /// primary result (first profile, or the primary when named) backs the
     /// constraint report; the sheet/energy fields are target-independent.
     /// The M12 eval cache serves repeats of the identical build.
+    /// In rotation mode (M16) the DPS pass is the rotation scheduler's:
+    /// the action stream replaces the static per-skill rate model. The
+    /// M16 stream is deterministic per build, so the M12 cache hash
+    /// covers both arms.
     fn eval(&self, build: &Build) -> EvalOutcome {
         let cfg = self.char_config(build);
         // The build's own main-skill selection wins (random_init plants it);
@@ -523,9 +533,13 @@ impl<'a> SearchEngine<'a> {
             .main_skill
             .as_deref()
             .or(self.cfg.main_skill.as_deref());
-        let results = self
-            .ev
-            .evaluate_targets(build, main_skill, &self.ensemble_targets(), &cfg);
+        let targets = self.ensemble_targets();
+        let results = match &self.cfg.rotation {
+            Some(rot) => self
+                .ev
+                .evaluate_rotation_targets(build, main_skill, &targets, &cfg, rot),
+            None => self.ev.evaluate_targets(build, main_skill, &targets, &cfg),
+        };
         self.bundle_results(results, Some(self.ev.build_hash(build)))
     }
 
@@ -2758,6 +2772,7 @@ mod tests {
             star_stats: Box::leak(Box::new(HashMap::<String, Vec<SparseStat>>::new())),
             affinity: Box::leak(Box::new(HashMap::<String, [(f32, f32); 5]>::new())),
             devotion_names: Box::leak(Box::new(HashMap::<String, String>::new())),
+            procs: Box::leak(Box::new(HashMap::new())),
             sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
@@ -2832,6 +2847,7 @@ mod tests {
             active_skills: 0,
             metrics: crate::skills::ButtonMetrics::default(),
             clear: Default::default(),
+            rotation: None,
         }
     }
 
@@ -3499,6 +3515,7 @@ mod tests {
             star_stats: Box::leak(Box::new(star_stats)),
             affinity: Box::leak(Box::new(affinity)),
             devotion_names: Box::leak(Box::new(HashMap::<String, String>::new())),
+            procs: Box::leak(Box::new(HashMap::new())),
             sets: &sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
@@ -3758,6 +3775,7 @@ mod tests {
             active_skills: 0,
             metrics: crate::skills::ButtonMetrics::default(),
             clear: Default::default(),
+            rotation: None,
         }
     }
 
@@ -4408,6 +4426,7 @@ mod tests {
             star_stats: &devotions.star_stats,
             affinity: &devotions.affinity,
             devotion_names: &devotions.names,
+            procs: &devotions.procs,
             sets: &items.sets,
             skill_index: Default::default(),
             item_sets: Default::default(),

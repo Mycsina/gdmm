@@ -49,6 +49,26 @@ enum Command {
         /// imported.
         #[arg(long, default_value = "nominal")]
         roll_mode: String,
+        /// M16: evaluate with the rotation scheduler (action-stream DPS,
+        /// action log, energy trace, rotation-aware proc binding) instead
+        /// of the static per-skill rate model. The spec's optional
+        /// `"rotation"` block (priority list, seconds, max actions per
+        /// minute, movement uptime loss) is honored; the flags below
+        /// override it.
+        #[arg(long)]
+        rotation: bool,
+        /// M16: length of the simulated rotation window in seconds
+        /// (default 30).
+        #[arg(long)]
+        rotation_seconds: Option<f64>,
+        /// M16 (milestone A): maximum button presses per minute the
+        /// rotation may execute.
+        #[arg(long)]
+        max_actions_per_minute: Option<f32>,
+        /// M16: fraction of the timeline spent moving instead of casting
+        /// (0..1, default 0).
+        #[arg(long)]
+        movement_uptime_loss: Option<f32>,
     },
     /// Re-score an existing build result (spec or search output) under
     /// another stat roll mode without re-running the search.
@@ -333,6 +353,22 @@ enum Command {
         /// (repeatable).
         #[arg(long)]
         profile_weight: Vec<String>,
+        /// M16: evaluate candidates with the rotation scheduler (action
+        /// stream replaces the static rate DPS in the objective).
+        #[arg(long)]
+        rotation: bool,
+        /// M16: length of the simulated rotation window in seconds
+        /// (default 30).
+        #[arg(long)]
+        rotation_seconds: Option<f64>,
+        /// M16 (milestone A): maximum button presses per minute the
+        /// rotation may execute.
+        #[arg(long)]
+        max_actions_per_minute: Option<f32>,
+        /// M16: fraction of the timeline spent moving instead of casting
+        /// (0..1, default 0).
+        #[arg(long)]
+        movement_uptime_loss: Option<f32>,
     },
     /// M9: the search benchmark harness. Runs the current search pipeline on
     /// the instance library (restricted synthetic instances with exhaustive
@@ -370,7 +406,75 @@ enum Command {
         /// Optima table path (default: <repo>/fixtures/bench/optima.json).
         #[arg(long)]
         table: Option<PathBuf>,
+        /// M16: run the search in rotation mode (the action stream replaces
+        /// the static rate DPS) to verify the rotation evaluation against
+        /// the instance floors.
+        #[arg(long)]
+        rotation: bool,
     },
+}
+
+/// Build a rotation configuration from the CLI flags plus the spec's
+/// optional `"rotation"` block (the block is the base, flags override).
+/// Returns `None` when rotation mode is disabled.
+fn rotation_config(
+    enabled: bool,
+    spec: Option<&serde_json::Value>,
+    seconds: Option<f64>,
+    mapm: Option<f32>,
+    movement: Option<f32>,
+) -> Result<Option<gd_model::rotation::RotationConfig>> {
+    if !enabled {
+        return Ok(None);
+    }
+    let mut cfg = gd_model::rotation::RotationConfig::default();
+    if let Some(spec) = spec {
+        let Some(block) = spec.get("rotation") else {
+            return finish_rotation_config(cfg, seconds, mapm, movement);
+        };
+        if let Some(list) = block.get("skills").and_then(|v| v.as_array()) {
+            let mut priority = Vec::new();
+            for v in list {
+                let p = v
+                    .as_str()
+                    .ok_or_else(|| anyhow::anyhow!("rotation.skills entries must be strings"))?;
+                priority.push(p.to_string());
+            }
+            cfg.priority = priority;
+        }
+        if let Some(s) = block.get("seconds").and_then(|v| v.as_f64()) {
+            cfg.duration_seconds = s;
+        }
+        if let Some(m) = block.get("max_actions_per_minute").and_then(|v| v.as_f64()) {
+            cfg.max_actions_per_minute = Some(m as f32);
+        }
+        if let Some(u) = block.get("movement_uptime_loss").and_then(|v| v.as_f64()) {
+            cfg.movement_uptime_loss = u as f32;
+        }
+    }
+    finish_rotation_config(cfg, seconds, mapm, movement)
+}
+
+/// Apply the CLI overrides and validate a parsed rotation configuration.
+fn finish_rotation_config(
+    mut cfg: gd_model::rotation::RotationConfig,
+    seconds: Option<f64>,
+    mapm: Option<f32>,
+    movement: Option<f32>,
+) -> Result<Option<gd_model::rotation::RotationConfig>> {
+    if let Some(s) = seconds {
+        cfg.duration_seconds = s;
+    }
+    if let Some(m) = mapm {
+        cfg.max_actions_per_minute = Some(m);
+    }
+    if let Some(u) = movement {
+        cfg.movement_uptime_loss = u;
+    }
+    if let Some(problem) = cfg.validate() {
+        bail!("invalid rotation configuration: {problem}");
+    }
+    Ok(Some(cfg))
 }
 
 fn default_game_dir() -> Option<PathBuf> {
@@ -700,7 +804,7 @@ fn main() -> Result<()> {
         Command::Check => check(&game_dir)?,
         Command::Validate { spec, roll_mode } => match (spec, roll_mode) {
             (Some(spec), mode) => {
-                evaluate_spec_file(&game_dir, &spec, parse_roll_mode(mode.as_deref())?)?
+                evaluate_spec_file(&game_dir, &spec, parse_roll_mode(mode.as_deref())?, None)?
             }
             (None, Some(mode)) => {
                 if parse_roll_mode(Some(&mode))? != gd_model::rolls::RollMode::Nominal {
@@ -712,8 +816,29 @@ fn main() -> Result<()> {
             }
             (None, None) => validate(&game_dir)?,
         },
-        Command::Build { spec, roll_mode } => {
-            evaluate_spec_file(&game_dir, &spec, parse_roll_mode(Some(&roll_mode))?)?
+        Command::Build {
+            spec,
+            roll_mode,
+            rotation,
+            rotation_seconds,
+            max_actions_per_minute,
+            movement_uptime_loss,
+        } => {
+            let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&spec)?)
+                .with_context(|| format!("bad build spec {}", spec.display()))?;
+            let rot = rotation_config(
+                rotation,
+                Some(&raw),
+                rotation_seconds,
+                max_actions_per_minute,
+                movement_uptime_loss,
+            )?;
+            evaluate_spec_file(
+                &game_dir,
+                &spec,
+                parse_roll_mode(Some(&roll_mode))?,
+                rot.as_ref(),
+            )?
         }
         Command::Archetypes { fixtures } => {
             let dir = match fixtures {
@@ -732,7 +857,7 @@ fn main() -> Result<()> {
         } => ledger(&game_dir, &spec, diff.as_deref(), experiments)?,
         Command::Why { spec, stat } => why_stat(&game_dir, &spec, &stat)?,
         Command::Rerank { spec, roll_mode } => {
-            evaluate_spec_file(&game_dir, &spec, parse_roll_mode(Some(&roll_mode))?)?
+            evaluate_spec_file(&game_dir, &spec, parse_roll_mode(Some(&roll_mode))?, None)?
         }
         Command::ImportSave { save, output } => import_save(&game_dir, &save, output.as_deref())?,
         Command::RollCorpus { saves, report } => roll_corpus(&game_dir, &saves, report)?,
@@ -812,6 +937,10 @@ fn main() -> Result<()> {
             min_clear,
             min_profile_dps,
             profile_weight,
+            rotation,
+            rotation_seconds,
+            max_actions_per_minute,
+            movement_uptime_loss,
         } => {
             let mut er = [0.0; gd_model::damage::N_TYPES];
             if let Some(s) = enemy_resists.as_deref() {
@@ -882,6 +1011,13 @@ fn main() -> Result<()> {
                 min_clear,
                 &min_profile_dps,
                 &profile_weight,
+                rotation_config(
+                    rotation,
+                    None,
+                    rotation_seconds,
+                    max_actions_per_minute,
+                    movement_uptime_loss,
+                )?,
             )?;
         }
         Command::Bench {
@@ -893,6 +1029,7 @@ fn main() -> Result<()> {
             write_table,
             threads,
             table,
+            rotation,
         } => {
             bench(
                 &game_dir,
@@ -904,6 +1041,7 @@ fn main() -> Result<()> {
                 write_table,
                 threads,
                 table.as_deref(),
+                rotation,
             )?;
         }
     }
@@ -1207,6 +1345,7 @@ fn bench(
     write_table: bool,
     threads: Option<usize>,
     table: Option<&std::path::Path>,
+    rotation: bool,
 ) -> Result<()> {
     use gd_model::bench::BENCH_FINGERPRINT;
 
@@ -1275,7 +1414,7 @@ fn bench(
     let mut rows: Vec<String> = Vec::new();
     for name in &requested {
         if name == "full-scale-grenado" {
-            bench_full_scale(game_dir, seconds, seed_count, threads, &timeouts)?;
+            bench_full_scale(game_dir, seconds, seed_count, threads, &timeouts, rotation)?;
             continue;
         }
         let inst = all_synthetic
@@ -1329,7 +1468,14 @@ fn bench(
             }
         };
         let report = install_pool(threads, || {
-            gd_model::bench::run_bench(inst, &timeouts, seed_count, threads, Some(optimum))
+            gd_model::bench::run_bench(
+                inst,
+                &timeouts,
+                seed_count,
+                threads,
+                Some(optimum),
+                rotation,
+            )
         });
         let rendered = render_report(&report);
         println!("description: {}", inst.description);
@@ -1354,6 +1500,7 @@ fn bench_full_scale(
     seed_count: usize,
     threads: usize,
     timeouts: &[u64],
+    rotation: bool,
 ) -> Result<()> {
     let LoadedModel {
         vocab,
@@ -1377,6 +1524,7 @@ fn bench_full_scale(
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
         devotion_names: &devotions.names,
+        procs: &devotions.procs,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -1391,7 +1539,7 @@ fn bench_full_scale(
         "== full-scale-grenado ==  real data, full budgets, honest celestial target; no known optimum"
     );
     let report = install_pool(threads, || {
-        gd_model::bench::run_bench_full(&inst, ev, &items, timeouts, seed_count, threads)
+        gd_model::bench::run_bench_full(&inst, ev, &items, timeouts, seed_count, threads, rotation)
     });
     print!("{}", render_report(&report));
     Ok(())
@@ -1523,6 +1671,7 @@ fn search(
     min_clear: Option<f32>,
     min_profile_dps: &[String],
     profile_weight: &[String],
+    rotation: Option<gd_model::rotation::RotationConfig>,
 ) -> Result<()> {
     use gd_model::search::{Objective, SearchConfig, SearchEngine};
 
@@ -1730,6 +1879,7 @@ fn search(
         skill_budget: None,
         attribute_budget: None,
         devotion_budget: None,
+        rotation,
     };
     let mut evaluator = gd_model::build::Evaluator {
         trees: &trees,
@@ -1739,6 +1889,7 @@ fn search(
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
         devotion_names: &devotions.names,
+        procs: &devotions.procs,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -1767,6 +1918,16 @@ fn search(
         seconds,
         beam.unwrap_or(64),
     );
+    if let Some(rot) = &engine.cfg.rotation {
+        println!(
+            "rotation mode: window {:.1}s, max_actions_per_minute {}, movement_uptime_loss {:.2}",
+            rot.duration_seconds,
+            rot.max_actions_per_minute
+                .map(|m| format!("{m:.0}"))
+                .unwrap_or_else(|| "unlimited".into()),
+            rot.movement_uptime_loss
+        );
+    }
     if matches!(objective_enum, Objective::Balanced { .. }) {
         println!(
             "balanced objective: score = (dps/{:.0})^({dps_weight:.2}) * surv^({survival_weight:.2}), surv = geometric mean of (life/{:.0}, da/{:.0}, armor*abs/({:.0}*{:.0}))",
@@ -2289,6 +2450,7 @@ fn tooltip(
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
         devotion_names: &devotions.names,
+        procs: &devotions.procs,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -2380,6 +2542,7 @@ fn evaluate_spec_file(
     game_dir: &std::path::Path,
     spec_path: &std::path::Path,
     roll_mode: gd_model::rolls::RollMode,
+    rotation: Option<&gd_model::rotation::RotationConfig>,
 ) -> Result<()> {
     use gd_model::build::Evaluator;
 
@@ -2466,6 +2629,7 @@ fn evaluate_spec_file(
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
         devotion_names: &devotions.names,
+        procs: &devotions.procs,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -2476,7 +2640,13 @@ fn evaluate_spec_file(
         cache: Default::default(),
     };
     ev.build_index();
-    let res = ev.evaluate_target(&build, main_skill.as_deref(), &target, &char_cfg);
+    let res = match rotation {
+        Some(rot) => ev
+            .evaluate_rotation_targets(&build, main_skill.as_deref(), &[target], &char_cfg, rot)
+            .pop()
+            .unwrap(),
+        None => ev.evaluate_target(&build, main_skill.as_deref(), &target, &char_cfg),
+    };
     gd_model::build::print_result(&vocab, &res);
     let resistance_sheet = difficulty.sheet_resistances(&res.sheet);
     println!("== resistance sheet ({difficulty:?}) ==");
@@ -3647,6 +3817,7 @@ fn run_ledger_experiments(
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
         devotion_names: &devotions.names,
+        procs: &devotions.procs,
         sets: &scratch.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -3815,6 +3986,7 @@ pub(crate) fn new_evaluator<'a>(
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
         devotion_names: &devotions.names,
+        procs: &devotions.procs,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -4417,6 +4589,7 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
         devotion_names: &devotions.names,
+        procs: &devotions.procs,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -4493,6 +4666,7 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
         star_stats: &devotions.star_stats,
         affinity: &devotions.affinity,
         devotion_names: &devotions.names,
+        procs: &devotions.procs,
         sets: &items.sets,
         skill_index: Default::default(),
         item_sets: Default::default(),
@@ -4729,12 +4903,13 @@ mod tests {
             constellations: &devotions.constellations,
             star_stats: &devotions.star_stats,
             affinity: &devotions.affinity,
+            devotion_names: &devotions.names,
+            procs: &devotions.procs,
             sets: &items.sets,
             skill_index: Default::default(),
             item_sets: Default::default(),
             refs: Default::default(),
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
-            devotion_names: &devotions.names,
             roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),

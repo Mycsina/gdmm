@@ -613,6 +613,7 @@ mod tests {
             active_skills: 0,
             metrics: ButtonMetrics::default(),
             clear: Default::default(),
+            rotation: None,
         }
     }
 

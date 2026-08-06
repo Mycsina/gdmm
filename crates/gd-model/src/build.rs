@@ -191,6 +191,9 @@ pub struct Evaluator<'a> {
     pub affinity: &'a HashMap<String, [(f32, f32); 5]>,
     /// constellation path -> display name (identifies Crossroads variants)
     pub devotion_names: &'a HashMap<String, String>,
+    /// star skill path -> proc metadata (M16 rotation-aware binding),
+    /// parsed by `devotions::build_devotion_db`.
+    pub procs: &'a HashMap<String, crate::devotions::StarProc>,
     /// set path -> set record
     pub sets: &'a std::collections::HashMap<String, crate::items::SetRecord>,
     /// skill path -> &Skill (built lazily by `build_index`).
@@ -219,7 +222,7 @@ pub struct Evaluator<'a> {
 
 /// Charge skills (engine constants, not in the dbr): the game normalizes
 /// their per-use energy cost by the base cooldown at profile load.
-fn charge_skill(path: &str) -> bool {
+pub(crate) fn charge_skill(path: &str) -> bool {
     matches!(
         path,
         "records/skills/playerclass02/grenado1.dbr"
@@ -1557,6 +1560,7 @@ impl<'a> Evaluator<'a> {
             metrics,
             resists_ok,
             clear: main_skill_clear,
+            rotation: None,
         }
     }
 
@@ -1765,6 +1769,7 @@ impl<'a> Evaluator<'a> {
                     ),
                     resists_ok,
                     clear: main_skill_clear,
+                    rotation: None,
                 }
             })
             .collect()
@@ -1803,7 +1808,7 @@ impl<'a> Evaluator<'a> {
     /// allocation per evaluation (macOS libmalloc serializes that size band —
     /// see knowledge/10 item 12).
     #[allow(clippy::needless_range_loop, clippy::too_many_arguments)]
-    fn main_skill_dps_inner(
+    pub(crate) fn main_skill_dps_inner(
         &self,
         base: &[f32],
         _sheet: &Sheet,
@@ -2037,7 +2042,7 @@ impl<'a> Evaluator<'a> {
 
     /// The clear metadata of the main skill plus its tree modifiers
     /// (element-wise max: a modifier can add radius, projectiles, or chain).
-    fn combined_clear_meta(&self, skill: &Skill) -> ClearMeta {
+    pub(crate) fn combined_clear_meta(&self, skill: &Skill) -> ClearMeta {
         let mut meta = skill.clear_meta;
         for path in &skill.modifiers {
             if let Some(mod_skill) = self.find_skill(path) {
@@ -3875,6 +3880,9 @@ pub struct BuildResult {
     /// M15 clear score against the evaluated target's pack (score 0 on
     /// single-target profiles and for non-multi-target skills).
     pub clear: ClearScore,
+    /// M16 rotation report when the build was evaluated in rotation mode
+    /// (`--rotation`); `None` in static mode.
+    pub rotation: Option<crate::rotation::RotationReport>,
 }
 
 pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
@@ -4036,6 +4044,9 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
         secs(recovery)
     );
     println!("resists_ok: {}", result.resists_ok);
+    if let Some(rot) = &result.rotation {
+        crate::rotation::print_report(rot);
+    }
 }
 
 #[cfg(test)]
@@ -4140,6 +4151,7 @@ mod tests {
             star_stats: Box::leak(Box::new(HashMap::<String, Vec<SparseStat>>::new())),
             affinity: Box::leak(Box::new(HashMap::<String, [(f32, f32); 5]>::new())),
             devotion_names: Box::leak(Box::new(HashMap::<String, String>::new())),
+            procs: Box::leak(Box::new(HashMap::new())),
             sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
@@ -6108,6 +6120,7 @@ mod tests {
             star_stats: &star_stats,
             affinity: &affinity,
             devotion_names: &names,
+            procs: &HashMap::new(),
             sets: &sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),

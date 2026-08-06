@@ -5,8 +5,85 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-06 — M16: rotation scheduler + rotation-aware proc/devotion binding (evaluation-semantics change)
 
+A new rotation engine (`gd_model::rotation`) simulates a player following a
+priority list of the build's active skills and produces the DPS the rotation
+actually achieves. In rotation mode (`--rotation` on `build`, `search`, and
+`bench`, plus a spec `"rotation"` block and the `--rotation-seconds`,
+`--max-actions-per-minute`, `--movement-uptime-loss` flags), **the rotation DPS
+replaces the static per-skill rate DPS in the objective**: `BuildResult::dps`
+is the rotation's sustained DPS on the action stream, `energy_cost_per_sec` is
+the stream's average cost (so the M6 energy verdicts are rotation-aware), and
+`BuildResult.rotation` carries the action log, energy trace, per-skill ledger,
+and the proc binding table. Static mode is untouched (all M4/M5/M7/M9/M15
+numbers unchanged; the M9 bench table reproduces exactly under `--rotation`).
 
+**Scheduler** (deterministic event simulation, never Monte Carlo; all times
+exact, no tick quantization):
+
+- Per skill: post-CDR cooldown from cast initiation, cast/animation time
+  (the M7 `a`, cast-speed scaled; weapon skills use the attack interval,
+  channeled skills occupy the actor for their hold), per-cast reset chance
+  (M7's q, build-wide from `skillCooldownReduction >= 100` passives), charges
+  (`cooldownCharges`/`cooldownChargeRechargeTime` when the data carries them;
+  multi-charge skills chain back to back through the pool), per-use energy
+  cost (local + global mana-cost reduction, charge-skill normalization), and
+  the buff window (`skillActiveDuration` — duration buffs re-press exactly
+  when the window expires).
+- Resets are resolved at expectation: each cast schedules the next at
+  `q·a + (1-q)·max(C, a)`, so a single-skill rotation reproduces the M7
+  isolated rate exactly (verified tick for tick on the fixture). The reported
+  rate is casts/window — the opening sequence is part of the DPS.
+- Priority scan at every event; the actor is a single resource, so skill
+  occupancy (B's long animation pushing A's next cast) is the scheduler's
+  core content. Movement interruption (configurable uptime loss, default 0)
+  interleaves no-cast pauses; `max_actions_per_minute` caps press starts at
+  60/MAPM (milestone A's constraint, derived locally — A is not merged).
+- Energy is the M6 integral model evaluated on the stream (cost charged at
+  the stream's average rate); the dry-out time equals M6's `burst_seconds`
+  verdict exactly (unit-tested on the same BuildResult through
+  `BuildConstraints::evaluate`).
+
+**Rotation-aware proc binding (7C)** — the 7B offline approximation did not
+exist, so binding is defined directly by the stream: every allocated proc
+star (`*_skill.dbr`, parsed from `templateAutoCast` controllers such as
+`cast_@enemyonattack_20%.dbr` into `DevotionDb::procs`) is bound to the
+rotation skill maximizing its expected trigger rate — on-attack per attack,
+on-crit per crit (rate × crit chance, target-dependent), on-any-hit per hit
+(rate × expected targets). With a proc ICD the trigger rate is the renewal
+rate `pλ/(1 + pλc)`; the §8.1 uptime formulas (`1 - e^(-pλd)` refreshable,
+`min(1, d/(c + 1/(pλ)))` cooldown) are evaluated on the stream values. Damage
+procs contribute `trigger_rate × per-trigger damage` through the evaluator's
+own hit pipeline; buff procs report uptime (their payload never folds into
+the sheet). Every binding decision prints its ledger (all candidates and
+their trigger rates). Defensive triggers (on block, on melee hit, health
+thresholds) are reported unbound (M17).
+
+**Ranking/feasible-set impact**: with `--rotation` the objective ranks by
+rotation DPS (filler skills' damage and occupancy losses now count), and the
+M6 energy verdicts are computed from the rotation's cost — a build whose
+static single-skill cost is sustainable can be energy-infeasible once its
+full rotation is counted. Fixture evidence: the honest celestial build
+(Grenado + Ulzuin's Chosen) evaluates statically at 7,312 DPS (reset approx,
+0.5346/s) vs 11,382 rotation DPS over all 12 castable actives (30 s window,
+auto priority; dry-out none); a scripted 2-skill spec (grenado + stunjacks,
+MAPM 40, 10% movement loss) yields 6,954 DPS with a clean 1.5 s press
+cadence. Hand-computed two-skill fixture (A: CD 2.0/cast 0.5/200 per hit; B:
+CD 1.5/cast 0.9/100 per hit; window 12 s): 6 casts each, 150 × crit DPS,
+below the static isolated-rate sum — the occupancy loss is exact. The M9
+bench under `--rotation` reproduces the static table row for row (r1 0.00%,
+r3 2.12%, r8 0.69%, grenado 3.16%, spam 4.53%, aar 3.41% gaps identical).
+
+**Open items**: the shared actives classifier (M5) is extended by the
+scheduler with `Skill_BuffSelfDuration` (pressed duration buffs); the
+classifier itself is untouched so actives counting is unchanged. On-any-hit
+trigger rates use the M15 clear model's expected targets per cast (1 on
+single-target profiles). Pet DPS keeps the M5 model (summon uptime is M17).
+Movement pauses are deterministic fixed-length blocks (the uptime-loss
+fraction is the contract; the block shape is documented). The finite-window
+rate includes the opening sequence (0.25% edge effect on the honest
+fixture's reset interval).
 
 ## 2026-08-05 — M-A: button-burden complexity model (replaces `--actives`)
 
@@ -160,7 +237,6 @@ main-line skill ranks but its trim does not — pre-existing behavior, now
 exactly verified rather than silently equal); ALNS (M13) can consume the
 score cache and the incremental gear hash directly; the full-scale instance's
 60s time-quality curve was not re-measured (short smoke runs only).
-
 
 ## 2026-08-05 — M9: search benchmark harness + exact small-instance solver (measurement baseline)
 

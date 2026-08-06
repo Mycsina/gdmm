@@ -360,7 +360,6 @@ impl<'a> BuildDelta<'a> {
             .iter()
             .all(|&t| sheet.resists[t as usize] >= 80.0);
         let energy_reserved = self.ev.toggle_reserved(&self.build, &base);
-        let active_skills = crate::skills::count_active_skills(&self.build, self.ev.trees);
         self.ev.apply_attack_speed_display(&mut sheet, &self.build);
         let skill = main_skill.and_then(|p| self.ev.find_skill(p));
         targets
@@ -418,6 +417,13 @@ impl<'a> BuildDelta<'a> {
                 } else {
                     Vec::new()
                 };
+                // Mirror the static path's metrics block (M-A): the main
+                // button pair carries this target's rate.
+                let metrics = crate::skills::count_button_metrics(
+                    &self.build,
+                    self.ev.trees,
+                    skill.map(|s| (s, rate.unwrap_or(1.5))),
+                );
                 BuildResult {
                     sheet: sheet.clone(),
                     dps,
@@ -438,9 +444,11 @@ impl<'a> BuildDelta<'a> {
                     reset_chance,
                     cast_time,
                     reset_chain_casts,
-                    active_skills,
+                    active_skills: metrics.legacy_active_count,
+                    metrics,
                     resists_ok,
                     clear: main_skill_clear,
+                    rotation: None,
                 }
             })
             .collect()
@@ -603,6 +611,12 @@ mod tests {
             sub_skill: None,
             name_tag: None,
             clear_meta: crate::clear::ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
         }
     }
 
@@ -650,6 +664,7 @@ mod tests {
             star_stats: Box::leak(Box::new(HashMap::new())),
             affinity: Box::leak(Box::new(HashMap::new())),
             devotion_names: Box::leak(Box::new(HashMap::new())),
+            procs: Box::leak(Box::new(HashMap::new())),
             sets: Box::leak(Box::new(HashMap::new())),
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
