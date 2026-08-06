@@ -5,6 +5,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use gd_data::{arc, arz, tags};
+use gd_model::ablation::{DevotionAblation, MasteryAblation, SkillAblation, SlotAblation};
 
 mod archetypes;
 
@@ -153,6 +154,35 @@ enum Command {
         spec: PathBuf,
         /// Stat field name, e.g. `offensiveFireModifier`.
         stat: String,
+    },
+    /// Milestone B: the first-class ablation report of a build spec — per
+    /// gear slot (DPS/survival delta if the piece is removed, constraints
+    /// repaired, set bonuses enabled, skill bonuses contributed, best
+    /// alternative from the slot's searched candidates), per-skill per-point
+    /// marginals with mastery unlock notes, and per-constellation devotion
+    /// ablation (granted stats, affinity dependency chain, proc binding).
+    /// Every reported delta is verified against a full re-evaluation
+    /// (round-trip honesty); any inconsistency fails the run.
+    Explain {
+        /// Path to a JSON build spec (see --help/README).
+        spec: PathBuf,
+        /// M16: evaluate with the rotation scheduler so the proc bindings
+        /// are stream-derived (the spec's optional `"rotation"` block and
+        /// the flags below override each other exactly like `build`).
+        #[arg(long)]
+        rotation: bool,
+        /// M16: length of the simulated rotation window in seconds
+        /// (default 30).
+        #[arg(long)]
+        rotation_seconds: Option<f64>,
+        /// M16 (milestone A): maximum button presses per minute the
+        /// rotation may execute.
+        #[arg(long)]
+        max_actions_per_minute: Option<f32>,
+        /// M16: fraction of the timeline spent moving instead of casting
+        /// (0..1, default 0).
+        #[arg(long)]
+        movement_uptime_loss: Option<f32>,
     },
     /// Predict per-hit damage and DPS for a skill at each level (no gear).
     Tooltip {
@@ -856,6 +886,24 @@ fn main() -> Result<()> {
             experiments,
         } => ledger(&game_dir, &spec, diff.as_deref(), experiments)?,
         Command::Why { spec, stat } => why_stat(&game_dir, &spec, &stat)?,
+        Command::Explain {
+            spec,
+            rotation,
+            rotation_seconds,
+            max_actions_per_minute,
+            movement_uptime_loss,
+        } => {
+            let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&spec)?)
+                .with_context(|| format!("bad build spec {}", spec.display()))?;
+            let rot = rotation_config(
+                rotation,
+                Some(&raw),
+                rotation_seconds,
+                max_actions_per_minute,
+                movement_uptime_loss,
+            )?;
+            explain(&game_dir, &spec, rot.as_ref())?;
+        }
         Command::Rerank { spec, roll_mode } => {
             evaluate_spec_file(&game_dir, &spec, parse_roll_mode(Some(&roll_mode))?, None)?
         }
@@ -1999,10 +2047,17 @@ fn search(
         outcome.elapsed.as_secs_f64(),
         outcome.evals
     );
-    for (rank, ((f, build, result), ensemble)) in outcome
+    if let Some(path) = save {
+        println!(
+            "per-slot ablation report for the saved build: gdmm explain {}",
+            path.display()
+        );
+    }
+    for (rank, (((f, build, result), ensemble), slot_ups)) in outcome
         .builds
         .iter()
         .zip(outcome.ensemble_scores.iter())
+        .zip(outcome.slot_runner_ups.iter())
         .take(top)
         .enumerate()
     {
@@ -2175,6 +2230,56 @@ fn search(
             secs(energy.recovery_seconds),
             engine.cfg.constraints.recovery_floor * 100.0,
         );
+        // Milestone B: the retained per-slot runner-ups of the gear pass
+        // that produced this build (best candidate, gap vs the chosen item).
+        if !slot_ups.is_empty() {
+            println!("== per-slot runner-ups (final gear pass) ==");
+            for ups in slot_ups {
+                let chosen_label = match &ups.chosen {
+                    Some(c) => {
+                        let name = items
+                            .items
+                            .get(c.item_id as usize)
+                            .map(|i| i.name.as_str())
+                            .unwrap_or("?");
+                        let score = score_label(c.rank);
+                        format!("{name} (score {score})")
+                    }
+                    None => "(chosen outside this scan — set repair)".to_string(),
+                };
+                let alts: Vec<String> = ups
+                    .runner_ups
+                    .iter()
+                    .filter(|r| ups.chosen.as_ref().map(|c| c.item_id) != Some(r.item_id))
+                    .take(3)
+                    .map(|r| {
+                        let name = items
+                            .items
+                            .get(r.item_id as usize)
+                            .map(|i| i.name.as_str())
+                            .unwrap_or("?");
+                        let gap = match (&ups.chosen, r.rank.0) {
+                            (Some(c), 1) if c.rank.0 == 1 => format!(
+                                "{:+.2}%",
+                                (r.rank.1 - c.rank.1) / c.rank.1.max(1.0) * 100.0
+                            ),
+                            _ => format!("score {}", score_label(r.rank)),
+                        };
+                        format!("{name} ({gap})")
+                    })
+                    .collect();
+                println!(
+                    "  {:<10} chosen: {}  runner-ups: {}",
+                    ups.slot.name(),
+                    chosen_label,
+                    if alts.is_empty() {
+                        "none".to_string()
+                    } else {
+                        alts.join(", ")
+                    }
+                );
+            }
+        }
     }
     if let Some(path) = save
         && let Some((_, build, _)) = outcome.builds.first()
@@ -2238,6 +2343,10 @@ fn search(
         });
         std::fs::write(path, serde_json::to_string_pretty(&spec)?)?;
         println!("saved spec to {}", path.display());
+        println!(
+            "per-slot ablation report for this build: gdmm explain {}",
+            path.display()
+        );
     }
     Ok(())
 }
@@ -4098,6 +4207,369 @@ fn why_stat(game_dir: &std::path::Path, spec_path: &std::path::Path, stat: &str)
     Ok(())
 }
 
+/// Milestone B: `gdmm explain <spec>` — the three-section ablation report of
+/// a fixed build spec. The report's numbers come from the M12 exact
+/// incremental path; the round-trip honesty check re-evaluates every state
+/// through the full fold and fails the command on any disagreement.
+fn explain(
+    game_dir: &std::path::Path,
+    spec_path: &std::path::Path,
+    rotation: Option<&gd_model::rotation::RotationConfig>,
+) -> Result<()> {
+    use gd_model::search::{Objective, SearchConfig, SearchEngine};
+
+    let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
+        .with_context(|| format!("bad build spec {}", spec_path.display()))?;
+    let LoadedModel {
+        store,
+        mut vocab,
+        mut trees,
+        items,
+        devotions,
+    } = load_model(game_dir)?;
+    let (build, spec_main, target, char_cfg) =
+        parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
+    let main_skill = gd_model::ablation::resolve_main_skill(&build, spec_main.as_deref());
+    let mut ev = new_evaluator(&trees, &items, &vocab, &devotions);
+    // The engine provides the slot candidate pools (the search's own
+    // prefiltered pools), the search's feasibility-first rank, and the
+    // default constraint surface for the "constraints repaired" analysis.
+    let mut cfg = SearchConfig {
+        classes: build.classes,
+        main_skill: main_skill.clone(),
+        objective: Objective::Dps,
+        enemy_resist: target.resists,
+        enemy_da: target.da,
+        enemy_armor: target.armor,
+        enemy_absorption: target.absorption,
+        enemy_freeze_eligible: target.freeze_eligible,
+        timeout: std::time::Duration::from_secs(1),
+        ..Default::default()
+    };
+    cfg.constraints.difficulty = gd_model::quality::Difficulty::Ascendant;
+    ev.build_index();
+    let engine = SearchEngine::new(ev, cfg);
+    let report = gd_model::ablation::build_report(&gd_model::ablation::AblationContext {
+        engine: &engine,
+        build: &build,
+        main_skill: main_skill.as_deref(),
+        target: &target,
+        cfg: &char_cfg,
+        rotation,
+    });
+    let main_name = main_skill
+        .as_deref()
+        .and_then(|p| trees.iter().flat_map(|t| &t.skills).find(|s| s.path == *p))
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| main_skill.clone().unwrap_or_else(|| "(none)".to_string()));
+    let render = render_explain(&engine.ev, &report, &main_name);
+    print!("{render}");
+    if report.honesty_violations.is_empty() {
+        println!(
+            "round-trip honesty: {} states verified against a full re-evaluation — all consistent",
+            report.verified_states
+        );
+        if main_skill.is_none() {
+            eprintln!(
+                "note: the spec has no main_skill; the report used the most-points allocated skill"
+            );
+        }
+        Ok(())
+    } else {
+        bail!(
+            "round-trip honesty FAILED ({} of {} states disagree with a full re-evaluation; \
+             this is an evaluator bug, not a report issue):\n  {}",
+            report.honesty_violations.len(),
+            report.verified_states,
+            report.honesty_violations.join("\n  ")
+        );
+    }
+}
+
+fn pct(x: f32) -> String {
+    format!("{x:+.1}%", x = x * 100.0)
+}
+
+/// The score label of a retained runner-up rank key: the objective value for
+/// feasible builds, the feasibility deficit otherwise.
+fn score_label(rank: gd_model::search::RankKey) -> String {
+    if rank.0 == 1 {
+        format!("{:.0}", rank.1)
+    } else {
+        format!("infeasible ({} violations)", -rank.1 as i32)
+    }
+}
+
+/// Render the three ablation sections plus the honesty summary.
+fn render_explain(
+    ev: &gd_model::build::Evaluator,
+    report: &gd_model::ablation::AblationReport,
+    main_name: &str,
+) -> String {
+    let mut out = String::new();
+    let base = &report.base;
+    let base_dps = base.dps;
+    let base_survival = report.base_survival;
+    out.push_str(&format!(
+        "== ablation report ==\nmain skill: {main_name}  dps {base_dps:.0}  survival {base_survival:.3}  objective {}\n",
+        report.objective_label
+    ));
+    out.push_str(&format!(
+        "  life {:.0}  da {:.0}  armor {:.0}  absorption {:.1}%  resists {:?}\n",
+        base.sheet.life, base.sheet.da, base.sheet.armor, base.sheet.absorption, base.sheet.resists
+    ));
+    if let Some(rot) = &base.rotation {
+        out.push_str(&format!(
+            "  rotation mode: window {:.1}s, rotation dps {:.0}, proc bindings stream-derived\n",
+            rot.window, rot.per_target_dps[0]
+        ));
+    }
+
+    // Section 1: per-item ablation.
+    out.push_str("\n== per-item ablation ==\n");
+    if report.items.is_empty() {
+        out.push_str("  (no equipped gear)\n");
+    }
+    for slot in &report.items {
+        render_slot_ablation(ev, slot, base_dps, base_survival, &mut out);
+    }
+
+    // Section 2: per-skill marginals + mastery unlock notes.
+    out.push_str("\n== per-skill marginal report ==\n");
+    for skill in &report.skills {
+        render_skill_ablation(skill, base_survival, &mut out);
+    }
+    for mastery in &report.masteries {
+        render_mastery_ablation(mastery, base_survival, &mut out);
+    }
+
+    // Section 3: devotion ablation.
+    out.push_str("\n== devotion ablation ==\n");
+    if report.devotions.is_empty() {
+        out.push_str("  (no devotions)\n");
+    }
+    for devo in &report.devotions {
+        render_devotion_ablation(devo, base_dps, base_survival, &mut out);
+    }
+    out
+}
+
+fn render_slot_ablation(
+    _ev: &gd_model::build::Evaluator,
+    slot: &SlotAblation,
+    base_dps: f32,
+    base_survival: f32,
+    out: &mut String,
+) {
+    out.push_str(&format!(
+        "--- {}  {} ({}) ---\n",
+        slot.slot.name(),
+        slot.item_name,
+        slot.item_path
+    ));
+    let w = &slot.whole;
+    out.push_str(&format!(
+        "  removing the item:   dps {:.0} -> {:.0} ({})  survival {}\n",
+        base_dps,
+        w.removed_dps,
+        pct(-w.dps_frac),
+        pct(-w.survival_delta / base_survival.max(1.0))
+    ));
+    for p in &slot.pieces {
+        out.push_str(&format!(
+            "  removing the {:<10} dps {:.0} -> {:.0} ({})  survival {}\n",
+            p.label,
+            base_dps,
+            p.removed_dps,
+            pct(-p.dps_frac),
+            pct(-p.survival_delta / base_survival.max(1.0))
+        ));
+    }
+    if !slot.set_bonuses.is_empty() {
+        out.push_str("  set bonuses:\n");
+        for s in &slot.set_bonuses {
+            out.push_str(&format!(
+                "    {} ({} pieces, {}-piece tier{}) — removing this piece: {}\n",
+                s.set_name,
+                s.piece_count,
+                s.tier + 1,
+                if s.has_tier_bonus { " active" } else { "" },
+                if s.broken_by_removal {
+                    " breaks the tier"
+                } else {
+                    " does not break the tier"
+                }
+            ));
+        }
+    }
+    if !slot.skill_bonuses.is_empty() {
+        out.push_str("  skill bonuses:\n");
+        for b in &slot.skill_bonuses {
+            out.push_str(&format!(
+                "    {} +{} (via {})\n",
+                b.skill_name, b.levels, b.via
+            ));
+        }
+    }
+    if !slot.skill_modifiers.is_empty() {
+        out.push_str("  skill modifiers:\n");
+        for m in &slot.skill_modifiers {
+            out.push_str(&format!("    {} (via {})\n", m.modified_name, m.via));
+        }
+    }
+    if !slot.constraints_repaired.is_empty() {
+        out.push_str("  constraints this item repairs:\n");
+        for c in &slot.constraints_repaired {
+            out.push_str(&format!("    {c}\n"));
+        }
+    }
+    let a = &slot.best_alternative;
+    if a.item_name.is_empty() {
+        out.push_str("  best alternative: none in the searched candidate pool\n");
+    } else {
+        out.push_str(&format!(
+            "  best alternative: {} ({})  score {:.0} vs chosen {:.0} ({}){}{}\n",
+            a.item_name,
+            a.item_path,
+            a.score,
+            a.chosen_score,
+            pct(-a.score_frac),
+            if a.chosen_in_pool {
+                ""
+            } else {
+                "  (the equipped item is not in the scanned pool)"
+            },
+            if a.honesty_ok {
+                ""
+            } else {
+                "  [honesty FAILED]"
+            }
+        ));
+    }
+}
+
+fn render_skill_ablation(skill: &SkillAblation, base_survival: f32, out: &mut String) {
+    out.push_str(&format!(
+        "--- {} ({} pts + {} gear = {} effective) ---\n",
+        skill.name, skill.hard_points, skill.gear_bonus, skill.effective_level
+    ));
+    for st in &skill.steps {
+        out.push_str(&format!(
+            "  {} -> {}: {:.1}% dps{}  survival {}{}\n",
+            st.from,
+            st.to,
+            st.dps_frac * 100.0,
+            match st.dps_delta {
+                d if d >= 0.0 => format!(" (+{d:.0})"),
+                d => format!(" ({d:.0})"),
+            },
+            pct(st.survival_delta / base_survival.max(1.0)),
+            if st.breakpoint { "  [breakpoint]" } else { "" }
+        ));
+    }
+}
+
+fn render_mastery_ablation(mastery: &MasteryAblation, base_survival: f32, out: &mut String) {
+    out.push_str(&format!(
+        "--- {} mastery ({} pts) ---\n",
+        mastery.class_name, mastery.points
+    ));
+    for st in &mastery.steps {
+        let unlock = if st.unlocks.is_empty() {
+            String::new()
+        } else {
+            format!("  unlocks {} —", st.unlocks.join(", "))
+        };
+        out.push_str(&format!(
+            "  {} -> {}:{} net {:.1}% dps{}  survival {}\n",
+            st.from,
+            st.to,
+            unlock,
+            st.dps_frac * 100.0,
+            match st.dps_delta {
+                d if d >= 0.0 => format!(" (+{d:.0})"),
+                d => format!(" ({d:.0})"),
+            },
+            pct(st.survival_delta / base_survival.max(1.0))
+        ));
+    }
+}
+
+fn render_devotion_ablation(
+    devo: &DevotionAblation,
+    base_dps: f32,
+    base_survival: f32,
+    out: &mut String,
+) {
+    out.push_str(&format!("--- {} ({} pts) ---\n", devo.name, devo.points));
+    if !devo.stats.is_empty() {
+        out.push_str("  grants:");
+        for (name, v) in devo.stats.iter().take(6) {
+            out.push_str(&format!(" {name} {v:.1}"));
+        }
+        if devo.stats.len() > 6 {
+            out.push_str(&format!(" (+{} more)", devo.stats.len() - 6));
+        }
+        out.push('\n');
+    }
+    if !devo.given_affinity.is_empty() {
+        out.push_str(&format!(
+            "  gives affinity: {}\n",
+            devo.given_affinity
+                .iter()
+                .map(|(n, v)| format!("{n} {v:.1}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if !devo.required_affinity.is_empty() {
+        out.push_str(&format!(
+            "  requires affinity: {}\n",
+            devo.required_affinity
+                .iter()
+                .map(|(n, v)| format!("{n} {v:.1}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if devo.removable {
+        out.push_str("  dependency chain: removable without breaking the layout (a temporary feeder or fully independent)\n");
+    } else {
+        out.push_str("  dependency chain: NOT removable — supports:\n");
+        for (c, color, req, pool) in &devo.dependents {
+            out.push_str(&format!(
+                "    {c} ({color} requirement {req}, pool without this constellation {pool})\n"
+            ));
+        }
+    }
+    if let Some(p) = &devo.proc {
+        out.push_str(&format!(
+            "  proc {} ({}): {}% per trigger, ICD {:.1}s{}  bound to {}  expected {:.3}/s, uptime {:.1}%{}\n",
+            p.star,
+            p.trigger,
+            p.chance,
+            p.icd,
+            if p.duration > 0.0 {
+                format!(", window {:.1}s", p.duration)
+            } else {
+                String::new()
+            },
+            p.bound_to.as_deref().unwrap_or("(none — defensive trigger)"),
+            p.trigger_rate,
+            p.uptime * 100.0,
+            if p.stream_derived { "  (stream-derived)" } else { "" }
+        ));
+        out.push_str(&format!("    rationale: {}\n", p.rationale));
+    }
+    out.push_str(&format!(
+        "  removing the constellation: dps {:.0} -> {:.0} ({})  survival {}\n",
+        base_dps,
+        devo.removed_dps,
+        pct(-devo.dps_frac),
+        pct(-devo.survival_delta / base_survival.max(1.0))
+    ));
+}
+
 /// Import a Grim Dawn character save (`player.gdc`) into a build spec with
 /// the per-item roll seeds attached. The save stores record paths and the
 /// roll seeds, not the rolled values; seeds ride along so the M20 seed
@@ -4936,7 +5408,7 @@ mod tests {
             &constraints,
             gd_model::search::Objective::Dps,
             gd_model::search::Baseline::default(),
-            target.clone(),
+            target,
             Some(main_skill.as_str()),
             100,
             gd_model::charsheet::skill_points_total(100),

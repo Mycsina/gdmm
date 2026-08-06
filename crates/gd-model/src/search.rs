@@ -196,6 +196,10 @@ pub struct SearchEngine<'a> {
     /// (only whole-build `EvalOutcome`s carry a hash). Shared by the rayon
     /// workers, hence the mutex.
     constraint_cache: std::sync::Mutex<HashMap<u64, ConstraintReport>>,
+    /// Milestone B: the per-slot runner-ups of the most recent gear pass,
+    /// captured per reported build by `run` (purely additive bookkeeping —
+    /// the beam's decisions never read this field).
+    runner_ups: Vec<SlotRunnerUps>,
 }
 
 /// Approximate per-point weight of a vocab-named stat in the cheap gear
@@ -278,6 +282,35 @@ pub struct Pools {
     pub components: [Vec<u32>; 14],
 }
 
+/// How many rejected candidates per slot a gear pass retains for the
+/// per-slot runner-up table (milestone B). Pure bookkeeping: retention reads
+/// the already-computed scan scores and never influences beam decisions, so
+/// search results are unchanged (only extra memory).
+pub const RUNNER_UP_CAP: usize = 8;
+
+/// One retained candidate of a gear-slot scan: the item id and the rank key
+/// it scored in that scan (the objective value for feasible builds; the
+/// feasibility deficit tuple for infeasible ones).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RunnerUp {
+    /// Index into `ItemDb::items` (`u32::MAX` never appears: the
+    /// two-handed offhand-empty sentinel is not a candidate item).
+    pub item_id: u32,
+    pub rank: RankKey,
+}
+
+/// The retained per-slot runner-ups of one gear pass (milestone B).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlotRunnerUps {
+    pub slot: Slot,
+    /// The pass-final build's item for this slot when the scan saw it
+    /// (`None` when the slot came out empty or a later repair swapped in an
+    /// item the scan never evaluated).
+    pub chosen: Option<RunnerUp>,
+    /// The top rejected candidates of the slot's scan, best rank first.
+    pub runner_ups: Vec<RunnerUp>,
+}
+
 pub struct SearchOutcome {
     pub builds: Vec<(f32, Build, BuildResult)>,
     /// Per-build ensemble scores (aligned with `builds`; `None` when no
@@ -296,6 +329,9 @@ pub struct SearchOutcome {
     /// M12 per-tier cache counters (requests/hits per fold/score/ledger
     /// cache, plus evictions) for the benchmark report.
     pub cache_stats: crate::cache::CacheStats,
+    /// Milestone B: per-build per-slot runner-up tables (aligned with
+    /// `builds`), retained from the gear pass that produced each build.
+    pub slot_runner_ups: Vec<Vec<SlotRunnerUps>>,
 }
 
 /// One evaluated build: the primary-target result (constraints, sheet, and
@@ -388,11 +424,25 @@ type ScoredBeamState = (
     Arc<HashMap<String, u8>>,
 );
 
+/// One gear-scan task's output: the materialized beam states plus the
+/// retained top scored candidates (milestone B).
+type PrefixScanResult = (Vec<BeamState>, Vec<(RankKey, u32)>);
+
+/// A reported-build entry of the run's top list: rank, build, result,
+/// ensemble scores, and the gear pass's per-slot runner-up retention.
+type RankedBuild = (
+    RankKey,
+    Build,
+    BuildResult,
+    Option<crate::ensemble::EnsembleScores>,
+    Vec<SlotRunnerUps>,
+);
+
 /// Feasibility is lexicographically dominant. For infeasible builds the next
 /// keys minimize violation count and normalized deficit; for feasible builds
 /// they maximize the configured objective and use defensive margin only as a
 /// deterministic tie-breaker.
-pub(crate) type RankKey = (u8, f32, f32, f32);
+pub type RankKey = (u8, f32, f32, f32);
 
 impl<'a> SearchEngine<'a> {
     pub fn new(ev: Evaluator<'a>, cfg: SearchConfig) -> Self {
@@ -479,6 +529,7 @@ impl<'a> SearchEngine<'a> {
             devotion_hash,
             devotion_stats,
             constraint_cache: Default::default(),
+            runner_ups: Vec::new(),
         }
     }
 
@@ -584,7 +635,7 @@ impl<'a> SearchEngine<'a> {
     }
 
     /// Raw objective value (unconstrained).
-    fn objective(&self, out: &EvalOutcome) -> f32 {
+    pub(crate) fn objective(&self, out: &EvalOutcome) -> f32 {
         match &self.cfg.objective {
             Objective::Dps => out.result.dps,
             Objective::Balanced {
@@ -673,7 +724,7 @@ impl<'a> SearchEngine<'a> {
         report
     }
 
-    fn rank(&self, out: &EvalOutcome) -> RankKey {
+    pub(crate) fn rank(&self, out: &EvalOutcome) -> RankKey {
         let report = self.constraint_report(out);
         if report.feasible {
             (
@@ -715,12 +766,7 @@ impl<'a> SearchEngine<'a> {
         let top_n = self.cfg.top_n.max(1);
         // Distinct top builds across restarts, kept sorted by the full rank
         // tuple (capped flag first, then fitness) and trimmed to top_n.
-        let mut top: Vec<(
-            RankKey,
-            Build,
-            BuildResult,
-            Option<crate::ensemble::EnsembleScores>,
-        )> = Vec::new();
+        let mut top: Vec<RankedBuild> = Vec::new();
 
         let mut restart = 0u32;
         let debug = crate::build::dbg_enabled();
@@ -827,8 +873,12 @@ impl<'a> SearchEngine<'a> {
                     restart += 1;
                     continue;
                 }
-                if !top.iter().any(|(_, b, _, _)| builds_equal(b, &build)) {
-                    top.push((r, build, out.result, out.ensemble));
+                if !top.iter().any(|(_, b, _, _, _)| builds_equal(b, &build)) {
+                    // The build's gear is the last executed gear pass's
+                    // output; its per-slot runner-up table is that same
+                    // pass's retention.
+                    let runner_ups = self.runner_ups.clone();
+                    top.push((r, build, out.result, out.ensemble, runner_ups));
                     top.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
                     top.truncate(top_n);
                 }
@@ -837,15 +887,17 @@ impl<'a> SearchEngine<'a> {
         }
 
         let mut ensemble_scores = Vec::new();
+        let mut slot_runner_ups: Vec<Vec<SlotRunnerUps>> = Vec::new();
         let builds: Vec<(f32, Build, BuildResult)> = top
             .into_iter()
-            .map(|(_, b, res, ensemble)| {
+            .map(|(_, b, res, ensemble, runner_ups)| {
                 let out = EvalOutcome {
                     result: res,
                     ensemble: ensemble.clone(),
                     hash: Some(self.ev.build_hash(&b)),
                 };
                 ensemble_scores.push(ensemble);
+                slot_runner_ups.push(runner_ups);
                 (self.objective(&out), b, out.result)
             })
             .collect();
@@ -858,6 +910,7 @@ impl<'a> SearchEngine<'a> {
             feasible_restarts,
             cache_hits: self.ev.cache.stats().total_hits(),
             cache_stats: self.ev.cache.stats(),
+            slot_runner_ups,
         }
     }
 
@@ -1016,6 +1069,13 @@ impl<'a> SearchEngine<'a> {
         // whole per-slot scan stops together instead of only the prefix that
         // tripped it. Leaving it unset keeps the scan fully deterministic.
         let stop = std::sync::atomic::AtomicBool::new(false);
+        // Milestone B: this pass's per-slot runner-up retention. Cleared per
+        // pass so a deadline-interrupted pass never leaves stale entries.
+        self.runner_ups.clear();
+        // Per-slot best ranks, keyed by candidate item id, gathered during
+        // the slot scans; `chosen` is resolved against the pass-final build
+        // after the beam completes.
+        let mut retained: Vec<(Slot, HashMap<u32, RankKey>)> = Vec::new();
         let cfg = self.char_config(build);
         // Base dense stats without any gear.
         let mut base0 = vec![0.0; self.ev.vocab.len()];
@@ -1094,7 +1154,7 @@ impl<'a> SearchEngine<'a> {
             let ev = &self.ev;
             let beam_cfg = self.cfg.beam_width;
             let slot_start = Instant::now();
-            let scored_prefixes: Vec<Vec<BeamState>> = beam
+            let scored_prefixes: Vec<PrefixScanResult> = beam
                 .par_iter()
                 .enumerate()
                 .map(|(task_idx, (b, base, counts, folded, ext))| {
@@ -1234,7 +1294,13 @@ impl<'a> SearchEngine<'a> {
                     // get their own Build/state copies (the prefix build plus
                     // this item's gear slot and slot stats). The two-handed
                     // offhand-empty case is the `u32::MAX` sentinel.
-                    scored
+                    let retained: Vec<(RankKey, u32)> = scored
+                        .iter()
+                        .take(RUNNER_UP_CAP)
+                        .filter(|(_, item_id, _, _)| *item_id != u32::MAX)
+                        .map(|(rank, item_id, _, _)| (*rank, *item_id))
+                        .collect();
+                    let states: Vec<BeamState> = scored
                         .into_iter()
                         .take(beam_cfg)
                         .map(|(_, item_id, counts_c, folded_c)| {
@@ -1248,10 +1314,33 @@ impl<'a> SearchEngine<'a> {
                             ev.fold_slot_stats(&mut base_c, &item.stats, *slot, item.jitter);
                             (cand, base_c, counts_c, folded_c, ext.clone())
                         })
-                        .collect()
+                        .collect();
+                    (states, retained)
                 })
                 .collect();
-            for states in scored_prefixes {
+            // Milestone B retention: merge the per-prefix top candidates
+            // into a per-slot best-rank map (best rank per item id across
+            // every prefix). Pure bookkeeping over the scan's own scores —
+            // the beam's decisions above do not read it. A scan the deadline
+            // stopped mid-way is skipped entirely.
+            if !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                let mut best: HashMap<u32, RankKey> = HashMap::new();
+                for (_, retained) in &scored_prefixes {
+                    for &(rank, item_id) in retained {
+                        match best.get(&item_id) {
+                            None => {
+                                best.insert(item_id, rank);
+                            }
+                            Some(cur) if rank.0 > cur.0 => {
+                                best.insert(item_id, rank);
+                            }
+                            Some(_) => {}
+                        }
+                    }
+                }
+                retained.push((*slot, best));
+            }
+            for (states, _) in scored_prefixes {
                 next.extend(states);
             }
             // Trim the beam to width. Each surviving prefix is re-scored with
@@ -1289,6 +1378,38 @@ impl<'a> SearchEngine<'a> {
         if let Some((b, _, _, _, _)) = beam.first() {
             *build = b.clone();
         }
+        // Milestone B: commit the retained runner-ups with each slot's
+        // chosen item resolved against the pass-final build (the item the
+        // beam ended with; `None` when the slot is empty or a later repair
+        // swapped in an item this scan never evaluated).
+        let mut slot_ups: Vec<SlotRunnerUps> = Vec::with_capacity(retained.len());
+        for (slot, best) in retained {
+            let mut runner_ups: Vec<RunnerUp> = best
+                .into_iter()
+                .map(|(item_id, rank)| RunnerUp { item_id, rank })
+                .collect();
+            runner_ups.sort_by(|a, b| {
+                b.rank
+                    .partial_cmp(&a.rank)
+                    .unwrap()
+                    .then(a.item_id.cmp(&b.item_id))
+            });
+            runner_ups.truncate(RUNNER_UP_CAP);
+            let chosen = build
+                .gear
+                .items
+                .get(&slot)
+                .and_then(|p| self.ev.items.by_path.get(p))
+                .and_then(|&id| runner_ups.iter().find(|r| r.item_id == id))
+                .copied();
+            slot_ups.push(SlotRunnerUps {
+                slot,
+                chosen,
+                runner_ups,
+            });
+        }
+        slot_ups.sort_by_key(|s| s.slot as u8);
+        self.runner_ups = slot_ups;
         *evals += eval_count.load(std::sync::atomic::Ordering::Relaxed);
         // Per-slot augment/component optimization: independent given gear, so
         // the 13 slots scan in parallel (the full-eval addon scan used to be
@@ -2365,7 +2486,7 @@ impl<'a> SearchEngine<'a> {
 /// cheap weighted stat sum (K = 8x beam), plus every item that can matter
 /// for reasons the approximation cannot see: set members (weak pieces can
 /// complete a set), conversions, and main-skill tree bonuses.
-fn slot_candidates(engine: &SearchEngine, items: &ItemDb, pool: &[u32]) -> Vec<u32> {
+pub(crate) fn slot_candidates(engine: &SearchEngine, items: &ItemDb, pool: &[u32]) -> Vec<u32> {
     let k = (engine.cfg.beam_width * 8).max(64);
     let mut scored: Vec<(f32, u32)> = Vec::with_capacity(pool.len());
     let mut exempt: Vec<u32> = Vec::new();
@@ -2559,7 +2680,7 @@ fn addon_candidates<'a>(
 }
 
 /// Data-backed loadout legality, including exact-tier dual-wield grants.
-fn loadout_legal(items: &ItemDb, gear: &HashMap<Slot, String>) -> bool {
+pub(crate) fn loadout_legal(items: &ItemDb, gear: &HashMap<Slot, String>) -> bool {
     items::loadout_legal(items, gear)
 }
 
@@ -2589,7 +2710,7 @@ pub(crate) fn item_requirements_met(
 /// current piece count means a piece that reaches a higher tier *replaces*
 /// the lower tier rather than accumulating it, matching the full evaluator's
 /// `fold_sets`. Sets are iterated in sorted order for determinism.
-fn fold_set_tiers(
+pub(crate) fn fold_set_tiers(
     base: &mut [f32],
     counts: &HashMap<String, u32>,
     sets: &HashMap<String, SetRecord>,
@@ -4830,6 +4951,92 @@ mod tests {
     /// builds rank differently by their estimated presses per minute, and
     /// both stay feasible; with the constraint set, the high-APM build
     /// becomes infeasible.
+    /// Milestone B: the per-slot runner-up retention is aligned with each
+    /// reported build (the retained chosen item is the build's actual item)
+    /// and deterministic across identical runs. Retention is additive
+    /// bookkeeping over the scan's own scores; the M9 bench run pins that
+    /// the search results themselves are unchanged.
+    #[test]
+    fn runner_up_retention_aligns_with_the_reported_builds() {
+        let mut vocab = StatVocab::new();
+        let flat_min = vocab.intern("offensivePhysicalMin");
+        let flat_max = vocab.intern("offensivePhysicalMax");
+        let fire = vocab.intern("offensiveFireModifier");
+        let tree = ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main_skill(&mut vocab)],
+        };
+        let trees = [tree];
+        // Two slots x four candidates each: head items with % fire damage,
+        // feet items with flat damage. All feasible under noop constraints.
+        let mut items: Vec<Item> = Vec::new();
+        for i in 0..4 {
+            let mut it = gear_item(&format!("head-{i}"), Slot::Head, false);
+            it.stats = vec![(fire, 10.0 + i as f32 * 5.0)];
+            items.push(it);
+            let mut ft = gear_item(&format!("feet-{i}"), Slot::Feet, false);
+            ft.stats = vec![
+                (flat_min, 100.0 + i as f32 * 25.0),
+                (flat_max, 100.0 + i as f32 * 25.0),
+            ];
+            items.push(ft);
+        }
+        let db = db_with(items, HashMap::new());
+        let run = |seed: u64| {
+            let sets: HashMap<String, SetRecord> = HashMap::new();
+            let mut engine = SearchEngine::new(
+                evaluator(&trees, &vocab, &sets, &db),
+                SearchConfig {
+                    classes: [0, 0],
+                    main_skill: Some("main".to_string()),
+                    constraints: noop_constraints(),
+                    timeout: std::time::Duration::from_millis(1500),
+                    top_n: 1,
+                    seed,
+                    ..Default::default()
+                },
+            );
+            engine.run(&db)
+        };
+        let a = run(7);
+        let b = run(7);
+        assert_eq!(a.builds.len(), b.builds.len());
+        assert_eq!(
+            a.slot_runner_ups.len(),
+            a.builds.len(),
+            "aligned with builds"
+        );
+        assert_eq!(
+            a.slot_runner_ups, b.slot_runner_ups,
+            "retention is deterministic across identical runs"
+        );
+        for (build, ups) in a.builds.iter().zip(a.slot_runner_ups.iter()) {
+            for table in ups {
+                // Every non-empty scan's chosen item is the build's item.
+                if let Some(chosen) = &table.chosen {
+                    let item = &db.items[chosen.item_id as usize];
+                    assert_eq!(
+                        build.1.gear.items.get(&table.slot),
+                        Some(&item.path),
+                        "slot {} chosen item is the build's item",
+                        table.slot.name()
+                    );
+                }
+                // Sorted best-first, no duplicates, within the cap.
+                for w in table.runner_ups.windows(2) {
+                    assert!(w[0].rank.0 >= w[1].rank.0);
+                }
+                let ids: Vec<u32> = table.runner_ups.iter().map(|r| r.item_id).collect();
+                let mut uniq = ids.clone();
+                uniq.dedup();
+                assert_eq!(ids.len(), uniq.len(), "no duplicate runner-ups");
+                assert!(table.runner_ups.len() <= RUNNER_UP_CAP);
+            }
+        }
+    }
+
     #[test]
     fn soft_apm_term_moves_rankings_without_changing_feasibility() {
         let mut vocab = StatVocab::new();

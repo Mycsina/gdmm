@@ -1,0 +1,1936 @@
+//! Milestone B: first-class ablation reports.
+//!
+//! `build_report` answers the three explainability questions for a fixed
+//! build spec:
+//!
+//! 1. **Per-item ablation** — for every equipped slot: the DPS and survival
+//!    change of removing the piece (and each of its affixes/components/
+//!    augments individually), the constraints the piece repairs, the set
+//!    bonuses it enables, the skill bonuses/modifiers it contributes, and the
+//!    best alternative from the slot's searched candidate pool with the
+//!    score difference vs the equipped item.
+//! 2. **Per-skill marginals** — every allocated skill's per-point DPS
+//!    marginal (with breakpoints where the per-level stat delta changes
+//!    shape) and the mastery-bar steps that unlock allocated nodes.
+//! 3. **Devotion ablation** — per constellation: granted stats, the affinity
+//!    dependency chain (which dependents would break if it were removed,
+//!    i.e. whether it is a temporary feeder), and the proc binding with its
+//!    expected trigger rate (stream-derived under rotation).
+//!
+//! **Round-trip honesty** (the milestone's real deliverable): every delta is
+//! computed through the M12 exact incremental path (`BuildDelta`) and every
+//! modified build whose numbers the report prints is ALSO evaluated through
+//! the full fold (`Evaluator::evaluate_target`). The two paths must agree
+//! within f32 tolerance on every state; a disagreement is an evaluator bug
+//! and is reported as an honesty violation, never papered over. The M5
+//! fixture sweep runs this per slot/skill/constellation and fails on any
+//! line.
+
+use std::collections::HashMap;
+
+use crate::build::{Build, BuildResult, Evaluator};
+use crate::charsheet::CharConfig;
+use crate::damage::{N_TYPES, TargetProfile};
+use crate::delta::BuildDelta;
+use crate::devotions::{AFFINITY_NAMES, DevotionRules, DevotionViolation};
+use crate::items::{SLOTS, Slot, slot_index};
+use crate::quality::BuildConstraints;
+use crate::rotation::RotationConfig;
+use crate::search::{EvalOutcome, RankKey, SearchEngine};
+use crate::vocab::SparseStat;
+
+/// Tolerance convention for the honesty check, matching the M12 metamorphic
+/// test: relative 1e-3 plus a small absolute floor.
+pub fn close(a: f32, b: f32) -> bool {
+    let tol = 1e-3 * a.abs().max(b.abs()).max(1.0) + 1e-2;
+    (a - b).abs() <= tol
+}
+
+/// The survival scalar: geometric mean of life, DA, and effective armor
+/// (armor x absorption), the same monotonic structure as the search's
+/// survival ratio without a baseline.
+pub fn survival_scalar(r: &BuildResult) -> f32 {
+    let armor_eff = r.sheet.armor * (r.sheet.absorption / 100.0);
+    (r.sheet.life * r.sheet.da * armor_eff).cbrt()
+}
+
+/// One evaluated ablation state: the result plus the honesty verdict against
+/// the full fold.
+pub struct VerifiedEval {
+    pub result: BuildResult,
+    /// True when the incremental evaluation agrees with the full path.
+    pub honest: bool,
+    /// The first disagreeing field when not honest.
+    pub violation: Option<String>,
+}
+
+/// Evaluate a build through the exact incremental path (`BuildDelta`) and
+/// verify it against the full fold. `delta` is the incremental state of the
+/// build to evaluate; the full path re-folds the same build from scratch.
+pub fn evaluate_verified(
+    ev: &Evaluator,
+    delta: &mut BuildDelta,
+    main_skill: Option<&str>,
+    target: &TargetProfile,
+) -> VerifiedEval {
+    let inc = delta.evaluate_target(main_skill, target);
+    let build = delta.build().clone();
+    let cfg = delta.cfg().clone();
+    let full = ev.evaluate_target(&build, main_skill, target, &cfg);
+    match first_disagreement(&inc, &full) {
+        None => VerifiedEval {
+            result: inc,
+            honest: true,
+            violation: None,
+        },
+        Some(field) => VerifiedEval {
+            result: inc,
+            honest: false,
+            violation: Some(field),
+        },
+    }
+}
+
+/// The first field where two results disagree beyond tolerance.
+pub fn first_disagreement(a: &BuildResult, b: &BuildResult) -> Option<String> {
+    if !close(a.dps, b.dps) {
+        return Some(format!("dps {} vs {}", a.dps, b.dps));
+    }
+    if !close(a.rate, b.rate) {
+        return Some(format!("rate {} vs {}", a.rate, b.rate));
+    }
+    if !close(a.dot_dps, b.dot_dps) {
+        return Some(format!("dot_dps {} vs {}", a.dot_dps, b.dot_dps));
+    }
+    if !close(a.ticks_per_sec, b.ticks_per_sec) {
+        return Some(format!("ticks {} vs {}", a.ticks_per_sec, b.ticks_per_sec));
+    }
+    if !close(a.rata_damage, b.rata_damage) {
+        return Some(format!("rata {} vs {}", a.rata_damage, b.rata_damage));
+    }
+    if !close(a.energy_cost_per_use, b.energy_cost_per_use) {
+        return Some(format!(
+            "energy_cost_per_use {} vs {}",
+            a.energy_cost_per_use, b.energy_cost_per_use
+        ));
+    }
+    if !close(a.energy_cost_per_sec, b.energy_cost_per_sec) {
+        return Some(format!(
+            "energy_cost_per_sec {} vs {}",
+            a.energy_cost_per_sec, b.energy_cost_per_sec
+        ));
+    }
+    if !close(a.energy_reserved, b.energy_reserved) {
+        return Some(format!(
+            "energy_reserved {} vs {}",
+            a.energy_reserved, b.energy_reserved
+        ));
+    }
+    if a.skill_points != b.skill_points {
+        return Some(format!(
+            "skill_points {} vs {}",
+            a.skill_points, b.skill_points
+        ));
+    }
+    if a.devotion_points != b.devotion_points {
+        return Some(format!(
+            "devotion_points {} vs {}",
+            a.devotion_points, b.devotion_points
+        ));
+    }
+    if a.pets.len() != b.pets.len() {
+        return Some(format!("pets {} vs {}", a.pets.len(), b.pets.len()));
+    }
+    for (p, q) in a.pets.iter().zip(b.pets.iter()) {
+        if !close(p.dps, q.dps) {
+            return Some(format!("pet dps {} vs {}", p.dps, q.dps));
+        }
+    }
+    let sa = &a.sheet;
+    let sb = &b.sheet;
+    for (field, x, y) in [
+        ("life", sa.life, sb.life),
+        ("da", sa.da, sb.da),
+        ("oa", sa.oa, sb.oa),
+        ("armor", sa.armor, sb.armor),
+        ("absorption", sa.absorption, sb.absorption),
+        ("energy", sa.energy, sb.energy),
+    ] {
+        if !close(x, y) {
+            return Some(format!("{field} {x} vs {y}"));
+        }
+    }
+    for t in 0..N_TYPES {
+        if !close(sa.resists[t], sb.resists[t]) {
+            return Some(format!(
+                "resists[{}] {} vs {}",
+                t, sa.resists[t], sb.resists[t]
+            ));
+        }
+        if !close(a.dmg_breakdown[t], b.dmg_breakdown[t]) {
+            return Some(format!(
+                "dmg_breakdown[{}] {} vs {}",
+                t, a.dmg_breakdown[t], b.dmg_breakdown[t]
+            ));
+        }
+    }
+    None
+}
+
+/// The report of one removed piece of a slot.
+#[derive(Debug, Clone)]
+pub struct PieceAblation {
+    /// "item", "prefix", "suffix", "component", "augment", "relic bonus".
+    pub label: String,
+    /// Path of the removed piece.
+    pub path: String,
+    /// DPS of the build without the piece.
+    pub removed_dps: f32,
+    /// base_dps - removed_dps (positive: the piece helps damage).
+    pub dps_delta: f32,
+    /// dps_delta / base_dps, as a fraction.
+    pub dps_frac: f32,
+    /// Survival scalar delta (base - removed; positive: the piece helps
+    /// survival).
+    pub survival_delta: f32,
+    /// Survival scalar of the build without the piece.
+    pub removed_survival: f32,
+    pub honesty_ok: bool,
+}
+
+/// One set a slot's item belongs to, with the tier the build currently
+/// reaches and whether removing the piece breaks that tier.
+#[derive(Debug, Clone)]
+pub struct SetBonusInfo {
+    pub set_path: String,
+    pub set_name: String,
+    /// Equipped piece count of the set in the full build.
+    pub piece_count: u32,
+    /// The active tier index (piece_count - 1).
+    pub tier: u32,
+    /// Whether the active tier carries a bonus.
+    pub has_tier_bonus: bool,
+    /// Other equipped members of the set.
+    pub other_members: Vec<String>,
+    /// Removing the piece drops the count below the active tier.
+    pub broken_by_removal: bool,
+}
+
+/// One skill bonus the piece contributes (path, resolved name, bonus levels).
+#[derive(Debug, Clone)]
+pub struct SkillBonusInfo {
+    pub skill_path: String,
+    pub skill_name: String,
+    pub levels: u8,
+    /// Which sub-piece of the slot carries it ("item", "prefix", ...).
+    pub via: String,
+}
+
+/// One skill modifier the piece contributes.
+#[derive(Debug, Clone)]
+pub struct SkillModifierInfo {
+    pub modified_skill: String,
+    pub modified_name: String,
+    pub via: String,
+}
+
+/// The best alternative found for a slot among its searched candidates.
+#[derive(Debug, Clone)]
+pub struct Alternative {
+    pub item_path: String,
+    pub item_name: String,
+    /// The alternative's objective score, ranked with the search's
+    /// feasibility-first rank.
+    pub score: f32,
+    /// The equipped item's objective score in the same context.
+    pub chosen_score: f32,
+    /// (chosen - alternative) / chosen.
+    pub score_frac: f32,
+    /// The alternative's DPS.
+    pub dps: f32,
+    /// Whether the equipped item itself is in the scanned candidate pool.
+    pub chosen_in_pool: bool,
+    /// Size of the scanned candidate pool (the search's prefiltered pool).
+    pub pool_size: usize,
+    /// Whether the alternative's state passed the honesty check.
+    pub honesty_ok: bool,
+}
+
+/// The full per-slot ablation.
+#[derive(Debug, Clone)]
+pub struct SlotAblation {
+    pub slot: Slot,
+    pub item_path: String,
+    pub item_name: String,
+    /// Removing the whole piece (item + affixes + addons + relic bonus).
+    pub whole: PieceAblation,
+    /// Removing each sub-piece individually.
+    pub pieces: Vec<PieceAblation>,
+    pub set_bonuses: Vec<SetBonusInfo>,
+    pub skill_bonuses: Vec<SkillBonusInfo>,
+    pub skill_modifiers: Vec<SkillModifierInfo>,
+    /// Constraint names the piece repairs: violated without it, satisfied
+    /// with it.
+    pub constraints_repaired: Vec<String>,
+    pub best_alternative: Alternative,
+}
+
+/// One step of a skill's marginal curve.
+#[derive(Debug, Clone)]
+pub struct SkillStep {
+    pub from: u8,
+    pub to: u8,
+    /// dps(to) - dps(from).
+    pub dps_delta: f32,
+    /// dps_delta / dps(from) as a fraction.
+    pub dps_frac: f32,
+    /// Survival scalar change (positive: the point helps survival).
+    pub survival_delta: f32,
+    /// The per-level stat delta of this step changes shape vs the previous
+    /// step (an M8 breakpoint).
+    pub breakpoint: bool,
+    pub honesty_ok: bool,
+}
+
+/// The marginal curve of one allocated skill.
+#[derive(Debug, Clone)]
+pub struct SkillAblation {
+    pub path: String,
+    pub name: String,
+    pub hard_points: u8,
+    pub gear_bonus: u8,
+    /// hard_points + gear_bonus (capped at the skill's ultimate).
+    pub effective_level: u8,
+    pub steps: Vec<SkillStep>,
+}
+
+/// One mastery-bar step that unlocks an allocated node (or the bar's final
+/// step).
+#[derive(Debug, Clone)]
+pub struct MasteryStep {
+    pub from: u16,
+    pub to: u16,
+    /// Allocated skill names whose mastery requirement equals `to`.
+    pub unlocks: Vec<String>,
+    /// Net DPS delta of the step (the unlocked skills are removed from the
+    /// lower state — they could not exist below their mastery requirement).
+    pub dps_delta: f32,
+    pub dps_frac: f32,
+    pub survival_delta: f32,
+    pub honesty_ok: bool,
+}
+
+/// The mastery-bar ablation.
+#[derive(Debug, Clone)]
+pub struct MasteryAblation {
+    pub class_name: String,
+    pub points: u16,
+    pub steps: Vec<MasteryStep>,
+}
+
+/// The proc payload of a constellation's allocated star, with its binding.
+#[derive(Debug, Clone)]
+pub struct ProcInfo {
+    pub star: String,
+    pub trigger: String,
+    pub chance: f32,
+    pub icd: f32,
+    pub duration: f32,
+    /// The skill the proc is bound to (stream-derived when a rotation is
+    /// configured; the static estimate's best candidate otherwise). None for
+    /// defensive triggers.
+    pub bound_to: Option<String>,
+    /// Expected trigger rate per second of the chosen binding.
+    pub trigger_rate: f64,
+    /// The proc effect's expected uptime (0 for instant damage procs).
+    pub uptime: f64,
+    /// The binding rationale: which candidate skills and their rates.
+    pub rationale: String,
+    /// Whether the binding came from the M16 rotation stream.
+    pub stream_derived: bool,
+}
+
+/// The devotion ablation of one constellation.
+#[derive(Debug, Clone)]
+pub struct DevotionAblation {
+    pub path: String,
+    pub name: String,
+    pub points: u32,
+    /// Granted stats (name, value), `_skill` proc payloads excluded.
+    pub stats: Vec<(String, f32)>,
+    /// Affinity the constellation grants (name, amount) with amount > 0.
+    pub given_affinity: Vec<(String, f32)>,
+    /// Affinity it requires (name, amount) with amount > 0.
+    pub required_affinity: Vec<(String, f32)>,
+    /// Allocated constellations whose requirement would go unmet if this one
+    /// were removed: (constellation name, color, required, pool without it).
+    pub dependents: Vec<(String, String, f32, f32)>,
+    /// Whether the layout stays legal without this constellation (a
+    /// temporary feeder or an independent constellation).
+    pub removable: bool,
+    /// DPS of the build without the constellation.
+    pub removed_dps: f32,
+    pub dps_delta: f32,
+    pub dps_frac: f32,
+    pub survival_delta: f32,
+    pub removed_survival: f32,
+    pub proc: Option<ProcInfo>,
+    pub honesty_ok: bool,
+}
+
+/// The full ablation report of one build.
+#[derive(Debug, Clone)]
+pub struct AblationReport {
+    /// Base build result (rotation mode when configured, else static).
+    pub base: BuildResult,
+    pub base_survival: f32,
+    pub items: Vec<SlotAblation>,
+    pub skills: Vec<SkillAblation>,
+    pub masteries: Vec<MasteryAblation>,
+    pub devotions: Vec<DevotionAblation>,
+    /// Every state the honesty check found disagreeing with the full fold.
+    pub honesty_violations: Vec<String>,
+    /// Total states verified against the full fold.
+    pub verified_states: u32,
+    /// The objective label ("dps" by default).
+    pub objective_label: String,
+}
+
+/// The inputs of a report: a search engine over the spec's own configuration
+/// (candidate pools + the search's rank), the build, its resolved main
+/// skill, the target profile and character config, and the optional rotation
+/// configuration.
+pub struct AblationContext<'a> {
+    pub engine: &'a SearchEngine<'a>,
+    pub build: &'a Build,
+    pub main_skill: Option<&'a str>,
+    pub target: &'a TargetProfile,
+    pub cfg: &'a CharConfig,
+    pub rotation: Option<&'a RotationConfig>,
+}
+
+/// Resolve the build's main skill deterministically: the explicit spec main
+/// skill, else the allocated skill with the most points (path-sorted on
+/// ties — the evaluator's own fallback iterates a HashMap, so a fixed spec
+/// must not depend on it).
+pub fn resolve_main_skill(build: &Build, spec_main: Option<&str>) -> Option<String> {
+    if let Some(m) = spec_main {
+        return Some(m.to_string());
+    }
+    let mut skills: Vec<(&String, &u8)> = build
+        .skills
+        .points
+        .iter()
+        .filter(|(_, p)| **p > 0)
+        .collect();
+    skills.sort_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    skills.first().map(|(p, _)| p.to_string())
+}
+
+/// Fold the stats a constellation grants (its non-`_skill` stars), matching
+/// `fold_devotions`' semantics.
+fn constellation_stats(ev: &Evaluator, path: &str) -> Vec<(String, f32)> {
+    let mut folded: Vec<(u16, f32)> = Vec::new();
+    if let Some(stars) = ev.constellations.get(path) {
+        for star in stars {
+            if star.ends_with("_skill.dbr") {
+                continue;
+            }
+            if let Some(ss) = ev.star_stats.get(star) {
+                for &(i, v) in ss {
+                    match folded.binary_search_by(|&(idx, _)| idx.cmp(&i)) {
+                        Ok(pos) => folded[pos].1 += v,
+                        Err(pos) => folded.insert(pos, (i, v)),
+                    }
+                }
+            }
+        }
+    }
+    folded
+        .into_iter()
+        .filter(|&(_, v)| v.abs() > 1e-6)
+        .map(|(i, v)| (ev.vocab.name(i).to_string(), v))
+        .collect()
+}
+
+fn item_name(ev: &Evaluator, path: &str) -> String {
+    ev.items
+        .by_path
+        .get(path)
+        .and_then(|&id| ev.items.items.get(id as usize))
+        .map(|i| i.name.clone())
+        .unwrap_or_else(|| path.rsplit('/').next().unwrap_or(path).to_string())
+}
+
+fn skill_name(ev: &Evaluator, path: &str) -> String {
+    ev.find_skill(path)
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| path.to_string())
+}
+
+/// The per-slot piece removals.
+enum RemovalKind {
+    Whole,
+    Prefix,
+    Suffix,
+    Component,
+    Augment,
+    RelicBonus,
+}
+
+impl RemovalKind {
+    fn label(&self) -> &'static str {
+        match self {
+            RemovalKind::Whole => "item",
+            RemovalKind::Prefix => "prefix",
+            RemovalKind::Suffix => "suffix",
+            RemovalKind::Component => "component",
+            RemovalKind::Augment => "augment",
+            RemovalKind::RelicBonus => "relic bonus",
+        }
+    }
+}
+
+/// Apply one removal to a `BuildDelta` (via its mutators — the same API the
+/// search-side incremental machinery uses).
+fn apply_removal(delta: &mut BuildDelta, slot: Slot, kind: &RemovalKind, original: &Build) {
+    match kind {
+        RemovalKind::Whole => {
+            delta.set_gear_item(slot, None);
+            delta.set_gear_prefix(slot, None);
+            delta.set_gear_suffix(slot, None);
+            delta.set_gear_component(slot, None);
+            delta.set_gear_augment(slot, None);
+            if slot == Slot::Relic && original.gear.relic_bonus.is_some() {
+                delta.set_relic_bonus(None);
+            }
+        }
+        RemovalKind::Prefix => delta.set_gear_prefix(slot, None),
+        RemovalKind::Suffix => delta.set_gear_suffix(slot, None),
+        RemovalKind::Component => delta.set_gear_component(slot, None),
+        RemovalKind::Augment => delta.set_gear_augment(slot, None),
+        RemovalKind::RelicBonus => delta.set_relic_bonus(None),
+    }
+}
+
+/// The path a removal removes (for the report).
+fn removed_path(build: &Build, slot: Slot, kind: &RemovalKind) -> String {
+    match kind {
+        RemovalKind::Whole => build.gear.items.get(&slot).cloned().unwrap_or_default(),
+        RemovalKind::Prefix => build.gear.prefix.get(&slot).cloned().unwrap_or_default(),
+        RemovalKind::Suffix => build.gear.suffix.get(&slot).cloned().unwrap_or_default(),
+        RemovalKind::Component => build.gear.component.get(&slot).cloned().unwrap_or_default(),
+        RemovalKind::Augment => build.gear.augment.get(&slot).cloned().unwrap_or_default(),
+        RemovalKind::RelicBonus => build.gear.relic_bonus.clone().unwrap_or_default(),
+    }
+}
+
+/// The set membership info of one slot's item.
+fn set_bonuses_of(ev: &Evaluator, build: &Build, slot: Slot, path: &str) -> Vec<SetBonusInfo> {
+    let mut out = Vec::new();
+    let Some(sets) = ev.item_sets.get(path) else {
+        return out;
+    };
+    for set_path in sets {
+        let Some(rec) = ev.sets.get(set_path) else {
+            continue;
+        };
+        let count = build
+            .gear
+            .items
+            .iter()
+            .filter(|(_, p)| {
+                ev.item_sets
+                    .get(p.as_str())
+                    .is_some_and(|ss| ss.iter().any(|s| s == set_path))
+            })
+            .count() as u32;
+        let tier = count.saturating_sub(1);
+        let tier_stats = rec.stats.get(tier as usize);
+        let has_tier_bonus = tier_stats.is_some_and(|s| !s.is_empty())
+            || rec.conversions.iter().any(|c| *c != (0, 0, 0.0))
+            || rec
+                .skill_bonuses
+                .get(tier as usize)
+                .is_some_and(|s| !s.is_empty());
+        // The removal loses the active tier's contribution when the tier
+        // carries a bonus (any piece count), or the set's conversions when
+        // the last piece leaves.
+        let broken_by_removal = has_tier_bonus;
+        let other_members: Vec<String> = rec
+            .members
+            .iter()
+            .filter(|m| m.as_str() != path)
+            .filter(|m| build.gear.items.values().any(|p| p == *m))
+            .cloned()
+            .collect();
+        let _ = slot;
+        out.push(SetBonusInfo {
+            set_path: set_path.clone(),
+            set_name: rec.name.clone(),
+            piece_count: count,
+            tier,
+            has_tier_bonus,
+            other_members,
+            broken_by_removal,
+        });
+    }
+    out
+}
+
+/// Collect the skill bonuses and modifiers contributed by a slot's piece
+/// (item + affixes + addons + relic bonus).
+fn skill_contributions(
+    ev: &Evaluator,
+    build: &Build,
+    slot: Slot,
+) -> (Vec<SkillBonusInfo>, Vec<SkillModifierInfo>) {
+    let mut bonuses: Vec<SkillBonusInfo> = Vec::new();
+    let mut modifiers: Vec<SkillModifierInfo> = Vec::new();
+    let mut add_item = |item: &crate::items::Item, via: &str| {
+        for (p, lvl) in &item.skill_bonuses {
+            bonuses.push(SkillBonusInfo {
+                skill_path: p.clone(),
+                skill_name: skill_name(ev, p),
+                levels: *lvl,
+                via: via.to_string(),
+            });
+        }
+        for m in &item.skill_modifiers {
+            modifiers.push(SkillModifierInfo {
+                modified_skill: m.modified_skill.clone(),
+                modified_name: skill_name(ev, &m.modified_skill),
+                via: via.to_string(),
+            });
+        }
+    };
+    let Some(path) = build.gear.items.get(&slot).cloned() else {
+        return (bonuses, modifiers);
+    };
+    if let Some(item) = ev
+        .items
+        .by_path
+        .get(&path)
+        .and_then(|&id| ev.items.items.get(id as usize))
+    {
+        add_item(item, "item");
+    }
+    let affix_eligible = ev
+        .items
+        .by_path
+        .get(&path)
+        .and_then(|&id| ev.items.items.get(id as usize))
+        .is_some_and(|item| {
+            matches!(
+                item.classification,
+                crate::items::Classification::Magical | crate::items::Classification::Rare
+            )
+        });
+    if affix_eligible {
+        for (map, via) in [
+            (&build.gear.prefix, "prefix"),
+            (&build.gear.suffix, "suffix"),
+        ] {
+            if let Some(p) = map.get(&slot)
+                && let Some(affix) = ev
+                    .items
+                    .prefixes
+                    .iter()
+                    .chain(ev.items.suffixes.iter())
+                    .find(|a| a.path == *p)
+            {
+                add_item(affix, via);
+            }
+        }
+    }
+    for (map, via) in [
+        (&build.gear.augment, "augment"),
+        (&build.gear.component, "component"),
+    ] {
+        if let Some(p) = map.get(&slot)
+            && let Some(addon) = ev
+                .items
+                .augments
+                .iter()
+                .chain(ev.items.components.iter())
+                .find(|a| a.path == *p)
+        {
+            add_item(addon, via);
+        }
+    }
+    if slot == Slot::Relic
+        && let Some(p) = build.gear.relic_bonus.as_deref()
+        && let Some(bonus) = ev.items.relic_bonuses.iter().find(|b| b.path == p)
+    {
+        add_item(bonus, "relic bonus");
+    }
+    (bonuses, modifiers)
+}
+
+/// The constraints a piece repairs: violated without it, satisfied with it.
+fn constraints_repaired(
+    constraints: &BuildConstraints,
+    removed: &BuildResult,
+    base: &BuildResult,
+) -> Vec<String> {
+    let mut out = Vec::new();
+    let rb = constraints.evaluate(base);
+    let rr = constraints.evaluate(removed);
+    for t in 0..N_TYPES {
+        let d = rr.resistance_deficits[t];
+        if d > 0.0 && rb.resistance_deficits[t] <= 0.0 {
+            out.push(format!(
+                "{} resist ({:.0}% below the requirement without it)",
+                crate::damage::TYPE_NAMES[t],
+                d
+            ));
+        }
+    }
+    for (deficit, label) in [
+        (rr.life_deficit, "life"),
+        (rr.da_deficit, "DA"),
+        (rr.armor_deficit, "armor"),
+        (rr.absorption_deficit, "absorption"),
+        (rr.energy_deficit, "energy sustain"),
+        (rr.burst_deficit, "burst window"),
+        (rr.recovery_deficit, "energy recovery"),
+        (rr.reserved_deficit, "toggle reserve"),
+    ] {
+        if deficit > 0.0 {
+            out.push(format!("{label} (deficit {deficit:.1} without it)"));
+        }
+    }
+    out
+}
+
+/// Evaluate one removal of one slot and produce its piece ablation.
+#[allow(clippy::too_many_arguments)]
+fn ablate_piece(
+    ev: &Evaluator,
+    build: &Build,
+    main_skill: Option<&str>,
+    target: &TargetProfile,
+    cfg: &CharConfig,
+    base_dps: f32,
+    base_survival: f32,
+    slot: Slot,
+    kind: &RemovalKind,
+    verified_states: &mut u32,
+    honesty_violations: &mut Vec<String>,
+) -> PieceAblation {
+    let original = build.clone();
+    let mut delta = BuildDelta::new(ev, build.clone(), cfg.clone());
+    apply_removal(&mut delta, slot, kind, &original);
+    let verified = evaluate_verified(ev, &mut delta, main_skill, target);
+    *verified_states += 1;
+    if !verified.honest {
+        honesty_violations.push(format!(
+            "remove {} {}: incremental vs full fold: {}",
+            slot.name(),
+            kind.label(),
+            verified
+                .violation
+                .clone()
+                .unwrap_or_else(|| "unknown field".into())
+        ));
+    }
+    let removed_dps = verified.result.dps;
+    let removed_survival = survival_scalar(&verified.result);
+    PieceAblation {
+        label: kind.label().to_string(),
+        path: removed_path(build, slot, kind),
+        removed_dps,
+        dps_delta: base_dps - removed_dps,
+        dps_frac: (base_dps - removed_dps) / base_dps.max(1.0),
+        survival_delta: base_survival - removed_survival,
+        removed_survival,
+        honesty_ok: verified.honest,
+    }
+}
+
+/// The per-slot ablation: the whole-piece removal, the sub-piece removals,
+/// the set/skill/modifier attribution, the repaired constraints, and the
+/// best alternative from the slot's searched candidates.
+#[allow(clippy::too_many_arguments)]
+fn ablate_slot(
+    ev: &Evaluator,
+    engine: &SearchEngine,
+    build: &Build,
+    main_skill: Option<&str>,
+    target: &TargetProfile,
+    cfg: &CharConfig,
+    base: &BuildResult,
+    base_dps: f32,
+    base_survival: f32,
+    slot: Slot,
+    verified_states: &mut u32,
+    honesty_violations: &mut Vec<String>,
+) -> SlotAblation {
+    let item_path = build.gear.items.get(&slot).cloned().unwrap_or_default();
+    let item_name = item_name(ev, &item_path);
+    let whole = ablate_piece(
+        ev,
+        build,
+        main_skill,
+        target,
+        cfg,
+        base_dps,
+        base_survival,
+        slot,
+        &RemovalKind::Whole,
+        verified_states,
+        honesty_violations,
+    );
+    let mut pieces: Vec<PieceAblation> = Vec::new();
+    for kind in [
+        RemovalKind::Prefix,
+        RemovalKind::Suffix,
+        RemovalKind::Component,
+        RemovalKind::Augment,
+        RemovalKind::RelicBonus,
+    ] {
+        let present = match kind {
+            RemovalKind::Prefix => build.gear.prefix.contains_key(&slot),
+            RemovalKind::Suffix => build.gear.suffix.contains_key(&slot),
+            RemovalKind::Component => build.gear.component.contains_key(&slot),
+            RemovalKind::Augment => build.gear.augment.contains_key(&slot),
+            RemovalKind::RelicBonus => slot == Slot::Relic && build.gear.relic_bonus.is_some(),
+            RemovalKind::Whole => unreachable!(),
+        };
+        if present {
+            pieces.push(ablate_piece(
+                ev,
+                build,
+                main_skill,
+                target,
+                cfg,
+                base_dps,
+                base_survival,
+                slot,
+                &kind,
+                verified_states,
+                honesty_violations,
+            ));
+        }
+    }
+    let set_bonuses = set_bonuses_of(ev, build, slot, &item_path);
+    let (skill_bonuses, skill_modifiers) = skill_contributions(ev, build, slot);
+    let removed = whole_result_of(ev, build, main_skill, target, cfg, slot);
+    let constraints_repaired = constraints_repaired(&engine.cfg.constraints, &removed, base);
+    let best_alternative =
+        best_alternative_for_slot(ev, engine, build, main_skill, target, cfg, base, slot);
+    SlotAblation {
+        slot,
+        item_path,
+        item_name,
+        whole,
+        pieces,
+        set_bonuses,
+        skill_bonuses,
+        skill_modifiers,
+        constraints_repaired,
+        best_alternative,
+    }
+}
+
+/// The full-path result of the build with the whole piece removed (for the
+/// constraint comparison).
+fn whole_result_of(
+    ev: &Evaluator,
+    build: &Build,
+    main_skill: Option<&str>,
+    target: &TargetProfile,
+    cfg: &CharConfig,
+    slot: Slot,
+) -> BuildResult {
+    let mut b = build.clone();
+    b.gear.items.remove(&slot);
+    b.gear.prefix.remove(&slot);
+    b.gear.suffix.remove(&slot);
+    b.gear.component.remove(&slot);
+    b.gear.augment.remove(&slot);
+    if slot == Slot::Relic {
+        b.gear.relic_bonus = None;
+    }
+    ev.evaluate_target(&b, main_skill, target, cfg)
+}
+
+/// The best alternative among the slot's searched candidates: the search's
+/// own prefiltered pool (`slot_candidates`), each candidate evaluated in the
+/// fixed build with the slot swapped, ranked with the search's
+/// feasibility-first rank. The best candidate's state is honesty-verified.
+/// The scan is rayon-parallel (one scratch delta per candidate); the winner
+/// is the first in pool order among the best ranks, so the result is
+/// deterministic.
+#[allow(clippy::too_many_arguments)]
+fn best_alternative_for_slot(
+    ev: &Evaluator,
+    engine: &SearchEngine,
+    build: &Build,
+    main_skill: Option<&str>,
+    target: &TargetProfile,
+    cfg: &CharConfig,
+    base: &BuildResult,
+    slot: Slot,
+) -> Alternative {
+    use rayon::prelude::*;
+    let pool = &engine.build_pools(ev.items).items[slot_index(slot)];
+    let candidates = crate::search::slot_candidates(engine, ev.items, pool);
+    // The requirement check happens against the rest of the build (the slot
+    // removed), matching the beam's eligibility semantics.
+    let mut rest = build.clone();
+    rest.gear.items.remove(&slot);
+    rest.gear.prefix.remove(&slot);
+    rest.gear.suffix.remove(&slot);
+    rest.gear.component.remove(&slot);
+    rest.gear.augment.remove(&slot);
+    if slot == Slot::Relic {
+        rest.gear.relic_bonus = None;
+    }
+    let (rest_base, _) = crate::build::fold_build_base(ev, &rest, cfg);
+    let chosen_path = build.gear.items.get(&slot).cloned().unwrap_or_default();
+    let chosen_out = EvalOutcome {
+        result: base.clone(),
+        ensemble: None,
+        hash: None,
+    };
+    let chosen_score = engine.objective(&chosen_out);
+    let scored: Vec<(RankKey, u32, f32, usize)> = candidates
+        .par_iter()
+        .enumerate()
+        .filter_map(|(idx, &item_id)| {
+            let item = &ev.items.items[item_id as usize];
+            if !crate::search::item_requirements_met(item, &rest_base, ev.vocab, engine.cfg.level) {
+                return None;
+            }
+            let mut delta = BuildDelta::new(ev, build.clone(), cfg.clone());
+            delta.set_gear_item(slot, Some(item.path.clone()));
+            if !crate::search::loadout_legal(ev.items, &delta.build().gear.items) {
+                return None;
+            }
+            let inc = delta.evaluate_target(main_skill, target);
+            let out = EvalOutcome {
+                result: inc,
+                ensemble: None,
+                hash: None,
+            };
+            let rank = engine.rank(&out);
+            let score = engine.objective(&out);
+            Some((rank, item_id, score, idx))
+        })
+        .collect();
+    let pool_size = candidates.len();
+    let chosen_in_pool = candidates
+        .iter()
+        .any(|&id| ev.items.items[id as usize].path == chosen_path);
+    // The best alternative is the best-ranked candidate OTHER than the
+    // equipped item (the equipped item is the "chosen", not an alternative).
+    let best = scored
+        .into_iter()
+        .filter(|(_, item_id, _, _)| ev.items.items[*item_id as usize].path != chosen_path)
+        .min_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(a.3.cmp(&b.3)));
+    match best {
+        Some((_, item_id, score, _)) => {
+            let item = &ev.items.items[item_id as usize];
+            // Honesty-verify the winning alternative's state.
+            let mut delta = BuildDelta::new(ev, build.clone(), cfg.clone());
+            delta.set_gear_item(slot, Some(item.path.clone()));
+            let verified = evaluate_verified(ev, &mut delta, main_skill, target);
+            Alternative {
+                item_path: item.path.clone(),
+                item_name: item.name.clone(),
+                score,
+                chosen_score,
+                score_frac: (chosen_score - score) / chosen_score.max(1.0),
+                dps: verified.result.dps,
+                chosen_in_pool,
+                pool_size,
+                honesty_ok: verified.honest,
+            }
+        }
+        None => Alternative {
+            item_path: String::new(),
+            item_name: String::new(),
+            score: 0.0,
+            chosen_score,
+            score_frac: 0.0,
+            dps: 0.0,
+            chosen_in_pool,
+            pool_size,
+            honesty_ok: true,
+        },
+    }
+}
+
+/// The per-point marginal curve of one allocated skill. Every step is
+/// evaluated incrementally (the skill's points raised one at a time from
+/// zero) and each intermediate state is honesty-checked against the full
+/// fold.
+#[allow(clippy::too_many_arguments)]
+fn ablate_skill(
+    ev: &Evaluator,
+    build: &Build,
+    main_skill: Option<&str>,
+    target: &TargetProfile,
+    cfg: &CharConfig,
+    path: &str,
+    hard_points: u8,
+    name: &str,
+    gear_bonus: u8,
+    ultimate: u8,
+    verified_states: &mut u32,
+    honesty_violations: &mut Vec<String>,
+) -> SkillAblation {
+    let mut delta = BuildDelta::new(ev, build.clone(), cfg.clone());
+    delta.set_skill_points(path, 0);
+    let zero = evaluate_verified(ev, &mut delta, main_skill, target);
+    *verified_states += 1;
+    if !zero.honest {
+        honesty_violations.push(format!(
+            "skill {name} @0: incremental vs full fold: {}",
+            zero.violation
+                .clone()
+                .unwrap_or_else(|| "unknown field".into())
+        ));
+    }
+    let mut prev_stat_delta: Option<Vec<SparseStat>> = None;
+    let mut steps: Vec<SkillStep> = Vec::new();
+    let mut prev_dps = zero.result.dps;
+    let mut prev_survival = survival_scalar(&zero.result);
+    for level in 1..=hard_points {
+        delta.set_skill_points(path, level);
+        let verified = evaluate_verified(ev, &mut delta, main_skill, target);
+        *verified_states += 1;
+        if !verified.honest {
+            honesty_violations.push(format!(
+                "skill {name} @{level}: incremental vs full fold: {}",
+                verified
+                    .violation
+                    .clone()
+                    .unwrap_or_else(|| "unknown field".into())
+            ));
+        }
+        let dps = verified.result.dps;
+        // The per-level stat delta of this step vs the previous step: the M8
+        // breakpoint definition (the shape of the per-level stat delta
+        // changes).
+        let stat_delta: Vec<SparseStat> = if let Some(skill) = ev.find_skill(path) {
+            let cur = ev.skill_at(
+                skill,
+                (level as u16 + gear_bonus as u16).min(ultimate as u16) as u8,
+            );
+            let prev = ev.skill_at(
+                skill,
+                (level as u16 - 1 + gear_bonus as u16).min(ultimate as u16) as u8,
+            );
+            let mut v: Vec<SparseStat> = Vec::new();
+            let (mut i, mut j) = (0usize, 0usize);
+            while i < cur.len() || j < prev.len() {
+                let ci = cur.get(i).map(|x| x.0).unwrap_or(u16::MAX);
+                let pj = prev.get(j).map(|x| x.0).unwrap_or(u16::MAX);
+                if ci == pj {
+                    v.push((ci, cur[i].1 - prev[j].1));
+                    i += 1;
+                    j += 1;
+                } else if ci < pj {
+                    v.push((ci, cur[i].1));
+                    i += 1;
+                } else {
+                    v.push((pj, -prev[j].1));
+                    j += 1;
+                }
+            }
+            v.retain(|&(_, val)| val.abs() > 1e-6);
+            v
+        } else {
+            Vec::new()
+        };
+        let breakpoint = prev_stat_delta
+            .as_ref()
+            .is_some_and(|prev| prev != &stat_delta);
+        prev_stat_delta = Some(stat_delta);
+        let survival = survival_scalar(&verified.result);
+        steps.push(SkillStep {
+            from: level - 1,
+            to: level,
+            dps_delta: dps - prev_dps,
+            dps_frac: (dps - prev_dps) / prev_dps.max(1.0),
+            survival_delta: survival - prev_survival,
+            breakpoint,
+            honesty_ok: verified.honest,
+        });
+        prev_dps = dps;
+        prev_survival = survival;
+    }
+    SkillAblation {
+        path: path.to_string(),
+        name: name.to_string(),
+        hard_points,
+        gear_bonus,
+        effective_level: (hard_points as u16 + gear_bonus as u16).min(ultimate as u16) as u8,
+        steps,
+    }
+}
+
+/// The mastery-bar steps worth reporting: every step that unlocks an
+/// allocated node plus the bar's final step. Each step's lower state has the
+/// unlocked nodes' points removed (they could not exist below their mastery
+/// requirement), so the marginal is the honest net effect. Both states of
+/// every step are evaluated incrementally and verified against the full
+/// fold.
+#[allow(clippy::too_many_arguments)]
+fn ablate_mastery(
+    ev: &Evaluator,
+    build: &Build,
+    main_skill: Option<&str>,
+    target: &TargetProfile,
+    class_index: usize,
+    class_name: &str,
+    points: u16,
+    allocated: &[(String, u8)],
+    verified_states: &mut u32,
+    honesty_violations: &mut Vec<String>,
+) -> MasteryAblation {
+    let mut thresholds: Vec<u16> = Vec::new();
+    for (path, _) in allocated.iter().filter(|(_, p)| *p > 0) {
+        if let Some(skill) = ev.find_skill(path) {
+            let req = skill.mastery_req as u16;
+            if req > 0 && req <= points && !thresholds.contains(&req) {
+                thresholds.push(req);
+            }
+        }
+    }
+    thresholds.sort_unstable();
+    let mut steps_set = thresholds;
+    if !steps_set.contains(&points) {
+        steps_set.push(points);
+    }
+    steps_set.sort_unstable();
+    let mut steps: Vec<MasteryStep> = Vec::new();
+    for &to in &steps_set {
+        let from = to.saturating_sub(1);
+        // The lower state: mastery `from`, minus every allocated skill whose
+        // mastery requirement exceeds it.
+        let mut lower_build = build.clone();
+        lower_build.mastery[class_index] = from;
+        let to_drop: Vec<String> = allocated
+            .iter()
+            .filter(|(_, p)| *p > 0)
+            .filter_map(|(path, _)| {
+                let skill = ev.find_skill(path)?;
+                (skill.mastery_req as u16 > from).then_some(path.clone())
+            })
+            .collect();
+        for p in &to_drop {
+            lower_build.skills.points.remove(p);
+        }
+        let lower_cfg = CharConfig::from_allocations(
+            lower_build.level,
+            lower_build.attributes,
+            lower_build.mastery,
+        );
+        let mut delta = BuildDelta::new(ev, lower_build, lower_cfg);
+        let lower = evaluate_verified(ev, &mut delta, main_skill, target);
+        *verified_states += 1;
+        if !lower.honest {
+            honesty_violations.push(format!(
+                "mastery {class_name} @{from} (lower state): incremental vs full fold: {}",
+                lower
+                    .violation
+                    .clone()
+                    .unwrap_or_else(|| "unknown field".into())
+            ));
+        }
+        // The upper state: raise the bar to `to` and re-plant the skills
+        // this step unlocks.
+        delta.set_mastery(class_index, to);
+        let unlocks: Vec<String> = allocated
+            .iter()
+            .filter(|(_, p)| *p > 0)
+            .filter_map(|(path, pts)| {
+                let skill = ev.find_skill(path)?;
+                (skill.mastery_req as u16 == to).then(|| {
+                    delta.set_skill_points(path, *pts);
+                    skill.name.clone()
+                })
+            })
+            .collect();
+        let upper = evaluate_verified(ev, &mut delta, main_skill, target);
+        *verified_states += 1;
+        if !upper.honest {
+            honesty_violations.push(format!(
+                "mastery {class_name} {from} -> {to}: incremental vs full fold: {}",
+                upper
+                    .violation
+                    .clone()
+                    .unwrap_or_else(|| "unknown field".into())
+            ));
+        }
+        steps.push(MasteryStep {
+            from,
+            to,
+            unlocks,
+            dps_delta: upper.result.dps - lower.result.dps,
+            dps_frac: (upper.result.dps - lower.result.dps) / lower.result.dps.max(1.0),
+            survival_delta: survival_scalar(&upper.result) - survival_scalar(&lower.result),
+            honesty_ok: upper.honest && lower.honest,
+        });
+    }
+    MasteryAblation {
+        class_name: class_name.to_string(),
+        points,
+        steps,
+    }
+}
+
+/// The allocated skills of the build, path-sorted.
+fn allocated_skills(build: &Build) -> Vec<(String, u8)> {
+    let mut v: Vec<(String, u8)> = build
+        .skills
+        .points
+        .iter()
+        .map(|(p, &n)| (p.clone(), n))
+        .collect();
+    v.sort_by(|a, b| a.0.cmp(&b.0));
+    v
+}
+
+/// The proc binding of a constellation's proc star: stream-derived when a
+/// rotation report is available, else the static trigger-rate estimate
+/// against the main skill's rate.
+fn proc_info(
+    ev: &Evaluator,
+    build: &Build,
+    target: &TargetProfile,
+    cfg: &CharConfig,
+    path: &str,
+    bindings: Option<&[Vec<crate::rotation::ProcBinding>]>,
+    main_skill: Option<&str>,
+) -> Option<ProcInfo> {
+    let const_stars = ev.constellations.get(path)?;
+    let mut found: Option<ProcInfo> = None;
+    for star in const_stars {
+        let Some(proc) = ev.procs.get(star) else {
+            continue;
+        };
+        let trigger = match proc.trigger {
+            crate::devotions::ProcTrigger::OnAttack => "on-attack".to_string(),
+            crate::devotions::ProcTrigger::OnCrit => "on-crit".to_string(),
+            crate::devotions::ProcTrigger::OnAnyHit => "on-any-hit".to_string(),
+            crate::devotions::ProcTrigger::Defensive => "defensive".to_string(),
+        };
+        // Stream-derived binding: find this star in the rotation report.
+        if let Some(rot) = bindings {
+            let mut found_binding: Option<&crate::rotation::ProcBinding> = None;
+            for per_target in rot {
+                for b in per_target {
+                    if b.star == *star {
+                        found_binding = Some(b);
+                        break;
+                    }
+                }
+            }
+            if let Some(b) = found_binding {
+                found = Some(ProcInfo {
+                    star: star.to_string(),
+                    trigger,
+                    chance: proc.chance,
+                    icd: proc.icd,
+                    duration: proc.duration,
+                    bound_to: b.bound_to.clone(),
+                    trigger_rate: b.trigger_rate,
+                    uptime: b.uptime,
+                    rationale: b
+                        .ledger
+                        .iter()
+                        .map(|(s, l)| format!("{s} {l:.3}/s"))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    stream_derived: true,
+                });
+            }
+            continue;
+        }
+        // Static estimate: the main skill's isolated rate as the trigger
+        // rate source (on-attack and on-any-hit per cast; on-crit per crit).
+        let (lambda, skill_label): (f64, String) = match main_skill {
+            Some(ms) => {
+                let res = ev.evaluate_target(build, Some(ms), target, cfg);
+                let crit = res.sheet.crit_chance as f64;
+                let rate = res.rate as f64;
+                match proc.trigger {
+                    crate::devotions::ProcTrigger::OnAttack
+                    | crate::devotions::ProcTrigger::OnAnyHit => (rate, skill_name(ev, ms)),
+                    crate::devotions::ProcTrigger::OnCrit => (rate * crit, skill_name(ev, ms)),
+                    crate::devotions::ProcTrigger::Defensive => (0.0, String::new()),
+                }
+            }
+            None => (0.0, String::new()),
+        };
+        let p = (proc.chance / 100.0) as f64;
+        let trigger_rate = if proc.icd > 0.0 {
+            p * lambda / (1.0 + p * lambda * proc.icd as f64)
+        } else {
+            p * lambda
+        };
+        let uptime = if proc.duration > 0.0 && trigger_rate > 0.0 {
+            if proc.icd > 0.0 {
+                (proc.duration as f64 / (proc.icd as f64 + 1.0 / trigger_rate)).min(1.0)
+            } else {
+                1.0 - (-trigger_rate * proc.duration as f64).exp()
+            }
+        } else {
+            0.0
+        };
+        let bound_to = if matches!(proc.trigger, crate::devotions::ProcTrigger::Defensive) {
+            None
+        } else {
+            Some(skill_label.clone())
+        };
+        found = Some(ProcInfo {
+            star: star.to_string(),
+            trigger,
+            chance: proc.chance,
+            icd: proc.icd,
+            duration: proc.duration,
+            bound_to,
+            trigger_rate,
+            uptime,
+            rationale: format!(
+                "static estimate: {skill_label} provides {lambda:.3} triggers/s; expected {trigger_rate:.3}/s ({}) — a stream-derived binding requires --rotation",
+                if proc.icd > 0.0 {
+                    format!("renewal rate with {:.1}s ICD", proc.icd)
+                } else {
+                    "no ICD".to_string()
+                }
+            ),
+            stream_derived: false,
+        });
+    }
+    found
+}
+
+/// The devotion ablation of one constellation: granted stats, affinity
+/// dependency chain, removal delta, and the proc binding.
+#[allow(clippy::too_many_arguments)]
+fn ablate_devotion(
+    ev: &Evaluator,
+    build: &Build,
+    main_skill: Option<&str>,
+    target: &TargetProfile,
+    cfg: &CharConfig,
+    rules: &DevotionRules,
+    layout: &[String],
+    path: &str,
+    bindings: Option<&[Vec<crate::rotation::ProcBinding>]>,
+    base_dps: f32,
+    base_survival: f32,
+    verified_states: &mut u32,
+    honesty_violations: &mut Vec<String>,
+) -> DevotionAblation {
+    let name = ev
+        .devotion_names
+        .get(path)
+        .cloned()
+        .unwrap_or_else(|| path.to_string());
+    let stats = constellation_stats(ev, path);
+    let aff = ev.affinity.get(path);
+    let given_affinity: Vec<(String, f32)> = aff
+        .map(|a| {
+            (0..5)
+                .filter(|&k| a[k].0 > 0.0)
+                .map(|k| (AFFINITY_NAMES[k].to_string(), a[k].0))
+                .collect()
+        })
+        .unwrap_or_default();
+    let required_affinity: Vec<(String, f32)> = aff
+        .map(|a| {
+            (0..5)
+                .filter(|&k| a[k].1 > 0.0)
+                .map(|k| (AFFINITY_NAMES[k].to_string(), a[k].1))
+                .collect()
+        })
+        .unwrap_or_default();
+    // The dependency chain: the layout without this constellation.
+    let without: Vec<String> = layout
+        .iter()
+        .filter(|c| c.as_str() != path)
+        .cloned()
+        .collect();
+    let mut dependents: Vec<(String, String, f32, f32)> = Vec::new();
+    let removable = rules.legal(&without);
+    if !removable {
+        for v in rules.violations(&without) {
+            if let DevotionViolation::AffinityUnmet(c, k, req, pool) = v {
+                dependents.push((
+                    ev.devotion_names
+                        .get(&c)
+                        .cloned()
+                        .unwrap_or_else(|| c.clone()),
+                    AFFINITY_NAMES[k].to_string(),
+                    req,
+                    pool,
+                ));
+            }
+        }
+    }
+    // The removal delta through the delta path.
+    let mut delta = BuildDelta::new(ev, build.clone(), cfg.clone());
+    if build.devotions.stars.is_empty() {
+        delta.remove_constellation(path);
+    } else if let Some(stars) = ev.constellations.get(path) {
+        let kept: Vec<String> = build
+            .devotions
+            .stars
+            .iter()
+            .filter(|s| !stars.iter().any(|t| t == *s))
+            .cloned()
+            .collect();
+        delta.set_stars(kept);
+    }
+    let verified = evaluate_verified(ev, &mut delta, main_skill, target);
+    *verified_states += 1;
+    if !verified.honest {
+        honesty_violations.push(format!(
+            "devotion {name}: incremental vs full fold: {}",
+            verified
+                .violation
+                .clone()
+                .unwrap_or_else(|| "unknown field".into())
+        ));
+    }
+    let proc = proc_info(ev, build, target, cfg, path, bindings, main_skill);
+    let removed_dps = verified.result.dps;
+    let removed_survival = survival_scalar(&verified.result);
+    DevotionAblation {
+        path: path.to_string(),
+        name,
+        points: ev
+            .constellations
+            .get(path)
+            .map(|s| s.len() as u32)
+            .unwrap_or(0),
+        stats,
+        given_affinity,
+        required_affinity,
+        dependents,
+        removable,
+        removed_dps,
+        dps_delta: base_dps - removed_dps,
+        dps_frac: (base_dps - removed_dps) / base_dps.max(1.0),
+        survival_delta: base_survival - removed_survival,
+        removed_survival,
+        proc,
+        honesty_ok: verified.honest,
+    }
+}
+
+/// The full ablation report of one build.
+pub fn build_report(ctx: &AblationContext) -> AblationReport {
+    let ev = &ctx.engine.ev;
+    let build = ctx.build;
+    let main_skill = ctx.main_skill;
+    let target = ctx.target;
+    let cfg = ctx.cfg;
+    let mut honesty_violations: Vec<String> = Vec::new();
+    let mut verified_states: u32 = 0;
+    let mut verify = |v: &VerifiedEval, what: &str, violations: &mut Vec<String>| {
+        verified_states += 1;
+        if !v.honest {
+            violations.push(format!(
+                "{what}: {}",
+                v.violation
+                    .clone()
+                    .unwrap_or_else(|| "unknown field".into())
+            ));
+        }
+    };
+
+    // Base evaluation: rotation mode when configured, else static. The base
+    // state is always honesty-verified (incremental vs full fold).
+    let (base, bindings) = match ctx.rotation {
+        Some(rot) => {
+            let res = ev
+                .evaluate_rotation_targets(build, main_skill, &[*target], cfg, rot)
+                .pop()
+                .unwrap();
+            let mut delta = BuildDelta::new(ev, build.clone(), cfg.clone());
+            let verified = evaluate_verified(ev, &mut delta, main_skill, target);
+            verify(
+                &verified,
+                "base build (rotation mode)",
+                &mut honesty_violations,
+            );
+            let bindings: Vec<Vec<crate::rotation::ProcBinding>> = res
+                .rotation
+                .as_ref()
+                .map(|r| r.procs.clone())
+                .unwrap_or_default();
+            (res, Some(bindings))
+        }
+        None => {
+            let mut delta = BuildDelta::new(ev, build.clone(), cfg.clone());
+            let verified = evaluate_verified(ev, &mut delta, main_skill, target);
+            verify(&verified, "base build", &mut honesty_violations);
+            (verified.result, None)
+        }
+    };
+    let base_dps = base.dps;
+    let base_survival = survival_scalar(&base);
+    let bindings = bindings.as_deref();
+
+    // Per-item ablation.
+    let mut items: Vec<SlotAblation> = Vec::new();
+    for &slot in SLOTS {
+        if build.gear.items.contains_key(&slot) {
+            let slot_ab = ablate_slot(
+                ev,
+                ctx.engine,
+                build,
+                main_skill,
+                target,
+                cfg,
+                &base,
+                base_dps,
+                base_survival,
+                slot,
+                &mut verified_states,
+                &mut honesty_violations,
+            );
+            items.push(slot_ab);
+        }
+    }
+
+    // Per-skill marginals.
+    let allocated = allocated_skills(build);
+    let mut skills: Vec<SkillAblation> = Vec::new();
+    for (path, pts) in &allocated {
+        if *pts == 0 {
+            continue;
+        }
+        let Some(skill) = ev.find_skill(path) else {
+            continue;
+        };
+        let gear_bonus = ev.gear_skill_bonus(build, path);
+        let ab = ablate_skill(
+            ev,
+            build,
+            main_skill,
+            target,
+            cfg,
+            path,
+            *pts,
+            &skill.name,
+            gear_bonus,
+            skill.ultimate,
+            &mut verified_states,
+            &mut honesty_violations,
+        );
+        skills.push(ab);
+    }
+
+    // Mastery unlock steps.
+    let mut masteries: Vec<MasteryAblation> = Vec::new();
+    for (ci, class) in build.classes.iter().enumerate() {
+        let pts = build.mastery[ci];
+        if pts == 0 {
+            continue;
+        }
+        let tree = ev.tree(*class);
+        masteries.push(ablate_mastery(
+            ev,
+            build,
+            main_skill,
+            target,
+            ci,
+            &tree.name,
+            pts,
+            &allocated,
+            &mut verified_states,
+            &mut honesty_violations,
+        ));
+    }
+
+    // Devotion ablation. The layout: the constellations list, else the
+    // constellation of each selected star (complete constellations only).
+    let rules = DevotionRules::new(ev.constellations, ev.affinity, ev.devotion_names);
+    let layout: Vec<String> = if !build.devotions.constellations.is_empty() {
+        build.devotions.constellations.clone()
+    } else {
+        let mut per_const: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (cpath, stars) in ev.constellations {
+            for s in stars {
+                if build.devotions.stars.iter().any(|t| t == s) {
+                    per_const.entry(cpath.as_str()).or_default().push(s);
+                }
+            }
+        }
+        let mut out: Vec<String> = per_const.keys().map(|s| (*s).to_string()).collect();
+        out.sort();
+        out
+    };
+    let mut devotions: Vec<DevotionAblation> = Vec::new();
+    for path in &layout {
+        let ab = ablate_devotion(
+            ev,
+            build,
+            main_skill,
+            target,
+            cfg,
+            &rules,
+            &layout,
+            path,
+            bindings,
+            base_dps,
+            base_survival,
+            &mut verified_states,
+            &mut honesty_violations,
+        );
+        devotions.push(ab);
+    }
+
+    AblationReport {
+        base,
+        base_survival,
+        items,
+        skills,
+        masteries,
+        devotions,
+        honesty_violations,
+        verified_states,
+        objective_label: "dps".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::build::Evaluator;
+    use crate::charsheet;
+    use crate::delta::BuildDelta;
+    use crate::items::{Classification, Item, ItemDb, Slot};
+    use crate::skills::{ClassTree, Skill};
+    use crate::vocab::StatVocab;
+
+    fn empty_skill() -> Skill {
+        Skill {
+            path: String::new(),
+            type_name: String::new(),
+            name: String::new(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 0,
+            ultimate: 0,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![Vec::new()],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.0,
+            charge_level: 0,
+            pet_spawn: None,
+            granted_attack: None,
+            sub_skill: None,
+            name_tag: None,
+            clear_meta: crate::clear::ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
+        }
+    }
+
+    fn item(path: &str, slot: Slot) -> Item {
+        Item {
+            id: 0,
+            path: path.to_string(),
+            type_name: String::new(),
+            name: path.to_string(),
+            slot,
+            level: 0,
+            attribute_scale: 0.0,
+            classification: Classification::Common,
+            stats: Vec::new(),
+            conversions: Vec::new(),
+            skill_bonuses: Vec::new(),
+            mastery_bonuses: Vec::new(),
+            skill_modifiers: Vec::new(),
+            pet_bonus: Vec::new(),
+            pierce_ratio: 0.0,
+            augment_slots: Vec::new(),
+            links: Vec::new(),
+            base_attack_speed: 0.0,
+            attack_speed_tag: None,
+            jitter: 0.0,
+            reqs: [0; 4],
+            set: None,
+            armor: 0.0,
+            block: 0.0,
+            block_chance: 0.0,
+            two_hand: false,
+        }
+    }
+
+    fn evaluator<'a>(
+        trees: &'a [ClassTree],
+        vocab: &'a StatVocab,
+        items: &'a ItemDb,
+    ) -> Evaluator<'a> {
+        let mut ev = Evaluator {
+            trees,
+            items,
+            vocab,
+            constellations: Box::leak(Box::new(HashMap::new())),
+            star_stats: Box::leak(Box::new(HashMap::new())),
+            affinity: Box::leak(Box::new(HashMap::new())),
+            devotion_names: Box::leak(Box::new(HashMap::new())),
+            procs: Box::leak(Box::new(HashMap::new())),
+            sets: Box::leak(Box::new(HashMap::new())),
+            skill_index: HashMap::new(),
+            item_sets: HashMap::new(),
+            refs: crate::build::StatRefs::default(),
+            sheet_refs: charsheet::sheet_refs(vocab),
+            roll_mode: crate::rolls::RollMode::Nominal,
+            hash_values: HashMap::new(),
+            cache: crate::cache::EvalCache::default(),
+        };
+        ev.build_index();
+        ev
+    }
+
+    /// A tiny fixture: one skill with three level rows (a shape-change
+    /// breakpoint at level 2), a mastery bar, and three boots with flat fire
+    /// damage.
+    fn fixture() -> (StatVocab, Vec<ClassTree>, ItemDb, Build, CharConfig) {
+        let mut vocab = StatVocab::new();
+        let life = vocab.intern("characterLife");
+        let fire = vocab.intern("offensiveFireModifier");
+        let fire_flat_min = vocab.intern("offensiveFireMin");
+        let fire_flat_max = vocab.intern("offensiveFireMax");
+        let mut mastery = empty_skill();
+        mastery.path = "records/skills/playerclass02/_classtraining_class02.dbr".to_string();
+        mastery.level_stats = vec![
+            vec![],
+            vec![(life, 10.0)],
+            vec![(life, 25.0)],
+            vec![(life, 45.0)],
+        ];
+        mastery.max_level = 3;
+        mastery.ultimate = 3;
+        let mut main = empty_skill();
+        main.path = "skills/main.dbr".to_string();
+        main.type_name = "Skill_Targeted".to_string();
+        main.name = "Main".to_string();
+        main.max_level = 3;
+        main.ultimate = 3;
+        main.mastery_req = 3;
+        // Level 1: +50 fire%; level 2: +100 flat fire (a shape change);
+        // level 3: +100 flat fire more (the same shape as level 2).
+        main.level_stats = vec![
+            vec![(fire, 50.0)],
+            vec![(fire, 50.0), (fire_flat_min, 100.0), (fire_flat_max, 100.0)],
+            vec![(fire, 50.0), (fire_flat_min, 200.0), (fire_flat_max, 200.0)],
+        ];
+        let trees = vec![
+            ClassTree {
+                id: 2,
+                name: "Demo".to_string(),
+                mastery,
+                skills: vec![main],
+            },
+            ClassTree {
+                id: 5,
+                name: "Arc".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let mut items = ItemDb {
+            items: Vec::new(),
+            by_path: HashMap::new(),
+            augments: Vec::new(),
+            components: Vec::new(),
+            prefixes: Vec::new(),
+            suffixes: Vec::new(),
+            relic_bonuses: Vec::new(),
+            relic_bonus_tables: HashMap::new(),
+            ascended_tables: HashMap::new(),
+            by_slot: std::array::from_fn(|_| Vec::new()),
+            sets: HashMap::new(),
+        };
+        for (i, p) in [
+            "items/boots-a.dbr",
+            "items/boots-b.dbr",
+            "items/boots-c.dbr",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let mut it = item(p, Slot::Feet);
+            it.stats = vec![
+                (fire_flat_min, 50.0 + i as f32 * 25.0),
+                (fire_flat_max, 50.0 + i as f32 * 25.0),
+            ];
+            items.items.push(it);
+            items.by_path.insert(p.to_string(), i as u32);
+        }
+        items.by_slot[crate::items::slot_index(Slot::Feet)] = vec![0, 1, 2];
+        let mut build = Build {
+            level: 100,
+            classes: [2, 5],
+            mastery: [3, 0],
+            attributes: [10, 10, 10],
+            ..Default::default()
+        };
+        build.skills.points.insert("skills/main.dbr".to_string(), 3);
+        build
+            .gear
+            .items
+            .insert(Slot::Feet, "items/boots-a.dbr".to_string());
+        let cfg = CharConfig::from_allocations(100, build.attributes, build.mastery);
+        (vocab, trees, items, build, cfg)
+    }
+
+    #[test]
+    fn slot_removal_delta_matches_the_full_path() {
+        let (vocab, trees, items, build, cfg) = fixture();
+        let ev = evaluator(&trees, &vocab, &items);
+        let mut delta = BuildDelta::new(&ev, build.clone(), cfg.clone());
+        let base = evaluate_verified(
+            &ev,
+            &mut delta,
+            Some("skills/main.dbr"),
+            &TargetProfile::default(),
+        );
+        assert!(base.honest, "base state must be honest");
+        delta.set_gear_item(Slot::Feet, None);
+        let removed = evaluate_verified(
+            &ev,
+            &mut delta,
+            Some("skills/main.dbr"),
+            &TargetProfile::default(),
+        );
+        assert!(removed.honest, "removal state must be honest");
+        let mut b = build.clone();
+        b.gear.items.remove(&Slot::Feet);
+        let full = ev.evaluate_target(&b, Some("skills/main.dbr"), &TargetProfile::default(), &cfg);
+        assert!(
+            close(
+                base.result.dps - removed.result.dps,
+                base.result.dps - full.dps
+            ),
+            "delta and full-path removal deltas must agree: {} vs {}",
+            base.result.dps - removed.result.dps,
+            base.result.dps - full.dps
+        );
+        assert!(
+            removed.result.dps < base.result.dps,
+            "removing damage boots must reduce DPS"
+        );
+    }
+
+    #[test]
+    fn per_point_marginal_marks_the_shape_change_breakpoint() {
+        let (vocab, trees, items, build, cfg) = fixture();
+        let ev = evaluator(&trees, &vocab, &items);
+        let mut violations = Vec::new();
+        let ab = ablate_skill(
+            &ev,
+            &build,
+            Some("skills/main.dbr"),
+            &TargetProfile::default(),
+            &cfg,
+            "skills/main.dbr",
+            3,
+            "Main",
+            0,
+            3,
+            &mut 0,
+            &mut violations,
+        );
+        assert!(violations.is_empty(), "{violations:?}");
+        assert_eq!(ab.steps.len(), 3);
+        assert!(!ab.steps[0].breakpoint, "first step has no previous shape");
+        assert!(ab.steps[1].breakpoint, "step 2 changes the per-level shape");
+        assert!(
+            !ab.steps[2].breakpoint,
+            "step 3 has the same shape as step 2"
+        );
+        assert!(ab.steps.iter().all(|s| s.honesty_ok));
+    }
+
+    #[test]
+    fn alternative_scan_ranks_the_second_best_boots() {
+        let (vocab, trees, items, build, cfg) = fixture();
+        let ev = evaluator(&trees, &vocab, &items);
+        let cfg_s = crate::search::SearchConfig {
+            classes: [2, 5],
+            main_skill: Some("skills/main.dbr".to_string()),
+            ..Default::default()
+        };
+        let engine = crate::search::SearchEngine::new(ev, cfg_s);
+        let base = engine.ev.evaluate_target(
+            &build,
+            Some("skills/main.dbr"),
+            &TargetProfile::default(),
+            &cfg,
+        );
+        let alt = best_alternative_for_slot(
+            &engine.ev,
+            &engine,
+            &build,
+            Some("skills/main.dbr"),
+            &TargetProfile::default(),
+            &cfg,
+            &base,
+            Slot::Feet,
+        );
+        assert_eq!(alt.item_name, "items/boots-c.dbr");
+        assert!(alt.score > 0.0);
+        assert!(
+            alt.score > alt.chosen_score,
+            "the pool's best item outranks the fixed chosen one: {} vs {}",
+            alt.score,
+            alt.chosen_score
+        );
+        assert!(alt.chosen_in_pool);
+        assert!(alt.honesty_ok);
+    }
+
+    #[test]
+    fn mastery_unlock_step_reports_the_net_delta() {
+        let (vocab, trees, items, build, _cfg) = fixture();
+        let ev = evaluator(&trees, &vocab, &items);
+        // The main skill requires mastery 3; lowering the bar to 2 must drop
+        // the skill, so the final-step delta is the skill's own removal.
+        let mut allocated = allocated_skills(&build);
+        allocated.push(("skills/main.dbr".to_string(), 3));
+        let mut violations = Vec::new();
+        let ab = ablate_mastery(
+            &ev,
+            &build,
+            Some("skills/main.dbr"),
+            &TargetProfile::default(),
+            0,
+            "Demo",
+            3,
+            &allocated,
+            &mut 0,
+            &mut violations,
+        );
+        assert!(violations.is_empty(), "{violations:?}");
+        let last = ab.steps.last().unwrap();
+        assert_eq!(last.from, 2);
+        assert_eq!(last.to, 3);
+        assert!(last.unlocks.iter().any(|n| n == "Main"));
+        assert!(
+            last.dps_delta > 0.0,
+            "raising the bar to 3 re-enables the skill"
+        );
+        assert!(last.honesty_ok);
+    }
+}
