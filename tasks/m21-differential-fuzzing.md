@@ -4,6 +4,11 @@
 - **Status**: not started
 - **Depends on**: M4 (ledger), M12 (delta/cache/hash), B (ablation), M8 (allocator), M18 (archive)
 - **Blocks**: the "predictions point the same way the game does" gate
+- **Owner decisions (locked)**: the owner WILL provide GrimTools build
+  links (2-3 to start) for differential testing — the harness must resolve
+  them into specs via the existing `resolve` subcommand. Until links
+  arrive, the mutation engine runs on our fixtures (acceptance spec,
+  honest spec, M5 archetypes).
 
 ## Context
 

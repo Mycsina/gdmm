@@ -4,6 +4,10 @@
 - **Status**: not started
 - **Depends on**: game access (owner), `gdmm import-save` (M11), ledger (M4), coverage (M1), roll modes (M11)
 - **Blocks**: nothing (feeds M21b interpretation and future evaluator fixes)
+- **Owner decisions (locked)**: screenshots for extraction (owner captures,
+  tooling extracts); FULL 11-state protocol (not the minimal set); v11 save
+  crack is the FIRST work item of this milestone (fresh captures will be
+  v11-layout).
 
 ## Context
 
@@ -34,10 +38,13 @@ contribution has a record, engine, or state-dependent explanation.
    results. Row per mechanic: supported / partial / unsupported; column:
    source (data rule / unit test / in-game capture / none). Skeleton
    buildable today; campaign fills the capture column.
-5. **v11 save crack** (conditional — owner answer): the level-100
-   Sorcerer's save is v11-layout and import-save rejects it; fresh captures
-   will be v11. If approved, crack the v11 inventory block first so the
-   campaign's saves import.
+5. **v11 save crack** (FIRST — owner locked): the level-100 Sorcerer's save
+   is v11-layout and import-save rejects it; every fresh capture will be
+   v11. Crack the v11 inventory block (item encoding per slot, affix/addon
+   attachments, seeds) so `gdmm import-save` round-trips v11 saves
+   byte-exactly. Target: all bottle saves import; per-item seed/roll data
+   as in the v4 path. This is a standalone sub-task runnable in parallel
+   with the other M21a tooling.
 
 ## Scope (Track B — owner provides)
 

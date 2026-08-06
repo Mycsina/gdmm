@@ -4,6 +4,12 @@
 - **Status**: not started
 - **Depends on**: bench infra (M9/M13/M14), archetype fixtures (M5), oracle (M14), archive (M18), caches (M12), store cache (TC)
 - **Blocks**: the "is the search converged on real data" question
+- **Owner decisions (locked)**: run LOCALLY on this M5 Macbook (it beats
+  arise for pure CPU); the study MUST be stop/resume-safe (owner may kill
+  and restart); warm-start + caching across budgets is a hard requirement;
+  instances come from the M5 archetype fixtures (class+skill definitions)
+  until the owner's GrimTools links arrive (those get resolved into
+  additional instances/seeds); Grenado real-data instance already exists.
 
 ## Context
 
@@ -45,6 +51,33 @@ budget + fingerprint.
    improvement contribution vs time.
 6. **Language discipline**: results report "best known (budget B, seeds S,
    fingerprint F)", never "optimal" for full-scale rows.
+
+## Execution design (locked by owner answers)
+
+- **Location**: local on this M5 Macbook (no arise).
+- **Stop/resume**: per-(instance, budget, seed) checkpoint files in
+  `results/<instance>/` (best-known spec + chain stats + progress);
+  `gdmm study --resume` scans for completed/partial checkpoints and
+  continues only the missing ones. A killed run loses at most the current
+  seed.
+- **Warm-start caching**: within a seed, run budgets in increasing order
+  (1→5→15→60→300→900) and seed each chain with the previous budget's
+  best-known build; across seeds, the study can seed from the global
+  best-known so far. This compounds the M12 in-process EvalCache (already
+  dedups identical evaluations) and the TC store parse cache.
+- **Process economics**: one process per instance; seeds loop in-process
+  so the store loads ONCE per instance (~3-5s cached) instead of once per
+  seed; search threads capped (default 10) to respect RAM (Store ~1.5GB ×
+  threads).
+- **Phase 1 early compute**: the 1/5/15/60s rows start on the EXISTING
+  `gdmm bench` machinery the moment Wave 1 merges (before the study
+  runner lands) — ~3.6 core-hours ≈ 20-25 min wall at 10 threads. Phase 2
+  (300/900s) runs after the study runner lands: ~4.5h wall total, fully
+  resumable.
+- **GT builds**: when the owner's GrimTools links arrive, resolve them
+  into specs (the `resolve` subcommand) and add them as additional
+  instances or seed specs; the study runner must accept an instance
+  definition JSON so new instances need no recompile.
 
 ## Acceptance
 

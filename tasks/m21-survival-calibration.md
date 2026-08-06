@@ -4,6 +4,13 @@
 - **Status**: not started
 - **Depends on**: M17 (scenario survival), M16 (rotation), M21a (captures for leech/breaker inputs)
 - **Blocks**: absolute TTW trust; relative ranking is the first gate
+- **Owner decisions (locked)**: ONE character is capable of Ultimate boss
+  encounters; the owner prefers NOT to create more. Under-100 characters
+  exist in Normal and are usable for RELATIVE ranking only (labeled
+  `difficulty: normal`, `confidence: qualitative`). The 10-build matrix in
+  the review is aspirational; the actual matrix = the Ultimate character +
+  as many Normal characters as the owner runs. Scenario data therefore
+  carries difficulty + confidence per file.
 
 ## Context
 
