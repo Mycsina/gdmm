@@ -5,6 +5,68 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-06 — M21a: save-format delta ("v11 crack") — current-format saves import (importer-coverage change)
+
+The level-100 Sorcerer's save and every other current-format bottle save now
+import (previously: "inventory block version 11, only 4 is supported"). The
+"v11" was never an archive version: **all saves, old and new, are archive
+version 8 with header version 2**. The current-format saves carry inventory
+block (kind 3) version **11**, stash (kind 4) version 11, skills (kind 8)
+version **8**, and play summary (kind 16) version **12**; the v4-era saves
+carry kind-3 v4 / kind-4 v6 / kind-8 v5-6 / kind-16 v11. Both generations
+coexist in the same bottle (the game does not upgrade old saves). Every block
+version found is documented by the public GDCX reference
+(codeberg.org/alex-ilchukov/gdcx v2.0.0): the format delta was porting the
+documented layouts, not reverse engineering.
+
+**What changed for the importer** (`gd_model::save`): the item record comes in
+two pseudo-versions; v2 (inventory/stash block 11) adds the ascended affix
+record, an unknown string, and the seed/affix reroll counters after the amount
+— and still stores **no resolved stat values** (see the verdict below). Skills
+block v8 adds a per-skill "locked" flag; the import drops locked skills and
+item-granted skills (`records/skills/itemskills*`, e.g. the v8 potion
+modifiers) from the spec, since the evaluator sources item skills from gear.
+Play summary v12 adds ascendant champion kills + hidden chests opened. The
+per-item seeds, the reroll counters, and the ascended affix ride along in the
+imported spec (`rolls.*_rerolls`, `gear.*.ascended`). New commands:
+`gdmm dump-save` (version/block dump: header/archive version, per-block
+kind/version/size/offsets/decryption-state checksum) and `gdmm v11-corpus`
+(preserve original current-format saves + decoded per-save summaries +
+README under `results/v11-corpus/`).
+
+**Prioritized verdict — saves store ONLY seeds, never resolved rolls.** Both
+item pseudo-versions (documented by GDCX `Item`, cross-checked by Odie's
+gd-edit for the v4 layout) contain record paths, the three roll seeds
+(`item_seed`/`component_seed`/`augment_seed`), and counters only. The v11
+delta adds the ascended affix + reroll counters (the game's re-roll feature),
+not values. The M20 verdict stands with stronger grounding: the roll corpus
+grows from 166 to 301 triples (all 8 saves parse) with 0 observed rolls.
+
+**Character-sheet data in the save**: block 2 stores final physique/cunning/
+spirit plus health/energy, but the stored health/energy are **base (naked,
+pre-gear) quantities, not the final sheet**: energy = 250 + 2×(spirit−50)
+exactly on all 8 real saves, and the stored values are ~2.5-6× below the
+model's full-gear life/energy. The checked-in `sorcerer_fixture.gdc` stores
+12119/6118 — matching the model's computed 12006/6108 — which makes that
+fixture an EDITED/synthetic save, not a raw game output (flagged: the M11-era
+block-2 "health/energy are final values" assumption only ever held against the
+fixture). The save has no resists/OA/DA at all; the M21a naked-state tooltip
+captures are the arbiter for the base-vs-final question.
+
+**Decryption verification**: a straight-line GDCX-faithful reference
+implementation (seed → state → translation table → block framing, written
+independently of the Reader) agrees with gdmm's stream at every outer block of
+every real save; the block-end zero markers (the game's raw end-of-block
+state) verify on all 15 blocks of all 8 saves.
+
+Feasible set / ranking / DPS numbers are unchanged by this milestone: the
+importer gains coverage (all bottle saves import) but no evaluation semantics
+moved. **Open items**: the block-2 health formula (energy is solved, health is
+not linear in the stored attributes alone); the corpus summaries have no
+independent GDCX decode to cross-check against (Go unavailable on this host —
+the GDCX source was read as executable documentation); save writing/byte-exact
+round-trip (levels 3-4 of the brief's criteria) remains out of scope.
+
 ## 2026-08-06 — M14: joint attrs+gear repair oracle (search-coverage change; the brief's "(b) built" path)
 
 **Measurement first (the M14 progression rule).** The failure table
