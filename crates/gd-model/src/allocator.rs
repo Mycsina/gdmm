@@ -1292,7 +1292,9 @@ pub(crate) fn gear_requirements_met(
 /// Lexicographic rank used by every search/allocator decision: feasible
 /// builds dominate infeasible ones; infeasible builds close constraint
 /// deficits before any DPS is considered. Shared with `SearchEngine::rank`
-/// so the allocator and the search score candidates identically.
+/// so the allocator and the search score candidates identically. The DPS
+/// terms include the pet-scaling pets' DPS (M5 model), so an allocation
+/// that plants the summon ranks by its pet damage.
 pub(crate) fn rank_build(
     objective: &Objective,
     baseline: &Baseline,
@@ -1302,13 +1304,13 @@ pub(crate) fn rank_build(
     let report = constraints.evaluate(result);
     if report.feasible {
         let raw = match objective {
-            Objective::Dps => result.dps,
+            Objective::Dps => result.dps_total(),
             Objective::Balanced {
                 dps_weight,
                 survival_weight,
             } => {
                 let surv = survival_ratio(baseline, result);
-                let dps_ratio = result.dps / baseline.dps;
+                let dps_ratio = result.dps_total() / baseline.dps;
                 dps_ratio.powf(*dps_weight) * surv.powf(*survival_weight)
             }
             Objective::Ensemble(_) | Objective::Clear(_) => {
@@ -1323,7 +1325,7 @@ pub(crate) fn rank_build(
             0,
             -(report.violation_count as f32),
             -report.total_normalized_deficit,
-            result.dps,
+            result.dps_total(),
         )
     }
 }
@@ -1420,7 +1422,7 @@ fn bundle_ensemble_results(
         .primary_index()
         .and_then(|i| results.get(i))
         .unwrap_or(&results[0]);
-    let profile_dps: Vec<f32> = results.iter().map(|r| r.dps).collect();
+    let profile_dps: Vec<f32> = results.iter().map(|r| r.dps_total()).collect();
     let profile_clear: Vec<f32> = results.iter().map(|r| r.clear.score).collect();
     let scores = crate::ensemble::EnsembleScores::compute(ecfg, &profile_dps, &profile_clear);
     (primary.clone(), scores)

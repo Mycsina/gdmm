@@ -3885,6 +3885,16 @@ pub struct BuildResult {
     pub rotation: Option<crate::rotation::RotationReport>,
 }
 
+impl BuildResult {
+    /// The search-visible total DPS: the build's own DPS (main skill, or the
+    /// rotation stream in M16 mode) plus the pet-scaling pets' DPS (M5
+    /// model; summon uptime is M17). The pets term stays a separate field so
+    /// the M4 ledger reconciles against the main-skill DPS exactly.
+    pub fn dps_total(&self) -> f32 {
+        self.dps + self.pets.iter().map(|p| p.dps).sum::<f32>()
+    }
+}
+
 pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
     let s = &result.sheet;
     println!("== character sheet ==");
@@ -3922,7 +3932,7 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
     if result.reset_chance > 0.0 {
         println!(
             "DPS {:.0}  sustained rate (reset approx) {:.3}/s  cast_time {:.3}s  reset_chance {:.2}  reset-chain casts/cycle {:.2}  cooldown {:.3}s  energy_cost {:.1}/use ({:.1}/s)  skill pts {}  devotion pts {}",
-            result.dps,
+            result.dps_total(),
             result.rate,
             result.cast_time,
             result.reset_chance,
@@ -3936,7 +3946,7 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
     } else if result.ticks_per_sec > 0.0 {
         println!(
             "DPS {:.0}  channeled {:.3} ticks/s  dot {:.1}/s  energy_cost {:.1}/use ({:.1}/s)  skill pts {}  devotion pts {}",
-            result.dps,
+            result.dps_total(),
             result.ticks_per_sec,
             result.dot_dps,
             result.energy_cost_per_use,
@@ -3947,7 +3957,7 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
     } else {
         println!(
             "DPS {:.0}  rate {:.3}/s  cooldown {:.3}s  dot {:.1}/s  energy_cost {:.1}/use ({:.1}/s)  skill pts {}  devotion pts {}",
-            result.dps,
+            result.dps_total(),
             result.rate,
             result.main_skill_cooldown,
             result.dot_dps,
@@ -6536,6 +6546,18 @@ mod tests {
         );
         assert_eq!(pet.hit[damage::FIRE as usize], 0.0);
         assert_eq!(pet.pet_bonus_sources, 1);
+        // The search-visible total (M9 pet-gap fix) folds the pet term
+        // exactly once in static mode: dps_total = main-skill dps + pets.
+        let pet_sum: f32 = res.pets.iter().map(|p| p.dps).sum();
+        assert!(pet_sum > 0.0, "the pet must contribute DPS");
+        assert!(
+            (res.dps_total() - (res.dps + pet_sum)).abs() < 1e-3,
+            "dps_total {} must equal dps {} + pets {}",
+            res.dps_total(),
+            res.dps,
+            pet_sum
+        );
+        assert!(res.dps_total() > res.dps, "pets must add to the total");
         // The player's sheet must not carry the pet bonus (no % fire on the
         // sheet from the pet record).
         let fire_pct_base = {

@@ -170,12 +170,12 @@ impl Instance {
         }
     }
 
-    /// The instance's score of a build result: the main-skill DPS plus the
+    /// The instance's score of a build result: the build's own DPS plus the
     /// pet DPS terms (matching the M5 fixture row definition). The search's
-    /// own objective reads only `BuildResult::dps` (pets are invisible to it
-    /// — a documented M9 finding on the pet instance).
+    /// objective reads the same total (`BuildResult::dps_total`), so the
+    /// measured best and the search's own rank agree on pet instances.
     fn score(&self, result: &crate::build::BuildResult) -> f32 {
-        result.dps + result.pets.iter().map(|p| p.dps).sum::<f32>()
+        result.dps_total()
     }
 
     /// Clamp a search-produced build back into the instance's space: the
@@ -2087,10 +2087,9 @@ fn archetype_dot() -> Instance {
 }
 
 /// A7: the pet caster (Briarthorn shape) — a pet-scaling summon whose DPS
-/// comes from the pet attack at the summon level. NOTE: the search's
-/// objective reads only `BuildResult::dps` (pet DPS is reported separately),
-/// so the search cannot see this instance's objective — the measured gap is
-/// the documented finding.
+/// comes from the pet attack at the summon level. The search's objective
+/// now reads the total (`BuildResult::dps_total`), so the search allocates
+/// the summon and can reach this instance's optimum.
 fn archetype_pet() -> Instance {
     let mut vocab = StatVocab::new();
     let phys_pct = vocab.intern("offensivePhysicalModifier");
@@ -2966,7 +2965,7 @@ fn run_one(
         }
         if score > best_score || (score == best_score && !feasible && report.feasible) {
             best_score = score;
-            best_dps = result.dps;
+            best_dps = result.dps_total();
             feasible = report.feasible;
         }
     }
@@ -3084,11 +3083,11 @@ pub fn run_bench_full(
                 {
                     measured.push((build.clone(), result.clone()));
                 }
-                if result.dps > best_score
-                    || (result.dps == best_score && !feasible && report.feasible)
+                if result.dps_total() > best_score
+                    || (result.dps_total() == best_score && !feasible && report.feasible)
                 {
-                    best_score = result.dps;
-                    best_dps = result.dps;
+                    best_score = result.dps_total();
+                    best_dps = result.dps_total();
                     feasible = report.feasible;
                 }
             }
@@ -3218,11 +3217,11 @@ fn nondominated_count(
                      b: &&(Build, crate::build::BuildResult)| {
         let ar = &a.1;
         let br = &b.1;
-        ar.dps >= br.dps
+        ar.dps_total() >= br.dps_total()
             && ar.sheet.life >= br.sheet.life
             && ar.sheet.da >= br.sheet.da
             && ar.sheet.armor >= br.sheet.armor
-            && (ar.dps > br.dps
+            && (ar.dps_total() > br.dps_total()
                 || ar.sheet.life > br.sheet.life
                 || ar.sheet.da > br.sheet.da
                 || ar.sheet.armor > br.sheet.armor)
@@ -3455,6 +3454,36 @@ mod tests {
         );
     }
 
+    /// The search-coverage fix (the M9 pet gap): the search's objective now
+    /// reads `BuildResult::dps_total` (main DPS + the M5 pet terms), so the
+    /// archetype-pet instance is reachable — the search must allocate the
+    /// summon and converge to the exhaustive optimum instead of scoring 0.
+    #[test]
+    fn search_reaches_pet_optimum_and_allocates_the_summon() {
+        let lib = library();
+        let pet = lib
+            .iter()
+            .find(|i| i.name == "archetype-pet")
+            .expect("pet instance");
+        let opt = solve_exhaustive(pet, 8);
+        let (run, builds) = run_one(pet, Duration::from_secs(20), 42, false);
+        let gap = (opt.score - run.best_score).abs() / opt.score.max(1e-9);
+        assert!(
+            gap < 0.01,
+            "search must reach the pet optimum: opt {} vs search {}",
+            opt.score,
+            run.best_score
+        );
+        let summon_allocated = builds.iter().any(|(b, r)| {
+            (pet.score(r) - run.best_score).abs() < 1e-3
+                && b.skills.points.get("thorn").copied().unwrap_or(0) > 0
+        });
+        assert!(
+            summon_allocated,
+            "the search's best build must allocate the summon"
+        );
+    }
+
     /// R9 (M-A): the exhaustive optimum of the button-burden variant must
     /// respect the instance's rotation-button ceiling, and the search must
     /// reach it. Both the solver's legality mirror and the search's move
@@ -3492,9 +3521,9 @@ mod tests {
     /// the optimum well inside 60 s on every instance (observed at 1-10 s),
     /// so a 10% margin is tight enough to catch a search/evaluator
     /// regression yet loose enough to never flake on a slower machine. The
-    /// pet instance is the documented exception: the search's objective
-    /// cannot see pet DPS, so its 60 s best is exactly 0 (the gap finding),
-    /// and its floor is pinned at 0.
+    /// pet instance used to be pinned at 0 (the search's objective could
+    /// not see pet DPS); the search-coverage fix made it reachable, so the
+    /// normal 90% floor applies to it like every other instance.
     #[test]
     fn bench_floors_at_60s() {
         let path = default_table_path();
@@ -3508,12 +3537,7 @@ mod tests {
             .filter(|i| i.synthetic.is_some())
             .map(|i| {
                 let entry = table_entry(&table, &i.name).expect("table entry");
-                let floor = if i.name == "archetype-pet" {
-                    0.0
-                } else {
-                    entry.score * 0.9
-                };
-                (i.name.clone(), floor)
+                (i.name.clone(), entry.score * 0.9)
             })
             .collect();
         let results: Vec<(String, f32, f32)> = jobs

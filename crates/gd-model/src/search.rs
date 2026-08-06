@@ -561,7 +561,7 @@ impl<'a> SearchEngine<'a> {
             .primary_index()
             .and_then(|i| results.get(i))
             .unwrap_or(&results[0]);
-        let profile_dps: Vec<f32> = results.iter().map(|r| r.dps).collect();
+        let profile_dps: Vec<f32> = results.iter().map(|r| r.dps_total()).collect();
         let profile_clear: Vec<f32> = results.iter().map(|r| r.clear.score).collect();
         let scores = crate::ensemble::EnsembleScores::compute(ecfg, &profile_dps, &profile_clear);
         EvalOutcome {
@@ -583,15 +583,17 @@ impl<'a> SearchEngine<'a> {
         (life_r * da_r * armor_r).powf(1.0 / 3.0)
     }
 
-    /// Raw objective value (unconstrained).
+    /// Raw objective value (unconstrained). The DPS terms include the
+    /// pet-scaling pets' DPS (M5 model): a build that allocates the summon
+    /// scores its pet damage, exactly like the M5 archetype fixture row.
     fn objective(&self, out: &EvalOutcome) -> f32 {
         match &self.cfg.objective {
-            Objective::Dps => out.result.dps,
+            Objective::Dps => out.result.dps_total(),
             Objective::Balanced {
                 dps_weight,
                 survival_weight,
             } => {
-                let dps_ratio = out.result.dps / self.cfg.baseline.dps;
+                let dps_ratio = out.result.dps_total() / self.cfg.baseline.dps;
                 dps_ratio.powf(*dps_weight)
                     * self.survival_ratio(&out.result).powf(*survival_weight)
             }
@@ -599,7 +601,7 @@ impl<'a> SearchEngine<'a> {
                 .ensemble
                 .as_ref()
                 .map(|e| e.aggregate)
-                .unwrap_or(out.result.dps),
+                .unwrap_or(out.result.dps_total()),
             Objective::Clear(_) => out
                 .ensemble
                 .as_ref()
@@ -687,7 +689,7 @@ impl<'a> SearchEngine<'a> {
                 0,
                 -(report.violation_count as f32),
                 -report.total_normalized_deficit,
-                out.result.dps,
+                out.result.dps_total(),
             )
         }
     }
@@ -795,7 +797,7 @@ impl<'a> SearchEngine<'a> {
                 if debug {
                     eprintln!(
                         "[search] restart {restart} final: dps {:.0}, pts {} sk / {} dev, took {:.1}s",
-                        out.result.dps,
+                        out.result.dps_total(),
                         out.result.skill_points,
                         out.result.devotion_points,
                         pass_start.elapsed().as_secs_f64()

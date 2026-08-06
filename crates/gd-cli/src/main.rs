@@ -2018,7 +2018,7 @@ fn search(
                 println!(
                     "\n===== build #{} score {f:.3} (DPS {:.0}, survival {:.3}) =====",
                     rank + 1,
-                    result.dps,
+                    result.dps_total(),
                     surv
                 );
             }
@@ -2033,7 +2033,10 @@ fn search(
                 );
             }
             Objective::Ensemble(cfg) => {
-                let agg = ensemble.as_ref().map(|e| e.aggregate).unwrap_or(result.dps);
+                let agg = ensemble
+                    .as_ref()
+                    .map(|e| e.aggregate)
+                    .unwrap_or(result.dps_total());
                 println!(
                     "\n===== build #{} ensemble score {f:.3} ({} aggregate {agg:.0}) =====",
                     rank + 1,

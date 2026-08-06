@@ -228,7 +228,9 @@ pub struct ProcBinding {
 pub struct RotationReport {
     /// Simulated window length in seconds.
     pub window: f64,
-    /// Per-target rotation DPS (aligned with the evaluated target list).
+    /// Per-target rotation DPS (aligned with the evaluated target list);
+    /// the pet terms are carried separately in `pet_dps` (they fold into
+    /// the build's total via `BuildResult::dps_total`).
     pub per_target_dps: Vec<f32>,
     /// The action log (casts, holds, pauses, toggles, dry-out).
     pub actions: Vec<Action>,
@@ -726,7 +728,8 @@ impl<'b> Evaluator<'b> {
     /// simulation, and the per-target DPS pipeline on the stream. The
     /// returned `BuildResult`s carry `rotation: Some(...)` and their `dps`
     /// is the rotation DPS of the profile (rotation replaces the static
-    /// rate DPS in the objective).
+    /// rate DPS in the objective); pet terms stay in `result.pets` and
+    /// fold into the search-visible objective via `dps_total`.
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate_rotation_targets(
         &self,
@@ -1148,6 +1151,9 @@ impl<'b> Evaluator<'b> {
     }
 
     /// One target's rotation-mode result (DPS, ledger, bindings, pets).
+    /// `result.dps` is the rotation stream DPS (skills + bound procs); the
+    /// pet terms live in `result.pets` and fold in via `dps_total`, exactly
+    /// like the static mode.
     #[allow(clippy::too_many_arguments)]
     fn rotation_target_dps(
         &self,
@@ -1243,7 +1249,10 @@ impl<'b> Evaluator<'b> {
         };
         let pet_dps: f32 = pets.iter().map(|p| p.dps).sum();
         if pet_dps > 0.0 {
-            dps += pet_dps;
+            // The pets term stays out of `dps` (the rotation stream DPS) so
+            // `BuildResult::dps_total` folds it exactly like the static
+            // mode: `dps + sum(pets)`. The ledger entry keeps the term
+            // attributable (M4); summon uptime is M17.
             skills_ledger.push(SkillDpsTerm {
                 path: "pets (M5 model)".into(),
                 rate: 0.0,
@@ -1635,6 +1644,10 @@ pub fn print_report(rot: &RotationReport) {
             None => "none (sustainable)".to_string(),
         }
     );
+    let pet_total: f32 = rot.pet_dps.first().copied().unwrap_or(0.0);
+    if pet_total > 0.0 {
+        println!("pets (M5 model; summon uptime is M17): {pet_total:.0} DPS");
+    }
     println!("action log ({} actions):", rot.actions.len());
     let mut dry = false;
     for a in &rot.actions {
@@ -1815,6 +1828,9 @@ mod tests {
             "offensiveSlowFireModifier",
             "offensiveSlowFireDurationMin",
             "offensiveSlowFireDurationModifier",
+            "offensivePhysicalMin",
+            "offensivePhysicalMax",
+            "offensivePhysicalModifier",
         ] {
             v.intern(name);
         }
@@ -1879,6 +1895,28 @@ mod tests {
             (cd, cooldown),
             (cost, mana_cost),
         ]];
+        s
+    }
+
+    /// A castable pet-scaling summon: the spawn skill casts (cooldown 3 s,
+    /// 0.5 s cast, no direct damage) and its pet attacks for 100 physical
+    /// at the summon level.
+    fn spawn_skill(path: &str, vocab: &StatVocab) -> Skill {
+        let mut s = dmg_skill(path, "Skill_TargetedSpawnPet", 0.0, 3.0, 0.5, 10.0, vocab);
+        s.type_name = "Skill_TargetedSpawnPet".to_string();
+        let phys_min = vocab.get("offensivePhysicalMin").unwrap();
+        let phys_max = vocab.get("offensivePhysicalMax").unwrap();
+        let mut attack = empty_skill("skills/pet_attack.dbr");
+        attack.type_name = "Skill_AttackWeapon".to_string();
+        attack.max_level = 1;
+        attack.ultimate = 1;
+        attack.level_stats = vec![vec![(phys_min, 100.0), (phys_max, 100.0)]];
+        s.pet_spawn = Some(crate::skills::PetSpawn {
+            attack: Box::new(attack),
+            innate: None,
+            attack_speed_tag: None,
+            pet_type: "Pet".to_string(),
+        });
         s
     }
 
@@ -2052,6 +2090,70 @@ mod tests {
             report.per_target_dps[0] < static_sum,
             "rotation {} must be below the static isolated-rate sum {static_sum}",
             report.per_target_dps[0]
+        );
+    }
+
+    /// The search-coverage fix (M9 pet gap): rotation mode keeps the M5 pet
+    /// terms out of `result.dps` (the rotation stream DPS) and folds them
+    /// into `dps_total` exactly once — the same invariant as the static
+    /// mode — so the search-visible objective never drops or double-counts
+    /// the summon.
+    #[test]
+    fn rotation_mode_folds_pet_dps_exactly_once_in_dps_total() {
+        let vocab = test_vocab();
+        let a = dmg_skill(
+            "skills/a.dbr",
+            "Skill_AttackProjectile",
+            200.0,
+            2.0,
+            0.5,
+            40.0,
+            &vocab,
+        );
+        let spawn = spawn_skill("skills/spawn.dbr", &vocab);
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![a, spawn], &procs);
+        let mut build = build_with(&["skills/a.dbr", "skills/spawn.dbr"]);
+        build.main_skill = Some("skills/a.dbr".to_string());
+        let rot = RotationConfig {
+            duration_seconds: 12.0,
+            priority: vec!["skills/a.dbr".to_string(), "skills/spawn.dbr".to_string()],
+            ..RotationConfig::default()
+        };
+        let cfg = CharConfig::default();
+        let mut results = ev.evaluate_rotation_targets(
+            &build,
+            Some("skills/a.dbr"),
+            &[TargetProfile::default()],
+            &cfg,
+            &rot,
+        );
+        let result = results.pop().unwrap();
+        let pet_sum: f32 = result.pets.iter().map(|p| p.dps).sum();
+        assert!(pet_sum > 0.0, "the summon must contribute pet DPS");
+        // The rotation stream DPS excludes the pets; dps_total is the
+        // rotation DPS plus the pet term exactly once.
+        assert!(
+            (result.dps_total() - (result.dps + pet_sum)).abs() < 1e-2,
+            "dps_total {} must equal rotation dps {} + pets {}",
+            result.dps_total(),
+            result.dps,
+            pet_sum
+        );
+        let report = result.rotation.expect("rotation report");
+        assert!(
+            (report.pet_dps[0] - pet_sum).abs() < 1e-2,
+            "report pet dps {} must match the pets field {}",
+            report.pet_dps[0],
+            pet_sum
+        );
+        // The stream itself carries the summon casts (a cooldown skill), so
+        // the rotation is well-formed even though its own damage is zero.
+        assert!(
+            report.actions.iter().any(|a| {
+                a.kind == ActionKind::Cast && a.skill.as_deref() == Some("skills/spawn.dbr")
+            }),
+            "the rotation must cast the summon"
         );
     }
 
