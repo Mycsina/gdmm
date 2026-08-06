@@ -138,6 +138,64 @@ fn import_save_round_trips_the_fixture_into_a_buildable_spec_live_data() {
     std::fs::remove_file(&tmp).ok();
 }
 
+/// M21a: the current-format (inventory block v11, skills v8, play summary
+/// v12) level-100 Sorcerer save imports into the same spec shape as the
+/// v4-era fixture: gear with affixes, per-item seeds, reroll counters.
+#[test]
+fn import_save_parses_the_v11_fixture_live_data() {
+    let Some(_game) = game_dir() else {
+        eprintln!("SKIP: Grim Dawn not found under CrossOver");
+        return;
+    };
+    let stdout = run(&[
+        "import-save",
+        fixture("import/sorcerer_v11_fixture.gdc").to_str().unwrap(),
+    ]);
+    let spec = parse_spec_output(&stdout);
+
+    assert_eq!(spec["classes"], serde_json::json!([2, 5]));
+    assert_eq!(spec["source"]["level"], serde_json::json!(100));
+    let gear = spec["gear"].as_object().unwrap();
+    for slot in [
+        "Head",
+        "Amulet",
+        "Chest",
+        "Legs",
+        "Feet",
+        "Hands",
+        "Ring 1",
+        "Ring 2",
+        "Waist",
+        "Shoulders",
+        "Medal",
+        "Relic",
+        "Main Hand",
+        "Off Hand",
+    ] {
+        assert!(gear.contains_key(slot), "slot {slot} imported");
+    }
+    assert_eq!(
+        gear["Main Hand"]["item"],
+        serde_json::json!("records/items/upgraded/gearweapons/guns1h/d009_gun1h.dbr")
+    );
+    let rolls = spec["rolls"].as_object().unwrap();
+    assert!(rolls["Main Hand"]["item_seed"].as_u64().unwrap() > 0);
+    assert!(rolls["Medal"]["component_seed"].as_u64().unwrap() > 0);
+    // The v11 reroll counters ride along (the Sorcerer has rerolled one
+    // item).
+    let rerolled = rolls
+        .values()
+        .filter(|v| {
+            v["seed_rerolls"].as_u64().unwrap_or(0) > 0
+                || v["affix_rerolls"].as_u64().unwrap_or(0) > 0
+        })
+        .count();
+    assert!(
+        rerolled >= 1,
+        "at least one v11 item carries reroll counters"
+    );
+}
+
 #[test]
 fn imported_build_sheet_lies_within_the_roll_envelope_of_the_reference_live_data() {
     let Some(_game) = game_dir() else {

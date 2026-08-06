@@ -118,6 +118,31 @@ enum Command {
         #[arg(long)]
         report: bool,
     },
+    /// Walk Grim Dawn save files block by block and print the version/block
+    /// dump (M21a): per save the header version, expansion bitset, archive
+    /// version, and per block its kind, version, declared size, content
+    /// offsets, and the decryption-state checksum verdict. With no save
+    /// paths, every save in the auto-discovered CrossOver bottle is dumped.
+    DumpSave {
+        /// Save files (player.gdc) to dump (default: the bottle's saves).
+        #[arg(value_name = "save")]
+        saves: Vec<PathBuf>,
+    },
+    /// M21a corpus preservation: copy the ORIGINAL current-format
+    /// (v11-layout) player.gdc files into <out>/v11-corpus/<character>/
+    /// and write one decoded summary JSON per save (per-slot items, seeds,
+    /// affixes, reroll counters, block versions — written from the parsed
+    /// character and the block dump, independent of any serializer) plus a
+    /// README. With no save paths, every save in the auto-discovered
+    /// CrossOver bottle is collected.
+    V11Corpus {
+        /// Output directory; the corpus lands in <out>/v11-corpus/.
+        out: PathBuf,
+        /// Save files (player.gdc) to collect (default: the bottle's
+        /// saves).
+        #[arg(value_name = "save")]
+        saves: Vec<PathBuf>,
+    },
     /// Print a devotion construction/respec sequence for a build spec's
     /// final devotion layout: an ordered allocation order from zero points
     /// (or from `--from-layout`) in which every prefix is legal under the
@@ -992,6 +1017,8 @@ fn main() -> Result<()> {
         )?,
         Command::ImportSave { save, output } => import_save(&game_dir, &save, output.as_deref())?,
         Command::RollCorpus { saves, report } => roll_corpus(&game_dir, &saves, report)?,
+        Command::DumpSave { saves } => dump_saves(&game_dir, &saves)?,
+        Command::V11Corpus { saves, out } => v11_corpus(&game_dir, &saves, &out)?,
         Command::Path { spec, from_layout } => {
             devotion_path(&game_dir, &spec, from_layout.as_deref())?
         }
@@ -5303,11 +5330,12 @@ fn roll_corpus(game_dir: &std::path::Path, saves: &[PathBuf], report: bool) -> R
     let fit = gd_model::rollcorpus::fit_positions(&all_triples);
     println!("\n== distribution fit (KS vs uniform over [min, max]) ==");
     if fit.n_observed == 0 {
-        println!("  no observed rolls: the fit cannot run. Saves store roll seeds");
-        println!("  (`item_seed`/`component_seed`/`augment_seed`), never rolled values, so every");
-        println!("  corpus triple's `roll` is unobserved. Observed per-item values need either");
-        println!("  in-game v1.3 tooltip captures of the acceptance character's items or a");
-        println!("  value-carrying save layout (the v11 inventory block is not yet cracked).");
+        println!("  no observed rolls: the fit cannot run. Every save layout read so far");
+        println!("  (inventory blocks v4 and v11, GDCX-documented) stores only the roll seeds");
+        println!("  (`item_seed`/`component_seed`/`augment_seed`) plus reroll counters, never");
+        println!("  rolled values, so every corpus triple's `roll` is unobserved. Observed");
+        println!("  per-item values need in-game v1.3 tooltip captures of the acceptance");
+        println!("  character's items (the M21a capture campaign).");
     } else {
         let p = |x: Option<(f64, f64)>| match x {
             Some((d, p)) => format!("D = {d:.4}, p = {p:.4}"),
@@ -5327,8 +5355,9 @@ fn roll_corpus(game_dir: &std::path::Path, saves: &[PathBuf], report: bool) -> R
     println!("\n== seed reconstruction status ==");
     println!("  available seed fields per item: item_seed, component_seed, augment_seed");
     println!("  exact roll reproduction is not verifiable without observed values:");
-    println!("  - no per-item rolled values in any save layout read so far (v4: seeds only;");
-    println!("    v11: uncracked) and no in-game tooltip captures in this repo");
+    println!("  - neither the v4 nor the v11 inventory layout stores per-item rolled");
+    println!("    values (v11 adds only the ascended affix record and reroll counters),");
+    println!("    and no in-game tooltip captures exist in this repo");
     println!("  - the community seed-to-value formula (uniform draw over [min, max] from a");
     println!("    seed-derived PRNG) cannot be validated against it (no observations)");
     println!("  - missing for exact reproduction: observed values, the PRNG/hash constants,");
@@ -5363,6 +5392,335 @@ fn triples_n_items(triples: &[gd_model::rollcorpus::CorpusTriple]) -> usize {
         seen.insert((t.slot.as_str(), t.base.as_str(), t.seed));
     }
     seen.len()
+}
+
+/// M21a version/block dump: for every save (given paths, or the bottle's
+/// saves), walk the archive-level block stream and print the header and
+/// archive versions plus, per block, its kind, version, declared size,
+/// content offsets, and the decryption-state checksum verdict. The walk
+/// needs no per-version schema: it reads each block's kind + size + version
+/// and skips the content via the raw trailing markers, so unknown block
+/// layouts cannot derail it.
+fn dump_saves(game_dir: &std::path::Path, saves: &[PathBuf]) -> Result<()> {
+    let saves = if saves.is_empty() {
+        let found = discovered_saves(game_dir);
+        if found.is_empty() {
+            println!(
+                "dump-save: no save paths given and no player.gdc found under the bottle; pass save paths"
+            );
+        }
+        found
+    } else {
+        saves.to_vec()
+    };
+    for save in &saves {
+        let data =
+            std::fs::read(save).with_context(|| format!("reading save {}", save.display()))?;
+        let label = save.display().to_string();
+        let character_dir = save
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let dump = gd_model::save::dump_save(&data);
+        println!("== {label} ({} bytes)", data.len());
+        println!(
+            "  header v{} expansion {} archive v{} uuid {}",
+            dump.header_version,
+            dump.expansion,
+            dump.archive_version,
+            dump.uuid
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        println!(
+            "  {:<5} {:<8} {:<7} {:<8} {:<8} {:<8} {:<8} {:<8}",
+            "kind", "version", "size", "start", "cstart", "cend", "state", "checksum"
+        );
+        for b in &dump.blocks {
+            let version = b
+                .version
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "-".to_string());
+            let checksum = if b.has_nested {
+                "nested".to_string()
+            } else if b.checksum_ok {
+                "ok".to_string()
+            } else {
+                "FAIL".to_string()
+            };
+            println!(
+                "  {:<5} {:<8} {:<7} {:<8} {:<8} {:<8} {:<8} {:<8}",
+                b.kind,
+                version,
+                b.declared_size,
+                b.start,
+                b.content_start,
+                b.content_end,
+                format!("{:08x}", b.state_after),
+                checksum
+            );
+        }
+        if let Some(err) = &dump.error {
+            println!("  walk stopped at byte {}: {err}", dump.consumed);
+        }
+        if dump.consumed != data.len() {
+            println!("  consumed {} of {} bytes", dump.consumed, data.len());
+        }
+        // The parse verdict for the report table (never fails the command).
+        match gd_model::save::parse_save(&data) {
+            Ok(c) => {
+                println!(
+                    "  parse: {} ({}), lvl {}, class {}, expansion {}, blocks {}",
+                    c.name,
+                    character_dir,
+                    c.level,
+                    c.class_info,
+                    dump.expansion,
+                    dump.blocks.len()
+                );
+            }
+            Err(e) => println!("  parse: FAILED ({e})"),
+        }
+    }
+    Ok(())
+}
+
+/// M21a corpus preservation: copy the ORIGINAL save files into
+/// `<out>/v11-corpus/<character>/player.gdc` and write one decoded summary
+/// JSON per save (per-slot items, affixes, seeds, reroll counters, block
+/// versions) plus a README. The summaries are produced from the parsed
+/// character and the block dump — an independent decoder path from any
+/// writer — so a plausible-but-wrong parser cannot silently pass against
+/// its own serializer later.
+fn v11_corpus(game_dir: &std::path::Path, saves: &[PathBuf], out: &std::path::Path) -> Result<()> {
+    let saves = if saves.is_empty() {
+        let found = discovered_saves(game_dir);
+        if found.is_empty() {
+            println!(
+                "v11-corpus: no save paths given and no player.gdc found under the bottle; pass save paths"
+            );
+        }
+        found
+    } else {
+        saves.to_vec()
+    };
+    let root = out.join("v11-corpus");
+    std::fs::create_dir_all(&root)
+        .with_context(|| format!("creating corpus dir {}", root.display()))?;
+    let mut collected: Vec<(String, serde_json::Value, String)> = Vec::new();
+    for save in &saves {
+        let data =
+            std::fs::read(save).with_context(|| format!("reading save {}", save.display()))?;
+        let dump = gd_model::save::dump_save(&data);
+        let parsed = gd_model::save::parse_save(&data);
+        let (mut summary, parse_status) = match &parsed {
+            Ok(c) => (save_summary(c, &dump), "ok".to_string()),
+            Err(e) => (
+                serde_json::json!({ "parse_error": e.to_string() }),
+                format!("FAILED: {e}"),
+            ),
+        };
+        summary["source_path"] = serde_json::Value::from(save.display().to_string());
+        // The corpus directory is the character name (falls back to the
+        // save's directory name when the save does not parse); path
+        // separators are flattened to keep the name filesystem-safe.
+        let character_dir = summary
+            .get("character")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.replace('/', "_"))
+            .unwrap_or_else(|| {
+                save.parent()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "unknown".to_string())
+            });
+        // Two characters can share a name (the bottle has `_asd` and
+        // `__asd`); never overwrite a different source save — disambiguate
+        // with the save's directory name.
+        let dir_name = if root.join(&character_dir).join("player.gdc").exists() {
+            let parent = save
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "duplicate".to_string());
+            format!("{character_dir} ({parent})")
+        } else {
+            character_dir.clone()
+        };
+        let dir = root.join(&dir_name);
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        std::fs::copy(save, dir.join("player.gdc")).with_context(|| {
+            format!(
+                "copying {} -> {}",
+                save.display(),
+                dir.join("player.gdc").display()
+            )
+        })?;
+        let json = serde_json::to_string_pretty(&summary)?;
+        std::fs::write(dir.join("summary.json"), &json)
+            .with_context(|| format!("writing {}", dir.join("summary.json").display()))?;
+        println!(
+            "  {} ({}) -> {}: {}",
+            character_dir,
+            save.display(),
+            dir.display(),
+            parse_status
+        );
+        collected.push((dir_name, summary, parse_status));
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| format!("unix-{}", d.as_secs()))
+        .unwrap_or_else(|_| "unknown".to_string());
+    let readme = format!(
+        "# v11-corpus — current-format (v11-layout) Grim Dawn saves\n\
+         \n\
+         Generated {stamp} by `gdmm v11-corpus` (M21a save-format delta work).\n\
+         Every `player.gdc` here is a byte-exact COPY of the original save from the\n\
+         CrossOver bottle (Steam build 24512838, Grim Dawn v1.3.x with Fangs of\n\
+         Asterkarn). The decoded `summary.json` per character is written from the\n\
+         parsed character and the block dump (gd_model::save::parse_save +\n\
+         dump_save) — an independent decoder path from any writer/serializer — so a\n\
+         plausible-but-wrong parser cannot silently pass against its own serializer.\n\
+         The item layout cross-validates against the GDCX reference implementation\n\
+         (codeberg.org/alex-ilchukov/gdcx v2.0.0, MIT): inventory block kind 3\n\
+         version 11, stash kind 4 version 11, skills kind 8 versions 5/6/8, play\n\
+         summary kind 16 versions 11/12, archive version 8, header version 2.\n\
+         \n\
+         Format key: the save stores record paths and roll *seeds*\n\
+         (`item_seed`/`component_seed`/`augment_seed`), never resolved rolled stat\n\
+         values. v11 items additionally carry an ascended affix record, an unknown\n\
+         string, and the seed/affix reroll counters (the game's re-roll feature).\n\
+         \n\
+         Corpus contents:\n",
+    );
+    let mut body = String::new();
+    for (dir, summary, status) in &collected {
+        let name = summary
+            .get("character")
+            .and_then(|v| v.as_str())
+            .unwrap_or(dir);
+        let level = summary.get("level").and_then(|v| v.as_i64()).unwrap_or(0);
+        let blocks = summary
+            .get("blocks")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        body.push_str(&format!(
+            "- `{dir}/player.gdc` + `{dir}/summary.json` — {name}, lvl {level}, {blocks} blocks, parse {status}\n"
+        ));
+    }
+    let footer = "\n\
+         Regenerate: `cargo run --release -- v11-corpus <outdir>` (defaults to the\n\
+         bottle's saves).\n";
+    std::fs::write(root.join("README.md"), format!("{readme}{body}{footer}"))?;
+    Ok(())
+}
+
+/// One decoded summary per save for the corpus: character identity, block
+/// versions, and every equipped item with its affixes, seeds, and reroll
+/// counters, plus the weapon sets. Mirrors the parsed `SaveCharacter`
+/// structure without any writer involved.
+fn save_summary(
+    character: &gd_model::save::SaveCharacter,
+    dump: &gd_model::save::SaveDump,
+) -> serde_json::Value {
+    let item = |entry: &gd_model::save::SaveEquipmentSlot| {
+        let it = &entry.item;
+        serde_json::json!({
+            "used": entry.used,
+            "base": it.base_name,
+            "prefix": it.prefix_name,
+            "suffix": it.suffix_name,
+            "modifier": it.modifier_name,
+            "transmute": it.transmute_name,
+            "ascended": it.ascended_name,
+            "component": it.component_name,
+            "relic_bonus": it.relic_bonus,
+            "augment": it.augment_name,
+            "item_seed": it.seed,
+            "component_seed": it.component_seed,
+            "augment_seed": it.augment_seed,
+            "unknown1": it.unknown1,
+            "unknown2": it.unknown2,
+            "completion": it.completion,
+            "stack_size": it.stack_size,
+            "seed_rerolls": it.seed_rerolls,
+            "affix_rerolls": it.affix_rerolls,
+        })
+    };
+    let equipment: Vec<serde_json::Value> = character
+        .equipment
+        .iter()
+        .zip(gd_model::save::SAVE_SLOT_ORDER.iter())
+        .map(|(entry, slot)| {
+            let mut v = item(entry);
+            v["slot"] = serde_json::Value::from(*slot);
+            v
+        })
+        .collect();
+    let weapons = |slots: &[gd_model::save::SaveEquipmentSlot]| -> Vec<serde_json::Value> {
+        slots.iter().map(item).collect()
+    };
+    let blocks: Vec<serde_json::Value> = dump
+        .blocks
+        .iter()
+        .map(|b| {
+            serde_json::json!({
+                "kind": b.kind,
+                "version": b.version,
+                "size": b.declared_size,
+                "start": b.start,
+                "content_start": b.content_start,
+                "content_end": b.content_end,
+                "checksum": if b.has_nested { "nested" } else if b.checksum_ok { "ok" } else { "FAIL" },
+            })
+        })
+        .collect();
+    let skills: Vec<serde_json::Value> = character
+        .skills
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "name": s.name,
+                "level": s.level,
+                "enabled": s.enabled,
+                "locked": s.locked,
+                "active": s.active,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "character": character.name,
+        "sex": character.sex,
+        "class_info": character.class_info,
+        "level": character.level,
+        "hardcore": character.hardcore,
+        "file_version": character.file_version,
+        "header_version": dump.header_version,
+        "expansion": dump.expansion,
+        "archive_version": dump.archive_version,
+        "bio_level": character.bio_level,
+        "experience": character.experience,
+        "attribute_points_unspent": character.attribute_points_unspent,
+        "skill_points_unspent": character.skill_points_unspent,
+        "devotion_points_unspent": character.devotion_points_unspent,
+        "devotion_points_unlocked": character.devotion_points_unlocked,
+        "physique": character.physique,
+        "cunning": character.cunning,
+        "spirit": character.spirit,
+        "health": character.health,
+        "energy": character.energy,
+        "money": character.money,
+        "blocks": blocks,
+        "equipment": equipment,
+        "weapons_primary": weapons(&character.weapons1),
+        "weapons_alternate": weapons(&character.weapons2),
+        "skills": skills,
+    })
 }
 
 /// Build the spec JSON for a parsed character. Class ids come from the
@@ -5407,6 +5765,11 @@ fn character_spec(
         if skill.level == 0 {
             continue;
         }
+        // Locked skills (skills block v8, e.g. potion modifiers) are not
+        // shown to the player and have no place in the build spec.
+        if skill.locked {
+            continue;
+        }
         // Mastery points live on the class training records
         // (`records/skills/playerclassNN/_classtraining_classNN.dbr`); the
         // positional slot is the position of that class in the build.
@@ -5430,7 +5793,13 @@ fn character_spec(
         }
         if skill.name.contains("/devotion/") {
             devotion_stars.push(serde_json::Value::from(skill.name.clone()));
-        } else if !skill.name.is_empty() && !skill.name.starts_with("records/skills/default/") {
+        } else if !skill.name.is_empty()
+            && !skill.name.starts_with("records/skills/default/")
+            // Item-granted skills (v8 potion modifiers and the like) are
+            // never player-allocated; the evaluator sources item skills
+            // from the gear.
+            && !skill.name.starts_with("records/skills/itemskills")
+        {
             skills.insert(skill.name.clone(), serde_json::Value::from(skill.level));
         }
     }
@@ -5494,26 +5863,49 @@ fn gear_choice(
 ) -> Result<serde_json::Value> {
     let item = &entry.item;
     let mut choice = serde_json::Map::new();
-    let mut put = |key: &str, path: &str, db: &[gd_model::items::Item]| {
-        if path.is_empty() {
-            return;
-        }
-        if db.iter().any(|it| it.path == path) {
-            choice.insert(key.to_string(), serde_json::Value::from(path));
-        } else {
-            choice.insert(
-                key.to_string(),
-                serde_json::Value::from(format!("UNRESOLVED:{path}")),
-            );
-        }
-    };
-    put("item", &item.base_name, &items.items);
-    put("prefix", &item.prefix_name, &items.prefixes);
-    put("suffix", &item.suffix_name, &items.suffixes);
-    put("component", &item.component_name, &items.components);
-    put("augment", &item.augment_name, &items.augments);
+    macro_rules! put {
+        ($key:expr, $path:expr, $dbs:expr) => {{
+            let path: &str = $path;
+            if !path.is_empty() {
+                if $dbs.iter().any(|db| db.iter().any(|it| it.path == path)) {
+                    choice.insert($key.to_string(), serde_json::Value::from(path));
+                } else {
+                    choice.insert(
+                        $key.to_string(),
+                        serde_json::Value::from(format!("UNRESOLVED:{path}")),
+                    );
+                }
+            }
+        }};
+    }
+    put!("item", item.base_name.as_str(), &[&items.items]);
+    put!("prefix", item.prefix_name.as_str(), &[&items.prefixes]);
+    put!("suffix", item.suffix_name.as_str(), &[&items.suffixes]);
+    // Ascended affix leaves live in the prefix/suffix pools (their tables
+    // under `records/items/lootaffixes/ascended/` classify them).
+    put!(
+        "ascended",
+        item.ascended_name.as_str(),
+        &[&items.prefixes, &items.suffixes]
+    );
+    put!(
+        "component",
+        item.component_name.as_str(),
+        &[&items.components]
+    );
+    put!("augment", item.augment_name.as_str(), &[&items.augments]);
     if !item.relic_bonus.is_empty() {
-        put("relic_bonus", &item.relic_bonus, &items.relic_bonuses);
+        put!(
+            "relic_bonus",
+            item.relic_bonus.as_str(),
+            &[&items.relic_bonuses]
+        );
+    }
+    if !item.unknown2.is_empty() {
+        choice.insert(
+            "unknown2".to_string(),
+            serde_json::Value::from(item.unknown2.clone()),
+        );
     }
     Ok(serde_json::Value::Object(choice))
 }
@@ -5533,6 +5925,8 @@ fn gear_rolls(character: &gd_model::save::SaveCharacter) -> serde_json::Value {
                 "item_seed": entry.item.seed,
                 "component_seed": entry.item.component_seed,
                 "augment_seed": entry.item.augment_seed,
+                "seed_rerolls": entry.item.seed_rerolls,
+                "affix_rerolls": entry.item.affix_rerolls,
             }),
         );
     };
