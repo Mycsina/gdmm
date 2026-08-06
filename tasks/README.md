@@ -49,3 +49,26 @@ Return in the final message, in this order:
 
 If blocked: stop, report what is blocking and what was tried. Do NOT
 implement around a blocker.
+
+## Merge gate (unattended mode — M21+)
+
+All M21 work lands on `m21/integration`, never directly on `main`. The
+orchestrator merges agent branches sequentially in a FIXED order for
+overlapping crates (D → C → E), then promotes `m21/integration` to `main`
+only after inspecting the final summary report.
+
+Every merge into `m21/integration` must pass, in order:
+
+1. `cargo fmt --check`
+2. `cargo clippy --workspace --all-targets --all-features` (no new warnings)
+3. Fast suite: `cargo nextest run --release` (373 tests, 28 skipped)
+4. Full suite: `cargo nextest run --release --profile full` (401 tests)
+5. `cargo test --doc --workspace`
+6. Working tree clean (no uncommitted files)
+7. No conflict markers anywhere (`rg '^<<<<<<<|^>>>>>>>'`)
+8. `fixtures/bench/optima.json` fingerprint unchanged unless the branch
+   explicitly declares a semantic change (then the table regenerates and
+   the diff is shown)
+
+Resolver agents: work on `m21/integration` only; NEVER amend, reset,
+force-push, or otherwise rewrite history on `main`.

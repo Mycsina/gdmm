@@ -27,9 +27,21 @@ archive a search controller.
    simplest correct design).
 2. **Archive more states**: every new chain incumbent; every accepted
    state currently nondominated; every operator-produced candidate that
-   creates a new epsilon cell — not merely restart finals. Keep the
-   insertion cost bounded (the M18 archive already dedups by canonical
-   hash; cap per-chain insertions per iteration if needed).
+   creates a new epsilon cell — not merely restart finals. **Bounded
+   archiving** (fail-closed; 900s runs × many chains = memory/disk
+   pressure): one canonical build per epsilon cell; a hard maximum
+   archive-entry count; periodic dominance compaction (offline pass, not
+   per-candidate); canonical-hash dedup before serialization; archive
+   checkpoint written at a periodic interval, never write-per-candidate;
+   optional compressed event journal; a maximum on retained
+   rejected/evicted history. The archive keeps THREE distinguishable
+   views (each reported separately so diversity provenance is
+   diagnosable): archive-as-discovered-by-search; archive-after-offline-
+   epsilon-compaction; preset-selected-from-archive.
+3. **Hypervolume**: fix the reference point BEFORE each study run (a
+   declared, documented per-instance reference), never derive it from the
+   best observed front at the current budget — hypervolume must be
+   comparable across 15/60/300/900s rows.
 3. **Reference-point / target-cell repair**: choose an underrepresented
    archive region (least-populated epsilon cell among recent inserts, or a
    user-named target) → select the nearest current build → bias
@@ -56,12 +68,14 @@ archive a search controller.
 
 - Fixture test: diverse search reaches strictly more epsilon cells than the
   single-objective run on the known-front instance, front still
-  nondominated and dedup-correct.
+  nondominated and dedup-correct; archive bounds enforced (hard cap,
+  one-canonical-build-per-cell, compaction preserves the front);
+  discovered-vs-compacted-vs-preset views are distinct and reported.
 - The four target-cell bias cases are implemented and exercised by tests
   (synthetic instances where the bias demonstrably redirects the search).
 - Real-data run populates multiple meaningful cells (e.g. ≥3 distinct
   cells across dps/survival/clear for grenado) — report the count vs the
-  current single-cell baseline.
+  current single-cell baseline, plus hypervolume vs a fixed reference.
 - Full suite green (existing 401 + new).
 
 ## Verification

@@ -41,10 +41,22 @@ contribution has a record, engine, or state-dependent explanation.
 5. **v11 save crack** (FIRST — owner locked): the level-100 Sorcerer's save
    is v11-layout and import-save rejects it; every fresh capture will be
    v11. Crack the v11 inventory block (item encoding per slot, affix/addon
-   attachments, seeds) so `gdmm import-save` round-trips v11 saves
-   byte-exactly. Target: all bottle saves import; per-item seed/roll data
-   as in the v4 path. This is a standalone sub-task runnable in parallel
-   with the other M21a tooling.
+   attachments, seeds) so `gdmm import-save` handles v11 saves. This is a
+   standalone sub-task runnable in parallel with the other M21a tooling.
+   **Graduated success criteria** (byte-exactness is NOT a prerequisite —
+   it only makes sense if unknown fields, padding, checksums, record
+   ordering, scrambling state, and version metadata are fully preserved):
+   1. **Parse success**: all v11 equipped + inventory items decode.
+   2. **Semantic success**: items, affixes, components, augments, seeds
+      round-trip semantically.
+   3. **Non-destructive patch success**: modifying one known item preserves
+      all unrelated bytes/fields.
+   4. **Byte-exact success**: untouched parse-and-write reproduces the
+      original file.
+   The agent is useful at levels 1-2. ALSO: preserve a corpus of original
+   v11 save files and decoded summaries (results/v11-corpus/) so a
+   plausible-but-wrong parser cannot silently pass against its own
+   serializer (decode summaries are reviewed independently of the codec).
 
 ## Scope (Track B — owner provides)
 
@@ -57,10 +69,16 @@ contribution has a record, engine, or state-dependent explanation.
 
 ## Acceptance
 
-- `compare-capture` runs on the bundle and produces the table; every
-  difference is either zero or has a named cause (record/engine/state).
+- A capture bundle exists: manifest + saves + screenshots, fingerprint-valid.
+- `compare-capture` runs on the bundle and produces the table; the
+  multiplier gap is **resolved, or narrowed to explicitly named unresolved
+  terms** — no fitted residual constant permitted. If resolution requires
+  information the game does not expose, the report names the unresolved
+  terms precisely (that is a legitimate outcome, not a failure).
 - Roll corpus ≥100 observations with the four-analysis verdict.
 - `docs/mechanics-matrix.md` published with the capture column filled.
+- No empirical value is ever inferred or fabricated: any field the owner
+  has not supplied is reported as pending, never guessed.
 
 ## Verification
 

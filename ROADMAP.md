@@ -56,6 +56,21 @@ supplementary milestones are A and B. Tasks M2 (three-family RR) and M3
     encounter runs, roll observations, community builds. Blocked on the
     owner; briefs contain the exact protocols and templates.
 
+  **Two gates** (fail-closed: unattended work must not fabricate or infer
+  empirical data, and must not call itself "done" without owner input):
+
+  - **M21-E (engineering complete)**: all five branches integrated into
+    `m21/integration` with every merge gate green; tooling, manifests,
+    study runner, Pareto diversity, fuzzing complete; long-budget studies
+    run; reports generated; no fabricated empirical data. Promoted to
+    `main` only after the orchestrator inspects the final summary.
+  - **M21-V (live validation complete)**: eleven-state capture bundle
+    ingested; multiplier resolved, OR narrowed to explicitly named
+    unresolved terms (no fitted residual constant permitted); observed
+    roll corpus analyzed; GrimTools differential tests completed; encounter
+    calibration completed; confidence matrix updated from observations.
+    This gate needs the owner and cannot be closed unattended.
+
 ## Milestones
 
 | # | Milestone | Status | Dependencies | Brief |
@@ -88,6 +103,8 @@ supplementary milestones are A and B. Tasks M2 (three-family RR) and M3
 | 21d | Oracle usefulness instrumentation (real-data trap/closure metrics) | ⬜ (A) | M14 | `tasks/m21-oracle-instrumentation.md` |
 | 21e | Survival scenario calibration (versioned scenario data + encounter runs) | ⬜ (A/B) | M17 | `tasks/m21-survival-calibration.md` |
 | 21f | Cross-build differential testing + build-level fuzzing (quality gates) | ⬜ (A/B) | M4, M12 | `tasks/m21-differential-fuzzing.md` |
+| M21-E | Engineering-complete gate (all five branches + gates + studies + reports) | ⬜ | 21a-21f (A parts) | see gates |
+| M21-V | Live-validation-complete gate (captures, multiplier, rolls, GT, encounters, matrix) | ⬜ (owner) | 21a-21f (B parts) | see gates |
 
 ## Reclassifications (from review)
 
