@@ -2287,7 +2287,7 @@ mod tests {
         // Phase 1: build every experiment variant + its synthetic items,
         // mutating the item db before the evaluator borrows it.
         let mut variants: Vec<(String, Build, Vec<String>, Vec<String>)> = Vec::new();
-        let mut push_item = |items: &mut ItemDb, name: &str, mut it: Item| {
+        let push_item = |items: &mut ItemDb, name: &str, mut it: Item| {
             it.path = name.to_string();
             it.name = name.to_string();
             items.items.push(it);
@@ -2412,7 +2412,7 @@ mod tests {
         {
             let mut b = naked(16);
             let mut helm = magic("experiment-mod1", Slot::Head);
-            helm.skill_modifiers.push(ItemSkillModifier {
+            helm.skill_modifiers.push(crate::items::ItemSkillModifier {
                 modified_skill: grenado.to_string(),
                 modifier_skill: "experiment-mod1/mod.dbr".to_string(),
                 stats: vec![(vocab.intern("offensiveLightningMin"), 30.0)],
@@ -2420,7 +2420,7 @@ mod tests {
             });
             let p1 = push_item(&mut items, "experiment-mod1", helm);
             let mut mod2 = magic("experiment-mod2", Slot::Shoulders);
-            mod2.skill_modifiers.push(ItemSkillModifier {
+            mod2.skill_modifiers.push(crate::items::ItemSkillModifier {
                 modified_skill: grenado.to_string(),
                 modifier_skill: "experiment-mod2/mod.dbr".to_string(),
                 stats: vec![(vocab.intern("offensiveLightningMax"), 70.0)],
@@ -2485,7 +2485,6 @@ mod tests {
         }
         // 2-6, 8, 11-12: item experiments
         for (name, b, records, fields) in &variants {
-            let base_a = naked(16);
             let base_b = naked(if name.contains("+2 Grenado") { 14 } else { 16 });
             let rep = run_controlled_experiment(
                 &ev,

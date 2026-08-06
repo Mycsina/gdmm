@@ -5,6 +5,55 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-06 — B: explainability / ablation reports (new output; no evaluator or search-semantics change)
+
+New `gdmm explain <spec>` command produces the three-section first-class
+ablation report: per-item ablation (DPS/survival delta of removing the piece
+and each sub-piece, constraints repaired, set bonuses enabled, skill bonuses/
+modifiers contributed, best alternative from the slot's searched candidate
+pool with the score difference), per-skill per-point marginals with
+breakpoints and mastery unlock notes, and per-constellation devotion ablation
+(granted stats, affinity dependency chain incl. temporary-feeder detection,
+proc binding with expected trigger rate — stream-derived under `--rotation`,
+static estimate otherwise). The search result header now links to an explain
+run for the saved spec, and the search prints the retained per-slot
+runner-ups of the final gear pass.
+
+**No evaluator or ranking semantics changed.** No feasible-set change. The
+only search-side change is additive retention: the gear beam keeps the
+top-`RUNNER_UP_CAP` (8) rejected candidates per slot from the final gear
+pass's scan scores (pure bookkeeping — the beam's decisions never read it;
+`SearchOutcome.slot_runner_ups` is aligned with the reported builds). Bench
+equivalence proven: `bench restricted-r2-gear --seconds 10` reproduces the
+optima table row (364.05, gap 0.00%), and the M9 floor tests pass unchanged.
+
+**Round-trip honesty** (the milestone's deliverable): every reported delta is
+computed through the M12 exact incremental path (`BuildDelta`) and every
+reported state is ALSO evaluated through the full fold; any disagreement
+fails the command. The acceptance fixture verifies 231 states; every M5
+archetype fixture's inner spec and both devotion-layout fixtures verify
+cleanly (35-36 states each). The honest fixture's M4 ledger residual stays
+0.000000.
+
+**Evaluator-bug hunt result**: the sweep found NO incremental-vs-full
+inconsistency (the M12 metamorphic equivalence holds on every fixture state).
+One report-orchestration bug was found and fixed by the sweep itself (the
+per-slot "best alternative" could return the equipped item; the winner
+selection now excludes it). A pre-existing test-module compile break in
+`ledger.rs` (missing `ItemSkillModifier` import, present on main) was fixed
+to make the suite build.
+
+**Data observations for the owner (not fixed — outside B's scope)**: the
+installed player-skill records all carry `skillMasteryLevelRequired = 0`, so
+`mastery_req` is 0 for every player skill, the allocator's mastery-unlock
+moves never fire on real data, and the explain mastery section reports no
+unlock steps (the unlock mechanism is unit-tested with a synthetic
+requirement). The mastery requirement the game enforces in-game is not
+represented in this data version's skill records. The archetype fixture
+files under `fixtures/archetypes/` are wrapper documents ({name, spec,
+evaluations, ...}); `gdmm explain` (like `gdmm build`) consumes a spec —
+the honesty sweep extracts the inner `spec`.
+
 ## 2026-08-06 — M16: rotation scheduler + rotation-aware proc/devotion binding (evaluation-semantics change)
 
 A new rotation engine (`gd_model::rotation`) simulates a player following a
