@@ -239,8 +239,9 @@ enum Command {
         #[arg(long)]
         skill: Option<String>,
         /// Damage objective optimized after build constraints are satisfied.
-        /// "balanced" optimizes the weighted product of the DPS ratio and the
-        /// survivability ratio vs the baseline build.
+        /// "balanced" selects the archive's knee point (the M18 weighted
+        /// selection over the normalized archive dimensions; weights via
+        /// --balanced-weight) instead of the old scalar.
         #[arg(long, default_value = "dps")]
         objective: String,
         /// DPS weight of the balanced objective.
@@ -419,6 +420,41 @@ enum Command {
         /// adaptive operator selection.
         #[arg(long, default_value = "coordinate")]
         search_mode: String,
+        /// M18: write the Pareto archive (the full epsilon-nondominated
+        /// front: builds + per-dimension scores over dps, clear, survival,
+        /// burst, energy, buttons, apm, farm) to this JSON path.
+        #[arg(long)]
+        archive: Option<PathBuf>,
+        /// M18: report the archive selection of this preset as the headline
+        /// build: dps (the dps extremum), balanced (the weighted knee),
+        /// celestial-killer (max dps with worst-scenario survival >= 30 s),
+        /// campaign-clear (max clear with worst-scenario survival >= 60 s),
+        /// or survivalist (max survival).
+        #[arg(long)]
+        preset: Option<String>,
+        /// M18: override one archive dimension's epsilon, "dim=value"
+        /// (repeatable; defaults: dps 500, clear 0.05, survival 3 s,
+        /// burst 0.25, energy 0.1, buttons 1, apm 10, farm 0.25).
+        #[arg(long)]
+        archive_eps: Vec<String>,
+        /// M18: override one archive dimension's weight in the balanced
+        /// selection, "dim=weight" (repeatable; default 1.0 per dimension).
+        #[arg(long)]
+        balanced_weight: Vec<String>,
+    },
+    /// M18: render a Pareto archive file (`search --archive`) as a table or
+    /// CSV over a dimension subset. Reads the file only — no game data
+    /// needed.
+    Archive {
+        /// Path to the archive JSON written by `search --archive`.
+        path: PathBuf,
+        /// Comma-separated dimension subset to render (default: all of
+        /// dps, clear, survival, burst, energy, buttons, apm, farm).
+        #[arg(long)]
+        dimensions: Option<String>,
+        /// Output format: table (default) or csv.
+        #[arg(long, default_value = "table")]
+        format: String,
     },
     /// M9: the search benchmark harness. Runs the current search pipeline on
     /// the instance library (restricted synthetic instances with exhaustive
@@ -836,8 +872,16 @@ fn census(game_dir: &Path) -> Result<()> {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let game_dir = resolve_game_dir(cli.game_dir)?;
-    println!("game dir: {}", game_dir.display());
+    // The archive render command reads a previously written file and never
+    // touches the game data; skip the (potentially failing) discovery for
+    // it. Every other command resolves the install.
+    let game_dir = match &cli.cmd {
+        Command::Archive { .. } => cli.game_dir.clone().unwrap_or_default(),
+        _ => resolve_game_dir(cli.game_dir)?,
+    };
+    if !game_dir.as_os_str().is_empty() {
+        println!("game dir: {}", game_dir.display());
+    }
     match cli.cmd {
         Command::Census => census(&game_dir)?,
         Command::Index => {
@@ -1025,6 +1069,10 @@ fn main() -> Result<()> {
             max_actions_per_minute,
             movement_uptime_loss,
             search_mode,
+            archive,
+            preset,
+            archive_eps,
+            balanced_weight,
         } => {
             let mut er = [0.0; gd_model::damage::N_TYPES];
             if let Some(s) = enemy_resists.as_deref() {
@@ -1104,7 +1152,34 @@ fn main() -> Result<()> {
                     movement_uptime_loss,
                 )?,
                 &search_mode,
+                archive.as_deref(),
+                preset.as_deref(),
+                &archive_eps,
+                &balanced_weight,
             )?;
+        }
+        Command::Archive {
+            path,
+            dimensions,
+            format,
+        } => {
+            let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)
+                .with_context(|| format!("bad archive file {}", path.display()))?;
+            let file: gd_model::archive::ArchiveFile =
+                serde_json::from_value(raw).map_err(|e| {
+                    anyhow::anyhow!(
+                        "{} is not a gdmm Pareto archive (write one with `search --archive`): {e}",
+                        path.display()
+                    )
+                })?;
+            let dims = file
+                .dimensions(dimensions.as_deref())
+                .map_err(anyhow::Error::msg)?;
+            match format.as_str() {
+                "table" => print!("{}", file.render_table(&dims)),
+                "csv" => print!("{}", file.render_csv(&dims)),
+                _ => bail!("--format must be table or csv"),
+            }
         }
         Command::Bench {
             instance,
@@ -1885,8 +1960,8 @@ fn search(
     class2: &str,
     skill: Option<&str>,
     objective: &str,
-    dps_weight: f32,
-    survival_weight: f32,
+    _dps_weight: f32,
+    _survival_weight: f32,
     baseline: gd_model::search::Baseline,
     seconds: u64,
     top: usize,
@@ -1926,7 +2001,12 @@ fn search(
     min_survival: &[String],
     rotation: Option<gd_model::rotation::RotationConfig>,
     search_mode: &str,
+    archive: Option<&std::path::Path>,
+    preset: Option<&str>,
+    archive_eps: &[String],
+    balanced_weight: &[String],
 ) -> Result<()> {
+    use gd_model::archive::{ArchiveConfig, ArchiveFile, Preset, select_preset};
     use gd_model::search::{Objective, SearchConfig, SearchEngine};
 
     if seconds == 0 {
@@ -1986,18 +2066,38 @@ fn search(
         }
     };
 
+    // M18: the archive is enabled when the front is requested explicitly
+    // (--archive, --preset) or by the balanced objective's selection.
+    let eps_overrides = ArchiveConfig::parse_overrides(archive_eps).map_err(anyhow::Error::msg)?;
+    let archive_config = ArchiveConfig::default()
+        .with_overrides(&eps_overrides)
+        .map_err(anyhow::Error::msg)?;
+    let weight_overrides =
+        gd_model::archive::parse_weights(balanced_weight).map_err(anyhow::Error::msg)?;
+    let balanced_weights =
+        gd_model::archive::weights_with_overrides(&weight_overrides).map_err(anyhow::Error::msg)?;
+    let preset_enum = match preset {
+        None => None,
+        Some(name) => Some(Preset::parse(name).ok_or_else(|| {
+            anyhow::anyhow!(
+                "unknown --preset {name:?} (presets: {})",
+                Preset::ALL.join(", ")
+            )
+        })?),
+    };
+    let mut objective_preset: Option<Preset> = None;
     let objective_enum = match objective {
         "dps" => Objective::Dps,
         "balanced" => {
             eprintln!(
-                "note: --objective balanced is the DEPRECATED M17 compat mode (the old \
-                 life/DA/armor×absorption scalar); the scenario ensemble is \
-                 --objective robust (alias survival)"
+                "note: --objective balanced (M18) reports the archive's balanced selection: the \
+                 entry maximizing the sum of the min-max-normalized archive dimensions (equal \
+                 weights, overridable via --balanced-weight). The M17-deprecated scalar \
+                 life/DA/armor compat mode is removed; --dps-weight/--survival-weight/--baseline-* \
+                 are accepted but ignored"
             );
-            Objective::Balanced {
-                dps_weight,
-                survival_weight,
-            }
+            objective_preset = Some(Preset::Balanced);
+            Objective::Dps
         }
         "robust" | "survival" => Objective::Survival(make_survival(
             aggregation,
@@ -2028,8 +2128,6 @@ fn search(
         }
     };
     for (name, value) in [
-        ("dps-weight", dps_weight),
-        ("survival-weight", survival_weight),
         ("baseline-dps", baseline.dps),
         ("baseline-life", baseline.life),
         ("baseline-da", baseline.da),
@@ -2039,14 +2137,6 @@ fn search(
         if !value.is_finite() || value < 0.0 {
             bail!("--{name} must be a finite non-negative number");
         }
-    }
-    if matches!(objective_enum, Objective::Balanced { .. })
-        && (baseline.dps == 0.0
-            || baseline.life == 0.0
-            || baseline.da == 0.0
-            || baseline.armor == 0.0)
-    {
-        bail!("balanced objective needs a positive baseline (--baseline-*)");
     }
     for (name, value) in [
         ("min-resist", min_resist),
@@ -2130,6 +2220,7 @@ fn search(
     if max_apm.is_some_and(|v| !v.is_finite() || v <= 0.0) {
         bail!("--max-apm must be a finite positive number of presses per minute");
     }
+    let archive_enabled = archive.is_some() || preset_enum.is_some() || objective_preset.is_some();
     let cfg = SearchConfig {
         classes: [c1, c2],
         main_skill: main_skill.clone(),
@@ -2154,6 +2245,7 @@ fn search(
         devotion_budget: None,
         rotation,
         search_mode,
+        archive: archive_enabled.then_some(archive_config.clone()),
     };
     let mut evaluator = gd_model::build::Evaluator {
         trees: &trees,
@@ -2200,12 +2292,6 @@ fn search(
                 .map(|m| format!("{m:.0}"))
                 .unwrap_or_else(|| "unlimited".into()),
             rot.movement_uptime_loss
-        );
-    }
-    if matches!(objective_enum, Objective::Balanced { .. }) {
-        println!(
-            "balanced objective: score = (dps/{:.0})^({dps_weight:.2}) * surv^({survival_weight:.2}), surv = geometric mean of (life/{:.0}, da/{:.0}, armor*abs/({:.0}*{:.0}))",
-            baseline.dps, baseline.life, baseline.da, baseline.armor, baseline.absorption
         );
     }
     if let Objective::Ensemble(cfg) | Objective::Clear(cfg) = &engine.cfg.objective {
@@ -2593,7 +2679,87 @@ fn search(
             path.display()
         );
     }
+    // M18: the Pareto archive — the full epsilon-nondominated front over the
+    // objective dimensions, the preset selection, and the JSON file.
+    if let Some(config) = engine.cfg.archive.as_ref() {
+        let front =
+            gd_model::archive::Archive::from_entries(config.clone(), outcome.archive.clone());
+        let file = ArchiveFile::from_archive(&front, &target, today_string());
+        println!(
+            "\n== Pareto archive: {} nondominated builds ==",
+            front.len()
+        );
+        println!(
+            "dimensions: {}",
+            gd_model::archive::DIMENSIONS
+                .iter()
+                .map(|d| d.name())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        println!(
+            "epsilon: {}",
+            gd_model::archive::DIMENSIONS
+                .iter()
+                .map(|d| format!("{}={}", d.name(), config.epsilon(*d)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let chosen_preset = preset_enum.or(objective_preset).unwrap_or(Preset::Dps);
+        match select_preset(&front, chosen_preset, &balanced_weights) {
+            Some(idx) => {
+                let e = &front.entries()[idx];
+                println!(
+                    "selection ({}) = entry #{}  dps {:.0}  clear {:.3}  survival {:.1}s  burst {:.2}  energy {:.2}  buttons {:.0}  apm {:.0}  farm {:.2}  hash {:016x}",
+                    chosen_preset.name(),
+                    idx + 1,
+                    e.point.dps(),
+                    e.point.value(gd_model::archive::Dimension::Clear),
+                    e.point.value(gd_model::archive::Dimension::Survival),
+                    e.point.value(gd_model::archive::Dimension::Burst),
+                    e.point.value(gd_model::archive::Dimension::Energy),
+                    e.point.value(gd_model::archive::Dimension::Buttons),
+                    e.point.value(gd_model::archive::Dimension::Apm),
+                    e.point.value(gd_model::archive::Dimension::Farm),
+                    e.hash,
+                );
+            }
+            None => {
+                println!(
+                    "selection ({}): no entry satisfies the rule (front empty or below its floor)",
+                    chosen_preset.name()
+                );
+            }
+        }
+        let all_dims: Vec<gd_model::archive::Dimension> = gd_model::archive::DIMENSIONS.to_vec();
+        print!("{}", file.render_table(&all_dims));
+        if let Some(path) = archive {
+            std::fs::write(path, serde_json::to_string_pretty(&file)?)?;
+            println!("wrote Pareto archive to {}", path.display());
+            println!("render with: gdmm archive {}", path.display());
+        }
+    }
     Ok(())
+}
+
+/// Today's date as an ISO string (the civil-from-days conversion of the
+/// current Unix time; no date crate in the workspace).
+fn today_string() -> String {
+    let days = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() / 86_400)
+        .unwrap_or(0) as i64;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 /// Resolve record paths from name tags/fragments: itemNameTag, skillName,
@@ -6105,5 +6271,120 @@ mod tests {
             "the archetype table must be identical when the store comes from the cache"
         );
         std::fs::remove_dir_all(&cache_dir).ok();
+    }
+
+    /// M18: the search CLI parses the archive/preset/epsilon/weight flags and
+    /// rejects unknown preset and epsilon names.
+    #[test]
+    fn archive_flags_parse_and_validate() {
+        for args in [
+            vec![
+                "gdmm",
+                "search",
+                "demo",
+                "arcanist",
+                "--skill",
+                "grenado",
+                "--archive",
+                "front.json",
+            ],
+            vec![
+                "gdmm",
+                "search",
+                "demo",
+                "arcanist",
+                "--preset",
+                "celestial-killer",
+                "--archive-eps",
+                "dps=1000,apm=5",
+                "--balanced-weight",
+                "survival=2",
+            ],
+            vec![
+                "gdmm",
+                "search",
+                "demo",
+                "arcanist",
+                "--objective",
+                "balanced",
+                "--archive",
+                "front.json",
+            ],
+        ] {
+            Cli::try_parse_from(args).expect("archive flags parse");
+        }
+        // The objective names the archive presets accept.
+        for name in gd_model::archive::Preset::ALL {
+            assert!(gd_model::archive::Preset::parse(name).is_some());
+        }
+        // Unknown preset and epsilon dimension names are rejected.
+        let cli = Cli::try_parse_from(["gdmm", "search", "demo", "arcanist", "--preset", "bogus"]);
+        assert!(
+            cli.is_ok(),
+            "the flag itself parses (the value is validated in search)"
+        );
+        assert!(gd_model::archive::Preset::parse("bogus").is_none());
+        assert_eq!(
+            gd_model::archive::ArchiveConfig::parse_overrides(&["bogus=2".to_string()])
+                .expect("parse level accepts any name=value"),
+            vec![("bogus".to_string(), 2.0)],
+        );
+        assert!(
+            gd_model::archive::ArchiveConfig::default()
+                .with_overrides(&[("bogus".to_string(), 2.0)])
+                .is_err()
+        );
+    }
+
+    /// M18: the `gdmm archive` render path — a file written by the model's
+    /// serializer round-trips through the CLI's dimension-subset rendering
+    /// (table and CSV).
+    #[test]
+    fn archive_command_renders_dimension_subset() {
+        use gd_model::archive::{Archive, ArchiveConfig, ArchiveFile, ArchivePoint};
+
+        let config = ArchiveConfig {
+            epsilons: [10.0, 0.1, 10.0, 0.25, 0.1, 1.0, 10.0, 0.25],
+        };
+        let mut archive = Archive::new(config);
+        for (i, values) in [
+            [100.0, 0.1, 60.0, 1.2, 0.2, 2.0, 40.0, 0.5],
+            [90.0, 0.2, 90.0, 1.5, 0.1, 3.0, 60.0, 0.5],
+            [80.0, 0.3, 120.0, 2.0, 0.0, 4.0, 80.0, 0.5],
+        ]
+        .iter()
+        .enumerate()
+        {
+            archive.insert(i as u64, Default::default(), ArchivePoint::new(*values));
+        }
+        let target = gd_model::damage::TargetProfile::from_resists(&[0.0; 10]);
+        let file = ArchiveFile::from_archive(&archive, &target, "test".to_string());
+        let json = serde_json::to_string_pretty(&file).expect("serialize");
+        let dir =
+            std::env::temp_dir().join(format!("gdmm-archive-render-{}.json", std::process::id()));
+        std::fs::write(&dir, &json).expect("write archive file");
+        // The command's own read+parse+render path (main()'s Archive arm).
+        let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&dir).unwrap())
+            .expect("bad archive file");
+        let parsed: ArchiveFile = serde_json::from_value(raw)
+            .map_err(|e| anyhow::anyhow!("not a gdmm archive: {e}"))
+            .expect("parse");
+        let dims = parsed.dimensions(Some("dps,survival,clear")).expect("dims");
+        let table = parsed.render_table(&dims);
+        let header = table.lines().next().expect("header");
+        for column in ["build", "hash", "dps", "survival", "clear"] {
+            assert!(
+                header.contains(column),
+                "header {header:?} lacks {column:?}"
+            );
+        }
+        assert!(table.contains("100.000") && table.contains("60.000") && table.contains("0.100"));
+        assert_eq!(table.lines().count(), 4, "header + three builds");
+        let csv = parsed.render_csv(&dims);
+        assert!(csv.starts_with("build,hash,dps,survival,clear"));
+        assert!(csv.lines().count() == 4, "header + three builds");
+        // The default full-order render also parses.
+        assert_eq!(parsed.dimensions(None).expect("dims").len(), 8);
+        std::fs::remove_file(&dir).ok();
     }
 }

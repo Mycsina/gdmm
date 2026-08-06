@@ -2,6 +2,7 @@ pub mod ablation;
 pub mod allocator;
 pub mod alns;
 pub mod animations;
+pub mod archive;
 pub mod audit;
 pub mod bench;
 pub mod build;

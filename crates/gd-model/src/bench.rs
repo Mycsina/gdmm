@@ -142,7 +142,9 @@ impl Instance {
 
     /// The search configuration for this instance at a timeout and seed.
     /// `rotation` enables M16 rotation-mode evaluation (the action stream
-    /// replaces the static rate DPS).
+    /// replaces the static rate DPS). The M18 archive is always enabled for
+    /// bench runs: the reported unique-nondominated metric is the archive's
+    /// unique count.
     pub fn search_config(&self, timeout: Duration, seed: u64, rotation: bool) -> SearchConfig {
         SearchConfig {
             classes: self.classes,
@@ -168,6 +170,7 @@ impl Instance {
             devotion_budget: Some(self.devotion_budget),
             rotation: rotation.then(crate::rotation::RotationConfig::default),
             search_mode: crate::alns::SearchMode::Coordinate,
+            archive: Some(crate::archive::ArchiveConfig::default()),
         }
     }
 
@@ -645,6 +648,127 @@ fn restricted_r9_button_burden() -> Instance {
     );
     inst.constraints.max_rotation_buttons = Some(2);
     inst
+}
+
+/// M18: the tiny archive-front instance — a two-button tradeoff space whose
+/// known epsilon-front is computable by enumeration (the M18 regression
+/// pins the archive against it). One mastery, four skills, budget 8:
+///
+/// - `main` / `alt`: damage skills with different cooldowns (dps vs the
+///   buttons/apm dimensions) and per-level mana costs (the energy
+///   dimension);
+/// - `tank` / `regen`: toggles granting life / life regen / energy regen
+///   (the survival, burst, and energy dimensions);
+/// - the mastery bar grants life (another survival/energy tradeoff).
+///
+/// The clear and farm dimensions are degenerate (zero) on this space — no
+/// pack-relevant skills and no gear — so the known front is over
+/// dps/survival/burst/energy/buttons/apm.
+pub fn archive_front_instance() -> Instance {
+    let mut vocab = StatVocab::new();
+    let fire_pct = vocab.intern("offensiveFireModifier");
+    let fire_min = vocab.intern("offensiveFireMin");
+    let fire_max = vocab.intern("offensiveFireMax");
+    let life = vocab.intern("characterLife");
+    let life_regen = vocab.intern("characterLifeRegen");
+    let mana = vocab.intern("skillManaCost");
+    let mana_regen = vocab.intern("characterManaRegen");
+
+    let mut main = skill(
+        "main",
+        "Skill_AttackProjectile",
+        6,
+        6,
+        1,
+        false,
+        (1..=6)
+            .map(|l| {
+                vec![
+                    (fire_min, 25.0 * l as f32),
+                    (fire_max, 25.0 * l as f32),
+                    (fire_pct, 3.0 * l as f32),
+                    (mana, 20.0 * l as f32),
+                ]
+            })
+            .collect(),
+    );
+    main.cooldown_seconds = 2.0;
+    let mut alt = skill(
+        "alt",
+        "Skill_AttackProjectile",
+        4,
+        4,
+        3,
+        false,
+        (1..=4)
+            .map(|l| {
+                vec![
+                    (fire_min, 35.0 * l as f32),
+                    (fire_max, 35.0 * l as f32),
+                    (fire_pct, 2.0 * l as f32),
+                    (mana, 30.0 * l as f32),
+                ]
+            })
+            .collect(),
+    );
+    alt.cooldown_seconds = 3.0;
+    let tank = skill(
+        "tank",
+        "Skill_BuffSelfToggled",
+        4,
+        4,
+        1,
+        false,
+        (1..=4)
+            .map(|l| vec![(life, 200.0 * l as f32), (life_regen, 5.0 * l as f32)])
+            .collect(),
+    );
+    let regen = skill(
+        "regen",
+        "Skill_BuffSelfToggled",
+        3,
+        3,
+        2,
+        false,
+        (1..=3)
+            .map(|l| vec![(life_regen, 12.0 * l as f32), (mana_regen, 3.0 * l as f32)])
+            .collect(),
+    );
+    let tree = ClassTree {
+        id: 1,
+        name: "One".to_string(),
+        mastery: mastery(
+            "m1",
+            6,
+            (1..=6)
+                .map(|l| vec![(life, 120.0 * l as f32), (fire_pct, 1.0 * l as f32)])
+                .collect(),
+        ),
+        skills: vec![main, alt, tank, regen],
+    };
+    let model = SyntheticModel {
+        vocab,
+        trees: vec![tree, empty_tree(2)],
+        items: empty_items(),
+        constellations: HashMap::new(),
+        affinity: HashMap::new(),
+        star_stats: HashMap::new(),
+        devotion_names: HashMap::new(),
+        procs: HashMap::new(),
+    };
+    instance(
+        "restricted-r10-archive",
+        Family::Restricted,
+        "tiny M18 archive-front tradeoff space (two damage skills, life/regen toggles; \
+         the known epsilon-front is computable by enumeration)",
+        [1, 2],
+        "main",
+        8,
+        0,
+        0,
+        vec![],
+        model,
+    )
 }
 
 fn empty_items() -> ItemDb {
@@ -2905,8 +3029,10 @@ pub struct BenchReport {
     pub first_feasible: Option<Duration>,
     /// Fraction of runs whose best build is constraint-feasible.
     pub feasibility_rate: f32,
-    /// Unique nondominated solutions across all runs' top builds (Pareto on
-    /// dps/life/da/armor among feasible builds).
+    /// Unique nondominated builds across all runs' archives (M18: the
+    /// epsilon-dominance archive over the eight objective dimensions — dps,
+    /// clear, survival, burst, energy, buttons, apm, farm — distinct by the
+    /// M12 canonical build hash).
     pub nondominated: usize,
     pub total_evals: u64,
     pub total_elapsed: Duration,
@@ -2940,7 +3066,7 @@ fn run_one(
     seed: u64,
     rotation: bool,
     mode: crate::alns::SearchMode,
-) -> (SeedRun, Vec<(Build, crate::build::BuildResult)>) {
+) -> (SeedRun, Vec<crate::archive::ArchiveEntry>) {
     let items = &inst.synthetic.as_ref().expect("synthetic instance").items;
     let mut cfg = inst.search_config(timeout, seed, rotation);
     cfg.search_mode = mode;
@@ -2960,7 +3086,6 @@ fn run_one(
     // instance's caps) so the measured builds are provably inside the
     // instance's space.
     let ev = inst.evaluator();
-    let mut measured: Vec<(Build, crate::build::BuildResult)> = Vec::new();
     let mut best_score = f32::NEG_INFINITY;
     let mut best_dps = 0.0f32;
     let mut feasible = false;
@@ -2971,12 +3096,6 @@ fn run_one(
         let result = ev.evaluate_target(&b, Some(&inst.main_skill), &inst.target, &cfg);
         let score = inst.score(&result);
         let report = inst.constraints.evaluate(&result);
-        let is_new = !measured
-            .iter()
-            .any(|(m, _)| crate::search::builds_equal(m, &b));
-        if is_new {
-            measured.push((b, result.clone()));
-        }
         if score > best_score || (score == best_score && !feasible && report.feasible) {
             best_score = score;
             best_dps = result.dps_total();
@@ -2996,7 +3115,7 @@ fn run_one(
         cache_stats: outcome.cache_stats,
         alns_stats: outcome.alns_stats,
     };
-    (run, measured)
+    (run, outcome.archive)
 }
 
 /// Run the search pipeline on an instance over the time-quality curve
@@ -3017,25 +3136,19 @@ pub fn run_bench(
             jobs.push((t, s as u64));
         }
     }
-    let results: Vec<(SeedRun, Vec<(Build, crate::build::BuildResult)>)> = jobs
+    let results: Vec<(SeedRun, Vec<crate::archive::ArchiveEntry>)> = jobs
         .into_par_iter()
         .with_min_len(1)
         .map(|(t, s)| run_one(inst, Duration::from_secs(t), s, rotation, mode))
         .collect();
 
-    let mut all_builds: Vec<(Build, crate::build::BuildResult)> = Vec::new();
+    let mut all_archive: Vec<crate::archive::ArchiveEntry> = Vec::new();
     let mut runs: Vec<SeedRun> = Vec::new();
-    for (run, builds) in results {
-        all_builds.extend(builds);
+    for (run, entries) in results {
+        all_archive.extend(entries);
         runs.push(run);
     }
-    aggregate_report(
-        inst.name.clone(),
-        runs,
-        all_builds,
-        optimum,
-        &inst.constraints,
-    )
+    aggregate_report(inst.name.clone(), runs, all_archive, optimum)
 }
 
 /// The same aggregation for a real-data instance (full-scale): `inst` is the
@@ -3056,7 +3169,7 @@ pub fn run_bench_full(
         .iter()
         .flat_map(|&t| (0..seed_count).map(move |s| (t, s as u64)))
         .collect();
-    let results: Vec<(SeedRun, Vec<(Build, crate::build::BuildResult)>)> = jobs
+    let results: Vec<(SeedRun, Vec<crate::archive::ArchiveEntry>)> = jobs
         .into_par_iter()
         .with_min_len(1)
         .map(|(t, s)| {
@@ -3087,7 +3200,6 @@ pub fn run_bench_full(
                 .build()
                 .expect("search pool")
                 .install(|| engine.run(items));
-            let mut measured = Vec::new();
             let mut best_score = f32::NEG_INFINITY;
             let mut best_dps = 0.0f32;
             let mut feasible = false;
@@ -3096,12 +3208,6 @@ pub fn run_bench_full(
                     CharConfig::from_allocations(inst.level, build.attributes, build.mastery);
                 let result = ev.evaluate_target(build, Some(&inst.main_skill), &inst.target, &cfg2);
                 let report = inst.constraints.evaluate(&result);
-                if !measured
-                    .iter()
-                    .any(|(m, _)| crate::search::builds_equal(m, build))
-                {
-                    measured.push((build.clone(), result.clone()));
-                }
                 if result.dps_total() > best_score
                     || (result.dps_total() == best_score && !feasible && report.feasible)
                 {
@@ -3124,25 +3230,24 @@ pub fn run_bench_full(
                     cache_stats: outcome.cache_stats,
                     alns_stats: outcome.alns_stats,
                 },
-                measured,
+                outcome.archive,
             )
         })
         .collect();
-    let mut all_builds = Vec::new();
-    let mut runs = Vec::new();
-    for (run, builds) in results {
-        all_builds.extend(builds);
+    let mut all_archive: Vec<crate::archive::ArchiveEntry> = Vec::new();
+    let mut runs: Vec<SeedRun> = Vec::new();
+    for (run, entries) in results {
+        all_archive.extend(entries);
         runs.push(run);
     }
-    aggregate_report(inst.name.clone(), runs, all_builds, None, &inst.constraints)
+    aggregate_report(inst.name.clone(), runs, all_archive, None)
 }
 
 fn aggregate_report(
     instance: String,
     runs: Vec<SeedRun>,
-    all_builds: Vec<(Build, crate::build::BuildResult)>,
+    all_archive: Vec<crate::archive::ArchiveEntry>,
     optimum: Option<ExhaustiveResult>,
-    constraints: &BuildConstraints,
 ) -> BenchReport {
     let mut timeouts: Vec<u64> = runs.iter().map(|r| r.timeout).collect();
     timeouts.sort_unstable();
@@ -3187,7 +3292,7 @@ fn aggregate_report(
     }
     let first_feasible = runs.iter().filter_map(|r| r.first_feasible).min();
     let feasible_runs = runs.iter().filter(|r| r.feasible).count();
-    let nondominated = nondominated_count(&all_builds, constraints);
+    let nondominated = unique_archive_count(&all_archive);
     let search_mode = runs
         .first()
         .map(|r| {
@@ -3234,51 +3339,14 @@ fn aggregate_report(
     }
 }
 
-/// Count the unique nondominated solutions among the reported builds (the
-/// top-N per run, already distinct within a run): a feasible build dominates
-/// another when it is >= on dps, life, da, and armor with at least one
-/// strict inequality; infeasible builds are excluded (the lexicographic rank
-/// treats them as dominated by any feasible build).
-fn nondominated_count(
-    builds: &[(Build, crate::build::BuildResult)],
-    constraints: &BuildConstraints,
-) -> usize {
-    let mut unique: Vec<&(Build, crate::build::BuildResult)> = Vec::new();
-    for b in builds {
-        if !unique
-            .iter()
-            .any(|u| crate::search::builds_equal(&u.0, &b.0))
-        {
-            unique.push(b);
-        }
-    }
-    let feasible: Vec<&(Build, crate::build::BuildResult)> = unique
-        .iter()
-        .filter(|(_, r)| constraints.evaluate(r).feasible)
-        .copied()
-        .collect();
-    let dominates = |a: &&(Build, crate::build::BuildResult),
-                     b: &&(Build, crate::build::BuildResult)| {
-        let ar = &a.1;
-        let br = &b.1;
-        ar.dps_total() >= br.dps_total()
-            && ar.sheet.life >= br.sheet.life
-            && ar.sheet.da >= br.sheet.da
-            && ar.sheet.armor >= br.sheet.armor
-            && (ar.dps_total() > br.dps_total()
-                || ar.sheet.life > br.sheet.life
-                || ar.sheet.da > br.sheet.da
-                || ar.sheet.armor > br.sheet.armor)
-    };
-    let mut count = 0;
-    for i in 0..feasible.len() {
-        let dominated =
-            (0..feasible.len()).any(|j| j != i && dominates(&feasible[j], &feasible[i]));
-        if !dominated {
-            count += 1;
-        }
-    }
-    count
+/// Count the unique nondominated builds across the runs' M18 archives: every
+/// archive entry is already epsilon-nondominated over the eight objective
+/// dimensions and unique within its run (the archive rejects duplicate
+/// semantic builds by the M12 canonical hash); the bench-level count is the
+/// distinct-hash union across runs.
+fn unique_archive_count(entries: &[crate::archive::ArchiveEntry]) -> usize {
+    let mut seen = std::collections::HashSet::new();
+    entries.iter().filter(|e| seen.insert(e.hash)).count()
 }
 
 // ---------------------------------------------------------------------------
@@ -3535,9 +3603,9 @@ mod tests {
             opt.score,
             run.best_score
         );
-        let summon_allocated = builds.iter().any(|(b, r)| {
-            (pet.score(r) - run.best_score).abs() < 1e-3
-                && b.skills.points.get("thorn").copied().unwrap_or(0) > 0
+        let summon_allocated = builds.iter().any(|e| {
+            (e.point.dps() - run.best_score).abs() < 1e-3
+                && e.build.skills.points.get("thorn").copied().unwrap_or(0) > 0
         });
         assert!(
             summon_allocated,
@@ -3798,12 +3866,12 @@ mod tests {
                 crate::alns::SearchMode::Alns,
             );
             assert!(!builds.is_empty(), "{name}: the chain must report builds");
-            for (b, _) in &builds {
+            for e in &builds {
                 assert!(
-                    validator.is_valid(b),
+                    validator.is_valid(&e.build),
                     "{name}: ALNS build failed validation: {:?}",
                     validator
-                        .validate(b)
+                        .validate(&e.build)
                         .iter()
                         .map(|x| x.code)
                         .collect::<Vec<_>>()
@@ -3841,6 +3909,223 @@ mod tests {
                 run.best_score,
                 opt.score
             );
+        }
+    }
+
+    /// Evaluate every candidate of the tiny archive-front instance's space
+    /// and produce its archive point (the same `archive_point` the search
+    /// uses, so the enumerated front is comparable to the search's).
+    fn enumerate_archive_points(inst: &Instance) -> Vec<(u64, crate::archive::ArchivePoint)> {
+        let ev = inst.evaluator();
+        let (allocs, paths) = enumerate_skill_allocations(inst);
+        let mut out = Vec::new();
+        for alloc in &allocs {
+            let mut build = Build {
+                level: inst.level,
+                classes: inst.classes,
+                mastery: [0, 0],
+                attributes: [0, 0, 0],
+                skills: SkillPoints {
+                    points: HashMap::new(),
+                },
+                devotions: Default::default(),
+                gear: Default::default(),
+                main_skill: Some(inst.main_skill.clone()),
+            };
+            build.mastery = [alloc.mastery, 0];
+            for &(i, p) in &alloc.points {
+                build.skills.points.insert(paths[i as usize].clone(), p);
+            }
+            let cfg = CharConfig::from_allocations(inst.level, build.attributes, build.mastery);
+            let result = ev.evaluate_target(&build, Some(&inst.main_skill), &inst.target, &cfg);
+            if !inst.constraints.evaluate(&result).feasible {
+                continue;
+            }
+            let point = crate::archive::archive_point(
+                &ev,
+                &build,
+                Some(&inst.main_skill),
+                &cfg,
+                None,
+                result.dps_total(),
+                &result.metrics,
+                result.sheet.energy_regen,
+                result.energy_cost_per_sec,
+                result.sheet.life,
+            );
+            out.push((ev.build_hash(&build), point));
+        }
+        out
+    }
+
+    /// The reference epsilon-front over a point list: the points whose
+    /// epsilon-cells are not dominated by any other point's cell, one
+    /// representative per cell (max `dps`, tie: lower hash) — the same
+    /// representative rule the archive uses. Computed by pairwise
+    /// comparison, independently of the archive's incremental insertion.
+    fn reference_front(
+        config: &crate::archive::ArchiveConfig,
+        points: &[(u64, crate::archive::ArchivePoint)],
+    ) -> Vec<(Vec<i64>, u64, crate::archive::ArchivePoint)> {
+        // Dedup by canonical hash: the same semantic build appears once.
+        let mut unique: Vec<(u64, crate::archive::ArchivePoint)> = Vec::new();
+        for p in points {
+            if !unique.iter().any(|(h, _)| *h == p.0) {
+                unique.push(*p);
+            }
+        }
+        let dominated: Vec<bool> = (0..unique.len())
+            .map(|i| {
+                (0..unique.len())
+                    .any(|j| j != i && config.cell_dominates(&unique[j].1, &unique[i].1))
+            })
+            .collect();
+        let mut by_cell: HashMap<Vec<i64>, Vec<(u64, crate::archive::ArchivePoint)>> =
+            HashMap::new();
+        for (i, p) in unique.iter().enumerate() {
+            if dominated[i] {
+                continue;
+            }
+            by_cell.entry(config.cell(&p.1)).or_default().push(*p);
+        }
+        let mut front: Vec<(Vec<i64>, u64, crate::archive::ArchivePoint)> = by_cell
+            .into_iter()
+            .map(|(cell, members)| {
+                let best = members
+                    .into_iter()
+                    .max_by(|a, b| {
+                        a.1.dps()
+                            .partial_cmp(&b.1.dps())
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                            .then_with(|| b.0.cmp(&a.0))
+                    })
+                    .expect("nonempty cell");
+                (cell, best.0, best.1)
+            })
+            .collect();
+        front.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        front
+    }
+
+    /// M18 acceptance: on the tiny archive-front instance the archive built
+    /// by insertion equals the enumerated known epsilon-front (within
+    /// epsilon, cell for cell), carries no duplicate-semantic entries, and
+    /// is insertion-order independent.
+    #[test]
+    fn archive_front_matches_enumerated_known_front() {
+        let inst = archive_front_instance();
+        let points = enumerate_archive_points(&inst);
+        assert!(
+            points.len() >= 300,
+            "the tiny instance must enumerate a real space, got {}",
+            points.len()
+        );
+        // The clear and farm dimensions are degenerate on this space (no
+        // pack-relevant skills, no gear): pinned so the front's structure is
+        // documented.
+        assert!(
+            points.iter().all(|(_, p)| {
+                p.value(crate::archive::Dimension::Clear) == 0.0
+                    && p.value(crate::archive::Dimension::Farm) == 0.0
+            }),
+            "clear and farm must be degenerate on the tiny instance"
+        );
+        let config = crate::archive::ArchiveConfig {
+            epsilons: [1.0, 1.0, 1.0, 0.1, 0.05, 1.0, 1.0, 1.0],
+        };
+        // The reference front by pairwise epsilon-dominance.
+        let reference = reference_front(&config, &points);
+        assert!(
+            reference.len() >= 2,
+            "the front must have a real tradeoff structure, got {} cells",
+            reference.len()
+        );
+        // The archive by incremental insertion.
+        let mut archive = crate::archive::Archive::new(config.clone());
+        for (hash, point) in &points {
+            archive.insert(*hash, Build::default(), *point);
+        }
+        let mut archive_cells: Vec<Vec<i64>> = archive
+            .entries()
+            .iter()
+            .map(|e| config.cell(&e.point))
+            .collect();
+        archive_cells.sort();
+        let reference_cells: Vec<Vec<i64>> = reference.iter().map(|(c, _, _)| c.clone()).collect();
+        assert_eq!(
+            archive_cells, reference_cells,
+            "the archive front must equal the enumerated known front cell for cell"
+        );
+        // No duplicate-semantic entries: distinct hashes and one per cell.
+        let hashes: std::collections::HashSet<u64> =
+            archive.entries().iter().map(|e| e.hash).collect();
+        assert_eq!(hashes.len(), archive.len());
+        assert_eq!(archive_cells.len(), archive.len());
+        // Insertion-order independence: reversing the enumeration produces
+        // the identical front.
+        let mut reversed = crate::archive::Archive::new(config.clone());
+        for (hash, point) in points.iter().rev() {
+            reversed.insert(*hash, Build::default(), *point);
+        }
+        let mut reversed_cells: Vec<Vec<i64>> = reversed
+            .entries()
+            .iter()
+            .map(|e| config.cell(&e.point))
+            .collect();
+        reversed_cells.sort();
+        assert_eq!(archive_cells, reversed_cells);
+    }
+
+    /// M18: the search's archive never fabricates candidates — every
+    /// archived point matches an enumerated candidate of the instance space
+    /// exactly (the archive only records builds the search actually
+    /// produced), the archive's own entries are internally
+    /// epsilon-nondominated, and no duplicate semantic builds appear. The
+    /// search is not expected to reach the whole enumerated front (that is
+    /// the M9/M13 gap territory), so no coverage assertion is made.
+    #[test]
+    fn search_archive_is_within_the_enumerated_known_front() {
+        let inst = archive_front_instance();
+        let points = enumerate_archive_points(&inst);
+        let config = crate::archive::ArchiveConfig::default();
+        let (run, entries) = run_one(
+            &inst,
+            Duration::from_secs(10),
+            42,
+            false,
+            crate::alns::SearchMode::Coordinate,
+        );
+        assert!(
+            run.feasible,
+            "the tiny instance must produce a feasible build in 10 s"
+        );
+        assert!(
+            !entries.is_empty(),
+            "a feasible search must populate the archive"
+        );
+        let hashes: std::collections::HashSet<u64> = entries.iter().map(|e| e.hash).collect();
+        assert_eq!(hashes.len(), entries.len(), "no duplicate-semantic entries");
+        // Every archived point is a real candidate: the enumeration
+        // contains a build with the identical canonical hash.
+        let enumerated_hashes: std::collections::HashSet<u64> =
+            points.iter().map(|(h, _)| *h).collect();
+        for e in &entries {
+            assert!(
+                enumerated_hashes.contains(&e.hash),
+                "search archived a build the instance space does not contain (hash {:016x})",
+                e.hash
+            );
+        }
+        // The archive's own invariant: no entry epsilon-dominates another.
+        for (i, a) in entries.iter().enumerate() {
+            for (j, b) in entries.iter().enumerate() {
+                if i != j {
+                    assert!(
+                        !config.cell_dominates(&a.point, &b.point),
+                        "search archive holds an internally dominated entry"
+                    );
+                }
+            }
         }
     }
 }

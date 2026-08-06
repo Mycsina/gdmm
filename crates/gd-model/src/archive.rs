@@ -1,0 +1,1520 @@
+//! M18: the Pareto archive over the objective dimensions (epsilon-dominance
+//! grid) plus the user-facing selection rules (presets).
+//!
+//! # Dimensions
+//!
+//! Every final (constraint-feasible) build the search produces is inserted
+//! into the archive; the archive keeps the epsilon-nondominated set. The
+//! eight dimensions span the objective surface the prior milestones
+//! introduced:
+//!
+//! | dim | direction | source | default epsilon |
+//! |---|---|---|---|
+//! | `dps` | max | the objective's primary DPS (M15 aggregates / the configured target) | 500 |
+//! | `clear` | max | M15 aggregated clear score (default ensemble, clear profiles) | 0.05 |
+//! | `survival` | max | M17 worst-scenario TTW-with-sustain (capped at the 300 s horizon) | 3.0 s |
+//! | `burst` | max | M17 worst-scenario burst-window survival margin: life / 99th-percentile burst damage | 0.25 |
+//! | `energy` | max | sustained surplus ratio `(regen − cost) / max(regen, cost, 1)` | 0.1 |
+//! | `buttons` | min | A button-burden: allocated rotation buttons | 1.0 |
+//! | `apm` | min | A estimated presses per minute | 10.0 |
+//! | `farm` | min | M11 attainability proxy: affix + jitter burden (see `farmability_score`) | 0.25 |
+//!
+//! Minimized dimensions enter the grid normalized (`-floor(v/eps)`), so the
+//! epsilon-dominance relation is uniformly "componentwise ≥ with at least
+//! one strict" on the normalized cells.
+//!
+//! # Insertion (epsilon-dominance archive, Laumanns-style)
+//!
+//! Each point is mapped to a grid cell (`floor(v/eps)` per dimension,
+//! eps <= 0 dimensions are ignored as degenerate). A point is rejected when
+//! an archive member's cell dominates its cell; it removes members whose
+//! cell it dominates; within a cell at most one representative survives,
+//! chosen by the primary dimension (max `dps`, tie: lower canonical hash).
+//! Semantic duplicates are rejected by the M12 canonical build hash (exact
+//! structural equality on hash match). The relation is a partial order over
+//! cells, so the archive is insertion-order independent (pinned by tests).
+//!
+//! # Selection rules (presets)
+//!
+//! The archive replaces the old scalar objectives: every user-facing
+//! selection is a documented rule over the archive's raw values.
+//!
+//! - `dps`: the archive extremum on `dps` (tie: max `survival`, then min
+//!   `farm`, then lower hash).
+//! - `balanced`: the weighted selection maximizing
+//!   `Σ w_d · norm_d` over the archive, where `norm_d` is the min-max
+//!   normalization of dimension `d` across the archive (degenerate
+//!   dimensions normalize to 1.0); default weights are 1.0 per dimension.
+//!   This is the documented knee/weighted point the M17-deprecated scalar
+//!   `--objective balanced` now maps to.
+//! - `celestial-killer`: max `dps` among entries with `survival >= 30.0`
+//!   (the worst-scenario TTW floor; 30 s of celestial-class survivability).
+//! - `campaign-clear`: max `clear` among entries with `survival >= 60.0`.
+//! - `survivalist`: max `survival` (tie: max `burst`, then min
+//!   `buttons + apm`, then max `dps`).
+//!
+//! # Output
+//!
+//! `--archive <path>` writes the full front as JSON (`ArchiveFile`); the
+//! `gdmm archive` command re-reads it and renders a table or CSV over a
+//! dimension subset.
+
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::build::{Build, Evaluator};
+use crate::damage::TargetProfile;
+use crate::items;
+
+/// The eight archive dimensions, in the canonical order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Dimension {
+    /// Primary-objective DPS (maximize).
+    Dps,
+    /// M15 aggregated clear score (maximize).
+    Clear,
+    /// M17 worst-scenario TTW-with-sustain, capped at the horizon
+    /// (maximize).
+    Survival,
+    /// M17 worst-scenario burst-window survival margin (maximize).
+    Burst,
+    /// Sustained energy surplus ratio (maximize).
+    Energy,
+    /// Allocated rotation buttons (minimize).
+    Buttons,
+    /// Estimated presses per minute (minimize).
+    Apm,
+    /// M11 attainability proxy: affix + roll-jitter burden (minimize).
+    Farm,
+}
+
+pub const DIMENSIONS: [Dimension; 8] = [
+    Dimension::Dps,
+    Dimension::Clear,
+    Dimension::Survival,
+    Dimension::Burst,
+    Dimension::Energy,
+    Dimension::Buttons,
+    Dimension::Apm,
+    Dimension::Farm,
+];
+
+impl Dimension {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dps => "dps",
+            Self::Clear => "clear",
+            Self::Survival => "survival",
+            Self::Burst => "burst",
+            Self::Energy => "energy",
+            Self::Buttons => "buttons",
+            Self::Apm => "apm",
+            Self::Farm => "farm",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        DIMENSIONS.iter().copied().find(|d| d.name() == name)
+    }
+
+    /// Whether more is better for this dimension.
+    pub fn is_maximized(self) -> bool {
+        !matches!(self, Self::Buttons | Self::Apm | Self::Farm)
+    }
+
+    /// The default epsilon (absolute units; see the module docs for the
+    /// calibration notes).
+    pub fn default_epsilon(self) -> f32 {
+        match self {
+            Self::Dps => 500.0,
+            Self::Clear => 0.05,
+            Self::Survival => 3.0,
+            Self::Burst => 0.25,
+            Self::Energy => 0.1,
+            Self::Buttons => 1.0,
+            Self::Apm => 10.0,
+            Self::Farm => 0.25,
+        }
+    }
+}
+
+/// The values of one build along the eight dimensions.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArchivePoint {
+    pub values: [f32; 8],
+}
+
+impl ArchivePoint {
+    pub fn new(values: [f32; 8]) -> Self {
+        Self { values }
+    }
+
+    pub fn value(&self, dim: Dimension) -> f32 {
+        self.values[dim as usize]
+    }
+
+    pub fn dps(&self) -> f32 {
+        self.value(Dimension::Dps)
+    }
+
+    /// All values finite (a NaN/inf build never enters the archive).
+    pub fn is_finite(&self) -> bool {
+        self.values.iter().all(|v| v.is_finite())
+    }
+}
+
+/// Epsilon configuration: one epsilon per dimension. An epsilon <= 0 marks
+/// the dimension degenerate (skipped by the grid; such dimensions neither
+/// separate cells nor dominate).
+#[derive(Debug, Clone)]
+pub struct ArchiveConfig {
+    pub epsilons: [f32; 8],
+}
+
+impl Default for ArchiveConfig {
+    fn default() -> Self {
+        Self {
+            epsilons: DIMENSIONS.map(Dimension::default_epsilon),
+        }
+    }
+}
+
+impl ArchiveConfig {
+    pub fn epsilon(&self, dim: Dimension) -> f32 {
+        self.epsilons[dim as usize]
+    }
+
+    /// The grid cell of a point: `floor(v/eps)` for maximized dimensions,
+    /// `-floor(v/eps)` for minimized ones, so "componentwise >= with at
+    /// least one strict" is uniformly the epsilon-dominance order.
+    pub fn cell(&self, point: &ArchivePoint) -> Vec<i64> {
+        let mut out = Vec::with_capacity(8);
+        for dim in DIMENSIONS {
+            let eps = self.epsilon(dim);
+            if eps <= 0.0 {
+                continue;
+            }
+            let v = point.value(dim);
+            let q = (v / eps).floor() as i64;
+            out.push(if dim.is_maximized() { q } else { -q });
+        }
+        out
+    }
+
+    /// True iff `a`'s cell is componentwise >= `b`'s with at least one
+    /// strict inequality (epsilon-dominance on the grid).
+    pub fn cell_dominates(&self, a: &ArchivePoint, b: &ArchivePoint) -> bool {
+        let ca = self.cell(a);
+        let cb = self.cell(b);
+        let mut strict = false;
+        for (x, y) in ca.iter().zip(cb.iter()) {
+            if x < y {
+                return false;
+            }
+            strict |= x > y;
+        }
+        strict
+    }
+
+    /// Apply per-dimension overrides (`"dim=value"`). Unknown dimensions or
+    /// non-positive epsilon values are rejected.
+    pub fn with_overrides(&self, overrides: &[(String, f32)]) -> Result<Self, String> {
+        let mut epsilons = self.epsilons;
+        for (name, value) in overrides {
+            let dim = Dimension::parse(name)
+                .ok_or_else(|| format!("unknown archive dimension {name:?}"))?;
+            if !value.is_finite() || *value <= 0.0 {
+                return Err(format!(
+                    "archive epsilon for {name:?} must be a positive number"
+                ));
+            }
+            epsilons[dim as usize] = *value;
+        }
+        Ok(Self { epsilons })
+    }
+
+    /// Parse a `"dim=value"` override list (the CLI's `--archive-eps`).
+    pub fn parse_overrides(list: &[String]) -> Result<Vec<(String, f32)>, String> {
+        let mut out = Vec::new();
+        for item in list {
+            let (name, value) = item.split_once('=').ok_or_else(|| {
+                format!("--archive-eps entries must be \"dim=value\", got {item:?}")
+            })?;
+            let value: f32 = value.trim().parse().map_err(|_| {
+                format!("--archive-eps value for {name:?} must be a number, got {value:?}")
+            })?;
+            out.push((name.trim().to_string(), value));
+        }
+        Ok(out)
+    }
+}
+
+/// One archived build: the M12 canonical hash, the build, and its point.
+#[derive(Debug, Clone)]
+pub struct ArchiveEntry {
+    pub hash: u64,
+    pub build: Build,
+    pub point: ArchivePoint,
+}
+
+/// The Pareto archive: the epsilon-nondominated set over the inserted
+/// points, at most one representative per grid cell, never two entries with
+/// the same canonical build hash. Insertion is order-independent (pinned by
+/// tests).
+#[derive(Debug, Clone)]
+pub struct Archive {
+    pub config: ArchiveConfig,
+    entries: Vec<ArchiveEntry>,
+    by_cell: HashMap<Vec<i64>, usize>,
+    by_hash: HashMap<u64, usize>,
+}
+
+impl Archive {
+    pub fn new(config: ArchiveConfig) -> Self {
+        Self {
+            config,
+            entries: Vec::new(),
+            by_cell: HashMap::new(),
+            by_hash: HashMap::new(),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    pub fn entries(&self) -> &[ArchiveEntry] {
+        &self.entries
+    }
+
+    /// Rebuild an archive from an already-filtered entry list (e.g. a
+    /// search outcome's archive), recomputing the cell and hash indexes.
+    /// The re-insertion is idempotent: the entries are already
+    /// epsilon-nondominated and hash-distinct, so no entry is dropped.
+    pub fn from_entries(config: ArchiveConfig, entries: Vec<ArchiveEntry>) -> Self {
+        let mut a = Self::new(config);
+        for e in entries {
+            a.insert(e.hash, e.build, e.point);
+        }
+        a
+    }
+
+    fn rebuild_index(&mut self) {
+        self.by_cell.clear();
+        self.by_hash.clear();
+        for (i, e) in self.entries.iter().enumerate() {
+            self.by_cell.insert(self.config.cell(&e.point), i);
+            self.by_hash.insert(e.hash, i);
+        }
+    }
+
+    fn remove(&mut self, idx: usize) {
+        self.entries.remove(idx);
+        self.rebuild_index();
+    }
+
+    /// True iff `new` beats the current cell representative on the primary
+    /// dimension (deterministic: max dps, tie: lower canonical hash).
+    fn better_representative(
+        new: &ArchivePoint,
+        cur: &ArchivePoint,
+        new_hash: u64,
+        cur_hash: u64,
+    ) -> bool {
+        new.dps() > cur.dps() || (new.dps() == cur.dps() && new_hash < cur_hash)
+    }
+
+    /// Insert a build into the archive. Returns false when the point was
+    /// rejected: an identical semantic build (same canonical hash), a
+    /// dominated point, or a point that loses the cell-representative
+    /// contest.
+    pub fn insert(&mut self, hash: u64, build: Build, point: ArchivePoint) -> bool {
+        if !point.is_finite() {
+            return false;
+        }
+        if self.by_hash.contains_key(&hash) {
+            return false;
+        }
+        let cell = self.config.cell(&point);
+        if let Some(&idx) = self.by_cell.get(&cell) {
+            let cur = &self.entries[idx];
+            if Self::better_representative(&point, &cur.point, hash, cur.hash) {
+                self.remove(idx);
+            } else {
+                return false;
+            }
+        }
+        if self
+            .entries
+            .iter()
+            .any(|e| self.config.cell_dominates(&e.point, &point))
+        {
+            return false;
+        }
+        self.entries
+            .retain(|e| !self.config.cell_dominates(&point, &e.point));
+        self.rebuild_index();
+        self.entries.push(ArchiveEntry { hash, build, point });
+        self.by_cell.insert(cell, self.entries.len() - 1);
+        self.by_hash.insert(hash, self.entries.len() - 1);
+        true
+    }
+
+    /// The extremum on a dimension: best raw value, tie: higher `dps`, then
+    /// lower canonical hash (deterministic).
+    pub fn extremum(&self, dim: Dimension) -> Option<usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .max_by(|(i, a), (j, b)| {
+                let va = a.point.value(dim);
+                let vb = b.point.value(dim);
+                let ord = if dim.is_maximized() {
+                    va.partial_cmp(&vb).unwrap_or(std::cmp::Ordering::Equal)
+                } else {
+                    vb.partial_cmp(&va).unwrap_or(std::cmp::Ordering::Equal)
+                };
+                ord.then_with(|| {
+                    a.point
+                        .dps()
+                        .partial_cmp(&b.point.dps())
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                })
+                .then_with(|| b.hash.cmp(&a.hash))
+                .then_with(|| i.cmp(j))
+            })
+            .map(|(i, _)| i)
+    }
+
+    /// The weighted selection (the M18 `balanced` rule): the entry
+    /// maximizing `Σ w_d · norm_d` over the archive, where `norm_d` is the
+    /// min-max normalization of dimension `d` (degenerate dimensions —
+    /// identical across the archive — normalize to 1.0 for every entry).
+    /// Default weights are 1.0 per dimension; `weights` must have 8 entries
+    /// aligned with `DIMENSIONS`.
+    pub fn weighted_best(&self, weights: &[f32; 8]) -> Option<usize> {
+        let mut best: Option<(usize, f32)> = None;
+        for (i, e) in self.entries.iter().enumerate() {
+            let mut score = 0.0f32;
+            for dim in DIMENSIONS {
+                let w = weights[dim as usize];
+                if w == 0.0 {
+                    continue;
+                }
+                let lo = self
+                    .entries
+                    .iter()
+                    .map(|x| x.point.value(dim))
+                    .fold(f32::INFINITY, f32::min);
+                let hi = self
+                    .entries
+                    .iter()
+                    .map(|x| x.point.value(dim))
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let norm = if hi > lo {
+                    (e.point.value(dim) - lo) / (hi - lo)
+                } else {
+                    1.0
+                };
+                score += w * norm;
+            }
+            if best.is_none_or(|(_, s)| score > s) {
+                best = Some((i, score));
+            }
+        }
+        best.map(|(i, _)| i)
+    }
+
+    /// The `celestial-killer` rule: max `dps` among entries whose
+    /// worst-scenario TTW-with-sustain reaches the 30 s floor.
+    pub fn celestial_killer(&self, floor_seconds: f32) -> Option<usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.point.value(Dimension::Survival) >= floor_seconds)
+            .max_by(|(i, a), (j, b)| {
+                a.point
+                    .dps()
+                    .partial_cmp(&b.point.dps())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| b.hash.cmp(&a.hash))
+                    .then_with(|| i.cmp(j))
+            })
+            .map(|(i, _)| i)
+    }
+
+    /// The `campaign-clear` rule: max `clear` among entries whose
+    /// worst-scenario TTW-with-sustain reaches the 60 s floor (tie: min
+    /// `farm`, then lower hash).
+    pub fn campaign_clear(&self, floor_seconds: f32) -> Option<usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| e.point.value(Dimension::Survival) >= floor_seconds)
+            .max_by(|(i, a), (j, b)| {
+                a.point
+                    .value(Dimension::Clear)
+                    .partial_cmp(&b.point.value(Dimension::Clear))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        b.point
+                            .value(Dimension::Farm)
+                            .partial_cmp(&a.point.value(Dimension::Farm))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .then_with(|| b.hash.cmp(&a.hash))
+                    .then_with(|| i.cmp(j))
+            })
+            .map(|(i, _)| i)
+    }
+
+    /// The `survivalist` rule: max `survival` (tie: max `burst`, then min
+    /// `buttons + apm`, then max `dps`, then lower hash).
+    pub fn survivalist(&self) -> Option<usize> {
+        self.entries
+            .iter()
+            .enumerate()
+            .max_by(|(i, a), (j, b)| {
+                a.point
+                    .value(Dimension::Survival)
+                    .partial_cmp(&b.point.value(Dimension::Survival))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        a.point
+                            .value(Dimension::Burst)
+                            .partial_cmp(&b.point.value(Dimension::Burst))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .then_with(|| {
+                        let ca = a.point.value(Dimension::Buttons) + a.point.value(Dimension::Apm);
+                        let cb = b.point.value(Dimension::Buttons) + b.point.value(Dimension::Apm);
+                        cb.partial_cmp(&ca).unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .then_with(|| {
+                        a.point
+                            .dps()
+                            .partial_cmp(&b.point.dps())
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .then_with(|| b.hash.cmp(&a.hash))
+                    .then_with(|| i.cmp(j))
+            })
+            .map(|(i, _)| i)
+    }
+}
+
+/// A user-facing selection rule over the archive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Preset {
+    /// The `dps` extremum (the `--objective dps` default).
+    Dps,
+    /// The weighted/knee selection (`--objective balanced`).
+    Balanced,
+    /// Max dps subject to the 30 s worst-scenario survival floor.
+    CelestialKiller,
+    /// Max clear subject to the 60 s worst-scenario survival floor.
+    CampaignClear,
+    /// Max survival.
+    Survivalist,
+}
+
+impl Preset {
+    pub const ALL: [&'static str; 5] = [
+        "dps",
+        "balanced",
+        "celestial-killer",
+        "campaign-clear",
+        "survivalist",
+    ];
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "dps" => Some(Self::Dps),
+            "balanced" => Some(Self::Balanced),
+            "celestial-killer" => Some(Self::CelestialKiller),
+            "campaign-clear" => Some(Self::CampaignClear),
+            "survivalist" => Some(Self::Survivalist),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Dps => "dps",
+            Self::Balanced => "balanced",
+            Self::CelestialKiller => "celestial-killer",
+            Self::CampaignClear => "campaign-clear",
+            Self::Survivalist => "survivalist",
+        }
+    }
+}
+
+/// The celestial-killer floor: worst-scenario TTW-with-sustain must reach
+/// 30 s (documented calibration).
+pub const CELESTIAL_KILLER_FLOOR_SECONDS: f32 = 30.0;
+/// The campaign-clear floor: worst-scenario TTW-with-sustain must reach
+/// 60 s (documented calibration).
+pub const CAMPAIGN_CLEAR_FLOOR_SECONDS: f32 = 60.0;
+
+/// Select the archive entry a preset maps to (the selection rules are
+/// documented in the module header and pinned by tests). `weights` only
+/// matters for `Preset::Balanced`.
+pub fn select_preset(archive: &Archive, preset: Preset, weights: &[f32; 8]) -> Option<usize> {
+    match preset {
+        Preset::Dps => archive.extremum(Dimension::Dps),
+        Preset::Balanced => archive.weighted_best(weights),
+        Preset::CelestialKiller => archive.celestial_killer(CELESTIAL_KILLER_FLOOR_SECONDS),
+        Preset::CampaignClear => archive.campaign_clear(CAMPAIGN_CLEAR_FLOOR_SECONDS),
+        Preset::Survivalist => archive.survivalist(),
+    }
+}
+
+/// The equal-weight vector (`balanced`'s default).
+pub fn default_weights() -> [f32; 8] {
+    [1.0; 8]
+}
+
+/// Parse `"dim=weight"` override pairs (the CLI's `--balanced-weight`).
+/// Unknown dimensions or non-finite weights are rejected; weights may be
+/// negative (a dimension to avoid) and may be zero (excluded).
+pub fn parse_weights(list: &[String]) -> Result<Vec<(String, f32)>, String> {
+    let mut out = Vec::new();
+    for item in list {
+        let (name, value) = item.split_once('=').ok_or_else(|| {
+            format!("--balanced-weight entries must be \"dim=weight\", got {item:?}")
+        })?;
+        let value: f32 = value.trim().parse().map_err(|_| {
+            format!("--balanced-weight value for {name:?} must be a number, got {value:?}")
+        })?;
+        if !value.is_finite() {
+            return Err(format!("--balanced-weight for {name:?} must be finite"));
+        }
+        out.push((name.trim().to_string(), value));
+    }
+    Ok(out)
+}
+
+/// Apply weight overrides onto the default vector.
+pub fn weights_with_overrides(overrides: &[(String, f32)]) -> Result<[f32; 8], String> {
+    let mut weights = default_weights();
+    for (name, value) in overrides {
+        let dim =
+            Dimension::parse(name).ok_or_else(|| format!("unknown archive dimension {name:?}"))?;
+        weights[dim as usize] = *value;
+    }
+    Ok(weights)
+}
+
+/// The M11 attainability (farmability) proxy of a build, documented as a
+/// deterministic burden score over the model's roll data (minimize):
+///
+/// - 1.0 per equipped ascended affix (`affix_ascended_tier`: the GDX3
+///   ascendant-mode affixes, the rarest obtainable layer the model knows);
+/// - 0.25 + jitter/100 per other equipped affix (an affix must be farmed;
+///   its `lootRandomizerJitter` is the width of the roll the game applies —
+///   the M20 jitter census spans 5-55%);
+/// - 0 for base gear, components, augments, sets, and relic bonuses (their
+///   records carry no jitter in the installed data, per `rolls`).
+pub fn farmability_score(ev: &Evaluator, build: &Build) -> f32 {
+    let mut farm = 0.0f32;
+    for slot in build.gear.items.keys() {
+        for (kind, pool) in [
+            (&build.gear.prefix, ev.items.prefixes.as_slice()),
+            (&build.gear.suffix, ev.items.suffixes.as_slice()),
+        ] {
+            let Some(affix_path) = kind.get(slot) else {
+                continue;
+            };
+            let Some(affix) = pool.iter().find(|a| a.path == *affix_path) else {
+                continue;
+            };
+            farm += if items::affix_ascended_tier(ev.items, affix_path).is_some() {
+                1.0
+            } else {
+                0.25 + affix.jitter.abs() / 100.0
+            };
+        }
+    }
+    farm
+}
+
+/// The complete archive point of a build: `dps` is the objective's primary
+/// DPS (caller-supplied; every other dimension is derived here from the
+/// loaded model and the build's own result). The M15 clear score comes from
+/// the default ensemble (the two clear-relevant presets); the M17 survival
+/// and burst dimensions come from the default scenario ensemble (all six
+/// presets, worst-profile aggregation — the worst scenario is the binding
+/// survival constraint by construction).
+#[allow(clippy::too_many_arguments)]
+pub fn archive_point(
+    ev: &Evaluator,
+    build: &Build,
+    main_skill: Option<&str>,
+    char_cfg: &crate::charsheet::CharConfig,
+    rotation: Option<&crate::rotation::RotationConfig>,
+    dps: f32,
+    metrics: &crate::skills::ButtonMetrics,
+    regen: f32,
+    cost: f32,
+    life: f32,
+) -> ArchivePoint {
+    let ecfg = crate::ensemble::EnsembleConfig::default();
+    let targets: Vec<TargetProfile> = ecfg.profiles.iter().map(|p| p.target).collect();
+    let results = match rotation {
+        Some(rot) => ev.evaluate_rotation_targets(build, main_skill, &targets, char_cfg, rot),
+        None => ev.evaluate_targets(build, main_skill, &targets, char_cfg),
+    };
+    let profile_clear: Vec<f32> = results.iter().map(|r| r.clear.score).collect();
+    let clear = crate::ensemble::aggregate_clear(&ecfg, &profile_clear);
+
+    let scfg = crate::survival::SurvivalConfig::default();
+    let surv = ev.evaluate_survival(build, main_skill, char_cfg, &scfg, rotation);
+    let survival = surv.scores.aggregate;
+    let burst = surv
+        .scores
+        .outcomes
+        .iter()
+        .map(|o| life / o.burst_damage_percentile.max(1.0))
+        .fold(f32::INFINITY, f32::min);
+
+    let energy = (regen - cost) / regen.max(cost).max(1.0);
+    ArchivePoint::new([
+        dps,
+        clear,
+        survival,
+        burst,
+        energy,
+        f32::from(metrics.rotation_buttons),
+        metrics.estimated_apm,
+        farmability_score(ev, build),
+    ])
+}
+
+// ---------------------------------------------------------------------------
+// JSON output (the `--archive <path>` contract)
+// ---------------------------------------------------------------------------
+
+/// The archive file format: the full front plus the evaluation context (the
+/// epsilon grid and the target the builds were scored against), so the file
+/// is self-contained for `gdmm archive` rendering.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchiveFile {
+    pub format: String,
+    pub version: u32,
+    /// The canonical dimension order (the archive's `scores` maps use these
+    /// names).
+    pub dimensions: Vec<String>,
+    pub epsilons: std::collections::BTreeMap<String, f32>,
+    pub target: TargetJson,
+    pub generated: String,
+    pub builds: Vec<ArchiveBuildJson>,
+}
+
+/// The target the archived builds were scored against (self-containment).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TargetJson {
+    pub resists: [f32; crate::damage::N_TYPES],
+    pub da: f32,
+    pub armor: f32,
+    pub absorption: f32,
+    pub freeze_eligible: bool,
+}
+
+impl From<TargetProfile> for TargetJson {
+    fn from(t: TargetProfile) -> Self {
+        Self {
+            resists: t.resists,
+            da: t.da,
+            armor: t.armor,
+            absorption: t.absorption,
+            freeze_eligible: t.freeze_eligible,
+        }
+    }
+}
+
+impl From<TargetJson> for TargetProfile {
+    fn from(t: TargetJson) -> Self {
+        Self {
+            resists: t.resists,
+            da: t.da,
+            armor: t.armor,
+            absorption: t.absorption,
+            freeze_eligible: t.freeze_eligible,
+            ..TargetProfile::default()
+        }
+    }
+}
+
+/// One archived build: the canonical hash (hex), a re-evaluable build spec,
+/// and the per-dimension scores.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ArchiveBuildJson {
+    pub hash: String,
+    pub build: serde_json::Value,
+    pub scores: std::collections::BTreeMap<String, f32>,
+}
+
+impl ArchiveFile {
+    /// Build the archive file from an archive plus the scored target.
+    pub fn from_archive(archive: &Archive, target: &TargetProfile, generated: String) -> Self {
+        let mut epsilons = std::collections::BTreeMap::new();
+        for dim in DIMENSIONS {
+            epsilons.insert(dim.name().to_string(), archive.config.epsilon(dim));
+        }
+        let mut builds: Vec<ArchiveBuildJson> = archive
+            .entries()
+            .iter()
+            .map(|e| ArchiveBuildJson {
+                hash: format!("{:016x}", e.hash),
+                build: build_spec_json(&e.build, target),
+                scores: e
+                    .point
+                    .values
+                    .iter()
+                    .zip(DIMENSIONS)
+                    .map(|(v, dim)| (dim.name().to_string(), *v))
+                    .collect(),
+            })
+            .collect();
+        // Deterministic file order: dps descending, then hash ascending.
+        builds.sort_by(|a, b| {
+            let da = a.scores.get("dps").copied().unwrap_or(0.0);
+            let db = b.scores.get("dps").copied().unwrap_or(0.0);
+            db.partial_cmp(&da)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.hash.cmp(&b.hash))
+        });
+        Self {
+            format: "gdmm-pareto-archive".to_string(),
+            version: 1,
+            dimensions: DIMENSIONS.map(|d| d.name().to_string()).to_vec(),
+            epsilons,
+            target: (*target).into(),
+            generated,
+            builds,
+        }
+    }
+
+    /// Validate the file structure (format/version/dimension names) and
+    /// return the requested dimension subset in the request order (default:
+    /// the file's full order).
+    pub fn dimensions(&self, requested: Option<&str>) -> Result<Vec<Dimension>, String> {
+        if self.format != "gdmm-pareto-archive" {
+            return Err(format!("not a gdmm archive file: format {:?}", self.format));
+        }
+        if self.version != 1 {
+            return Err(format!("unsupported archive version {}", self.version));
+        }
+        for d in &self.dimensions {
+            if Dimension::parse(d).is_none() {
+                return Err(format!("archive carries unknown dimension {d:?}"));
+            }
+        }
+        match requested {
+            None | Some("") => Ok(self
+                .dimensions
+                .iter()
+                .filter_map(|d| Dimension::parse(d))
+                .collect()),
+            Some(list) => {
+                let mut out = Vec::new();
+                for token in list.split(',') {
+                    let token = token.trim();
+                    if token.is_empty() {
+                        continue;
+                    }
+                    let dim = Dimension::parse(token).ok_or_else(|| {
+                        format!(
+                            "unknown dimension {token:?} (dimensions: {})",
+                            DIMENSIONS.map(|d| d.name()).join(", ")
+                        )
+                    })?;
+                    if !out.contains(&dim) {
+                        out.push(dim);
+                    }
+                }
+                if out.is_empty() {
+                    return Err("no dimensions selected".to_string());
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    /// Render the archive as an aligned table over the given dimensions.
+    pub fn render_table(&self, dims: &[Dimension]) -> String {
+        let mut out = String::new();
+        let header: Vec<String> = std::iter::once("build".to_string())
+            .chain(std::iter::once("hash".to_string()))
+            .chain(dims.iter().map(|d| d.name().to_string()))
+            .collect();
+        let rows: Vec<Vec<String>> = self
+            .builds
+            .iter()
+            .enumerate()
+            .map(|(i, b)| {
+                std::iter::once((i + 1).to_string())
+                    .chain(std::iter::once(b.hash.clone()))
+                    .chain(dims.iter().map(|d| {
+                        b.scores
+                            .get(d.name())
+                            .map(|v| format!("{v:.3}"))
+                            .unwrap_or_else(|| "?".to_string())
+                    }))
+                    .collect()
+            })
+            .collect();
+        let widths: Vec<usize> = (0..header.len())
+            .map(|c| {
+                header[c]
+                    .len()
+                    .max(rows.iter().map(|r| r[c].len()).max().unwrap_or(0))
+            })
+            .collect();
+        let line = |cells: &[String]| -> String {
+            cells
+                .iter()
+                .zip(&widths)
+                .map(|(c, w)| format!("{:>w$}", c, w = w))
+                .collect::<Vec<_>>()
+                .join("  ")
+        };
+        out.push_str(&line(&header));
+        out.push('\n');
+        for r in &rows {
+            out.push_str(&line(r));
+            out.push('\n');
+        }
+        out
+    }
+
+    /// Render the archive as CSV over the given dimensions (header first).
+    pub fn render_csv(&self, dims: &[Dimension]) -> String {
+        let mut out = String::new();
+        out.push_str("build,hash");
+        for d in dims {
+            out.push(',');
+            out.push_str(d.name());
+        }
+        out.push('\n');
+        for (i, b) in self.builds.iter().enumerate() {
+            out.push_str(&(i + 1).to_string());
+            out.push(',');
+            out.push_str(&b.hash);
+            for d in dims {
+                out.push(',');
+                out.push_str(
+                    &b.scores
+                        .get(d.name())
+                        .map(|v| format!("{v:.3}"))
+                        .unwrap_or_else(|| "?".to_string()),
+                );
+            }
+            out.push('\n');
+        }
+        out
+    }
+}
+
+/// The spec-shaped JSON of a build (the same shape `search --save` writes,
+/// so an archived build is directly re-evaluable by `gdmm build`).
+pub fn build_spec_json(build: &Build, target: &TargetProfile) -> serde_json::Value {
+    let mut skills = serde_json::Map::new();
+    for (p, pts) in &build.skills.points {
+        skills.insert(p.clone(), serde_json::Value::from(*pts));
+    }
+    let devos: Vec<serde_json::Value> = build
+        .devotions
+        .constellations
+        .iter()
+        .map(|p| serde_json::Value::from(p.clone()))
+        .collect();
+    let devotion_stars: Vec<serde_json::Value> = build
+        .devotions
+        .stars
+        .iter()
+        .map(|p| serde_json::Value::from(p.clone()))
+        .collect();
+    let mut gear = serde_json::Map::new();
+    for (slot, p) in &build.gear.items {
+        let mut choice = serde_json::Map::new();
+        choice.insert("item".to_string(), serde_json::Value::from(p.clone()));
+        for (kind, selections) in [
+            ("prefix", &build.gear.prefix),
+            ("suffix", &build.gear.suffix),
+            ("component", &build.gear.component),
+            ("augment", &build.gear.augment),
+        ] {
+            if let Some(path) = selections.get(slot).filter(|path| !path.is_empty()) {
+                choice.insert(kind.to_string(), serde_json::Value::from(path.clone()));
+            }
+        }
+        if *slot == items::Slot::Relic
+            && let Some(path) = build.gear.relic_bonus.as_deref()
+        {
+            choice.insert("relic_bonus".to_string(), serde_json::Value::from(path));
+        }
+        gear.insert(slot.name().to_string(), serde_json::Value::Object(choice));
+    }
+    serde_json::json!({
+        "classes": build.classes,
+        "mastery": build.mastery,
+        "attributes": build.attributes,
+        "skills": skills,
+        "devotions": devos,
+        "devotion_stars": devotion_stars,
+        "devotion_points_spent": build.devotions.points_spent,
+        "gear": gear,
+        "main_skill": build.main_skill,
+        "weapon_swap": "single",
+        "enemy_resists": target.resists,
+        "enemy_da": target.da,
+        "enemy_armor": target.armor,
+        "enemy_absorption": target.absorption,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::items::ItemDb;
+    use crate::vocab::SparseStat;
+
+    fn point(v: [f32; 8]) -> ArchivePoint {
+        ArchivePoint::new(v)
+    }
+
+    /// A small fixture front with an explicit dps/survival/clear tradeoff.
+    /// Order: [dps, clear, survival, burst, energy, buttons, apm, farm].
+    fn fixture_points() -> Vec<ArchivePoint> {
+        vec![
+            point([100.0, 0.1, 60.0, 1.2, 0.2, 2.0, 40.0, 0.5]), // A: high dps
+            point([90.0, 0.2, 90.0, 1.5, 0.1, 3.0, 60.0, 0.5]),  // B: balanced
+            point([80.0, 0.3, 120.0, 2.0, 0.0, 4.0, 80.0, 0.5]), // C: survival
+            point([110.0, 0.0, 10.0, 0.8, 0.3, 1.0, 20.0, 0.5]), // D: glass
+            point([60.0, 0.5, 30.0, 1.0, 0.4, 1.0, 20.0, 0.5]),  // E: clear
+        ]
+    }
+
+    fn fixture_archive() -> Archive {
+        let config = ArchiveConfig {
+            epsilons: [10.0, 0.1, 10.0, 0.25, 0.1, 1.0, 10.0, 0.25],
+        };
+        let mut a = Archive::new(config);
+        for (i, p) in fixture_points().iter().enumerate() {
+            a.insert(i as u64, Build::default(), *p);
+        }
+        a
+    }
+
+    #[test]
+    fn epsilon_grid_orders_max_and_min_dimensions_uniformly() {
+        let config = ArchiveConfig {
+            epsilons: [10.0, 0.1, 1.0, 0.1, 0.1, 1.0, 10.0, 1.0],
+        };
+        // dps 105 vs 95 (eps 10): cells 10 vs 9 -> the former dominates.
+        let high = point([105.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let low = point([95.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert!(config.cell_dominates(&high, &low));
+        assert!(!config.cell_dominates(&low, &high));
+        // Equal cells never dominate.
+        let same = point([101.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert!(!config.cell_dominates(&high, &same));
+        assert!(!config.cell_dominates(&same, &high));
+        // Minimized dims: fewer buttons dominates more.
+        let light = point([0.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+        let heavy = point([0.0, 0.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0]);
+        assert!(config.cell_dominates(&light, &heavy));
+        assert!(!config.cell_dominates(&heavy, &light));
+        // Values within the same epsilon interval share a cell (2.4 and 2.9
+        // both floor to 2).
+        let a = point([0.0, 0.0, 0.0, 0.0, 0.0, 2.4, 0.0, 0.0]);
+        let b = point([0.0, 0.0, 0.0, 0.0, 0.0, 2.9, 0.0, 0.0]);
+        assert!(!config.cell_dominates(&a, &b));
+        assert!(!config.cell_dominates(&b, &a));
+        // Across a boundary the relation resolves.
+        let c = point([0.0, 0.0, 0.0, 0.0, 0.0, 3.1, 0.0, 0.0]);
+        assert!(config.cell_dominates(&a, &c));
+        assert!(!config.cell_dominates(&c, &a));
+        // Mixed dims dominate only when every dim agrees.
+        let both = point([105.0, 0.0, 0.0, 0.0, 0.0, 2.0, 0.0, 0.0]);
+        assert!(config.cell_dominates(&both, &point([95.0, 0.0, 0.0, 0.0, 0.0, 4.0, 0.0, 0.0])));
+        assert!(!config.cell_dominates(&both, &point([95.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0])));
+    }
+
+    #[test]
+    fn insertion_drops_dominated_and_keeps_one_representative_per_cell() {
+        let mut a = Archive::new(ArchiveConfig {
+            epsilons: [10.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        });
+        // dps cells: 100 -> 10; 105 -> 10; 95 -> 9; 130 -> 13.
+        let dominated = point([100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let better = point([105.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let worse = point([95.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let best = point([130.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert!(a.insert(1, Build::default(), dominated));
+        // Same cell: the better representative replaces the old one (the
+        // cell's representative maximizes the primary dimension).
+        assert!(a.insert(2, Build::default(), better));
+        assert_eq!(a.len(), 1);
+        assert_eq!(a.entries()[0].point.dps(), 105.0);
+        // A dominated cell is rejected.
+        assert!(!a.insert(3, Build::default(), worse));
+        assert_eq!(a.len(), 1);
+        // A dominating cell evicts the old member.
+        assert!(a.insert(4, Build::default(), best));
+        assert_eq!(a.len(), 1);
+        assert_eq!(a.entries()[0].point.dps(), 130.0);
+        // The same semantic build (hash) is never inserted twice.
+        assert!(!a.insert(
+            4,
+            Build::default(),
+            point([140.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+        ));
+        assert_eq!(a.len(), 1);
+    }
+
+    #[test]
+    fn insertion_is_order_independent() {
+        let mut fwd = Archive::new(ArchiveConfig {
+            epsilons: [5.0, 0.1, 10.0, 0.5, 0.1, 1.0, 10.0, 0.25],
+        });
+        let mut rev = Archive::new(fwd.config.clone());
+        let mut shuffled = Archive::new(fwd.config.clone());
+        let points = fixture_points();
+        for (i, p) in points.iter().enumerate() {
+            fwd.insert(i as u64, Build::default(), *p);
+        }
+        for (i, p) in points.iter().enumerate().rev() {
+            rev.insert(i as u64, Build::default(), *p);
+        }
+        let mut order: Vec<usize> = (0..points.len()).collect();
+        order.sort_by_key(|i| (points[*i].dps() as i64) * 7 % 11);
+        for i in order {
+            shuffled.insert(i as u64, Build::default(), points[i]);
+        }
+        let cells = |a: &Archive| -> Vec<Vec<i64>> {
+            let mut c: Vec<Vec<i64>> = a
+                .entries()
+                .iter()
+                .map(|e| a.config.cell(&e.point))
+                .collect();
+            c.sort();
+            c
+        };
+        assert_eq!(cells(&fwd), cells(&rev));
+        assert_eq!(cells(&fwd), cells(&shuffled));
+    }
+
+    #[test]
+    fn extremum_picks_the_dimension_best_with_deterministic_ties() {
+        let a = fixture_archive();
+        let i = a.extremum(Dimension::Dps).expect("front");
+        assert_eq!(a.entries()[i].point.dps(), 110.0);
+        let j = a.extremum(Dimension::Survival).expect("front");
+        assert_eq!(a.entries()[j].point.value(Dimension::Survival), 120.0);
+        let k = a.extremum(Dimension::Buttons).expect("front");
+        assert_eq!(a.entries()[k].point.value(Dimension::Buttons), 1.0);
+        // D and E tie on buttons/apm/farm; the dps tie-break picks D.
+        let l = a.extremum(Dimension::Apm).expect("front");
+        assert_eq!(a.entries()[l].point.dps(), 110.0);
+    }
+
+    #[test]
+    fn balanced_weighted_selection_is_the_documented_knee_point() {
+        let a = fixture_archive();
+        let points = fixture_points();
+        // The rule: argmax over entries of sum_d w_d * norm_d with min-max
+        // normalization over the archive (degenerate dims -> 1.0). Compute
+        // the expected score independently here and pin the selection.
+        let weights = default_weights();
+        let idx = a.weighted_best(&weights).expect("front");
+        let expected_score = |p: &ArchivePoint, w: &[f32; 8]| -> f32 {
+            let mut s = 0.0f32;
+            for dim in DIMENSIONS {
+                if w[dim as usize] == 0.0 {
+                    continue;
+                }
+                let lo = points
+                    .iter()
+                    .map(|x| x.value(dim))
+                    .fold(f32::INFINITY, f32::min);
+                let hi = points
+                    .iter()
+                    .map(|x| x.value(dim))
+                    .fold(f32::NEG_INFINITY, f32::max);
+                let norm = if hi > lo {
+                    (p.value(dim) - lo) / (hi - lo)
+                } else {
+                    1.0
+                };
+                s += w[dim as usize] * norm;
+            }
+            s
+        };
+        let best_score = points
+            .iter()
+            .map(|p| expected_score(p, &weights))
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert_eq!(
+            expected_score(&a.entries()[idx].point, &weights),
+            best_score,
+            "the selection maximizes the weighted normalized sum"
+        );
+        // Zeroing a dimension's weight moves the selection: with only dps
+        // weighted, the extremum wins.
+        let mut dps_only = [0.0f32; 8];
+        dps_only[0] = 1.0;
+        let idx = a.weighted_best(&dps_only).expect("front");
+        assert_eq!(a.entries()[idx].point.dps(), 110.0);
+        // With only survival weighted, the survival extremum wins.
+        let mut surv_only = [0.0f32; 8];
+        surv_only[2] = 1.0;
+        let idx = a.weighted_best(&surv_only).expect("front");
+        assert_eq!(a.entries()[idx].point.value(Dimension::Survival), 120.0);
+        // The equal-weight knee is a genuine tradeoff point: the glass
+        // cannon (D) is NOT the knee (its survival/clear/energy deficits
+        // outweigh its dps lead).
+        let eq = a.weighted_best(&weights).expect("front");
+        assert_ne!(a.entries()[eq].point.dps(), 110.0);
+    }
+
+    #[test]
+    fn presets_map_to_their_documented_selection_rules() {
+        let a = fixture_archive();
+        let weights = default_weights();
+        // dps: the dps extremum.
+        let i = select_preset(&a, Preset::Dps, &weights).expect("front");
+        assert_eq!(a.entries()[i].point.dps(), 110.0);
+        // celestial-killer: max dps among survival >= 30: A (100) beats E
+        // (60) and D (survival 10 < 30 is excluded).
+        let i = select_preset(&a, Preset::CelestialKiller, &weights).expect("front");
+        assert_eq!(a.entries()[i].point.dps(), 100.0);
+        // campaign-clear: max clear among survival >= 60: B (0.2) and C
+        // (0.3); C wins on clear.
+        let i = select_preset(&a, Preset::CampaignClear, &weights).expect("front");
+        assert_eq!(a.entries()[i].point.value(Dimension::Clear), 0.3);
+        // survivalist: max survival: C.
+        let i = select_preset(&a, Preset::Survivalist, &weights).expect("front");
+        assert_eq!(a.entries()[i].point.value(Dimension::Survival), 120.0);
+        // A front with nothing above a floor returns None (documented).
+        let mut small = Archive::new(ArchiveConfig {
+            epsilons: [10.0, 1.0, 10.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        });
+        small.insert(
+            1,
+            Build::default(),
+            point([100.0, 0.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+        assert!(select_preset(&small, Preset::CelestialKiller, &weights).is_none());
+        assert!(select_preset(&small, Preset::CampaignClear, &weights).is_none());
+    }
+
+    #[test]
+    fn preset_names_round_trip() {
+        for p in [
+            Preset::Dps,
+            Preset::Balanced,
+            Preset::CelestialKiller,
+            Preset::CampaignClear,
+            Preset::Survivalist,
+        ] {
+            assert_eq!(Preset::parse(p.name()), Some(p));
+        }
+        assert_eq!(Preset::parse("bogus"), None);
+        assert_eq!(Dimension::parse("bogus"), None);
+        assert_eq!(DIMENSIONS.len(), 8);
+        for d in DIMENSIONS {
+            assert_eq!(Dimension::parse(d.name()), Some(d));
+        }
+    }
+
+    #[test]
+    fn config_overrides_validate_names_and_positivity() {
+        let cfg = ArchiveConfig::default();
+        let ok = cfg
+            .with_overrides(&[("dps".to_string(), 100.0)])
+            .expect("valid");
+        assert_eq!(ok.epsilon(Dimension::Dps), 100.0);
+        assert_eq!(
+            ok.epsilon(Dimension::Survival),
+            cfg.epsilon(Dimension::Survival)
+        );
+        assert!(cfg.with_overrides(&[("bogus".to_string(), 1.0)]).is_err());
+        assert!(cfg.with_overrides(&[("dps".to_string(), 0.0)]).is_err());
+        assert!(ArchiveConfig::parse_overrides(&["dps=5".to_string()]).is_ok());
+        assert!(ArchiveConfig::parse_overrides(&["dps".to_string()]).is_err());
+        assert_eq!(
+            weights_with_overrides(&[("dps".to_string(), 2.0)]).expect("valid weights")[0],
+            2.0
+        );
+        assert!(weights_with_overrides(&[("nope".to_string(), 1.0)]).is_err());
+    }
+
+    #[test]
+    fn archive_file_round_trips_through_json_and_renders() {
+        let a = fixture_archive();
+        let target = TargetProfile::from_resists(&[0.0; crate::damage::N_TYPES]);
+        let file = ArchiveFile::from_archive(&a, &target, "test".to_string());
+        let json = serde_json::to_string_pretty(&file).expect("serialize");
+        let back: ArchiveFile = serde_json::from_str(&json).expect("deserialize");
+        assert_eq!(back.format, "gdmm-pareto-archive");
+        assert_eq!(back.version, 1);
+        assert_eq!(back.builds.len(), a.len());
+        for b in &back.builds {
+            assert_eq!(b.scores.len(), 8);
+            assert!(b.build.get("skills").is_some());
+            assert!(b.build.get("gear").is_some());
+        }
+        // The subset render over dps, survival, clear contains the columns.
+        let dims = back.dimensions(Some("dps,survival,clear")).expect("dims");
+        assert_eq!(
+            dims,
+            vec![Dimension::Dps, Dimension::Survival, Dimension::Clear]
+        );
+        let table = back.render_table(&dims);
+        assert!(table.contains("build") && table.contains("dps") && table.contains("survival"));
+        assert!(table.contains("110.000"));
+        let csv = back.render_csv(&dims);
+        assert!(csv.starts_with("build,hash,dps,survival,clear"));
+        assert!(csv.contains("110.000"));
+        // Rendering the full default order round-trips too.
+        assert_eq!(back.dimensions(None).expect("dims").len(), 8);
+        // Unknown dimension names are rejected.
+        assert!(back.dimensions(Some("dps,bogus")).is_err());
+    }
+
+    #[test]
+    fn farmability_score_counts_affixes_and_ascended_affixes() {
+        use crate::build::GearChoice;
+        use crate::items::Item;
+        use crate::items::Slot;
+        use std::collections::HashMap;
+
+        fn affix(id: u32, path: &str, jitter: f32) -> Item {
+            Item {
+                id,
+                path: path.to_string(),
+                jitter,
+                ..Item {
+                    id,
+                    path: String::new(),
+                    type_name: String::new(),
+                    name: String::new(),
+                    slot: Slot::Amulet,
+                    level: 0,
+                    attribute_scale: 0.0,
+                    classification: crate::items::Classification::Rare,
+                    stats: vec![],
+                    conversions: vec![],
+                    skill_bonuses: vec![],
+                    mastery_bonuses: vec![],
+                    skill_modifiers: vec![],
+                    pet_bonus: vec![],
+                    pierce_ratio: 0.0,
+                    augment_slots: vec![],
+                    links: vec![],
+                    base_attack_speed: 0.0,
+                    attack_speed_tag: None,
+                    jitter: 0.0,
+                    reqs: [0; 4],
+                    set: None,
+                    armor: 0.0,
+                    block: 0.0,
+                    block_chance: 0.0,
+                    two_hand: false,
+                }
+            }
+        }
+
+        let vocab = crate::vocab::StatVocab::new();
+        let mut items = ItemDb {
+            items: vec![],
+            by_path: HashMap::new(),
+            augments: vec![],
+            components: vec![],
+            prefixes: vec![
+                affix(0, "affixes/p1.dbr", 15.0),
+                affix(1, "lootaffixes/ascended/a.dbr", 0.0),
+            ],
+            suffixes: vec![],
+            relic_bonuses: vec![],
+            relic_bonus_tables: HashMap::new(),
+            by_slot: std::array::from_fn(|_| Vec::new()),
+            ascended_tables: HashMap::new(),
+            sets: HashMap::new(),
+            augment_by_path: HashMap::new(),
+            component_by_path: HashMap::new(),
+            affix_by_path: HashMap::new(),
+        };
+        // The ascended affix's table tier: a fake ascending table whose leaf
+        // list reaches the affix, registered in both the leaf table and the
+        // tier map (the `affix_ascended_tier` lookup shape).
+        items.relic_bonus_tables.insert(
+            "tables/ascended_x.dbr".to_string(),
+            vec!["lootaffixes/ascended/a.dbr".to_string()],
+        );
+        items.ascended_tables.insert(
+            "tables/ascended_x.dbr".to_string(),
+            items::AscendedTier::Regular,
+        );
+        let trees: Vec<crate::skills::ClassTree> = vec![];
+        let sets = HashMap::new();
+        let mut ev = Evaluator {
+            trees: &trees,
+            items: &items,
+            vocab: &vocab,
+            constellations: Box::leak(Box::new(HashMap::new())),
+            star_stats: Box::leak(Box::new(HashMap::<String, Vec<SparseStat>>::new())),
+            affinity: Box::leak(Box::new(HashMap::new())),
+            devotion_names: Box::leak(Box::new(HashMap::new())),
+            procs: Box::leak(Box::new(HashMap::new())),
+            sets: &sets,
+            skill_index: HashMap::new(),
+            item_sets: HashMap::new(),
+            refs: Default::default(),
+            sheet_refs: crate::charsheet::sheet_refs(&vocab),
+            roll_mode: crate::rolls::RollMode::Nominal,
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
+        };
+        ev.build_index();
+
+        let mut build = Build::default();
+        // No gear: zero burden.
+        assert_eq!(farmability_score(&ev, &build), 0.0);
+        // One regular affix with 15% jitter: 0.25 + 0.15.
+        build.gear = GearChoice {
+            items: HashMap::from([(Slot::Amulet, "items/amulet.dbr".to_string())]),
+            prefix: HashMap::from([(Slot::Amulet, "affixes/p1.dbr".to_string())]),
+            ..GearChoice::default()
+        };
+        assert!((farmability_score(&ev, &build) - 0.40).abs() < 1e-6);
+        // An ascended affix is a flat 1.0 (jitter 0 in the installed data).
+        build.gear.prefix =
+            HashMap::from([(Slot::Amulet, "lootaffixes/ascended/a.dbr".to_string())]);
+        assert!((farmability_score(&ev, &build) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn archive_point_is_deterministic_and_dimension_separated() {
+        // No real data here: the point function must at least be callable on
+        // a minimal model and produce a finite point (the dims' variation is
+        // pinned by the bench known-front test on real evaluator paths).
+        let vocab = crate::vocab::StatVocab::new();
+        let items = ItemDb::default();
+        let empty = crate::skills::Skill {
+            path: String::new(),
+            type_name: String::new(),
+            name: String::new(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 0,
+            ultimate: 0,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![Vec::new()],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.0,
+            charge_level: 0,
+            pet_spawn: None,
+            granted_attack: None,
+            sub_skill: None,
+            name_tag: None,
+            clear_meta: Default::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
+        };
+        let mastery = crate::skills::Skill {
+            path: "m0".to_string(),
+            type_name: "Skill_Mastery".to_string(),
+            ..empty.clone()
+        };
+        let trees: Vec<crate::skills::ClassTree> = vec![crate::skills::ClassTree {
+            id: 0,
+            name: "Zero".to_string(),
+            mastery,
+            skills: vec![],
+        }];
+        let sets = HashMap::new();
+        let mut ev = Evaluator {
+            trees: &trees,
+            items: &items,
+            vocab: &vocab,
+            constellations: Box::leak(Box::new(HashMap::new())),
+            star_stats: Box::leak(Box::new(HashMap::<String, Vec<SparseStat>>::new())),
+            affinity: Box::leak(Box::new(HashMap::new())),
+            devotion_names: Box::leak(Box::new(HashMap::new())),
+            procs: Box::leak(Box::new(HashMap::new())),
+            sets: &sets,
+            skill_index: HashMap::new(),
+            item_sets: HashMap::new(),
+            refs: Default::default(),
+            sheet_refs: crate::charsheet::sheet_refs(&vocab),
+            roll_mode: crate::rolls::RollMode::Nominal,
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
+        };
+        ev.build_index();
+        let build = Build::default();
+        let cfg = crate::charsheet::CharConfig::from_allocations(100, [0, 0, 0], [0, 0]);
+        let p1 = archive_point(
+            &ev,
+            &build,
+            None,
+            &cfg,
+            None,
+            42.0,
+            &crate::skills::ButtonMetrics::default(),
+            1.0,
+            2.0,
+            100.0,
+        );
+        let p2 = archive_point(
+            &ev,
+            &build,
+            None,
+            &cfg,
+            None,
+            42.0,
+            &crate::skills::ButtonMetrics::default(),
+            1.0,
+            2.0,
+            100.0,
+        );
+        assert_eq!(p1, p2, "deterministic");
+        assert!(p1.is_finite());
+        assert_eq!(p1.dps(), 42.0);
+        assert_eq!(p1.value(Dimension::Buttons), 0.0);
+        // The energy dimension is the documented surplus ratio.
+        let hungry = archive_point(
+            &ev,
+            &build,
+            None,
+            &cfg,
+            None,
+            42.0,
+            &crate::skills::ButtonMetrics::default(),
+            1.0,
+            4.0,
+            100.0,
+        );
+        assert!((hungry.value(Dimension::Energy) - (-3.0 / 4.0)).abs() < 1e-6);
+    }
+}
