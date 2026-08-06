@@ -70,6 +70,12 @@ enum Command {
         /// (0..1, default 0).
         #[arg(long)]
         movement_uptime_loss: Option<f32>,
+        /// M17: evaluate the M17 scenario survival model and print the
+        /// per-scenario outcome table. A comma-separated scenario list (one
+        /// of trash-aoe, fast-small-hits, large-burst, spell-burst,
+        /// sustained-boss, celestial) or "all".
+        #[arg(long)]
+        scenarios: Option<String>,
     },
     /// Re-score an existing build result (spec or search output) under
     /// another stat roll mode without re-running the search.
@@ -366,11 +372,14 @@ enum Command {
         /// high-resist, freeze-immune, celestial, trash-pack, sr-boss-room).
         #[arg(long)]
         primary: Option<String>,
-        /// Robustness floor (alias: --no-profile-below): every non-primary
-        /// ensemble profile must score at least this fraction of the primary
-        /// profile's score, enforced as a constraint. Requires --primary.
+        /// Robustness floor: with an ensemble/clear objective, a fraction
+        /// (alias --no-profile-below) — every non-primary profile must score
+        /// at least this fraction of the primary profile's score. With the
+        /// robust/survival objective, a "scenario=seconds" pair (repeatable;
+        /// same as --min-survival) — the scenario's TTW-with-sustain must
+        /// reach the floor.
         #[arg(long, alias = "no-profile-below")]
-        floor: Option<f32>,
+        floor: Option<String>,
         /// Minimum aggregated clear score (0-1) over the clear profiles,
         /// enforced as a constraint.
         #[arg(long)]
@@ -379,6 +388,12 @@ enum Command {
         /// enforced as a constraint (e.g. --min-profile-dps boss=4000).
         #[arg(long)]
         min_profile_dps: Vec<String>,
+        /// M17: minimum TTW-with-sustain seconds for one scenario,
+        /// "scenario=seconds" (repeatable), enforced as a hard constraint
+        /// under the robust/survival objective (e.g.
+        /// --min-survival celestial=1.5).
+        #[arg(long)]
+        min_survival: Vec<String>,
         /// Override one profile's aggregation weight, "name=value"
         /// (repeatable).
         #[arg(long)]
@@ -833,9 +848,13 @@ fn main() -> Result<()> {
         Command::Coverage => coverage(&game_dir)?,
         Command::Check => check(&game_dir)?,
         Command::Validate { spec, roll_mode } => match (spec, roll_mode) {
-            (Some(spec), mode) => {
-                evaluate_spec_file(&game_dir, &spec, parse_roll_mode(mode.as_deref())?, None)?
-            }
+            (Some(spec), mode) => evaluate_spec_file(
+                &game_dir,
+                &spec,
+                parse_roll_mode(mode.as_deref())?,
+                None,
+                None,
+            )?,
             (None, Some(mode)) => {
                 if parse_roll_mode(Some(&mode))? != gd_model::rolls::RollMode::Nominal {
                     bail!(
@@ -853,6 +872,7 @@ fn main() -> Result<()> {
             rotation_seconds,
             max_actions_per_minute,
             movement_uptime_loss,
+            scenarios,
         } => {
             let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&spec)?)
                 .with_context(|| format!("bad build spec {}", spec.display()))?;
@@ -868,6 +888,7 @@ fn main() -> Result<()> {
                 &spec,
                 parse_roll_mode(Some(&roll_mode))?,
                 rot.as_ref(),
+                scenarios.as_deref(),
             )?
         }
         Command::Archetypes { fixtures } => {
@@ -904,9 +925,13 @@ fn main() -> Result<()> {
             )?;
             explain(&game_dir, &spec, rot.as_ref())?;
         }
-        Command::Rerank { spec, roll_mode } => {
-            evaluate_spec_file(&game_dir, &spec, parse_roll_mode(Some(&roll_mode))?, None)?
-        }
+        Command::Rerank { spec, roll_mode } => evaluate_spec_file(
+            &game_dir,
+            &spec,
+            parse_roll_mode(Some(&roll_mode))?,
+            None,
+            None,
+        )?,
         Command::ImportSave { save, output } => import_save(&game_dir, &save, output.as_deref())?,
         Command::RollCorpus { saves, report } => roll_corpus(&game_dir, &saves, report)?,
         Command::Path { spec, from_layout } => {
@@ -985,6 +1010,7 @@ fn main() -> Result<()> {
             min_clear,
             min_profile_dps,
             profile_weight,
+            min_survival,
             rotation,
             rotation_seconds,
             max_actions_per_minute,
@@ -1055,10 +1081,11 @@ fn main() -> Result<()> {
                 parse_roll_mode(Some(&roll_mode))?,
                 &aggregation,
                 primary.as_deref(),
-                floor,
+                floor.as_deref(),
                 min_clear,
                 &min_profile_dps,
                 &profile_weight,
+                &min_survival,
                 rotation_config(
                     rotation,
                     None,
@@ -1300,7 +1327,7 @@ pub(crate) fn make_target(
 fn make_ensemble(
     aggregation: &str,
     primary: Option<&str>,
-    floor: Option<f32>,
+    floor: Option<&str>,
     min_clear: Option<f32>,
     min_profile_dps: &[String],
     profile_weight: &[String],
@@ -1319,6 +1346,17 @@ fn make_ensemble(
             presets.join(", ")
         );
     }
+    let floor: Option<f32> = floor
+        .map(|f| {
+            if f.contains('=') {
+                bail!(
+                    "--floor name=value pairs belong to the robust/survival objective, not the ensemble objective"
+                )
+            }
+            f.parse::<f32>()
+                .map_err(|_| anyhow::anyhow!("--floor must be a fraction between 0 and 1"))
+        })
+        .transpose()?;
     if let Some(f) = floor {
         if !f.is_finite() || !(0.0..=1.0).contains(&f) {
             bail!("--floor must be a fraction between 0 and 1 (got {f})");
@@ -1366,7 +1404,6 @@ fn make_ensemble(
         min_clear,
     })
 }
-
 /// Parse a "name=value" CLI pair.
 fn parse_name_value(spec: &str, flag: &str) -> Result<(String, f32)> {
     let (name, value) = spec
@@ -1377,6 +1414,128 @@ fn parse_name_value(spec: &str, flag: &str) -> Result<(String, f32)> {
         .parse()
         .map_err(|_| anyhow::anyhow!("--{flag} value must be a number (got {spec:?})"))?;
     Ok((name.trim().to_string(), value))
+}
+
+/// Render one scenario's outcome table (shared by `build --scenarios` and
+/// the robust/survival search results).
+fn print_survival_scores(sv: &gd_model::survival::SurvivalScores) {
+    println!("== per-scenario survival ==");
+    println!(
+        "  {:<15} {:>7} {:>7} {:>8} {:>8} {:>8} {:>8} {:>6} {:>7} {:>7} {:>6} {:>6} {:>7}",
+        "scenario",
+        "hit%",
+        "hits/s",
+        "inc_dps",
+        "inc_cov",
+        "sustain",
+        "ttw_no",
+        "ttw_su",
+        "burst99",
+        "surv",
+        "no_cb",
+        "cc_frac",
+        "score"
+    );
+    for o in &sv.outcomes {
+        println!(
+            "  {:<15} {:>6.0}% {:>7.2} {:>8.0} {:>8.0} {:>8.0} {:>8.0} {:>6.0} {:>7.0} {:>6} {:>6} {:>6.2} {:>7.0}",
+            o.scenario,
+            o.hit_chance_pct,
+            o.landed_hits_per_sec,
+            o.incoming_dps_base,
+            o.incoming_dps_coverage,
+            o.sustain_per_sec,
+            o.time_to_death_seconds,
+            o.time_to_death_sustain_seconds,
+            o.burst_damage_percentile,
+            if o.burst_survived { "yes" } else { "no" },
+            if o.burst_survived_no_cb { "yes" } else { "no" },
+            o.cc_fraction,
+            o.score,
+        );
+        for cb in &o.circuit_breakers {
+            println!(
+                "      cb {:<32} {:>24} triggers {:>5.1}/min  uptime {:>5.1}%  reduced {:>7.0} dps",
+                cb.path,
+                cb.trigger,
+                cb.triggers_per_minute,
+                cb.window_uptime * 100.0,
+                cb.damage_reduced_per_sec
+            );
+        }
+    }
+    println!(
+        "  aggregate {:.0}  primary {:.0}  worst {}  floor deficit {:.3}",
+        sv.aggregate,
+        sv.primary_score,
+        sv.worst_scenario.as_deref().unwrap_or("-"),
+        sv.floor_deficit
+    );
+}
+
+/// Build the M17 survival ensemble config from the CLI flags. `--floor` and
+/// `--min-survival` both take `scenario=seconds` pairs (the floor is the
+/// scenario's minimum TTW-with-sustain, a hard constraint); `--primary` and
+/// `--aggregation` reuse the M15 machinery over the scenario names.
+fn make_survival(
+    aggregation: &str,
+    primary: Option<&str>,
+    floor: Option<&str>,
+    min_clear: Option<f32>,
+    min_survival: &[String],
+) -> Result<gd_model::survival::SurvivalConfig> {
+    use gd_model::ensemble::Aggregation;
+    use gd_model::survival::{Scenario, SurvivalConfig};
+
+    let aggregation = Aggregation::parse(aggregation)
+        .ok_or_else(|| anyhow::anyhow!("unknown aggregation {aggregation:?}"))?;
+    let presets = Scenario::PRESETS;
+    if let Some(p) = primary
+        && !presets.contains(&p)
+    {
+        bail!(
+            "--primary must be one of the scenarios {} (got {p:?})",
+            presets.join(", ")
+        );
+    }
+    if min_clear.is_some() {
+        eprintln!(
+            "note: --min-clear applies to the clear objective only; ignored under robust/survival"
+        );
+    }
+    let mut floors: Vec<(String, f32)> = Vec::new();
+    let mut add_floor = |spec: &str, flag: &str| -> Result<()> {
+        let (name, value) = parse_name_value(spec, flag)?;
+        if !presets.contains(&name.as_str()) {
+            bail!(
+                "--{flag} name must be one of the scenarios {} (got {name:?})",
+                presets.join(", ")
+            );
+        }
+        if !value.is_finite() || value < 0.0 {
+            bail!("--{flag} {name} value must be a finite non-negative number of seconds");
+        }
+        floors.push((name, value));
+        Ok(())
+    };
+    if let Some(f) = floor {
+        if !f.contains('=') {
+            bail!(
+                "--floor under the robust/survival objective takes \"scenario=seconds\" (e.g. --floor celestial=1.5); got {f:?}"
+            );
+        }
+        add_floor(f, "floor")?;
+    }
+    for spec in min_survival {
+        add_floor(spec, "min-survival")?;
+    }
+    Ok(SurvivalConfig {
+        scenarios: gd_model::survival::default_scenarios(),
+        aggregation,
+        primary: primary.map(str::to_string),
+        floors,
+        difficulty: gd_model::quality::Difficulty::Ascendant,
+    })
 }
 
 /// M9: the search benchmark harness. Resolves the instance list, ensures the
@@ -1715,10 +1874,11 @@ fn search(
     roll_mode: gd_model::rolls::RollMode,
     aggregation: &str,
     primary: Option<&str>,
-    floor: Option<f32>,
+    floor: Option<&str>,
     min_clear: Option<f32>,
     min_profile_dps: &[String],
     profile_weight: &[String],
+    min_survival: &[String],
     rotation: Option<gd_model::rotation::RotationConfig>,
 ) -> Result<()> {
     use gd_model::search::{Objective, SearchConfig, SearchEngine};
@@ -1777,10 +1937,24 @@ fn search(
 
     let objective_enum = match objective {
         "dps" => Objective::Dps,
-        "balanced" => Objective::Balanced {
-            dps_weight,
-            survival_weight,
-        },
+        "balanced" => {
+            eprintln!(
+                "note: --objective balanced is the DEPRECATED M17 compat mode (the old \
+                 life/DA/armor×absorption scalar); the scenario ensemble is \
+                 --objective robust (alias survival)"
+            );
+            Objective::Balanced {
+                dps_weight,
+                survival_weight,
+            }
+        }
+        "robust" | "survival" => Objective::Survival(make_survival(
+            aggregation,
+            primary,
+            floor,
+            min_clear,
+            min_survival,
+        )?),
         "ensemble" | "clear" => {
             let cfg = make_ensemble(
                 aggregation,
@@ -1798,7 +1972,7 @@ fn search(
         }
         _ => {
             bail!(
-                "objective must be dps, balanced, ensemble, or clear (survivability belongs in build constraints)"
+                "objective must be dps, balanced, ensemble, clear, robust, or survival (survivability belongs in build constraints)"
             )
         }
     };
@@ -2053,10 +2227,11 @@ fn search(
             path.display()
         );
     }
-    for (rank, (((f, build, result), ensemble), slot_ups)) in outcome
+    for (rank, ((((f, build, result), ensemble), survival), slot_ups)) in outcome
         .builds
         .iter()
         .zip(outcome.ensemble_scores.iter())
+        .zip(outcome.survival_scores.iter())
         .zip(outcome.slot_runner_ups.iter())
         .take(top)
         .enumerate()
@@ -2098,6 +2273,14 @@ fn search(
                     cfg.aggregation.name()
                 );
             }
+            Objective::Survival(cfg) => {
+                let agg = survival.as_ref().map(|s| s.aggregate).unwrap_or(0.0);
+                println!(
+                    "\n===== build #{} survival score {f:.3} ({} scenario aggregate {agg:.0}s) =====",
+                    rank + 1,
+                    cfg.aggregation.name()
+                );
+            }
         }
         if let Some(es) = ensemble {
             println!("== per-profile (ensemble) ==");
@@ -2123,6 +2306,9 @@ fn search(
                 es.min_dps_deficit,
                 es.clear_deficit
             );
+        }
+        if let Some(sv) = survival {
+            print_survival_scores(sv);
         }
         let tree_a = trees.iter().find(|t| t.id == build.classes[0]).unwrap();
         let tree_b = trees.iter().find(|t| t.id == build.classes[1]).unwrap();
@@ -2188,6 +2374,7 @@ fn search(
         let out = gd_model::search::EvalOutcome {
             result: result.clone(),
             ensemble: ensemble.clone(),
+            survival: None,
             hash: None,
         };
         let report = engine.constraint_report(&out);
@@ -2655,6 +2842,7 @@ fn evaluate_spec_file(
     spec_path: &std::path::Path,
     roll_mode: gd_model::rolls::RollMode,
     rotation: Option<&gd_model::rotation::RotationConfig>,
+    scenarios: Option<&str>,
 ) -> Result<()> {
     use gd_model::build::Evaluator;
 
@@ -2780,6 +2968,52 @@ fn evaluate_spec_file(
         "fitness(resists_ok, dps) = ({}, {:.0})",
         res.resists_ok, res.dps
     );
+    if let Some(list) = scenarios {
+        let scenarios =
+            gd_model::survival::Scenario::parse_list(list).map_err(anyhow::Error::msg)?;
+        let cfg = gd_model::survival::SurvivalConfig {
+            scenarios: gd_model::survival::Scenario::PRESETS
+                .iter()
+                .filter(|n| scenarios.iter().any(|s| s.name == **n))
+                .filter_map(|n| gd_model::survival::ScenarioSpec::preset(n))
+                .collect(),
+            difficulty,
+            ..gd_model::survival::SurvivalConfig::default()
+        };
+        let report = ev.evaluate_survival(&build, main_skill.as_deref(), &char_cfg, &cfg, rotation);
+        println!("== scenario survival (M17) ==");
+        println!(
+            "defense: life {:.0}  DA {:.0}  armor {:.0} ({:.1}% absorption)  leech {:.1}%  block {:.0} ({:.0}%)  dodge {:.1}%  CC resist {:.0}/{:.0}  absorbed {:.0} + {:.1}%",
+            report.defense.life,
+            report.defense.da,
+            report.defense.armor,
+            report.defense.absorption,
+            report.defense.life_leech_pct,
+            report.defense.block,
+            report.defense.block_chance,
+            report.defense.dodge_pct,
+            report.defense.cc_resist,
+            report.defense.cc_resist_max,
+            report.defense.damage_absorbed,
+            report.defense.damage_absorbed_pct,
+        );
+        if report.circuit_breakers.is_empty() {
+            println!("circuit breakers: none allocated");
+        } else {
+            println!("circuit breakers:");
+            for cb in &report.circuit_breakers {
+                println!(
+                    "  {:<40} {:>14} window {:>4.1}s cooldown {:>5.1}s windows {}",
+                    cb.path,
+                    cb.trigger.label(),
+                    cb.window_seconds.max(0.0),
+                    cb.cooldown_seconds,
+                    cb.schedule.len()
+                );
+            }
+        }
+        print_survival_scores(&report.scores);
+    }
     Ok(())
 }
 
@@ -3704,6 +3938,9 @@ fn run_ledger_experiments(
         ascended_tables: std::collections::HashMap::new(),
         by_slot: items.by_slot.clone(),
         sets: items.sets.clone(),
+        augment_by_path: items.augment_by_path.clone(),
+        component_by_path: items.component_by_path.clone(),
+        affix_by_path: items.affix_by_path.clone(),
     };
     let mut add = |name: &str, mut it: Item| -> String {
         it.path = name.to_string();
@@ -5167,6 +5404,7 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
 
     fn store_with_class_names() -> gd_model::store::Store {
@@ -5721,6 +5959,7 @@ mod tests {
     /// identical unknown-field audit (the classification that gates the
     /// dev-mode audit and the coverage report), an identical acceptance
     /// fixture evaluation, and an identical archetype table.
+
     #[test]
     fn cached_store_load_matches_fresh_parse_on_real_data() {
         let Some(game_dir) = default_game_dir() else {

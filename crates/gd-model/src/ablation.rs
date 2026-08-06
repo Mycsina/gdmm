@@ -892,6 +892,7 @@ fn best_alternative_for_slot(
     let chosen_out = EvalOutcome {
         result: base.clone(),
         ensemble: None,
+        survival: None,
         hash: None,
     };
     let chosen_score = engine.objective(&chosen_out);
@@ -912,6 +913,7 @@ fn best_alternative_for_slot(
             let out = EvalOutcome {
                 result: inc,
                 ensemble: None,
+                survival: None,
                 hash: None,
             };
             let rank = engine.rank(&out);
@@ -1761,6 +1763,9 @@ mod tests {
             ascended_tables: HashMap::new(),
             by_slot: std::array::from_fn(|_| Vec::new()),
             sets: HashMap::new(),
+            augment_by_path: HashMap::new(),
+            component_by_path: HashMap::new(),
+            affix_by_path: HashMap::new(),
         };
         for (i, p) in [
             "items/boots-a.dbr",

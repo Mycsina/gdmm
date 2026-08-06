@@ -1145,6 +1145,9 @@ mod tests {
             by_slot: std::array::from_fn(|_| Vec::new()),
             ascended_tables: HashMap::new(),
             sets: HashMap::new(),
+            augment_by_path: HashMap::new(),
+            component_by_path: HashMap::new(),
+            affix_by_path: HashMap::new(),
         };
         for (i, it) in db.items.iter_mut().enumerate() {
             it.id = i as u32;

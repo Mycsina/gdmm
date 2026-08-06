@@ -70,6 +70,10 @@ pub enum Objective {
     /// score is the separate AoE model (`crate::clear`), never collapsed
     /// into single-target DPS.
     Clear(crate::ensemble::EnsembleConfig),
+    /// M17 survival objective: the scenario ensemble over the per-scenario
+    /// TTW-with-sustain scores (M15 aggregation machinery reused). The
+    /// per-scenario floors are hard constraints.
+    Survival(crate::survival::SurvivalConfig),
 }
 
 pub struct SearchConfig {
@@ -316,6 +320,9 @@ pub struct SearchOutcome {
     /// Per-build ensemble scores (aligned with `builds`; `None` when no
     /// ensemble objective is configured).
     pub ensemble_scores: Vec<Option<crate::ensemble::EnsembleScores>>,
+    /// Per-build M17 survival scores (aligned with `builds`; `None` when no
+    /// survival objective is configured).
+    pub survival_scores: Vec<Option<crate::survival::SurvivalScores>>,
     pub evals: u64,
     pub elapsed: Duration,
     /// Wall-clock time from `run` start to the first restart whose final
@@ -334,12 +341,23 @@ pub struct SearchOutcome {
     pub slot_runner_ups: Vec<Vec<SlotRunnerUps>>,
 }
 
-/// One evaluated build: the primary-target result (constraints, sheet, and
-/// the reported DPS) plus the per-profile ensemble scores when an ensemble
-/// objective is configured.
+/// One entry of the search's reported-top list: the rank, the build, its
+/// primary result, the per-profile/survival scores when configured, and the
+/// gear pass's per-slot runner-up retention (milestone B).
+type TopEntry = (
+    RankKey,
+    Build,
+    BuildResult,
+    Option<crate::ensemble::EnsembleScores>,
+    Option<crate::survival::SurvivalScores>,
+    Vec<SlotRunnerUps>,
+);
+
 pub struct EvalOutcome {
     pub result: BuildResult,
     pub ensemble: Option<crate::ensemble::EnsembleScores>,
+    /// M17 survival scores when the objective is `Objective::Survival`.
+    pub survival: Option<crate::survival::SurvivalScores>,
     /// Canonical full build hash when the outcome came from a whole-build
     /// evaluation ([`SearchEngine::eval`]); `None` for the gear beam's
     /// fast-path outcomes, whose pre-folded base is not a function of the
@@ -427,16 +445,6 @@ type ScoredBeamState = (
 /// One gear-scan task's output: the materialized beam states plus the
 /// retained top scored candidates (milestone B).
 type PrefixScanResult = (Vec<BeamState>, Vec<(RankKey, u32)>);
-
-/// A reported-build entry of the run's top list: rank, build, result,
-/// ensemble scores, and the gear pass's per-slot runner-up retention.
-type RankedBuild = (
-    RankKey,
-    Build,
-    BuildResult,
-    Option<crate::ensemble::EnsembleScores>,
-    Vec<SlotRunnerUps>,
-);
 
 /// Feasibility is lexicographically dominant. For infeasible builds the next
 /// keys minimize violation count and normalized deficit; for feasible builds
@@ -554,7 +562,7 @@ impl<'a> SearchEngine<'a> {
     fn ensemble_config(&self) -> Option<&crate::ensemble::EnsembleConfig> {
         match &self.cfg.objective {
             Objective::Ensemble(cfg) | Objective::Clear(cfg) => Some(cfg),
-            Objective::Dps | Objective::Balanced { .. } => None,
+            Objective::Dps | Objective::Balanced { .. } | Objective::Survival(_) => None,
         }
     }
 
@@ -584,6 +592,28 @@ impl<'a> SearchEngine<'a> {
             .main_skill
             .as_deref()
             .or(self.cfg.main_skill.as_deref());
+        if let Objective::Survival(scfg) = &self.cfg.objective {
+            let report = self.ev.evaluate_survival(
+                build,
+                main_skill,
+                &cfg,
+                scfg,
+                self.cfg.rotation.as_ref(),
+            );
+            let primary = self.ev.survival_primary_result(
+                build,
+                main_skill,
+                &cfg,
+                scfg,
+                self.cfg.rotation.as_ref(),
+            );
+            return EvalOutcome {
+                result: primary,
+                ensemble: None,
+                survival: Some(report.scores),
+                hash: Some(self.ev.build_hash(build)),
+            };
+        }
         let targets = self.ensemble_targets();
         let results = match &self.cfg.rotation {
             Some(rot) => self
@@ -605,6 +635,7 @@ impl<'a> SearchEngine<'a> {
             return EvalOutcome {
                 result: results.into_iter().next().unwrap(),
                 ensemble: None,
+                survival: None,
                 hash,
             };
         };
@@ -618,6 +649,7 @@ impl<'a> SearchEngine<'a> {
         EvalOutcome {
             result: primary.clone(),
             ensemble: Some(scores),
+            survival: None,
             hash,
         }
     }
@@ -658,6 +690,7 @@ impl<'a> SearchEngine<'a> {
                 .as_ref()
                 .map(|e| e.clear_aggregate)
                 .unwrap_or(0.0),
+            Objective::Survival(_) => out.survival.as_ref().map(|s| s.aggregate).unwrap_or(0.0),
         }
     }
 
@@ -697,7 +730,7 @@ impl<'a> SearchEngine<'a> {
     fn constraint_report_uncached(&self, out: &EvalOutcome) -> ConstraintReport {
         let mut report = self.cfg.constraints.evaluate(&out.result);
         let Some(es) = &out.ensemble else {
-            return report;
+            return self.survival_constraint_report(out, report);
         };
         let mut deficits: Vec<(f32, &str)> = Vec::new();
         if es.floor_deficit > 0.0 {
@@ -723,6 +756,30 @@ impl<'a> SearchEngine<'a> {
         report.ensemble_min_dps_deficit = es.min_dps_deficit;
         report.clear_deficit = es.clear_deficit;
         report.feasible = report.violation_count == 0;
+        report
+    }
+
+    /// The M17 survival side of the constraint report: the per-scenario
+    /// TTW-with-sustain floors fold in as hard violations, mirroring the
+    /// ensemble floor pattern.
+    fn survival_constraint_report(
+        &self,
+        out: &EvalOutcome,
+        mut report: ConstraintReport,
+    ) -> ConstraintReport {
+        let Some(s) = &out.survival else {
+            return report;
+        };
+        report.survival_floor_deficit = s.floor_deficit;
+        if s.floor_deficit > 0.0 {
+            let target = report.total_normalized_deficit.max(1.0);
+            report.violation_count += 1;
+            report.total_normalized_deficit += s.floor_deficit / target;
+            report.minimum_normalized_margin = report
+                .minimum_normalized_margin
+                .min(-s.floor_deficit / target);
+            report.feasible = false;
+        }
         report
     }
 
@@ -768,7 +825,7 @@ impl<'a> SearchEngine<'a> {
         let top_n = self.cfg.top_n.max(1);
         // Distinct top builds across restarts, kept sorted by the full rank
         // tuple (capped flag first, then fitness) and trimmed to top_n.
-        let mut top: Vec<RankedBuild> = Vec::new();
+        let mut top: Vec<TopEntry> = Vec::new();
 
         let mut restart = 0u32;
         let debug = crate::build::dbg_enabled();
@@ -875,12 +932,12 @@ impl<'a> SearchEngine<'a> {
                     restart += 1;
                     continue;
                 }
-                if !top.iter().any(|(_, b, _, _, _)| builds_equal(b, &build)) {
+                if !top.iter().any(|(_, b, _, _, _, _)| builds_equal(b, &build)) {
                     // The build's gear is the last executed gear pass's
                     // output; its per-slot runner-up table is that same
                     // pass's retention.
                     let runner_ups = self.runner_ups.clone();
-                    top.push((r, build, out.result, out.ensemble, runner_ups));
+                    top.push((r, build, out.result, out.ensemble, out.survival, runner_ups));
                     top.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
                     top.truncate(top_n);
                 }
@@ -889,16 +946,19 @@ impl<'a> SearchEngine<'a> {
         }
 
         let mut ensemble_scores = Vec::new();
+        let mut survival_scores = Vec::new();
         let mut slot_runner_ups: Vec<Vec<SlotRunnerUps>> = Vec::new();
         let builds: Vec<(f32, Build, BuildResult)> = top
             .into_iter()
-            .map(|(_, b, res, ensemble, runner_ups)| {
+            .map(|(_, b, res, ensemble, survival, runner_ups)| {
                 let out = EvalOutcome {
                     result: res,
                     ensemble: ensemble.clone(),
+                    survival: survival.clone(),
                     hash: Some(self.ev.build_hash(&b)),
                 };
                 ensemble_scores.push(ensemble);
+                survival_scores.push(survival);
                 slot_runner_ups.push(runner_ups);
                 (self.objective(&out), b, out.result)
             })
@@ -906,6 +966,7 @@ impl<'a> SearchEngine<'a> {
         SearchOutcome {
             builds,
             ensemble_scores,
+            survival_scores,
             evals,
             elapsed: start.elapsed(),
             first_feasible,
@@ -2774,6 +2835,9 @@ mod tests {
             by_slot: std::array::from_fn(|_| Vec::new()),
             ascended_tables: HashMap::new(),
             sets: HashMap::new(),
+            augment_by_path: HashMap::new(),
+            component_by_path: HashMap::new(),
+            affix_by_path: HashMap::new(),
         }
     }
 
@@ -2922,6 +2986,9 @@ mod tests {
             by_slot: std::array::from_fn(|_| Vec::new()),
             ascended_tables: HashMap::new(),
             sets,
+            augment_by_path: HashMap::new(),
+            component_by_path: HashMap::new(),
+            affix_by_path: HashMap::new(),
         };
         for (i, it) in db.items.iter_mut().enumerate() {
             it.id = i as u32;
@@ -2980,6 +3047,7 @@ mod tests {
         EvalOutcome {
             result,
             ensemble: None,
+            survival: None,
             hash: None,
         }
     }
@@ -3900,6 +3968,171 @@ mod tests {
             clear: Default::default(),
             rotation: None,
         }
+    }
+
+    /// The M17 survival objective: the scenario ensemble over the
+    /// per-scenario TTW-with-sustain scores, with the per-scenario floors as
+    /// hard constraints. The tankier build (physique attributes) outranks
+    /// the glass cannon (cunning attributes) under `Objective::Survival`
+    /// while the plain DPS objective prefers the glass cannon, and an
+    /// unreachable floor makes the same build constraint-infeasible.
+    #[test]
+    fn survival_objective_prefers_the_build_that_lasts_longer() {
+        // The survival path folds a real sheet, so the vocabulary must carry
+        // the sheet stat names (the shared fixtures intern only the damage
+        // fields).
+        let mut vocab = StatVocab::new();
+        for n in [
+            "characterLife",
+            "characterLifeModifier",
+            "characterMana",
+            "characterManaModifier",
+            "characterStrength",
+            "characterStrengthModifier",
+            "characterDexterity",
+            "characterDexterityModifier",
+            "characterIntelligence",
+            "characterIntelligenceModifier",
+            "characterOffensiveAbility",
+            "characterOffensiveAbilityModifier",
+            "characterDefensiveAbility",
+            "characterDefensiveAbilityModifier",
+            "characterLifeRegen",
+            "characterLifeRegenModifier",
+            "characterManaRegen",
+            "characterManaRegenModifier",
+            "defensiveProtection",
+            "defensiveProtectionModifier",
+            "defensiveAbsorption",
+            "defensiveAbsorptionModifier",
+            "defensiveAllMaxResist",
+            "offensiveCritDamageModifier",
+            "characterAttackSpeed",
+            "characterAttackSpeedModifier",
+            "characterAttackSpeedMaxModifier",
+            "characterSpellCastSpeedModifier",
+            "characterSpellCastSpeedMaxModifier",
+            "characterRunSpeedModifier",
+            "characterRunSpeedMaxModifier",
+            "defensiveElementalResistance",
+            "defensiveAllResistance",
+            "skillCooldownReduction",
+            "skillManaCostReduction",
+            "characterManaLimitReserve",
+            "offensiveLifeLeechMin",
+            "offensiveLifeLeechMax",
+            "damageAbsorption",
+            "damageAbsorptionPercent",
+            "characterDodgePercent",
+            "defensiveCrowdControl",
+            "defensiveCrowdControlMaxResist",
+            "defensiveBlock",
+            "defensiveBlockChance",
+        ] {
+            vocab.intern(n);
+        }
+        for t in 0..N_TYPES {
+            let tn = damage::field_name(t as u8);
+            vocab.intern(&format!("defensive{tn}"));
+            vocab.intern(&format!("defensive{tn}Modifier"));
+            vocab.intern(&format!("defensive{tn}MaxResist"));
+            vocab.intern(&format!("offensive{tn}Min"));
+            vocab.intern(&format!("offensive{tn}Max"));
+        }
+        let tree = ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main_skill(&mut vocab)],
+        };
+        let trees = [tree];
+        let (items, sets, _) = deadline_fixture_setup();
+        let db = db_with(items, sets.clone());
+        let mut constraints = BuildConstraints::ultimate();
+        constraints.min_resists = [0.0; N_TYPES];
+
+        let survival_ev = || {
+            let mut ev = evaluator(&trees, &vocab, &sets, &db);
+            ev.sheet_refs = charsheet::sheet_refs(&vocab);
+            ev
+        };
+        let mk = |objective, constraints| SearchConfig {
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            objective,
+            constraints,
+            ..SearchConfig::default()
+        };
+        let tanky = Build {
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            attributes: [109, 0, 0],
+            skills: crate::build::SkillPoints {
+                points: HashMap::from([("main".to_string(), 1)]),
+            },
+            ..Build::default()
+        };
+        let glass = Build {
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            attributes: [0, 109, 0],
+            skills: crate::build::SkillPoints {
+                points: HashMap::from([("main".to_string(), 1)]),
+            },
+            ..Build::default()
+        };
+
+        // Survival: the 2,430-life/1,779-DA tanky build outlives the
+        // 250-life glass cannon in every scenario.
+        let engine = SearchEngine::new(
+            survival_ev(),
+            mk(Objective::Survival(Default::default()), constraints.clone()),
+        );
+        let tanky_out = engine.eval(&tanky);
+        let glass_out = engine.eval(&glass);
+        let tanky_report = engine.constraint_report(&tanky_out);
+        let glass_report = engine.constraint_report(&glass_out);
+        assert!(tanky_report.feasible && glass_report.feasible);
+        let tanky_score = tanky_out
+            .survival
+            .as_ref()
+            .map(|s| s.aggregate)
+            .unwrap_or(0.0);
+        let glass_score = glass_out
+            .survival
+            .as_ref()
+            .map(|s| s.aggregate)
+            .unwrap_or(0.0);
+        assert!(
+            tanky_score > glass_score,
+            "survival prefers the tank: {tanky_score:.2} vs {glass_score:.2}"
+        );
+        assert!(engine.rank(&tanky_out) > engine.rank(&glass_out));
+
+        // Plain DPS (the default zero-DA target) prefers the glass cannon.
+        let dps_engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &db),
+            mk(Objective::Dps, constraints.clone()),
+        );
+        assert!(
+            dps_engine.objective(&dps_engine.eval(&glass))
+                > dps_engine.objective(&dps_engine.eval(&tanky))
+        );
+
+        // A floor beyond the horizon is a hard violation: the same tanky
+        // build becomes infeasible with --min-survival celestial=500.
+        let strict_cfg = crate::survival::SurvivalConfig {
+            floors: vec![("celestial".to_string(), 500.0)],
+            ..crate::survival::SurvivalConfig::default()
+        };
+        let strict = SearchEngine::new(
+            survival_ev(),
+            mk(Objective::Survival(strict_cfg), constraints),
+        );
+        let out = strict.eval(&tanky);
+        let report = strict.constraint_report(&out);
+        assert!(!report.feasible);
+        assert!(report.survival_floor_deficit > 0.0);
     }
 
     #[test]

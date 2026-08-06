@@ -164,6 +164,30 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "characterRunSpeedMaxModifier",
         "defensiveElementalResistance",
         "defensiveAllResistance",
+        // M17 defense inputs (charsheet::sheet_refs): life leech, absorbed
+        // damage, dodge, crowd-control resistance, shield block.
+        "offensiveLifeLeechMin",
+        "offensiveLifeLeechMax",
+        "damageAbsorption",
+        "damageAbsorptionPercent",
+        "characterDodgePercent",
+        "defensiveCrowdControl",
+        "defensiveCrowdControlMaxResist",
+        "defensiveBlock",
+        "defensiveBlockChance",
+        // M17 circuit breakers: the life-threshold trigger fields of
+        // `Skill_PassiveOnLifeBuffSelf` records (Blast Shield, Arcane Will)
+        // and the attacker-CC payload of on-hit defensive procs.
+        "lifeMonitorPercent",
+        "lifeMonitorCooldown",
+        "thresholdDuration",
+        "offensiveStunMin",
+        "offensiveStunMax",
+        "offensiveStunChance",
+        "offensiveSlowAttackSpeedMin",
+        "offensiveSlowAttackSpeedDurationMin",
+        "offensiveFumbleMin",
+        "offensiveFumbleDurationMin",
     ] {
         add(n);
     }
@@ -501,13 +525,10 @@ mod tests {
         let store = store_with(vec![record(
             "records/items/gearhead/test.dbr",
             "ArmorProtective_Head",
-            vec![field(
-                "defensiveCrowdControl",
-                vec![FieldValue::Float(30.0)],
-            )],
+            vec![field("defensiveStunMax", vec![FieldValue::Float(3.0)])],
         )]);
         let err = reject_unknown(&store).unwrap_err();
-        assert!(err.contains("defensiveCrowdControl"), "{err}");
+        assert!(err.contains("defensiveStunMax"), "{err}");
         assert!(err.contains("gearhead/test.dbr"), "{err}");
 
         // Consumed and deliberately-ignored fields pass.
@@ -542,9 +563,11 @@ mod tests {
             gd_data::coverage::FieldSupport::Unsupported
         );
         // Unknown stat fields stay unsupported; noise fields are ignored.
+        // defensiveCrowdControl is consumed by M17's scenario survival
+        // (player CC resistance), so it is supported.
         assert_eq!(
             classify_field("defensiveCrowdControl", |n| read.contains(n)),
-            gd_data::coverage::FieldSupport::Unsupported
+            gd_data::coverage::FieldSupport::Supported
         );
         assert_eq!(
             classify_field("physicsFriction", |n| read.contains(n)),

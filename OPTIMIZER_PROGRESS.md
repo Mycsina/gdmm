@@ -5,6 +5,99 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-06 — M17: scenario-based survival + circuit breakers (evaluation-semantics change)
+
+**The survival scalar is replaced by a scenario ensemble.** The old
+`balanced` objective (geometric mean of life/DA/armor×absorption vs a
+baseline) was not physically meaningful for endgame builds and is now a
+DEPRECATED compat mode: `--objective balanced` still computes the old scalar
+exactly (all old flags work, a deprecation note points to the replacement),
+but survival semantics now live in `--objective robust` (alias `survival`).
+
+**Scenarios** (six presets, calibration documented in
+`gd_model::survival::Scenario`): `trash-aoe`, `fast-small-hits`,
+`large-burst`, `spell-burst`, `sustained-boss`, `celestial`. Each defines
+the attacker's OA/crit vs the player's DA (hit chance), attack rate,
+expected incoming DPS by type, a normalized hit-size mixture, the
+99th-percentile burst window, the CC it applies, and the enemy's defensive
+profile (the leech source).
+
+**Outcome metrics** per scenario: hit chance vs DA, landed hits/s, expected
+incoming DPS (base and with breaker coverage), effective sustain (life regen
++ life leech at the M16 rotation's per-scenario DPS, reduced while CC'd),
+time to death with no healing, time to death with sustain (capped at the
+300 s horizon), the mitigated burst-window percentile damage, burst
+survival with and without breaker coverage, CC exposure (seconds
+CC-vulnerable per second after `defensiveCrowdControl`, capped at its max),
+and per-breaker coverage (triggers/min, window uptime, counterfactual
+damage reduced).
+
+**Determinism**: the model is a deterministic event simulation (never Monte
+Carlo) — the OA/DA roll, dodge, and block enter as expected values per hit,
+health is piecewise linear between breaker events, and burst percentiles
+use a compound-Poisson normal approximation with Acklam's inverse-normal
+quantile.
+
+**Circuit breakers** (stateful, not averages): `Skill_PassiveOnLifeBuffSelf`
+records (Blast Shield, Arcane Will) trigger when expected health drops to
+`lifeMonitorPercent`, apply their payload (flat/percent absorb, DA, resists,
+deflect, dodge) for `skillActiveDuration`, and re-arm after
+`skillCooldownTime` — the cadence emerges from the scenario's hit process
+exactly like the M16 stream. On-hit defensive procs (Vindictive Flame)
+deliver attacker CC (stun/slow/fumble) at the §8.1 renewal rate `pλ/(1+pλc)`
+on the landed-hit stream (gated on the scenario enemy being CC-eligible).
+Pressed defensive buffs (Arcane Shield) apply their payload during the M16
+action stream's windows (static isolated cadence in static mode). The
+sheet's full-health baseline leaks pressed-buff stats (the `Skill_Buff*`
+classifier folds them as permanent), so the survival evaluator subtracts
+each active-buff breaker's payload from the sheet-derived defense and
+re-applies it during the windows — nothing is double counted.
+
+**New player defense inputs** (folded into the sheet, previously ignored by
+the M1 coverage): life leech (`offensiveLifeLeechMin/Max`), flat/percent
+damage absorbed (`damageAbsorption`/`damageAbsorptionPercent`), dodge
+(`characterDodgePercent`), CC resistance (`defensiveCrowdControl` +
+`defensiveCrowdControlMaxResist`), shield block
+(`defensiveBlock`/`defensiveBlockChance`). Block, fumble, and the
+attacker-CC payload fields are documented approximations of the M1 coverage
+reference (the data carries no player-side fumble stat). The circuit-breaker
+trigger fields (`lifeMonitorPercent`, `lifeMonitorCooldown`,
+`thresholdDuration`) and attacker-CC stats move from "unsupported" to
+"supported" in the coverage report.
+
+**Wiring**: `--objective robust|survival` aggregates the per-scenario scores
+(`min(TTW-with-sustain, 300 s)`) with the M15 modes (weighted/geometric/
+worst/cvar20/primary-with-floor), and the per-scenario floors
+(`--min-survival <scenario>=<seconds>`, or `--floor` under this objective)
+are hard constraints folded into the constraint report like the M15 floors.
+`build <spec> --scenarios <list|all>` prints the per-scenario outcome table.
+The allocator's fast path evaluates survival with the static cadence
+(rotation mode is a whole-build concern, matching the existing
+rotation-in-allocator behavior); the whole-build path uses the M16 stream.
+
+**Ranking/feasible-set impact**: builds now rank by scenario survival (the
+ensemble objective) or satisfy the per-scenario TTW floors instead of the
+life/DA/armor scalar; the `balanced` objective's numbers are unchanged when
+requested (compat mode). The M1 coverage report's supported/unsupported
+counts change (new defense and breaker fields consumed). The acceptance
+fixture's sheet now carries the new defense fields; its life/DA/resists
+values are unchanged (the acceptance sheet never carried absorb/dodge/leech).
+
+**Performance note**: the per-candidate survival evaluation adds six
+per-scenario DPS passes (the leech source) plus the breaker extraction; the
+extraction now uses per-call vocab-index tables and a one-pass gear bonus
+map instead of per-skill `gear_skill_bonus` scans, and the affix/augment/
+component lookups are indexed (`ItemDb` path indexes with a linear fallback
+for synthetic databases).
+
+**Open items**: percent-life heals (`skillLifePercent`) are not modeled as
+sustain; the burst percentile ignores the crit roll's own variance; the
+percentile event is realized as a uniform rate multiplier over the window;
+on-hit CC uptime is capped at 100% (no diminishing returns); the scenario
+presets' magnitudes are qualitative calibrations pending in-game
+measurements; the Pareto archive (M18) will consume these per-scenario
+outcomes.
+
 ## 2026-08-06 — B: explainability / ablation reports (new output; no evaluator or search-semantics change)
 
 New `gdmm explain <spec>` command produces the three-section first-class

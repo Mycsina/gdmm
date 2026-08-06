@@ -142,19 +142,48 @@ expert review, with the done items marked.
 
 - Life (flat + % from physique/mastery/gear), DA, OA, armor + absorption
   (armor x absorption percent is the tankiness metric used in the balanced
-  objective), resists with difficulty penalties.
+  objective), resists with difficulty penalties, and the M17 defense inputs:
+  life leech (offensiveLifeLeechMin/Max), flat/percent damage absorbed
+  (damageAbsorption/damageAbsorptionPercent), dodge (characterDodgePercent),
+  crowd-control resistance (defensiveCrowdControl + its max),
+  shield block (defensiveBlock/defensiveBlockChance on the shield).
 - Proc-gated stats are excluded from the "full-health, no-procs" sheet:
   `Skill_PassiveOnLifeBuffSelf` (Arcane Will, Blast Shield) contribute
   nothing; `Skill_OnHit*` (Vindictive Flame) contribute their always-on
   parts (life regen, total speed, retaliation). Active-skill stats never
   leak into the idle sheet.
-- **Known limitation (roadmap)**: the survival scalar (geometric mean of
-  life, DA, armor×absorption) is not physically meaningful for serious
-  endgame builds — armor/DA/absorption are nonlinear, and block, fumble,
-  dodge, circuit breakers, sustain, and CC exposure are unmodeled. The
-  roadmap moves to scenario-based survival (trash/AoE, fast small hits,
-  large burst, spell burst, sustained boss, celestial) with burst
-  percentiles and a Pareto archive.
+- **Scenario survival (M17)**: the survival scalar is replaced by an
+  ensemble over six incoming-damage scenarios (trash/AoE, fast small hits,
+  large burst, spell burst, sustained boss, celestial). Each scenario
+  defines the attacker's OA/crit, attack rate, expected incoming DPS by
+  type, a normalized hit-size mixture, a burst-window percentile, the CC it
+  applies, and the enemy's defensive profile (the leech source). Per
+  scenario the model reports: time to death without healing, time to death
+  with sustain (life regen + life leech at the rotation's per-scenario DPS
+  from M16), the mitigated 99th-percentile burst-window damage, burst
+  survival with and without circuit-breaker coverage, and CC exposure
+  (seconds CC-vulnerable per second after CC resistance). The model is a
+  deterministic event simulation (never Monte Carlo): the OA/DA roll,
+  dodge, and block enter as expected values per hit, health is piecewise
+  linear between circuit-breaker events, and burst percentiles use a
+  compound-Poisson normal approximation (`E + Φ⁻¹(p)·σ`).
+- **Circuit breakers (M17)**: stateful defensive events, not averages.
+  `Skill_PassiveOnLifeBuffSelf` records (Blast Shield, Arcane Will) trigger
+  when expected health drops to `lifeMonitorPercent`, apply their payload
+  (flat/percent absorb, DA, resists, deflect, dodge) for `skillActiveDuration`,
+  and re-arm after `skillCooldownTime`. On-hit defensive procs (Vindictive
+  Flame) deliver attacker CC (stun/slow/fumble) at the §8.1 renewal rate on
+  the scenario's landed-hit stream. Pressed defensive buffs (Arcane Shield)
+  apply their payload during the M16 action stream's windows. The sheet's
+  full-health baseline leaks pressed-buff stats, so the survival evaluator
+  subtracts each active-buff breaker's payload and re-applies it during the
+  windows.
+- **Known limitations (documented)**: fumble is unmodeled on the player
+  side (the installed data carries no player-side fumble stat; M1 coverage
+  lists `offensiveFumble*` as attacker stats); percent-life heals
+  (skillLifePercent) are not modeled as sustain; the burst percentile
+  ignores the crit roll's own variance; the percentile event is realized as
+  a uniform rate multiplier over the burst window.
 
 ## 5. Constraints (all hard unless noted)
 
@@ -177,9 +206,15 @@ expert review, with the done items marked.
 - `dps`: maximize main-skill DPS within the feasible set.
 - `balanced`: maximize `(dps/baseline_dps)^w1 * surv^w2` where surv is the
   geometric mean of life/DA/armor ratios vs a configurable baseline.
-- Roadmap: replace the single balanced preset with a Pareto archive
-  (main-target DPS, burst survival, sustained survival, energy
-  sustainability, rotation complexity, attainability).
+  DEPRECATED (M17): kept as the compat mode for the old scalar; the
+  scenario ensemble is `robust` (alias `survival`).
+- `robust` (alias `survival`): the M17 scenario ensemble — the per-scenario
+  TTW-with-sustain scores (capped at 300 s) aggregated with the M15 modes
+  (weighted/geometric/worst/cvar20/primary-with-floor), with the
+  per-scenario floors (`--min-survival <scenario>=<seconds>`, or `--floor`
+  under this objective) enforced as hard constraints.
+- Roadmap: Pareto archive (main-target DPS, burst survival, sustained
+  survival, energy sustainability, rotation complexity, attainability).
 
 ## 7. Search architecture (all inside one wall-clock budget)
 
@@ -218,14 +253,13 @@ transposition table, and multi-slot joint gear repair.
 ## 8. Known approximations (the "what's wrong with it" list)
 
 1. **Procs are binary, not expected value.** Chance-based skills are either
-   always-on or completely ignored (Arcane Will, Blast Shield contribute
-   nothing). Roadmap: expected uptime per proc class — refreshable:
-   `1 - e^(-pλd)`; non-refreshing with cooldown: `min(1, d/(c + 1/(pλ)))`
-   — with distinct λ for on-attack, on-crit (rate × crit chance), on-hit
-   (incoming), on-block, on-death, and per-target ground effects.
-   Devotion proc chances depend on the bound skill's cooldown/duration
-   (community formula to implement). Blast Shield/Arcane Will should be
-   stateful defensive events, not averages.
+   always-on or completely ignored. ✅ Circuit breakers are stateful
+   defensive events (M17: on-life threshold breakers with window + cooldown
+   from the M16 stream, on-hit procs at the §8.1 renewal rate, active
+   defensive buffs at the stream's window cadence). Remaining: expected
+   uptime for buff procs beyond the defensive family uses the §8.1 formulas
+   on the stream values (M16); devotion proc chances depend on the bound
+   skill's cooldown/duration (community formula).
 2. **No rotation modeling.** A build is "the main skill at its cooldown
    rate" (plus the Ulzuin's Chosen reset). Buff durations, potions,
    charges, and multi-skill rotations are not scored. The cooldown-reset
@@ -273,7 +307,11 @@ transposition table, and multi-slot joint gear repair.
    main-skill rotation cost; no per-second toggle upkeep exists in the data,
    so toggles use reservation, not drain.
 9. **No boss mechanics**: CC, player debuff uptime, movement, AoE
-   assumptions outside the model; the target is a static profile.
+    assumptions outside the model; the target is a static profile.
+    ✅ Scenario survival (M17) models the incoming side of boss mechanics:
+    attacker CC vs the player's CC resistance, attacker OA/crit vs the
+    player's DA, hit-size mixtures, and burst-window percentiles; movement
+    and positioning remain unmodeled.
 10. **Attached-effect scaling**: effects (incl. RR) delivered through
     <100% weapon damage should scale with the weapon-damage percent —
     noted but not yet modeled (irrelevant for 0%-WD Grenado).

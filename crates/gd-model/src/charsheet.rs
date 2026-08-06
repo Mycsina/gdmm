@@ -132,6 +132,27 @@ pub struct Sheet {
     pub pth: f32,
     pub crit_chance: f32,
     pub crit_mult: f32,
+    /// M17 defense inputs: percent of damage dealt restored as health
+    /// (`offensiveLifeLeechMin/Max`, averaged — 8 = 8%). The scenario
+    /// survival model turns it into a healing rate at the rotation's
+    /// per-scenario DPS.
+    pub life_leech_pct: f32,
+    /// Flat damage absorbed per incoming hit (`damageAbsorption`).
+    pub damage_absorbed: f32,
+    /// Percent of each incoming hit absorbed (`damageAbsorptionPercent`).
+    pub damage_absorbed_pct: f32,
+    /// Chance (percent) to completely avoid an incoming attack
+    /// (`characterDodgePercent`).
+    pub dodge_pct: f32,
+    /// Crowd-control duration reduction percent (`defensiveCrowdControl`).
+    pub cc_resist: f32,
+    /// Cap (percent) of the crowd-control duration reduction
+    /// (`defensiveCrowdControlMaxResist`).
+    pub cc_resist_max: f32,
+    /// Shield block amount (`defensiveBlock` on the equipped shield).
+    pub block: f32,
+    /// Shield block chance percent (`defensiveBlockChance`).
+    pub block_chance: f32,
 }
 
 /// Fold a sparse vector onto the dense stat buffer.
@@ -244,6 +265,17 @@ pub struct SheetRefs {
     /// positive values; negative values are enemy debuffs = RR).
     pub elemental_res: u16,
     pub all_res: u16,
+    /// M17 defense stat indices (life leech, absorbed damage, dodge, CC
+    /// resistance, shield block).
+    pub life_leech_min: u16,
+    pub life_leech_max: u16,
+    pub damage_absorbed: u16,
+    pub damage_absorbed_pct: u16,
+    pub dodge_pct: u16,
+    pub cc_resist: u16,
+    pub cc_resist_max: u16,
+    pub block: u16,
+    pub block_chance: u16,
 }
 
 pub fn sheet_refs(vocab: &StatVocab) -> SheetRefs {
@@ -292,6 +324,15 @@ pub fn sheet_refs(vocab: &StatVocab) -> SheetRefs {
         crit_dmg: g("offensiveCritDamageModifier"),
         elemental_res: g("defensiveElementalResistance"),
         all_res: g("defensiveAllResistance"),
+        life_leech_min: g("offensiveLifeLeechMin"),
+        life_leech_max: g("offensiveLifeLeechMax"),
+        damage_absorbed: g("damageAbsorption"),
+        damage_absorbed_pct: g("damageAbsorptionPercent"),
+        dodge_pct: g("characterDodgePercent"),
+        cc_resist: g("defensiveCrowdControl"),
+        cc_resist_max: g("defensiveCrowdControlMaxResist"),
+        block: g("defensiveBlock"),
+        block_chance: g("defensiveBlockChance"),
     };
     for t in 0..N_TYPES {
         let tn = damage::field_name(t as u8);
@@ -409,6 +450,14 @@ pub fn compute_sheet_refs(base: &[f32], r: &SheetRefs) -> Sheet {
         pth,
         crit_chance,
         crit_mult,
+        life_leech_pct: 0.5 * (gv(base, r.life_leech_min) + gv(base, r.life_leech_max)),
+        damage_absorbed: gv(base, r.damage_absorbed),
+        damage_absorbed_pct: gv(base, r.damage_absorbed_pct),
+        dodge_pct: gv(base, r.dodge_pct),
+        cc_resist: gv(base, r.cc_resist),
+        cc_resist_max: gv(base, r.cc_resist_max),
+        block: gv(base, r.block),
+        block_chance: gv(base, r.block_chance),
     }
 }
 
