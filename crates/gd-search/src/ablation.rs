@@ -28,16 +28,16 @@
 
 use std::collections::HashMap;
 
-use crate::build::{Build, BuildResult, Evaluator};
-use crate::charsheet::CharConfig;
-use crate::damage::{N_TYPES, TargetProfile};
-use crate::delta::BuildDelta;
-use crate::devotions::{AFFINITY_NAMES, DevotionRules, DevotionViolation};
-use crate::items::{SLOTS, Slot, slot_index};
-use crate::quality::BuildConstraints;
-use crate::rotation::RotationConfig;
 use crate::search::{EvalOutcome, RankKey, SearchEngine};
-use crate::vocab::SparseStat;
+use gd_model::build::{Build, BuildResult, Evaluator};
+use gd_model::charsheet::CharConfig;
+use gd_model::damage::{N_TYPES, TargetProfile};
+use gd_model::delta::BuildDelta;
+use gd_model::devotions::{AFFINITY_NAMES, DevotionRules, DevotionViolation};
+use gd_model::items::{SLOTS, Slot, slot_index};
+use gd_model::quality::BuildConstraints;
+use gd_model::rotation::RotationConfig;
+use gd_model::vocab::SparseStat;
 
 /// Tolerance convention for the honesty check, matching the M12 metamorphic
 /// test: relative 1e-3 plus a small absolute floor.
@@ -587,7 +587,7 @@ fn skill_contributions(
 ) -> (Vec<SkillBonusInfo>, Vec<SkillModifierInfo>) {
     let mut bonuses: Vec<SkillBonusInfo> = Vec::new();
     let mut modifiers: Vec<SkillModifierInfo> = Vec::new();
-    let mut add_item = |item: &crate::items::Item, via: &str| {
+    let mut add_item = |item: &gd_model::items::Item, via: &str| {
         for (p, lvl) in &item.skill_bonuses {
             bonuses.push(SkillBonusInfo {
                 skill_path: p.clone(),
@@ -623,7 +623,7 @@ fn skill_contributions(
         .is_some_and(|item| {
             matches!(
                 item.classification,
-                crate::items::Classification::Magical | crate::items::Classification::Rare
+                gd_model::items::Classification::Magical | gd_model::items::Classification::Rare
             )
         });
     if affix_eligible {
@@ -681,7 +681,7 @@ fn constraints_repaired(
         if d > 0.0 && rb.resistance_deficits[t] <= 0.0 {
             out.push(format!(
                 "{} resist ({:.0}% below the requirement without it)",
-                crate::damage::TYPE_NAMES[t],
+                gd_model::damage::TYPE_NAMES[t],
                 d
             ));
         }
@@ -887,7 +887,7 @@ fn best_alternative_for_slot(
     if slot == Slot::Relic {
         rest.gear.relic_bonus = None;
     }
-    let (rest_base, _) = crate::build::fold_build_base(ev, &rest, cfg);
+    let (rest_base, _) = gd_model::build::fold_build_base(ev, &rest, cfg);
     let chosen_path = build.gear.items.get(&slot).cloned().unwrap_or_default();
     let chosen_out = EvalOutcome {
         result: base.clone(),
@@ -1206,7 +1206,7 @@ fn proc_info(
     target: &TargetProfile,
     cfg: &CharConfig,
     path: &str,
-    bindings: Option<&[Vec<crate::rotation::ProcBinding>]>,
+    bindings: Option<&[Vec<gd_model::rotation::ProcBinding>]>,
     main_skill: Option<&str>,
 ) -> Option<ProcInfo> {
     let const_stars = ev.constellations.get(path)?;
@@ -1216,14 +1216,14 @@ fn proc_info(
             continue;
         };
         let trigger = match proc.trigger {
-            crate::devotions::ProcTrigger::OnAttack => "on-attack".to_string(),
-            crate::devotions::ProcTrigger::OnCrit => "on-crit".to_string(),
-            crate::devotions::ProcTrigger::OnAnyHit => "on-any-hit".to_string(),
-            crate::devotions::ProcTrigger::Defensive => "defensive".to_string(),
+            gd_model::devotions::ProcTrigger::OnAttack => "on-attack".to_string(),
+            gd_model::devotions::ProcTrigger::OnCrit => "on-crit".to_string(),
+            gd_model::devotions::ProcTrigger::OnAnyHit => "on-any-hit".to_string(),
+            gd_model::devotions::ProcTrigger::Defensive => "defensive".to_string(),
         };
         // Stream-derived binding: find this star in the rotation report.
         if let Some(rot) = bindings {
-            let mut found_binding: Option<&crate::rotation::ProcBinding> = None;
+            let mut found_binding: Option<&gd_model::rotation::ProcBinding> = None;
             for per_target in rot {
                 for b in per_target {
                     if b.star == *star {
@@ -1261,10 +1261,10 @@ fn proc_info(
                 let crit = res.sheet.crit_chance as f64;
                 let rate = res.rate as f64;
                 match proc.trigger {
-                    crate::devotions::ProcTrigger::OnAttack
-                    | crate::devotions::ProcTrigger::OnAnyHit => (rate, skill_name(ev, ms)),
-                    crate::devotions::ProcTrigger::OnCrit => (rate * crit, skill_name(ev, ms)),
-                    crate::devotions::ProcTrigger::Defensive => (0.0, String::new()),
+                    gd_model::devotions::ProcTrigger::OnAttack
+                    | gd_model::devotions::ProcTrigger::OnAnyHit => (rate, skill_name(ev, ms)),
+                    gd_model::devotions::ProcTrigger::OnCrit => (rate * crit, skill_name(ev, ms)),
+                    gd_model::devotions::ProcTrigger::Defensive => (0.0, String::new()),
                 }
             }
             None => (0.0, String::new()),
@@ -1284,7 +1284,7 @@ fn proc_info(
         } else {
             0.0
         };
-        let bound_to = if matches!(proc.trigger, crate::devotions::ProcTrigger::Defensive) {
+        let bound_to = if matches!(proc.trigger, gd_model::devotions::ProcTrigger::Defensive) {
             None
         } else {
             Some(skill_label.clone())
@@ -1324,7 +1324,7 @@ fn ablate_devotion(
     rules: &DevotionRules,
     layout: &[String],
     path: &str,
-    bindings: Option<&[Vec<crate::rotation::ProcBinding>]>,
+    bindings: Option<&[Vec<gd_model::rotation::ProcBinding>]>,
     base_dps: f32,
     base_survival: f32,
     verified_states: &mut u32,
@@ -1463,7 +1463,7 @@ pub fn build_report(ctx: &AblationContext) -> AblationReport {
                 "base build (rotation mode)",
                 &mut honesty_violations,
             );
-            let bindings: Vec<Vec<crate::rotation::ProcBinding>> = res
+            let bindings: Vec<Vec<gd_model::rotation::ProcBinding>> = res
                 .rotation
                 .as_ref()
                 .map(|r| r.procs.clone())
@@ -1607,12 +1607,12 @@ pub fn build_report(ctx: &AblationContext) -> AblationReport {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build::Evaluator;
-    use crate::charsheet;
-    use crate::delta::BuildDelta;
-    use crate::items::{Classification, Item, ItemDb, Slot};
-    use crate::skills::{ClassTree, Skill};
-    use crate::vocab::StatVocab;
+    use gd_model::build::Evaluator;
+    use gd_model::charsheet;
+    use gd_model::delta::BuildDelta;
+    use gd_model::items::{Classification, Item, ItemDb, Slot};
+    use gd_model::skills::{ClassTree, Skill};
+    use gd_model::vocab::StatVocab;
 
     fn empty_skill() -> Skill {
         Skill {
@@ -1636,7 +1636,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
-            clear_meta: crate::clear::ClearMeta::default(),
+            clear_meta: gd_model::clear::ClearMeta::default(),
             cooldown_seconds: 0.0,
             mana_cost: 0.0,
             duration_seconds: 0.0,
@@ -1694,11 +1694,11 @@ mod tests {
             sets: Box::leak(Box::new(HashMap::new())),
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
-            refs: crate::build::StatRefs::default(),
+            refs: gd_model::build::StatRefs::default(),
             sheet_refs: charsheet::sheet_refs(vocab),
-            roll_mode: crate::rolls::RollMode::Nominal,
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: HashMap::new(),
-            cache: crate::cache::EvalCache::default(),
+            cache: gd_model::cache::EvalCache::default(),
         };
         ev.build_index();
         ev
@@ -1783,7 +1783,7 @@ mod tests {
             items.items.push(it);
             items.by_path.insert(p.to_string(), i as u32);
         }
-        items.by_slot[crate::items::slot_index(Slot::Feet)] = vec![0, 1, 2];
+        items.by_slot[gd_model::items::slot_index(Slot::Feet)] = vec![0, 1, 2];
         let mut build = Build {
             level: 100,
             classes: [2, 5],

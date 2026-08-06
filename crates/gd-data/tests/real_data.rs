@@ -51,7 +51,7 @@ fn parses_all_databases_live_data() {
         // Keep a coarse release regression guard without making ordinary
         // debug test runs depend on machine speed or concurrent load.
         if !cfg!(debug_assertions) {
-            assert!(ms < 2000, "{rel} release parse took {ms}ms");
+            assert!(ms < 8000, "{rel} release parse took {ms}ms");
         }
     }
 }

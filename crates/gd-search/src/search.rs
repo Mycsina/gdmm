@@ -11,18 +11,18 @@ use rand::{Rng, SeedableRng};
 
 use crate::allocator::{AttributeAllocator, SkillAllocator};
 use crate::alns::{AlnsController, AlnsStats, SearchMode};
-use crate::charsheet::{self, CharConfig};
+use gd_model::charsheet::{self, CharConfig};
 #[cfg(test)]
-use crate::clear::ClearMeta;
+use gd_model::clear::ClearMeta;
 #[cfg(test)]
-use crate::damage;
-use crate::damage::{N_TYPES, TargetProfile};
-use crate::devotions::DevotionRules;
-use crate::items::{self, ItemDb, SLOTS, SetRecord, Slot};
-use crate::quality::{BuildConstraints, ConstraintReport};
-use crate::validation::BuildValidator;
+use gd_model::damage;
+use gd_model::damage::{N_TYPES, TargetProfile};
+use gd_model::devotions::DevotionRules;
+use gd_model::items::{self, ItemDb, SLOTS, SetRecord, Slot};
+use gd_model::quality::{BuildConstraints, ConstraintReport};
+use gd_model::validation::BuildValidator;
 
-use super::build::{Build, BuildResult, Evaluator};
+use gd_model::build::{Build, BuildResult, Evaluator};
 
 /// Baseline sheet/dps values the `Balanced` objective normalizes against.
 /// The natural choice is the player's own build, so the combined score is
@@ -65,16 +65,16 @@ pub enum Objective {
     /// profile list, aggregated per `EnsembleConfig::aggregation`. The
     /// robustness floor, per-profile minimums, and the clear floor are
     /// constraints (see `EnsembleConfig`).
-    Ensemble(crate::ensemble::EnsembleConfig),
+    Ensemble(gd_model::ensemble::EnsembleConfig),
     /// M15 clear objective: maximize the aggregated clear score over the
     /// clear-relevant profiles (dense trash pack, SR boss room). The clear
-    /// score is the separate AoE model (`crate::clear`), never collapsed
+    /// score is the separate AoE model (`gd_model::clear`), never collapsed
     /// into single-target DPS.
-    Clear(crate::ensemble::EnsembleConfig),
+    Clear(gd_model::ensemble::EnsembleConfig),
     /// M17 survival objective: the scenario ensemble over the per-scenario
     /// TTW-with-sustain scores (M15 aggregation machinery reused). The
     /// per-scenario floors are hard constraints.
-    Survival(crate::survival::SurvivalConfig),
+    Survival(gd_model::survival::SurvivalConfig),
 }
 
 pub struct SearchConfig {
@@ -107,7 +107,7 @@ pub struct SearchConfig {
     /// Stat roll mode under which candidates are evaluated. The result set is
     /// scored under this mode; `rerank` re-scores a saved result under
     /// another mode without re-running the search.
-    pub roll_mode: crate::rolls::RollMode,
+    pub roll_mode: gd_model::rolls::RollMode,
     /// M9 benchmark scoping: the skill/mastery point budget of the instance
     /// the search runs on. `None` keeps the level-derived budget (250 at
     /// level 100). Setting it does not change any search algorithm; it
@@ -127,7 +127,7 @@ pub struct SearchConfig {
     /// per-skill rate DPS with the rotation scheduler's DPS on the action
     /// stream (rotation-aware proc binding included). `None` keeps the
     /// static model.
-    pub rotation: Option<crate::rotation::RotationConfig>,
+    pub rotation: Option<gd_model::rotation::RotationConfig>,
     /// M13: the top-level search architecture. `SearchMode::Coordinate`
     /// (the default) is the pre-M13 phase pipeline; `SearchMode::Alns` runs
     /// the M13 destroy/repair loop with adaptive operator selection. The
@@ -161,7 +161,7 @@ impl Default for SearchConfig {
             timeout: Duration::from_secs(60),
             top_n: 5,
             seed: 42,
-            roll_mode: crate::rolls::RollMode::Nominal,
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             skill_budget: None,
             attribute_budget: None,
             devotion_budget: None,
@@ -199,7 +199,7 @@ pub struct SearchEngine<'a> {
     pass_index: u8,
     /// Final-layout devotion legality shared with the validator, so the
     /// search never produces a layout the validator rejects.
-    devotion_rules: crate::devotions::DevotionRules<'a>,
+    devotion_rules: gd_model::devotions::DevotionRules<'a>,
     /// Sorted constellation paths (deterministic move order).
     devotion_paths: Vec<String>,
     /// constellation path -> star point cost
@@ -333,10 +333,10 @@ pub struct SearchOutcome {
     pub builds: Vec<(f32, Build, BuildResult)>,
     /// Per-build ensemble scores (aligned with `builds`; `None` when no
     /// ensemble objective is configured).
-    pub ensemble_scores: Vec<Option<crate::ensemble::EnsembleScores>>,
+    pub ensemble_scores: Vec<Option<gd_model::ensemble::EnsembleScores>>,
     /// Per-build M17 survival scores (aligned with `builds`; `None` when no
     /// survival objective is configured).
-    pub survival_scores: Vec<Option<crate::survival::SurvivalScores>>,
+    pub survival_scores: Vec<Option<gd_model::survival::SurvivalScores>>,
     pub evals: u64,
     pub elapsed: Duration,
     /// Wall-clock time from `run` start to the first restart whose final
@@ -349,7 +349,7 @@ pub struct SearchOutcome {
     pub cache_hits: u64,
     /// M12 per-tier cache counters (requests/hits per fold/score/ledger
     /// cache, plus evictions) for the benchmark report.
-    pub cache_stats: crate::cache::CacheStats,
+    pub cache_stats: gd_model::cache::CacheStats,
     /// Milestone B: per-build per-slot runner-up tables (aligned with
     /// `builds`), retained from the gear pass that produced each build.
     pub slot_runner_ups: Vec<Vec<SlotRunnerUps>>,
@@ -371,16 +371,16 @@ type TopEntry = (
     RankKey,
     Build,
     BuildResult,
-    Option<crate::ensemble::EnsembleScores>,
-    Option<crate::survival::SurvivalScores>,
+    Option<gd_model::ensemble::EnsembleScores>,
+    Option<gd_model::survival::SurvivalScores>,
     Vec<SlotRunnerUps>,
 );
 
 pub struct EvalOutcome {
     pub result: BuildResult,
-    pub ensemble: Option<crate::ensemble::EnsembleScores>,
+    pub ensemble: Option<gd_model::ensemble::EnsembleScores>,
     /// M17 survival scores when the objective is `Objective::Survival`.
-    pub survival: Option<crate::survival::SurvivalScores>,
+    pub survival: Option<gd_model::survival::SurvivalScores>,
     /// Canonical full build hash when the outcome came from a whole-build
     /// evaluation ([`SearchEngine::eval`]); `None` for the gear beam's
     /// fast-path outcomes, whose pre-folded base is not a function of the
@@ -454,7 +454,7 @@ type BeamState = (
     Vec<f32>,
     Arc<SetCounts>,
     Arc<HashMap<String, u8>>,
-    Arc<Vec<crate::vocab::SparseStat>>,
+    Arc<Vec<gd_model::vocab::SparseStat>>,
 );
 type ScoredBeamState = (
     RankKey,
@@ -494,19 +494,23 @@ impl<'a> SearchEngine<'a> {
             }
         }
         let (affix_prefix_pools, affix_suffix_pools) = build_affix_pools(ev.items);
-        let devotion_rules =
-            crate::devotions::DevotionRules::new(ev.constellations, ev.affinity, ev.devotion_names);
+        let devotion_rules = gd_model::devotions::DevotionRules::new(
+            ev.constellations,
+            ev.affinity,
+            ev.devotion_names,
+        );
         let devotion_rules = DevotionRules {
             budget: cfg
                 .devotion_budget
-                .unwrap_or(crate::devotions::DEVOTION_POINT_BUDGET),
+                .unwrap_or(gd_model::devotions::DEVOTION_POINT_BUDGET),
             ..devotion_rules
         };
         // Zobrist hashes keying the transposition table: one u64 per
         // constellation over its allocated stars, so a layout hashes to the
         // XOR of its members' values (equal to the hash of its star set).
         // The scheme is reusable by M12's incremental-evaluation cache.
-        let devotion_hasher = crate::devotions::DevotionHasher::new(ev.star_stats.keys().cloned());
+        let devotion_hasher =
+            gd_model::devotions::DevotionHasher::new(ev.star_stats.keys().cloned());
         let mut devotion_paths: Vec<String> = ev.constellations.keys().cloned().collect();
         devotion_paths.sort();
         let devotion_cost = devotion_paths
@@ -582,7 +586,7 @@ impl<'a> SearchEngine<'a> {
 
     /// The configured ensemble (both `Objective::Ensemble` and
     /// `Objective::Clear` carry one).
-    fn ensemble_config(&self) -> Option<&crate::ensemble::EnsembleConfig> {
+    fn ensemble_config(&self) -> Option<&gd_model::ensemble::EnsembleConfig> {
         match &self.cfg.objective {
             Objective::Ensemble(cfg) | Objective::Clear(cfg) => Some(cfg),
             Objective::Dps | Objective::Balanced { .. } | Objective::Survival(_) => None,
@@ -668,7 +672,8 @@ impl<'a> SearchEngine<'a> {
             .unwrap_or(&results[0]);
         let profile_dps: Vec<f32> = results.iter().map(|r| r.dps_total()).collect();
         let profile_clear: Vec<f32> = results.iter().map(|r| r.clear.score).collect();
-        let scores = crate::ensemble::EnsembleScores::compute(ecfg, &profile_dps, &profile_clear);
+        let scores =
+            gd_model::ensemble::EnsembleScores::compute(ecfg, &profile_dps, &profile_clear);
         EvalOutcome {
             result: primary.clone(),
             ensemble: Some(scores),
@@ -916,7 +921,7 @@ impl<'a> SearchEngine<'a> {
             .map(|config| crate::archive::Archive::new(config.clone()));
 
         let mut restart = 0u32;
-        let debug = crate::build::dbg_enabled();
+        let debug = gd_model::build::dbg_enabled();
         while Instant::now() < deadline {
             let mut build = self.random_init(restart);
             let pass_start = Instant::now();
@@ -1103,7 +1108,7 @@ impl<'a> SearchEngine<'a> {
         let mut feasible_restarts = 0u32;
         let top_n = self.cfg.top_n.max(1);
         let mut top: Vec<TopEntry> = Vec::new();
-        let debug = crate::build::dbg_enabled();
+        let debug = gd_model::build::dbg_enabled();
         let mut global: AlnsStats =
             AlnsStats::new(&Self::DESTROY_OPERATORS, &Self::REPAIR_OPERATORS);
         // M18: the epsilon-dominance archive over the restart-final feasible
@@ -1515,7 +1520,7 @@ impl<'a> SearchEngine<'a> {
     /// A skill branch: one invested skill plus its modifiers, and (with
     /// probability 1/2) the tree's mastery bar.
     fn destroy_skill_branch(&mut self, build: &mut Build) -> u32 {
-        let candidates: Vec<&crate::skills::Skill> = self
+        let candidates: Vec<&gd_model::skills::Skill> = self
             .ev
             .trees
             .iter()
@@ -1858,8 +1863,8 @@ impl<'a> SearchEngine<'a> {
                 if is_main {
                     continue;
                 }
-                let button = crate::skills::button_class(skill);
-                if button == crate::skills::ButtonClass::Rotation {
+                let button = gd_model::skills::button_class(skill);
+                if button == gd_model::skills::ButtonClass::Rotation {
                     if max_rotation.is_some_and(|m| rotation_count >= m) {
                         build.skills.points.remove(&skill.path);
                         continue;
@@ -1876,10 +1881,9 @@ impl<'a> SearchEngine<'a> {
             }
         }
         if report.movement_deficit > 0.0
-            && let Some(movement) =
-                self.ev.trees.iter().flat_map(|t| &t.skills).find(|s| {
-                    crate::skills::button_class(s) == crate::skills::ButtonClass::Movement
-                })
+            && let Some(movement) = self.ev.trees.iter().flat_map(|t| &t.skills).find(|s| {
+                gd_model::skills::button_class(s) == gd_model::skills::ButtonClass::Movement
+            })
         {
             build
                 .skills
@@ -2091,13 +2095,13 @@ impl<'a> SearchEngine<'a> {
                 if build.mastery[i] < req {
                     continue;
                 }
-                if crate::skills::is_active_skill(&skill.type_name)
+                if gd_model::skills::is_active_skill(&skill.type_name)
                     && max_active.is_some_and(|max| active_count >= max)
                 {
                     continue;
                 }
-                let button = crate::skills::button_class(skill);
-                if button == crate::skills::ButtonClass::Rotation
+                let button = gd_model::skills::button_class(skill);
+                if button == gd_model::skills::ButtonClass::Rotation
                     && max_rotation.is_some_and(|max| rotation_count >= max)
                 {
                     continue;
@@ -2116,10 +2120,10 @@ impl<'a> SearchEngine<'a> {
                 }
                 let pts = self.rng.gen_range(0..=max.min(8));
                 if pts > 0 {
-                    if crate::skills::is_active_skill(&skill.type_name) {
+                    if gd_model::skills::is_active_skill(&skill.type_name) {
                         active_count += 1;
                     }
-                    if button == crate::skills::ButtonClass::Rotation {
+                    if button == gd_model::skills::ButtonClass::Rotation {
                         rotation_count += 1;
                     }
                     if skill.clear_meta.ground_targeted || skill.targeting_mode_point {
@@ -2159,7 +2163,7 @@ impl<'a> SearchEngine<'a> {
     fn gear_beam(&mut self, build: &mut Build, pools: &Pools, evals: &mut u64, deadline: Instant) {
         use rayon::prelude::*;
         let phase_start = Instant::now();
-        let debug = crate::build::dbg_enabled();
+        let debug = gd_model::build::dbg_enabled();
         let eval_count = std::sync::atomic::AtomicU64::new(0);
         // Set by the first worker that observes the deadline mid-scan, so the
         // whole per-slot scan stops together instead of only the prefix that
@@ -2225,7 +2229,7 @@ impl<'a> SearchEngine<'a> {
             // set/conversion/+skill exempts. Cuts pool size before the
             // expensive exact evaluations.
             let pool = slot_candidates(self, self.ev.items, pool);
-            if crate::build::dbg_enabled() {
+            if gd_model::build::dbg_enabled() {
                 let exempts = pool
                     .iter()
                     .filter(|&&id| {
@@ -2923,7 +2927,7 @@ impl<'a> SearchEngine<'a> {
     /// add/remove/swap beam over final layouts, seeded from the growing
     /// beam's result. Both phases score candidates with the evaluator exactly
     /// as today; legality is shared with the validator
-    /// ([`crate::devotions::DevotionRules`]), so the reported layout is
+    /// ([`gd_model::devotions::DevotionRules`]), so the reported layout is
     /// legal in isolation (no dependence on absent feeders).
     fn devotions_beam(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
         self.growing_devotion_beam(build, evals, deadline);
@@ -3031,7 +3035,7 @@ impl<'a> SearchEngine<'a> {
             if next.is_empty() {
                 break;
             }
-            if crate::build::dbg_enabled() {
+            if gd_model::build::dbg_enabled() {
                 eprintln!(
                     "[search] devotion round {}: {} candidates, beam {}, top pts {}",
                     _round,
@@ -3217,7 +3221,7 @@ impl<'a> SearchEngine<'a> {
             if ranked.is_empty() {
                 break;
             }
-            if crate::build::dbg_enabled() {
+            if gd_model::build::dbg_enabled() {
                 eprintln!(
                     "[search] layout round {}: {} candidates after prune, beam {}",
                     _round,
@@ -3436,7 +3440,7 @@ impl<'a> SearchEngine<'a> {
                 + u32::from(b.mastery[1])
                 + b.skills.points.values().map(|&p| u32::from(p)).sum::<u32>()
         }
-        fn counts(build: &Build, trees: &[crate::skills::ClassTree]) -> (u16, u16, u16) {
+        fn counts(build: &Build, trees: &[gd_model::skills::ClassTree]) -> (u16, u16, u16) {
             let mut active = 0u16;
             let mut rotation = 0u16;
             let mut ground = 0u16;
@@ -3444,11 +3448,11 @@ impl<'a> SearchEngine<'a> {
                 if build.skills.points.get(&skill.path).copied().unwrap_or(0) == 0 {
                     continue;
                 }
-                let button = crate::skills::button_class(skill);
-                if crate::skills::is_active_skill(&skill.type_name) {
+                let button = gd_model::skills::button_class(skill);
+                if gd_model::skills::is_active_skill(&skill.type_name) {
                     active += 1;
                 }
-                if button == crate::skills::ButtonClass::Rotation {
+                if button == gd_model::skills::ButtonClass::Rotation {
                     rotation += 1;
                 }
                 if skill.clear_meta.ground_targeted || skill.targeting_mode_point {
@@ -3471,20 +3475,20 @@ impl<'a> SearchEngine<'a> {
             mastery_req: u8,
             is_active: bool,
             is_exclusive: bool,
-            button: crate::skills::ButtonClass,
+            button: gd_model::skills::ButtonClass,
             ground_targeted: bool,
         }
         impl Candidate {
-            fn skill(priority: u8, tree: usize, skill: &crate::skills::Skill) -> Self {
+            fn skill(priority: u8, tree: usize, skill: &gd_model::skills::Skill) -> Self {
                 Self {
                     priority,
                     tree,
                     path: skill.path.clone(),
                     cap: skill.max_level,
                     mastery_req: skill.mastery_req,
-                    is_active: crate::skills::is_active_skill(&skill.type_name),
+                    is_active: gd_model::skills::is_active_skill(&skill.type_name),
                     is_exclusive: skill.exclusive,
-                    button: crate::skills::button_class(skill),
+                    button: gd_model::skills::button_class(skill),
                     ground_targeted: skill.clear_meta.ground_targeted || skill.targeting_mode_point,
                 }
             }
@@ -3497,7 +3501,7 @@ impl<'a> SearchEngine<'a> {
                     mastery_req: 0,
                     is_active: false,
                     is_exclusive: false,
-                    button: crate::skills::ButtonClass::NotButton,
+                    button: gd_model::skills::ButtonClass::NotButton,
                     ground_targeted: false,
                 }
             }
@@ -3546,7 +3550,7 @@ impl<'a> SearchEngine<'a> {
                 if c.is_active && max_active.is_some_and(|max| active >= max) {
                     continue;
                 }
-                if c.button == crate::skills::ButtonClass::Rotation
+                if c.button == gd_model::skills::ButtonClass::Rotation
                     && max_rotation.is_some_and(|max| rotation >= max)
                 {
                     continue;
@@ -3701,7 +3705,7 @@ fn build_affix_pools(
 /// skill or one of its modifiers (their stats are level-dependent).
 fn top_affixes(
     engine: &SearchEngine,
-    db: &[crate::items::Item],
+    db: &[gd_model::items::Item],
     pool: Vec<u32>,
     k: usize,
 ) -> Vec<u32> {
@@ -3747,8 +3751,8 @@ fn affix_pairs<'a>(
 
 fn applicable_addon_ids(
     pool: &[u32],
-    addons: &[crate::items::Item],
-    equipped_item: &crate::items::Item,
+    addons: &[gd_model::items::Item],
+    equipped_item: &gd_model::items::Item,
     level: u32,
 ) -> Vec<u32> {
     pool.iter()
@@ -3783,9 +3787,9 @@ pub(crate) fn loadout_legal(items: &ItemDb, gear: &HashMap<Slot, String>) -> boo
 /// Requirements are checked against the character and already-equipped
 /// prefix, before applying the candidate item's own stats.
 pub(crate) fn item_requirements_met(
-    item: &crate::items::Item,
+    item: &gd_model::items::Item,
     base: &[f32],
-    vocab: &crate::vocab::StatVocab,
+    vocab: &gd_model::vocab::StatVocab,
     level: u32,
 ) -> bool {
     let stat = |name: &str| {
@@ -3850,10 +3854,10 @@ pub(crate) fn builds_equal(a: &Build, b: &Build) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::charsheet::Sheet;
-    use crate::items::{Classification, Item, SetRecord, fill_slots, slot_index};
-    use crate::skills::{ClassTree, Skill};
-    use crate::vocab::{SparseStat, StatVocab};
+    use gd_model::charsheet::Sheet;
+    use gd_model::items::{Classification, Item, SetRecord, fill_slots, slot_index};
+    use gd_model::skills::{ClassTree, Skill};
+    use gd_model::vocab::{SparseStat, StatVocab};
 
     fn empty_db() -> ItemDb {
         ItemDb {
@@ -3996,9 +4000,9 @@ mod tests {
             sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
-            refs: crate::build::StatRefs::default(),
+            refs: gd_model::build::StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
-            roll_mode: crate::rolls::RollMode::Nominal,
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -4043,7 +4047,7 @@ mod tests {
 
     fn result_with(dps: f32, resists: [f32; N_TYPES]) -> BuildResult {
         BuildResult {
-            sheet: crate::charsheet::Sheet {
+            sheet: gd_model::charsheet::Sheet {
                 resists,
                 max_resists: [80.0; N_TYPES],
                 ..Default::default()
@@ -4068,7 +4072,7 @@ mod tests {
             reset_chain_casts: 0.0,
             resists_ok: false,
             active_skills: 0,
-            metrics: crate::skills::ButtonMetrics::default(),
+            metrics: gd_model::skills::ButtonMetrics::default(),
             clear: Default::default(),
             rotation: None,
         }
@@ -4321,7 +4325,7 @@ mod tests {
         db.augments = vec![glass_cannon, viable];
 
         let mut constraints = BuildConstraints::ultimate();
-        constraints.difficulty = crate::quality::Difficulty::Normal;
+        constraints.difficulty = gd_model::quality::Difficulty::Normal;
         constraints.min_resists = [0.0; N_TYPES];
         constraints.min_resists[damage::FIRE as usize] = 80.0;
         let cfg = SearchConfig {
@@ -4743,9 +4747,9 @@ mod tests {
             sets: &sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
-            refs: crate::build::StatRefs::default(),
+            refs: gd_model::build::StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
-            roll_mode: crate::rolls::RollMode::Nominal,
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -4997,7 +5001,7 @@ mod tests {
             reset_chain_casts: 0.0,
             resists_ok: true,
             active_skills: 0,
-            metrics: crate::skills::ButtonMetrics::default(),
+            metrics: gd_model::skills::ButtonMetrics::default(),
             clear: Default::default(),
             rotation: None,
         }
@@ -5100,7 +5104,7 @@ mod tests {
             classes: [0, 0],
             main_skill: Some("main".to_string()),
             attributes: [109, 0, 0],
-            skills: crate::build::SkillPoints {
+            skills: gd_model::build::SkillPoints {
                 points: HashMap::from([("main".to_string(), 1)]),
             },
             ..Build::default()
@@ -5109,7 +5113,7 @@ mod tests {
             classes: [0, 0],
             main_skill: Some("main".to_string()),
             attributes: [0, 109, 0],
-            skills: crate::build::SkillPoints {
+            skills: gd_model::build::SkillPoints {
                 points: HashMap::from([("main".to_string(), 1)]),
             },
             ..Build::default()
@@ -5154,9 +5158,9 @@ mod tests {
 
         // A floor beyond the horizon is a hard violation: the same tanky
         // build becomes infeasible with --min-survival celestial=500.
-        let strict_cfg = crate::survival::SurvivalConfig {
+        let strict_cfg = gd_model::survival::SurvivalConfig {
             floors: vec![("celestial".to_string(), 500.0)],
-            ..crate::survival::SurvivalConfig::default()
+            ..gd_model::survival::SurvivalConfig::default()
         };
         let strict = SearchEngine::new(
             survival_ev(),
@@ -5802,11 +5806,11 @@ mod tests {
             eprintln!("SKIP: Grim Dawn not found under CrossOver");
             return;
         }
-        let store = crate::store::load_model_store(&game_dir).unwrap();
+        let store = gd_model::store::load_model_store(&game_dir).unwrap();
         let mut vocab = StatVocab::new();
-        let trees = crate::skills::class_trees(&store, &mut vocab);
-        let items = crate::items::build_item_db(&store, &mut vocab);
-        let devotions = crate::devotions::build_devotion_db(&store, &mut vocab);
+        let trees = gd_model::skills::class_trees(&store, &mut vocab);
+        let items = gd_model::items::build_item_db(&store, &mut vocab);
+        let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
         let mut ev = Evaluator {
             trees: &trees,
             items: &items,
@@ -5820,8 +5824,8 @@ mod tests {
             skill_index: Default::default(),
             item_sets: Default::default(),
             refs: Default::default(),
-            sheet_refs: crate::charsheet::sheet_refs(&vocab),
-            roll_mode: crate::rolls::RollMode::Nominal,
+            sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -5878,7 +5882,7 @@ mod tests {
         let vocab_flat: Vec<(String, f32)> = flat
             .iter()
             .map(|&(t, v)| {
-                let base = crate::damage::flat_field(t);
+                let base = gd_model::damage::flat_field(t);
                 (format!("{base}Min"), v)
             })
             .collect();
@@ -5922,7 +5926,7 @@ mod tests {
     /// (the names are what the primary/floor lookup uses). Zero DA so the
     /// naked fixture builds get the same crit multiplier on both profiles
     /// (only the resists differ).
-    fn demo_ensemble(floor: Option<f32>) -> crate::ensemble::EnsembleConfig {
+    fn demo_ensemble(floor: Option<f32>) -> gd_model::ensemble::EnsembleConfig {
         let t = |resists: [f32; N_TYPES]| TargetProfile {
             resists,
             da: 0.0,
@@ -5935,20 +5939,20 @@ mod tests {
         // Fire-skewed profiles: "celestial" (moderate fire resist),
         // "high-resist" (extreme fire resist). A fire-only build excels on
         // the former and collapses on the latter; a balanced build holds up.
-        crate::ensemble::EnsembleConfig {
+        gd_model::ensemble::EnsembleConfig {
             profiles: vec![
-                crate::ensemble::ProfileSpec {
+                gd_model::ensemble::ProfileSpec {
                     name: "celestial",
                     target: t([0.0, 0.0, 50.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
                     weight: 1.0,
                 },
-                crate::ensemble::ProfileSpec {
+                gd_model::ensemble::ProfileSpec {
                     name: "high-resist",
                     target: t([0.0, 0.0, 80.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
                     weight: 1.0,
                 },
             ],
-            aggregation: crate::ensemble::Aggregation::PrimaryWithFloor,
+            aggregation: gd_model::ensemble::Aggregation::PrimaryWithFloor,
             primary: Some("celestial".to_string()),
             floor,
             min_profile_dps: Vec::new(),
@@ -5981,7 +5985,7 @@ mod tests {
         let sets = HashMap::new();
         let db = empty_db();
         let mut cfg = demo_ensemble(None);
-        cfg.aggregation = crate::ensemble::Aggregation::WeightedAverage;
+        cfg.aggregation = gd_model::ensemble::Aggregation::WeightedAverage;
         let engine = SearchEngine::new(
             evaluator(&trees, &vocab, &sets, &db),
             SearchConfig {
@@ -5995,7 +5999,7 @@ mod tests {
         let build = Build {
             classes: [0, 0],
             main_skill: Some("fire".to_string()),
-            skills: crate::build::SkillPoints {
+            skills: gd_model::build::SkillPoints {
                 points: HashMap::from([("fire".to_string(), 1)]),
             },
             ..Default::default()
@@ -6046,7 +6050,7 @@ mod tests {
         let build = Build {
             classes: [0, 0],
             main_skill: Some("fire".to_string()),
-            skills: crate::build::SkillPoints {
+            skills: gd_model::build::SkillPoints {
                 points: HashMap::from([("fire".to_string(), 1)]),
             },
             ..Default::default()
@@ -6064,7 +6068,7 @@ mod tests {
         let balanced_build = Build {
             classes: [0, 0],
             main_skill: Some("balanced".to_string()),
-            skills: crate::build::SkillPoints {
+            skills: gd_model::build::SkillPoints {
                 points: HashMap::from([("balanced".to_string(), 1)]),
             },
             ..Default::default()
@@ -6117,7 +6121,7 @@ mod tests {
         let sets = HashMap::new();
         let db = empty_db();
         let mut cfg = demo_ensemble(None);
-        cfg.profiles = vec![crate::ensemble::ProfileSpec {
+        cfg.profiles = vec![gd_model::ensemble::ProfileSpec {
             name: "trash-pack",
             target: TargetProfile {
                 resists: [0.0; N_TYPES],
@@ -6130,7 +6134,7 @@ mod tests {
             },
             weight: 1.0,
         }];
-        cfg.aggregation = crate::ensemble::Aggregation::WeightedAverage;
+        cfg.aggregation = gd_model::ensemble::Aggregation::WeightedAverage;
         cfg.min_clear = Some(0.3);
         let engine = SearchEngine::new(
             evaluator(&trees, &vocab, &sets, &db),
@@ -6145,7 +6149,7 @@ mod tests {
         let mk_build = |main: &str| Build {
             classes: [0, 0],
             main_skill: Some(main.to_string()),
-            skills: crate::build::SkillPoints {
+            skills: gd_model::build::SkillPoints {
                 points: HashMap::from([(main.to_string(), 1)]),
             },
             ..Default::default()
@@ -6190,7 +6194,7 @@ mod tests {
         let sets = HashMap::new();
         let db = empty_db();
         let mut cfg = demo_ensemble(None);
-        cfg.aggregation = crate::ensemble::Aggregation::WorstProfile;
+        cfg.aggregation = gd_model::ensemble::Aggregation::WorstProfile;
         let mut engine = SearchEngine::new(
             evaluator(&trees, &vocab, &sets, &db),
             SearchConfig {

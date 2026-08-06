@@ -1189,7 +1189,7 @@ fn apply_payload(d: &mut PlayerDefense, p: &CbPayload) {
 /// Remove every active-buff breaker's payload from the sheet-derived defense
 /// (the full-health baseline leaks pressed-buff stats as permanent); the
 /// payloads are re-applied during the breakers' windows.
-pub(crate) fn subtract_active_buff_leaks(breakers: &[CircuitBreaker], defense: &mut PlayerDefense) {
+pub fn subtract_active_buff_leaks(breakers: &[CircuitBreaker], defense: &mut PlayerDefense) {
     for cb in breakers {
         if !matches!(cb.trigger, CbTrigger::ActiveBuff) {
             continue;

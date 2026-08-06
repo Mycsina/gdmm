@@ -48,15 +48,15 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::allocator::{gear_requirements_met, rank_build};
-use crate::build::{Build, Evaluator, SkillPoints};
-use crate::charsheet::{self, CharConfig};
-use crate::damage::{N_TYPES, TargetProfile};
-use crate::devotions::DevotionRules;
-use crate::items::{Classification, Item, ItemDb, Slot};
-use crate::quality::BuildConstraints;
 use crate::search::{Baseline, Objective, SearchConfig, SearchEngine};
-use crate::skills::{ClassTree, Skill};
-use crate::vocab::{SparseStat, StatVocab};
+use gd_model::build::{Build, Evaluator, SkillPoints};
+use gd_model::charsheet::{self, CharConfig};
+use gd_model::damage::{N_TYPES, TargetProfile};
+use gd_model::devotions::DevotionRules;
+use gd_model::items::{Classification, Item, ItemDb, Slot};
+use gd_model::quality::BuildConstraints;
+use gd_model::skills::{ClassTree, Skill};
+use gd_model::vocab::{SparseStat, StatVocab};
 
 /// Identifies the evaluator/model semantics an optima table was computed
 /// under. A table whose fingerprint differs from the current binary's is
@@ -87,7 +87,7 @@ pub struct SyntheticModel {
     pub devotion_names: HashMap<String, String>,
     /// Proc metadata (empty in the synthetic instances; the real-data
     /// full-scale instance parses it from the game data).
-    pub procs: HashMap<String, crate::devotions::StarProc>,
+    pub procs: HashMap<String, gd_model::devotions::StarProc>,
 }
 
 /// One benchmark instance: the full definition of the space the search and
@@ -132,7 +132,7 @@ impl Instance {
             item_sets: Default::default(),
             refs: Default::default(),
             sheet_refs: charsheet::sheet_refs(&m.vocab),
-            roll_mode: crate::rolls::RollMode::Nominal,
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -164,11 +164,11 @@ impl Instance {
             timeout,
             top_n: 3,
             seed,
-            roll_mode: crate::rolls::RollMode::Nominal,
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             skill_budget: Some(self.skill_budget),
             attribute_budget: Some(self.attribute_budget),
             devotion_budget: Some(self.devotion_budget),
-            rotation: rotation.then(crate::rotation::RotationConfig::default),
+            rotation: rotation.then(gd_model::rotation::RotationConfig::default),
             search_mode: crate::alns::SearchMode::Coordinate,
             archive: Some(crate::archive::ArchiveConfig::default()),
         }
@@ -178,7 +178,7 @@ impl Instance {
     /// pet DPS terms (matching the M5 fixture row definition). The search's
     /// objective reads the same total (`BuildResult::dps_total`), so the
     /// measured best and the search's own rank agree on pet instances.
-    fn score(&self, result: &crate::build::BuildResult) -> f32 {
+    fn score(&self, result: &gd_model::build::BuildResult) -> f32 {
         result.dps_total()
     }
 
@@ -248,7 +248,7 @@ fn skill(
         granted_attack: None,
         sub_skill: None,
         name_tag: None,
-        clear_meta: crate::clear::ClearMeta::default(),
+        clear_meta: gd_model::clear::ClearMeta::default(),
         cooldown_seconds: 0.0,
         mana_cost: 0.0,
         duration_seconds: 0.0,
@@ -862,7 +862,7 @@ fn gear_candidates(
                     (phys_max, flat * 2.0 + 12.0),
                     (fire_pct, pct * 0.5),
                 ];
-                convs.push((crate::damage::PHYS, crate::damage::FIRE, 50.0));
+                convs.push((gd_model::damage::PHYS, gd_model::damage::FIRE, 50.0));
             }
             if conversion && i % 5 == 3 {
                 stats = vec![(phys_min, flat), (phys_max, flat + 12.0), (phys_pct, pct)];
@@ -882,7 +882,7 @@ fn gear_candidates(
             );
             db.items.push(item);
             db.by_path.insert(format!("cand_{}_{}", slot as u8, i), id);
-            db.by_slot[crate::items::slot_index(slot)].push(id);
+            db.by_slot[gd_model::items::slot_index(slot)].push(id);
             id += 1;
         }
     }
@@ -1626,7 +1626,7 @@ fn restricted_r8_requirements() -> Instance {
             );
             db.items.push(item);
             db.by_path.insert(format!("req_{}_{}", slot as u8, i), id);
-            db.by_slot[crate::items::slot_index(slot)].push(id);
+            db.by_slot[gd_model::items::slot_index(slot)].push(id);
             id += 1;
         }
     }
@@ -2251,7 +2251,7 @@ fn archetype_pet() -> Instance {
         false,
         (1..=6).map(|_| vec![]).collect(),
     );
-    main.pet_spawn = Some(crate::skills::PetSpawn {
+    main.pet_spawn = Some(gd_model::skills::PetSpawn {
         attack: Box::new(pet_attack),
         innate: Some(Box::new(pet_innate)),
         attack_speed_tag: None,
@@ -2497,11 +2497,11 @@ pub fn full_scale_grenado_definition() -> Instance {
         level: 100,
         skill_budget: charsheet::skill_points_total(100),
         attribute_budget: charsheet::attribute_points_total(100),
-        devotion_budget: crate::devotions::DEVOTION_POINT_BUDGET,
-        gear_slots: crate::items::SLOTS.to_vec(),
+        devotion_budget: gd_model::devotions::DEVOTION_POINT_BUDGET,
+        gear_slots: gd_model::items::SLOTS.to_vec(),
         constraints: {
             let mut c = BuildConstraints::ascendant();
-            c.difficulty = crate::quality::Difficulty::Ultimate;
+            c.difficulty = gd_model::quality::Difficulty::Ultimate;
             c.min_resists = [0.0; N_TYPES];
             c.min_overcap = [0.0; N_TYPES];
             c.max_overcap = [0.0; N_TYPES];
@@ -2848,7 +2848,7 @@ fn enumerate_gear(inst: &Instance) -> Vec<GearAlloc> {
     let m = inst.synthetic.as_ref().expect("synthetic instance");
     let mut per_slot: Vec<(Slot, Vec<String>)> = Vec::new();
     for &slot in &inst.gear_slots {
-        let candidates: Vec<String> = m.items.by_slot[crate::items::slot_index(slot)]
+        let candidates: Vec<String> = m.items.by_slot[gd_model::items::slot_index(slot)]
             .iter()
             .map(|&id| m.items.items[id as usize].path.clone())
             .collect();
@@ -2929,7 +2929,7 @@ fn evaluate_candidate(
     // ground-targeted, movement, and APM constraints are pre-filtered here
     // exactly as the search's move generation and the constraint report
     // enforce them, so the solver and the search agree on the space.
-    let metrics = crate::skills::count_button_metrics(build, &m.trees, None);
+    let metrics = gd_model::skills::count_button_metrics(build, &m.trees, None);
     if let Some((lo, hi)) = inst.constraints.actives_range
         && (metrics.legacy_active_count < lo || metrics.legacy_active_count > hi)
     {
@@ -3013,7 +3013,7 @@ pub struct SeedRun {
     pub first_feasible: Option<Duration>,
     pub cache_hits: u64,
     /// M12 per-tier cache counters of the run's search.
-    pub cache_stats: crate::cache::CacheStats,
+    pub cache_stats: gd_model::cache::CacheStats,
     /// M13: the run's ALNS measurement (per-operator counters of the search
     /// chain); `None` in coordinate mode.
     pub alns_stats: Option<crate::alns::AlnsStats>,
@@ -3040,7 +3040,7 @@ pub struct BenchReport {
     pub cache_hits: u64,
     /// M12 per-tier cache counters aggregated over the runs (present when
     /// the runs were produced by the M12 search).
-    pub cache_breakdown: Option<crate::cache::CacheStats>,
+    pub cache_breakdown: Option<gd_model::cache::CacheStats>,
     /// M13: the search architecture the runs used.
     pub search_mode: crate::alns::SearchMode,
     /// M13: per-operator ALNS measurement aggregated over the runs (present
@@ -3325,7 +3325,7 @@ fn aggregate_report(
         total_evals: runs.iter().map(|r| r.evals).sum(),
         total_elapsed: runs.iter().map(|r| r.elapsed).sum(),
         cache_hits: runs.iter().map(|r| r.cache_hits).sum(),
-        cache_breakdown: Some(crate::cache::CacheStats {
+        cache_breakdown: Some(gd_model::cache::CacheStats {
             fold_requests: runs.iter().map(|r| r.cache_stats.fold_requests).sum(),
             fold_hits: runs.iter().map(|r| r.cache_stats.fold_hits).sum(),
             score_requests: runs.iter().map(|r| r.cache_stats.score_requests).sum(),
@@ -3445,7 +3445,7 @@ mod tests {
             item_sets: Default::default(),
             refs: Default::default(),
             sheet_refs: charsheet::sheet_refs(&vocab),
-            roll_mode: crate::rolls::RollMode::Nominal,
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -3629,7 +3629,7 @@ mod tests {
         assert!(opt.score > 0.0, "r9 optimum must be positive");
         let opt_build = opt.build;
         let trees = &r9.synthetic.as_ref().unwrap().trees;
-        let metrics = crate::skills::count_button_metrics(&opt_build, trees, None);
+        let metrics = gd_model::skills::count_button_metrics(&opt_build, trees, None);
         assert!(
             metrics.rotation_buttons <= 2,
             "the exhaustive optimum allocates {} rotation buttons under a ceiling of 2",
@@ -3852,12 +3852,12 @@ mod tests {
         for name in ["restricted-r3-devotions", "archetype-grenado"] {
             let inst = lib.iter().find(|i| i.name == name).expect("instance");
             let ev = inst.evaluator();
-            let rules = crate::devotions::DevotionRules::new(
+            let rules = gd_model::devotions::DevotionRules::new(
                 ev.constellations,
                 ev.affinity,
                 ev.devotion_names,
             );
-            let validator = crate::validation::BuildValidator::new(ev.trees, ev.items, rules);
+            let validator = gd_model::validation::BuildValidator::new(ev.trees, ev.items, rules);
             let (_, builds) = run_one(
                 inst,
                 Duration::from_secs(10),
@@ -3956,9 +3956,12 @@ mod tests {
             .find(|i| i.name == "restricted-r8-requirements")
             .expect("r8 instance");
         let ev = r8.evaluator();
-        let rules =
-            crate::devotions::DevotionRules::new(ev.constellations, ev.affinity, ev.devotion_names);
-        let validator = crate::validation::BuildValidator::new(ev.trees, ev.items, rules);
+        let rules = gd_model::devotions::DevotionRules::new(
+            ev.constellations,
+            ev.affinity,
+            ev.devotion_names,
+        );
+        let validator = gd_model::validation::BuildValidator::new(ev.trees, ev.items, rules);
         let (run, builds) = run_one(
             r8,
             Duration::from_secs(10),

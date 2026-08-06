@@ -42,12 +42,12 @@
 use std::time::Instant;
 
 use crate::allocator::{EvalScratch, gear_requirements_met, rank_candidate};
-use crate::build::{Build, Evaluator};
-use crate::charsheet;
-use crate::damage::TargetProfile;
-use crate::items::{SLOTS, Slot, slot_index};
-use crate::quality::BuildConstraints;
 use crate::search::{Baseline, Objective, Pools, RankKey};
+use gd_model::build::{Build, Evaluator};
+use gd_model::charsheet;
+use gd_model::damage::TargetProfile;
+use gd_model::items::{SLOTS, Slot, slot_index};
+use gd_model::quality::BuildConstraints;
 
 /// Total evaluations one `repair` call may consume (a safety net; the
 /// demonstrated R8 call costs 120).
@@ -443,13 +443,13 @@ mod tests {
             &mut evals,
             Instant::now() + Duration::from_secs(60),
         );
-        let rules = crate::devotions::DevotionRules::new(
+        let rules = gd_model::devotions::DevotionRules::new(
             engine.ev.constellations,
             engine.ev.affinity,
             engine.ev.devotion_names,
         );
         let validator =
-            crate::validation::BuildValidator::new(engine.ev.trees, engine.ev.items, rules);
+            gd_model::validation::BuildValidator::new(engine.ev.trees, engine.ev.items, rules);
         let violations: Vec<String> = validator
             .validate(&build)
             .iter()

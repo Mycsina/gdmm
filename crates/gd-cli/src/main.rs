@@ -5,7 +5,7 @@ use std::time::Instant;
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use gd_data::{arc, arz, tags};
-use gd_model::ablation::{DevotionAblation, MasteryAblation, SkillAblation, SlotAblation};
+use gd_search::ablation::{DevotionAblation, MasteryAblation, SkillAblation, SlotAblation};
 
 mod archetypes;
 
@@ -1106,7 +1106,7 @@ fn main() -> Result<()> {
                 &objective,
                 dps_weight,
                 survival_weight,
-                gd_model::search::Baseline {
+                gd_search::search::Baseline {
                     dps: baseline_dps,
                     life: baseline_life,
                     da: baseline_da,
@@ -1170,7 +1170,7 @@ fn main() -> Result<()> {
         } => {
             let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)
                 .with_context(|| format!("bad archive file {}", path.display()))?;
-            let file: gd_model::archive::ArchiveFile =
+            let file: gd_search::archive::ArchiveFile =
                 serde_json::from_value(raw).map_err(|e| {
                     anyhow::anyhow!(
                         "{} is not a gdmm Pareto archive (write one with `search --archive`): {e}",
@@ -1651,7 +1651,7 @@ fn bench(
     search_mode: &str,
     report_failures: bool,
 ) -> Result<()> {
-    use gd_model::bench::BENCH_FINGERPRINT;
+    use gd_search::bench::BENCH_FINGERPRINT;
 
     if seconds == 0 {
         bail!("--seconds must be at least 1");
@@ -1659,7 +1659,7 @@ fn bench(
     if seed_count == 0 {
         bail!("--seed-count must be at least 1");
     }
-    let search_mode = gd_model::alns::SearchMode::parse(search_mode).ok_or_else(|| {
+    let search_mode = gd_search::alns::SearchMode::parse(search_mode).ok_or_else(|| {
         anyhow::anyhow!(
             "invalid --search-mode {search_mode:?}; expected \"coordinate\" or \"alns\""
         )
@@ -1674,9 +1674,9 @@ fn bench(
     });
     let table_path = table
         .map(|p| p.to_path_buf())
-        .unwrap_or_else(gd_model::bench::default_table_path);
+        .unwrap_or_else(gd_search::bench::default_table_path);
 
-    let all_synthetic = gd_model::bench::library();
+    let all_synthetic = gd_search::bench::library();
     let requested: Vec<String> = if all || instance == Some("all") {
         all_synthetic.iter().map(|i| i.name.clone()).collect()
     } else {
@@ -1697,9 +1697,9 @@ fn bench(
 
     // Load the optima table (missing entries are solved on demand; a table
     // computed under a different model fingerprint is stale and rebuilt).
-    let mut table_entries = gd_model::bench::load_table(&table_path).unwrap_or_else(|e| {
+    let mut table_entries = gd_search::bench::load_table(&table_path).unwrap_or_else(|e| {
         eprintln!("note: {e}");
-        gd_model::bench::OptimaTable {
+        gd_search::bench::OptimaTable {
             fingerprint: BENCH_FINGERPRINT.to_string(),
             generated: "2026-08-05".to_string(),
             instances: Vec::new(),
@@ -1712,7 +1712,7 @@ fn bench(
             table_entries.fingerprint,
             BENCH_FINGERPRINT
         );
-        table_entries = gd_model::bench::OptimaTable {
+        table_entries = gd_search::bench::OptimaTable {
             fingerprint: BENCH_FINGERPRINT.to_string(),
             generated: "2026-08-05".to_string(),
             instances: Vec::new(),
@@ -1740,10 +1740,12 @@ fn bench(
             .ok_or_else(|| anyhow::anyhow!("unknown instance {name:?}"))?;
         let optimum = if exhaustive
             || write_table
-            || gd_model::bench::table_entry(&table_entries, name).is_none()
+            || gd_search::bench::table_entry(&table_entries, name).is_none()
         {
             let solve_start = std::time::Instant::now();
-            let solved = install_pool(threads, || gd_model::bench::solve_exhaustive(inst, threads));
+            let solved = install_pool(threads, || {
+                gd_search::bench::solve_exhaustive(inst, threads)
+            });
             println!(
                 "solved {} exhaustively in {:.1}s: score {:.2}, dps {:.2}, space {}, evals {}, feasible {}",
                 inst.name,
@@ -1754,26 +1756,28 @@ fn bench(
                 solved.evals,
                 solved.feasible,
             );
-            if write_table || gd_model::bench::table_entry(&table_entries, name).is_none() {
+            if write_table || gd_search::bench::table_entry(&table_entries, name).is_none() {
                 table_entries.instances.retain(|e| e.name != *name);
-                table_entries.instances.push(gd_model::bench::OptimumEntry {
-                    name: inst.name.clone(),
-                    family: format!("{:?}", inst.family),
-                    score: solved.score,
-                    dps: solved.dps,
-                    flag: solved.rank.0,
-                    evals: solved.evals,
-                    space: solved.space,
-                    feasible: solved.feasible,
-                    elapsed_ms: solved.elapsed.as_millis() as u64,
-                });
+                table_entries
+                    .instances
+                    .push(gd_search::bench::OptimumEntry {
+                        name: inst.name.clone(),
+                        family: format!("{:?}", inst.family),
+                        score: solved.score,
+                        dps: solved.dps,
+                        flag: solved.rank.0,
+                        evals: solved.evals,
+                        space: solved.space,
+                        feasible: solved.feasible,
+                        elapsed_ms: solved.elapsed.as_millis() as u64,
+                    });
                 table_dirty = true;
             }
             let _ = solve_start;
             solved
         } else {
-            let entry = gd_model::bench::table_entry(&table_entries, name).expect("checked above");
-            gd_model::bench::ExhaustiveResult {
+            let entry = gd_search::bench::table_entry(&table_entries, name).expect("checked above");
+            gd_search::bench::ExhaustiveResult {
                 rank: (entry.flag, entry.score, 0.0, entry.dps),
                 score: entry.score,
                 dps: entry.dps,
@@ -1785,7 +1789,7 @@ fn bench(
             }
         };
         let report = install_pool(threads, || {
-            gd_model::bench::run_bench(
+            gd_search::bench::run_bench(
                 inst,
                 &timeouts,
                 seed_count,
@@ -1805,7 +1809,7 @@ fn bench(
     }
 
     if table_dirty {
-        gd_model::bench::save_table(&table_entries, &table_path)?;
+        gd_search::bench::save_table(&table_entries, &table_path)?;
         println!("wrote optima table: {}", table_path.display());
     }
 
@@ -1822,7 +1826,7 @@ fn bench_full_scale(
     threads: usize,
     timeouts: &[u64],
     rotation: bool,
-    search_mode: gd_model::alns::SearchMode,
+    search_mode: gd_search::alns::SearchMode,
 ) -> Result<()> {
     let LoadedModel {
         vocab,
@@ -1831,7 +1835,7 @@ fn bench_full_scale(
         devotions,
         ..
     } = load_model(game_dir)?;
-    let inst = gd_model::bench::full_scale_grenado_definition();
+    let inst = gd_search::bench::full_scale_grenado_definition();
     if !trees
         .iter()
         .any(|t| t.skills.iter().any(|s| s.path == inst.main_skill))
@@ -1861,7 +1865,7 @@ fn bench_full_scale(
         "== full-scale-grenado ==  real data, full budgets, honest celestial target; no known optimum"
     );
     let report = install_pool(threads, || {
-        gd_model::bench::run_bench_full(
+        gd_search::bench::run_bench_full(
             &inst,
             ev,
             &items,
@@ -1887,7 +1891,7 @@ fn install_pool<T: Send>(threads: usize, f: impl FnOnce() -> T + Send) -> T {
 }
 
 /// One instance's rendered metrics block.
-fn render_report(report: &gd_model::bench::BenchReport) -> String {
+fn render_report(report: &gd_search::bench::BenchReport) -> String {
     let mut out = String::new();
     out.push_str(&format!(
         "\n== {} ==  (search mode: {})\n",
@@ -1973,7 +1977,7 @@ fn search(
     objective: &str,
     _dps_weight: f32,
     _survival_weight: f32,
-    baseline: gd_model::search::Baseline,
+    baseline: gd_search::search::Baseline,
     seconds: u64,
     top: usize,
     beam: Option<usize>,
@@ -2017,8 +2021,8 @@ fn search(
     archive_eps: &[String],
     balanced_weight: &[String],
 ) -> Result<()> {
-    use gd_model::archive::{ArchiveConfig, ArchiveFile, Preset, select_preset};
-    use gd_model::search::{Objective, SearchConfig, SearchEngine};
+    use gd_search::archive::{ArchiveConfig, ArchiveFile, Preset, select_preset};
+    use gd_search::search::{Objective, SearchConfig, SearchEngine};
 
     if seconds == 0 {
         bail!("search budget must be at least one second");
@@ -2029,7 +2033,7 @@ fn search(
     if beam == Some(0) {
         bail!("--beam must be at least 1");
     }
-    let search_mode = gd_model::alns::SearchMode::parse(search_mode).ok_or_else(|| {
+    let search_mode = gd_search::alns::SearchMode::parse(search_mode).ok_or_else(|| {
         anyhow::anyhow!(
             "invalid --search-mode {search_mode:?}; expected \"coordinate\" or \"alns\""
         )
@@ -2084,9 +2088,9 @@ fn search(
         .with_overrides(&eps_overrides)
         .map_err(anyhow::Error::msg)?;
     let weight_overrides =
-        gd_model::archive::parse_weights(balanced_weight).map_err(anyhow::Error::msg)?;
-    let balanced_weights =
-        gd_model::archive::weights_with_overrides(&weight_overrides).map_err(anyhow::Error::msg)?;
+        gd_search::archive::parse_weights(balanced_weight).map_err(anyhow::Error::msg)?;
+    let balanced_weights = gd_search::archive::weights_with_overrides(&weight_overrides)
+        .map_err(anyhow::Error::msg)?;
     let preset_enum = match preset {
         None => None,
         Some(name) => Some(Preset::parse(name).ok_or_else(|| {
@@ -2523,7 +2527,7 @@ fn search(
             );
         }
         gd_model::build::print_result(&vocab, result);
-        let out = gd_model::search::EvalOutcome {
+        let out = gd_search::search::EvalOutcome {
             result: result.clone(),
             ensemble: ensemble.clone(),
             survival: None,
@@ -2694,7 +2698,7 @@ fn search(
     // objective dimensions, the preset selection, and the JSON file.
     if let Some(config) = engine.cfg.archive.as_ref() {
         let front =
-            gd_model::archive::Archive::from_entries(config.clone(), outcome.archive.clone());
+            gd_search::archive::Archive::from_entries(config.clone(), outcome.archive.clone());
         let file = ArchiveFile::from_archive(&front, &target, today_string());
         println!(
             "\n== Pareto archive: {} nondominated builds ==",
@@ -2702,7 +2706,7 @@ fn search(
         );
         println!(
             "dimensions: {}",
-            gd_model::archive::DIMENSIONS
+            gd_search::archive::DIMENSIONS
                 .iter()
                 .map(|d| d.name())
                 .collect::<Vec<_>>()
@@ -2710,7 +2714,7 @@ fn search(
         );
         println!(
             "epsilon: {}",
-            gd_model::archive::DIMENSIONS
+            gd_search::archive::DIMENSIONS
                 .iter()
                 .map(|d| format!("{}={}", d.name(), config.epsilon(*d)))
                 .collect::<Vec<_>>()
@@ -2725,13 +2729,13 @@ fn search(
                     chosen_preset.name(),
                     idx + 1,
                     e.point.dps(),
-                    e.point.value(gd_model::archive::Dimension::Clear),
-                    e.point.value(gd_model::archive::Dimension::Survival),
-                    e.point.value(gd_model::archive::Dimension::Burst),
-                    e.point.value(gd_model::archive::Dimension::Energy),
-                    e.point.value(gd_model::archive::Dimension::Buttons),
-                    e.point.value(gd_model::archive::Dimension::Apm),
-                    e.point.value(gd_model::archive::Dimension::Farm),
+                    e.point.value(gd_search::archive::Dimension::Clear),
+                    e.point.value(gd_search::archive::Dimension::Survival),
+                    e.point.value(gd_search::archive::Dimension::Burst),
+                    e.point.value(gd_search::archive::Dimension::Energy),
+                    e.point.value(gd_search::archive::Dimension::Buttons),
+                    e.point.value(gd_search::archive::Dimension::Apm),
+                    e.point.value(gd_search::archive::Dimension::Farm),
                     e.hash,
                 );
             }
@@ -2742,7 +2746,7 @@ fn search(
                 );
             }
         }
-        let all_dims: Vec<gd_model::archive::Dimension> = gd_model::archive::DIMENSIONS.to_vec();
+        let all_dims: Vec<gd_search::archive::Dimension> = gd_search::archive::DIMENSIONS.to_vec();
         print!("{}", file.render_table(&all_dims));
         if let Some(path) = archive {
             std::fs::write(path, serde_json::to_string_pretty(&file)?)?;
@@ -4688,7 +4692,7 @@ fn explain(
     spec_path: &std::path::Path,
     rotation: Option<&gd_model::rotation::RotationConfig>,
 ) -> Result<()> {
-    use gd_model::search::{Objective, SearchConfig, SearchEngine};
+    use gd_search::search::{Objective, SearchConfig, SearchEngine};
 
     let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
         .with_context(|| format!("bad build spec {}", spec_path.display()))?;
@@ -4701,7 +4705,7 @@ fn explain(
     } = load_model(game_dir)?;
     let (build, spec_main, target, char_cfg) =
         parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
-    let main_skill = gd_model::ablation::resolve_main_skill(&build, spec_main.as_deref());
+    let main_skill = gd_search::ablation::resolve_main_skill(&build, spec_main.as_deref());
     let mut ev = new_evaluator(&trees, &items, &vocab, &devotions);
     // The engine provides the slot candidate pools (the search's own
     // prefiltered pools), the search's feasibility-first rank, and the
@@ -4721,7 +4725,7 @@ fn explain(
     cfg.constraints.difficulty = gd_model::quality::Difficulty::Ascendant;
     ev.build_index();
     let engine = SearchEngine::new(ev, cfg);
-    let report = gd_model::ablation::build_report(&gd_model::ablation::AblationContext {
+    let report = gd_search::ablation::build_report(&gd_search::ablation::AblationContext {
         engine: &engine,
         build: &build,
         main_skill: main_skill.as_deref(),
@@ -4764,7 +4768,7 @@ fn pct(x: f32) -> String {
 
 /// The score label of a retained runner-up rank key: the objective value for
 /// feasible builds, the feasibility deficit otherwise.
-fn score_label(rank: gd_model::search::RankKey) -> String {
+fn score_label(rank: gd_search::search::RankKey) -> String {
     if rank.0 == 1 {
         format!("{:.0}", rank.1)
     } else {
@@ -4775,7 +4779,7 @@ fn score_label(rank: gd_model::search::RankKey) -> String {
 /// Render the three ablation sections plus the honesty summary.
 fn render_explain(
     ev: &gd_model::build::Evaluator,
-    report: &gd_model::ablation::AblationReport,
+    report: &gd_search::ablation::AblationReport,
     main_name: &str,
 ) -> String {
     let mut out = String::new();
@@ -5876,11 +5880,11 @@ mod tests {
             "fixture must evaluate to positive DPS"
         );
 
-        let allocator = gd_model::allocator::SkillAllocator::new(
+        let allocator = gd_search::allocator::SkillAllocator::new(
             &evaluator,
             &constraints,
-            gd_model::search::Objective::Dps,
-            gd_model::search::Baseline::default(),
+            gd_search::search::Objective::Dps,
+            gd_search::search::Baseline::default(),
             target,
             Some(main_skill.as_str()),
             100,
@@ -6325,8 +6329,8 @@ mod tests {
             Cli::try_parse_from(args).expect("archive flags parse");
         }
         // The objective names the archive presets accept.
-        for name in gd_model::archive::Preset::ALL {
-            assert!(gd_model::archive::Preset::parse(name).is_some());
+        for name in gd_search::archive::Preset::ALL {
+            assert!(gd_search::archive::Preset::parse(name).is_some());
         }
         // Unknown preset and epsilon dimension names are rejected.
         let cli = Cli::try_parse_from(["gdmm", "search", "demo", "arcanist", "--preset", "bogus"]);
@@ -6334,14 +6338,14 @@ mod tests {
             cli.is_ok(),
             "the flag itself parses (the value is validated in search)"
         );
-        assert!(gd_model::archive::Preset::parse("bogus").is_none());
+        assert!(gd_search::archive::Preset::parse("bogus").is_none());
         assert_eq!(
-            gd_model::archive::ArchiveConfig::parse_overrides(&["bogus=2".to_string()])
+            gd_search::archive::ArchiveConfig::parse_overrides(&["bogus=2".to_string()])
                 .expect("parse level accepts any name=value"),
             vec![("bogus".to_string(), 2.0)],
         );
         assert!(
-            gd_model::archive::ArchiveConfig::default()
+            gd_search::archive::ArchiveConfig::default()
                 .with_overrides(&[("bogus".to_string(), 2.0)])
                 .is_err()
         );
@@ -6352,7 +6356,7 @@ mod tests {
     /// (table and CSV).
     #[test]
     fn archive_command_renders_dimension_subset() {
-        use gd_model::archive::{Archive, ArchiveConfig, ArchiveFile, ArchivePoint};
+        use gd_search::archive::{Archive, ArchiveConfig, ArchiveFile, ArchivePoint};
 
         let config = ArchiveConfig {
             epsilons: [10.0, 0.1, 10.0, 0.25, 0.1, 1.0, 10.0, 0.25],

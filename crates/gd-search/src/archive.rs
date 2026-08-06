@@ -63,9 +63,9 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::build::{Build, Evaluator};
-use crate::damage::TargetProfile;
-use crate::items;
+use gd_model::build::{Build, Evaluator};
+use gd_model::damage::TargetProfile;
+use gd_model::items;
 
 /// The eight archive dimensions, in the canonical order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -655,24 +655,24 @@ pub fn archive_point(
     ev: &Evaluator,
     build: &Build,
     main_skill: Option<&str>,
-    char_cfg: &crate::charsheet::CharConfig,
-    rotation: Option<&crate::rotation::RotationConfig>,
+    char_cfg: &gd_model::charsheet::CharConfig,
+    rotation: Option<&gd_model::rotation::RotationConfig>,
     dps: f32,
-    metrics: &crate::skills::ButtonMetrics,
+    metrics: &gd_model::skills::ButtonMetrics,
     regen: f32,
     cost: f32,
     life: f32,
 ) -> ArchivePoint {
-    let ecfg = crate::ensemble::EnsembleConfig::default();
+    let ecfg = gd_model::ensemble::EnsembleConfig::default();
     let targets: Vec<TargetProfile> = ecfg.profiles.iter().map(|p| p.target).collect();
     let results = match rotation {
         Some(rot) => ev.evaluate_rotation_targets(build, main_skill, &targets, char_cfg, rot),
         None => ev.evaluate_targets(build, main_skill, &targets, char_cfg),
     };
     let profile_clear: Vec<f32> = results.iter().map(|r| r.clear.score).collect();
-    let clear = crate::ensemble::aggregate_clear(&ecfg, &profile_clear);
+    let clear = gd_model::ensemble::aggregate_clear(&ecfg, &profile_clear);
 
-    let scfg = crate::survival::SurvivalConfig::default();
+    let scfg = gd_model::survival::SurvivalConfig::default();
     let surv = ev.evaluate_survival(build, main_skill, char_cfg, &scfg, rotation);
     let survival = surv.scores.aggregate;
     let burst = surv
@@ -718,7 +718,7 @@ pub struct ArchiveFile {
 /// The target the archived builds were scored against (self-containment).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TargetJson {
-    pub resists: [f32; crate::damage::N_TYPES],
+    pub resists: [f32; gd_model::damage::N_TYPES],
     pub da: f32,
     pub armor: f32,
     pub absorption: f32,
@@ -986,8 +986,8 @@ pub fn build_spec_json(build: &Build, target: &TargetProfile) -> serde_json::Val
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::items::ItemDb;
-    use crate::vocab::SparseStat;
+    use gd_model::items::ItemDb;
+    use gd_model::vocab::SparseStat;
 
     fn point(v: [f32; 8]) -> ArchivePoint {
         ArchivePoint::new(v)
@@ -1263,7 +1263,7 @@ mod tests {
     #[test]
     fn archive_file_round_trips_through_json_and_renders() {
         let a = fixture_archive();
-        let target = TargetProfile::from_resists(&[0.0; crate::damage::N_TYPES]);
+        let target = TargetProfile::from_resists(&[0.0; gd_model::damage::N_TYPES]);
         let file = ArchiveFile::from_archive(&a, &target, "test".to_string());
         let json = serde_json::to_string_pretty(&file).expect("serialize");
         let back: ArchiveFile = serde_json::from_str(&json).expect("deserialize");
@@ -1295,9 +1295,9 @@ mod tests {
 
     #[test]
     fn farmability_score_counts_affixes_and_ascended_affixes() {
-        use crate::build::GearChoice;
-        use crate::items::Item;
-        use crate::items::Slot;
+        use gd_model::build::GearChoice;
+        use gd_model::items::Item;
+        use gd_model::items::Slot;
         use std::collections::HashMap;
 
         fn affix(id: u32, path: &str, jitter: f32) -> Item {
@@ -1313,7 +1313,7 @@ mod tests {
                     slot: Slot::Amulet,
                     level: 0,
                     attribute_scale: 0.0,
-                    classification: crate::items::Classification::Rare,
+                    classification: gd_model::items::Classification::Rare,
                     stats: vec![],
                     conversions: vec![],
                     skill_bonuses: vec![],
@@ -1336,7 +1336,7 @@ mod tests {
             }
         }
 
-        let vocab = crate::vocab::StatVocab::new();
+        let vocab = gd_model::vocab::StatVocab::new();
         let mut items = ItemDb {
             items: vec![],
             by_path: HashMap::new(),
@@ -1367,7 +1367,7 @@ mod tests {
             "tables/ascended_x.dbr".to_string(),
             items::AscendedTier::Regular,
         );
-        let trees: Vec<crate::skills::ClassTree> = vec![];
+        let trees: Vec<gd_model::skills::ClassTree> = vec![];
         let sets = HashMap::new();
         let mut ev = Evaluator {
             trees: &trees,
@@ -1382,8 +1382,8 @@ mod tests {
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
             refs: Default::default(),
-            sheet_refs: crate::charsheet::sheet_refs(&vocab),
-            roll_mode: crate::rolls::RollMode::Nominal,
+            sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -1410,9 +1410,9 @@ mod tests {
         // No real data here: the point function must at least be callable on
         // a minimal model and produce a finite point (the dims' variation is
         // pinned by the bench known-front test on real evaluator paths).
-        let vocab = crate::vocab::StatVocab::new();
+        let vocab = gd_model::vocab::StatVocab::new();
         let items = ItemDb::default();
-        let empty = crate::skills::Skill {
+        let empty = gd_model::skills::Skill {
             path: String::new(),
             type_name: String::new(),
             name: String::new(),
@@ -1441,12 +1441,12 @@ mod tests {
             has_debuff_fields: false,
             has_defensive_fields: false,
         };
-        let mastery = crate::skills::Skill {
+        let mastery = gd_model::skills::Skill {
             path: "m0".to_string(),
             type_name: "Skill_Mastery".to_string(),
             ..empty.clone()
         };
-        let trees: Vec<crate::skills::ClassTree> = vec![crate::skills::ClassTree {
+        let trees: Vec<gd_model::skills::ClassTree> = vec![gd_model::skills::ClassTree {
             id: 0,
             name: "Zero".to_string(),
             mastery,
@@ -1466,14 +1466,14 @@ mod tests {
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
             refs: Default::default(),
-            sheet_refs: crate::charsheet::sheet_refs(&vocab),
-            roll_mode: crate::rolls::RollMode::Nominal,
+            sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
         ev.build_index();
         let build = Build::default();
-        let cfg = crate::charsheet::CharConfig::from_allocations(100, [0, 0, 0], [0, 0]);
+        let cfg = gd_model::charsheet::CharConfig::from_allocations(100, [0, 0, 0], [0, 0]);
         let p1 = archive_point(
             &ev,
             &build,
@@ -1481,7 +1481,7 @@ mod tests {
             &cfg,
             None,
             42.0,
-            &crate::skills::ButtonMetrics::default(),
+            &gd_model::skills::ButtonMetrics::default(),
             1.0,
             2.0,
             100.0,
@@ -1493,7 +1493,7 @@ mod tests {
             &cfg,
             None,
             42.0,
-            &crate::skills::ButtonMetrics::default(),
+            &gd_model::skills::ButtonMetrics::default(),
             1.0,
             2.0,
             100.0,
@@ -1510,7 +1510,7 @@ mod tests {
             &cfg,
             None,
             42.0,
-            &crate::skills::ButtonMetrics::default(),
+            &gd_model::skills::ButtonMetrics::default(),
             1.0,
             4.0,
             100.0,

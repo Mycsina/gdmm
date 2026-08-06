@@ -37,12 +37,12 @@ use std::time::Instant;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
-use crate::build::{Build, BuildResult, Evaluator, SkillFold};
-use crate::charsheet;
-use crate::damage::TargetProfile;
-use crate::quality::BuildConstraints;
 use crate::search::{Baseline, Objective, RankKey};
-use crate::skills::{ButtonClass, button_class};
+use gd_model::build::{Build, BuildResult, Evaluator, SkillFold};
+use gd_model::charsheet;
+use gd_model::damage::TargetProfile;
+use gd_model::quality::BuildConstraints;
+use gd_model::skills::{ButtonClass, button_class};
 
 /// A skill or mastery bar of the allocator's per-class tables.
 struct AllocSkill {
@@ -211,7 +211,7 @@ impl<'a> SkillAllocator<'a> {
             deadline,
         );
         self.fill_to_budget(&mut build, evals, deadline);
-        if crate::build::dbg_enabled() {
+        if gd_model::build::dbg_enabled() {
             eprintln!(
                 "[allocator] skills took {:.2}s, {} evals, beam {}",
                 alloc_start.elapsed().as_secs_f64(),
@@ -434,7 +434,7 @@ impl<'a> SkillAllocator<'a> {
                 is_mastery: true,
                 breakpoints: Vec::new(),
             });
-            let mut skills: Vec<&crate::skills::Skill> = tree.skills.iter().collect();
+            let mut skills: Vec<&gd_model::skills::Skill> = tree.skills.iter().collect();
             skills.sort_by(|a, b| a.path.cmp(&b.path));
             for skill in skills {
                 if skill.max_level == 0 || skill.mastery_req > 50 {
@@ -460,7 +460,7 @@ impl<'a> SkillAllocator<'a> {
     /// stat-index set of delta(L) differs from delta(L-1). Level 1 is always
     /// included (the first point). Levels beyond the last stat array are
     /// never breakpoints (the stats are constant there).
-    fn breakpoints(&self, skill: &crate::skills::Skill) -> Vec<u8> {
+    fn breakpoints(&self, skill: &gd_model::skills::Skill) -> Vec<u8> {
         let stats = &skill.level_stats;
         let n = stats.len().min(skill.max_level as usize);
         let mut out = vec![1u8];
@@ -1419,7 +1419,7 @@ pub(crate) fn survival_targets(objective: &Objective) -> Option<Vec<TargetProfil
         Objective::Survival(cfg) => Some(
             cfg.scenarios
                 .iter()
-                .filter_map(|s| crate::survival::Scenario::preset(s.name))
+                .filter_map(|s| gd_model::survival::Scenario::preset(s.name))
                 .map(|s| s.outgoing)
                 .collect(),
         ),
@@ -1490,7 +1490,7 @@ fn ensemble_rank(
 fn bundle_ensemble_results(
     objective: &Objective,
     results: Vec<BuildResult>,
-) -> (BuildResult, crate::ensemble::EnsembleScores) {
+) -> (BuildResult, gd_model::ensemble::EnsembleScores) {
     let ecfg = match objective {
         Objective::Ensemble(cfg) | Objective::Clear(cfg) => cfg,
         Objective::Dps | Objective::Balanced { .. } | Objective::Survival(_) => unreachable!(),
@@ -1501,7 +1501,7 @@ fn bundle_ensemble_results(
         .unwrap_or(&results[0]);
     let profile_dps: Vec<f32> = results.iter().map(|r| r.dps_total()).collect();
     let profile_clear: Vec<f32> = results.iter().map(|r| r.clear.score).collect();
-    let scores = crate::ensemble::EnsembleScores::compute(ecfg, &profile_dps, &profile_clear);
+    let scores = gd_model::ensemble::EnsembleScores::compute(ecfg, &profile_dps, &profile_clear);
     (primary.clone(), scores)
 }
 
@@ -1525,7 +1525,7 @@ fn survival_rank(
     cand: &Build,
     ev: &Evaluator,
 ) -> RankKey {
-    use crate::survival::{
+    use gd_model::survival::{
         PlayerDefense, Scenario, ScenarioOutcome, SurvivalScores, SustainInput,
         subtract_active_buff_leaks,
     };
@@ -1533,7 +1533,7 @@ fn survival_rank(
         Objective::Survival(cfg) => cfg,
         _ => unreachable!(),
     };
-    let sheet = crate::charsheet::compute_sheet_refs(base, &ev.sheet_refs);
+    let sheet = gd_model::charsheet::compute_sheet_refs(base, &ev.sheet_refs);
     let mut defense = PlayerDefense::from_sheet(&sheet);
     let adjustment = cfg.difficulty.resistance_adjustment();
     for (resist, adj) in defense.resists.iter_mut().zip(adjustment) {
@@ -1552,7 +1552,7 @@ fn survival_rank(
             life_regen: defense.life_regen,
             leech_per_sec: defense.life_leech_pct / 100.0 * dps,
         };
-        outcomes.push(crate::survival::evaluate_scenario(
+        outcomes.push(gd_model::survival::evaluate_scenario(
             &scenario,
             &defense,
             sustain,
@@ -1590,12 +1590,12 @@ fn survival_rank(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::build::Build;
-    use crate::charsheet::CharConfig;
-    use crate::damage::{self, N_TYPES};
-    use crate::items::{Item, ItemDb, SetRecord, Slot};
-    use crate::skills::{ClassTree, Skill};
-    use crate::vocab::{SparseStat, StatVocab};
+    use gd_model::build::Build;
+    use gd_model::charsheet::CharConfig;
+    use gd_model::damage::{self, N_TYPES};
+    use gd_model::items::{Item, ItemDb, SetRecord, Slot};
+    use gd_model::skills::{ClassTree, Skill};
+    use gd_model::vocab::{SparseStat, StatVocab};
     use std::collections::HashMap;
     use std::time::Duration;
 
@@ -1634,11 +1634,11 @@ mod tests {
             sets,
             skill_index: HashMap::new(),
             item_sets: HashMap::new(),
-            refs: crate::build::StatRefs::default(),
+            refs: gd_model::build::StatRefs::default(),
             sheet_refs: charsheet::sheet_refs(vocab),
             devotion_names: Box::leak(Box::new(HashMap::<String, String>::new())),
             procs: Box::leak(Box::new(HashMap::new())),
-            roll_mode: crate::rolls::RollMode::Nominal,
+            roll_mode: gd_model::rolls::RollMode::Nominal,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -1676,7 +1676,7 @@ mod tests {
             granted_attack: None,
             sub_skill: None,
             name_tag: None,
-            clear_meta: crate::clear::ClearMeta::default(),
+            clear_meta: gd_model::clear::ClearMeta::default(),
             cooldown_seconds: 0.0,
             mana_cost: 0.0,
             duration_seconds: 0.0,
@@ -1969,7 +1969,7 @@ mod tests {
                     classes,
                     mastery: [m0, m1],
                     attributes: [0, 0, 0],
-                    skills: crate::build::SkillPoints {
+                    skills: gd_model::build::SkillPoints {
                         points: points.iter().cloned().collect(),
                     },
                     main_skill: Some(main.to_string()),
@@ -2059,7 +2059,7 @@ mod tests {
 
     #[test]
     fn dbg_mastery_climb() {
-        let mut vocab = crate::vocab::StatVocab::new();
+        let mut vocab = gd_model::vocab::StatVocab::new();
         let trees = grenado_shaped_model(&mut vocab);
         let sets = std::collections::HashMap::new();
         let db = empty_db();
@@ -2070,7 +2070,7 @@ mod tests {
             &constraints,
             crate::search::Objective::Dps,
             crate::search::Baseline::default(),
-            crate::damage::TargetProfile::from_resists(&[0.0; 10]),
+            gd_model::damage::TargetProfile::from_resists(&[0.0; 10]),
             Some("grenado"),
             100,
             10,
@@ -2080,7 +2080,7 @@ mod tests {
         a.beam_width = 8;
         a.max_rounds = 10;
         a.improvements_per_round = 4;
-        let start = crate::build::Build {
+        let start = gd_model::build::Build {
             level: 100,
             classes: [2, 5],
             main_skill: Some("grenado".to_string()),
@@ -2477,7 +2477,7 @@ mod tests {
             slot: Slot::MainHand,
             level: 0,
             attribute_scale: 0.0,
-            classification: crate::items::Classification::Magical,
+            classification: gd_model::items::Classification::Magical,
             stats: vec![],
             conversions: vec![],
             skill_bonuses: vec![],
@@ -2501,7 +2501,7 @@ mod tests {
         item.stats.push((fire_pct, 100.0));
         db.items.push(item);
         db.by_path.insert("sword".to_string(), 0);
-        db.by_slot[crate::items::slot_index(Slot::MainHand)].push(0);
+        db.by_slot[gd_model::items::slot_index(Slot::MainHand)].push(0);
 
         let mut constraints = constraints_fixture();
         constraints.min_life = 0.0;
@@ -2512,7 +2512,7 @@ mod tests {
             classes: [2, 5],
             mastery: [10, 10],
             attributes: [0, 0, 0],
-            skills: crate::build::SkillPoints {
+            skills: gd_model::build::SkillPoints {
                 points: HashMap::from([
                     ("grenado".to_string(), 8),
                     ("grenado_mod1".to_string(), 6),

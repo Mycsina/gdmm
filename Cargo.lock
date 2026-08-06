@@ -207,6 +207,7 @@ dependencies = [
  "clap",
  "gd-data",
  "gd-model",
+ "gd-search",
  "rayon",
  "serde",
  "serde_json",
@@ -228,6 +229,16 @@ dependencies = [
  "anyhow",
  "bincode",
  "gd-data",
+ "rand",
+ "serde",
+]
+
+[[package]]
+name = "gd-search"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "gd-model",
  "rand",
  "rayon",
  "serde",
