@@ -5,6 +5,73 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-06 — M18: Pareto archive + user-facing presets (output/objective surface change)
+
+**The scalar-objective surface is replaced by an epsilon-dominance Pareto
+archive over eight dimensions.** Every restart-final constraint-feasible build
+is inserted into the archive (the search result pipeline's per-iteration hook);
+the archive keeps the epsilon-nondominated set, at most one representative per
+grid cell, never two entries with the same M12 canonical build hash (semantic
+dedup, exact structural check on hash match). Insertion is order-independent
+(pinned by tests). Dimensions and their documented default epsilons:
+
+| dim | direction | source | default epsilon |
+|---|---|---|---|
+| `dps` | max | the objective's primary DPS (per-profile primary for ensemble/clear) | 500 |
+| `clear` | max | M15 aggregated clear score (default ensemble, clear profiles) | 0.05 |
+| `survival` | max | M17 worst-scenario TTW-with-sustain (300 s cap) | 3 s |
+| `burst` | max | M17 worst-scenario 99th-percentile burst-window survival margin (life / burst damage) | 0.25 |
+| `energy` | max | sustained surplus ratio `(regen − cost)/max(regen, cost, 1)` | 0.1 |
+| `buttons` | min | A rotation-button count | 1 |
+| `apm` | min | A estimated presses per minute | 10 |
+| `farm` | min | M11 attainability proxy: 1.0 per ascended affix + 0.25 + jitter/100 per other affix | 0.25 |
+
+`--archive-eps dim=value` overrides any epsilon. The archive is disabled by
+default (zero overhead); `--archive <path>`, `--preset <name>`, or
+`--objective balanced` enable it. When enabled, each restart-final build costs
+one extra default-ensemble evaluation (8 DPS passes) + one default-scenario
+survival evaluation (6 DPS passes) — the M15 clear and M17 survival/burst
+dimensions are always computed, independent of the configured objective, so
+the front is comparable across objectives. Rotation mode archives the
+rotation-mode evaluations.
+
+**`--objective balanced` is redefined (the M17-deprecated scalar compat mode
+is removed by this milestone).** It now runs the dps search and reports the
+archive's balanced selection: the entry maximizing the sum of the
+min-max-normalized archive dimensions (equal weights, overridable via
+`--balanced-weight dim=weight`). `--dps-weight`/`--survival-weight`/
+`--baseline-*` are still parsed but ignored (warning printed). `--objective
+dps` reports the archive extremum on `dps`; `--preset` adds documented
+selection rules: `celestial-killer` (max dps with worst-scenario survival ≥
+30 s), `campaign-clear` (max clear with worst-scenario survival ≥ 60 s),
+`survivalist` (max survival, tie-breaks burst / complexity / dps). Every rule
+is pinned by a unit test on a fixture front.
+
+**Output**: `search --archive front.json` writes the full front (JSON: the
+epsilon grid, the scored target, and per build a canonical-hash hex, a
+re-evaluable spec-shaped build, and the per-dimension scores); `gdmm archive
+front.json [--dimensions dps,survival,clear] [--format csv]` renders it (no
+game data needed — the file is self-contained). The archive JSON round-trips
+(serialize → parse → render, tested).
+
+**Search/ranking impact**: the search's ranking is unchanged (the archive is
+passive bookkeeping plus output); the M9 bench metric "unique nondominated
+solutions" is now the archive's distinct-hash count (previously a
+dps/life/da/armor dominance count over the reported builds) — the bench
+enables the archive on every instance run. Feasible-set semantics: unchanged
+(the archive keeps feasible builds only; infeasible finals are excluded, as
+before).
+
+**Open items**: under a single-objective search the restart-finals converge
+into one epsilon cell on real data (observed: a 60 s grenado dps run archives
+1 entry), so preset selections commonly fall back to the extremum — the
+diversity the presets can select from is bounded by what the search explores
+(M13/ALNS territory, out of scope here); the bench instances use the
+user-facing default epsilons (calibrated for real data), so their archive
+counts collapse along `dps` but still vary along survival/burst/energy/
+buttons/apm; `farm` is a documented proxy (affix + jitter burden), not a
+drop-rate model.
+
 ## 2026-08-06 — M17: scenario-based survival + circuit breakers (evaluation-semantics change)
 
 **The survival scalar is replaced by a scenario ensemble.** The old

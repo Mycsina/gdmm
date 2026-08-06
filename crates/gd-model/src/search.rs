@@ -127,6 +127,11 @@ pub struct SearchConfig {
     /// stream (rotation-aware proc binding included). `None` keeps the
     /// static model.
     pub rotation: Option<crate::rotation::RotationConfig>,
+    /// M18 Pareto archive: when set, every restart-final constraint-feasible
+    /// build is inserted into the epsilon-dominance archive (see
+    /// `crate::archive`). `None` keeps the search free of the archive
+    /// evaluation cost.
+    pub archive: Option<crate::archive::ArchiveConfig>,
 }
 
 impl Default for SearchConfig {
@@ -154,6 +159,7 @@ impl Default for SearchConfig {
             attribute_budget: None,
             devotion_budget: None,
             rotation: None,
+            archive: None,
         }
     }
 }
@@ -339,6 +345,11 @@ pub struct SearchOutcome {
     /// Milestone B: per-build per-slot runner-up tables (aligned with
     /// `builds`), retained from the gear pass that produced each build.
     pub slot_runner_ups: Vec<Vec<SlotRunnerUps>>,
+    /// M18: the Pareto archive built over the restart-final feasible builds
+    /// (empty when no archive is configured). Entries are unique by the M12
+    /// canonical build hash and epsilon-nondominated over the archive
+    /// dimensions (see `crate::archive`).
+    pub archive: Vec<crate::archive::ArchiveEntry>,
 }
 
 /// One entry of the search's reported-top list: the rank, the build, its
@@ -705,6 +716,49 @@ impl<'a> SearchEngine<'a> {
         raw * (1.0 - 0.5 * waste).max(0.05)
     }
 
+    /// The archive's `dps` dimension of an outcome: the objective's primary
+    /// DPS (the main-target DPS the objective ranks by — the first profile's
+    /// DPS for the ensemble objectives, the primary result's DPS for the
+    /// survival objective).
+    fn archive_dps(&self, out: &EvalOutcome) -> f32 {
+        match &self.cfg.objective {
+            Objective::Dps | Objective::Balanced { .. } => out.result.dps_total(),
+            Objective::Ensemble(_) | Objective::Clear(_) => out
+                .ensemble
+                .as_ref()
+                .map(|e| e.primary_dps)
+                .filter(|v| *v > 0.0)
+                .unwrap_or_else(|| out.result.dps_total()),
+            Objective::Survival(_) => out.result.dps_total(),
+        }
+    }
+
+    /// The M18 archive point of a final build: the objective's primary DPS
+    /// plus the M15 default-ensemble clear score, the M17 default-scenario
+    /// survival ensemble (worst-scenario TTW-with-sustain and the
+    /// worst-scenario burst-window survival margin), the sustained energy
+    /// surplus, the A button metrics, and the M11 farmability proxy. The
+    /// evaluation mode (rotation vs static) matches the search's own.
+    fn archive_point(&self, build: &Build, out: &EvalOutcome) -> crate::archive::ArchivePoint {
+        let main_skill = build
+            .main_skill
+            .as_deref()
+            .or(self.cfg.main_skill.as_deref());
+        let cfg = self.char_config(build);
+        crate::archive::archive_point(
+            &self.ev,
+            build,
+            main_skill,
+            &cfg,
+            self.cfg.rotation.as_ref(),
+            self.archive_dps(out),
+            &out.result.metrics,
+            out.result.sheet.energy_regen,
+            out.result.energy_cost_per_sec,
+            out.result.sheet.life,
+        )
+    }
+
     /// The constraint report of an evaluated build: the base feasibility
     /// report plus the ensemble robustness deficits (floor, per-profile
     /// minimums, clear floor) folded in as hard violations. Whole-build
@@ -826,6 +880,14 @@ impl<'a> SearchEngine<'a> {
         // Distinct top builds across restarts, kept sorted by the full rank
         // tuple (capped flag first, then fitness) and trimmed to top_n.
         let mut top: Vec<TopEntry> = Vec::new();
+        // M18: the epsilon-dominance archive over the restart-final feasible
+        // builds (insertion after every completed restart, i.e. the search
+        // result pipeline's per-iteration hook).
+        let mut archive: Option<crate::archive::Archive> = self
+            .cfg
+            .archive
+            .as_ref()
+            .map(|config| crate::archive::Archive::new(config.clone()));
 
         let mut restart = 0u32;
         let debug = crate::build::dbg_enabled();
@@ -891,10 +953,18 @@ impl<'a> SearchEngine<'a> {
             if gear_done {
                 let out = self.eval(&build);
                 let r = self.rank(&out);
-                if self.constraint_report(&out).feasible {
+                let report = self.constraint_report(&out);
+                if report.feasible {
                     feasible_restarts += 1;
                     if first_feasible.is_none() {
                         first_feasible = Some(start.elapsed());
+                    }
+                    // M18: archive insertion hook — every restart-final
+                    // feasible build is a candidate for the front.
+                    if let Some(a) = archive.as_mut() {
+                        let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&build));
+                        let point = self.archive_point(&build, &out);
+                        a.insert(hash, build.clone(), point);
                     }
                 }
                 if debug {
@@ -948,6 +1018,16 @@ impl<'a> SearchEngine<'a> {
         let mut ensemble_scores = Vec::new();
         let mut survival_scores = Vec::new();
         let mut slot_runner_ups: Vec<Vec<SlotRunnerUps>> = Vec::new();
+        let mut archive_entries: Vec<crate::archive::ArchiveEntry> =
+            archive.map(|a| a.entries().to_vec()).unwrap_or_default();
+        // Deterministic file order: dps descending, then canonical hash.
+        archive_entries.sort_by(|a, b| {
+            b.point
+                .dps()
+                .partial_cmp(&a.point.dps())
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.hash.cmp(&b.hash))
+        });
         let builds: Vec<(f32, Build, BuildResult)> = top
             .into_iter()
             .map(|(_, b, res, ensemble, survival, runner_ups)| {
@@ -974,6 +1054,7 @@ impl<'a> SearchEngine<'a> {
             cache_hits: self.ev.cache.stats().total_hits(),
             cache_stats: self.ev.cache.stats(),
             slot_runner_ups,
+            archive: archive_entries,
         }
     }
 
