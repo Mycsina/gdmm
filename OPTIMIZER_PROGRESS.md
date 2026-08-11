@@ -5,6 +5,42 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-11 — M21f: differential mutation harness + build-level fuzz corpus
+
+Two measurement surfaces, no optimizer semantics changed.
+
+`gdmm mutate <spec> --mutations <n> --out <json>` runs the eight mutation
+classes from the M21f review (replace item, remove component, change augment,
+move skill point, remove devotion, change proc binding, toggle buff, change
+target profile) and writes a prediction report: per mutation the predicted
+DPS/survival deltas, the direction, the prediction category (Strict /
+Conditional / Numerical / Unknown) with its declared preconditions, and the
+source attribution (per-source folds + damage-ledger diff). Strict claims are
+verified against the model's own delta; a contradiction is a hard failure in
+the report.
+
+The fuzz corpus (fixed seeds in the suite, `GDMM_FUZZ_ITERS`-gated extended
+run) asserts the nine review invariants plus the M21c metamorphic checks. It
+pinned three pre-existing findings (each an ignored regression test with its
+seed):
+
+1. `gd_evaluator::ledger::fold_sources` folds each skill in isolation, so an
+   allocated modifier folds at level 0 inside its parent's source instead of
+   its full-build level — the documented provenance-sum contract is violated
+   on builds with allocated modifiers (seed 20260811, spec in the pinned
+   test).
+2. The rotation simulator consumes the attack-speed-display-adjusted sheet
+   while the static pipeline deliberately consumes the unadjusted value, so
+   weapon-APS-driven mains diverge between the arms (seed
+   18172140278299338069).
+3. The static plain rate is 1/cooldown and ignores the cast/animation gate
+   when cooldown > 0, while the simulator gates by max(C, cast time) (seed
+   5464936303824224913).
+
+Invariant 9 (static vs one-skill rotation) is asserted under the documented
+preconditions excluding these classes plus buff-window mains, offensive
+procs, channeled mains, and cooldown-reset passives.
+
 ## 2026-08-11 — M21-D D8: durable fail-closed archive checkpoints
 
 Periodic diverse-search checkpoints and final M18/M21 archive outputs now use

@@ -211,6 +211,7 @@ dependencies = [
  "gd-rotation",
  "gd-search",
  "gd-survival",
+ "rand",
  "rayon",
  "serde",
  "serde_json",
