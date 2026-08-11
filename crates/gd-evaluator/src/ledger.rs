@@ -1358,9 +1358,14 @@ pub fn build_ledger(
         for t in 0..N_TYPES {
             let resist =
                 damage::effective_resist(target.resists[t], rr.stack[t], rr.reduced[t], rr.flat[t]);
-            let mut fv = pre[t] * (1.0 - resist);
+            let post_resist = pre[t] * (1.0 - resist);
+            let mut fv = post_resist;
             if t as u8 == damage::PHYS {
-                fv *= damage::armor_factor(target.armor, target.absorption / 100.0, pre[t]);
+                fv *= damage::armor_factor_post_resist(
+                    target.armor,
+                    target.absorption / 100.0,
+                    post_resist,
+                );
             }
             final_per_type[t] = fv;
             per_hit[t] = pre[t];
@@ -1370,17 +1375,22 @@ pub fn build_ledger(
                 dmg_type: t as u8,
                 key: format!("resist:{}:effective", t),
                 source: format!(
-                    "{}: hit {:.1} x (1 - {:.2}% effective resist{}, armor factor {:.3})",
+                    "{}: hit {:.1} x (1 - {:.2}% effective resist) = {:.1} post-resistance hit{}, armor factor {:.3}",
                     damage::type_name(t as u8),
                     pre[t],
                     resist * 100.0,
+                    post_resist,
                     if t as u8 == damage::PHYS {
-                        ", target armor"
+                        ", then target armor"
                     } else {
                         ""
                     },
                     if t as u8 == damage::PHYS {
-                        damage::armor_factor(target.armor, target.absorption / 100.0, pre[t])
+                        damage::armor_factor_post_resist(
+                            target.armor,
+                            target.absorption / 100.0,
+                            post_resist,
+                        )
                     } else {
                         1.0
                     }
@@ -1415,9 +1425,14 @@ pub fn build_ledger(
                     rr.reduced[t],
                     rr.flat[t],
                 );
-                let mut fv = pre[t] * (1.0 - resist) * row.weight;
+                let post_resist = pre[t] * (1.0 - resist);
+                let mut fv = post_resist * row.weight;
                 if t as u8 == damage::PHYS {
-                    fv *= damage::armor_factor(target.armor, target.absorption / 100.0, pre[t]);
+                    fv *= damage::armor_factor_post_resist(
+                        target.armor,
+                        target.absorption / 100.0,
+                        post_resist,
+                    );
                 }
                 final_per_type[t] += fv;
                 per_hit[t] += pre[t] * row.weight;
@@ -1950,6 +1965,7 @@ mod tests {
     use gd_model::items::{Classification, Item, ItemDb, Slot};
     use gd_model::skills::ClassTree;
     use gd_model::vocab::StatVocab;
+    use std::collections::HashMap;
 
     fn empty_skill() -> gd_model::skills::Skill {
         gd_model::skills::Skill {
@@ -2136,6 +2152,38 @@ mod tests {
         TargetProfile::from_resists(&[0.0; N_TYPES])
     }
 
+    fn physical_fixture() -> (StatVocab, Vec<ClassTree>, ItemDb, Build) {
+        let mut vocab = StatVocab::new();
+        let phys_min = vocab.intern("offensivePhysicalMin");
+        let path = "records/skills/physical.dbr";
+        let main = make_skill(path, vec![vec![(phys_min, 1_000.0)]]);
+        let trees = vec![ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main],
+        }];
+        let items = ItemDb {
+            items: Vec::new(),
+            by_path: HashMap::new(),
+            augments: Vec::new(),
+            components: Vec::new(),
+            prefixes: Vec::new(),
+            suffixes: Vec::new(),
+            relic_bonuses: Vec::new(),
+            relic_bonus_tables: HashMap::new(),
+            by_slot: std::array::from_fn(|_| Vec::new()),
+            ascended_tables: HashMap::new(),
+            sets: HashMap::new(),
+            augment_by_path: HashMap::new(),
+            component_by_path: HashMap::new(),
+            affix_by_path: HashMap::new(),
+        };
+        let mut build = Build::default();
+        build.skills.points.insert(path.to_string(), 1);
+        (vocab, trees, items, build)
+    }
+
     #[test]
     fn ledger_reproduces_the_pipeline_and_every_line_is_sourced() {
         let (vocab, trees, items, build) = fixture();
@@ -2171,6 +2219,33 @@ mod tests {
         for line in &ledger.lines {
             assert!(!line.source.is_empty(), "every line has a source chain");
         }
+    }
+
+    #[test]
+    fn ledger_applies_physical_resistance_before_armor() {
+        let (vocab, trees, items, build) = physical_fixture();
+        let ev = evaluator(&trees, &vocab, &items);
+        let mut target = TargetProfile::default();
+        target.resists[damage::PHYS as usize] = 50.0;
+        target.armor = 400.0;
+        target.absorption = 100.0;
+
+        let ledger = build_ledger(
+            &ev,
+            &build,
+            "records/skills/physical.dbr",
+            &target,
+            &[],
+            false,
+            &CharConfig::default(),
+        )
+        .expect("physical ledger builds");
+
+        assert!(
+            (ledger.final_per_type[damage::PHYS as usize] - 100.0).abs() < 1e-3,
+            "ledger dealt {} physical instead of 100",
+            ledger.final_per_type[damage::PHYS as usize]
+        );
     }
 
     /// M21a: the capture-comparison table on the M3 conversion fixture —

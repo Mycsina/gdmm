@@ -19,11 +19,47 @@ reproduce static DPS.
 channeled sources, same-source saturation now follows actual channel occupancy
 and authored tick frequency. Static evaluation, legality, and the feasible set
 are unchanged. `fixtures/bench/optima.json` and `gdmm-ma-eval-v1` are
-unchanged: the stored exhaustive table is static-only, and its documented two
-rotation floor fixtures are non-channeled single-skill instances. Adversarial
-tests pin direct-damage magnitude independence, a 50%-hold × 4-ticks/s
-saturation case, per-type direct-rate units, and static/single-skill
-equivalence.
+unchanged by WS-1c: the stored exhaustive table is static-only, and its
+documented two rotation floor fixtures are non-channeled single-skill
+instances. The later fingerprint/table regeneration recorded under WS-1b is
+solely attributable to the physical armor correction. Adversarial tests pin
+direct-damage magnitude independence, a 50%-hold × 4-ticks/s saturation case,
+per-type direct-rate units, and static/single-skill equivalence.
+
+## 2026-08-11 — WS-1b: physical resistance before armor (evaluation-semantics change)
+
+Physical damage now applies effective target resistance before armor at every
+outgoing evaluator path (ordinary main skill, weapon-pool attack mix, pets,
+damage ledger, and rotation procs) and at the survival model's incoming-hit
+mixtures. The armor helper is named `armor_factor_post_resist` and requires a
+post-resistance physical hit, making the call contract explicit. The damage
+ledger attribution now reports the post-resistance hit before its armor factor.
+
+This removes an optimistic physical-damage bias whenever resistance and armor
+are both nonzero. The adversarial fixture is 1,000 pre-resistance physical
+damage, 50% resistance, 400 armor, and 100% absorption: 500 reaches armor,
+which absorbs 400, leaving 100 (the old order left 300). Structural legality
+is unchanged, but DPS, survival scores, survival-floor feasibility, rankings,
+and real-data optima can change. The known-optimum synthetic library uses
+zero-resistance, zero-armor targets, so its optimum values remain unchanged
+after regeneration; its evaluator fingerprint is advanced to identify the
+corrected semantics.
+
+## 2026-08-11 — WS-1a: direction-aware balanced archive selection
+
+The `balanced` archive preset now converts every dimension to desirability
+before applying weights: maximized dimensions use `(v - lo) / (hi - lo)`,
+minimized dimensions (`buttons`, `apm`, and `farm`) use
+`(hi - v) / (hi - lo)`, and degenerate dimensions remain 1.0. Previously the
+minimized dimensions used the maximize formula, so a build with more buttons,
+more actions per minute, or higher farming burden gained balanced score.
+
+This changes only balanced archive ranking; archive membership and the feasible
+set are unchanged. An adversarial test pins that a higher-DPS build with higher
+button burden loses when the configured button weight outweighs its DPS gain.
+The selector benchmark and performance result are recorded in
+`docs/OPTIMIZATION_LOG.md`; the selected build is identical before and after
+the bounds-scan optimization.
 
 ## 2026-08-06 — M21a (Track A): capture-ingestion tooling — compare-capture, capture-rolls, mechanics matrix (no evaluation semantics changed)
 
