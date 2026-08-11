@@ -3120,6 +3120,12 @@ fn search_diverse(
         outcome.shared_stats.rejected_dominated
     );
     println!(
+        "archive accepted deltas: replacements={} dominance-removals={} capacity-evictions={}",
+        outcome.shared_stats.replacements,
+        outcome.shared_stats.dominance_removals,
+        outcome.shared_stats.evictions
+    );
+    println!(
         "evicted history retained: {} (cap {})",
         outcome.shared_stats.evicted_retained, evicted_cap
     );

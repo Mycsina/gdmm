@@ -5,6 +5,27 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-11 — M21-D D3+D4: transactional archive insertion and cap handling
+
+Archive insertion now validates a candidate without mutation, then returns an
+exact accepted delta: inserted cell, replaced same-cell representative,
+dominance removals, and net length change. A rejected same-cell challenger can
+no longer delete the old representative before a later dominance check.
+
+The shared archive applies this transaction before enforcing its hard cap. It
+capacity-evicts the weakest resulting entry only when the accepted delta leaves
+the archive over capacity. Same-cell replacements and new cells that remove
+dominated entries therefore do not evict unrelated cells. Only capacity
+evictions enter the bounded history used by the offline-compacted view;
+replacement and dominance removals are semantic archive decisions. A zero
+history cap retains nothing without panicking. Rejection counters and the
+compressed journal now report rejection reasons and accepted deltas separately
+from capacity eviction.
+
+Feasible-set and evaluator semantics are unchanged. Uncapped archive membership
+is unchanged for valid inputs; capped diverse-search coverage changes because
+spurious evictions no longer discard unrelated nondominated cells.
+
 ## 2026-08-11 — WS-1a: direction-aware balanced archive selection
 
 The `balanced` archive preset now converts every dimension to desirability

@@ -69,7 +69,8 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 use crate::archive::{
-    Archive, ArchiveConfig, ArchiveEntry, ArchivePoint, ArchiveRejection, DIMENSIONS, Dimension,
+    Archive, ArchiveConfig, ArchiveDelta, ArchiveEntry, ArchivePoint, ArchiveRejection, DIMENSIONS,
+    Dimension,
 };
 use crate::search::{DiverseScalar, Objective, SearchConfig, SearchEngine};
 use gd_evaluator::build::{Build, Evaluator};
@@ -315,9 +316,8 @@ impl Default for DiverseConfig {
 pub enum InsertResult {
     /// The entry joined the archive.
     Accepted,
-    /// The entry replaced the cell representative (or evicted another
-    /// member); `evicted` is true when the archive's hard cap forced an
-    /// eviction.
+    /// The entry joined the archive and the hard cap forced a separate
+    /// capacity eviction.
     AcceptedEvicted,
     /// Rejected: duplicate semantic build, dominated point, or the cell
     /// representative contest.
@@ -330,7 +330,9 @@ pub enum InsertResult {
 pub struct SharedArchive {
     pub config: ArchiveConfig,
     pub archive: Archive,
-    /// Bounded evicted history (the offline compaction's extra pool).
+    /// Bounded capacity-eviction history (the offline compaction's extra
+    /// pool). Same-cell replacements and dominance removals are semantic
+    /// archive mutations and never enter this history.
     pub evicted: Vec<ArchiveEntry>,
     pub evicted_cap: usize,
     /// The max entry count of the discovered archive (hard cap).
@@ -347,6 +349,8 @@ pub struct SharedArchive {
     pub rejected_duplicate_hash: u64,
     pub rejected_cell_representative: u64,
     pub rejected_dominated: u64,
+    pub replacements: u64,
+    pub dominance_removals: u64,
     pub evictions: u64,
     /// Optional compressed event journal (one JSON line per mutation).
     pub journal: Option<crate::journal::Journal>,
@@ -381,6 +385,8 @@ impl SharedArchive {
             rejected_duplicate_hash: 0,
             rejected_cell_representative: 0,
             rejected_dominated: 0,
+            replacements: 0,
+            dominance_removals: 0,
             evictions: 0,
             journal,
             checkpoint,
@@ -446,11 +452,10 @@ impl SharedArchive {
         out
     }
 
-    /// Insert a build into the shared archive. The archive's own invariants
-    /// (epsilon-dominance, one representative per cell, canonical-hash
-    /// dedup) apply; when the hard cap is reached, the weakest entry (min
-    /// dps, tie: max farm, then max hash) is evicted into the bounded
-    /// history so the archive can still accept new cells.
+    /// Insert a build into the shared archive. The archive transaction is
+    /// applied first. Only when that accepted transaction leaves the archive
+    /// above the hard cap is the weakest resulting entry (min dps, tie: max
+    /// farm, then max hash) capacity-evicted into the bounded history.
     pub fn insert(
         &mut self,
         chain: usize,
@@ -459,93 +464,74 @@ impl SharedArchive {
         point: ArchivePoint,
     ) -> InsertResult {
         self.attempts += 1;
-        // One canonical build per cell and per semantic build: probe first
-        // under the lock's own rules by attempting the insert; the eviction
-        // policy only engages when the point would join.
-        if self.archive.len() >= self.max_entries {
-            // The cap is binding: only accept the point when it would join
-            // the archive (the representative contest or a new cell) — probe
-            // with a throwaway clone.
-            let mut probe =
-                Archive::from_entries(self.config.clone(), self.archive.entries().to_vec());
-            let result = probe.insert_diagnosed(hash, build.clone(), point);
-            if let Err(reason) = result {
+        let delta = match self.archive.insert_diagnosed(hash, build, point) {
+            Ok(delta) => delta,
+            Err(reason) => {
                 self.record_rejection(reason);
-                if let Some(j) = &mut self.journal {
-                    j.write_insert(chain, hash, &point, false, None);
+                if let Some(journal) = &mut self.journal {
+                    journal.write_rejected(chain, hash, &point, reason);
                 }
                 return InsertResult::Rejected;
             }
-            // Evict the weakest current entry (deterministic rule).
-            let weakest = self
-                .archive
-                .entries()
-                .iter()
-                .enumerate()
-                .min_by(|(i, a), (j, b)| {
-                    a.point
-                        .dps()
-                        .partial_cmp(&b.point.dps())
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| {
-                            b.point
-                                .value(Dimension::Farm)
-                                .partial_cmp(&a.point.value(Dimension::Farm))
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                        })
-                        .then_with(|| b.hash.cmp(&a.hash))
-                        .then_with(|| i.cmp(j))
-                })
-                .map(|(i, _)| i)
-                .expect("capped archive is nonempty");
-            let evicted_entry = self.archive.entries()[weakest].clone();
-            self.archive.remove_entry(weakest);
-            if self.evicted.len() >= self.evicted_cap {
-                self.evicted.remove(0);
-            }
-            self.evicted.push(evicted_entry.clone());
+        };
+        self.record_archive_delta(&delta);
+
+        let capacity_evicted = if self.archive.len() > self.max_entries {
+            let weakest = self.weakest_entry().expect("over-cap archive is nonempty");
+            let entry = self.archive.remove_entry(weakest);
+            self.retain_capacity_eviction(entry.clone());
             self.evictions += 1;
-            let accepted = self.archive.insert_diagnosed(hash, build, point);
-            debug_assert!(accepted.is_ok(), "the probe accepted the point");
-            if let Some(j) = &mut self.journal {
-                j.write_insert(
-                    chain,
-                    hash,
-                    &self.archive.entries().last().expect("just inserted").point,
-                    true,
-                    Some(evicted_entry.hash),
-                );
-            }
-            self.record_recent(chain, hash, &point);
-            return InsertResult::AcceptedEvicted;
-        }
-        let result = self.archive.insert_diagnosed(hash, build, point);
-        if result.is_ok() {
-            self.record_recent(chain, hash, &point);
-        } else if let Err(reason) = result {
-            self.record_rejection(reason);
-        }
-        if let Some(j) = &mut self.journal {
-            let point_ref = self
-                .archive
-                .entries()
-                .iter()
-                .rev()
-                .find(|e| e.hash == hash)
-                .map(|e| e.point);
-            j.write_insert(
-                chain,
-                hash,
-                &point_ref.unwrap_or(point),
-                result.is_ok(),
-                None,
-            );
-        }
-        if result.is_ok() {
-            InsertResult::Accepted
+            Some(entry)
         } else {
-            InsertResult::Rejected
+            None
+        };
+        debug_assert!(self.archive.len() <= self.max_entries);
+        if let Some(journal) = &mut self.journal {
+            journal.write_accepted(chain, hash, &point, &delta, capacity_evicted.as_ref());
         }
+        self.record_recent(chain, hash, &point);
+        if capacity_evicted.is_some() {
+            InsertResult::AcceptedEvicted
+        } else {
+            InsertResult::Accepted
+        }
+    }
+
+    fn record_archive_delta(&mut self, delta: &ArchiveDelta) {
+        self.replacements += u64::from(delta.replaced.is_some());
+        self.dominance_removals += delta.removed_by_dominance.len() as u64;
+    }
+
+    fn weakest_entry(&self) -> Option<usize> {
+        self.archive
+            .entries()
+            .iter()
+            .enumerate()
+            .min_by(|(i, a), (j, b)| {
+                a.point
+                    .dps()
+                    .partial_cmp(&b.point.dps())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        b.point
+                            .value(Dimension::Farm)
+                            .partial_cmp(&a.point.value(Dimension::Farm))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .then_with(|| b.hash.cmp(&a.hash))
+                    .then_with(|| i.cmp(j))
+            })
+            .map(|(idx, _)| idx)
+    }
+
+    fn retain_capacity_eviction(&mut self, entry: ArchiveEntry) {
+        if self.evicted_cap == 0 {
+            return;
+        }
+        if self.evicted.len() == self.evicted_cap {
+            self.evicted.remove(0);
+        }
+        self.evicted.push(entry);
     }
 
     fn record_rejection(&mut self, reason: ArchiveRejection) {
@@ -702,8 +688,9 @@ impl SharedArchive {
     }
 
     /// View 2: the offline epsilon-compaction — a fresh M18 pass over the
-    /// discovered entries plus the bounded evicted history (restores cells
-    /// the cap's evictions dropped from the discovered view).
+    /// discovered entries plus bounded capacity-eviction history. Replaced
+    /// and dominated entries are intentionally excluded because they lost
+    /// under the archive semantics rather than the storage cap.
     pub fn compacted(&self) -> Archive {
         let mut entries: Vec<ArchiveEntry> = self.archive.entries().to_vec();
         entries.extend(self.evicted.iter().cloned());
@@ -830,6 +817,8 @@ pub struct SharedStats {
     pub rejected_duplicate_hash: u64,
     pub rejected_cell_representative: u64,
     pub rejected_dominated: u64,
+    pub replacements: u64,
+    pub dominance_removals: u64,
     pub evictions: u64,
     pub entries: usize,
     pub cells: usize,
@@ -919,6 +908,8 @@ pub fn run_diverse_search(
         rejected_duplicate_hash: shared_guard.rejected_duplicate_hash,
         rejected_cell_representative: shared_guard.rejected_cell_representative,
         rejected_dominated: shared_guard.rejected_dominated,
+        replacements: shared_guard.replacements,
+        dominance_removals: shared_guard.dominance_removals,
         evictions: shared_guard.evictions,
         entries: discovered.len(),
         cells: discovered
@@ -1256,6 +1247,128 @@ mod tests {
         let mut c: Vec<Vec<i64>> = compacted_cells.iter().cloned().collect();
         c.sort();
         assert_eq!(c.len(), compacted.len());
+    }
+
+    #[test]
+    fn same_cell_replacement_at_cap_has_no_capacity_eviction() {
+        let cfg = ArchiveConfig {
+            epsilons: [10.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        };
+        let mut shared = SharedArchive::new(cfg, 2, 8, 8, None, 1, None);
+        shared.insert(
+            0,
+            1,
+            Build::default(),
+            point([101.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+        shared.insert(
+            0,
+            2,
+            Build::default(),
+            point([91.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+
+        let result = shared.insert(
+            0,
+            3,
+            Build::default(),
+            point([109.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+
+        assert_eq!(result, InsertResult::Accepted);
+        assert_eq!(shared.archive.len(), 2);
+        assert_eq!(shared.replacements, 1);
+        assert_eq!(shared.dominance_removals, 0);
+        assert_eq!(shared.evictions, 0);
+        assert!(shared.evicted.is_empty());
+        let hashes = shared
+            .archive
+            .entries()
+            .iter()
+            .map(|entry| entry.hash)
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(hashes, std::collections::HashSet::from([2, 3]));
+    }
+
+    #[test]
+    fn dominating_new_cell_at_cap_has_no_capacity_eviction() {
+        let cfg = ArchiveConfig {
+            epsilons: [10.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        };
+        let mut shared = SharedArchive::new(cfg, 2, 8, 8, None, 1, None);
+        shared.insert(
+            0,
+            1,
+            Build::default(),
+            point([101.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+        shared.insert(
+            0,
+            2,
+            Build::default(),
+            point([91.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+
+        let result = shared.insert(
+            0,
+            3,
+            Build::default(),
+            point([111.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+
+        assert_eq!(result, InsertResult::Accepted);
+        assert_eq!(shared.archive.len(), 1);
+        assert_eq!(shared.archive.entries()[0].hash, 3);
+        assert_eq!(shared.replacements, 0);
+        assert_eq!(shared.dominance_removals, 2);
+        assert_eq!(shared.evictions, 0);
+        assert!(shared.evicted.is_empty());
+    }
+
+    #[test]
+    fn capacity_eviction_preserves_cap_with_zero_history_capacity() {
+        let cfg = ArchiveConfig {
+            epsilons: [10.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        };
+        let mut shared = SharedArchive::new(cfg, 2, 0, 8, None, 1, None);
+        let points = [
+            point([101.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            point([91.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            point([81.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        ];
+        for (hash, point) in (1..).zip(points) {
+            shared.insert(0, hash, Build::default(), point);
+            assert!(shared.archive.len() <= shared.max_entries);
+        }
+
+        assert_eq!(shared.archive.len(), 2);
+        assert_eq!(shared.evictions, 1);
+        assert!(shared.evicted.is_empty());
+        assert_eq!(shared.inserts, 3);
+        assert_eq!(shared.rejected, 0);
+    }
+
+    #[test]
+    fn capacity_eviction_history_keeps_only_its_configured_tail() {
+        let cfg = ArchiveConfig {
+            epsilons: [10.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        };
+        let mut shared = SharedArchive::new(cfg, 1, 1, 8, None, 1, None);
+        for (hash, point) in [
+            point([101.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            point([91.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            point([81.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            shared.insert(0, hash as u64 + 1, Build::default(), point);
+        }
+
+        assert_eq!(shared.archive.len(), 1);
+        assert_eq!(shared.evictions, 2);
+        assert_eq!(shared.evicted.len(), 1);
+        assert_eq!(shared.evicted[0].hash, 3);
     }
 
     #[test]
