@@ -3866,6 +3866,13 @@ mod tests {
             6 + 11,
             "six destroys + eleven repairs (M21c adds farmability_repair)"
         );
+        assert!(stats.initializations_started > 0);
+        assert!(stats.initializations_completed > 0);
+        assert!(stats.initializations_completed <= stats.initializations_started);
+        assert_eq!(stats.candidates_generated, stats.iterations);
+        assert!(stats.infeasible_candidates <= stats.candidates_generated);
+        assert!(stats.initialization_runtime > Duration::ZERO);
+        assert!(stats.search_runtime > Duration::ZERO);
         for op in &stats.operators {
             assert!(op.uses > 0, "{} must be used (weight floor)", op.name);
             assert!(

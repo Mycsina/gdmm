@@ -270,6 +270,17 @@ pub struct Archive {
     by_hash: HashMap<u64, usize>,
 }
 
+/// Why a point did not join an archive. The categories follow the insertion
+/// checks in evaluation order so callers can distinguish search starvation
+/// from archive filtering without changing archive semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveRejection {
+    NonFinite,
+    DuplicateHash,
+    CellRepresentative,
+    Dominated,
+}
+
 impl Archive {
     pub fn new(config: ArchiveConfig) -> Self {
         Self {
@@ -342,11 +353,23 @@ impl Archive {
     /// dominated point, or a point that loses the cell-representative
     /// contest.
     pub fn insert(&mut self, hash: u64, build: Build, point: ArchivePoint) -> bool {
+        self.insert_diagnosed(hash, build, point).is_ok()
+    }
+
+    /// Insert a build and preserve the rejection category for diagnostic
+    /// counters. This has the same ordering and mutation semantics as
+    /// [`Self::insert`].
+    pub fn insert_diagnosed(
+        &mut self,
+        hash: u64,
+        build: Build,
+        point: ArchivePoint,
+    ) -> Result<(), ArchiveRejection> {
         if !point.is_finite() {
-            return false;
+            return Err(ArchiveRejection::NonFinite);
         }
         if self.by_hash.contains_key(&hash) {
-            return false;
+            return Err(ArchiveRejection::DuplicateHash);
         }
         let cell = self.config.cell(&point);
         if let Some(&idx) = self.by_cell.get(&cell) {
@@ -354,7 +377,7 @@ impl Archive {
             if Self::better_representative(&point, &cur.point, hash, cur.hash) {
                 self.remove(idx);
             } else {
-                return false;
+                return Err(ArchiveRejection::CellRepresentative);
             }
         }
         if self
@@ -362,7 +385,7 @@ impl Archive {
             .iter()
             .any(|e| self.config.cell_dominates(&e.point, &point))
         {
-            return false;
+            return Err(ArchiveRejection::Dominated);
         }
         self.entries
             .retain(|e| !self.config.cell_dominates(&point, &e.point));
@@ -370,7 +393,7 @@ impl Archive {
         self.entries.push(ArchiveEntry { hash, build, point });
         self.by_cell.insert(cell, self.entries.len() - 1);
         self.by_hash.insert(hash, self.entries.len() - 1);
-        true
+        Ok(())
     }
 
     /// The extremum on a dimension: best raw value, tie: higher `dps`, then
