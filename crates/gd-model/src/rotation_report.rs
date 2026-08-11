@@ -54,7 +54,8 @@ pub struct SkillDpsTerm {
     pub rate: f64,
     /// Expected post-resist, post-crit damage per cast.
     pub per_cast: f64,
-    /// DoT damage per second from this skill's sources at the achieved rate.
+    /// Expected post-resist, post-crit DoT damage per second from this
+    /// skill's sources at the achieved application rate.
     pub dot: f64,
     /// Sustained DPS contribution over the window.
     pub dps: f64,

@@ -5,6 +5,26 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-11 — WS-1c: channeled DoT application rate (rotation-evaluation semantics change)
+
+Rotation mode now applies a channeled skill's DoT at `hold_fraction ×
+ticks_per_second`. The application frequency no longer depends on the skill's
+direct-damage magnitude or multiplies the tick rate twice. The same application
+rate now scales the rotation result's direct per-type breakdown. Rotation DoT
+also receives the same outgoing crit multiplier as the static evaluator. A
+fully held single channel and a single non-channel DoT skill therefore
+reproduce static DPS.
+
+**Ranking impact**: rotation-mode builds with DoT can move in rank; for
+channeled sources, same-source saturation now follows actual channel occupancy
+and authored tick frequency. Static evaluation, legality, and the feasible set
+are unchanged. `fixtures/bench/optima.json` and `gdmm-ma-eval-v1` are
+unchanged: the stored exhaustive table is static-only, and its documented two
+rotation floor fixtures are non-channeled single-skill instances. Adversarial
+tests pin direct-damage magnitude independence, a 50%-hold × 4-ticks/s
+saturation case, per-type direct-rate units, and static/single-skill
+equivalence.
+
 ## 2026-08-06 — M21a (Track A): capture-ingestion tooling — compare-capture, capture-rolls, mechanics matrix (no evaluation semantics changed)
 
 **Tooling shipped** (all fail-closed, no values ever inferred):
