@@ -1841,7 +1841,7 @@ fn bench(
         eprintln!("note: {e}");
         gd_search::bench::OptimaTable {
             fingerprint: BENCH_FINGERPRINT.to_string(),
-            generated: "2026-08-05".to_string(),
+            generated: today_string(),
             instances: Vec::new(),
         }
     });
@@ -1854,7 +1854,7 @@ fn bench(
         );
         table_entries = gd_search::bench::OptimaTable {
             fingerprint: BENCH_FINGERPRINT.to_string(),
-            generated: "2026-08-05".to_string(),
+            generated: today_string(),
             instances: Vec::new(),
         };
     }

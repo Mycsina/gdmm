@@ -1392,9 +1392,14 @@ fn proc_per_trigger(
     for t in 0..N_TYPES {
         let resist =
             damage::effective_resist(target.resists[t], rr.stack[t], rr.reduced[t], rr.flat[t]);
-        let mut d = hit.hit[t] * (1.0 - resist);
+        let post_resist = hit.hit[t] * (1.0 - resist);
+        let mut d = post_resist;
         if t as u8 == damage::PHYS {
-            d *= damage::armor_factor(target.armor, target.absorption / 100.0, hit.hit[t]);
+            d *= damage::armor_factor_post_resist(
+                target.armor,
+                target.absorption / 100.0,
+                post_resist,
+            );
         }
         per_trigger += d as f64;
     }
@@ -2206,6 +2211,39 @@ mod tests {
             c2.uptime
         );
         assert_eq!(c2.uptime_formula, "refreshable 1 - e^(-p*lambda*d)");
+    }
+
+    #[test]
+    fn proc_physical_armor_uses_the_post_resistance_hit() {
+        let vocab = test_vocab();
+        let phys_min = vocab.get("offensivePhysicalMin").unwrap();
+        let phys_max = vocab.get("offensivePhysicalMax").unwrap();
+        let proc = StarProc {
+            star: "devotion/physical_proc_skill.dbr".to_string(),
+            trigger: ProcTrigger::OnAttack,
+            chance: 100.0,
+            icd: 0.0,
+            duration: 0.0,
+            buff_stats: Vec::new(),
+            damage_stats: vec![(phys_min, 1_000.0), (phys_max, 1_000.0)],
+            type_name: "Skill_AttackProjectile".to_string(),
+            has_damage: true,
+        };
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, Vec::new(), &procs);
+        let build = build_with(&[]);
+        let sheet = gd_model::charsheet::Sheet::default();
+        let mut target = TargetProfile::default();
+        target.resists[damage::PHYS as usize] = 50.0;
+        target.armor = 400.0;
+        target.absorption = 100.0;
+
+        let actual = proc_per_trigger(&ev, &build, &target, &vec![0.0; vocab.len()], &sheet, &proc);
+        let expected = 100.0 * damage::crit_mult(sheet.oa, target.da, sheet.crit_damage_pct) as f64;
+        assert!(
+            (actual - expected).abs() < 1e-3,
+            "proc dealt {actual} instead of {expected}"
+        );
     }
 
     /// On-crit procs use the bound skill's crit rate on the target: the

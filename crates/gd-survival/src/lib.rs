@@ -837,12 +837,13 @@ fn incoming_process(
         for t in 0..N_TYPES {
             let h = scenario.dps_by_type[t] / scenario.attack_rate.max(1e-9) * mult;
             let phys = t == damage::PHYS as usize;
+            let post_resist = h * d.resist_mult(t);
             let factor = if phys {
-                damage::armor_factor(d.armor, d.absorption / 100.0, h) as f64
+                damage::armor_factor_post_resist(d.armor, d.absorption / 100.0, post_resist) as f64
             } else {
                 1.0
             };
-            raw += h as f64 * d.resist_mult(t) as f64 * factor;
+            raw += post_resist as f64 * factor;
         }
         // Block (expected value per hit), then % absorb, then flat absorb.
         let blocked = (d.block_chance as f64 / 100.0).clamp(0.0, 1.0) * (d.block as f64).min(raw);
@@ -2330,6 +2331,26 @@ mod tests {
         blocking.block_chance = 100.0;
         let (_, _, _, incoming, _) = incoming_process(&scenario, &blocking, 0.0);
         assert!((incoming - 0.9 * (5_000.0 - 2_000.0) * crit_cond).abs() < 1.0);
+    }
+
+    #[test]
+    fn incoming_physical_armor_uses_the_post_resistance_hit() {
+        let mut scenario = burst_scenario();
+        scenario.dps_by_type[damage::PHYS as usize] = 1_000.0;
+        let mut defense = base_defense();
+        defense.resists[damage::PHYS as usize] = 50.0;
+        defense.armor = 400.0;
+        defense.absorption = 100.0;
+        let crit_cond = damage::crit_mult(1_000.0, 1_000.0, 0.0) / 0.9;
+
+        let (landed, mean, _, incoming, _) = incoming_process(&scenario, &defense, 0.0);
+
+        assert!((landed - 0.9).abs() < 1e-6);
+        assert!((mean - 100.0 * crit_cond).abs() < 1e-3, "mean {mean}");
+        assert!(
+            (incoming - landed * 100.0 * crit_cond).abs() < 1e-3,
+            "incoming {incoming}"
+        );
     }
 
     /// The normal-approximation z-values used by the burst percentiles.

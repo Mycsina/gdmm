@@ -5,6 +5,25 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-11 — WS-1b: physical resistance before armor (evaluation-semantics change)
+
+Physical damage now applies effective target resistance before armor at every
+outgoing evaluator path (ordinary main skill, weapon-pool attack mix, pets,
+damage ledger, and rotation procs) and at the survival model's incoming-hit
+mixtures. The armor helper is named `armor_factor_post_resist` and requires a
+post-resistance physical hit, making the call contract explicit. The damage
+ledger attribution now reports the post-resistance hit before its armor factor.
+
+This removes an optimistic physical-damage bias whenever resistance and armor
+are both nonzero. The adversarial fixture is 1,000 pre-resistance physical
+damage, 50% resistance, 400 armor, and 100% absorption: 500 reaches armor,
+which absorbs 400, leaving 100 (the old order left 300). Structural legality
+is unchanged, but DPS, survival scores, survival-floor feasibility, rankings,
+and real-data optima can change. The known-optimum synthetic library uses
+zero-resistance, zero-armor targets, so its optimum values remain unchanged
+after regeneration; its evaluator fingerprint is advanced to identify the
+corrected semantics.
+
 ## 2026-08-06 — M21a (Track A): capture-ingestion tooling — compare-capture, capture-rolls, mechanics matrix (no evaluation semantics changed)
 
 **Tooling shipped** (all fail-closed, no values ever inferred):

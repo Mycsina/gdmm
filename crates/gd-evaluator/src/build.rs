@@ -1877,12 +1877,13 @@ impl<'a> Evaluator<'a> {
                     rr.reduced[t],
                     rr.flat[t],
                 );
-                let mut d = pre[t] * (1.0 - resist);
+                let post_resist = pre[t] * (1.0 - resist);
+                let mut d = post_resist;
                 if t as u8 == damage::PHYS {
-                    d *= damage::armor_factor(
+                    d *= damage::armor_factor_post_resist(
                         context.target.armor,
                         context.target.absorption / 100.0,
-                        pre[t],
+                        post_resist,
                     );
                 }
                 final_per_type[t] = d;
@@ -1904,12 +1905,13 @@ impl<'a> Evaluator<'a> {
                         rr.reduced[t],
                         rr.flat[t],
                     );
-                    let mut d = pre[t] * (1.0 - resist) * row.weight;
+                    let post_resist = pre[t] * (1.0 - resist);
+                    let mut d = post_resist * row.weight;
                     if t as u8 == damage::PHYS {
-                        d *= damage::armor_factor(
+                        d *= damage::armor_factor_post_resist(
                             context.target.armor,
                             context.target.absorption / 100.0,
-                            pre[t],
+                            post_resist,
                         );
                     }
                     final_per_type[t] += d;
@@ -3244,9 +3246,14 @@ impl<'a> Evaluator<'a> {
                         rr.flat[t],
                     );
                     let direct = flat[t] * (1.0 + (pct[t] + global).max(0.0) / 100.0);
-                    let mut d = direct * (1.0 - resist);
+                    let post_resist = direct * (1.0 - resist);
+                    let mut d = post_resist;
                     if t as u8 == damage::PHYS {
-                        d *= damage::armor_factor(target.armor, target.absorption / 100.0, direct);
+                        d *= damage::armor_factor_post_resist(
+                            target.armor,
+                            target.absorption / 100.0,
+                            post_resist,
+                        );
                     }
                     hit[t] = d;
                     if r.dot_min[t] != u16::MAX || r.dot_max[t] != u16::MAX {
@@ -6351,6 +6358,40 @@ mod tests {
     }
 
     #[test]
+    fn physical_armor_uses_the_post_resistance_hit_in_main_and_attack_mix_paths() {
+        for type_name in ["Skill_AttackProjectile", "Skill_WeaponPool_Default"] {
+            let mut vocab = StatVocab::new();
+            let phys_min = vocab.intern("offensivePhysicalMin");
+            let sets = HashMap::new();
+            let path = "skills/physical_main.dbr";
+            let main = skill_with(path, type_name, vec![(phys_min, 1_000.0)]);
+            let trees = [ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![main],
+            }];
+            let items = empty_items();
+            let ev = evaluator(&trees, &vocab, &sets, &items);
+            let mut build = Build::default();
+            build.skills.points.insert(path.to_string(), 1);
+            let mut target = TargetProfile::default();
+            target.resists[damage::PHYS as usize] = 50.0;
+            target.armor = 400.0;
+            target.absorption = 100.0;
+            let cfg = CharConfig::from_allocations(100, [0; 3], [0, 0]);
+
+            let result = ev.evaluate_target(&build, Some(path), &target, &cfg);
+
+            assert!(
+                (result.dmg_breakdown[damage::PHYS as usize] - 100.0).abs() < 1e-3,
+                "{type_name} dealt {} physical instead of 100",
+                result.dmg_breakdown[damage::PHYS as usize]
+            );
+        }
+    }
+
+    #[test]
     fn dot_sources_stack_independently_with_their_own_durations() {
         let mut vocab = StatVocab::new();
         let dot_min = vocab.intern("offensiveSlowBleedingMin");
@@ -6544,11 +6585,11 @@ mod tests {
             "Skill_AttackProjectile",
             vec![(fire_min, 100.0)],
         );
-        // A pet-scaling pet: attack 100 physical, innate 0.
+        // A pet-scaling pet: attack 1,000 physical, innate 0.
         let mut pet_attack = skill_with(
             "skills/pet_attack.dbr",
             "Skill_AttackWeapon",
-            vec![(phys_min, 100.0)],
+            vec![(phys_min, 1_000.0)],
         );
         pet_attack.max_level = 1;
         pet_attack.ultimate = 1;
@@ -6596,7 +6637,10 @@ mod tests {
             .gear
             .items
             .insert(Slot::Amulet, "pet-gear".to_string());
-        let target = TargetProfile::from_resists(&[0.0; N_TYPES]);
+        let mut target = TargetProfile::default();
+        target.resists[damage::PHYS as usize] = 50.0;
+        target.armor = 400.0;
+        target.absorption = 100.0;
         let cfg = CharConfig::from_allocations(100, [0; 3], [0, 0]);
         let res = ev.evaluate_target(&build, Some(player_path), &target, &cfg);
 
@@ -6608,8 +6652,8 @@ mod tests {
             "player fire got {player_fire}"
         );
 
-        // The pet takes its +100% fire from the pet bonus only: its physical
-        // attack is unchanged by both % fire bonuses.
+        // The pet takes its +100% fire from the pet bonus only. Its 1,000
+        // physical hit becomes 500 after resistance, then armor absorbs 400.
         assert_eq!(res.pets.len(), 1);
         let pet = &res.pets[0];
         assert!(
