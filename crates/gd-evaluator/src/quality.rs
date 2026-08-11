@@ -618,6 +618,7 @@ mod tests {
             metrics: ButtonMetrics::default(),
             clear: Default::default(),
             rotation: None,
+            leech: Default::default(),
         }
     }
 

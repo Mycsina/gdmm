@@ -18,6 +18,7 @@ records game values in a capture manifest.
 | flat modifier pool (item skill modifiers) — item-granted flat damage local to the skill | `offensiveFireMin` ✓ (712 records) | `item_skill_modifiers_are_local_and_cover_all_gear_sources` | `grenado.json` | `+flatmod` — pending capture |
 | global flat damage — flat damage from gear, affixes, components, augments, devotions | `offensiveLightningMin` ✓ (477 records) | `roll_modes_scale_affix_stats_into_the_jitter_range` | `grenado.json` | `equipped` — pending capture |
 | weapon damage pool — weaponDamagePct x the weapon's flat, two-hand factor, weapon APS | `weaponDamagePct` ✓ (982 records)<br>`2hWeaponDamageFactor` — not in data<br>`characterBaseAttackSpeed` ✓ (2454 records) | `displayed_speed_factor_handles_unarmed_single_and_dual_ranged` | `dar.json`, `wps.json` | `equipped` — pending capture |
+| source-aware life leech — target-mitigated direct damage only; skill-local ADCTH applies to its skill, global ADCTH is WD-gated and capped at 100% WD, while DoT and pets return zero | `offensiveLifeLeechMin` ✓ (514 records)<br>`offensiveLifeLeechMax` ✓ (1 records)<br>`offensiveLifeLeechChance` ✓ (3 records) | `source_aware_leech_separates_dot_local_and_global_weapon_rules`<br>`weapon_pool_rows_keep_their_own_local_leech_source`<br>`item_granted_skills_are_named_unknown_zero_leech_sources`<br>`single_skill_rotation_and_static_evaluation_share_the_leech_contract` | `dar.json`, `wps.json` | — (no capture state arbitrates this directly) |
 | % damage pool per type — offensive{Type}Modifier folded from every source | `offensiveLightningModifier` ✓ (1456 records) | `item_modifier_percent_stats_are_not_double_counted_in_the_terms`<br>`skill_pool_terms_add_the_tree_percent_modifiers` | `grenado.json` | `+lightning` — pending capture |
 | elemental % pool — offensiveElementalModifier splits into fire/cold/lightning | `offensiveElementalModifier` ✓ (1038 records) | `flat_elemental_splits_into_three_types` | — | `+lightning` — pending capture |
 | total-damage multiplier — offensiveDamageMultModifier + offensiveTotalDamageModifier | `offensiveDamageMultModifier` ✓ (132 records)<br>`offensiveTotalDamageModifier` ✓ (902 records) | `converted_damage_gets_only_the_new_types_percentage_bonuses` | — | `+alldmg` — pending capture |
@@ -59,4 +60,4 @@ records game values in a capture manifest.
 - **archetype fixture (M5)**: the fixture whose `mechanics` tags cover the mechanic.
 - **in-game capture**: the M21a protocol state that arbitrates the mechanic; every cell is `pending capture` until a manifest supplies game values.
 
-Mechanics: 38 rows; capture cells pending: 35 of 38.
+Mechanics: 39 rows; capture cells pending: 35 of 39.

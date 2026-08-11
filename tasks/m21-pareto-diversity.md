@@ -22,6 +22,15 @@ has not passed. At integration checkpoint `131bb7c`, the current test suites
 were green, but short live Grenado runs produced an empty archive. Do not use
 the implementation status as evidence that M21c is accepted.
 
+The 2026-08-11 D2/D7 repair makes scheduled reseeds persistent: accepted
+candidates update incumbent/best first, then an actual semantic reseed becomes
+the iteration's final incumbent. Target selection uses the exact recent suffix
+and only absent one-step oriented frontier cells. It ranks local density before
+distance to a typed hard-floor-compatible seed, excludes target cells that
+cannot meet those floors, and uses deterministic ties plus a one-hot direction
+bias on the selected axis. These corrections do not close the real-data
+acceptance block below.
+
 The 2026-08-11 Phase 0 diagnosis reproduced the empty archive with installed
 base + GDX1/GDX2/GDX3 data (data fingerprint
 `1e81a1e4ec18809dde00e90a06ba7b1852f9da34e60fac2b3615af60dfc4aaf1`):

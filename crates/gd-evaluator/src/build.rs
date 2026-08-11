@@ -21,6 +21,7 @@ use gd_model::charsheet::{self, CharConfig, Sheet};
 use gd_model::clear::{self as clear_model, ClearMeta, ClearScore};
 use gd_model::damage::{self, N_TYPES, TargetProfile};
 use gd_model::items::{self, Item, ItemDb, ItemSkillModifier, SLOTS, Slot};
+use gd_model::leech::{LeechApplication, LeechDamageKind, LeechReport};
 use gd_model::skills::{ClassTree, Skill};
 use gd_model::vocab::{SparseStat, StatVocab};
 
@@ -76,6 +77,9 @@ pub struct StatRefs {
     pub cast_speed: u16,
     pub weapon_damage_pct: u16,
     pub weapon_damage_mult: u16,
+    pub life_leech_min: u16,
+    pub life_leech_max: u16,
+    pub life_leech_chance: u16,
     pub two_h_factor: u16,
     pub cooldown: u16,
     pub cooldown_reduction: u16,
@@ -324,6 +328,9 @@ impl<'a> Evaluator<'a> {
             cast_speed: i("characterSpellCastSpeedModifier"),
             weapon_damage_pct: i("weaponDamagePct"),
             weapon_damage_mult: i("weaponDamageMultiplier"),
+            life_leech_min: i("offensiveLifeLeechMin"),
+            life_leech_max: i("offensiveLifeLeechMax"),
+            life_leech_chance: i("offensiveLifeLeechChance"),
             two_h_factor: i("2hWeaponDamageFactor"),
             cooldown: i("skillCooldownTime"),
             cooldown_reduction: i("skillCooldownReduction"),
@@ -513,6 +520,321 @@ impl<'a> Evaluator<'a> {
             .saturating_sub(1)
             .min(skill.level_stats.len() - 1);
         &skill.level_stats[lvl]
+    }
+
+    pub fn leech_rate_from_stats(&self, stats: &[SparseStat], jitter: f32) -> (f32, f32) {
+        let sum = |idx: u16| {
+            if idx == u16::MAX {
+                return 0.0;
+            }
+            stats
+                .iter()
+                .filter(|(i, _)| *i == idx)
+                .map(|(_, v)| self.roll_mode.apply(*v, jitter, None))
+                .sum::<f32>()
+        };
+        let min = sum(self.refs.life_leech_min);
+        let max = sum(self.refs.life_leech_max);
+        let pct = if min != 0.0 && max != 0.0 {
+            0.5 * (min + max)
+        } else {
+            min + max
+        };
+        let chance = sum(self.refs.life_leech_chance);
+        (pct.max(0.0), if chance > 0.0 { chance } else { 100.0 })
+    }
+
+    fn push_leech_source(
+        &self,
+        sources: &mut Vec<LeechRateSource>,
+        source: String,
+        stats: &[SparseStat],
+    ) {
+        let (pct, chance_pct) = self.leech_rate_from_stats(stats, 0.0);
+        if pct > 0.0 {
+            sources.push(LeechRateSource {
+                source,
+                pct,
+                chance_pct,
+            });
+        }
+    }
+
+    /// Effective global equipment/passive ADCTH percent. Production records
+    /// author fixed values in `offensiveLifeLeechMin`; `Max` is absent (the
+    /// only nonzero Max in the installed FoA data is a sandbox test record).
+    /// Chance-gated sources retain their source pairing: their authored rate
+    /// is removed from the folded aggregate and re-added as its expectation.
+    pub fn global_life_leech_pct(&self, base: &[f32], build: &Build) -> f32 {
+        let at = |idx: u16| {
+            if idx == u16::MAX {
+                0.0
+            } else {
+                base[idx as usize]
+            }
+        };
+        let min = at(self.refs.life_leech_min);
+        let max = at(self.refs.life_leech_max);
+        let mut effective = if min != 0.0 && max != 0.0 {
+            0.5 * (min + max)
+        } else {
+            min + max
+        };
+        if at(self.refs.life_leech_chance) <= 0.0 {
+            return effective.max(0.0);
+        }
+
+        let mut correct = |stats: &[SparseStat], jitter: f32| {
+            let (pct, chance) = self.leech_rate_from_stats(stats, jitter);
+            if pct > 0.0 && chance < 100.0 {
+                effective += pct * (chance / 100.0 - 1.0);
+            }
+        };
+        for slot in SLOTS {
+            let Some(path) = build.gear.items.get(slot) else {
+                continue;
+            };
+            if let Some(item) = self
+                .items
+                .by_path
+                .get(path)
+                .and_then(|&id| self.items.items.get(id as usize))
+            {
+                correct(&item.stats, item.jitter);
+            }
+            for affix_map in [&build.gear.prefix, &build.gear.suffix] {
+                if let Some(path) = affix_map.get(slot)
+                    && let Some(affix) = self.find_affix(path)
+                {
+                    correct(&affix.stats, affix.jitter);
+                }
+            }
+            if let Some(path) = build.gear.augment.get(slot)
+                && let Some(augment) = self.find_augment(path)
+            {
+                correct(&augment.stats, 0.0);
+            }
+            if let Some(path) = build.gear.component.get(slot)
+                && let Some(component) = self.find_component(path)
+            {
+                correct(&component.stats, 0.0);
+            }
+        }
+        if let Some(path) = build.gear.relic_bonus.as_deref()
+            && let Some(bonus) = self
+                .items
+                .relic_bonuses
+                .iter()
+                .find(|candidate| candidate.path == path)
+        {
+            correct(&bonus.stats, bonus.jitter);
+        }
+        for (set_path, count) in self.set_piece_counts(build) {
+            if let Some(stats) = self
+                .sets
+                .get(set_path)
+                .and_then(|set| set.stats.get((count as usize).saturating_sub(1)))
+            {
+                correct(stats, 0.0);
+            }
+        }
+        for (ci, class) in build.classes.iter().enumerate() {
+            let tree = self.tree(*class);
+            let mastery = build.mastery[ci];
+            if mastery > 0 {
+                let idx = (mastery as usize)
+                    .saturating_sub(1)
+                    .min(tree.mastery.level_stats.len() - 1);
+                correct(&tree.mastery.level_stats[idx], 0.0);
+            }
+            for skill in &tree.skills {
+                let Some(&pts) = build.skills.points.get(&skill.path) else {
+                    continue;
+                };
+                if pts == 0 || !Self::is_permanent_sheet_skill(skill) {
+                    continue;
+                }
+                let level = (pts + self.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
+                correct(self.skill_at(skill, level), 0.0);
+                for (field, target) in &skill.links {
+                    if field == "buffSkillName"
+                        && let Some(buff) = self.find_skill(target)
+                    {
+                        let buff_level =
+                            (level + self.gear_skill_bonus(build, target)).min(buff.ultimate);
+                        correct(self.skill_at(buff, buff_level), 0.0);
+                    }
+                }
+            }
+        }
+        let stars: Vec<&String> = if build.devotions.stars.is_empty() {
+            build
+                .devotions
+                .constellations
+                .iter()
+                .filter_map(|c| self.constellations.get(c))
+                .flatten()
+                .collect()
+        } else {
+            build.devotions.stars.iter().collect()
+        };
+        for star in stars {
+            if !star.ends_with("_skill.dbr")
+                && let Some(stats) = self.star_stats.get(star)
+            {
+                correct(stats, 0.0);
+            }
+        }
+        effective.max(0.0)
+    }
+
+    /// The single target-specific ADCTH contract used by static skills,
+    /// WPS rows, rotation skills, and modeled devotion procs. `direct_dps`
+    /// must already include the target's resistance, armor, OA, and crit
+    /// effects. Global ADCTH is applied through the authored WD effect scale;
+    /// local ADCTH applies to the full eligible direct-damage rate.
+    #[allow(clippy::too_many_arguments)]
+    pub fn leech_report_for_direct(
+        &self,
+        base: &[f32],
+        build: &Build,
+        damage_source: &str,
+        damage_kind: LeechDamageKind,
+        direct_dps: f32,
+        weapon_effect_scale: f32,
+        local_sources: &[LeechRateSource],
+    ) -> LeechReport {
+        let mut report = LeechReport::for_direct_source(direct_dps);
+        for source in local_sources {
+            report.add_rate(
+                damage_source,
+                &source.source,
+                damage_kind,
+                LeechApplication::SkillLocal,
+                direct_dps,
+                1.0,
+                source.pct,
+                source.chance_pct,
+            );
+        }
+        let global_pct = self.global_life_leech_pct(base, build);
+        if global_pct > 0.0 && weapon_effect_scale > 0.0 {
+            report.add_rate(
+                damage_source,
+                "global equipment/passives",
+                damage_kind,
+                LeechApplication::GlobalWeaponDamage,
+                direct_dps,
+                weapon_effect_scale,
+                global_pct,
+                100.0,
+            );
+        }
+        report
+    }
+
+    /// Full static evaluation does not schedule devotion proc triggers.
+    /// Retain those allocated damage sources as explicit zero-healing terms
+    /// in user-facing reports; the allocator's hot path omits zero-only
+    /// reporting terms but uses the identical positive-healing contract.
+    pub(crate) fn add_static_proc_leech_exclusions(&self, build: &Build, report: &mut LeechReport) {
+        let allocated_stars: Vec<&String> = if build.devotions.stars.is_empty() {
+            build
+                .devotions
+                .constellations
+                .iter()
+                .filter_map(|c| self.constellations.get(c))
+                .flatten()
+                .collect()
+        } else {
+            build.devotions.stars.iter().collect()
+        };
+        for star in allocated_stars {
+            if self.procs.get(star).is_some_and(|proc| proc.has_damage) {
+                report.add_exclusion(
+                    star,
+                    LeechDamageKind::Unknown,
+                    0.0,
+                    "static evaluation does not schedule devotion proc triggers; use rotation evaluation",
+                );
+            }
+        }
+    }
+
+    /// Item-granted skills are retained as record links by the item model,
+    /// but their trigger and damage streams are not scheduled yet. Report
+    /// them explicitly and credit zero player healing instead of treating an
+    /// unknown item proc as part of aggregate DPS.
+    pub fn add_unmodeled_item_skill_leech_exclusions(
+        &self,
+        build: &Build,
+        report: &mut LeechReport,
+    ) {
+        let mut granted = std::collections::BTreeSet::new();
+        let mut collect = |item: &Item| {
+            granted.extend(
+                item.links
+                    .iter()
+                    .filter(|(field, _)| field.starts_with("itemSkillName"))
+                    .map(|(_, path)| path.clone()),
+            );
+        };
+        for slot in SLOTS {
+            let Some(path) = build.gear.items.get(slot) else {
+                continue;
+            };
+            if let Some(item) = self
+                .items
+                .by_path
+                .get(path)
+                .and_then(|&id| self.items.items.get(id as usize))
+            {
+                collect(item);
+            }
+            for affix_map in [&build.gear.prefix, &build.gear.suffix] {
+                if let Some(path) = affix_map.get(slot)
+                    && let Some(item) = self.find_affix(path)
+                {
+                    collect(item);
+                }
+            }
+            if let Some(path) = build.gear.augment.get(slot)
+                && let Some(item) = self.find_augment(path)
+            {
+                collect(item);
+            }
+            if let Some(path) = build.gear.component.get(slot)
+                && let Some(item) = self.find_component(path)
+            {
+                collect(item);
+            }
+        }
+        if let Some(path) = build.gear.relic_bonus.as_deref()
+            && let Some(item) = self
+                .items
+                .relic_bonuses
+                .iter()
+                .find(|item| item.path == path)
+        {
+            collect(item);
+        }
+        for (set_path, count) in self.set_piece_counts(build) {
+            if let Some(skills) = self
+                .sets
+                .get(set_path)
+                .and_then(|set| set.granted_skills.get((count as usize).saturating_sub(1)))
+            {
+                granted.extend(skills.iter().cloned());
+            }
+        }
+        for path in granted {
+            report.add_exclusion(
+                path,
+                LeechDamageKind::Unknown,
+                0.0,
+                "item-granted skill trigger and damage are not modeled; no player ADCTH credited",
+            );
+        }
     }
 
     /// Energy reserved by allocated toggles: the sum of each allocated
@@ -1475,6 +1797,7 @@ impl<'a> Evaluator<'a> {
         let mut cast_time = 0.0;
         let mut reset_chain_casts = 0.0;
         let mut main_skill_clear = ClearScore::default();
+        let mut leech = LeechReport::default();
         let mut main_button: Option<(&Skill, f32)> = None;
         if let Some(skill_path) = build.main_skill.as_deref().or_else(|| {
             build
@@ -1513,6 +1836,7 @@ impl<'a> Evaluator<'a> {
             cast_time = result.cast_time;
             reset_chain_casts = result.reset_chain_casts;
             main_skill_clear = result.clear;
+            leech = result.leech;
             main_button = Some((skill, result.rate));
         }
         let resists_ok = charsheet::CONSTRAINT_RESISTS
@@ -1524,6 +1848,14 @@ impl<'a> Evaluator<'a> {
         } else {
             Vec::new()
         };
+        for pet in &pets {
+            leech.add_exclusion(
+                &pet.path,
+                LeechDamageKind::Pet,
+                pet.dps,
+                "pet damage heals the pet, not the player",
+            );
+        }
 
         let mut sheet = sheet;
         self.apply_attack_speed_display(&mut sheet, build);
@@ -1553,6 +1885,7 @@ impl<'a> Evaluator<'a> {
             resists_ok,
             clear: main_skill_clear,
             rotation: None,
+            leech,
         }
     }
 
@@ -1697,6 +2030,7 @@ impl<'a> Evaluator<'a> {
                 let mut cast_time = 0.0;
                 let mut reset_chain_casts = 0.0;
                 let mut main_skill_clear = ClearScore::default();
+                let mut leech = LeechReport::default();
                 if let Some(skill) = skill {
                     let context = DpsContext {
                         target,
@@ -1725,6 +2059,7 @@ impl<'a> Evaluator<'a> {
                     cast_time = result.cast_time;
                     reset_chain_casts = result.reset_chain_casts;
                     main_skill_clear = result.clear;
+                    leech = result.leech;
                 }
 
                 let pets = if self.has_allocated_pets(build) {
@@ -1733,6 +2068,16 @@ impl<'a> Evaluator<'a> {
                 } else {
                     Vec::new()
                 };
+                for pet in &pets {
+                    leech.add_exclusion(
+                        &pet.path,
+                        LeechDamageKind::Pet,
+                        pet.dps,
+                        "pet damage heals the pet, not the player",
+                    );
+                }
+                self.add_static_proc_leech_exclusions(build, &mut leech);
+                self.add_unmodeled_item_skill_leech_exclusions(build, &mut leech);
                 BuildResult {
                     sheet: sheet.clone(),
                     dps,
@@ -1762,6 +2107,7 @@ impl<'a> Evaluator<'a> {
                     resists_ok,
                     clear: main_skill_clear,
                     rotation: None,
+                    leech,
                 }
             })
             .collect()
@@ -1810,6 +2156,7 @@ impl<'a> Evaluator<'a> {
         context: DpsContext<'_>,
         skill_scratch: &mut Vec<f32>,
     ) -> MainSkillDps {
+        let folded_base = base;
         let inputs = self.collect_skill_inputs(base, build, skill, combat_stats, skill_scratch);
         let level = inputs.level;
         let main_skill_stats = inputs.main_skill_stats;
@@ -1859,6 +2206,7 @@ impl<'a> Evaluator<'a> {
 
         let mut final_per_type = [0.0; N_TYPES];
         let mut per_hit = [0.0; N_TYPES];
+        let mut attack_mix_direct = Vec::with_capacity(attack_mix.len());
         let rata_pct = self.rata_pct(stats);
         if attack_mix.is_empty() {
             // The ordinary single-skill path: the main skill's hit is every
@@ -1898,6 +2246,7 @@ impl<'a> Evaluator<'a> {
                         pre[t] += retal[t] * row.rata_pct / 100.0;
                     }
                 }
+                let mut row_direct = 0.0f32;
                 for t in 0..N_TYPES {
                     let resist = damage::effective_resist(
                         context.target.resists[t],
@@ -1916,7 +2265,9 @@ impl<'a> Evaluator<'a> {
                     }
                     final_per_type[t] += d;
                     per_hit[t] += pre[t] * row.weight;
+                    row_direct += d;
                 }
+                attack_mix_direct.push(row_direct);
             }
         }
         let rate_terms = self.compute_rate(
@@ -1945,6 +2296,42 @@ impl<'a> Evaluator<'a> {
         // Outgoing crit roll: character OA against the target's DA, never the
         // character's own DA.
         let crit_mult = damage::crit_mult(sheet.oa, context.target.da, sheet.crit_damage_pct);
+        let direct_dps = total * crit_mult * rate;
+        let mut leech = if attack_mix.is_empty() {
+            self.leech_report_for_direct(
+                folded_base,
+                build,
+                &skill.path,
+                LeechDamageKind::Skill,
+                direct_dps,
+                hit_result.weapon_effect_scale,
+                &inputs.leech_sources,
+            )
+        } else {
+            let mut report = LeechReport::default();
+            for (row, post_target) in attack_mix.iter().zip(&attack_mix_direct) {
+                let row_dps = post_target * crit_mult * rate;
+                let row_report = self.leech_report_for_direct(
+                    folded_base,
+                    build,
+                    &row.path,
+                    LeechDamageKind::WeaponPoolSkill,
+                    row_dps,
+                    row.weapon_effect_scale,
+                    &row.leech_sources,
+                );
+                report.merge(row_report);
+            }
+            report
+        };
+        if dot_total > 0.0 {
+            leech.add_exclusion(
+                &skill.path,
+                LeechDamageKind::DamageOverTime,
+                dot_total * crit_mult,
+                "damage over time cannot trigger ADCTH",
+            );
+        }
         let raw_energy_cost = stats
             .iter()
             .filter(|(i, _)| *i == r.mana_cost)
@@ -2008,7 +2395,7 @@ impl<'a> Evaluator<'a> {
             &clear_model::Pack::from_target(context.target),
         );
         MainSkillDps {
-            dps: total * crit_mult * rate + dot_total * crit_mult,
+            dps: direct_dps + dot_total * crit_mult,
             dmg_breakdown: final_per_type,
             dot_breakdown: dot_per_type,
             dot_dps: dot_total,
@@ -2031,6 +2418,7 @@ impl<'a> Evaluator<'a> {
             cast_time,
             reset_chain_casts,
             clear,
+            leech,
         }
     }
 
@@ -2321,6 +2709,7 @@ impl<'a> Evaluator<'a> {
             .map(|&id| self.items.items[id as usize].two_hand)
             .unwrap_or(false);
         let wpct_factor = wpct / 100.0 * if is_two_hand { wd_factor } else { 1.0 };
+        let weapon_effect_scale = (wpct / 100.0).clamp(0.0, 1.0);
 
         // Armor piercing: converts that share of the weapon-damage pool's
         // physical damage to pierce (weapon damage at weaponDamagePct% plus
@@ -2483,6 +2872,7 @@ impl<'a> Evaluator<'a> {
             global_flat,
             weapon,
             wpct_factor,
+            weapon_effect_scale,
             pct,
             global_pct,
             terms,
@@ -3005,6 +3395,8 @@ impl<'a> Evaluator<'a> {
                 weight: *chance / 100.0,
                 hit: hr.hit,
                 rata_pct: self.rata_pct(&inputs.stats),
+                weapon_effect_scale: hr.weapon_effect_scale,
+                leech_sources: inputs.leech_sources,
             });
         }
         let wps_total: f32 = effective.iter().sum();
@@ -3040,6 +3432,8 @@ impl<'a> Evaluator<'a> {
                 weight: basic_chance,
                 hit: basic_hit.hit,
                 rata_pct: self.rata_pct(&basic_inputs.stats),
+                weapon_effect_scale: basic_hit.weapon_effect_scale,
+                leech_sources: basic_inputs.leech_sources,
             });
         }
         // Charged-finale mains: the finale hits every chargeLevel + 1
@@ -3056,6 +3450,8 @@ impl<'a> Evaluator<'a> {
                 weight: 1.0 / cycle,
                 hit: hr.hit,
                 rata_pct: self.rata_pct(&inputs.stats),
+                weapon_effect_scale: hr.weapon_effect_scale,
+                leech_sources: inputs.leech_sources,
             });
         }
         rows
@@ -3415,6 +3811,8 @@ impl<'a> Evaluator<'a> {
         // Form): their flat/%-fields apply to this skill's damage only.
         let main_skill_stats: &'b [SparseStat] = self.skill_at(skill, level);
         let mut stats: Vec<SparseStat> = main_skill_stats.to_vec();
+        let mut leech_sources = Vec::new();
+        self.push_leech_source(&mut leech_sources, skill.path.clone(), main_skill_stats);
         let mut dot_sources: Vec<(String, Vec<SparseStat>)> =
             vec![(skill.path.clone(), main_skill_stats.to_vec())];
         let mut skill_conversions: Vec<(u8, u8, f32)> = skill.conversions.clone();
@@ -3432,6 +3830,7 @@ impl<'a> Evaluator<'a> {
                 stats.extend_from_slice(self.skill_at(m, level));
                 skill_conversions.extend(m.conversions.iter().copied());
                 dot_sources.push((m.path.clone(), self.skill_at(m, level).to_vec()));
+                self.push_leech_source(&mut leech_sources, m.path.clone(), self.skill_at(m, level));
             }
         }
         // Shapeshift form: when the main skill is the granted attack of an
@@ -3464,6 +3863,11 @@ impl<'a> Evaluator<'a> {
                 stats.extend_from_slice(self.skill_at(m, mlevel));
                 skill_conversions.extend(m.conversions.iter().copied());
                 dot_sources.push((m.path.clone(), self.skill_at(m, mlevel).to_vec()));
+                self.push_leech_source(
+                    &mut leech_sources,
+                    m.path.clone(),
+                    self.skill_at(m, mlevel),
+                );
             }
         }
         // Skill-side pool terms — the game's pool formula (decompiled
@@ -3594,6 +3998,11 @@ impl<'a> Evaluator<'a> {
             stats.extend_from_slice(&modifier.stats);
             skill_conversions.extend(modifier.conversions.iter().copied());
             dot_sources.push((modifier.modifier_skill.clone(), modifier.stats.clone()));
+            self.push_leech_source(
+                &mut leech_sources,
+                modifier.modifier_skill.clone(),
+                &modifier.stats,
+            );
         }
         SkillInputs {
             level,
@@ -3602,6 +4011,7 @@ impl<'a> Evaluator<'a> {
             terms,
             skill_conversions,
             item_modifiers,
+            leech_sources,
             dot_sources,
             itemmod_flat_min,
             itemmod_flat_max,
@@ -3688,6 +4098,9 @@ pub struct SkillInputs<'a> {
     pub terms: [f32; N_TYPES],
     pub skill_conversions: Vec<(u8, u8, f32)>,
     pub item_modifiers: Vec<&'a ItemSkillModifier>,
+    /// Skill-local ADCTH sources, retained separately so targeted item
+    /// modifiers and skill-tree nodes remain attributable.
+    pub leech_sources: Vec<LeechRateSource>,
     /// Per-source DoT terms: (source record path, level stats) for the main
     /// skill, each allocated tree modifier, and each item skill modifier.
     /// DoTs from different sources stack independently (official rule).
@@ -3704,6 +4117,13 @@ pub struct SkillInputs<'a> {
     pub flat_single: [f32; N_TYPES],
 }
 
+#[derive(Debug, Clone)]
+pub struct LeechRateSource {
+    pub source: String,
+    pub pct: f32,
+    pub chance_pct: f32,
+}
+
 /// Type-indexed pools and the derived pre-resist hit of the damage
 /// pipeline, shared between the DPS hot path and the damage ledger.
 #[derive(Debug, Clone)]
@@ -3718,6 +4138,9 @@ pub struct HitResult {
     pub weapon: [f32; N_TYPES],
     /// weaponDamagePct scaled by the two-hand factor.
     pub wpct_factor: f32,
+    /// Weapon-damage effect scale for global ADCTH. This uses the authored
+    /// WD%, not the two-hand damage factor, and caps effects at 100% WD.
+    pub weapon_effect_scale: f32,
     /// Per-type character-side % damage bonuses (before skill-side terms).
     pub pct: [f32; N_TYPES],
     /// Global % damage (offensiveDamageMultModifier +
@@ -3785,6 +4208,10 @@ pub struct AttackMixRow {
     pub hit: [f32; N_TYPES],
     /// The row's own RATA percent (`retaliationDamagePct`).
     pub rata_pct: f32,
+    /// WD effect scale used by global ADCTH (authored WD%, capped at 100%).
+    pub weapon_effect_scale: f32,
+    /// ADCTH authored on this WPS/default-attack-replacer row.
+    pub leech_sources: Vec<LeechRateSource>,
 }
 
 /// An allocated on-hit retaliation attack: fires at the attacker with
@@ -3885,6 +4312,9 @@ pub struct MainSkillDps {
     /// M15 clear score against the evaluated target's pack (score 0 on
     /// single-target profiles and for non-multi-target skills).
     pub clear: ClearScore,
+    /// Target-specific player healing from this skill's eligible direct
+    /// damage, with DoT retained as an explicit zero-healing term.
+    pub leech: LeechReport,
 }
 
 /// Isolated cooldown-reset rate model (expert review, M7):
@@ -3960,6 +4390,9 @@ pub struct BuildResult {
     /// M16 rotation report when the build was evaluated in rotation mode
     /// (`--rotation`); `None` in static mode.
     pub rotation: Option<gd_model::rotation_report::RotationReport>,
+    /// Target-specific source-aware ADCTH result. Survival and every search
+    /// path consume this value directly; they never derive healing from DPS.
+    pub leech: LeechReport,
 }
 
 impl BuildResult {
@@ -4095,6 +4528,42 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
             pet.dps,
             pet.pet_bonus_sources
         );
+    }
+    println!("== life leech ==");
+    println!(
+        "eligible direct {:.1} DPS  health returned {:.1}/s",
+        result.leech.direct_damage_per_second, result.leech.health_per_second
+    );
+    for term in &result.leech.terms {
+        if let Some(reason) = &term.reason {
+            println!(
+                "  {:?} {}: {:.1} DPS -> 0/s ({reason})",
+                term.damage_kind, term.damage_source, term.damage_per_second
+            );
+        } else if term.application == LeechApplication::SkillLocal {
+            println!(
+                "  {:?} {} via {}: {:.1} DPS x {:.1}% local ADCTH x {:.0}% chance = {:.1}/s",
+                term.damage_kind,
+                term.damage_source,
+                term.leech_source,
+                term.damage_per_second,
+                term.adcth_pct,
+                term.chance_pct,
+                term.health_per_second,
+            );
+        } else {
+            println!(
+                "  {:?} {} via {}: {:.1} DPS x {:.1}% global ADCTH x {:.0}% WD effect x {:.0}% chance = {:.1}/s",
+                term.damage_kind,
+                term.damage_source,
+                term.leech_source,
+                term.damage_per_second,
+                term.adcth_pct,
+                term.weapon_damage_scale * 100.0,
+                term.chance_pct,
+                term.health_per_second,
+            );
+        }
     }
     // Energy budget: toggles reserve part of the pool; the rotation can burn
     // the rest (burst) before regen refills it (recovery). The verdicts here
@@ -6399,6 +6868,52 @@ mod tests {
     }
 
     #[test]
+    fn weapon_pool_rows_keep_their_own_local_leech_source() {
+        let mut vocab = StatVocab::new();
+        let fire_min = vocab.intern("offensiveFireMin");
+        let chance = vocab.intern("skillChanceWeight");
+        let leech = vocab.intern("offensiveLifeLeechMin");
+        let main_path = "skills/default_attack.dbr";
+        let wps_path = "skills/wps_leech.dbr";
+        let main = skill_with(main_path, "Skill_WeaponPool_Default", Vec::new());
+        let wps = skill_with(
+            wps_path,
+            "Skill_WPAttack",
+            vec![(fire_min, 100.0), (chance, 100.0), (leech, 25.0)],
+        );
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main, wps],
+        }];
+        let sets = HashMap::new();
+        let items = empty_items();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            main_skill: Some(main_path.to_string()),
+            ..Build::default()
+        };
+        build.skills.points.insert(main_path.to_string(), 1);
+        build.skills.points.insert(wps_path.to_string(), 1);
+
+        let result = ev.evaluate_target(
+            &build,
+            Some(main_path),
+            &TargetProfile::default(),
+            &CharConfig::default(),
+        );
+        assert!(result.dps > 0.0);
+        assert!((result.leech.health_per_second - 0.25 * result.dps).abs() < 1e-4);
+        assert!(result.leech.terms.iter().any(|term| {
+            term.damage_source == wps_path
+                && term.leech_source == wps_path
+                && term.damage_kind == LeechDamageKind::WeaponPoolSkill
+                && term.application == LeechApplication::SkillLocal
+        }));
+    }
+
+    #[test]
     fn physical_armor_uses_the_post_resistance_hit_in_main_and_attack_mix_paths() {
         for type_name in ["Skill_AttackProjectile", "Skill_WeaponPool_Default"] {
             let mut vocab = StatVocab::new();
@@ -6716,6 +7231,11 @@ mod tests {
             pet_sum
         );
         assert!(res.dps_total() > res.dps, "pets must add to the total");
+        assert!(res.leech.terms.iter().any(|term| {
+            term.damage_kind == LeechDamageKind::Pet
+                && term.application == LeechApplication::Ineligible
+                && term.health_per_second == 0.0
+        }));
         // The player's sheet must not carry the pet bonus (no % fire on the
         // sheet from the pet record).
         let fire_pct_base = {
@@ -6753,5 +7273,169 @@ mod tests {
         assert_eq!(level, 1);
         assert!((base_on[life as usize] - base_off[life as usize] - 500.0).abs() < 1e-3);
         assert_eq!(ev.form_uptime(&build), 1.0);
+    }
+
+    fn leech_fixture(
+        weapon_damage_pct: f32,
+        direct: f32,
+        dot: f32,
+        local_adcth: f32,
+        global_adcth: f32,
+        target_resist: f32,
+    ) -> MainSkillDps {
+        let mut vocab = StatVocab::new();
+        let fire_min = vocab.intern("offensiveFireMin");
+        let fire_max = vocab.intern("offensiveFireMax");
+        let wd = vocab.intern("weaponDamagePct");
+        let leech = vocab.intern("offensiveLifeLeechMin");
+        let dot_min = vocab.intern("offensiveSlowFireMin");
+        let dot_max = vocab.intern("offensiveSlowFireMax");
+        let dot_duration = vocab.intern("offensiveSlowFireDurationMin");
+        let mut stats = Vec::new();
+        if direct > 0.0 {
+            stats.extend([(fire_min, direct), (fire_max, direct)]);
+        }
+        if weapon_damage_pct > 0.0 {
+            stats.push((wd, weapon_damage_pct));
+        }
+        if local_adcth > 0.0 {
+            stats.push((leech, local_adcth));
+        }
+        if dot > 0.0 {
+            stats.extend([(dot_min, dot), (dot_max, dot), (dot_duration, 1.0)]);
+        }
+        let path = "skills/leech.dbr";
+        let skill = skill_with(path, "Skill_AttackProjectile", stats);
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![skill],
+        }];
+        let sets = HashMap::new();
+        let items = empty_items();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.skills.points.insert(path.to_string(), 1);
+        build.main_skill = Some(path.to_string());
+        let mut base = vec![0.0; vocab.len()];
+        base[leech as usize] = global_adcth;
+        let mut target = TargetProfile::default();
+        target.resists[damage::FIRE as usize] = target_resist;
+        ev.main_skill_dps(
+            &base,
+            &Sheet::default(),
+            &build,
+            &trees[0].skills[0],
+            &[],
+            DpsContext {
+                target: &target,
+                include_set_bonuses: true,
+            },
+        )
+    }
+
+    #[test]
+    fn source_aware_leech_separates_dot_local_and_global_weapon_rules() {
+        let pure_weapon = leech_fixture(100.0, 100.0, 0.0, 0.0, 10.0, 0.0);
+        assert!((pure_weapon.leech.health_per_second - 0.10 * pure_weapon.dps).abs() < 1e-4);
+
+        let above_cap = leech_fixture(250.0, 100.0, 0.0, 0.0, 10.0, 0.0);
+        assert!((above_cap.leech.health_per_second - 0.10 * above_cap.dps).abs() < 1e-4);
+
+        let half_weapon = leech_fixture(50.0, 100.0, 0.0, 0.0, 10.0, 0.0);
+        assert!((half_weapon.leech.health_per_second - 0.05 * half_weapon.dps).abs() < 1e-4);
+
+        let local_only = leech_fixture(0.0, 100.0, 0.0, 20.0, 10.0, 0.0);
+        assert!((local_only.leech.health_per_second - 0.20 * local_only.dps).abs() < 1e-4);
+        assert_eq!(
+            local_only.leech.terms.len(),
+            1,
+            "0% WD excludes global ADCTH"
+        );
+
+        let dot_only = leech_fixture(0.0, 0.0, 1_000.0, 50.0, 50.0, 0.0);
+        assert!(dot_only.dot_dps > 0.0);
+        assert_eq!(dot_only.leech.health_per_second, 0.0);
+        assert!(dot_only.leech.terms.iter().any(|term| {
+            term.damage_kind == LeechDamageKind::DamageOverTime
+                && term.application == LeechApplication::Ineligible
+        }));
+    }
+
+    #[test]
+    fn leech_uses_the_same_target_mitigated_damage_as_dps() {
+        let result = leech_fixture(100.0, 1_000.0, 0.0, 0.0, 10.0, 50.0);
+        assert!(result.dps > 0.0);
+        assert!((result.leech.direct_damage_per_second - result.dps).abs() < 1e-4);
+        assert!((result.leech.health_per_second - result.dps * 0.10).abs() < 1e-4);
+    }
+
+    #[test]
+    fn chance_gated_global_leech_retains_its_source_pairing() {
+        let mut vocab = StatVocab::new();
+        let leech = vocab.intern("offensiveLifeLeechMin");
+        let chance = vocab.intern("offensiveLifeLeechChance");
+        let trees = [tree0()];
+        let sets = HashMap::new();
+        let mut items = empty_items();
+        let mut completion = item("chance-leech", Slot::Head, Vec::new());
+        completion.stats = vec![(leech, 33.0), (chance, 5.0)];
+        items.by_path.insert(completion.path.clone(), 0);
+        items.items.push(completion);
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build
+            .gear
+            .items
+            .insert(Slot::Head, "chance-leech".to_string());
+        let mut base = vec![0.0; vocab.len()];
+        ev.fold_gear(&mut base, &build);
+        assert!((ev.global_life_leech_pct(&base, &build) - 1.65).abs() < 1e-4);
+    }
+
+    #[test]
+    fn item_granted_skills_are_named_unknown_zero_leech_sources() {
+        let mut vocab = StatVocab::new();
+        let fire = vocab.intern("offensiveFireMin");
+        let path = "skills/main.dbr";
+        let main = skill_with(path, "Skill_AttackProjectile", vec![(fire, 100.0)]);
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main],
+        }];
+        let sets = HashMap::new();
+        let mut items = empty_items();
+        let mut helm = item("items/proc_helm.dbr", Slot::Head, Vec::new());
+        helm.links.push((
+            "itemSkillName".to_string(),
+            "skills/item_proc.dbr".to_string(),
+        ));
+        items.by_path.insert(helm.path.clone(), 0);
+        items.items.push(helm);
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            main_skill: Some(path.to_string()),
+            ..Build::default()
+        };
+        build.skills.points.insert(path.to_string(), 1);
+        build
+            .gear
+            .items
+            .insert(Slot::Head, "items/proc_helm.dbr".to_string());
+        let result = ev.evaluate_target(
+            &build,
+            Some(path),
+            &TargetProfile::default(),
+            &CharConfig::default(),
+        );
+        assert!(result.leech.terms.iter().any(|term| {
+            term.damage_source == "skills/item_proc.dbr"
+                && term.damage_kind == LeechDamageKind::Unknown
+                && term.application == LeechApplication::Ineligible
+                && term.health_per_second == 0.0
+        }));
     }
 }

@@ -4822,7 +4822,7 @@ fn run_ledger_experiments(
             item(
                 "experiment-leech",
                 Slot::Head,
-                vec![("offensiveLifeLeech", 10.0)],
+                vec![("offensiveLifeLeechMin", 10.0)],
             ),
             &mut b,
         );
@@ -4830,7 +4830,7 @@ fn run_ledger_experiments(
             "11. life-leech +10%".to_string(),
             b,
             vec![p],
-            vec!["offensiveLifeLeech".into()],
+            vec!["offensiveLifeLeechMin".into()],
         ));
     }
     // 12. two item modifiers on the same skill
@@ -6515,6 +6515,28 @@ const MECHANICS: &[MechanicRow] = &[
         tests: &["displayed_speed_factor_handles_unarmed_single_and_dual_ranged"],
         capture_state: Some("equipped"),
         tags: &["weapon-pool-distribution", "default-attack-replacer"],
+    },
+    MechanicRow {
+        mechanic: "source-aware life leech",
+        description: "target-mitigated direct damage only; skill-local ADCTH applies to its skill, global ADCTH is WD-gated and capped at 100% WD, while DoT and pets return zero",
+        fields: &[
+            "offensiveLifeLeechMin",
+            "offensiveLifeLeechMax",
+            "offensiveLifeLeechChance",
+        ],
+        tests: &[
+            "source_aware_leech_separates_dot_local_and_global_weapon_rules",
+            "weapon_pool_rows_keep_their_own_local_leech_source",
+            "item_granted_skills_are_named_unknown_zero_leech_sources",
+            "single_skill_rotation_and_static_evaluation_share_the_leech_contract",
+        ],
+        capture_state: None,
+        tags: &[
+            "weapon-pool-distribution",
+            "default-attack-replacer",
+            "dot",
+            "pet",
+        ],
     },
     MechanicRow {
         mechanic: "% damage pool per type",

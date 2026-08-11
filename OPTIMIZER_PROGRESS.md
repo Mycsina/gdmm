@@ -34,6 +34,65 @@ archive membership rules, and search coverage are unchanged on successful
 runs. A run that cannot persist a due checkpoint now stops instead of silently
 continuing.
 
+## 2026-08-11 — M21-D D2+D7a+D7b: target-frontier reseed repair
+
+An accepted ALNS candidate now updates the incumbent and chain best before a
+scheduled target-cell repair. A successful archive reseed is therefore the
+iteration's final incumbent transition and cannot be overwritten by the
+candidate it followed. The reseed counter increments only when the searchable
+build semantics actually change; deterministic tests pin the final incumbent
+and best with canonical build hashes.
+
+Automatic target repair now uses exactly the last `recent_window` accepted
+cells (`0` selects no target). It considers only absent, nondominated frontier
+neighbors reached by adding one on one sign-folded epsilon-grid axis; it does
+not enumerate multi-axis combinations. Candidates rank by low local density,
+then Manhattan distance to the nearest viable archive seed, then deterministic
+user-weight, cell, axis, and hash tie breaks. Positive user weights select
+eligible oriented axes. The selected step becomes a one-hot direction bias;
+on buttons, APM, and farm, an oriented `+1` means one raw epsilon lower.
+
+The target request carries typed archive-visible hard floors: minimum survival
+and clear, and maximum buttons, APM, and farm cost. Shared base constraints are
+already required for insertion; incompatible target cells and seeds are
+excluded, and the chain rechecks the complete constraint report before
+installing a seed. Feasible-set and evaluator semantics are unchanged. Search
+coverage changes because scheduled repairs now persist and steer only toward
+absent, compatible one-step frontier cells.
+
+## 2026-08-11 — WS-1d: source-aware life leech (evaluation and survival-ranking semantics change)
+
+Life leech is now one target-specific evaluator contract shared by static
+skills, WPS rows, rotation skills, modeled devotion damage procs, scenario
+survival, and the allocator/diverse fast ranks. Skill-local ADCTH applies to
+that skill's eligible direct damage. Equipment/global ADCTH applies only
+through the skill's weapon-damage effect and caps at 100% WD. The damage basis
+is the damage actually dealt after target resistance, physical armor, and
+crit. DoT and player-owned pet damage return zero player health. Static or
+unbound damage procs remain explicit zero-healing terms until a trigger rate is
+modeled; no path estimates healing from aggregate DPS.
+
+The installed Steam build 24512838 / data fingerprint
+`1e81a1e4ec18809dde00e90a06ba7b1852f9da34e60fac2b3615af60dfc4aaf1`
+establishes the field units: 514 nonzero production records author fixed ADCTH
+in `offensiveLifeLeechMin`; the sole nonzero `offensiveLifeLeechMax` record is
+`records/sandbox/jakub/test_sword.dbr`; and chance-gated sources pair
+`offensiveLifeLeechChance` with the authored Min value (for example,
+`records/items/lootaffixes/completion/b34_weapon_chanceleech.dbr` is 33%
+ADCTH at 5% chance). The previous
+Min/Max sheet average therefore halved ordinary fixed values, and the survival
+path then applied that scalar to all DPS, including DoT and pets.
+
+**Ranking impact**: survival objectives, survival floors, diverse ranks that
+consume survival, and their selected builds can change. The structural
+feasible set is unchanged except where a survival floor is enabled. The
+final combined shield-block-recovery and source-leech semantic benchmark
+fingerprint is `gdmm-m21-block-recovery-source-leech-v1`.
+Adversarial tests pin pure WD healing, the >100% WD cap, skill-local versus
+global eligibility, chance/source pairing, DoT and pet exclusion, target
+mitigation, WPS attribution, proc eligibility/exclusion, static/rotation
+parity, and allocator/full survival parity.
+
 ## 2026-08-11 — WS-1e: shield block recovery renewal model (evaluation-semantics change)
 
 Shield items now retain `blockRecoveryTime` as seconds, while additive
@@ -60,10 +119,10 @@ documented approximation rather than a Monte Carlo simulation.
 This lowers survival and burst scores for shield builds when landed hits can
 arrive during recovery. Structural legality is unchanged, but scenario floors,
 balanced/Pareto ranking, and shield-build optima can change. Non-shield builds
-and zero-recovery synthetic fixtures are unchanged. The exhaustive synthetic
-table was regenerated with identical optimum values under the advanced
-`gdmm-m21-block-recovery-eval-v1` evaluator fingerprint.
-
+and zero-recovery synthetic fixtures are unchanged. The block-only branch's
+exhaustive synthetic table was regenerated with identical optimum values.
+After source-aware leech integration, the combined table uses
+`gdmm-m21-block-recovery-source-leech-v1`.
 ## 2026-08-11 — M21-D D1+D5+D6: diverse scalarization and reporting repair
 
 Objective-diverse runs now carry the configured unique `--hv-dims` subset into
