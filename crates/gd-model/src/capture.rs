@@ -604,6 +604,7 @@ mod tests {
             max,
             jitter_pct: 20.0,
             roll: None,
+            predicted: None,
             data_fingerprint: "f".repeat(64),
             game_version: "test".to_string(),
         }
