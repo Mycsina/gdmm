@@ -399,7 +399,19 @@ pub struct SharedArchive {
     /// Optional compressed event journal (one JSON line per mutation).
     pub journal: Option<crate::journal::Journal>,
     /// Periodic checkpoint writer (never per-candidate).
-    checkpoint: Option<(CheckpointConfig, Instant)>,
+    checkpoint: Option<CheckpointState>,
+}
+
+struct CheckpointState {
+    config: CheckpointConfig,
+    last_completed: Instant,
+    in_progress: bool,
+    failure: Option<String>,
+}
+
+struct PendingCheckpoint {
+    config: CheckpointConfig,
+    discovered: Archive,
 }
 
 impl SharedArchive {
@@ -412,7 +424,12 @@ impl SharedArchive {
         chains: usize,
         checkpoint: Option<CheckpointConfig>,
     ) -> Self {
-        let checkpoint = checkpoint.map(|c| (c, Instant::now()));
+        let checkpoint = checkpoint.map(|config| CheckpointState {
+            config,
+            last_completed: Instant::now(),
+            in_progress: false,
+            failure: None,
+        });
         Self {
             config: config.clone(),
             archive: Archive::new(config),
@@ -437,31 +454,131 @@ impl SharedArchive {
         }
     }
 
-    /// The periodic checkpoint write: the discovered view serialized to the
-    /// configured path at the configured wall-clock interval (never per
-    /// candidate).
-    pub fn maybe_checkpoint(&mut self) {
-        let due = self
-            .checkpoint
-            .as_ref()
-            .is_some_and(|(cfg, last)| last.elapsed() >= cfg.every);
-        if !due {
-            return;
+    /// Insert through the shared run handle, then write a due checkpoint.
+    /// The archive mutation and snapshot clone happen under the mutex; JSON
+    /// construction, serialization, fsync, and rename happen after release.
+    pub fn submit(
+        shared: &Arc<Mutex<Self>>,
+        chain: usize,
+        hash: u64,
+        build: Build,
+        point: ArchivePoint,
+    ) -> Result<InsertResult, String> {
+        Self::submit_with_writer(
+            shared,
+            chain,
+            hash,
+            build,
+            point,
+            crate::durable_io::write_json_pretty,
+        )
+    }
+
+    fn submit_with_writer<F>(
+        shared: &Arc<Mutex<Self>>,
+        chain: usize,
+        hash: u64,
+        build: Build,
+        point: ArchivePoint,
+        writer: F,
+    ) -> Result<InsertResult, String>
+    where
+        F: FnOnce(&std::path::Path, &crate::archive::ArchiveFile) -> Result<(), String>,
+    {
+        let result = {
+            let mut archive = shared
+                .lock()
+                .map_err(|error| format!("shared archive lock poisoned: {error}"))?;
+            if let Some(error) = archive.checkpoint_failure() {
+                return Err(error.to_string());
+            }
+            archive.insert(chain, hash, build, point)
+        };
+        if result != InsertResult::Rejected {
+            Self::maybe_checkpoint_with_writer(shared, writer)?;
         }
-        let discovered = self.discovered();
-        let (cfg, _last) = self.checkpoint.as_ref().expect("checked");
+        Ok(result)
+    }
+
+    /// Write a due periodic checkpoint and return every serialization or I/O
+    /// error. A failure is sticky for the shared run, so all chains stop at
+    /// their next archive boundary instead of continuing after lost state.
+    pub fn maybe_checkpoint(shared: &Arc<Mutex<Self>>) -> Result<(), String> {
+        Self::maybe_checkpoint_with_writer(shared, crate::durable_io::write_json_pretty)
+    }
+
+    fn maybe_checkpoint_with_writer<F>(shared: &Arc<Mutex<Self>>, writer: F) -> Result<(), String>
+    where
+        F: FnOnce(&std::path::Path, &crate::archive::ArchiveFile) -> Result<(), String>,
+    {
+        let pending = {
+            let mut archive = shared
+                .lock()
+                .map_err(|error| format!("shared archive lock poisoned: {error}"))?;
+            archive.prepare_checkpoint()?
+        };
+        let Some(pending) = pending else {
+            return Ok(());
+        };
+
         let file = crate::archive::ArchiveFile::from_archive(
-            &discovered,
-            &cfg.target,
-            cfg.generated.clone(),
+            &pending.discovered,
+            &pending.config.target,
+            pending.config.generated.clone(),
         );
-        let json = serde_json::to_string_pretty(&file)
-            .unwrap_or_else(|e| format!("{{\"error\": \"{e}\"}}"));
-        if std::fs::write(&cfg.path, json).is_ok()
-            && let Some((_, last)) = &mut self.checkpoint
-        {
-            *last = Instant::now();
+        let result = writer(&pending.config.path, &file);
+        let mut archive = shared
+            .lock()
+            .map_err(|error| format!("shared archive lock poisoned: {error}"))?;
+        archive.finish_checkpoint(result)
+    }
+
+    fn prepare_checkpoint(&mut self) -> Result<Option<PendingCheckpoint>, String> {
+        let Some(state) = self.checkpoint.as_ref() else {
+            return Ok(None);
+        };
+        if let Some(error) = &state.failure {
+            return Err(error.clone());
         }
+        if state.in_progress || state.last_completed.elapsed() < state.config.every {
+            return Ok(None);
+        }
+        let config = state.config.clone();
+        let discovered = self.discovered();
+        self.checkpoint.as_mut().expect("checked").in_progress = true;
+        Ok(Some(PendingCheckpoint { config, discovered }))
+    }
+
+    fn finish_checkpoint(&mut self, result: Result<(), String>) -> Result<(), String> {
+        let state = self
+            .checkpoint
+            .as_mut()
+            .expect("checkpoint remains configured");
+        state.in_progress = false;
+        match result {
+            Ok(()) => {
+                state.last_completed = Instant::now();
+                Ok(())
+            }
+            Err(error) => {
+                state.failure = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    /// Return a sticky checkpoint failure, if one has occurred.
+    pub fn checkpoint_error(shared: &Arc<Mutex<Self>>) -> Result<Option<String>, String> {
+        let archive = shared
+            .lock()
+            .map_err(|error| format!("shared archive lock poisoned: {error}"))?;
+        Ok(archive.checkpoint_failure().map(ToOwned::to_owned))
+    }
+
+    fn checkpoint_failure(&self) -> Option<&str> {
+        self.checkpoint
+            .as_ref()
+            .and_then(|state| state.failure.as_deref())
     }
 
     /// Whether any current entry's full cell, restricted to the cheap
@@ -596,7 +713,6 @@ impl SharedArchive {
         while self.recent.len() > self.recent_cap {
             self.recent.pop_front();
         }
-        self.maybe_checkpoint();
     }
 
     /// The least-populated epsilon cell among the recent inserts, or (when
@@ -903,6 +1019,7 @@ pub fn run_diverse_search(
         chains.len(),
         checkpoint,
     )));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
 
     let workers = diverse.workers.max(1);
     let pool = rayon::ThreadPoolBuilder::new()
@@ -910,15 +1027,27 @@ pub fn run_diverse_search(
         .build()
         .map_err(|e| format!("worker pool: {e}"))?;
     let start = Instant::now();
-    let results: Vec<ChainOutcome> = pool.install(|| {
+    let results: Vec<Result<ChainOutcome, String>> = pool.install(|| {
         chains
             .par_iter()
             .enumerate()
-            .map(|(i, spec)| run_chain(i, spec, base, ev, items, diverse, shared.clone()))
+            .map(|(i, spec)| {
+                run_chain(
+                    i,
+                    spec,
+                    base,
+                    ev,
+                    items,
+                    diverse,
+                    shared.clone(),
+                    stop.clone(),
+                )
+            })
             .collect()
     });
     let elapsed = start.elapsed();
     let _ = elapsed;
+    let results = results.into_iter().collect::<Result<Vec<_>, _>>()?;
 
     let shared_guard = shared.lock().unwrap();
     let discovered = shared_guard.discovered();
@@ -1014,7 +1143,8 @@ fn run_chain(
     items: &gd_model::items::ItemDb,
     diverse: &DiverseConfig,
     shared: Arc<Mutex<SharedArchive>>,
-) -> ChainOutcome {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+) -> Result<ChainOutcome, String> {
     let mut ev2 = Evaluator {
         trees: ev.trees,
         items: ev.items,
@@ -1073,6 +1203,7 @@ fn run_chain(
         diverse: Some(crate::search::DiverseSink {
             chain: index,
             shared: shared.clone(),
+            stop,
             repair_interval: diverse.repair_interval,
             recent_window: diverse.recent_window,
             bias_strength: diverse.bias_strength,
@@ -1085,11 +1216,14 @@ fn run_chain(
         .build()
         .expect("chain pool")
         .install(|| engine.run(items));
+    if let Some(error) = SharedArchive::checkpoint_error(&shared)? {
+        return Err(format!("diverse checkpoint failed: {error}"));
+    }
     let stats = outcome
         .alns_stats
         .as_ref()
         .expect("diverse chains run ALNS");
-    ChainOutcome {
+    Ok(ChainOutcome {
         name: spec.name.to_string(),
         iterations: stats.iterations,
         accepted: stats.accepted,
@@ -1110,7 +1244,7 @@ fn run_chain(
             .map(|(f, _, _)| *f)
             .unwrap_or(f32::NEG_INFINITY),
         report_alns: outcome.alns_stats.clone(),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -1289,6 +1423,173 @@ mod tests {
                 start.elapsed().as_secs_f64() * 1_000.0
             );
         }
+    }
+
+    #[test]
+    #[ignore = "measurement-only checkpoint lock baseline"]
+    fn checkpoint_lock_hold_baseline() {
+        let cfg = ArchiveConfig {
+            epsilons: [1.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        };
+        let path = std::env::temp_dir().join(format!(
+            "gdmm-checkpoint-lock-baseline-{}.json",
+            std::process::id()
+        ));
+        let checkpoint = CheckpointConfig {
+            path: path.clone(),
+            every: Duration::ZERO,
+            target: gd_model::damage::TargetProfile::default(),
+            generated: "baseline".to_string(),
+        };
+        let mut archive = SharedArchive::new(cfg, 1024, 0, 8, None, 1, Some(checkpoint));
+        for i in 0..1024 {
+            archive.insert(
+                0,
+                i,
+                Build::default(),
+                point([
+                    i as f32 + 1.0,
+                    1024.0 - i as f32,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                    0.0,
+                ]),
+            );
+        }
+        assert_eq!(archive.archive.len(), 1024);
+        let shared = Arc::new(Mutex::new(archive));
+        let mut waits = Vec::new();
+        let mut payload_size = 0;
+        for _ in 0..7 {
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let (tx, rx) = std::sync::mpsc::sync_channel(0);
+            let worker_shared = shared.clone();
+            let worker_barrier = barrier.clone();
+            let worker = std::thread::spawn(move || {
+                let pending = {
+                    let mut archive = worker_shared.lock().unwrap();
+                    tx.send(()).unwrap();
+                    worker_barrier.wait();
+                    archive.prepare_checkpoint().unwrap().unwrap()
+                };
+                let file = crate::archive::ArchiveFile::from_archive(
+                    &pending.discovered,
+                    &pending.config.target,
+                    pending.config.generated.clone(),
+                );
+                let payload = serde_json::to_vec_pretty(&file).unwrap();
+                let result =
+                    crate::durable_io::durable_atomic_write(&pending.config.path, &payload)
+                        .map_err(|error| error.to_string());
+                worker_shared
+                    .lock()
+                    .unwrap()
+                    .finish_checkpoint(result)
+                    .unwrap();
+                payload.len()
+            });
+            rx.recv().unwrap();
+            let start = Instant::now();
+            barrier.wait();
+            let guard = shared.lock().unwrap();
+            waits.push(start.elapsed());
+            drop(guard);
+            payload_size = worker.join().unwrap();
+        }
+        waits.sort();
+        let median = waits[waits.len() / 2];
+        println!(
+            "checkpoint lock: 1024 entries, {payload_size} bytes, median {:.3} ms",
+            median.as_secs_f64() * 1_000.0
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn checkpoint_writer_runs_after_archive_mutex_release() {
+        let checkpoint = CheckpointConfig {
+            path: std::path::PathBuf::from("unused.json"),
+            every: Duration::ZERO,
+            target: gd_model::damage::TargetProfile::default(),
+            generated: "test".to_string(),
+        };
+        let shared = Arc::new(Mutex::new(SharedArchive::new(
+            test_config(),
+            8,
+            0,
+            8,
+            None,
+            1,
+            Some(checkpoint),
+        )));
+        let writer_probe = shared.clone();
+
+        SharedArchive::submit_with_writer(
+            &shared,
+            0,
+            1,
+            Build::default(),
+            point([100.0, 0.1, 10.0, 1.0, 0.1, 1.0, 10.0, 0.25]),
+            move |_, file| {
+                let _guard = writer_probe
+                    .try_lock()
+                    .expect("serialization and I/O stage must not hold archive lock");
+                serde_json::to_vec_pretty(file)
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn checkpoint_failure_is_sticky_and_submit_surfaces_it() {
+        let checkpoint = CheckpointConfig {
+            path: std::path::PathBuf::from("unused.json"),
+            every: Duration::ZERO,
+            target: gd_model::damage::TargetProfile::default(),
+            generated: "test".to_string(),
+        };
+        let shared = Arc::new(Mutex::new(SharedArchive::new(
+            test_config(),
+            8,
+            0,
+            8,
+            None,
+            1,
+            Some(checkpoint),
+        )));
+
+        let error = SharedArchive::submit_with_writer(
+            &shared,
+            0,
+            1,
+            Build::default(),
+            point([100.0, 0.1, 10.0, 1.0, 0.1, 1.0, 10.0, 0.25]),
+            |_, _| Err("injected checkpoint failure".to_string()),
+        )
+        .expect_err("checkpoint failure must fail submit");
+        assert_eq!(error, "injected checkpoint failure");
+        assert_eq!(
+            SharedArchive::checkpoint_error(&shared).unwrap().as_deref(),
+            Some("injected checkpoint failure")
+        );
+
+        let attempts = shared.lock().unwrap().attempts;
+        let error = SharedArchive::submit_with_writer(
+            &shared,
+            0,
+            2,
+            Build::default(),
+            point([90.0, 0.2, 20.0, 1.0, 0.1, 2.0, 20.0, 0.5]),
+            |_, _| panic!("sticky failure must prevent another write"),
+        )
+        .expect_err("sticky checkpoint failure must fail immediately");
+        assert_eq!(error, "injected checkpoint failure");
+        assert_eq!(shared.lock().unwrap().attempts, attempts);
     }
 
     #[test]
@@ -1695,6 +1996,56 @@ mod tests {
                 "invalid exact-HV config must fail before search"
             );
         }
+    }
+
+    #[test]
+    fn diverse_run_hard_fails_on_checkpoint_write_error() {
+        let (inst, base) = tiny_base(3);
+        let items = &inst.synthetic.as_ref().expect("synthetic").items;
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let directory = std::env::temp_dir().join(format!(
+            "gdmm-checkpoint-run-failure-{}-{unique}",
+            std::process::id()
+        ));
+        let destination = directory.join("archive.json");
+        std::fs::create_dir(&directory).unwrap();
+        std::fs::create_dir(&destination).unwrap();
+        let cfg = DiverseConfig {
+            chain_count: 1,
+            workers: 1,
+            archive: tiny_eps(),
+            checkpoint: Some(CheckpointConfig {
+                path: destination,
+                every: Duration::ZERO,
+                target: gd_model::damage::TargetProfile::default(),
+                generated: "test".to_string(),
+            }),
+            ..DiverseConfig::default()
+        };
+
+        let start = Instant::now();
+        let error = match run_diverse_search(&base, &inst.evaluator(), items, &cfg) {
+            Ok(_) => panic!("checkpoint rename error must fail the diverse run"),
+            Err(error) => error,
+        };
+
+        assert!(error.contains("diverse checkpoint failed"), "{error}");
+        assert!(error.contains("atomic rename"), "{error}");
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "run consumed its full budget after checkpoint failure"
+        );
+        assert!(std::fs::read_dir(&directory).unwrap().all(|entry| {
+            !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .contains(".tmp.")
+        }));
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     fn cell_set(a: &Archive) -> std::collections::HashSet<Vec<i64>> {

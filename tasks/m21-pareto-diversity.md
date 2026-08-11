@@ -42,6 +42,36 @@ point. This evidence diagnoses only the short-budget empty archive. It does
 not satisfy the required 300 s, multi-cell real-data acceptance run or repair
 the separately reviewed search semantics.
 
+### D8 durable checkpoint repair (2026-08-11)
+
+D8 is implemented on the repair branch. Periodic checkpoints and both final
+Pareto archive output paths share one durable atomic writer: serialize first;
+create a unique temporary file beside the destination with `create_new`; write,
+flush, and file-`sync_all`; atomically rename; then parent-directory `sync_all`
+on Unix. Temp files are cleaned after failures where possible, and every error
+is returned. Windows uses the same file sync and same-directory rename, but the
+stable standard library cannot portably sync a directory, so directory-entry
+power-loss durability is explicitly not claimed there.
+
+Rename is the commit boundary. Create, write, flush, file-sync, and rename
+failures preserve the exact prior archive. A parent-sync failure is
+post-commit: the run fails, but the destination is the complete new archive,
+never missing or truncated. Serialization failures preserve the old archive
+and never write a valid-looking error document.
+
+`SharedArchive::maybe_checkpoint` returns `Result`. It takes a consistent
+archive snapshot under the global mutex, then constructs JSON and performs all
+filesystem work after release. A write failure is sticky and stops every chain
+at its current archive boundary. The controlled 1,024-entry, 954,829-byte
+release benchmark measured 43.041-44.667 ms of mutex blocking before D8 and
+40.739-40.817 ms after D8; the remaining hold is the deep snapshot clone, while
+serialization and the stronger durable-I/O sequence are outside the lock.
+
+Fault-injection tests cover serialization, create, write, flush, file sync,
+rename, and parent sync. Success and concurrent writers leave no temporary
+files. A diverse-run test proves a checkpoint rename failure surfaces and
+stops a three-second run in about 0.01 s.
+
 ## Scope
 
 1. **Scalarized chains** (parallel ALNS, one controller): pure DPS; pure

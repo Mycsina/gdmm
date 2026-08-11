@@ -279,6 +279,9 @@ pub struct DiverseSink {
     pub chain: usize,
     /// The shared archive all chains write into.
     pub shared: std::sync::Arc<std::sync::Mutex<crate::diverse::SharedArchive>>,
+    /// Fail-closed run signal. A checkpoint failure sets this immediately;
+    /// every chain checks it at its search-loop boundary.
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Target-cell repair cadence: every N ALNS iterations the chain picks
     /// the least-populated epsilon cell among the recent inserts, re-seeds
     /// its incumbent from the nearest archive build, and re-weights its
@@ -1586,6 +1589,7 @@ impl<'a> SearchEngine<'a> {
         let diverse: Option<std::sync::Arc<std::sync::Mutex<crate::diverse::SharedArchive>>> =
             self.cfg.diverse.as_ref().map(|d| d.shared.clone());
         let chain = self.cfg.diverse.as_ref().map(|d| d.chain).unwrap_or(0);
+        let diverse_stop = self.cfg.diverse.as_ref().map(|d| d.stop.clone());
         let repair_interval = self
             .cfg
             .diverse
@@ -1594,7 +1598,11 @@ impl<'a> SearchEngine<'a> {
             .unwrap_or(0);
 
         let mut restart = 0u32;
-        while Instant::now() < deadline {
+        'restarts: while Instant::now() < deadline
+            && !diverse_stop
+                .as_ref()
+                .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
+        {
             let pass_start = Instant::now();
             global.initializations_started += 1;
             let mut build = self.random_init(restart);
@@ -1626,10 +1634,21 @@ impl<'a> SearchEngine<'a> {
             {
                 let hash = warm.hash.unwrap_or_else(|| self.ev.build_hash(&incumbent));
                 let point = self.archive_point_for(&incumbent, &warm);
-                shared
-                    .lock()
-                    .unwrap()
-                    .insert(chain, hash, incumbent.clone(), point);
+                if crate::diverse::SharedArchive::submit(
+                    shared,
+                    chain,
+                    hash,
+                    incumbent.clone(),
+                    point,
+                )
+                .is_err()
+                {
+                    diverse_stop
+                        .as_ref()
+                        .expect("diverse archive has stop signal")
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    break 'restarts;
+                }
             }
             let mut ctl = AlnsController::new(
                 self.cfg.seed ^ (restart as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
@@ -1646,6 +1665,9 @@ impl<'a> SearchEngine<'a> {
             let search_start = Instant::now();
             while Instant::now() < deadline
                 && ctl.stats().iterations < Self::MAX_ALNS_ITERATIONS_PER_RESTART
+                && !diverse_stop
+                    .as_ref()
+                    .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
             {
                 let di = ctl.choose_destroy();
                 let ri = ctl.choose_repair();
@@ -1702,10 +1724,21 @@ impl<'a> SearchEngine<'a> {
                     } else {
                         let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
                         let point = self.archive_point_for(&cand, &out);
-                        shared
-                            .lock()
-                            .unwrap()
-                            .insert(chain, hash, cand.clone(), point);
+                        if crate::diverse::SharedArchive::submit(
+                            shared,
+                            chain,
+                            hash,
+                            cand.clone(),
+                            point,
+                        )
+                        .is_err()
+                        {
+                            diverse_stop
+                                .as_ref()
+                                .expect("diverse archive has stop signal")
+                                .store(true, std::sync::atomic::Ordering::Release);
+                            break 'restarts;
+                        }
                     }
                 }
                 let unchanged = builds_equal(&cand, &incumbent);
@@ -1777,10 +1810,21 @@ impl<'a> SearchEngine<'a> {
                 if let Some(shared) = &diverse {
                     let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&best));
                     let point = self.archive_point_for(&best, &out);
-                    shared
-                        .lock()
-                        .unwrap()
-                        .insert(chain, hash, best.clone(), point);
+                    if crate::diverse::SharedArchive::submit(
+                        shared,
+                        chain,
+                        hash,
+                        best.clone(),
+                        point,
+                    )
+                    .is_err()
+                    {
+                        diverse_stop
+                            .as_ref()
+                            .expect("diverse archive has stop signal")
+                            .store(true, std::sync::atomic::Ordering::Release);
+                        break 'restarts;
+                    }
                 } else if let Some(a) = archive.as_mut() {
                     let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&best));
                     let point = self.archive_point(&best, &out);

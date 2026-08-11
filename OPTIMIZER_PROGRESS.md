@@ -5,6 +5,35 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-11 — M21-D D8: durable fail-closed archive checkpoints
+
+Periodic diverse-search checkpoints and final M18/M21 archive outputs now use
+one durable atomic replacement path. It serializes before touching the
+destination, creates a unique same-directory temporary file with `create_new`,
+writes and flushes it, syncs the file, atomically renames it over the prior
+archive, and syncs the parent directory on Unix. Every error is returned. A
+failed serialization never produces a valid-looking error JSON, and failures
+through rename preserve the exact previous archive. Parent-sync failure is
+post-commit: it returns an error while the destination remains the complete new
+file. Stable Rust cannot portably sync a Windows directory, so Windows performs
+the same file sync and same-directory rename but does not claim power-loss
+durability for the directory entry.
+
+`SharedArchive` now clones a consistent discovered-archive snapshot under its
+mutex, then builds JSON and performs all durable I/O after releasing the lock.
+Checkpoint failures are sticky, set a shared stop flag, and make the diverse
+run return an error at the current archive boundary. On a deterministic
+1,024-entry, 954,829-byte checkpoint, two pre-change release runs blocked a
+competing archive lock for 43.041-44.667 ms; two post-change runs held it for
+40.739-40.817 ms (the deep snapshot clone), a 5.2-8.8% reduction. JSON
+construction and the now-stronger flush/fsync/rename/parent-sync sequence no
+longer extend that mutex hold.
+
+This changes persistence and failure behavior only. The feasible set, ranking,
+archive membership rules, and search coverage are unchanged on successful
+runs. A run that cannot persist a due checkpoint now stops instead of silently
+continuing.
+
 ## 2026-08-11 — WS-1e: shield block recovery renewal model (evaluation-semantics change)
 
 Shield items now retain `blockRecoveryTime` as seconds, while additive

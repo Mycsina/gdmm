@@ -2935,7 +2935,7 @@ fn search(
         let all_dims: Vec<gd_search::archive::Dimension> = gd_search::archive::DIMENSIONS.to_vec();
         print!("{}", file.render_table(&all_dims));
         if let Some(path) = archive {
-            std::fs::write(path, serde_json::to_string_pretty(&file)?)?;
+            gd_search::durable_io::write_json_pretty(path, &file).map_err(anyhow::Error::msg)?;
             println!("wrote Pareto archive to {}", path.display());
             println!("render with: gdmm archive {}", path.display());
         }
@@ -3186,7 +3186,8 @@ fn search_diverse(
     let all_dims: Vec<Dimension> = gd_search::archive::DIMENSIONS.to_vec();
     let compacted_file = ArchiveFile::from_archive(&outcome.compacted, target, today_string());
     if let Some(path) = archive {
-        std::fs::write(path, serde_json::to_string_pretty(&compacted_file)?)?;
+        gd_search::durable_io::write_json_pretty(path, &compacted_file)
+            .map_err(anyhow::Error::msg)?;
         println!("wrote compacted Pareto front to {}", path.display());
         println!("render with: gdmm archive {}", path.display());
     }
