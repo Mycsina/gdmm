@@ -301,15 +301,17 @@ pub fn effective_resist(
     ((r2 - rr_flat) / 100.0).min(0.8)
 }
 
-/// Physical damage factor from armor. The portion of a hit covered by armor is
-/// reduced by `absorption`; damage above the armor value passes through.
-pub fn armor_factor(armor: f32, absorption: f32, hit: f32) -> f32 {
-    if hit <= 0.0 {
+/// Physical damage factor from armor after physical resistance. The caller
+/// must pass the post-resistance physical hit; resistance is resolved before
+/// armor in Grim Dawn. The portion covered by armor is reduced by
+/// `absorption`, while damage above the armor value passes through.
+pub fn armor_factor_post_resist(armor: f32, absorption: f32, post_resistance_hit: f32) -> f32 {
+    if post_resistance_hit <= 0.0 {
         return 1.0;
     }
-    let covered = armor.max(0.0).min(hit);
+    let covered = armor.max(0.0).min(post_resistance_hit);
     let absorbed = covered * absorption.clamp(0.0, 1.0);
-    1.0 - absorbed / hit
+    1.0 - absorbed / post_resistance_hit
 }
 
 /// Base attacks-per-second for a weapon speed tag.
@@ -499,10 +501,11 @@ mod tests {
 
     #[test]
     fn armor_absorption_applies_to_the_covered_part_of_the_hit() {
-        assert!((armor_factor(1_000.0, 0.7, 500.0) - 0.3).abs() < 1e-6);
-        assert!((armor_factor(1_000.0, 0.7, 1_000.0) - 0.3).abs() < 1e-6);
-        assert!((armor_factor(1_000.0, 0.7, 1_400.0) - 0.5).abs() < 1e-6);
-        assert_eq!(armor_factor(1_000.0, 0.7, 0.0), 1.0);
+        assert!((armor_factor_post_resist(1_000.0, 0.7, 500.0) - 0.3).abs() < 1e-6);
+        assert!((armor_factor_post_resist(1_000.0, 0.7, 1_000.0) - 0.3).abs() < 1e-6);
+        assert!((armor_factor_post_resist(1_000.0, 0.7, 1_400.0) - 0.5).abs() < 1e-6);
+        assert_eq!(armor_factor_post_resist(1_000.0, 0.7, 0.0), 1.0);
+        assert!((armor_factor_post_resist(400.0, 1.0, 500.0) - 0.2).abs() < 1e-6);
     }
 
     #[test]

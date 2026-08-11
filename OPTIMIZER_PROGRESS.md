@@ -26,6 +26,46 @@ Feasible-set and evaluator semantics are unchanged. Uncapped archive membership
 is unchanged for valid inputs; capped diverse-search coverage changes because
 spurious evictions no longer discard unrelated nondominated cells.
 
+## 2026-08-11 — WS-1c: channeled DoT application rate (rotation-evaluation semantics change)
+
+Rotation mode now applies a channeled skill's DoT at `hold_fraction ×
+ticks_per_second`. The application frequency no longer depends on the skill's
+direct-damage magnitude or multiplies the tick rate twice. The same application
+rate now scales the rotation result's direct per-type breakdown. Rotation DoT
+also receives the same outgoing crit multiplier as the static evaluator. A
+fully held single channel and a single non-channel DoT skill therefore
+reproduce static DPS.
+
+**Ranking impact**: rotation-mode builds with DoT can move in rank; for
+channeled sources, same-source saturation now follows actual channel occupancy
+and authored tick frequency. Static evaluation, legality, and the feasible set
+are unchanged. `fixtures/bench/optima.json` and `gdmm-ma-eval-v1` are
+unchanged by WS-1c: the stored exhaustive table is static-only, and its
+documented two rotation floor fixtures are non-channeled single-skill
+instances. The later fingerprint/table regeneration recorded under WS-1b is
+solely attributable to the physical armor correction. Adversarial tests pin
+direct-damage magnitude independence, a 50%-hold × 4-ticks/s saturation case,
+per-type direct-rate units, and static/single-skill equivalence.
+
+## 2026-08-11 — WS-1b: physical resistance before armor (evaluation-semantics change)
+
+Physical damage now applies effective target resistance before armor at every
+outgoing evaluator path (ordinary main skill, weapon-pool attack mix, pets,
+damage ledger, and rotation procs) and at the survival model's incoming-hit
+mixtures. The armor helper is named `armor_factor_post_resist` and requires a
+post-resistance physical hit, making the call contract explicit. The damage
+ledger attribution now reports the post-resistance hit before its armor factor.
+
+This removes an optimistic physical-damage bias whenever resistance and armor
+are both nonzero. The adversarial fixture is 1,000 pre-resistance physical
+damage, 50% resistance, 400 armor, and 100% absorption: 500 reaches armor,
+which absorbs 400, leaving 100 (the old order left 300). Structural legality
+is unchanged, but DPS, survival scores, survival-floor feasibility, rankings,
+and real-data optima can change. The known-optimum synthetic library uses
+zero-resistance, zero-armor targets, so its optimum values remain unchanged
+after regeneration; its evaluator fingerprint is advanced to identify the
+corrected semantics.
+
 ## 2026-08-11 — WS-1a: direction-aware balanced archive selection
 
 The `balanced` archive preset now converts every dimension to desirability
