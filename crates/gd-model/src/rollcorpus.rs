@@ -1,5 +1,5 @@
 //! M20 roll corpus: the (item instance, rolled value, data min/max) triples
-//! that seed-to-roll reconstruction would be validated against, plus the
+//! that seed-to-roll reconstruction is validated against, plus the
 //! distribution fit over the observed positions.
 //!
 //! The corpus is collected through M11's save import: every equipped item's
@@ -8,22 +8,25 @@
 //! (`nominal * (1 ± jitter/100)`), and every triple is pinned by the M1 data
 //! fingerprint of the load it was collected under.
 //!
-//! **Observation status (2026-08-05)**: the v4-layout saves the importer can
-//! read store only the per-item roll *seeds* (`seed`, `componentSeed`,
-//! `augmentSeed`), never the rolled values, and the v11-layout saves (the
-//! level-100 Sorcerer among them) are still uncracked. No in-game per-item
-//! tooltip captures exist in this repo. So the collected corpus is a
-//! *potential* corpus: N triples whose `roll` field is `None`. The fit
-//! machinery is real and runs whenever a source attaches observed values;
-//! with an empty observation set it reports exactly that and the verdict is
-//! (b) "not enough evidence; staying on M11 modes".
+//! **Observation status (2026-08-11)**: the v4-layout saves the importer
+//! can read store only the per-item roll *seeds* (`seed`, `componentSeed`,
+//! `augmentSeed`), never the rolled values, and the v11-layout saves are
+//! now cracked but equally seed-only. So `roll` (the observation slot)
+//! stays `None` and the fit machinery reports insufficiency. M20's seed
+//! engine ([`crate::rollengine`]) is wired in here: every triple whose
+//! item's records are all resolvable and modeled carries the engine's
+//! reconstructed value in `predicted` (kept separate from `roll` so the
+//! observation-based fit never consumes engine output). Items with
+//! unmodeled fields are reported via a warning and keep `predicted:
+//! None`; relic-bonus sources are not rolled by the engine (no seed is
+//! defined for them in the save layout) and also stay `None`.
 
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 
 use crate::items::{Item, ItemDb};
 use crate::rolls::RollMode;
-use crate::save::{SAVE_SLOT_ORDER, SaveCharacter, SaveEquipmentSlot};
+use crate::save::{SAVE_SLOT_ORDER, SaveCharacter, SaveEquipmentSlot, SaveItem};
 use crate::vocab::StatVocab;
 
 /// Where a triple's stat sits on the item.
@@ -165,6 +168,14 @@ pub struct CorpusTriple {
     /// seeds, not values); a capture source (in-game tooltip dumps, a cracked
     /// value-carrying save format) attaches `Some`.
     pub roll: Option<f32>,
+    /// The seed-engine's reconstructed value for this stat (M20): the
+    /// exact value the game's PRNG stream rolls for this item instance
+    /// under the ported draw order. `None` when the engine does not model
+    /// the item (unmodeled fields, an unresolved record, or a
+    /// relic-bonus source the engine does not roll). This is a prediction,
+    /// not an observation — it is kept separate from `roll` so the
+    /// observation-based fit machinery never sees engine output.
+    pub predicted: Option<f32>,
     /// M1 data fingerprint + version of the load this triple was collected
     /// under.
     pub data_fingerprint: String,
@@ -207,6 +218,9 @@ pub struct CorpusInput<'a> {
 
 /// Collect the corpus of an imported save: every jittered stat on every
 /// equipped item, with the data-defined range and the (unobserved) roll.
+/// Each triple additionally carries the M20 seed-engine's reconstructed
+/// value for its stat (see [`CorpusTriple::predicted`]) whenever the
+/// item's records are all resolvable and the engine models them.
 /// Returns the triples and per-slot warnings for unresolvable records.
 pub fn collect_corpus(input: CorpusInput<'_>) -> (Vec<CorpusTriple>, Vec<String>) {
     let mut triples = Vec::new();
@@ -232,11 +246,119 @@ pub fn collect_corpus(input: CorpusInput<'_>) -> (Vec<CorpusTriple>, Vec<String>
         slots.push((name.to_string(), entry));
     }
 
+    /// The seed-engine result for one slot's item: the per-field rolled
+    /// values (when the engine models the item), the fields the engine
+    /// does not model (when it bails), and how many of the
+    /// base/prefix/suffix records contribute to each field.
+    struct SlotRoll {
+        values: Option<BTreeMap<String, f64>>,
+        contributors: HashMap<String, usize>,
+        unmodeled: Option<Vec<String>>,
+    }
+
+    /// The engine inputs for one record: its stats by name (conversions
+    /// expanded into their `conversionPercentage` + in/out type text rows),
+    /// plus the record's own roll context fields (`lootRandomizerJitter`
+    /// for affixes; the `Class` text on the base record).
+    fn record_inputs<'a>(
+        record: &'a Item,
+        vocab: &'a StatVocab,
+        is_base: bool,
+    ) -> Vec<crate::rollengine::InputStat<'a>> {
+        let mut stats: Vec<crate::rollengine::InputStat<'a>> = record
+            .stats
+            .iter()
+            .map(|&(idx, value)| crate::rollengine::InputStat {
+                stat: vocab.name(idx),
+                text: "",
+                value: f64::from(value),
+            })
+            .collect();
+        // The game's conversion store draws one value per valid (in, out)
+        // type pair, jittered with the record's own percent; the type names
+        // live in separate text rows. The corpus model resolves the pairs
+        // but not the `conversionPercentage` vs `2` slot, so every
+        // conversion is fed as slot 1 (draws and values stay aligned; a
+        // slot-2 value lands under `conversionPercentage`).
+        for &(in_type, out_type, pct) in &record.conversions {
+            stats.push(crate::rollengine::InputStat {
+                stat: "conversionPercentage",
+                text: "",
+                value: f64::from(pct),
+            });
+            stats.push(crate::rollengine::InputStat {
+                stat: "conversionInType",
+                text: crate::damage::type_name(in_type),
+                value: 0.0,
+            });
+            stats.push(crate::rollengine::InputStat {
+                stat: "conversionOutType",
+                text: crate::damage::type_name(out_type),
+                value: 0.0,
+            });
+        }
+        if is_base {
+            stats.push(crate::rollengine::InputStat {
+                stat: "Class",
+                text: &record.type_name,
+                value: 0.0,
+            });
+        } else {
+            stats.push(crate::rollengine::InputStat {
+                stat: "lootRandomizerJitter",
+                text: "",
+                value: f64::from(record.jitter),
+            });
+        }
+        stats
+    }
+
+    fn slot_roll(
+        item: &SaveItem,
+        base: Option<&Item>,
+        prefix: Option<&Item>,
+        suffix: Option<&Item>,
+        vocab: &StatVocab,
+    ) -> Option<SlotRoll> {
+        let base = base?;
+        let mut contributors: HashMap<String, usize> = HashMap::new();
+        let mut count = |record: &Item| {
+            for &(idx, _) in &record.stats {
+                *contributors.entry(vocab.name(idx).to_string()).or_default() += 1;
+            }
+        };
+        count(base);
+        if let Some(p) = prefix {
+            count(p);
+        }
+        if let Some(s) = suffix {
+            count(s);
+        }
+        let base_in = record_inputs(base, vocab, true);
+        let prefix_in = prefix.map(|p| record_inputs(p, vocab, false));
+        let suffix_in = suffix.map(|s| record_inputs(s, vocab, false));
+        let (values, unmodeled) = match crate::rollengine::roll_item(
+            &base_in,
+            item.seed,
+            prefix_in.as_deref(),
+            suffix_in.as_deref(),
+        ) {
+            Ok(v) => (Some(v), None),
+            Err(crate::rollengine::Unmodeled(fields)) => (None, Some(fields)),
+        };
+        Some(SlotRoll {
+            values,
+            contributors,
+            unmodeled,
+        })
+    }
+
     let emit = |triples: &mut Vec<CorpusTriple>,
                 slot: &str,
-                item: &crate::save::SaveItem,
+                item: &SaveItem,
                 record: &Item,
-                source: StatSource| {
+                source: StatSource,
+                slot_roll: Option<&SlotRoll>| {
         if record.jitter == 0.0 {
             return;
         }
@@ -246,6 +368,15 @@ pub fn collect_corpus(input: CorpusInput<'_>) -> (Vec<CorpusTriple>, Vec<String>
             }
             let (min, max) = RollMode::Nominal.range(value, record.jitter);
             let stat = input.vocab.name(idx).to_string();
+            let predicted = slot_roll.and_then(|sr| {
+                // The engine's value for a field is the MERGED total over
+                // every contributing source; it only describes this
+                // per-source triple when the field is contributed by
+                // exactly one record.
+                (sr.contributors.get(&stat).copied() == Some(1))
+                    .then(|| sr.values.as_ref()?.get(&stat).map(|v| *v as f32))
+                    .flatten()
+            });
             triples.push(CorpusTriple {
                 save_label: input.save_label.clone(),
                 slot: slot.to_string(),
@@ -263,6 +394,7 @@ pub fn collect_corpus(input: CorpusInput<'_>) -> (Vec<CorpusTriple>, Vec<String>
                 max,
                 jitter_pct: record.jitter,
                 roll: None,
+                predicted,
                 data_fingerprint: input.data_fingerprint.clone(),
                 game_version: input.game_version.clone(),
             });
@@ -287,8 +419,24 @@ pub fn collect_corpus(input: CorpusInput<'_>) -> (Vec<CorpusTriple>, Vec<String>
             None
         };
 
+        let slot_roll = slot_roll(item, base, prefix, suffix, input.vocab);
+        if let Some(fields) = slot_roll.as_ref().and_then(|sr| sr.unmodeled.as_ref()) {
+            warnings.push(format!(
+                "{slot}: seed roll unmodeled — fields {} not modeled by the roll engine \
+                 (rolls left uncomputed)",
+                fields.join(", ")
+            ));
+        }
+
         match base {
-            Some(record) => emit(&mut triples, slot, item, record, StatSource::BaseItem),
+            Some(record) => emit(
+                &mut triples,
+                slot,
+                item,
+                record,
+                StatSource::BaseItem,
+                slot_roll.as_ref(),
+            ),
             None if !item.base_name.is_empty() => warnings.push(format!(
                 "{}: base item {} not in the item database",
                 slot, item.base_name
@@ -296,7 +444,14 @@ pub fn collect_corpus(input: CorpusInput<'_>) -> (Vec<CorpusTriple>, Vec<String>
             None => {}
         }
         match prefix {
-            Some(record) => emit(&mut triples, slot, item, record, StatSource::Prefix),
+            Some(record) => emit(
+                &mut triples,
+                slot,
+                item,
+                record,
+                StatSource::Prefix,
+                slot_roll.as_ref(),
+            ),
             None if !item.prefix_name.is_empty() => warnings.push(format!(
                 "{}: prefix {} not in the affix database",
                 slot, item.prefix_name
@@ -304,7 +459,14 @@ pub fn collect_corpus(input: CorpusInput<'_>) -> (Vec<CorpusTriple>, Vec<String>
             None => {}
         }
         match suffix {
-            Some(record) => emit(&mut triples, slot, item, record, StatSource::Suffix),
+            Some(record) => emit(
+                &mut triples,
+                slot,
+                item,
+                record,
+                StatSource::Suffix,
+                slot_roll.as_ref(),
+            ),
             None if !item.suffix_name.is_empty() => warnings.push(format!(
                 "{}: suffix {} not in the affix database",
                 slot, item.suffix_name
@@ -312,7 +474,17 @@ pub fn collect_corpus(input: CorpusInput<'_>) -> (Vec<CorpusTriple>, Vec<String>
             None => {}
         }
         match relic_bonus {
-            Some(record) => emit(&mut triples, slot, item, record, StatSource::RelicBonus),
+            // The relic bonus is an affix-like record the engine does not
+            // roll (no seed is defined for it in the save layout); its
+            // triples keep `predicted: None`.
+            Some(record) => emit(
+                &mut triples,
+                slot,
+                item,
+                record,
+                StatSource::RelicBonus,
+                None,
+            ),
             None if !item.relic_bonus.is_empty() => warnings.push(format!(
                 "{}: relic bonus {} not in the affix database",
                 slot, item.relic_bonus
@@ -764,6 +936,16 @@ mod tests {
         }
     }
 
+    fn base_item(path: &str, stats: Vec<SparseStat>) -> Item {
+        Item {
+            id: 0,
+            path: path.to_string(),
+            type_name: "ArmorJewelry_Amulet".to_string(),
+            stats,
+            ..affix("records/items/gear/unused.dbr", 0.0, Vec::new())
+        }
+    }
+
     #[test]
     fn collector_enumerates_jittered_stats_with_the_data_range() {
         let vocab = vocab();
@@ -922,6 +1104,7 @@ mod tests {
                 max: 120.0,
                 jitter_pct: 20.0,
                 roll: Some(80.0 + 40.0 * (i % 100) as f32 / 99.0),
+                predicted: None,
                 data_fingerprint: "f".repeat(64),
                 game_version: "test".to_string(),
             });
@@ -984,6 +1167,7 @@ mod tests {
             max: 15.0,
             jitter_pct: 50.0,
             roll: Some(roll),
+            predicted: None,
             data_fingerprint: "f".repeat(64),
             game_version: "test".to_string(),
         }
@@ -1099,6 +1283,356 @@ mod tests {
         assert!(a.seed_spearman.is_none());
     }
 
+    #[test]
+    fn collector_attaches_seed_engine_predictions() {
+        let mut vocab = vocab();
+        let fire_min = vocab.intern("offensiveFireMin");
+        let fire_max = vocab.intern("offensiveFireMax");
+        let life = vocab.get("defensiveLife").unwrap();
+
+        let items = ItemDb {
+            items: vec![base_item("records/items/gear/slot0.dbr", Vec::new())],
+            by_path: std::collections::HashMap::from([(
+                "records/items/gear/slot0.dbr".to_string(),
+                0,
+            )]),
+            prefixes: vec![affix(
+                "records/items/lootaffixes/prefix/test01.dbr",
+                20.0,
+                vec![(fire_min, 100.0), (fire_max, 120.0)],
+            )],
+            suffixes: vec![affix(
+                "records/items/lootaffixes/suffix/test02.dbr",
+                20.0,
+                vec![(life, 300.0)],
+            )],
+            ..Default::default()
+        };
+
+        let save = SaveCharacter {
+            name: "T".to_string(),
+            equipment: vec![SaveEquipmentSlot {
+                used: true,
+                item: crate::save::SaveItem {
+                    base_name: "records/items/gear/slot0.dbr".to_string(),
+                    prefix_name: "records/items/lootaffixes/prefix/test01.dbr".to_string(),
+                    suffix_name: "records/items/lootaffixes/suffix/test02.dbr".to_string(),
+                    seed: 0x1234,
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        };
+
+        let (triples, warnings) = collect_corpus(CorpusInput {
+            save: &save,
+            save_label: "T /tmp/s.gdc".to_string(),
+            items: &items,
+            vocab: &vocab,
+            data_fingerprint: "f".repeat(64),
+            game_version: "test".to_string(),
+        });
+        assert!(warnings.is_empty(), "{warnings:?}");
+        // The engine rolls the flat pair (min then spread, seed 0x1234:
+        // s1 % 41 = 29 -> min 109; the spread element 20 jitters at 20% to
+        // a spread-of-4 roll, s2 % 9 = 6 -> spread 22 -> max 131) and the
+        // defensiveLife (s3 % 121 = 61 -> 301).
+        let by_stat: std::collections::HashMap<&str, &CorpusTriple> =
+            triples.iter().map(|t| (t.stat.as_str(), t)).collect();
+        assert_eq!(by_stat["offensiveFireMin"].predicted, Some(109.0));
+        assert_eq!(by_stat["offensiveFireMax"].predicted, Some(131.0));
+        assert_eq!(by_stat["defensiveLife"].predicted, Some(301.0));
+        // Predictions are attached without touching the observation slot.
+        for t in &triples {
+            assert_eq!(t.roll, None, "engine values are not observations");
+            assert!(
+                (t.min..=t.max).contains(&t.predicted.unwrap()),
+                "predicted inside the data range"
+            );
+        }
+    }
+
+    #[test]
+    fn collector_leaves_unmodeled_and_relic_bonus_triples_unpredicted() {
+        let mut vocab = vocab();
+        let fire = vocab.intern("offensiveFireMin");
+        let resist = vocab.intern("offensiveTotalResistance");
+        let items = ItemDb {
+            items: vec![base_item("records/items/gear/slot0.dbr", Vec::new())],
+            by_path: std::collections::HashMap::from([(
+                "records/items/gear/slot0.dbr".to_string(),
+                0,
+            )]),
+            prefixes: vec![affix(
+                "records/items/lootaffixes/prefix/unmodeled.dbr",
+                20.0,
+                vec![(resist, 25.0)],
+            )],
+            suffixes: vec![affix(
+                "records/items/lootaffixes/suffix/plain.dbr",
+                20.0,
+                vec![(fire, 100.0)],
+            )],
+            relic_bonuses: vec![affix(
+                "records/items/relicbonuses/bonus.dbr",
+                20.0,
+                vec![(fire, 50.0)],
+            )],
+            ..Default::default()
+        };
+        let save = SaveCharacter {
+            name: "T".to_string(),
+            equipment: {
+                let mut slots: Vec<SaveEquipmentSlot> =
+                    (0..12).map(|_| SaveEquipmentSlot::default()).collect();
+                slots[11] = SaveEquipmentSlot {
+                    used: true,
+                    item: crate::save::SaveItem {
+                        base_name: "records/items/gear/slot0.dbr".to_string(),
+                        prefix_name: "records/items/lootaffixes/prefix/unmodeled.dbr".to_string(),
+                        suffix_name: "records/items/lootaffixes/suffix/plain.dbr".to_string(),
+                        relic_bonus: "records/items/relicbonuses/bonus.dbr".to_string(),
+                        seed: 7,
+                        ..Default::default()
+                    },
+                };
+                slots
+            },
+            ..Default::default()
+        };
+        let (triples, warnings) = collect_corpus(CorpusInput {
+            save: &save,
+            save_label: "T /tmp/s.gdc".to_string(),
+            items: &items,
+            vocab: &vocab,
+            data_fingerprint: "f".repeat(64),
+            game_version: "test".to_string(),
+        });
+        // The unmodeled prefix field bails out the whole item's roll; the
+        // warning names it. The suffix's flat pair and the relic bonus's
+        // stats still collect, but nothing gets a prediction (relic bonus
+        // sources are not rolled by the engine at all).
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("unmodeled") && w.contains("offensiveTotalResistance"))
+        );
+        for t in &triples {
+            assert_eq!(t.predicted, None, "{}", t.stat);
+        }
+        assert!(triples.iter().any(|t| t.source == StatSource::RelicBonus));
+        assert!(triples.iter().any(|t| t.stat == "offensiveTotalResistance"));
+    }
+
+    /// Engine inputs for one record (mirrors the collector's own
+    /// construction), used by the live corpus accounting.
+    fn test_record_inputs<'a>(
+        record: &'a Item,
+        vocab: &'a StatVocab,
+        is_base: bool,
+    ) -> Vec<crate::rollengine::InputStat<'a>> {
+        let mut v: Vec<crate::rollengine::InputStat> = record
+            .stats
+            .iter()
+            .map(|&(idx, value)| crate::rollengine::InputStat {
+                stat: vocab.name(idx),
+                text: "",
+                value: f64::from(value),
+            })
+            .collect();
+        if is_base {
+            v.push(crate::rollengine::InputStat {
+                stat: "Class",
+                text: &record.type_name,
+                value: 0.0,
+            });
+        } else {
+            v.push(crate::rollengine::InputStat {
+                stat: "lootRandomizerJitter",
+                text: "",
+                value: f64::from(record.jitter),
+            });
+        }
+        v
+    }
+
+    /// The live corpus over the installed game's saves (the 8 character
+    /// saves under the CrossOver bottle, the same set `gdmm roll-corpus`
+    /// scans): every triple's prediction status, pinned to the known
+    /// corpus size. Skipped when the game is not installed.
+    #[test]
+    fn corpus_predictions_over_the_installed_saves_live_data() {
+        let home = std::env::var_os("HOME").expect("HOME set");
+        let game = std::path::PathBuf::from(home).join(
+            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+        );
+        if !game.join("database/database.arz").is_file() {
+            eprintln!("SKIP: Grim Dawn not found under CrossOver");
+            return;
+        }
+        let store =
+            crate::store::load_store_cfg(&game, true, &crate::store_cache::CacheConfig::from_env())
+                .expect("store loads");
+        let mut vocab = crate::vocab::StatVocab::new();
+        let items = crate::items::build_item_db(&store, &mut vocab);
+        let fingerprint = store.provenance.fingerprint();
+        let game_version = store.provenance.game_version.clone();
+
+        let mut saves: Vec<std::path::PathBuf> = Vec::new();
+        let Some(userdata) = game
+            .ancestors()
+            .find(|a| a.join("userdata").is_dir())
+            .map(|a| a.join("userdata"))
+        else {
+            panic!("userdata not found");
+        };
+        for user in std::fs::read_dir(&userdata)
+            .expect("userdata readable")
+            .flatten()
+        {
+            let remote = user.path().join("219990/remote/save/main");
+            for character in std::fs::read_dir(&remote).into_iter().flatten().flatten() {
+                let save = character.path().join("player.gdc");
+                if save.is_file() {
+                    saves.push(save);
+                }
+            }
+        }
+        saves.sort();
+        assert!(!saves.is_empty(), "bottle saves discovered");
+        assert_eq!(saves.len(), 8, "the 8-save corpus set");
+
+        let mut triples: Vec<CorpusTriple> = Vec::new();
+        let mut unmodeled_saves: Vec<String> = Vec::new();
+        let mut unresolved_saves: Vec<String> = Vec::new();
+        for save in &saves {
+            let data = std::fs::read(save).expect("save readable");
+            let character = crate::save::parse_save(&data).expect("save parses");
+            let label = format!("{} ({})", character.name, save.display());
+            let (ts, warnings) = collect_corpus(CorpusInput {
+                save: &character,
+                save_label: label.clone(),
+                items: &items,
+                vocab: &vocab,
+                data_fingerprint: fingerprint.clone(),
+                game_version: game_version.clone(),
+            });
+            for w in &warnings {
+                if w.contains("unmodeled") {
+                    unmodeled_saves.push(label.clone());
+                } else if w.contains("not in the") {
+                    unresolved_saves.push(label.clone());
+                }
+            }
+            triples.extend(ts);
+        }
+
+        let affix = |path: &str| {
+            items
+                .prefixes
+                .iter()
+                .chain(items.suffixes.iter())
+                .chain(items.relic_bonuses.iter())
+                .find(|a| a.path == path)
+        };
+        // Whether a stat is contributed by more than one of the triple's
+        // own base/prefix/suffix records (such fields have no per-source
+        // prediction).
+        let shared_field = |t: &CorpusTriple| {
+            let records: Vec<&Item> = [
+                items
+                    .by_path
+                    .get(&t.base)
+                    .and_then(|&id| items.items.get(id as usize)),
+                affix(&t.prefix),
+                affix(&t.suffix),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            records
+                .iter()
+                .filter(|r| r.stats.iter().any(|&(idx, _)| vocab.name(idx) == t.stat))
+                .count()
+                > 1
+        };
+
+        let predicted = triples.iter().filter(|t| t.predicted.is_some()).count();
+        let unpredicted = triples.len() - predicted;
+        let (mut relic, mut shared_n, mut unmodeled_n, mut unresolved_n, mut nonrollable_n) =
+            (0usize, 0usize, 0usize, 0usize, 0usize);
+        let mut unaccounted: Vec<String> = Vec::new();
+        for t in triples.iter().filter(|t| t.predicted.is_none()) {
+            if t.source == StatSource::RelicBonus {
+                relic += 1;
+            } else if shared_field(t) {
+                shared_n += 1;
+            } else if unmodeled_saves.contains(&t.save_label) {
+                unmodeled_n += 1;
+            } else if unresolved_saves.contains(&t.save_label) {
+                unresolved_n += 1;
+            } else {
+                // The residual bucket: the item rolls fine but the engine
+                // does not emit this stat (a non-rollable field such as a
+                // skill bonus). Verify that directly.
+                let base = items
+                    .by_path
+                    .get(&t.base)
+                    .and_then(|&id| items.items.get(id as usize));
+                let prefix_in = affix(&t.prefix).map(|p| test_record_inputs(p, &vocab, false));
+                let suffix_in = affix(&t.suffix).map(|s| test_record_inputs(s, &vocab, false));
+                let rolled = crate::rollengine::roll_item(
+                    &test_record_inputs(base.expect("base resolves"), &vocab, true),
+                    t.seed,
+                    prefix_in.as_deref(),
+                    suffix_in.as_deref(),
+                );
+                match rolled {
+                    Ok(values) if !values.contains_key(&t.stat) => {
+                        nonrollable_n += 1;
+                        println!(
+                            "  non-rollable field: {} {} {}",
+                            t.save_label, t.slot, t.stat
+                        );
+                    }
+                    other => unaccounted.push(format!(
+                        "{} {} {} (engine: {:?})",
+                        t.save_label,
+                        t.slot,
+                        t.stat,
+                        other.map(|m| m.keys().cloned().collect::<Vec<_>>())
+                    )),
+                }
+            }
+        }
+        println!(
+            "corpus: {} triples, {} predicted, {} unpredicted \
+             ({} relic-bonus, {} shared-field, {} unmodeled-item, {} unresolved-item, \
+             {} non-rollable-field)",
+            triples.len(),
+            predicted,
+            unpredicted,
+            relic,
+            shared_n,
+            unmodeled_n,
+            unresolved_n,
+            nonrollable_n
+        );
+        assert_eq!(triples.len(), 301, "the known corpus size");
+        assert!(predicted > 0, "seed-engine predictions attached");
+        // No triple is silently left without a value: every unpredicted
+        // triple is a relic-bonus source, a shared field, a non-rollable
+        // field, or belongs to an unmodeled or unresolved item.
+        assert!(
+            unaccounted.is_empty(),
+            "unaccounted triples: {unaccounted:?}"
+        );
+        assert_eq!(
+            unpredicted,
+            relic + shared_n + unmodeled_n + unresolved_n + nonrollable_n,
+            "every unpredicted triple is accounted for"
+        );
+    }
     #[test]
     fn negative_nominal_range_orders_and_position_uses_sorted_endpoints() {
         let mut vocab = vocab();

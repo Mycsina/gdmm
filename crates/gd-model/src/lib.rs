@@ -11,6 +11,7 @@ pub mod devpath;
 pub mod items;
 pub mod leech;
 pub mod rollcorpus;
+pub mod rollengine;
 pub mod rolls;
 pub mod rotation_report;
 pub mod save;
