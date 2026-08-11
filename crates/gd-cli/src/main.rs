@@ -8,6 +8,9 @@ use gd_data::{arc, arz, tags};
 use gd_search::ablation::{DevotionAblation, MasteryAblation, SkillAblation, SlotAblation};
 
 mod archetypes;
+#[cfg(test)]
+mod fuzz;
+mod mutate;
 
 #[derive(Parser)]
 #[command(name = "gdmm", about = "Grim Dawn minmaxer")]
@@ -552,6 +555,31 @@ enum Command {
         /// M21c: the target-cell repair cadence (ALNS iterations).
         #[arg(long, default_value_t = 32)]
         repair_interval: u64,
+    },
+    /// M21f: the differential mutation harness. Parses the build spec, runs
+    /// the eight mutation classes (replace one item, remove one component,
+    /// change one augment, move one skill point, remove one devotion, change
+    /// one proc binding, toggle one buff, change one target profile), and
+    /// writes a mutation-report JSON: per mutation the predicted delta
+    /// (DPS, survival scalar), the predicted direction, the prediction
+    /// category (Strict / Conditional / Numerical / Unknown) with its
+    /// declared preconditions, and the source attribution (per-source folds
+    /// plus the damage-ledger diff). Every Strict claim is verified against
+    /// the model's own delta; a contradiction is a hard failure in the
+    /// report.
+    Mutate {
+        /// Path to a JSON build spec (see --help/README).
+        spec: PathBuf,
+        /// Number of mutations to generate (each applied to the base spec
+        /// independently).
+        #[arg(long, default_value_t = 50)]
+        mutations: usize,
+        /// Path of the mutation-report JSON.
+        #[arg(long)]
+        out: PathBuf,
+        /// Deterministic generation seed.
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
     },
     /// M18: render a Pareto archive file (`search --archive`) as a table or
     /// CSV over a dimension subset. Reads the file only — no game data
@@ -1302,6 +1330,44 @@ fn main() -> Result<()> {
                 bias_strength,
                 repair_interval,
             )?;
+        }
+        Command::Mutate {
+            spec,
+            mutations,
+            out,
+            seed,
+        } => {
+            let spec_value: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&spec)?)
+                    .with_context(|| format!("bad build spec {}", spec.display()))?;
+            let LoadedModel {
+                store,
+                mut vocab,
+                mut trees,
+                items,
+                devotions,
+            } = load_model(&game_dir)?;
+            let report = mutate::run(
+                &spec,
+                &spec_value,
+                &store,
+                &mut vocab,
+                &mut trees,
+                &items,
+                &devotions,
+                mutations,
+                &out,
+                seed,
+            )?;
+            println!(
+                "mutations: {} (strict {} / conditional {} / numerical {} / unknown {}; strict violations {})",
+                report.summary.mutations,
+                report.summary.strict,
+                report.summary.conditional,
+                report.summary.numerical,
+                report.summary.unknown,
+                report.summary.strict_violations
+            );
         }
         Command::Archive {
             path,
