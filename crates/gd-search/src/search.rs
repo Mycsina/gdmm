@@ -1579,6 +1579,7 @@ impl<'a> SearchEngine<'a> {
         let mut restart = 0u32;
         while Instant::now() < deadline {
             let pass_start = Instant::now();
+            global.initializations_started += 1;
             let mut build = self.random_init(restart);
             // Warm-up: the full coordinate restart (three passes). ALNS
             // refines from here; the incumbent tracking guarantees the chain
@@ -1587,9 +1588,16 @@ impl<'a> SearchEngine<'a> {
                 &mut build, &pools, items, &mut evals, deadline, debug, restart, pass_start, start,
             );
             if !gear_done {
+                global.initialization_runtime += pass_start.elapsed();
                 break;
             }
             let warm = self.eval(&build);
+            global.initialization_runtime += pass_start.elapsed();
+            global.initializations_completed += 1;
+            let warm_feasible = self.constraint_report(&warm).feasible;
+            if !warm_feasible {
+                global.infeasible_initializations += 1;
+            }
             let mut incumbent = build;
             let mut incumbent_f = self.fitness(&warm);
             let mut best = incumbent.clone();
@@ -1597,7 +1605,7 @@ impl<'a> SearchEngine<'a> {
             // M21c: the warm-up final is the chain's first incumbent —
             // archive it like every accepted state.
             if let Some(shared) = &diverse
-                && self.constraint_report(&warm).feasible
+                && warm_feasible
             {
                 let hash = warm.hash.unwrap_or_else(|| self.ev.build_hash(&incumbent));
                 let point = self.archive_point_for(&incumbent, &warm);
@@ -1618,6 +1626,7 @@ impl<'a> SearchEngine<'a> {
                     "[alns] restart {restart} warm-up fitness {incumbent_f:.2}, evals {evals}"
                 );
             }
+            let search_start = Instant::now();
             while Instant::now() < deadline
                 && ctl.stats().iterations < Self::MAX_ALNS_ITERATIONS_PER_RESTART
             {
@@ -1648,6 +1657,11 @@ impl<'a> SearchEngine<'a> {
                 let still = self.requirements_trap(&cand, &pools);
                 self.spend_remaining(&mut cand);
                 let out = self.eval(&cand);
+                global.candidates_generated += 1;
+                let candidate_feasible = self.constraint_report(&out).feasible;
+                if !candidate_feasible {
+                    global.infeasible_candidates += 1;
+                }
                 let f = self.fitness(&out);
                 let delta = f - incumbent_f;
                 let accepted = ctl.accept(delta);
@@ -1659,14 +1673,16 @@ impl<'a> SearchEngine<'a> {
                 // enforces the bounds and the epsilon-dominance filter, so
                 // dominated inserts are rejected here.
                 if let Some(shared) = &diverse
-                    && self.constraint_report(&out).feasible
+                    && candidate_feasible
                 {
                     let cheap = self.archive_point_cheap(&cand, &out);
-                    let want = {
+                    let projection_occupied = {
                         let s = shared.lock().unwrap();
-                        accepted || !s.contains_projection(&cheap)
+                        !accepted && s.contains_projection(&cheap)
                     };
-                    if want {
+                    if projection_occupied {
+                        global.projection_skips += 1;
+                    } else {
                         let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
                         let point = self.archive_point_for(&cand, &out);
                         shared
@@ -1712,6 +1728,7 @@ impl<'a> SearchEngine<'a> {
                     }
                 }
             }
+            global.search_runtime += search_start.elapsed();
             ctl.finish_chain();
             if debug {
                 eprintln!(

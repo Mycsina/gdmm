@@ -114,6 +114,24 @@ pub struct AlnsStats {
     pub accepted: u64,
     pub rejected: u64,
     pub restarts: u32,
+    /// Coordinate warm-ups begun before the ALNS loop.
+    pub initializations_started: u64,
+    /// Coordinate warm-ups that reached a fully evaluated incumbent before
+    /// the deadline.
+    pub initializations_completed: u64,
+    /// Completed warm-up incumbents that failed the chain's hard constraints.
+    pub infeasible_initializations: u64,
+    /// Fully repaired and evaluated ALNS candidates.
+    pub candidates_generated: u64,
+    /// Generated candidates that failed the chain's hard constraints.
+    pub infeasible_candidates: u64,
+    /// Feasible, rejected candidates whose cheap archive projection was
+    /// already occupied, so a full archive insertion was unnecessary.
+    pub projection_skips: u64,
+    /// Wall time spent in coordinate warm-up initialization.
+    pub initialization_runtime: Duration,
+    /// Wall time spent in ALNS candidate loops.
+    pub search_runtime: Duration,
     pub operators: Vec<OperatorStat>,
     pub weight_samples: Vec<WeightSample>,
     /// Final destroy weights (the roulette shares at the last segment).
@@ -150,6 +168,14 @@ impl AlnsStats {
             accepted: 0,
             rejected: 0,
             restarts: 0,
+            initializations_started: 0,
+            initializations_completed: 0,
+            infeasible_initializations: 0,
+            candidates_generated: 0,
+            infeasible_candidates: 0,
+            projection_skips: 0,
+            initialization_runtime: Duration::ZERO,
+            search_runtime: Duration::ZERO,
             operators,
             weight_samples: Vec::new(),
             final_destroy_weights: Vec::new(),
@@ -172,6 +198,14 @@ impl AlnsStats {
         self.accepted += other.accepted;
         self.rejected += other.rejected;
         self.restarts += other.restarts;
+        self.initializations_started += other.initializations_started;
+        self.initializations_completed += other.initializations_completed;
+        self.infeasible_initializations += other.infeasible_initializations;
+        self.candidates_generated += other.candidates_generated;
+        self.infeasible_candidates += other.infeasible_candidates;
+        self.projection_skips += other.projection_skips;
+        self.initialization_runtime += other.initialization_runtime;
+        self.search_runtime += other.search_runtime;
         self.trap_iterations += other.trap_iterations;
         self.trap_closures += other.trap_closures;
         self.bias_events += other.bias_events;

@@ -3068,11 +3068,19 @@ fn search_diverse(
         .iter()
         .map(|c| {
             format!(
-                "  {:<22} iters {:>7} accepted {:>7} inserts {:>6} bias {:>4} reseeds {:>4} best {:.1}",
+                "  {:<22} init {}/{} infeasible {:>2} ({:>6.2}s) candidates {:>7} infeasible {:>7} iters {:>7} accepted {:>7} projection-skips {:>7} inserts {:>6} search {:>6.2}s bias {:>4} reseeds {:>4} best {:.1}",
                 c.name,
+                c.initializations_completed,
+                c.initializations_started,
+                c.infeasible_initializations,
+                c.initialization_runtime.as_secs_f64(),
+                c.candidates_generated,
+                c.infeasible_candidates,
                 c.iterations,
                 c.accepted,
+                c.projection_skips,
                 c.inserts,
+                c.search_runtime.as_secs_f64(),
                 c.bias_events,
                 c.reseeds,
                 c.best_fitness
@@ -3096,12 +3104,20 @@ fn search_diverse(
         .collect::<Vec<_>>()
         .join(" ");
     println!(
-        "shared archive: {} inserts, {} rejected, {} evictions, {} entries, {} cells ({per_chain})",
+        "shared archive: {} attempts, {} successes, {} rejected, {} evictions, {} entries, {} cells ({per_chain})",
+        outcome.shared_stats.attempts,
         outcome.shared_stats.inserts,
         outcome.shared_stats.rejected,
         outcome.shared_stats.evictions,
         outcome.shared_stats.entries,
         outcome.shared_stats.cells
+    );
+    println!(
+        "archive rejections: non-finite={} duplicate-hash={} cell-representative={} dominated={}",
+        outcome.shared_stats.rejected_non_finite,
+        outcome.shared_stats.rejected_duplicate_hash,
+        outcome.shared_stats.rejected_cell_representative,
+        outcome.shared_stats.rejected_dominated
     );
     println!(
         "evicted history retained: {} (cap {})",

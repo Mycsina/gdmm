@@ -1,7 +1,7 @@
 # M21c — Objective-diverse Pareto search
 
 - **Track**: A (autonomous; the main remaining optimizer-design issue)
-- **Status**: not started
+- **Status**: implemented; acceptance blocked
 - **Depends on**: M13 (ALNS), M18 (archive), M15/M17 (dimensions), M12 (cache), M14 (oracle)
 - **Blocks**: meaningful real-data archive fronts (feeds M21b diversity metric)
 
@@ -14,6 +14,33 @@ objective-diverse exploration — parallel ALNS chains with different
 scalarizations writing into one shared archive, plus archiving far more
 states than restart finals, plus reference-point repair that makes the
 archive a search controller.
+
+## Implementation status and acceptance block
+
+The M21c search mode is implemented, but the real-data acceptance criterion
+has not passed. At integration checkpoint `131bb7c`, the current test suites
+were green, but short live Grenado runs produced an empty archive. Do not use
+the implementation status as evidence that M21c is accepted.
+
+The 2026-08-11 Phase 0 diagnosis reproduced the empty archive with installed
+base + GDX1/GDX2/GDX3 data (data fingerprint
+`1e81a1e4ec18809dde00e90a06ba7b1852f9da34e60fac2b3615af60dfc4aaf1`):
+
+```
+cargo run --release -- search 2 5 --skill grenado --objective diverse \
+  --chains 3 --seconds 2 --archive /tmp/gdmm-phase0.json
+```
+
+All three chains spent their full search budget in coordinate warm-up and
+entered no ALNS candidate loop. Pure DPS completed one warm-up, but its
+incumbent was constraint-infeasible; pure clear and pure survival completed
+zero of one warm-ups. Each chain recorded about 2.00 s of initialization,
+zero generated candidates, zero ALNS iterations, 0.00 s of ALNS time, zero
+projection skips, and zero archive insertion attempts. Therefore, archive
+filtering did not cause this short-run failure: the search did not submit a
+point. This evidence diagnoses only the short-budget empty archive. It does
+not satisfy the required 300 s, multi-cell real-data acceptance run or repair
+the separately reviewed search semantics.
 
 ## Scope
 
@@ -76,7 +103,8 @@ archive a search controller.
 - Real-data run populates multiple meaningful cells (e.g. ≥3 distinct
   cells across dps/survival/clear for grenado) — report the count vs the
   current single-cell baseline, plus hypervolume vs a fixed reference.
-- Full suite green (existing 401 + new).
+- Full suite green. The verified M21 integration baseline was 450 passing
+  tests; use the verification command, not this snapshot count, as the gate.
 
 ## Verification
 

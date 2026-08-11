@@ -68,7 +68,9 @@ use std::time::{Duration, Instant};
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
-use crate::archive::{Archive, ArchiveConfig, ArchiveEntry, ArchivePoint, DIMENSIONS, Dimension};
+use crate::archive::{
+    Archive, ArchiveConfig, ArchiveEntry, ArchivePoint, ArchiveRejection, DIMENSIONS, Dimension,
+};
 use crate::search::{DiverseScalar, Objective, SearchConfig, SearchEngine};
 use gd_evaluator::build::{Build, Evaluator};
 
@@ -338,8 +340,13 @@ pub struct SharedArchive {
     pub recent_cap: usize,
     /// Per-chain accepted-insert counters.
     pub per_chain_inserts: Vec<u64>,
+    pub attempts: u64,
     pub inserts: u64,
     pub rejected: u64,
+    pub rejected_non_finite: u64,
+    pub rejected_duplicate_hash: u64,
+    pub rejected_cell_representative: u64,
+    pub rejected_dominated: u64,
     pub evictions: u64,
     /// Optional compressed event journal (one JSON line per mutation).
     pub journal: Option<crate::journal::Journal>,
@@ -367,8 +374,13 @@ impl SharedArchive {
             recent: VecDeque::new(),
             recent_cap: recent_cap.max(1),
             per_chain_inserts: vec![0; chains],
+            attempts: 0,
             inserts: 0,
             rejected: 0,
+            rejected_non_finite: 0,
+            rejected_duplicate_hash: 0,
+            rejected_cell_representative: 0,
+            rejected_dominated: 0,
             evictions: 0,
             journal,
             checkpoint,
@@ -446,10 +458,7 @@ impl SharedArchive {
         build: Build,
         point: ArchivePoint,
     ) -> InsertResult {
-        if !point.is_finite() {
-            self.rejected += 1;
-            return InsertResult::Rejected;
-        }
+        self.attempts += 1;
         // One canonical build per cell and per semantic build: probe first
         // under the lock's own rules by attempting the insert; the eviction
         // policy only engages when the point would join.
@@ -459,9 +468,9 @@ impl SharedArchive {
             // with a throwaway clone.
             let mut probe =
                 Archive::from_entries(self.config.clone(), self.archive.entries().to_vec());
-            let accepted = probe.insert(hash, build.clone(), point);
-            if !accepted {
-                self.rejected += 1;
+            let result = probe.insert_diagnosed(hash, build.clone(), point);
+            if let Err(reason) = result {
+                self.record_rejection(reason);
                 if let Some(j) = &mut self.journal {
                     j.write_insert(chain, hash, &point, false, None);
                 }
@@ -496,8 +505,8 @@ impl SharedArchive {
             }
             self.evicted.push(evicted_entry.clone());
             self.evictions += 1;
-            let accepted = self.archive.insert(hash, build, point);
-            debug_assert!(accepted, "the probe accepted the point");
+            let accepted = self.archive.insert_diagnosed(hash, build, point);
+            debug_assert!(accepted.is_ok(), "the probe accepted the point");
             if let Some(j) = &mut self.journal {
                 j.write_insert(
                     chain,
@@ -510,11 +519,11 @@ impl SharedArchive {
             self.record_recent(chain, hash, &point);
             return InsertResult::AcceptedEvicted;
         }
-        let result = self.archive.insert(hash, build, point);
-        if result {
+        let result = self.archive.insert_diagnosed(hash, build, point);
+        if result.is_ok() {
             self.record_recent(chain, hash, &point);
-        } else {
-            self.rejected += 1;
+        } else if let Err(reason) = result {
+            self.record_rejection(reason);
         }
         if let Some(j) = &mut self.journal {
             let point_ref = self
@@ -524,12 +533,28 @@ impl SharedArchive {
                 .rev()
                 .find(|e| e.hash == hash)
                 .map(|e| e.point);
-            j.write_insert(chain, hash, &point_ref.unwrap_or(point), result, None);
+            j.write_insert(
+                chain,
+                hash,
+                &point_ref.unwrap_or(point),
+                result.is_ok(),
+                None,
+            );
         }
-        if result {
+        if result.is_ok() {
             InsertResult::Accepted
         } else {
             InsertResult::Rejected
+        }
+    }
+
+    fn record_rejection(&mut self, reason: ArchiveRejection) {
+        self.rejected += 1;
+        match reason {
+            ArchiveRejection::NonFinite => self.rejected_non_finite += 1,
+            ArchiveRejection::DuplicateHash => self.rejected_duplicate_hash += 1,
+            ArchiveRejection::CellRepresentative => self.rejected_cell_representative += 1,
+            ArchiveRejection::Dominated => self.rejected_dominated += 1,
         }
     }
 
@@ -765,6 +790,14 @@ pub struct ChainOutcome {
     pub name: String,
     pub iterations: u64,
     pub accepted: u64,
+    pub initializations_started: u64,
+    pub initializations_completed: u64,
+    pub infeasible_initializations: u64,
+    pub candidates_generated: u64,
+    pub infeasible_candidates: u64,
+    pub projection_skips: u64,
+    pub initialization_runtime: Duration,
+    pub search_runtime: Duration,
     pub inserts: u64,
     pub bias_events: u64,
     pub reseeds: u64,
@@ -790,8 +823,13 @@ pub struct DiverseOutcome {
 /// The shared archive's aggregate counters.
 #[derive(Debug, Clone, Default)]
 pub struct SharedStats {
+    pub attempts: u64,
     pub inserts: u64,
     pub rejected: u64,
+    pub rejected_non_finite: u64,
+    pub rejected_duplicate_hash: u64,
+    pub rejected_cell_representative: u64,
+    pub rejected_dominated: u64,
     pub evictions: u64,
     pub entries: usize,
     pub cells: usize,
@@ -874,8 +912,13 @@ pub fn run_diverse_search(
         c.inserts = per_chain_inserts.get(i).copied().unwrap_or(0);
     }
     let shared_stats = SharedStats {
+        attempts: shared_guard.attempts,
         inserts: shared_guard.inserts,
         rejected: shared_guard.rejected,
+        rejected_non_finite: shared_guard.rejected_non_finite,
+        rejected_duplicate_hash: shared_guard.rejected_duplicate_hash,
+        rejected_cell_representative: shared_guard.rejected_cell_representative,
+        rejected_dominated: shared_guard.rejected_dominated,
         evictions: shared_guard.evictions,
         entries: discovered.len(),
         cells: discovered
@@ -1009,6 +1052,14 @@ fn run_chain(
         name: spec.name.to_string(),
         iterations: stats.iterations,
         accepted: stats.accepted,
+        initializations_started: stats.initializations_started,
+        initializations_completed: stats.initializations_completed,
+        infeasible_initializations: stats.infeasible_initializations,
+        candidates_generated: stats.candidates_generated,
+        infeasible_candidates: stats.infeasible_candidates,
+        projection_skips: stats.projection_skips,
+        initialization_runtime: stats.initialization_runtime,
+        search_runtime: stats.search_runtime,
         inserts: 0,
         bias_events: stats.bias_events,
         reseeds: stats.reseeds,
@@ -1236,9 +1287,26 @@ mod tests {
             ),
             InsertResult::Rejected
         );
+        // Same cell and primary score with a higher hash: rejected by the
+        // deterministic representative contest.
+        assert_eq!(
+            shared.insert(0, 3, Build::default(), p),
+            InsertResult::Rejected
+        );
+        let mut non_finite = p;
+        non_finite.values[Dimension::Dps as usize] = f32::NAN;
+        assert_eq!(
+            shared.insert(0, 4, Build::default(), non_finite),
+            InsertResult::Rejected
+        );
         assert_eq!(shared.archive.len(), 1);
+        assert_eq!(shared.attempts, 5);
         assert_eq!(shared.inserts, 1);
-        assert_eq!(shared.rejected, 2);
+        assert_eq!(shared.rejected, 4);
+        assert_eq!(shared.rejected_duplicate_hash, 1);
+        assert_eq!(shared.rejected_dominated, 1);
+        assert_eq!(shared.rejected_non_finite, 1);
+        assert_eq!(shared.rejected_cell_representative, 1);
     }
 
     #[test]

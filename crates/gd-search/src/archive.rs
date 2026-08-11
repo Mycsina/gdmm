@@ -43,10 +43,12 @@
 //!   `farm`, then lower hash).
 //! - `balanced`: the weighted selection maximizing
 //!   `Σ w_d · norm_d` over the archive, where `norm_d` is the min-max
-//!   normalization of dimension `d` across the archive (degenerate
-//!   dimensions normalize to 1.0); default weights are 1.0 per dimension.
-//!   This is the documented knee/weighted point the M17-deprecated scalar
-//!   `--objective balanced` now maps to.
+//!   normalization of dimension `d` across the archive. Maximized dimensions
+//!   use `(v - lo) / (hi - lo)`, minimized dimensions use
+//!   `(hi - v) / (hi - lo)`, and degenerate dimensions normalize to 1.0;
+//!   default weights are 1.0 per dimension. This is the documented
+//!   knee/weighted point the M17-deprecated scalar `--objective balanced` now
+//!   maps to.
 //! - `celestial-killer`: max `dps` among entries with `survival >= 30.0`
 //!   (the worst-scenario TTW floor; 30 s of celestial-class survivability).
 //! - `campaign-clear`: max `clear` among entries with `survival >= 60.0`.
@@ -136,6 +138,19 @@ impl Dimension {
             Self::Apm => 10.0,
             Self::Farm => 0.25,
         }
+    }
+}
+
+/// Normalize a raw dimension value to selection desirability in `[0, 1]`.
+/// A larger result is always better, irrespective of the raw dimension's
+/// direction. An archive-wide constant dimension contributes its full weight.
+fn normalized_selection_value(dim: Dimension, value: f32, lo: f32, hi: f32) -> f32 {
+    if hi <= lo {
+        1.0
+    } else if dim.is_maximized() {
+        (value - lo) / (hi - lo)
+    } else {
+        (hi - value) / (hi - lo)
     }
 }
 
@@ -270,6 +285,17 @@ pub struct Archive {
     by_hash: HashMap<u64, usize>,
 }
 
+/// Why a point did not join an archive. The categories follow the insertion
+/// checks in evaluation order so callers can distinguish search starvation
+/// from archive filtering without changing archive semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveRejection {
+    NonFinite,
+    DuplicateHash,
+    CellRepresentative,
+    Dominated,
+}
+
 impl Archive {
     pub fn new(config: ArchiveConfig) -> Self {
         Self {
@@ -342,11 +368,23 @@ impl Archive {
     /// dominated point, or a point that loses the cell-representative
     /// contest.
     pub fn insert(&mut self, hash: u64, build: Build, point: ArchivePoint) -> bool {
+        self.insert_diagnosed(hash, build, point).is_ok()
+    }
+
+    /// Insert a build and preserve the rejection category for diagnostic
+    /// counters. This has the same ordering and mutation semantics as
+    /// [`Self::insert`].
+    pub fn insert_diagnosed(
+        &mut self,
+        hash: u64,
+        build: Build,
+        point: ArchivePoint,
+    ) -> Result<(), ArchiveRejection> {
         if !point.is_finite() {
-            return false;
+            return Err(ArchiveRejection::NonFinite);
         }
         if self.by_hash.contains_key(&hash) {
-            return false;
+            return Err(ArchiveRejection::DuplicateHash);
         }
         let cell = self.config.cell(&point);
         if let Some(&idx) = self.by_cell.get(&cell) {
@@ -354,7 +392,7 @@ impl Archive {
             if Self::better_representative(&point, &cur.point, hash, cur.hash) {
                 self.remove(idx);
             } else {
-                return false;
+                return Err(ArchiveRejection::CellRepresentative);
             }
         }
         if self
@@ -362,7 +400,7 @@ impl Archive {
             .iter()
             .any(|e| self.config.cell_dominates(&e.point, &point))
         {
-            return false;
+            return Err(ArchiveRejection::Dominated);
         }
         self.entries
             .retain(|e| !self.config.cell_dominates(&point, &e.point));
@@ -370,7 +408,7 @@ impl Archive {
         self.entries.push(ArchiveEntry { hash, build, point });
         self.by_cell.insert(cell, self.entries.len() - 1);
         self.by_hash.insert(hash, self.entries.len() - 1);
-        true
+        Ok(())
     }
 
     /// The extremum on a dimension: best raw value, tie: higher `dps`, then
@@ -401,11 +439,23 @@ impl Archive {
 
     /// The weighted selection (the M18 `balanced` rule): the entry
     /// maximizing `Σ w_d · norm_d` over the archive, where `norm_d` is the
-    /// min-max normalization of dimension `d` (degenerate dimensions —
-    /// identical across the archive — normalize to 1.0 for every entry).
+    /// direction-aware min-max normalization of dimension `d` (degenerate
+    /// dimensions — identical across the archive — normalize to 1.0 for every
+    /// entry).
     /// Default weights are 1.0 per dimension; `weights` must have 8 entries
     /// aligned with `DIMENSIONS`.
     pub fn weighted_best(&self, weights: &[f32; 8]) -> Option<usize> {
+        let bounds = DIMENSIONS.map(|dim| {
+            if weights[dim as usize] == 0.0 {
+                return (0.0, 0.0);
+            }
+            self.entries
+                .iter()
+                .map(|entry| entry.point.value(dim))
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), value| {
+                    (lo.min(value), hi.max(value))
+                })
+        });
         let mut best: Option<(usize, f32)> = None;
         for (i, e) in self.entries.iter().enumerate() {
             let mut score = 0.0f32;
@@ -414,21 +464,8 @@ impl Archive {
                 if w == 0.0 {
                     continue;
                 }
-                let lo = self
-                    .entries
-                    .iter()
-                    .map(|x| x.point.value(dim))
-                    .fold(f32::INFINITY, f32::min);
-                let hi = self
-                    .entries
-                    .iter()
-                    .map(|x| x.point.value(dim))
-                    .fold(f32::NEG_INFINITY, f32::max);
-                let norm = if hi > lo {
-                    (e.point.value(dim) - lo) / (hi - lo)
-                } else {
-                    1.0
-                };
+                let (lo, hi) = bounds[dim as usize];
+                let norm = normalized_selection_value(dim, e.point.value(dim), lo, hi);
                 score += w * norm;
             }
             if best.is_none_or(|(_, s)| score > s) {
@@ -1008,7 +1045,7 @@ mod tests {
     fn fixture_points() -> Vec<ArchivePoint> {
         vec![
             point([100.0, 0.1, 60.0, 1.2, 0.2, 2.0, 40.0, 0.5]), // A: high dps
-            point([90.0, 0.2, 90.0, 1.5, 0.1, 3.0, 60.0, 0.5]),  // B: balanced
+            point([90.0, 0.2, 90.0, 1.5, 0.1, 1.0, 20.0, 0.5]),  // B: balanced
             point([80.0, 0.3, 120.0, 2.0, 0.0, 4.0, 80.0, 0.5]), // C: survival
             point([110.0, 0.0, 10.0, 0.8, 0.3, 1.0, 20.0, 0.5]), // D: glass
             point([60.0, 0.5, 30.0, 1.0, 0.4, 1.0, 20.0, 0.5]),  // E: clear
@@ -1142,44 +1179,9 @@ mod tests {
     #[test]
     fn balanced_weighted_selection_is_the_documented_knee_point() {
         let a = fixture_archive();
-        let points = fixture_points();
-        // The rule: argmax over entries of sum_d w_d * norm_d with min-max
-        // normalization over the archive (degenerate dims -> 1.0). Compute
-        // the expected score independently here and pin the selection.
         let weights = default_weights();
         let idx = a.weighted_best(&weights).expect("front");
-        let expected_score = |p: &ArchivePoint, w: &[f32; 8]| -> f32 {
-            let mut s = 0.0f32;
-            for dim in DIMENSIONS {
-                if w[dim as usize] == 0.0 {
-                    continue;
-                }
-                let lo = points
-                    .iter()
-                    .map(|x| x.value(dim))
-                    .fold(f32::INFINITY, f32::min);
-                let hi = points
-                    .iter()
-                    .map(|x| x.value(dim))
-                    .fold(f32::NEG_INFINITY, f32::max);
-                let norm = if hi > lo {
-                    (p.value(dim) - lo) / (hi - lo)
-                } else {
-                    1.0
-                };
-                s += w[dim as usize] * norm;
-            }
-            s
-        };
-        let best_score = points
-            .iter()
-            .map(|p| expected_score(p, &weights))
-            .fold(f32::NEG_INFINITY, f32::max);
-        assert_eq!(
-            expected_score(&a.entries()[idx].point, &weights),
-            best_score,
-            "the selection maximizes the weighted normalized sum"
-        );
+        assert_eq!(a.entries()[idx].hash, 1, "B is the balanced tradeoff");
         // Zeroing a dimension's weight moves the selection: with only dps
         // weighted, the extremum wins.
         let mut dps_only = [0.0f32; 8];
@@ -1196,6 +1198,94 @@ mod tests {
         // outweigh its dps lead).
         let eq = a.weighted_best(&weights).expect("front");
         assert_ne!(a.entries()[eq].point.dps(), 110.0);
+    }
+
+    #[test]
+    fn balanced_normalization_respects_dimension_direction_and_degeneracy() {
+        assert_eq!(
+            normalized_selection_value(Dimension::Dps, 5.0, 1.0, 5.0),
+            1.0
+        );
+        assert_eq!(
+            normalized_selection_value(Dimension::Dps, 1.0, 1.0, 5.0),
+            0.0
+        );
+        assert_eq!(
+            normalized_selection_value(Dimension::Buttons, 1.0, 1.0, 5.0),
+            1.0
+        );
+        assert_eq!(
+            normalized_selection_value(Dimension::Buttons, 5.0, 1.0, 5.0),
+            0.0
+        );
+        assert_eq!(
+            normalized_selection_value(Dimension::Farm, 3.0, 3.0, 3.0),
+            1.0
+        );
+    }
+
+    #[test]
+    fn balanced_selection_penalizes_a_higher_button_build() {
+        let mut archive = Archive::new(ArchiveConfig { epsilons: [1.0; 8] });
+        archive.insert(
+            1,
+            Build::default(),
+            point([100.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        );
+        archive.insert(
+            2,
+            Build::default(),
+            point([101.0, 0.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0]),
+        );
+        let mut weights = [0.0; 8];
+        weights[Dimension::Dps as usize] = 1.0;
+        weights[Dimension::Buttons as usize] = 2.0;
+
+        let idx = archive.weighted_best(&weights).expect("front");
+        assert_eq!(archive.entries()[idx].hash, 1);
+    }
+
+    #[test]
+    #[ignore = "manual release-mode performance benchmark"]
+    fn weighted_best_large_archive_benchmark() {
+        const ENTRIES: usize = 4_096;
+        const SAMPLES: usize = 7;
+
+        let mut archive = Archive::new(ArchiveConfig { epsilons: [1.0; 8] });
+        for i in 0..ENTRIES {
+            let x = i as f32;
+            archive.insert(
+                i as u64,
+                Build::default(),
+                point([
+                    x,
+                    (ENTRIES - i) as f32,
+                    (i * 37 % ENTRIES) as f32,
+                    (i * 73 % ENTRIES) as f32,
+                    (i * 109 % ENTRIES) as f32,
+                    (i * 19 % 12) as f32,
+                    (i * 29 % 240) as f32,
+                    (i * 43 % 16) as f32,
+                ]),
+            );
+        }
+        assert_eq!(archive.len(), ENTRIES);
+
+        let weights = std::hint::black_box(default_weights());
+        let mut elapsed = Vec::with_capacity(SAMPLES);
+        let mut selected = None;
+        for _ in 0..SAMPLES {
+            let start = std::time::Instant::now();
+            selected = std::hint::black_box(archive.weighted_best(&weights));
+            elapsed.push(start.elapsed());
+        }
+        elapsed.sort_unstable();
+
+        assert!(selected.is_some());
+        eprintln!(
+            "weighted_best entries={ENTRIES} samples={SAMPLES} median_ns={}",
+            elapsed[SAMPLES / 2].as_nanos()
+        );
     }
 
     #[test]

@@ -83,8 +83,10 @@ Every merge into `m21/integration` must pass, in order:
 
 1. `cargo fmt --check`
 2. `cargo clippy --workspace --all-targets --all-features` (no new warnings)
-3. Fast suite: `cargo nextest run --release` (373 tests, 28 skipped)
-4. Full suite: `cargo nextest run --release --profile full` (401 tests)
+3. Fast suite: `cargo nextest run --release` (at the verified M21 integration
+   baseline: 412 passed, 38 skipped by the fast profile)
+4. Full suite: `cargo nextest run --release --profile full` (at the same
+   baseline: 450 passed)
 5. `cargo test --doc --workspace`
 6. Working tree clean (no uncommitted files)
 7. No conflict markers anywhere (`rg '^<<<<<<<|^>>>>>>>'`)
