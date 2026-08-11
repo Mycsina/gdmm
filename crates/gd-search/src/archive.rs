@@ -422,6 +422,17 @@ impl Archive {
     /// Default weights are 1.0 per dimension; `weights` must have 8 entries
     /// aligned with `DIMENSIONS`.
     pub fn weighted_best(&self, weights: &[f32; 8]) -> Option<usize> {
+        let bounds = DIMENSIONS.map(|dim| {
+            if weights[dim as usize] == 0.0 {
+                return (0.0, 0.0);
+            }
+            self.entries
+                .iter()
+                .map(|entry| entry.point.value(dim))
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), value| {
+                    (lo.min(value), hi.max(value))
+                })
+        });
         let mut best: Option<(usize, f32)> = None;
         for (i, e) in self.entries.iter().enumerate() {
             let mut score = 0.0f32;
@@ -430,16 +441,7 @@ impl Archive {
                 if w == 0.0 {
                     continue;
                 }
-                let lo = self
-                    .entries
-                    .iter()
-                    .map(|x| x.point.value(dim))
-                    .fold(f32::INFINITY, f32::min);
-                let hi = self
-                    .entries
-                    .iter()
-                    .map(|x| x.point.value(dim))
-                    .fold(f32::NEG_INFINITY, f32::max);
+                let (lo, hi) = bounds[dim as usize];
                 let norm = normalized_selection_value(dim, e.point.value(dim), lo, hi);
                 score += w * norm;
             }
