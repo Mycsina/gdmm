@@ -55,6 +55,8 @@ fn search_diverse_populates_the_archive_and_reports_views_live_data() {
         "3",
         "--seconds",
         "2",
+        "--hv-dims",
+        "farm,dps",
         "--archive",
         tmp.to_str().expect("tmp path"),
     ]);
@@ -78,7 +80,10 @@ fn search_diverse_populates_the_archive_and_reports_views_live_data() {
         stdout.contains("== view 3: preset-selected-from-archive"),
         "view 3 reported"
     );
-    assert!(stdout.contains("== hypervolume"), "hypervolume reported");
+    assert!(
+        stdout.contains("== hypervolume (farm,dps vs fixed reference"),
+        "custom hypervolume dimensions reported"
+    );
     assert!(
         std::fs::read_to_string(&tmp)
             .expect("archive file written")

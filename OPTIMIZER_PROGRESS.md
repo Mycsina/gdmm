@@ -5,6 +5,28 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-11 — M21-D D1+D5+D6: diverse scalarization and reporting repair
+
+Objective-diverse runs now carry the configured unique `--hv-dims` subset into
+both discovered-front and compacted-front exact hypervolume calculations and
+the run report. The default remains `dps,survival,clear`. Exact hypervolume
+fails closed above four dimensions; a 64-point recursion baseline measured
+about 0.77 ms at 3D, 11.34 ms at 4D, 165.22 ms at 5D, and 2.75 s at 6D, so the
+CLI no longer accepts dimensional growth that the current recursive algorithm
+cannot safely support.
+
+Random scalarization chains now sample Dirichlet(1) weights from normalized
+exponential variates `-ln(U)` for `U` in `(0,1]`. The old `-ln(1+U)` transform
+was not a Dirichlet draw and compressed the sampled chain directions.
+
+Diverse scalar scoring, hard-target deficits, exact-HV coordinates, and
+target-cell user bias now share one epsilon-scaled, direction-aware transform. Lower
+buttons, APM, and farm burden therefore steer toward lower raw values, and raw
+DPS units no longer swamp equally weighted small-unit targets. The feasible
+set and archive dominance semantics are unchanged. Search coverage can change
+because random-chain weights, infeasible-state ordering, and target-cell
+reseeding now follow their declared distributions and directions.
+
 ## 2026-08-11 — M21-D D3+D4: transactional archive insertion and cap handling
 
 Archive insertion now validates a candidate without mutation, then returns an

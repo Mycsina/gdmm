@@ -1730,7 +1730,11 @@ fn diverse_rank(
         && values[crate::archive::Dimension::Survival as usize] < floor
     {
         deficits.push((
-            floor - values[crate::archive::Dimension::Survival as usize],
+            sc.deficit(
+                values[crate::archive::Dimension::Survival as usize],
+                floor,
+                crate::archive::Dimension::Survival,
+            ),
             "survival-floor",
         ));
     }
@@ -1738,7 +1742,11 @@ fn diverse_rank(
         && values[crate::archive::Dimension::Clear as usize] < floor
     {
         deficits.push((
-            floor - values[crate::archive::Dimension::Clear as usize],
+            sc.deficit(
+                values[crate::archive::Dimension::Clear as usize],
+                floor,
+                crate::archive::Dimension::Clear,
+            ),
             "clear-floor",
         ));
     }
@@ -1746,20 +1754,35 @@ fn diverse_rank(
         && values[crate::archive::Dimension::Buttons as usize] > cap
     {
         deficits.push((
-            values[crate::archive::Dimension::Buttons as usize] - cap,
+            sc.deficit(
+                values[crate::archive::Dimension::Buttons as usize],
+                cap,
+                crate::archive::Dimension::Buttons,
+            ),
             "buttons",
         ));
     }
     if let Some(cap) = sc.max_apm
         && values[crate::archive::Dimension::Apm as usize] > cap
     {
-        deficits.push((values[crate::archive::Dimension::Apm as usize] - cap, "apm"));
+        deficits.push((
+            sc.deficit(
+                values[crate::archive::Dimension::Apm as usize],
+                cap,
+                crate::archive::Dimension::Apm,
+            ),
+            "apm",
+        ));
     }
     if let Some(cap) = sc.max_farm
         && values[crate::archive::Dimension::Farm as usize] > cap
     {
         deficits.push((
-            values[crate::archive::Dimension::Farm as usize] - cap,
+            sc.deficit(
+                values[crate::archive::Dimension::Farm as usize],
+                cap,
+                crate::archive::Dimension::Farm,
+            ),
             "farm",
         ));
     }

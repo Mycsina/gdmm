@@ -97,6 +97,13 @@ pub const DEFAULT_RECENT_WINDOW: usize = 64;
 pub const DEFAULT_BIAS_STRENGTH: f32 = 4.0;
 /// Default target-cell repair cadence (ALNS iterations).
 pub const DEFAULT_REPAIR_INTERVAL: u64 = 32;
+/// Default exact-hypervolume dimensions. Three dimensions keep the report
+/// comparable with the original M21c output.
+pub const DEFAULT_HV_DIMS: [Dimension; 3] = [Dimension::Dps, Dimension::Survival, Dimension::Clear];
+/// The recursive exact-HV implementation is intentionally limited to four
+/// dimensions. Its cost rises steeply with both points and dimensions; see
+/// `docs/OPTIMIZATION_LOG.md` and the ignored baseline test.
+pub const MAX_EXACT_HV_DIMS: usize = 4;
 
 /// One chain's scalarization: a name plus the weight vector and floors.
 #[derive(Debug, Clone)]
@@ -218,9 +225,16 @@ pub fn canonical_chains() -> Vec<ChainSpec> {
 /// (exponential draws normalized; a dimension whose epsilon is degenerate
 /// still receives a weight — the scalarization skips it).
 pub fn dirichlet_weights(rng: &mut StdRng) -> [f32; 8] {
-    let raw: Vec<f32> = (0..8)
-        .map(|_| -rng.gen_range(0.0f32..1.0).ln_1p())
-        .collect();
+    let uniforms = std::array::from_fn(|_| 1.0 - rng.gen_range(0.0f32..1.0));
+    dirichlet_weights_from_uniforms(uniforms)
+}
+
+/// Transform controlled uniforms in `(0, 1]` into a Dirichlet(1) draw.
+/// Kept separate from RNG sampling so the exponential transform is pinned by
+/// an exact deterministic test.
+fn dirichlet_weights_from_uniforms(uniforms: [f32; 8]) -> [f32; 8] {
+    debug_assert!(uniforms.iter().all(|u| *u > 0.0 && *u <= 1.0));
+    let raw = uniforms.map(|u| -u.ln());
     let total: f32 = raw.iter().sum();
     let mut out = [0.0f32; 8];
     for (i, v) in raw.iter().enumerate() {
@@ -241,25 +255,53 @@ pub fn default_reference() -> [f32; 8] {
     refs
 }
 
-/// The normalized coordinate of one dimension value: `(v − ref)/eps` for
-/// maximized dimensions, `(ref − v)/eps` for minimized ones (both clamped
-/// at 0).
+/// The epsilon-scaled coordinate of one dimension value, oriented so larger
+/// is always better: `(v - ref) / eps` for maximized dimensions and
+/// `(ref - v) / eps` for minimized dimensions.
+pub fn oriented_value(value: f32, dim: Dimension, epsilon: f32, reference: f32) -> f32 {
+    if epsilon <= 0.0 {
+        return 0.0;
+    }
+    if dim.is_maximized() {
+        (value - reference) / epsilon
+    } else {
+        (reference - value) / epsilon
+    }
+}
+
+/// The exact-HV coordinate clamps the shared oriented transform at its fixed
+/// reference because boxes do not extend behind the reference point.
 pub fn normalized_value(
     value: f32,
     dim: Dimension,
     config: &ArchiveConfig,
     reference: &[f32; 8],
 ) -> f32 {
-    let eps = config.epsilon(dim);
-    if eps <= 0.0 {
-        return 0.0;
+    oriented_value(value, dim, config.epsilon(dim), reference[dim as usize]).max(0.0)
+}
+
+/// Validate the dimension subset before invoking the recursive exact-HV
+/// calculation. Duplicates are rejected instead of silently truncated or
+/// deduplicated so CLI and library callers get the same fail-closed contract.
+pub fn validate_hv_dims(dims: &[Dimension]) -> Result<(), String> {
+    if dims.is_empty() {
+        return Err("hypervolume dimensions must not be empty".to_string());
     }
-    let t = if dim.is_maximized() {
-        (value - reference[dim as usize]) / eps
-    } else {
-        (reference[dim as usize] - value) / eps
-    };
-    t.max(0.0)
+    if dims.len() > MAX_EXACT_HV_DIMS {
+        return Err(format!(
+            "exact hypervolume supports at most {MAX_EXACT_HV_DIMS} dimensions, got {}",
+            dims.len()
+        ));
+    }
+    for (i, dim) in dims.iter().enumerate() {
+        if dims[..i].contains(dim) {
+            return Err(format!(
+                "hypervolume dimension {:?} appears more than once",
+                dim.name()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The checkpoint writer's configuration: the archive file path, the wall-
@@ -285,6 +327,7 @@ pub struct DiverseConfig {
     pub checkpoint: Option<CheckpointConfig>,
     pub journal: Option<std::path::PathBuf>,
     pub reference: [f32; 8],
+    pub hv_dims: Vec<Dimension>,
     pub repair_interval: u64,
     pub recent_window: usize,
     pub bias_strength: f32,
@@ -303,6 +346,7 @@ impl Default for DiverseConfig {
             checkpoint: None,
             journal: None,
             reference: default_reference(),
+            hv_dims: DEFAULT_HV_DIMS.to_vec(),
             repair_interval: DEFAULT_REPAIR_INTERVAL,
             recent_window: DEFAULT_RECENT_WINDOW,
             bias_strength: DEFAULT_BIAS_STRENGTH,
@@ -564,6 +608,7 @@ impl SharedArchive {
         &self,
         _window: usize,
         bias_dims: Option<[f32; 8]>,
+        reference: &[f32; 8],
     ) -> Option<RepairTarget> {
         if self.archive.is_empty() {
             return None;
@@ -583,7 +628,15 @@ impl SharedArchive {
                     let dot = |e: &ArchiveEntry| -> f32 {
                         DIMENSIONS
                             .iter()
-                            .map(|d| direction[*d as usize] * e.point.value(*d))
+                            .map(|d| {
+                                direction[*d as usize]
+                                    * oriented_value(
+                                        e.point.value(*d),
+                                        *d,
+                                        self.config.epsilon(*d),
+                                        reference[*d as usize],
+                                    )
+                            })
                             .sum()
                     };
                     dot(a)
@@ -609,18 +662,18 @@ impl SharedArchive {
         let mut cells: Vec<(&Vec<i64>, usize)> = counts.iter().map(|(c, n)| (c, *n)).collect();
         cells.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)));
         let (cell, _) = cells[0];
-        // The direction is the cell's own coordinate vector, sign-folded so
-        // every dimension reads "more of the deficient direction": a high
-        // dps cell pushes toward more dps; a low-buttons cell (a negative
-        // grid coordinate) pushes toward even fewer buttons.
+        // The direction is the cell center's epsilon-scaled headroom from the
+        // fixed reference. Archive cells are already sign-folded so larger
+        // is better for every dimension.
         let mut raw = [0.0f32; 8];
         let mut idx = 0;
         for dim in DIMENSIONS {
-            if self.config.epsilon(dim) <= 0.0 {
+            let epsilon = self.config.epsilon(dim);
+            if epsilon <= 0.0 {
                 continue;
             }
-            let c = cell[idx] as f32;
-            raw[dim as usize] = if dim.is_maximized() { c } else { -c };
+            let reference_cell = oriented_value(reference[dim as usize], dim, epsilon, 0.0);
+            raw[dim as usize] = (cell[idx] as f32 + 0.5 - reference_cell).max(0.0);
             idx += 1;
         }
         let direction = crate::alns::DirectionBias::normalize(raw);
@@ -671,11 +724,7 @@ impl SharedArchive {
             if let Some(&c) = center.get(&(dim as usize)) {
                 let v = point.value(dim);
                 let eps = self.config.epsilon(dim);
-                let t = if dim.is_maximized() {
-                    v / eps
-                } else {
-                    -v / eps
-                };
+                let t = oriented_value(v, dim, eps, 0.0);
                 dist += (t - c).abs();
             }
         }
@@ -838,6 +887,7 @@ pub fn run_diverse_search(
     diverse: &DiverseConfig,
 ) -> Result<DiverseOutcome, String> {
     use rayon::prelude::*;
+    validate_hv_dims(&diverse.hv_dims)?;
     let chains = chain_specs(diverse.chain_count, diverse.seed);
     let journal = match &diverse.journal {
         Some(path) => Some(crate::journal::Journal::create(path)?),
@@ -873,7 +923,7 @@ pub fn run_diverse_search(
     let shared_guard = shared.lock().unwrap();
     let discovered = shared_guard.discovered();
     let compacted = shared_guard.compacted();
-    let hv_dims = vec![Dimension::Dps, Dimension::Survival, Dimension::Clear];
+    let hv_dims = diverse.hv_dims.clone();
     let hv_discovered = hypervolume(
         &discovered
             .entries()
@@ -1101,6 +1151,23 @@ mod tests {
     }
 
     #[test]
+    fn exact_hypervolume_dimensions_are_validated_for_library_callers() {
+        assert!(validate_hv_dims(&DEFAULT_HV_DIMS).is_ok());
+        assert!(validate_hv_dims(&[]).is_err());
+        assert!(validate_hv_dims(&[Dimension::Dps, Dimension::Dps]).is_err());
+        assert!(
+            validate_hv_dims(&[
+                Dimension::Dps,
+                Dimension::Clear,
+                Dimension::Survival,
+                Dimension::Burst,
+                Dimension::Energy,
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
     fn hypervolume_2d_matches_brute_force_union() {
         let cfg = ArchiveConfig {
             epsilons: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
@@ -1187,6 +1254,41 @@ mod tests {
             total += (x_hi - x_lo) * slab;
         }
         assert!((hv - total).abs() < 1e-9, "hv {hv} vs slab {total}");
+    }
+
+    #[test]
+    #[ignore = "measurement-only exact-HV recursion baseline"]
+    fn exact_hypervolume_dimension_baseline() {
+        let cfg = ArchiveConfig { epsilons: [1.0; 8] };
+        let refs = [0.0f32; 8];
+        let entries: Vec<ArchivePoint> = (0..64)
+            .map(|i| {
+                let i = i as f32;
+                point([
+                    i + 1.0,
+                    64.0 - i,
+                    (i * 17.0) % 67.0 + 1.0,
+                    (i * 29.0) % 71.0 + 1.0,
+                    (i * 43.0) % 73.0 + 1.0,
+                    (i * 53.0) % 79.0 + 1.0,
+                    (i * 61.0) % 83.0 + 1.0,
+                    (i * 71.0) % 89.0 + 1.0,
+                ])
+            })
+            .collect();
+        for dimension_count in 2..=6 {
+            let start = Instant::now();
+            let value = std::hint::black_box(hypervolume(
+                std::hint::black_box(&entries),
+                &cfg,
+                &refs,
+                &DIMENSIONS[..dimension_count],
+            ));
+            println!(
+                "exact HV: 64 points x {dimension_count} dims = {:.3} ms ({value:.3})",
+                start.elapsed().as_secs_f64() * 1_000.0
+            );
+        }
     }
 
     #[test]
@@ -1452,6 +1554,83 @@ mod tests {
         assert_ne!(a, c);
     }
 
+    #[test]
+    fn dirichlet_transform_uses_negative_log_uniforms() {
+        let uniforms = std::array::from_fn(|i| (-((i + 1) as f32)).exp());
+        let weights = dirichlet_weights_from_uniforms(uniforms);
+        for (i, weight) in weights.iter().enumerate() {
+            let expected = (i + 1) as f32 / 36.0;
+            assert!(
+                (*weight - expected).abs() < 1e-6,
+                "weight {i}: {weight} != {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn dirichlet_fixed_seed_matches_first_and_second_moments() {
+        let mut rng = StdRng::seed_from_u64(0xD1A1_C4E7);
+        let samples = 32_768usize;
+        let mut means = [0.0f64; 8];
+        let mut second_moment = 0.0f64;
+        for _ in 0..samples {
+            let weights = dirichlet_weights(&mut rng);
+            for (i, weight) in weights.iter().enumerate() {
+                means[i] += f64::from(*weight);
+                second_moment += f64::from(*weight) * f64::from(*weight);
+            }
+        }
+        for mean in &mut means {
+            *mean /= samples as f64;
+            assert!((*mean - 0.125).abs() < 0.0025, "mean {mean}");
+        }
+        second_moment /= (samples * 8) as f64;
+        let expected_second_moment = 2.0 / (8.0 * 9.0);
+        assert!(
+            (second_moment - expected_second_moment).abs() < 0.001,
+            "second moment {second_moment} != {expected_second_moment}"
+        );
+    }
+
+    #[test]
+    fn user_bias_uses_oriented_epsilon_scaled_coordinates() {
+        let cfg = ArchiveConfig {
+            epsilons: [100.0, 0.0, 0.0, 0.0, 0.0, 1.0, 10.0, 1.0],
+        };
+        let mut shared = SharedArchive::new(cfg.clone(), 8, 0, 8, None, 1, None);
+        let high_dps_high_cost = point([1000.0, 0.0, 0.0, 0.0, 0.0, 9.0, 90.0, 9.0]);
+        let lower_dps_low_cost = point([900.0, 0.0, 0.0, 0.0, 0.0, 1.0, 10.0, 1.0]);
+        shared.insert(0, 1, Build::default(), high_dps_high_cost);
+        shared.insert(0, 2, Build::default(), lower_dps_low_cost);
+        let reference = default_reference();
+        let low_cost_cell = cfg.cell(&lower_dps_low_cost);
+
+        for dim in [Dimension::Buttons, Dimension::Apm, Dimension::Farm] {
+            let mut bias = [0.0; 8];
+            bias[dim as usize] = 1.0;
+            let target = shared
+                .repair_target(8, Some(bias), &reference)
+                .expect("target");
+            assert_eq!(
+                target.cell,
+                low_cost_cell,
+                "{} must steer lower",
+                dim.name()
+            );
+        }
+
+        let mut mixed = [0.0; 8];
+        mixed[Dimension::Dps as usize] = 1.0;
+        mixed[Dimension::Buttons as usize] = 1.0;
+        let target = shared
+            .repair_target(8, Some(mixed), &reference)
+            .expect("mixed target");
+        assert_eq!(
+            target.cell, low_cost_cell,
+            "raw DPS units must not dominate an equal buttons bias"
+        );
+    }
+
     // ---------------------------------------------------------------------
     // Fixture proofs (on the M18 known-front instance) and the four
     // target-cell bias menus.
@@ -1469,6 +1648,52 @@ mod tests {
     fn tiny_eps() -> ArchiveConfig {
         ArchiveConfig {
             epsilons: [1.0, 1.0, 1.0, 0.1, 0.05, 1.0, 1.0, 1.0],
+        }
+    }
+
+    #[test]
+    fn diverse_outcome_reports_the_configured_hypervolume_dimensions() {
+        let (inst, base) = tiny_base(0);
+        let items = &inst.synthetic.as_ref().expect("synthetic").items;
+        let configured = vec![Dimension::Farm, Dimension::Dps];
+        let cfg = DiverseConfig {
+            chain_count: 1,
+            workers: 1,
+            archive: tiny_eps(),
+            hv_dims: configured.clone(),
+            ..DiverseConfig::default()
+        };
+        let outcome = run_diverse_search(&base, &inst.evaluator(), items, &cfg)
+            .expect("custom hypervolume dimensions");
+        assert_eq!(outcome.hv_dims, configured);
+    }
+
+    #[test]
+    fn diverse_config_rejects_invalid_hypervolume_dimensions_before_search() {
+        let (inst, base) = tiny_base(0);
+        let items = &inst.synthetic.as_ref().expect("synthetic").items;
+        for invalid in [
+            vec![],
+            vec![Dimension::Dps, Dimension::Dps],
+            vec![
+                Dimension::Dps,
+                Dimension::Clear,
+                Dimension::Survival,
+                Dimension::Burst,
+                Dimension::Energy,
+            ],
+        ] {
+            let cfg = DiverseConfig {
+                chain_count: 1,
+                workers: 1,
+                archive: tiny_eps(),
+                hv_dims: invalid,
+                ..DiverseConfig::default()
+            };
+            assert!(
+                run_diverse_search(&base, &inst.evaluator(), items, &cfg).is_err(),
+                "invalid exact-HV config must fail before search"
+            );
         }
     }
 
