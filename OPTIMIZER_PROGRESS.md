@@ -35,6 +35,70 @@ and zero-recovery synthetic fixtures are unchanged. The exhaustive synthetic
 table was regenerated with identical optimum values under the advanced
 `gdmm-m21-block-recovery-eval-v1` evaluator fingerprint.
 
+## 2026-08-11 — M21-D D1+D5+D6: diverse scalarization and reporting repair
+
+Objective-diverse runs now carry the configured unique `--hv-dims` subset into
+both discovered-front and compacted-front exact hypervolume calculations and
+the run report. The default remains `dps,survival,clear`. Exact hypervolume
+fails closed above four dimensions; a 64-point recursion baseline measured
+about 0.77 ms at 3D, 11.34 ms at 4D, 165.22 ms at 5D, and 2.75 s at 6D, so the
+CLI no longer accepts dimensional growth that the current recursive algorithm
+cannot safely support.
+
+Random scalarization chains now sample Dirichlet(1) weights from normalized
+exponential variates `-ln(U)` for `U` in `(0,1]`. The old `-ln(1+U)` transform
+was not a Dirichlet draw and compressed the sampled chain directions.
+
+Diverse scalar scoring, hard-target deficits, exact-HV coordinates, and
+target-cell user bias now share one epsilon-scaled, direction-aware transform. Lower
+buttons, APM, and farm burden therefore steer toward lower raw values, and raw
+DPS units no longer swamp equally weighted small-unit targets. The feasible
+set and archive dominance semantics are unchanged. Search coverage can change
+because random-chain weights, infeasible-state ordering, and target-cell
+reseeding now follow their declared distributions and directions.
+
+## 2026-08-11 — M21-D D3+D4: transactional archive insertion and cap handling
+
+Archive insertion now validates a candidate without mutation, then returns an
+exact accepted delta: inserted cell, replaced same-cell representative,
+dominance removals, and net length change. A rejected same-cell challenger can
+no longer delete the old representative before a later dominance check.
+
+The shared archive applies this transaction before enforcing its hard cap. It
+capacity-evicts the weakest resulting entry only when the accepted delta leaves
+the archive over capacity. Same-cell replacements and new cells that remove
+dominated entries therefore do not evict unrelated cells. Only capacity
+evictions enter the bounded history used by the offline-compacted view;
+replacement and dominance removals are semantic archive decisions. A zero
+history cap retains nothing without panicking. Rejection counters and the
+compressed journal now report rejection reasons and accepted deltas separately
+from capacity eviction.
+
+Feasible-set and evaluator semantics are unchanged. Uncapped archive membership
+is unchanged for valid inputs; capped diverse-search coverage changes because
+spurious evictions no longer discard unrelated nondominated cells.
+
+## 2026-08-11 — WS-1c: channeled DoT application rate (rotation-evaluation semantics change)
+
+Rotation mode now applies a channeled skill's DoT at `hold_fraction ×
+ticks_per_second`. The application frequency no longer depends on the skill's
+direct-damage magnitude or multiplies the tick rate twice. The same application
+rate now scales the rotation result's direct per-type breakdown. Rotation DoT
+also receives the same outgoing crit multiplier as the static evaluator. A
+fully held single channel and a single non-channel DoT skill therefore
+reproduce static DPS.
+
+**Ranking impact**: rotation-mode builds with DoT can move in rank; for
+channeled sources, same-source saturation now follows actual channel occupancy
+and authored tick frequency. Static evaluation, legality, and the feasible set
+are unchanged. `fixtures/bench/optima.json` and `gdmm-ma-eval-v1` are
+unchanged by WS-1c: the stored exhaustive table is static-only, and its
+documented two rotation floor fixtures are non-channeled single-skill
+instances. The later fingerprint/table regeneration recorded under WS-1b is
+solely attributable to the physical armor correction. Adversarial tests pin
+direct-damage magnitude independence, a 50%-hold × 4-ticks/s saturation case,
+per-type direct-rate units, and static/single-skill equivalence.
+
 ## 2026-08-11 — WS-1b: physical resistance before armor (evaluation-semantics change)
 
 Physical damage now applies effective target resistance before armor at every

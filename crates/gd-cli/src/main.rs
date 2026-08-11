@@ -536,8 +536,8 @@ enum Command {
         /// derived from the observed front.
         #[arg(long)]
         hv_reference: Vec<String>,
-        /// M21c: the hypervolume's dimension subset (default
-        /// dps,survival,clear).
+        /// M21c: the exact hypervolume's unique dimension subset (default
+        /// dps,survival,clear; maximum 4 dimensions).
         #[arg(long, default_value = "dps,survival,clear")]
         hv_dims: String,
         /// M21c: user-named target dimensions for the target-cell repair,
@@ -2948,6 +2948,23 @@ fn search(
 /// three archive views (as-discovered, after offline epsilon-compaction,
 /// preset-selected-from-archive) and the hypervolume against the fixed
 /// reference, and writes the compacted front to `--archive`.
+fn parse_hv_dimensions(raw: &str) -> Result<Vec<gd_search::archive::Dimension>> {
+    use gd_search::archive::Dimension;
+    let mut dims = Vec::new();
+    for token in raw.split(',') {
+        let token = token.trim();
+        if token.is_empty() {
+            bail!("--hv-dims must not contain an empty dimension");
+        }
+        dims.push(
+            Dimension::parse(token)
+                .ok_or_else(|| anyhow::anyhow!("unknown dimension {token:?} in --hv-dims"))?,
+        );
+    }
+    gd_search::diverse::validate_hv_dims(&dims).map_err(anyhow::Error::msg)?;
+    Ok(dims)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn search_diverse(
     base: &gd_search::search::SearchConfig,
@@ -3004,21 +3021,7 @@ fn search_diverse(
         reference[dim as usize] = value;
     }
     // The hypervolume's dimension subset.
-    let mut hv_dim_list: Vec<Dimension> = Vec::new();
-    for token in hv_dims.split(',') {
-        let token = token.trim();
-        if token.is_empty() {
-            continue;
-        }
-        let dim = Dimension::parse(token)
-            .ok_or_else(|| anyhow::anyhow!("unknown dimension {token:?} in --hv-dims"))?;
-        if !hv_dim_list.contains(&dim) {
-            hv_dim_list.push(dim);
-        }
-    }
-    if hv_dim_list.is_empty() {
-        bail!("--hv-dims must name at least one dimension");
-    }
+    let hv_dim_list = parse_hv_dimensions(hv_dims)?;
     // The user-named target dimensions for the repair (raw weights).
     let bias_raw = if bias_dims.is_empty() {
         None
@@ -3056,6 +3059,7 @@ fn search_diverse(
         }),
         journal: journal.map(|p| p.to_path_buf()),
         reference,
+        hv_dims: hv_dim_list,
         repair_interval,
         recent_window: gd_search::diverse::DEFAULT_RECENT_WINDOW,
         bias_strength,
@@ -3118,6 +3122,12 @@ fn search_diverse(
         outcome.shared_stats.rejected_duplicate_hash,
         outcome.shared_stats.rejected_cell_representative,
         outcome.shared_stats.rejected_dominated
+    );
+    println!(
+        "archive accepted deltas: replacements={} dominance-removals={} capacity-evictions={}",
+        outcome.shared_stats.replacements,
+        outcome.shared_stats.dominance_removals,
+        outcome.shared_stats.evictions
     );
     println!(
         "evicted history retained: {} (cap {})",
@@ -8357,6 +8367,29 @@ mod tests {
             gd_search::archive::ArchiveConfig::default()
                 .with_overrides(&[("bogus".to_string(), 2.0)])
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn hypervolume_dimensions_are_custom_ordered_and_fail_closed() {
+        use gd_search::archive::Dimension;
+
+        assert_eq!(
+            parse_hv_dimensions("farm,dps,buttons").expect("custom dimensions"),
+            vec![Dimension::Farm, Dimension::Dps, Dimension::Buttons]
+        );
+        assert!(parse_hv_dimensions("").is_err(), "empty list rejected");
+        assert!(
+            parse_hv_dimensions("dps,,clear").is_err(),
+            "empty member rejected"
+        );
+        assert!(
+            parse_hv_dimensions("dps,dps").is_err(),
+            "duplicates rejected"
+        );
+        assert!(
+            parse_hv_dimensions("dps,clear,survival,burst,energy").is_err(),
+            "the exact-HV dimension cap is enforced"
         );
     }
 

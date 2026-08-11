@@ -1072,38 +1072,38 @@ fn rotation_target_dps(
             &mut scratch,
         );
         let crit = damage::crit_mult(sheet.oa, target.da, sheet.crit_damage_pct) as f64;
-        let (rate, per_second) = if ss.channel {
-            let hold = state.hold_seconds / stream.window;
-            (
-                hold,
-                m.dmg_breakdown.iter().sum::<f32>() * m.ticks_per_sec.max(0.0),
-            )
+        let stream_rate = if ss.channel {
+            state.hold_seconds / stream.window
         } else {
-            (
-                state.casts as f64 / stream.window,
-                m.dmg_breakdown.iter().sum::<f32>(),
-            )
+            state.casts as f64 / stream.window
         };
-        let hit_dps = rate * per_second as f64 * crit;
+        let ticks_per_sec = m.ticks_per_sec.max(0.0) as f64;
+        let application_rate = if ss.channel {
+            stream_rate * ticks_per_sec
+        } else {
+            stream_rate
+        };
+        let per_application = m.dmg_breakdown.iter().sum::<f32>() as f64;
+        let hit_dps = application_rate * per_application * crit;
         let inputs = ss.inputs.borrow();
-        let dot_rate = if ss.channel {
-            per_second * m.ticks_per_sec.max(0.0)
-        } else {
-            rate as f32
-        };
-        let dot_per_type = ev.compute_dot(base, &inputs, dot_rate, target, &rr);
+        let dot_per_type = ev.compute_dot(base, &inputs, application_rate as f32, target, &rr);
         let dot_total: f32 = dot_per_type.iter().sum();
-        let contribution = (hit_dps + dot_total as f64) as f32;
+        let dot_dps = dot_total as f64 * crit;
+        let contribution = (hit_dps + dot_dps) as f32;
         for t in 0..N_TYPES {
-            dmg[t] += m.dmg_breakdown[t] * rate as f32;
+            dmg[t] += m.dmg_breakdown[t] * application_rate as f32;
             dot[t] += dot_per_type[t];
         }
         dps += contribution;
         skills_ledger.push(SkillDpsTerm {
             path: ss.path.clone(),
-            rate,
-            per_cast: per_second as f64 * crit,
-            dot: dot_total as f64,
+            rate: stream_rate,
+            per_cast: if ss.channel {
+                per_application * ticks_per_sec * crit
+            } else {
+                per_application * crit
+            },
+            dot: dot_dps,
             dps: contribution as f64,
         });
     }
@@ -1689,6 +1689,27 @@ mod tests {
         s
     }
 
+    fn channel_dot_skill(
+        path: &str,
+        direct: f32,
+        dot: f32,
+        tick: f32,
+        dot_duration: f32,
+        vocab: &StatVocab,
+    ) -> Skill {
+        let mut skill = dmg_skill(path, "Skill_AttackSpellBeam", direct, 0.0, 0.0, 0.0, vocab);
+        skill.level_stats[0].extend([
+            (vocab.get("duration").unwrap(), tick),
+            (vocab.get("offensiveSlowFireMin").unwrap(), dot),
+            (vocab.get("offensiveSlowFireMax").unwrap(), dot),
+            (
+                vocab.get("offensiveSlowFireDurationMin").unwrap(),
+                dot_duration,
+            ),
+        ]);
+        skill
+    }
+
     /// A castable pet-scaling summon: the spawn skill casts (cooldown 3 s,
     /// 0.5 s cast, no direct damage) and its pet attacks for 100 physical
     /// at the summon level.
@@ -1779,6 +1800,157 @@ mod tests {
             rot,
         );
         results.pop().unwrap().rotation.expect("rotation report")
+    }
+
+    fn run_rotation_result(
+        ev: &Evaluator<'_>,
+        build: &Build,
+        main: &str,
+        rot: &RotationConfig,
+    ) -> BuildResult {
+        let cfg = CharConfig::default();
+        let mut results = evaluate_rotation_targets(
+            ev,
+            build,
+            Some(main),
+            &[TargetProfile::default()],
+            &cfg,
+            rot,
+        );
+        results.pop().unwrap()
+    }
+
+    #[test]
+    fn channel_dot_application_rate_is_independent_of_direct_damage() {
+        fn dot_dps(direct: f32) -> f32 {
+            let vocab = test_vocab();
+            let path = "skills/channel.dbr";
+            let channel = channel_dot_skill(path, direct, 100.0, 0.25, 0.1, &vocab);
+            let procs = HashMap::new();
+            let ev = test_evaluator(&vocab, vec![channel], &procs);
+            let build = build_with(&[path]);
+            run_rotation_result(
+                &ev,
+                &build,
+                path,
+                &RotationConfig {
+                    duration_seconds: 10.0,
+                    ..RotationConfig::default()
+                },
+            )
+            .dot_dps
+        }
+
+        let no_direct = dot_dps(0.0);
+        let large_direct = dot_dps(10_000.0);
+        assert!((no_direct - 40.0).abs() < 1e-3, "got {no_direct}");
+        assert!(
+            (large_direct - no_direct).abs() < 1e-3,
+            "DoT changed from {no_direct} to {large_direct} with direct magnitude"
+        );
+    }
+
+    #[test]
+    fn channel_dot_uses_hold_fraction_times_ticks_per_second() {
+        let vocab = test_vocab();
+        let path = "skills/channel.dbr";
+        let channel = channel_dot_skill(path, 25.0, 100.0, 0.25, 0.25, &vocab);
+        let interrupter = dmg_skill(
+            "skills/interrupter.dbr",
+            "Skill_AttackProjectile",
+            0.0,
+            2.0,
+            1.0,
+            0.0,
+            &vocab,
+        );
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![channel, interrupter], &procs);
+        let build = build_with(&[path, "skills/interrupter.dbr"]);
+        let result = run_rotation_result(
+            &ev,
+            &build,
+            path,
+            &RotationConfig {
+                duration_seconds: 10.0,
+                priority: vec!["skills/interrupter.dbr".to_string(), path.to_string()],
+                ..RotationConfig::default()
+            },
+        );
+
+        // Five held seconds in a ten-second window at four ticks per second
+        // gives two applications per second. A 0.25-second DoT therefore
+        // reaches 50% saturation, independent of the 25 direct damage/tick.
+        assert!(
+            (result.dot_dps - 50.0).abs() < 1e-3,
+            "got {}",
+            result.dot_dps
+        );
+        assert!(
+            (result.dmg_breakdown[damage::FIRE as usize] - 50.0).abs() < 1e-3,
+            "direct per-type rate must be hold fraction x tick rate"
+        );
+    }
+
+    #[test]
+    fn fully_held_single_channel_matches_static_dps() {
+        let vocab = test_vocab();
+        let path = "skills/channel.dbr";
+        let channel = channel_dot_skill(path, 25.0, 100.0, 0.25, 0.25, &vocab);
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![channel], &procs);
+        let build = build_with(&[path]);
+        let target = TargetProfile::default();
+        let cfg = CharConfig::default();
+        let static_result = ev.evaluate_target(&build, Some(path), &target, &cfg);
+        let rotation_result = run_rotation_result(
+            &ev,
+            &build,
+            path,
+            &RotationConfig {
+                duration_seconds: 10.0,
+                ..RotationConfig::default()
+            },
+        );
+
+        assert!((rotation_result.dot_dps - static_result.dot_dps).abs() < 1e-3);
+        assert!((rotation_result.dps - static_result.dps).abs() < 1e-3);
+        assert!(
+            (rotation_result.dmg_breakdown[damage::FIRE as usize]
+                - static_result.dmg_breakdown[damage::FIRE as usize] * static_result.ticks_per_sec)
+                .abs()
+                < 1e-3
+        );
+    }
+
+    #[test]
+    fn single_non_channel_dot_rotation_matches_static_dps() {
+        let vocab = test_vocab();
+        let path = "skills/projectile.dbr";
+        let mut skill = dmg_skill(path, "Skill_AttackProjectile", 25.0, 1.0, 0.1, 0.0, &vocab);
+        skill.level_stats[0].extend([
+            (vocab.get("offensiveSlowFireMin").unwrap(), 100.0),
+            (vocab.get("offensiveSlowFireMax").unwrap(), 100.0),
+            (vocab.get("offensiveSlowFireDurationMin").unwrap(), 1.0),
+        ]);
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![skill], &procs);
+        let build = build_with(&[path]);
+        let target = TargetProfile::default();
+        let cfg = CharConfig::default();
+        let static_result = ev.evaluate_target(&build, Some(path), &target, &cfg);
+        let rotation_result = run_rotation_result(
+            &ev,
+            &build,
+            path,
+            &RotationConfig {
+                duration_seconds: 10.0,
+                ..RotationConfig::default()
+            },
+        );
+
+        assert!((rotation_result.dot_dps - static_result.dot_dps).abs() < 1e-3);
+        assert!((rotation_result.dps - static_result.dps).abs() < 1e-3);
     }
 
     /// The two-skill hand-computed fixture:
