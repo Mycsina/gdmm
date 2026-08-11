@@ -2026,6 +2026,7 @@ mod tests {
             armor: 0.0,
             block: 0.0,
             block_chance: 0.0,
+            block_recovery_seconds: 0.0,
             two_hand: false,
         }
     }

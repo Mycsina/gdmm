@@ -3677,7 +3677,7 @@ fn evaluate_spec_file(
         );
         println!("== scenario survival (M17) ==");
         println!(
-            "defense: life {:.0}  DA {:.0}  armor {:.0} ({:.1}% absorption)  leech {:.1}%  block {:.0} ({:.0}%)  dodge {:.1}%  CC resist {:.0}/{:.0}  absorbed {:.0} + {:.1}%",
+            "defense: life {:.0}  DA {:.0}  armor {:.0} ({:.1}% absorption)  leech {:.1}%  block {:.0} ({:.0}%, {:.2}s effective from {:.2}s at {:+.0}%)  dodge {:.1}%  CC resist {:.0}/{:.0}  absorbed {:.0} + {:.1}%",
             report.defense.life,
             report.defense.da,
             report.defense.armor,
@@ -3685,6 +3685,9 @@ fn evaluate_spec_file(
             report.defense.life_leech_pct,
             report.defense.block,
             report.defense.block_chance,
+            report.defense.effective_block_recovery_seconds(),
+            report.defense.block_recovery_seconds,
+            report.defense.block_recovery_reduction_pct,
             report.defense.dodge_pct,
             report.defense.cc_resist,
             report.defense.cc_resist_max,
@@ -4678,6 +4681,7 @@ fn run_ledger_experiments(
             armor: 0.0,
             block: 0.0,
             block_chance: 0.0,
+            block_recovery_seconds: 0.0,
             two_hand: false,
         }
     };
@@ -4817,7 +4821,7 @@ fn run_ledger_experiments(
             item(
                 "experiment-leech",
                 Slot::Head,
-                vec![("offensiveLifeLeech", 10.0)],
+                vec![("offensiveLifeLeechMin", 10.0)],
             ),
             &mut b,
         );
@@ -4825,7 +4829,7 @@ fn run_ledger_experiments(
             "11. life-leech +10%".to_string(),
             b,
             vec![p],
-            vec!["offensiveLifeLeech".into()],
+            vec!["offensiveLifeLeechMin".into()],
         ));
     }
     // 12. two item modifiers on the same skill
@@ -6512,6 +6516,28 @@ const MECHANICS: &[MechanicRow] = &[
         tags: &["weapon-pool-distribution", "default-attack-replacer"],
     },
     MechanicRow {
+        mechanic: "source-aware life leech",
+        description: "target-mitigated direct damage only; skill-local ADCTH applies to its skill, global ADCTH is WD-gated and capped at 100% WD, while DoT and pets return zero",
+        fields: &[
+            "offensiveLifeLeechMin",
+            "offensiveLifeLeechMax",
+            "offensiveLifeLeechChance",
+        ],
+        tests: &[
+            "source_aware_leech_separates_dot_local_and_global_weapon_rules",
+            "weapon_pool_rows_keep_their_own_local_leech_source",
+            "item_granted_skills_are_named_unknown_zero_leech_sources",
+            "single_skill_rotation_and_static_evaluation_share_the_leech_contract",
+        ],
+        capture_state: None,
+        tags: &[
+            "weapon-pool-distribution",
+            "default-attack-replacer",
+            "dot",
+            "pet",
+        ],
+    },
+    MechanicRow {
         mechanic: "% damage pool per type",
         description: "offensive{Type}Modifier folded from every source",
         fields: &["offensiveLightningModifier"],
@@ -6770,6 +6796,24 @@ const MECHANICS: &[MechanicRow] = &[
             "local_bonus_armor_is_region_weighted_and_belt_armor_is_global",
         ],
         capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "shield block recovery",
+        description: "landed-hit renewal rate using shield seconds and additive recovery reduction",
+        fields: &[
+            "defensiveBlock",
+            "defensiveBlockChance",
+            "blockRecoveryTime",
+            "characterDefensiveBlockRecoveryReduction",
+        ],
+        tests: &[
+            "shield_block_recovery_parses_seconds_and_preserves_reduction_as_a_stat",
+            "gear_folding_carries_shield_recovery_and_additive_reductions_to_the_sheet",
+            "block_recovery_uses_the_landed_hit_renewal_rate",
+            "block_needs_amount_and_chance_and_zero_recovery_preserves_the_old_mean",
+        ],
+        capture_state: None,
         tags: &[],
     },
     MechanicRow {

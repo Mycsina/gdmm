@@ -1522,6 +1522,45 @@ mod tests {
         assert_eq!(skill.level_stats[1], vec![(life, 200.0)]);
     }
 
+    #[test]
+    fn block_recovery_reduction_remains_a_level_indexed_character_stat() {
+        let path = "records/skills/playerclass01/passiveshield.dbr";
+        let rec = record(
+            path,
+            "Skill_Passive",
+            vec![
+                field("skillMaxLevel", vec![FieldValue::UInt(3)]),
+                field("skillUltimateLevel", vec![FieldValue::UInt(3)]),
+                field(
+                    "characterDefensiveBlockRecoveryReduction",
+                    vec![
+                        FieldValue::Float(2.0),
+                        FieldValue::Float(4.0),
+                        FieldValue::Float(5.0),
+                    ],
+                ),
+            ],
+        );
+        let store = Store {
+            records: HashMap::from([(path.to_string(), rec.clone())]),
+            tags: HashMap::new(),
+            anim_durations: HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = StatVocab::new();
+        let parsed = parse_skill(&rec, &store, &mut vocab);
+        let recovery = vocab
+            .get("characterDefensiveBlockRecoveryReduction")
+            .unwrap();
+
+        assert_eq!(parsed.level_stats.len(), 3);
+        assert_eq!(parsed.level_stats[0], vec![(recovery, 2.0)]);
+        assert_eq!(parsed.level_stats[1], vec![(recovery, 4.0)]);
+        assert_eq!(parsed.level_stats[2], vec![(recovery, 5.0)]);
+    }
+
     fn skill_of(type_name: &str) -> Skill {
         Skill {
             path: "records/skills/playerclass01/x1.dbr".to_string(),

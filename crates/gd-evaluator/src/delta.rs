@@ -382,6 +382,7 @@ impl<'a> BuildDelta<'a> {
                 let mut cast_time = 0.0;
                 let mut reset_chain_casts = 0.0;
                 let mut main_skill_clear = gd_model::clear::ClearScore::default();
+                let mut leech = gd_model::leech::LeechReport::default();
                 if let Some(skill) = skill {
                     let context = crate::build::DpsContext {
                         target,
@@ -410,6 +411,7 @@ impl<'a> BuildDelta<'a> {
                     cast_time = result.cast_time;
                     reset_chain_casts = result.reset_chain_casts;
                     main_skill_clear = result.clear;
+                    leech = result.leech;
                 }
                 let pets = if self.ev.has_allocated_pets(&self.build) {
                     let rr = self
@@ -419,6 +421,18 @@ impl<'a> BuildDelta<'a> {
                 } else {
                     Vec::new()
                 };
+                for pet in &pets {
+                    leech.add_exclusion(
+                        &pet.path,
+                        gd_model::leech::LeechDamageKind::Pet,
+                        pet.dps,
+                        "pet damage heals the pet, not the player",
+                    );
+                }
+                self.ev
+                    .add_static_proc_leech_exclusions(&self.build, &mut leech);
+                self.ev
+                    .add_unmodeled_item_skill_leech_exclusions(&self.build, &mut leech);
                 // Mirror the static path's metrics block (M-A): the main
                 // button pair carries this target's rate.
                 let metrics = gd_model::skills::count_button_metrics(
@@ -451,6 +465,7 @@ impl<'a> BuildDelta<'a> {
                     resists_ok,
                     clear: main_skill_clear,
                     rotation: None,
+                    leech,
                 }
             })
             .collect()
@@ -650,6 +665,7 @@ mod tests {
             armor: 0.0,
             block: 0.0,
             block_chance: 0.0,
+            block_recovery_seconds: 0.0,
             two_hand: false,
         }
     }

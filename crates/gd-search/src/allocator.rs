@@ -1629,7 +1629,7 @@ fn survival_rank(
 /// The M17 scenario scores of a state from its per-scenario outgoing-target
 /// results (the survival rank's shared body; the M21c diverse rank uses the
 /// same machinery over the default scenario ensemble).
-fn survival_scores_from_results(
+pub(crate) fn survival_scores_from_results(
     cfg: &gd_survival::SurvivalConfig,
     results: Vec<BuildResult>,
     base: &[f32],
@@ -1653,10 +1653,13 @@ fn survival_scores_from_results(
         let Some(scenario) = Scenario::preset(spec.name) else {
             continue;
         };
-        let dps = results.get(i).map(|r| r.dps).unwrap_or(0.0);
+        let leech_per_sec = results
+            .get(i)
+            .map(|r| r.leech.health_per_second)
+            .unwrap_or(0.0);
         let sustain = SustainInput {
             life_regen: defense.life_regen,
-            leech_per_sec: defense.life_leech_pct / 100.0 * dps,
+            leech_per_sec,
         };
         outcomes.push(gd_survival::evaluate_scenario(
             &scenario,
@@ -2718,6 +2721,7 @@ mod tests {
             armor: 0.0,
             block: 0.0,
             block_chance: 0.0,
+            block_recovery_seconds: 0.0,
             two_hand: false,
         };
         let fire_pct = vocab.intern("offensiveFireModifier");

@@ -45,7 +45,6 @@ pub const CONSUMED_METADATA: &[&str] = &[
     "damageAbsorption",
     "damageAbsorptionPercent",
     "defensiveBlockAmountModifier",
-    "characterDefensiveBlockRecoveryReduction",
     // item metadata
     "itemNameTag",
     "itemLevel",
@@ -174,7 +173,6 @@ pub const KNOWN_IRRELEVANT: &[&str] = &[
     "shadowOffsetX",
     "shadowOffsetY",
     "outlineThickness",
-    "blockRecoveryTime",
     "blockAbsorption",
     "itemCost",
     "itemCostName",
