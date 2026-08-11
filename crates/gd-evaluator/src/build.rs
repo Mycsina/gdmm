@@ -4221,6 +4221,7 @@ mod tests {
             armor: 0.0,
             block: 0.0,
             block_chance: 0.0,
+            block_recovery_seconds: 0.0,
             two_hand: false,
         }
     }
@@ -4333,6 +4334,46 @@ mod tests {
             ev.fold_gear(&mut base, &build);
             assert_eq!(base[life as usize], 0.0, "{mode:?}");
         }
+    }
+
+    #[test]
+    fn gear_folding_carries_shield_recovery_and_additive_reductions_to_the_sheet() {
+        let mut vocab = StatVocab::new();
+        let recovery = vocab.intern("blockRecoveryTime");
+        let reduction = vocab.intern("characterDefensiveBlockRecoveryReduction");
+        let sets = HashMap::new();
+        let trees = [tree0()];
+
+        let mut shield = item("shield", Slot::OffHand, Vec::new());
+        shield.stats = vec![(recovery, 0.8), (reduction, 5.0)];
+        shield.block_recovery_seconds = 0.8;
+        let mut suffix = item("of-recovery", Slot::OffHand, Vec::new());
+        suffix.stats = vec![(reduction, 15.0)];
+        let mut component = item("reinforced-shell", Slot::OffHand, Vec::new());
+        component.stats = vec![(reduction, 20.0)];
+        let mut items = empty_items();
+        items.items.push(shield);
+        items.by_path.insert("shield".to_string(), 0);
+        items.suffixes.push(suffix);
+        items.components.push(component);
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::OffHand, "shield".to_string());
+        build
+            .gear
+            .suffix
+            .insert(Slot::OffHand, "of-recovery".to_string());
+        build
+            .gear
+            .component
+            .insert(Slot::OffHand, "reinforced-shell".to_string());
+        let mut base = vec![0.0; vocab.len()];
+        ev.fold_gear(&mut base, &build);
+        let sheet = charsheet::compute_sheet(&base, &vocab);
+
+        assert_eq!(sheet.block_recovery_seconds, 0.8);
+        assert_eq!(sheet.block_recovery_reduction_pct, 40.0);
     }
 
     #[test]

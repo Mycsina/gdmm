@@ -585,6 +585,8 @@ pub struct Item {
     pub armor: f32,
     pub block: f32,
     pub block_chance: f32,
+    /// Authored shield block recovery time in seconds (`blockRecoveryTime`).
+    pub block_recovery_seconds: f32,
     pub two_hand: bool,
 }
 
@@ -602,7 +604,6 @@ const NOISE: &[&str] = &[
     "shadowOffsetX",
     "shadowOffsetY",
     "outlineThickness",
-    "blockRecoveryTime",
     "blockAbsorption",
     "itemCost",
     "itemCostName",
@@ -1008,6 +1009,7 @@ pub fn parse_item(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<
     let armor = armor_slot_weight(slot)
         .map(|_| float_last(rec, "defensiveProtection"))
         .unwrap_or(0.0);
+    let block_recovery_seconds = float_last(rec, "blockRecoveryTime").max(0.0);
     // A protective item's `defensiveProtection` is local to its hit region,
     // except belt armor which applies to every region. Store the weighted
     // sheet-average contribution in the normal stat vector so both the full
@@ -1019,6 +1021,11 @@ pub fn parse_item(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<
         if armor != 0.0 {
             stats.push((armor_idx, armor * weight));
         }
+    }
+    let block_recovery_idx = vocab.intern("blockRecoveryTime");
+    stats.retain(|(idx, _)| *idx != block_recovery_idx);
+    if block_recovery_seconds > 0.0 {
+        stats.push((block_recovery_idx, block_recovery_seconds));
     }
     Some(Item {
         id: 0, // assigned by the db
@@ -1053,6 +1060,7 @@ pub fn parse_item(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<
         armor,
         block: float_last(rec, "defensiveBlock"),
         block_chance: float_last(rec, "defensiveBlockChance"),
+        block_recovery_seconds,
         two_hand,
     })
 }
@@ -1338,6 +1346,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 armor: 0.0,
                 block: 0.0,
                 block_chance: 0.0,
+                block_recovery_seconds: 0.0,
                 two_hand: false,
             });
             db.augment_by_path
@@ -1401,6 +1410,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 armor: 0.0,
                 block: 0.0,
                 block_chance: 0.0,
+                block_recovery_seconds: 0.0,
                 two_hand: false,
             });
             db.component_by_path
@@ -1450,6 +1460,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 armor: 0.0,
                 block: 0.0,
                 block_chance: 0.0,
+                block_recovery_seconds: 0.0,
                 two_hand: false,
             };
             if rec.path.contains("/completionrelics/") {
@@ -1749,6 +1760,7 @@ mod tests {
             armor: 0.0,
             block: 0.0,
             block_chance: 0.0,
+            block_recovery_seconds: 0.0,
             two_hand,
         }
     }
@@ -2068,6 +2080,38 @@ mod tests {
                 .map(|(_, value)| *value),
             Some(150.0)
         );
+    }
+
+    #[test]
+    fn shield_block_recovery_parses_seconds_and_preserves_reduction_as_a_stat() {
+        let path = "records/items/gearweapons/shields/test.dbr";
+        let store = store_with(vec![record(
+            path,
+            "WeaponArmor_Shield",
+            vec![
+                field("blockRecoveryTime", &[0.65]),
+                field("characterDefensiveBlockRecoveryReduction", &[15.0]),
+            ],
+        )]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let item = parse_item(store.get(path).unwrap(), &store, &mut vocab).unwrap();
+        let recovery = vocab.get("blockRecoveryTime").unwrap();
+        let reduction = vocab
+            .get("characterDefensiveBlockRecoveryReduction")
+            .unwrap();
+
+        assert_eq!(item.block_recovery_seconds, 0.65);
+        assert!(item.stats.contains(&(recovery, 0.65)));
+        assert!(item.stats.contains(&(reduction, 15.0)));
+
+        let invalid = record(
+            "records/items/gearweapons/shields/invalid.dbr",
+            "WeaponArmor_Shield",
+            vec![field("blockRecoveryTime", &[-0.5])],
+        );
+        let invalid = parse_item(&invalid, &store, &mut vocab).unwrap();
+        assert_eq!(invalid.block_recovery_seconds, 0.0);
+        assert!(invalid.stats.iter().all(|(idx, _)| *idx != recovery));
     }
 
     #[test]

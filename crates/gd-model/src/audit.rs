@@ -175,6 +175,8 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "defensiveCrowdControlMaxResist",
         "defensiveBlock",
         "defensiveBlockChance",
+        "blockRecoveryTime",
+        "characterDefensiveBlockRecoveryReduction",
         // M17 circuit breakers: the life-threshold trigger fields of
         // `Skill_PassiveOnLifeBuffSelf` records (Blast Shield, Arcane Will)
         // and the attacker-CC payload of on-hit defensive procs.
@@ -567,6 +569,15 @@ mod tests {
         // (player CC resistance), so it is supported.
         assert_eq!(
             classify_field("defensiveCrowdControl", |n| read.contains(n)),
+            gd_data::coverage::FieldSupport::Supported
+        );
+        assert_eq!(
+            classify_field("blockRecoveryTime", |n| read.contains(n)),
+            gd_data::coverage::FieldSupport::Supported
+        );
+        assert_eq!(
+            classify_field("characterDefensiveBlockRecoveryReduction", |n| read
+                .contains(n)),
             gd_data::coverage::FieldSupport::Supported
         );
         assert_eq!(

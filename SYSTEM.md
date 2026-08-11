@@ -146,7 +146,10 @@ expert review, with the done items marked.
   life leech (offensiveLifeLeechMin/Max), flat/percent damage absorbed
   (damageAbsorption/damageAbsorptionPercent), dodge (characterDodgePercent),
   crowd-control resistance (defensiveCrowdControl + its max),
-  shield block (defensiveBlock/defensiveBlockChance on the shield).
+  shield block (`defensiveBlock`/`defensiveBlockChance` and the shield's
+  `blockRecoveryTime` in seconds). Additive
+  `characterDefensiveBlockRecoveryReduction` sources reduce that recovery
+  time by a total clamped to 0-100%.
 - Proc-gated stats are excluded from the "full-health, no-procs" sheet:
   `Skill_PassiveOnLifeBuffSelf` (Arcane Will, Blast Shield) contribute
   nothing; `Skill_OnHit*` (Vindictive Flame) contribute their always-on
@@ -164,8 +167,12 @@ expert review, with the done items marked.
   survival with and without circuit-breaker coverage, and CC exposure
   (seconds CC-vulnerable per second after CC resistance). The model is a
   deterministic event simulation (never Monte Carlo): the OA/DA roll,
-  dodge, and block enter as expected values per hit, health is piecewise
-  linear between circuit-breaker events, and burst percentiles use a
+  dodge enter as expected values per hit. Shield block uses the landed-hit
+  renewal correction: for base block probability `p`, landed-hit rate `λ`,
+  and effective recovery `c`, successful blocks occur at
+  `pλ/(1 + pλc)` and the per-landed-hit probability is
+  `p/(1 + pλc)`. Health is piecewise linear between circuit-breaker events,
+  and burst percentiles use a
   compound-Poisson normal approximation (`E + Φ⁻¹(p)·σ`).
 - **Circuit breakers (M17)**: stateful defensive events, not averages.
   `Skill_PassiveOnLifeBuffSelf` records (Blast Shield, Arcane Will) trigger
@@ -182,8 +189,9 @@ expert review, with the done items marked.
   side (the installed data carries no player-side fumble stat; M1 coverage
   lists `offensiveFumble*` as attacker stats); percent-life heals
   (skillLifePercent) are not modeled as sustain; the burst percentile
-  ignores the crit roll's own variance; the percentile event is realized as
-  a uniform rate multiplier over the burst window.
+  ignores the crit roll's own variance and squares expected post-block damage
+  instead of modeling the block event's Bernoulli variance; the percentile
+  event is realized as a uniform rate multiplier over the burst window.
 
 ## 5. Constraints (all hard unless noted)
 

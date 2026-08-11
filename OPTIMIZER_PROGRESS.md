@@ -5,6 +5,36 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-11 — WS-1e: shield block recovery renewal model (evaluation-semantics change)
+
+Shield items now retain `blockRecoveryTime` as seconds, while additive
+`characterDefensiveBlockRecoveryReduction` sources from gear, devotions, and
+skills remain a raw percentage total until the final 0-100% clamp. The
+installed Steam build 24512838 data (fingerprint
+`1e81a1e4ec18809dde00e90a06ba7b1852f9da34e60fac2b3615af60dfc4aaf1`)
+contains 361 nonzero shield recovery records with representative values
+0.50-1.20 and 44 nonzero recovery-reduction records with values up to 100.
+The English data tags render the latter as a percent reduction to shield
+recovery time, which establishes the field units and multiplicative
+combination used here.
+
+For base block probability `p`, the scenario's landed-hit rate `lambda`, and
+post-reduction recovery time `c`, successful blocks now occur at
+`p*lambda/(1+p*lambda*c)`. Mean incoming damage therefore uses the effective
+per-landed-hit probability `p/(1+p*lambda*c)`. Zero recovery preserves the
+previous expected-block result; missing block amount or chance disables the
+effect. Temporary defensive-buff reductions are subtracted from the baseline
+and reapplied only in their scheduled windows. The deterministic burst second
+moment still squares expected post-block damage, so block-event variance is a
+documented approximation rather than a Monte Carlo simulation.
+
+This lowers survival and burst scores for shield builds when landed hits can
+arrive during recovery. Structural legality is unchanged, but scenario floors,
+balanced/Pareto ranking, and shield-build optima can change. Non-shield builds
+and zero-recovery synthetic fixtures are unchanged. The exhaustive synthetic
+table was regenerated with identical optimum values under the advanced
+`gdmm-m21-block-recovery-eval-v1` evaluator fingerprint.
+
 ## 2026-08-11 — WS-1b: physical resistance before armor (evaluation-semantics change)
 
 Physical damage now applies effective target resistance before armor at every
