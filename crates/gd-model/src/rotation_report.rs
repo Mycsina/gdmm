@@ -6,6 +6,7 @@
 //! evaluator (carrier), and the CLI (consumer).
 
 use crate::devotions::ProcTrigger;
+use crate::leech::LeechReport;
 
 /// One action in the simulated rotation's action log.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +60,9 @@ pub struct SkillDpsTerm {
     pub dot: f64,
     /// Sustained DPS contribution over the window.
     pub dps: f64,
+    /// Target-specific health returned per second by this skill's eligible
+    /// direct-damage terms. DoT and pets report zero.
+    pub leech_per_sec: f64,
 }
 
 /// One proc's binding decision and its stream-derived expected value.
@@ -93,6 +97,9 @@ pub struct ProcBinding {
     /// Expected damage per second of the proc's own payload:
     /// `trigger_rate × per-trigger damage` (0 for pure buff procs).
     pub damage_dps: f64,
+    /// Source-aware player healing from the proc's eligible direct damage.
+    /// Its DoT payload is retained as an explicit zero-healing term.
+    pub leech: LeechReport,
     /// The binding ledger: every candidate skill and its trigger rate.
     pub ledger: Vec<(String, f64)>,
 }
@@ -176,8 +183,8 @@ pub fn print_report(rot: &RotationReport) {
     println!("per-skill ledger:");
     for term in &rot.skills {
         println!(
-            "  {:<46} rate {:>7.3}/s  per_cast {:>9.1}  dot {:>8.1}/s  dps {:>10.1}",
-            term.path, term.rate, term.per_cast, term.dot, term.dps
+            "  {:<46} rate {:>7.3}/s  per_cast {:>9.1}  dot {:>8.1}/s  dps {:>10.1}  leech {:>9.1}/s",
+            term.path, term.rate, term.per_cast, term.dot, term.dps, term.leech_per_sec
         );
     }
     println!("energy trace ({} samples):", rot.energy_trace.len());
@@ -202,7 +209,7 @@ pub fn print_report(rot: &RotationReport) {
                 .as_deref()
                 .unwrap_or("(unbound: defensive/incoming trigger)");
             println!(
-                "  {:<44} {:>9?} p {:.0}% icd {:.1}s dur {:.1}s -> {}  lambda {:.3}/s  trig {:.4}/s  uptime {:.3} ({})  dps {:.2}",
+                "  {:<44} {:>9?} p {:.0}% icd {:.1}s dur {:.1}s -> {}  lambda {:.3}/s  trig {:.4}/s  uptime {:.3} ({})  dps {:.2}  leech {:.2}/s",
                 b.star,
                 b.trigger,
                 b.chance,
@@ -214,6 +221,7 @@ pub fn print_report(rot: &RotationReport) {
                 b.uptime,
                 b.uptime_formula,
                 b.damage_dps,
+                b.leech.health_per_second,
             );
             if b.ledger.len() > 1 {
                 for (skill, rate) in &b.ledger {

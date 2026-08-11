@@ -4858,6 +4858,7 @@ mod tests {
             metrics: gd_model::skills::ButtonMetrics::default(),
             clear: Default::default(),
             rotation: None,
+            leech: Default::default(),
         }
     }
 
@@ -5788,6 +5789,7 @@ mod tests {
             metrics: gd_model::skills::ButtonMetrics::default(),
             clear: Default::default(),
             rotation: None,
+            leech: Default::default(),
         }
     }
 
@@ -5842,6 +5844,7 @@ mod tests {
             "characterManaLimitReserve",
             "offensiveLifeLeechMin",
             "offensiveLifeLeechMax",
+            "offensiveLifeLeechChance",
             "damageAbsorption",
             "damageAbsorptionPercent",
             "characterDodgePercent",
@@ -5860,11 +5863,13 @@ mod tests {
             vocab.intern(&format!("offensive{tn}Min"));
             vocab.intern(&format!("offensive{tn}Max"));
         }
+        let mut main = main_skill(&mut vocab);
+        main.level_stats[0].push((vocab.get("offensiveLifeLeechMin").unwrap(), 25.0));
         let tree = ClassTree {
             id: 0,
             name: "Test".to_string(),
             mastery: empty_skill(),
-            skills: vec![main_skill(&mut vocab)],
+            skills: vec![main],
         };
         let trees = [tree];
         let (items, sets, _) = deadline_fixture_setup();
@@ -5929,6 +5934,58 @@ mod tests {
             "survival prefers the tank: {tanky_score:.2} vs {glass_score:.2}"
         );
         assert!(engine.rank(&tanky_out) > engine.rank(&glass_out));
+
+        // The allocator's static fast rank and whole-build survival path
+        // consume the same per-target evaluator leech report. This build has
+        // 25% skill-local ADCTH, so the equality is non-vacuous.
+        let char_cfg = engine.char_config(&tanky);
+        let survival_cfg = match &engine.cfg.objective {
+            Objective::Survival(cfg) => cfg,
+            _ => unreachable!(),
+        };
+        let targets: Vec<TargetProfile> = survival_cfg
+            .scenarios
+            .iter()
+            .filter_map(|spec| gd_survival::Scenario::preset(spec.name))
+            .map(|scenario| scenario.outgoing)
+            .collect();
+        let results = engine
+            .ev
+            .evaluate_targets(&tanky, Some("main"), &targets, &char_cfg);
+        assert!(
+            results
+                .iter()
+                .any(|result| result.leech.health_per_second > 0.0)
+        );
+        let (base, _) = gd_evaluator::build::fold_build_base(&engine.ev, &tanky, &char_cfg);
+        let fast = crate::allocator::survival_scores_from_results(
+            survival_cfg,
+            results,
+            &base,
+            &tanky,
+            &engine.ev,
+        );
+        let full = gd_survival::evaluate_survival(
+            &engine.ev,
+            &tanky,
+            Some("main"),
+            &char_cfg,
+            survival_cfg,
+            None,
+        );
+        assert!((fast.aggregate - full.scores.aggregate).abs() < 1e-6);
+        assert_eq!(fast.outcomes.len(), full.scores.outcomes.len());
+        for (fast_outcome, full_outcome) in fast.outcomes.iter().zip(&full.scores.outcomes) {
+            assert_eq!(fast_outcome.scenario, full_outcome.scenario);
+            assert!(
+                (fast_outcome.leech_per_sec - full_outcome.leech_per_sec).abs() < 1e-6,
+                "{} fast leech {} vs full {}",
+                fast_outcome.scenario,
+                fast_outcome.leech_per_sec,
+                full_outcome.leech_per_sec
+            );
+            assert!((fast_outcome.score - full_outcome.score).abs() < 1e-6);
+        }
 
         // Plain DPS (the default zero-DA target) prefers the glass cannon.
         let dps_engine = SearchEngine::new(

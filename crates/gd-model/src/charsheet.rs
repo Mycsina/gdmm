@@ -132,10 +132,10 @@ pub struct Sheet {
     pub pth: f32,
     pub crit_chance: f32,
     pub crit_mult: f32,
-    /// M17 defense inputs: percent of damage dealt restored as health
-    /// (`offensiveLifeLeechMin/Max`, averaged — 8 = 8%). The scenario
-    /// survival model turns it into a healing rate at the rotation's
-    /// per-scenario DPS.
+    /// Authored global ADCTH percent shown for sheet reporting. Production
+    /// data stores fixed values in `offensiveLifeLeechMin`; Max is used only
+    /// when a true range is present. Target-specific healing is computed by
+    /// the evaluator's source-aware leech contract, not from this scalar.
     pub life_leech_pct: f32,
     /// Flat damage absorbed per incoming hit (`damageAbsorption`).
     pub damage_absorbed: f32,
@@ -450,7 +450,15 @@ pub fn compute_sheet_refs(base: &[f32], r: &SheetRefs) -> Sheet {
         pth,
         crit_chance,
         crit_mult,
-        life_leech_pct: 0.5 * (gv(base, r.life_leech_min) + gv(base, r.life_leech_max)),
+        life_leech_pct: {
+            let min = gv(base, r.life_leech_min);
+            let max = gv(base, r.life_leech_max);
+            if min != 0.0 && max != 0.0 {
+                0.5 * (min + max)
+            } else {
+                min + max
+            }
+        },
         damage_absorbed: gv(base, r.damage_absorbed),
         damage_absorbed_pct: gv(base, r.damage_absorbed_pct),
         dodge_pct: gv(base, r.dodge_pct),

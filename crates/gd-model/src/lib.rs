@@ -9,6 +9,7 @@ pub mod damage;
 pub mod devotions;
 pub mod devpath;
 pub mod items;
+pub mod leech;
 pub mod rollcorpus;
 pub mod rolls;
 pub mod rotation_report;

@@ -5,6 +5,38 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-11 — WS-1d: source-aware life leech (evaluation and survival-ranking semantics change)
+
+Life leech is now one target-specific evaluator contract shared by static
+skills, WPS rows, rotation skills, modeled devotion damage procs, scenario
+survival, and the allocator/diverse fast ranks. Skill-local ADCTH applies to
+that skill's eligible direct damage. Equipment/global ADCTH applies only
+through the skill's weapon-damage effect and caps at 100% WD. The damage basis
+is the damage actually dealt after target resistance, physical armor, and
+crit. DoT and player-owned pet damage return zero player health. Static or
+unbound damage procs remain explicit zero-healing terms until a trigger rate is
+modeled; no path estimates healing from aggregate DPS.
+
+The installed Steam build 24512838 / data fingerprint
+`1e81a1e4ec18809dde00e90a06ba7b1852f9da34e60fac2b3615af60dfc4aaf1`
+establishes the field units: 514 nonzero production records author fixed ADCTH
+in `offensiveLifeLeechMin`; the sole nonzero `offensiveLifeLeechMax` record is
+`records/sandbox/jakub/test_sword.dbr`; and chance-gated sources pair
+`offensiveLifeLeechChance` with the authored Min value (for example,
+`records/items/lootaffixes/completion/b34_weapon_chanceleech.dbr` is 33%
+ADCTH at 5% chance). The previous
+Min/Max sheet average therefore halved ordinary fixed values, and the survival
+path then applied that scalar to all DPS, including DoT and pets.
+
+**Ranking impact**: survival objectives, survival floors, diverse ranks that
+consume survival, and their selected builds can change. The structural
+feasible set is unchanged except where a survival floor is enabled. The
+semantic benchmark fingerprint advances to `gdmm-m21-source-leech-v1`.
+Adversarial tests pin pure WD healing, the >100% WD cap, skill-local versus
+global eligibility, chance/source pairing, DoT and pet exclusion, target
+mitigation, WPS attribution, proc eligibility/exclusion, static/rotation
+parity, and allocator/full survival parity.
+
 ## 2026-08-11 — WS-1c: channeled DoT application rate (rotation-evaluation semantics change)
 
 Rotation mode now applies a channeled skill's DoT at `hold_fraction ×

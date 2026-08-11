@@ -168,6 +168,7 @@ pub fn eval_read_set() -> BTreeSet<String> {
         // damage, dodge, crowd-control resistance, shield block.
         "offensiveLifeLeechMin",
         "offensiveLifeLeechMax",
+        "offensiveLifeLeechChance",
         "damageAbsorption",
         "damageAbsorptionPercent",
         "characterDodgePercent",
