@@ -84,10 +84,12 @@ budget + fingerprint.
 - **Warm-start semantics (cumulative)**: budgets are CUMULATIVE per seed —
   1→5→15→60→300→900s, each chain seeded with the previous budget's
   best-known build (the warm-start parent is recorded in the checkpoint).
-  Runtime arithmetic assumes the incremental model: Phase 1
-  (1+5+15+60)×8×20 = 12,960 core-s ≈ 22 min at 10 workers; Phase 2
-  (300-60)+(900-300) = 840 additional s/seed → 37.3 core-h ≈ 3h45m at 10
-  workers; total ≈ 4.5-5h with overhead. Each report must include:
+  Runtime arithmetic uses increments of 1, 4, 10, 45, 240, and 600 s, for
+  900 s total per lineage. Phase 1 through the 60 s checkpoint costs
+  (1+4+10+45)×8×20 = 9,600 core-s ≈ 16 min at 10 workers. Phase 2 costs
+  (240+600)×8×20 = 134,400 core-s ≈ 3h44m at 10 workers. The complete
+  lineage costs 144,000 core-s ≈ 4 h at 10 workers, or about 4.5-5 h with
+  overhead. Each report must include:
   cumulative search budget; incremental runtime since previous checkpoint;
   total process wall time — for every row.
 - **Cold-start control (warm-start bias check)**: a continued 900s chain
@@ -120,7 +122,7 @@ budget + fingerprint.
   cold-start control subset included) with the full metric set in results/.
 - The four graphs rendered per instance.
 - A convergence verdict per instance per the PREDEFINED criteria (never
-  "converged" without the evidence): 
+  "converged" without the evidence):
   - **Converged**: no best-known improvement 300→900s across all or nearly
     all seeds; low variance at 900s; repeated canonical winner or
     equivalent epsilon cell; local ablation finds no improving move; no
