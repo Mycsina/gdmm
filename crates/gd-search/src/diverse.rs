@@ -52,16 +52,19 @@
 //!
 //! # Target-cell repair
 //!
-//! Every `repair_interval` iterations a chain picks the least-populated
-//! epsilon cell among the recent inserts (or the user-named target
-//! dimensions), selects the nearest archive build, re-seeds its incumbent
-//! from it when the build is feasible under the chain's own floors, and
-//! re-weights its operator roulette toward the deficient dimensions (the
-//! M13 weight machinery modulated by the per-chain direction vector — see
-//! `crate::alns::DirectionBias` and `OPERATOR_SIGNATURES`). The hard floors
-//! are untouched by the repair.
+//! Every `repair_interval` iterations a chain considers the last
+//! `recent_window` accepted cells. It generates only absent one-step
+//! improvement neighbors of the current/recent cells, ranks them by local
+//! density and then distance to the nearest archive seed compatible with the
+//! chain's archive-visible hard floors, and re-seeds from that build. A user
+//! bias restricts the eligible oriented axes: positive weights name axes,
+//! larger weights break otherwise equal target ties, and `+1` is improvement
+//! on every sign-folded grid axis (including lower raw values on minimized
+//! dimensions). The selected target's stepped axis becomes the one-hot
+//! `crate::alns::DirectionBias` used by the operator roulette. Full search
+//! constraints are checked again before the incumbent changes.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -420,7 +423,7 @@ impl SharedArchive {
             evicted_cap,
             max_entries: max_entries.max(1),
             recent: VecDeque::new(),
-            recent_cap: recent_cap.max(1),
+            recent_cap,
             per_chain_inserts: vec![0; chains],
             attempts: 0,
             inserts: 0,
@@ -599,136 +602,138 @@ impl SharedArchive {
         self.maybe_checkpoint();
     }
 
-    /// The least-populated epsilon cell among the recent inserts, or (when
-    /// `bias_dims` is set) a target derived from the user-named dimensions:
-    /// the direction is the named dims and the target cell is the cell of
-    /// the current entry best along them. Returns the target cell and the
-    /// normalized direction.
-    pub fn repair_target(
-        &self,
-        _window: usize,
-        bias_dims: Option<[f32; 8]>,
-        reference: &[f32; 8],
-    ) -> Option<RepairTarget> {
-        if self.archive.is_empty() {
+    /// Choose an absent, one-step frontier cell from the exact suffix of
+    /// recent accepted cells requested by `request.recent_window`.
+    ///
+    /// The archive contract can prove compatibility only for floors encoded
+    /// in `ArchivePoint`; callers provide those as a typed
+    /// [`RepairCompatibility`]. Every inserted entry has already passed the
+    /// shared base constraints, and the search rechecks its complete
+    /// constraint report before installing the returned seed. Local density
+    /// counts current archive cells plus accepted-cell occurrences in the
+    /// requested suffix at L1 distance at most one; repeated recent cells
+    /// intentionally increase density. Equal-density targets rank by L1
+    /// distance to a compatible seed, user axis weight, lexicographic cell,
+    /// canonical axis, then seed hash.
+    pub fn repair_target(&self, request: RepairTargetRequest) -> Option<RepairTarget> {
+        if self.archive.is_empty() || request.recent_window == 0 {
             return None;
         }
-        if let Some(raw) = bias_dims {
-            let direction = crate::alns::DirectionBias::normalize(raw);
-            if direction.iter().all(|d| *d == 0.0) {
-                return None;
-            }
-            // The target: the entry best along the named dims (the scalar
-            // over the direction); its cell is the region to push toward.
-            let best = self
-                .archive
-                .entries()
-                .iter()
-                .max_by(|a, b| {
-                    let dot = |e: &ArchiveEntry| -> f32 {
-                        DIMENSIONS
-                            .iter()
-                            .map(|d| {
-                                direction[*d as usize]
-                                    * oriented_value(
-                                        e.point.value(*d),
-                                        *d,
-                                        self.config.epsilon(*d),
-                                        reference[*d as usize],
-                                    )
-                            })
-                            .sum()
-                    };
-                    dot(a)
-                        .partial_cmp(&dot(b))
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .expect("nonempty");
-            return Some(RepairTarget {
-                cell: self.config.cell(&best.point),
-                direction,
-            });
-        }
-        // The least-populated cell among the recent inserts (a cell absent
-        // from the window is not a candidate — it may be the next discovery).
-        let window: Vec<Vec<i64>> = self.recent.iter().cloned().collect();
-        if window.is_empty() {
+        let mut recent: Vec<Vec<i64>> = self
+            .recent
+            .iter()
+            .rev()
+            .take(request.recent_window)
+            .cloned()
+            .collect();
+        if recent.is_empty() {
             return None;
         }
-        let mut counts: HashMap<Vec<i64>, usize> = HashMap::new();
-        for cell in &window {
-            *counts.entry(cell.clone()).or_default() += 1;
-        }
-        let mut cells: Vec<(&Vec<i64>, usize)> = counts.iter().map(|(c, n)| (c, *n)).collect();
-        cells.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)));
-        let (cell, _) = cells[0];
-        // The direction is the cell center's epsilon-scaled headroom from the
-        // fixed reference. Archive cells are already sign-folded so larger
-        // is better for every dimension.
-        let mut raw = [0.0f32; 8];
-        let mut idx = 0;
-        for dim in DIMENSIONS {
-            let epsilon = self.config.epsilon(dim);
-            if epsilon <= 0.0 {
-                continue;
-            }
-            let reference_cell = oriented_value(reference[dim as usize], dim, epsilon, 0.0);
-            raw[dim as usize] = (cell[idx] as f32 + 0.5 - reference_cell).max(0.0);
-            idx += 1;
-        }
-        let direction = crate::alns::DirectionBias::normalize(raw);
-        Some(RepairTarget {
-            cell: cell.clone(),
-            direction,
-        })
-    }
+        recent.reverse();
 
-    /// The index of the archive entry nearest the target cell in the
-    /// normalized space (the repair's re-seed candidate).
-    pub fn nearest_entry(&self, target_cell: &[i64]) -> Option<usize> {
-        if self.archive.is_empty() {
+        let active: Vec<(usize, Dimension)> = DIMENSIONS
+            .iter()
+            .copied()
+            .filter(|dim| self.config.epsilon(*dim) > 0.0)
+            .enumerate()
+            .collect();
+        let axis_weight = |dim: Dimension| match request.bias_dims {
+            Some(weights) => weights[dim as usize].max(0.0),
+            None => 1.0,
+        };
+        if active.iter().all(|(_, dim)| axis_weight(*dim) <= 0.0) {
             return None;
         }
-        // The target cell's center in normalized units: cell + 0.5 per dim.
-        let mut center: HashMap<usize, f32> = HashMap::new();
-        let mut idx = 0;
-        for dim in DIMENSIONS {
-            if self.config.epsilon(dim) <= 0.0 {
-                continue;
-            }
-            center.insert(dim as usize, target_cell[idx] as f32 + 0.5);
-            idx += 1;
-        }
-        self.archive
+
+        let occupied: BTreeSet<Vec<i64>> = self
+            .archive
+            .entries()
+            .iter()
+            .map(|entry| self.config.cell(&entry.point))
+            .collect();
+        let viable: Vec<(usize, Vec<i64>)> = self
+            .archive
             .entries()
             .iter()
             .enumerate()
-            .min_by(|(i, a), (j, b)| {
-                let da = self.normalized_distance(&a.point, &center);
-                let db = self.normalized_distance(&b.point, &center);
-                da.partial_cmp(&db)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| a.hash.cmp(&b.hash))
-                    .then_with(|| i.cmp(j))
-            })
-            .map(|(i, _)| i)
-    }
+            .filter(|(_, entry)| request.compatibility.allows(&entry.point))
+            .map(|(index, entry)| (index, self.config.cell(&entry.point)))
+            .collect();
+        if viable.is_empty() {
+            return None;
+        }
 
-    /// L1 distance in the normalized (sign-folded) space to the target
-    /// center: `|t(entry) − (cell + 0.5)|` per dimension, where `t` is the
-    /// same coordinate the grid uses (`v/eps`, negated for minimized
-    /// dimensions).
-    fn normalized_distance(&self, point: &ArchivePoint, center: &HashMap<usize, f32>) -> f32 {
-        let mut dist = 0.0f32;
-        for dim in DIMENSIONS {
-            if let Some(&c) = center.get(&(dim as usize)) {
-                let v = point.value(dim);
-                let eps = self.config.epsilon(dim);
-                let t = oriented_value(v, dim, eps, 0.0);
-                dist += (t - c).abs();
+        let mut bases = occupied.clone();
+        bases.extend(recent.iter().cloned());
+        let mut candidates = Vec::new();
+        for base in bases {
+            for &(axis, dim) in &active {
+                let weight = axis_weight(dim);
+                if weight <= 0.0 {
+                    continue;
+                }
+                let mut cell = base.clone();
+                cell[axis] += 1;
+                if occupied.contains(&cell)
+                    || !request.compatibility.allows_cell(&cell, &self.config)
+                    || occupied
+                        .iter()
+                        .any(|existing| grid_cell_dominates(existing, &cell))
+                {
+                    continue;
+                }
+                let density = occupied
+                    .iter()
+                    .filter(|existing| grid_l1(existing, &cell) <= 1)
+                    .count()
+                    + recent
+                        .iter()
+                        .filter(|recent_cell| grid_l1(recent_cell, &cell) <= 1)
+                        .count();
+                let (seed_index, distance) = viable
+                    .iter()
+                    .min_by(|(ai, ac), (bi, bc)| {
+                        grid_l1(ac, &cell)
+                            .cmp(&grid_l1(bc, &cell))
+                            .then_with(|| {
+                                self.archive.entries()[*ai]
+                                    .hash
+                                    .cmp(&self.archive.entries()[*bi].hash)
+                            })
+                            .then_with(|| ai.cmp(bi))
+                    })
+                    .map(|(index, seed_cell)| (*index, grid_l1(seed_cell, &cell)))
+                    .expect("viable archive is nonempty");
+                candidates.push(FrontierCandidate {
+                    cell,
+                    dim,
+                    axis_weight: weight,
+                    density,
+                    seed_index,
+                    seed_distance: distance,
+                });
             }
         }
-        dist
+        let selected = candidates.into_iter().min_by(|a, b| {
+            a.density
+                .cmp(&b.density)
+                .then_with(|| a.seed_distance.cmp(&b.seed_distance))
+                .then_with(|| b.axis_weight.total_cmp(&a.axis_weight))
+                .then_with(|| a.cell.cmp(&b.cell))
+                .then_with(|| (a.dim as usize).cmp(&(b.dim as usize)))
+                .then_with(|| {
+                    self.archive.entries()[a.seed_index]
+                        .hash
+                        .cmp(&self.archive.entries()[b.seed_index].hash)
+                })
+        })?;
+        let mut direction = [0.0; 8];
+        direction[selected.dim as usize] = 1.0;
+        Some(RepairTarget {
+            cell: selected.cell,
+            direction,
+            seed_hash: self.archive.entries()[selected.seed_index].hash,
+        })
     }
 
     /// View 1: the archive as the search left it (the discovered front).
@@ -753,6 +758,110 @@ impl SharedArchive {
 pub struct RepairTarget {
     pub cell: Vec<i64>,
     pub direction: [f32; 8],
+    /// Canonical hash of the nearest archive seed compatible with the
+    /// archive-visible hard floors.
+    pub seed_hash: u64,
+}
+
+/// Archive-visible hard-floor compatibility for a target-cell repair seed.
+/// The shared archive cannot evaluate structural/resistance constraints, so
+/// those remain the caller's fail-closed responsibility before reseeding.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RepairCompatibility {
+    pub min_survival: Option<f32>,
+    pub min_clear: Option<f32>,
+    pub max_buttons: Option<f32>,
+    pub max_apm: Option<f32>,
+    pub max_farm: Option<f32>,
+}
+
+impl RepairCompatibility {
+    fn allows(self, point: &ArchivePoint) -> bool {
+        self.min_survival
+            .is_none_or(|floor| point.value(Dimension::Survival) >= floor)
+            && self
+                .min_clear
+                .is_none_or(|floor| point.value(Dimension::Clear) >= floor)
+            && self
+                .max_buttons
+                .is_none_or(|cap| point.value(Dimension::Buttons) <= cap)
+            && self
+                .max_apm
+                .is_none_or(|cap| point.value(Dimension::Apm) <= cap)
+            && self
+                .max_farm
+                .is_none_or(|cap| point.value(Dimension::Farm) <= cap)
+    }
+
+    /// Whether an epsilon cell contains values that can satisfy every floor
+    /// visible to the archive. Degenerate dimensions carry no cell
+    /// coordinate and remain unknown here; the compatible seed and the
+    /// caller's full constraint check handle them.
+    fn allows_cell(self, cell: &[i64], config: &ArchiveConfig) -> bool {
+        let coordinate = |wanted: Dimension| {
+            DIMENSIONS
+                .iter()
+                .copied()
+                .filter(|dim| config.epsilon(*dim) > 0.0)
+                .position(|dim| dim == wanted)
+                .map(|index| cell[index])
+        };
+        let can_meet_min = |dim: Dimension, floor: Option<f32>| {
+            floor.is_none_or(|floor| {
+                coordinate(dim).is_none_or(|oriented_cell| {
+                    let raw_cell = oriented_cell;
+                    (raw_cell as f32 + 1.0) * config.epsilon(dim) > floor
+                })
+            })
+        };
+        let can_meet_max = |dim: Dimension, cap: Option<f32>| {
+            cap.is_none_or(|cap| {
+                coordinate(dim).is_none_or(|oriented_cell| {
+                    let raw_cell = -oriented_cell;
+                    raw_cell as f32 * config.epsilon(dim) <= cap
+                })
+            })
+        };
+        can_meet_min(Dimension::Survival, self.min_survival)
+            && can_meet_min(Dimension::Clear, self.min_clear)
+            && can_meet_max(Dimension::Buttons, self.max_buttons)
+            && can_meet_max(Dimension::Apm, self.max_apm)
+            && can_meet_max(Dimension::Farm, self.max_farm)
+    }
+}
+
+/// Typed target-selection inputs. `recent_window == 0` is fail-closed and
+/// selects no target. Positive `bias_dims` weights name eligible oriented
+/// axes; zero and negative weights do not select an axis.
+#[derive(Debug, Clone, Copy)]
+pub struct RepairTargetRequest {
+    pub recent_window: usize,
+    pub bias_dims: Option<[f32; 8]>,
+    pub compatibility: RepairCompatibility,
+}
+
+struct FrontierCandidate {
+    cell: Vec<i64>,
+    dim: Dimension,
+    axis_weight: f32,
+    density: usize,
+    seed_index: usize,
+    seed_distance: u64,
+}
+
+fn grid_l1(a: &[i64], b: &[i64]) -> u64 {
+    a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).sum()
+}
+
+fn grid_cell_dominates(a: &[i64], b: &[i64]) -> bool {
+    let mut strict = false;
+    for (x, y) in a.iter().zip(b) {
+        if x < y {
+            return false;
+        }
+        strict |= x > y;
+    }
+    strict
 }
 
 /// The exact Lebesgue measure of the union of the axis-aligned boxes
@@ -1117,6 +1226,7 @@ fn run_chain(
 mod tests {
     use super::*;
     use crate::archive::ArchivePoint;
+    use std::collections::HashMap;
 
     fn point(v: [f32; 8]) -> ArchivePoint {
         ArchivePoint::new(v)
@@ -1592,42 +1702,145 @@ mod tests {
         );
     }
 
+    fn repair_request(recent_window: usize, bias_dims: Option<[f32; 8]>) -> RepairTargetRequest {
+        RepairTargetRequest {
+            recent_window,
+            bias_dims,
+            compatibility: RepairCompatibility::default(),
+        }
+    }
+
     #[test]
-    fn user_bias_uses_oriented_epsilon_scaled_coordinates() {
+    fn recent_window_exact_suffix_changes_the_selected_frontier() {
         let cfg = ArchiveConfig {
-            epsilons: [100.0, 0.0, 0.0, 0.0, 0.0, 1.0, 10.0, 1.0],
+            epsilons: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
         };
         let mut shared = SharedArchive::new(cfg.clone(), 8, 0, 8, None, 1, None);
-        let high_dps_high_cost = point([1000.0, 0.0, 0.0, 0.0, 0.0, 9.0, 90.0, 9.0]);
-        let lower_dps_low_cost = point([900.0, 0.0, 0.0, 0.0, 0.0, 1.0, 10.0, 1.0]);
-        shared.insert(0, 1, Build::default(), high_dps_high_cost);
-        shared.insert(0, 2, Build::default(), lower_dps_low_cost);
-        let reference = default_reference();
-        let low_cost_cell = cfg.cell(&lower_dps_low_cost);
+        let a = point([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let b = point([2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0]);
+        shared.insert(0, 1, Build::default(), a);
+        shared.insert(0, 2, Build::default(), b);
+        let cell_a = cfg.cell(&a);
+        let cell_b = cfg.cell(&b);
+        shared.recent = VecDeque::from([cell_a.clone(), cell_a.clone(), cell_b.clone()]);
 
-        for dim in [Dimension::Buttons, Dimension::Apm, Dimension::Farm] {
-            let mut bias = [0.0; 8];
-            bias[dim as usize] = 1.0;
-            let target = shared
-                .repair_target(8, Some(bias), &reference)
-                .expect("target");
-            assert_eq!(
-                target.cell,
-                low_cost_cell,
-                "{} must steer lower",
-                dim.name()
-            );
-        }
+        assert!(shared.repair_target(repair_request(0, None)).is_none());
+        let last_one = shared
+            .repair_target(repair_request(1, None))
+            .expect("one-cell window target");
+        let last_three = shared
+            .repair_target(repair_request(3, None))
+            .expect("three-cell window target");
+        assert_ne!(last_one.cell, last_three.cell);
+        assert_eq!(grid_l1(&last_one.cell, &cell_a), 1);
+        assert_eq!(grid_l1(&last_three.cell, &cell_b), 1);
+    }
 
-        let mut mixed = [0.0; 8];
-        mixed[Dimension::Dps as usize] = 1.0;
-        mixed[Dimension::Buttons as usize] = 1.0;
+    #[test]
+    fn target_is_absent_and_exactly_one_oriented_grid_step_from_the_frontier() {
+        let cfg = ArchiveConfig {
+            epsilons: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        };
+        let mut shared = SharedArchive::new(cfg.clone(), 8, 0, 8, None, 1, None);
+        let a = point([0.0; 8]);
+        let b = point([2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.0]);
+        shared.insert(0, 1, Build::default(), a);
+        shared.insert(0, 2, Build::default(), b);
+
         let target = shared
-            .repair_target(8, Some(mixed), &reference)
-            .expect("mixed target");
-        assert_eq!(
-            target.cell, low_cost_cell,
-            "raw DPS units must not dominate an equal buttons bias"
+            .repair_target(repair_request(2, None))
+            .expect("frontier target");
+        let occupied: Vec<Vec<i64>> = shared
+            .archive
+            .entries()
+            .iter()
+            .map(|entry| cfg.cell(&entry.point))
+            .collect();
+        assert!(!occupied.contains(&target.cell));
+        assert!(occupied.iter().any(|cell| grid_l1(cell, &target.cell) == 1));
+        assert_eq!(target.direction.iter().sum::<f32>(), 1.0);
+    }
+
+    #[test]
+    fn minimized_user_dimension_steps_lower_raw_and_higher_oriented() {
+        let cfg = ArchiveConfig {
+            epsilons: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        };
+        let mut shared = SharedArchive::new(cfg.clone(), 8, 0, 8, None, 1, None);
+        let source = point([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 9.0]);
+        shared.insert(0, 7, Build::default(), source);
+        let mut bias = [0.0; 8];
+        bias[Dimension::Farm as usize] = 1.0;
+
+        let target = shared
+            .repair_target(repair_request(1, Some(bias)))
+            .expect("farm frontier target");
+        let source_cell = cfg.cell(&source);
+        assert_eq!(source_cell, vec![-9]);
+        assert_eq!(target.cell, vec![-8]);
+        assert_eq!(target.cell[0], source_cell[0] + 1);
+        assert_eq!(target.direction[Dimension::Farm as usize], 1.0);
+    }
+
+    #[test]
+    fn frontier_target_ties_are_deterministic() {
+        let cfg = ArchiveConfig {
+            epsilons: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        };
+        let mut shared = SharedArchive::new(cfg, 8, 0, 8, None, 1, None);
+        shared.insert(0, 11, Build::default(), point([0.0; 8]));
+        let first = shared
+            .repair_target(repair_request(1, None))
+            .expect("tie target");
+        for _ in 0..16 {
+            let again = shared
+                .repair_target(repair_request(1, None))
+                .expect("repeat tie target");
+            assert_eq!(again.cell, first.cell);
+            assert_eq!(again.direction, first.direction);
+            assert_eq!(again.seed_hash, first.seed_hash);
+        }
+    }
+
+    #[test]
+    fn target_seed_respects_archive_visible_hard_floors() {
+        let cfg = ArchiveConfig {
+            epsilons: [1.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+        };
+        let mut shared = SharedArchive::new(cfg.clone(), 8, 0, 8, None, 1, None);
+        shared.insert(
+            0,
+            1,
+            Build::default(),
+            point([0.0, 0.0, 100.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+        shared.insert(
+            0,
+            2,
+            Build::default(),
+            point([10.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 2.0]),
+        );
+        let mut bias = [0.0; 8];
+        bias[Dimension::Dps as usize] = 1.0;
+        let target = shared
+            .repair_target(RepairTargetRequest {
+                recent_window: 2,
+                bias_dims: Some(bias),
+                compatibility: RepairCompatibility {
+                    min_survival: Some(50.0),
+                    max_farm: Some(0.0),
+                    ..RepairCompatibility::default()
+                },
+            })
+            .expect("compatible target");
+        assert_eq!(target.seed_hash, 1);
+        assert!(
+            RepairCompatibility {
+                min_survival: Some(50.0),
+                max_farm: Some(0.0),
+                ..RepairCompatibility::default()
+            }
+            .allows_cell(&target.cell, &cfg)
         );
     }
 

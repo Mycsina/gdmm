@@ -280,18 +280,18 @@ pub struct DiverseSink {
     /// The shared archive all chains write into.
     pub shared: std::sync::Arc<std::sync::Mutex<crate::diverse::SharedArchive>>,
     /// Target-cell repair cadence: every N ALNS iterations the chain picks
-    /// the least-populated epsilon cell among the recent inserts, re-seeds
-    /// its incumbent from the nearest archive build, and re-weights its
-    /// operator roulette toward the cell. 0 disables the repair.
+    /// an absent, one-step improvement neighbor of the current/recent cells,
+    /// re-seeds from the nearest hard-floor-compatible archive build, and
+    /// biases its roulette toward the stepped axis. 0 disables the repair.
     pub repair_interval: u64,
-    /// The recent-insert window (accepted inserts) the least-populated cell
-    /// is chosen from.
+    /// Exact suffix length of recent accepted inserts used for local-density
+    /// ranking. 0 fails closed and selects no target.
     pub recent_window: usize,
     /// The direction-bias strength (the operator roulette multiplier is
     /// `1 + strength × overlap`).
     pub bias_strength: f32,
-    /// User-named target dimensions (raw per-dimension weights; `None` picks
-    /// the least-populated recent cell automatically).
+    /// User-named target dimensions (positive per-dimension weights select
+    /// eligible oriented axes; `None` permits every active grid axis).
     pub bias_dims: Option<[f32; 8]>,
 }
 
@@ -1722,28 +1722,33 @@ impl<'a> SearchEngine<'a> {
                     di, ri, outcome, d_evals, r_evals, d_runtime, r_runtime, trapped, still,
                 );
                 ctl.iteration();
-                // M21c: the target-cell repair — periodically pick an
-                // underrepresented region of the shared archive, re-seed the
-                // incumbent from the nearest build, and re-weight the
-                // operator roulette toward the deficient dimensions.
-                if repair_interval > 0 && ctl.stats().iterations.is_multiple_of(repair_interval) {
-                    self.diverse_repair(
-                        &mut ctl,
-                        &mut incumbent,
-                        &mut incumbent_f,
-                        diverse.as_ref().expect("repair requires a sink"),
-                        &mut evals,
-                        deadline,
-                    );
-                }
-                if accepted {
-                    incumbent = cand;
-                    incumbent_f = f;
-                    if f > best_f {
-                        best = incumbent.clone();
-                        best_f = f;
-                    }
-                }
+                // Install the accepted candidate (including the chain best)
+                // before a scheduled target repair. The repair is the final
+                // incumbent transition of this iteration, so a successful
+                // re-seed cannot be overwritten by the candidate it follows.
+                let repair_due =
+                    repair_interval > 0 && ctl.stats().iterations.is_multiple_of(repair_interval);
+                Self::complete_alns_iteration(
+                    accepted,
+                    cand,
+                    f,
+                    &mut incumbent,
+                    &mut incumbent_f,
+                    &mut best,
+                    &mut best_f,
+                    |incumbent, incumbent_f| {
+                        if repair_due {
+                            self.diverse_repair(
+                                &mut ctl,
+                                incumbent,
+                                incumbent_f,
+                                diverse.as_ref().expect("repair requires a sink"),
+                                &mut evals,
+                                deadline,
+                            );
+                        }
+                    },
+                );
             }
             global.search_runtime += search_start.elapsed();
             ctl.finish_chain();
@@ -1853,14 +1858,58 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
-    /// M21c: one target-cell repair step. Reads the shared archive's
-    /// underrepresented region (the least-populated epsilon cell among the
-    /// recent inserts, or the user-named target dimensions), selects the
-    /// nearest archive build, re-seeds the incumbent from it when the build
-    /// is feasible under this chain's floors, and re-weights the operator
-    /// roulette toward the deficient dimensions. The chain's hard floors are
-    /// untouched: the re-seed is gated on the chain's own constraint report,
-    /// and the direction bias only shifts the operator selection.
+    /// Complete one ALNS iteration in semantic state-transition order:
+    /// accepted candidate first, scheduled repair second, then account for a
+    /// re-seed that itself establishes a new chain best.
+    #[allow(clippy::too_many_arguments)]
+    fn complete_alns_iteration<F>(
+        accepted: bool,
+        candidate: Build,
+        candidate_f: f32,
+        incumbent: &mut Build,
+        incumbent_f: &mut f32,
+        best: &mut Build,
+        best_f: &mut f32,
+        scheduled_repair: F,
+    ) where
+        F: FnOnce(&mut Build, &mut f32),
+    {
+        if accepted {
+            *incumbent = candidate;
+            *incumbent_f = candidate_f;
+            if candidate_f > *best_f {
+                *best = incumbent.clone();
+                *best_f = candidate_f;
+            }
+        }
+        scheduled_repair(incumbent, incumbent_f);
+        if *incumbent_f > *best_f {
+            *best = incumbent.clone();
+            *best_f = *incumbent_f;
+        }
+    }
+
+    /// Replace an incumbent only when the searchable build semantics differ.
+    /// The bool is the sole source of truth for the re-seed counter.
+    fn replace_incumbent_if_changed(
+        incumbent: &mut Build,
+        incumbent_f: &mut f32,
+        reseed: Build,
+        reseed_f: f32,
+    ) -> bool {
+        if builds_equal(incumbent, &reseed) {
+            return false;
+        }
+        *incumbent = reseed;
+        *incumbent_f = reseed_f;
+        true
+    }
+
+    /// M21c: one target-cell repair step. Selects an absent one-step frontier
+    /// target plus its nearest archive-visible-floor-compatible seed, then
+    /// re-seeds only after the chain's full constraint report passes. The
+    /// selected oriented axis shifts operator selection; hard floors remain
+    /// unchanged.
     #[allow(clippy::too_many_arguments)]
     fn diverse_repair(
         &mut self,
@@ -1881,36 +1930,47 @@ impl<'a> SearchEngine<'a> {
             .expect("diverse repair requires a sink");
         let (recent_window, bias_dims, bias_strength) =
             (sink.recent_window, sink.bias_dims, sink.bias_strength);
-        let reference = match &self.cfg.objective {
-            Objective::Diverse(sc) => sc.reference,
+        let compatibility = match &self.cfg.objective {
+            Objective::Diverse(sc) => crate::diverse::RepairCompatibility {
+                min_survival: sc.survival_floor,
+                min_clear: sc.clear_floor,
+                max_buttons: sc.max_buttons,
+                max_apm: sc.max_apm,
+                max_farm: sc.max_farm,
+            },
             _ => unreachable!("diverse repair requires a diverse objective"),
         };
-        let target = {
+        let selected = {
             let s = shared.lock().unwrap();
-            s.repair_target(recent_window, bias_dims, &reference)
+            let target = s.repair_target(crate::diverse::RepairTargetRequest {
+                recent_window,
+                bias_dims,
+                compatibility,
+            });
+            let entry = target.as_ref().and_then(|target| {
+                s.archive
+                    .entries()
+                    .iter()
+                    .find(|entry| entry.hash == target.seed_hash)
+                    .cloned()
+            });
+            target.zip(entry)
         };
-        let Some(target) = target else {
+        let Some((target, entry)) = selected else {
             return;
         };
-        let nearest = {
-            let s = shared.lock().unwrap();
-            s.nearest_entry(&target.cell)
-                .map(|idx| s.archive.entries()[idx].clone())
-        };
-        if let Some(entry) = nearest {
-            // The archived build may predate the chain's own legalization;
-            // restore the search invariants before the re-seed evaluation.
-            let mut b = entry.build.clone();
-            self.spend_remaining(&mut b);
-            self.legalize_skills(&mut b);
-            self.legalize_devotions(&mut b);
-            let out = self.eval(&b);
-            *evals += 1;
-            if self.constraint_report(&out).feasible && !builds_equal(incumbent, &b) {
-                *incumbent = b;
-                *incumbent_f = self.fitness(&out);
-                ctl.record_reseed();
-            }
+        // The archived build may predate the chain's own legalization;
+        // restore the search invariants before the re-seed evaluation.
+        let mut b = entry.build;
+        self.spend_remaining(&mut b);
+        self.legalize_skills(&mut b);
+        self.legalize_devotions(&mut b);
+        let out = self.eval(&b);
+        *evals += 1;
+        if self.constraint_report(&out).feasible
+            && Self::replace_incumbent_if_changed(incumbent, incumbent_f, b, self.fitness(&out))
+        {
+            ctl.record_reseed();
         }
         ctl.set_bias(target.direction, bias_strength);
     }
@@ -5251,6 +5311,72 @@ mod tests {
         };
         assert!(builds_equal(&a, &b));
         assert!(!builds_equal(&a, &c));
+    }
+
+    #[test]
+    fn accepted_candidate_precedes_reseed_and_reseed_hash_survives_iteration() {
+        let original = Build {
+            classes: [1, 2],
+            mastery: [10, 10],
+            ..Default::default()
+        };
+        let accepted = Build {
+            classes: [1, 2],
+            mastery: [20, 20],
+            ..Default::default()
+        };
+        let semantically_same_reseed = accepted.clone();
+        let reseed = Build {
+            classes: [1, 2],
+            mastery: [30, 30],
+            ..Default::default()
+        };
+        let accepted_hash = gd_evaluator::hashes::full_hash(&accepted);
+        let reseed_hash = gd_evaluator::hashes::full_hash(&reseed);
+        assert_ne!(accepted_hash, reseed_hash);
+        assert_eq!(
+            accepted_hash,
+            gd_evaluator::hashes::full_hash(&semantically_same_reseed)
+        );
+
+        let mut incumbent = original.clone();
+        let mut incumbent_f = 1.0;
+        let mut best = original;
+        let mut best_f = 1.0;
+        let mut ctl = AlnsController::new(42, 1.0, &["destroy"], &["repair"], false);
+        SearchEngine::<'static>::complete_alns_iteration(
+            true,
+            accepted,
+            3.0,
+            &mut incumbent,
+            &mut incumbent_f,
+            &mut best,
+            &mut best_f,
+            |incumbent, incumbent_f| {
+                if SearchEngine::<'static>::replace_incumbent_if_changed(
+                    incumbent,
+                    incumbent_f,
+                    semantically_same_reseed,
+                    3.0,
+                ) {
+                    ctl.record_reseed();
+                }
+                if SearchEngine::<'static>::replace_incumbent_if_changed(
+                    incumbent,
+                    incumbent_f,
+                    reseed,
+                    2.0,
+                ) {
+                    ctl.record_reseed();
+                }
+            },
+        );
+
+        assert_eq!(ctl.stats().reseeds, 1);
+        assert_eq!(gd_evaluator::hashes::full_hash(&incumbent), reseed_hash);
+        assert_eq!(gd_evaluator::hashes::full_hash(&best), accepted_hash);
+        assert_eq!(incumbent_f, 2.0);
+        assert_eq!(best_f, 3.0);
     }
 
     #[test]

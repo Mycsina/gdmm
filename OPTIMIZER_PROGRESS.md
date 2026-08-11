@@ -5,6 +5,32 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-11 — M21-D D2+D7a+D7b: target-frontier reseed repair
+
+An accepted ALNS candidate now updates the incumbent and chain best before a
+scheduled target-cell repair. A successful archive reseed is therefore the
+iteration's final incumbent transition and cannot be overwritten by the
+candidate it followed. The reseed counter increments only when the searchable
+build semantics actually change; deterministic tests pin the final incumbent
+and best with canonical build hashes.
+
+Automatic target repair now uses exactly the last `recent_window` accepted
+cells (`0` selects no target). It considers only absent, nondominated frontier
+neighbors reached by adding one on one sign-folded epsilon-grid axis; it does
+not enumerate multi-axis combinations. Candidates rank by low local density,
+then Manhattan distance to the nearest viable archive seed, then deterministic
+user-weight, cell, axis, and hash tie breaks. Positive user weights select
+eligible oriented axes. The selected step becomes a one-hot direction bias;
+on buttons, APM, and farm, an oriented `+1` means one raw epsilon lower.
+
+The target request carries typed archive-visible hard floors: minimum survival
+and clear, and maximum buttons, APM, and farm cost. Shared base constraints are
+already required for insertion; incompatible target cells and seeds are
+excluded, and the chain rechecks the complete constraint report before
+installing a seed. Feasible-set and evaluator semantics are unchanged. Search
+coverage changes because scheduled repairs now persist and steer only toward
+absent, compatible one-step frontier cells.
+
 ## 2026-08-11 — M21-D D1+D5+D6: diverse scalarization and reporting repair
 
 Objective-diverse runs now carry the configured unique `--hv-dims` subset into
