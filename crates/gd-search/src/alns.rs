@@ -148,6 +148,9 @@ pub struct AlnsStats {
     /// M21c: how many times the chain re-seeded its incumbent from a
     /// shared-archive entry chosen by the target-cell repair.
     pub reseeds: u64,
+    /// M21d: the oracle-usefulness measurement block (`None` in coordinate
+    /// mode, or when oracle telemetry was not requested).
+    pub oracle: Option<crate::oracle::OracleTelemetry>,
 }
 
 impl AlnsStats {
@@ -184,6 +187,7 @@ impl AlnsStats {
             trap_closures: 0,
             bias_events: 0,
             reseeds: 0,
+            oracle: None,
         }
     }
 
@@ -210,6 +214,11 @@ impl AlnsStats {
         self.trap_closures += other.trap_closures;
         self.bias_events += other.bias_events;
         self.reseeds += other.reseeds;
+        match (&mut self.oracle, other.oracle) {
+            (Some(a), Some(b)) => a.merge(&b),
+            (a @ None, Some(b)) => *a = Some(b),
+            _ => {}
+        }
         for (a, b) in self.operators.iter_mut().zip(other.operators.iter()) {
             debug_assert_eq!(a.name, b.name);
             a.uses += b.uses;
@@ -306,6 +315,9 @@ impl AlnsStats {
                     fmt_weights(&s.repair)
                 ));
             }
+        }
+        if let Some(oracle) = &self.oracle {
+            out.push_str(&oracle.render());
         }
         out
     }

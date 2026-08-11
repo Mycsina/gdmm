@@ -39,7 +39,7 @@
 //! point of coupling: the oracle breaks the deadlock, `attributes_exact`
 //! fine-tunes.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::allocator::{EvalScratch, gear_requirements_met, rank_candidate};
 use crate::search::{Baseline, Objective, Pools, RankKey};
@@ -48,6 +48,268 @@ use gd_evaluator::quality::BuildConstraints;
 use gd_model::charsheet;
 use gd_model::damage::TargetProfile;
 use gd_model::items::{SLOTS, Slot, slot_index};
+
+/// The production result of one M14 oracle invocation. This is deliberately
+/// separate from M21d's measurement: constructing it does not add evaluator
+/// work, so callers that do not request telemetry keep the pre-M21d search
+/// cost and trajectory.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct OracleProposalResult {
+    /// The cheap M14 detector found at least one requirements-trap item.
+    pub triggered: bool,
+    /// The oracle installed a strictly better proposal into its candidate.
+    pub proposed: bool,
+    /// The exact rank before the first joint scan, when triggered.
+    pub rank_before: Option<RankKey>,
+    /// The exact rank of the last installed joint proposal.
+    pub rank_after: Option<RankKey>,
+    /// The level-100 bounded frontier, rather than the full attribute
+    /// simplex, supplied the proposal's attribute distribution.
+    pub used_leftover_sample: bool,
+}
+
+impl OracleProposalResult {
+    pub(crate) fn not_triggered() -> Self {
+        Self::default()
+    }
+
+    /// Whether the oracle's own exact lexicographic rank improved. The ALNS
+    /// loop separately decides whether to accept the proposal.
+    pub fn rank_improved(self) -> bool {
+        self.rank_before
+            .zip(self.rank_after)
+            .is_some_and(|(before, after)| after > before)
+    }
+}
+
+/// M21d: one oracle invocation's measured facts, fed to
+/// [`OracleTelemetry::record`] by the ALNS loop (telemetry only; the search
+/// never consults them).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct OracleObservation {
+    pub triggered: bool,
+    /// The exact M21d classification of the trigger: whether any trap item
+    /// remains after folding sets, skills, and devotions.
+    pub true_trap: bool,
+    /// The oracle's proposal left no cheap requirements trap on the build.
+    pub trap_closed: bool,
+    /// The ALNS loop accepted the iteration's candidate.
+    pub accepted: bool,
+    /// The candidate's objective delta vs the incumbent (accepted or not).
+    pub gain: f32,
+    pub runtime: Duration,
+    pub used_leftover_sample: bool,
+    /// The frontier mode's agreement measurement: whether the exact
+    /// attribute allocator's refinement on the oracle's own state picks the
+    /// same distribution as the 3-variant leftover sample.
+    pub leftover_agreed: Option<bool>,
+}
+
+/// M21d: the oracle-usefulness measurement block (brief scope item 1),
+/// aggregated per instance by `AlnsStats::merge` across chains and seeds.
+/// The agreed-rate fields measure how often the frontier's 3-variant
+/// leftover placement matches the exact attribute allocator's refinement
+/// (scope item 4); the measurement's own evaluations are tallied in
+/// `measurement_runtime`, never in the search's `evals` counter.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct OracleTelemetry {
+    /// Oracle invocations (the `attrs_gear_joint` repair operator's uses).
+    pub invocations: u64,
+    /// Invocations where the cheap M14 detector found a requirements trap.
+    pub triggers: u64,
+    /// Triggers whose trap survives the exact check (sets/skills/devotions
+    /// folded).
+    pub true_traps: u64,
+    /// Triggers caused only by skill-/devotion-granted attributes.
+    pub false_positive_traps: u64,
+    /// Triggers whose invocation left the build trap-free.
+    pub closed_traps: u64,
+    /// Invocations whose candidate the ALNS loop accepted.
+    pub accepted_proposals: u64,
+    /// Sum of the objective deltas of the accepted proposals.
+    pub objective_gain: f64,
+    /// Wall time inside the oracle's joint scans.
+    pub oracle_runtime: Duration,
+    /// Total wall time of the search the block was collected over (the
+    /// denominator of the runtime share).
+    pub total_runtime: Duration,
+    /// Installed proposals that used the frontier's 3-variant leftover
+    /// placement.
+    pub leftover_samples: u64,
+    /// Of `leftover_samples`, how often the exact allocator's refinement
+    /// picked the same distribution.
+    pub leftover_agreements: u64,
+    /// Wall time of the agree-rate measurement's exact-allocator runs.
+    pub measurement_runtime: Duration,
+}
+
+impl OracleTelemetry {
+    /// Fold one invocation's facts into the block (the ALNS loop's
+    /// telemetry hook).
+    pub(crate) fn record(&mut self, o: OracleObservation) {
+        self.invocations += 1;
+        if o.triggered {
+            self.triggers += 1;
+            if o.true_trap {
+                self.true_traps += 1;
+            } else {
+                self.false_positive_traps += 1;
+            }
+        }
+        if o.trap_closed {
+            self.closed_traps += 1;
+        }
+        if o.accepted {
+            self.accepted_proposals += 1;
+            self.objective_gain += f64::from(o.gain);
+        }
+        self.oracle_runtime += o.runtime;
+        if o.used_leftover_sample {
+            self.leftover_samples += 1;
+            if o.leftover_agreed == Some(true) {
+                self.leftover_agreements += 1;
+            }
+        }
+    }
+
+    /// Sum another block's counters into this one (the cross-seed/cross-chain
+    /// aggregation of the M21b measurement run).
+    pub fn merge(&mut self, other: &OracleTelemetry) {
+        self.invocations += other.invocations;
+        self.triggers += other.triggers;
+        self.true_traps += other.true_traps;
+        self.false_positive_traps += other.false_positive_traps;
+        self.closed_traps += other.closed_traps;
+        self.accepted_proposals += other.accepted_proposals;
+        self.objective_gain += other.objective_gain;
+        self.oracle_runtime += other.oracle_runtime;
+        self.total_runtime += other.total_runtime;
+        self.leftover_samples += other.leftover_samples;
+        self.leftover_agreements += other.leftover_agreements;
+        self.measurement_runtime += other.measurement_runtime;
+    }
+
+    /// The oracle's share of the search's wall time.
+    pub fn runtime_share(&self) -> f64 {
+        if self.total_runtime.is_zero() {
+            return 0.0;
+        }
+        (self.oracle_runtime.as_secs_f64() / self.total_runtime.as_secs_f64()).min(1.0)
+    }
+
+    /// The rendered counter table plus the decision-table recommendation.
+    pub fn render(&self) -> String {
+        let share = self.runtime_share() * 100.0;
+        let mut out = String::new();
+        out.push_str(&format!(
+            "oracle: {} invocations, {} triggers, {} true traps, {} false-positive traps, {} closed traps\n",
+            self.invocations, self.triggers, self.true_traps, self.false_positive_traps, self.closed_traps
+        ));
+        out.push_str(&format!(
+            "  accepted proposals: {} (objective gain {:.2}), oracle time {:.2}s / {:.2}s ({share:.1}%)\n",
+            self.accepted_proposals,
+            self.objective_gain,
+            self.oracle_runtime.as_secs_f64(),
+            self.total_runtime.as_secs_f64(),
+        ));
+        out.push_str(&format!(
+            "  leftover placement: {}/{} agree with the exact allocator (measurement {:.2}s)\n",
+            self.leftover_agreements,
+            self.leftover_samples,
+            self.measurement_runtime.as_secs_f64()
+        ));
+        out.push_str(&format!("  recommendation: {}\n", recommend(self).label()));
+        out
+    }
+}
+
+/// The M21d go/no-go recommendation for widening the oracle (brief scope
+/// item 2). A REPORT, never auto-tuning: the search behavior is unchanged
+/// by any recommendation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OracleRecommendation {
+    /// Many false triggers at little time cost: leave the oracle alone.
+    LeaveAlone,
+    /// Many false triggers at meaningful time cost: include skill/devotion
+    /// attributes in trap detection.
+    IncludeSkillDevotionAttributes,
+    /// Rare useful closures: reduce invocation frequency.
+    ReduceInvocation,
+    /// Frequent high-value closures: widen the attribute frontier.
+    WidenFrontier,
+    /// No real-data closures across long runs: keep for correctness
+    /// fixtures, heavily down-weight in production.
+    DownWeight,
+}
+
+impl OracleRecommendation {
+    pub fn label(self) -> &'static str {
+        match self {
+            OracleRecommendation::LeaveAlone => "leave the oracle alone",
+            OracleRecommendation::IncludeSkillDevotionAttributes => {
+                "include skill/devotion attributes in trap detection"
+            }
+            OracleRecommendation::ReduceInvocation => "reduce oracle invocation frequency",
+            OracleRecommendation::WidenFrontier => "widen the attribute frontier",
+            OracleRecommendation::DownWeight => {
+                "keep for correctness fixtures, down-weight in production"
+            }
+        }
+    }
+}
+
+/// A trigger count at or above which the false-positive rows of the
+/// decision table apply ("many false triggers" needs evidence).
+const RECOMMEND_MIN_TRIGGERS: u64 = 5;
+/// The false-positive share at which triggers are classified as
+/// over-reporting.
+const RECOMMEND_FALSE_POSITIVE_RATE: f64 = 0.5;
+/// The oracle's share of total wall time below which its cost is "little
+/// time".
+const RECOMMEND_LOW_TIME_SHARE: f64 = 0.05;
+/// Invocations at or above which a closure-free record is a "long run with
+/// no real-data closures".
+const RECOMMEND_LONG_RUN_INVOCATIONS: u64 = 20;
+/// The closure rate below which closures are "rare".
+const RECOMMEND_RARE_CLOSURE_RATE: f64 = 0.2;
+/// The closure rate at or above which closures are "frequent".
+const RECOMMEND_FREQUENT_CLOSURE_RATE: f64 = 0.5;
+
+/// The decision table (brief scope item 2), applied to the aggregated
+/// counters. Row order: no evidence; false-trigger dominated (by time
+/// share); closure-free long runs; rare closures; frequent high-value
+/// closures; everything else is left alone.
+pub fn recommend(t: &OracleTelemetry) -> OracleRecommendation {
+    if t.triggers == 0 {
+        return OracleRecommendation::LeaveAlone;
+    }
+    let fp_rate = t.false_positive_traps as f64 / t.triggers as f64;
+    let closure_rate = t.closed_traps as f64 / t.triggers as f64;
+    if t.triggers >= RECOMMEND_MIN_TRIGGERS && fp_rate >= RECOMMEND_FALSE_POSITIVE_RATE {
+        return if t.runtime_share() < RECOMMEND_LOW_TIME_SHARE {
+            OracleRecommendation::LeaveAlone
+        } else {
+            OracleRecommendation::IncludeSkillDevotionAttributes
+        };
+    }
+    if t.triggers >= RECOMMEND_MIN_TRIGGERS
+        && t.closed_traps == 0
+        && t.invocations >= RECOMMEND_LONG_RUN_INVOCATIONS
+    {
+        return OracleRecommendation::DownWeight;
+    }
+    if t.closed_traps > 0 && closure_rate < RECOMMEND_RARE_CLOSURE_RATE {
+        return OracleRecommendation::ReduceInvocation;
+    }
+    if closure_rate >= RECOMMEND_FREQUENT_CLOSURE_RATE
+        && t.triggers >= RECOMMEND_MIN_TRIGGERS
+        && t.accepted_proposals > 0
+        && t.objective_gain / t.accepted_proposals as f64 > 0.0
+    {
+        return OracleRecommendation::WidenFrontier;
+    }
+    OracleRecommendation::LeaveAlone
+}
 
 /// Total evaluations one `repair` call may consume (a safety net; the
 /// demonstrated R8 call costs 120).
@@ -121,8 +383,24 @@ impl<'a> JointAttrGearOracle<'a> {
         evals: &mut u64,
         deadline: Instant,
     ) -> bool {
+        self.propose(build, pools, prefiltered, evals, deadline)
+            .proposed
+    }
+
+    /// Produce one structured oracle proposal. The search loop uses the
+    /// rank and trigger fields for M21d telemetry; the proposal installed in
+    /// `build` is exactly the same one as [`Self::repair`] installs.
+    pub fn propose(
+        &self,
+        build: &mut Build,
+        pools: &Pools,
+        prefiltered: &[Vec<u32>],
+        evals: &mut u64,
+        deadline: Instant,
+    ) -> OracleProposalResult {
         let mut scratch = EvalScratch::new(self.ev.vocab.len());
         let mut changed = false;
+        let mut result = OracleProposalResult::not_triggered();
         for _round in 0..ORACLE_ROUNDS {
             if Instant::now() >= deadline {
                 break;
@@ -132,6 +410,7 @@ impl<'a> JointAttrGearOracle<'a> {
             if interesting.is_empty() {
                 break;
             }
+            result.triggered = true;
             let mut slots: Vec<Slot> = interesting.iter().map(|(s, _)| *s).collect();
             slots.sort_by_key(|s| slot_index(*s));
             slots.dedup();
@@ -141,6 +420,9 @@ impl<'a> JointAttrGearOracle<'a> {
             }
             let mut used = 0u64;
             let cur_rank = self.rank_candidate(build, &mut scratch, &mut used, evals);
+            if result.rank_before.is_none() {
+                result.rank_before = Some(cur_rank);
+            }
             let mut best: Option<(RankKey, [u16; 3], Slot, u32)> = None;
             'outer: for d in &dists {
                 for slot in &slots {
@@ -192,8 +474,11 @@ impl<'a> JointAttrGearOracle<'a> {
                 .insert(slot, self.ev.items.items[item_id as usize].path.clone());
             build.attributes = d;
             changed = true;
+            result.rank_after = Some(r);
         }
-        changed
+        result.proposed = changed;
+        result.used_leftover_sample = changed && self.budget() > FULL_DIST_MAX_BUDGET;
+        result
     }
 
     /// The attribute distributions the joint scan enumerates: the full set
@@ -289,6 +574,56 @@ pub(crate) fn requirement_trap_items(
         for &item_id in &pools.items[slot_idx] {
             let item = &ev.items.items[item_id as usize];
             if crate::search::item_requirements_met(item, &base, ev.vocab, level) {
+                continue;
+            }
+            let [_, str_req, dex_req, int_req] = item.reqs;
+            let attainable = str_req as f32
+                <= BASE_ATTRIBUTE + ATTRIBUTE_STAT_PER_POINT * budget as f32
+                && dex_req as f32 <= BASE_ATTRIBUTE + ATTRIBUTE_STAT_PER_POINT * budget as f32
+                && int_req as f32 <= BASE_ATTRIBUTE + ATTRIBUTE_STAT_PER_POINT * budget as f32;
+            if attainable {
+                out.push((*slot, item_id));
+            }
+        }
+    }
+    out
+}
+
+/// Exact M21d trap check. Unlike [`requirement_trap_items`], this folds
+/// sets, skills, and devotions before testing the current state, so a cheap
+/// trigger caused only by skill-/devotion-granted attributes is classified
+/// as a false positive. The attainable-item bound intentionally remains the
+/// M14 detector's bound; telemetry changes its classification, never which
+/// production candidates the oracle considers.
+pub(crate) fn exact_requirement_trap_items(
+    ev: &Evaluator,
+    level: u32,
+    budget: u32,
+    build: &Build,
+    pools: &Pools,
+) -> Vec<(Slot, u32)> {
+    let mut base = vec![0.0; ev.vocab.len()];
+    let cfg = charsheet::CharConfig::from_allocations(level, build.attributes, build.mastery);
+    charsheet::fold_character(&mut base, ev.vocab, &cfg);
+    ev.fold_gear(&mut base, build);
+    ev.fold_sets(&mut base, build);
+    ev.fold_skills_scoped(&mut base, build);
+    ev.fold_devotions(&mut base, build);
+    trap_items_from_base(ev, level, budget, pools, &base)
+}
+
+fn trap_items_from_base(
+    ev: &Evaluator,
+    level: u32,
+    budget: u32,
+    pools: &Pools,
+    base: &[f32],
+) -> Vec<(Slot, u32)> {
+    let mut out: Vec<(Slot, u32)> = Vec::new();
+    for (slot_idx, slot) in SLOTS.iter().enumerate() {
+        for &item_id in &pools.items[slot_idx] {
+            let item = &ev.items.items[item_id as usize];
+            if crate::search::item_requirements_met(item, base, ev.vocab, level) {
                 continue;
             }
             let [_, str_req, dex_req, int_req] = item.reqs;
@@ -547,6 +882,271 @@ mod tests {
         assert!(
             gear_requirements_met(&engine.ev, &build, &base, r8.level),
             "the frontier repair must end gear-legal"
+        );
+    }
+
+    /// M21d: `rank_improved()` implies a proposal was installed, and a
+    /// violated (regressed) rank pair never reads as improved.
+    #[test]
+    fn oracle_result_rank_improved_implies_proposed() {
+        assert!(!OracleProposalResult::default().rank_improved());
+        let triggered_only = OracleProposalResult {
+            triggered: true,
+            rank_before: Some((0, 0.0, 0.0, 0.0)),
+            ..Default::default()
+        };
+        assert!(!triggered_only.rank_improved());
+        let improved = OracleProposalResult {
+            triggered: true,
+            proposed: true,
+            rank_before: Some((0, 0.0, 0.0, 0.0)),
+            rank_after: Some((1, 1.0, 1.0, 1.0)),
+            ..Default::default()
+        };
+        assert!(improved.rank_improved());
+        let violated = OracleProposalResult {
+            triggered: true,
+            proposed: true,
+            rank_before: Some((2, 2.0, 2.0, 2.0)),
+            rank_after: Some((1, 1.0, 1.0, 1.0)),
+            ..Default::default()
+        };
+        assert!(
+            !violated.rank_improved(),
+            "a rank regression must not read as improved"
+        );
+    }
+
+    /// M21d: the telemetry fold keeps the counters consistent — every
+    /// trigger is classified exactly once as true or false positive, and the
+    /// sub-counts never exceed their parents.
+    #[test]
+    fn telemetry_counters_are_consistent() {
+        let mut t = OracleTelemetry::default();
+        let record = |t: &mut OracleTelemetry,
+                      triggered: bool,
+                      true_trap: bool,
+                      closed: bool,
+                      accepted: bool,
+                      gain: f32,
+                      leftover: bool,
+                      agreed: Option<bool>| {
+            t.record(OracleObservation {
+                triggered,
+                true_trap,
+                trap_closed: closed,
+                accepted,
+                gain,
+                runtime: Duration::from_millis(10),
+                used_leftover_sample: leftover,
+                leftover_agreed: agreed,
+            });
+        };
+        record(&mut t, true, true, true, true, 120.0, true, Some(true));
+        record(&mut t, true, false, false, false, -30.0, false, None);
+        record(&mut t, true, true, false, true, 5.0, true, Some(false));
+        record(&mut t, false, false, false, false, 0.0, false, None);
+        record(&mut t, true, false, true, true, 40.0, false, None);
+        record(&mut t, true, true, false, false, -10.0, true, Some(true));
+        assert_eq!(t.invocations, 6);
+        assert_eq!(t.triggers, 5);
+        assert_eq!(t.true_traps, 3);
+        assert_eq!(t.false_positive_traps, 2);
+        assert_eq!(
+            t.true_traps + t.false_positive_traps,
+            t.triggers,
+            "every trigger is classified exactly once"
+        );
+        assert_eq!(t.closed_traps, 2);
+        assert_eq!(t.accepted_proposals, 3);
+        assert!(
+            (t.objective_gain - 165.0).abs() < 1e-6,
+            "gains accumulate over accepted proposals only"
+        );
+        assert_eq!(t.leftover_samples, 3);
+        assert_eq!(t.leftover_agreements, 2);
+        assert!(t.leftover_agreements <= t.leftover_samples);
+        assert!(t.accepted_proposals <= t.invocations);
+        assert!(t.closed_traps <= t.triggers);
+        assert_eq!(t.oracle_runtime, Duration::from_millis(60));
+    }
+
+    /// M21d: a merged block is the sum of its parts (the cross-seed
+    /// aggregation the bench harness performs).
+    #[test]
+    fn telemetry_merge_sums_counters() {
+        let mut a = OracleTelemetry::default();
+        let mut b = OracleTelemetry::default();
+        a.record(OracleObservation {
+            triggered: true,
+            true_trap: true,
+            trap_closed: true,
+            accepted: true,
+            gain: 10.0,
+            runtime: Duration::from_secs(1),
+            used_leftover_sample: true,
+            leftover_agreed: Some(true),
+        });
+        b.record(OracleObservation {
+            triggered: true,
+            true_trap: false,
+            trap_closed: false,
+            accepted: false,
+            gain: 0.0,
+            runtime: Duration::from_secs(2),
+            used_leftover_sample: false,
+            leftover_agreed: None,
+        });
+        a.total_runtime = Duration::from_secs(30);
+        b.total_runtime = Duration::from_secs(30);
+        let mut expected = OracleTelemetry::default();
+        expected.record(OracleObservation {
+            triggered: true,
+            true_trap: true,
+            trap_closed: true,
+            accepted: true,
+            gain: 10.0,
+            runtime: Duration::from_secs(1),
+            used_leftover_sample: true,
+            leftover_agreed: Some(true),
+        });
+        expected.record(OracleObservation {
+            triggered: true,
+            true_trap: false,
+            trap_closed: false,
+            accepted: false,
+            gain: 0.0,
+            runtime: Duration::from_secs(2),
+            used_leftover_sample: false,
+            leftover_agreed: None,
+        });
+        expected.total_runtime = Duration::from_secs(60);
+        a.merge(&b);
+        assert_eq!(a, expected, "the merge equals the sum of the parts");
+        assert_eq!(a.invocations, 2);
+        assert_eq!(a.triggers, 2);
+        assert_eq!(a.true_traps + a.false_positive_traps, a.triggers);
+        assert_eq!(a.objective_gain, 10.0);
+        assert_eq!(a.oracle_runtime, Duration::from_secs(3));
+        assert_eq!(a.total_runtime, Duration::from_secs(60));
+    }
+
+    /// M21d: the decision table covers every row of the brief (scope item
+    /// 2), as a report with the numbers behind it.
+    #[test]
+    fn decision_table_covers_the_brief_rows() {
+        let block = |invocations,
+                     triggers,
+                     true_traps,
+                     closed,
+                     accepted,
+                     gain: f64,
+                     oracle_secs: f64,
+                     total_secs: f64| OracleTelemetry {
+            invocations,
+            triggers,
+            true_traps,
+            false_positive_traps: triggers - true_traps,
+            closed_traps: closed,
+            accepted_proposals: accepted,
+            objective_gain: gain,
+            oracle_runtime: Duration::from_secs_f64(oracle_secs),
+            total_runtime: Duration::from_secs_f64(total_secs),
+            ..Default::default()
+        };
+        assert_eq!(
+            recommend(&block(10, 0, 0, 0, 0, 0.0, 1.0, 60.0)),
+            OracleRecommendation::LeaveAlone,
+            "no triggers: no evidence"
+        );
+        assert_eq!(
+            recommend(&block(30, 20, 5, 2, 1, 10.0, 1.0, 60.0)),
+            OracleRecommendation::LeaveAlone,
+            "many false triggers, little time"
+        );
+        assert_eq!(
+            recommend(&block(30, 20, 10, 2, 1, 10.0, 10.0, 60.0)),
+            OracleRecommendation::IncludeSkillDevotionAttributes,
+            "many false triggers (rate 0.5), meaningful time"
+        );
+        assert_eq!(
+            recommend(&block(50, 10, 8, 0, 0, 0.0, 2.0, 60.0)),
+            OracleRecommendation::DownWeight,
+            "no real-data closures across a long run"
+        );
+        assert_eq!(
+            recommend(&block(10, 8, 6, 0, 0, 0.0, 1.0, 60.0)),
+            OracleRecommendation::LeaveAlone,
+            "no closures but too short a run to conclude"
+        );
+        assert_eq!(
+            recommend(&block(40, 20, 15, 2, 1, 15.0, 2.0, 60.0)),
+            OracleRecommendation::ReduceInvocation,
+            "rare useful closures"
+        );
+        assert_eq!(
+            recommend(&block(40, 20, 18, 12, 8, 400.0, 3.0, 60.0)),
+            OracleRecommendation::WidenFrontier,
+            "frequent high-value closures"
+        );
+        assert_eq!(
+            recommend(&block(40, 20, 18, 6, 4, 80.0, 3.0, 60.0)),
+            OracleRecommendation::LeaveAlone,
+            "mid-range closure rate: leave alone"
+        );
+        assert_eq!(
+            recommend(&block(30, 20, 20, 12, 8, 400.0, 1.0, 60.0)),
+            OracleRecommendation::WidenFrontier,
+            "accurate and high-value closures win over the time share"
+        );
+    }
+
+    /// M21d: the ALNS loop's telemetry is consistent end-to-end on the R8
+    /// synthetic instance — every oracle invocation is recorded, every
+    /// trigger classified exactly once, and the block cross-checks the
+    /// operator table.
+    #[test]
+    fn m21d_alns_loop_telemetry_is_consistent() {
+        let lib = bench::library();
+        let r8 = lib
+            .iter()
+            .find(|i| i.name == "restricted-r8-requirements")
+            .expect("r8 instance");
+        let items = &r8.synthetic.as_ref().expect("synthetic").items;
+        let mut cfg = r8.search_config(Duration::from_secs(8), 42, false);
+        cfg.search_mode = crate::alns::SearchMode::Alns;
+        let mut engine = SearchEngine::new(r8.evaluator(), cfg);
+        engine.oracle_telemetry = true;
+        let outcome = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("search pool")
+            .install(|| engine.run(items));
+        let stats = outcome.alns_stats.expect("alns runs carry stats");
+        let t = stats.oracle.expect("telemetry requested, block present");
+        let oracle_op = stats.operator("attrs_gear_joint").expect("oracle operator");
+        assert!(
+            t.invocations >= 1,
+            "the oracle must be invoked during the R8 chain"
+        );
+        assert!(t.triggers >= 1, "the R8 requirements trap must be observed");
+        assert_eq!(
+            t.invocations, oracle_op.uses,
+            "the block counts exactly the operator's invocations"
+        );
+        assert_eq!(
+            t.true_traps + t.false_positive_traps,
+            t.triggers,
+            "every trigger is classified exactly once"
+        );
+        assert!(t.closed_traps <= t.triggers);
+        assert!(t.accepted_proposals <= t.invocations);
+        assert_eq!(t.leftover_samples, 0, "budget 2 uses the full enumeration");
+        assert!(t.runtime_share() <= 1.0);
+        let rendered = stats.render();
+        assert!(
+            rendered.contains("recommendation:"),
+            "the ALNS report must carry the recommendation"
         );
     }
 }

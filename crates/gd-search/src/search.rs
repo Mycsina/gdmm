@@ -376,6 +376,11 @@ pub struct SearchEngine<'a> {
     /// captured per reported build by `run` (purely additive bookkeeping —
     /// the beam's decisions never read this field).
     runner_ups: Vec<SlotRunnerUps>,
+    /// M21d: record oracle-usefulness telemetry during ALNS runs (the
+    /// exact trap classification and the leftover-placement agree-rate
+    /// measurement). Off by default: the search trajectory, `evals`, and
+    /// outputs are unchanged while false.
+    pub oracle_telemetry: bool,
 }
 
 /// Approximate per-point weight of a vocab-named stat in the cheap gear
@@ -727,6 +732,7 @@ impl<'a> SearchEngine<'a> {
             devotion_stats,
             constraint_cache: Default::default(),
             runner_ups: Vec::new(),
+            oracle_telemetry: false,
         }
     }
 
@@ -1576,6 +1582,9 @@ impl<'a> SearchEngine<'a> {
         let debug = gd_evaluator::build::dbg_enabled();
         let mut global: AlnsStats =
             AlnsStats::new(&Self::DESTROY_OPERATORS, &Self::REPAIR_OPERATORS);
+        // M21d: the oracle-usefulness block, accumulated across restarts and
+        // installed into `global` before the outcome is returned.
+        let mut oracle_block = crate::oracle::OracleTelemetry::default();
         // M18: the epsilon-dominance archive over the restart-final feasible
         // builds (the same insertion hook the coordinate pipeline uses, so
         // the ALNS chain's finals are archived identically).
@@ -1688,12 +1697,50 @@ impl<'a> SearchEngine<'a> {
                 self.legalize_devotions(&mut cand);
                 let d_evals = evals - d_evals0;
                 let d_runtime = d_start.elapsed();
+                // M21d: classify the trap the oracle is about to see with
+                // the exact check (sets/skills/devotions folded), so a cheap
+                // trigger caused only by skill-/devotion-granted attributes
+                // counts as a false positive. Telemetry-only; the oracle
+                // never sees the classification.
+                let oracle_repair = Self::REPAIR_OPERATORS[ri] == "attrs_gear_joint";
+                let exact_trap = self.oracle_telemetry && oracle_repair && {
+                    let budget = self
+                        .cfg
+                        .attribute_budget
+                        .unwrap_or_else(|| charsheet::attribute_points_total(self.cfg.level));
+                    !crate::oracle::exact_requirement_trap_items(
+                        &self.ev,
+                        self.cfg.level,
+                        budget,
+                        &cand,
+                        &pools,
+                    )
+                    .is_empty()
+                };
                 let r_start = Instant::now();
                 let r_evals0 = evals;
-                self.apply_repair(&mut cand, ri, &pools, items, &mut evals, deadline);
+                let oracle_result =
+                    self.apply_repair(&mut cand, ri, &pools, items, &mut evals, deadline);
                 let r_evals = evals - r_evals0;
                 let r_runtime = r_start.elapsed();
                 let still = self.requirements_trap(&cand, &pools);
+                // M21d: the leftover-placement agree-rate measurement — the
+                // exact attribute allocator's refinement on the oracle's own
+                // state vs the frontier's 3-variant sample. Runs on the
+                // pre-spend candidate (the state the coordinate pipeline's
+                // refinement would see); its evaluations are tallied
+                // separately so the run's `evals` stays trajectory-faithful.
+                let mut oracle_agree = None;
+                if self.oracle_telemetry
+                    && let Some(result) = oracle_result
+                    && result.used_leftover_sample
+                {
+                    let m_start = Instant::now();
+                    let mut m_evals = 0u64;
+                    let refined = self.attribute_allocator().allocate(&cand, &mut m_evals);
+                    oracle_block.measurement_runtime += m_start.elapsed();
+                    oracle_agree = Some(refined.attributes == cand.attributes);
+                }
                 self.spend_remaining(&mut cand);
                 let out = self.eval(&cand);
                 global.candidates_generated += 1;
@@ -1704,6 +1751,20 @@ impl<'a> SearchEngine<'a> {
                 let f = self.fitness(&out);
                 let delta = f - incumbent_f;
                 let accepted = ctl.accept(delta);
+                if self.oracle_telemetry
+                    && let Some(result) = oracle_result
+                {
+                    oracle_block.record(crate::oracle::OracleObservation {
+                        triggered: result.triggered,
+                        true_trap: exact_trap,
+                        trap_closed: result.triggered && !still,
+                        accepted,
+                        gain: delta,
+                        runtime: r_runtime,
+                        used_leftover_sample: result.used_leftover_sample,
+                        leftover_agreed: oracle_agree,
+                    });
+                }
                 // M21c: archive more states — every accepted incumbent and
                 // every operator-produced candidate whose cheap signature
                 // lands in an epsilon-cell no archive entry occupies (the
@@ -1855,6 +1916,11 @@ impl<'a> SearchEngine<'a> {
             }
             global.merge(ctl.stats());
             restart += 1;
+        }
+
+        if self.oracle_telemetry {
+            oracle_block.total_runtime = start.elapsed();
+            global.oracle = Some(oracle_block);
         }
 
         let mut ensemble_scores = Vec::new();
@@ -2105,7 +2171,8 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
-    /// Dispatch to the named repair operator.
+    /// Dispatch to the named repair operator. Returns the structured oracle
+    /// result when the joint attrs+gear oracle ran (`None` otherwise).
     fn apply_repair(
         &mut self,
         build: &mut Build,
@@ -2114,19 +2181,49 @@ impl<'a> SearchEngine<'a> {
         items: &ItemDb,
         evals: &mut u64,
         deadline: Instant,
-    ) {
+    ) -> Option<crate::oracle::OracleProposalResult> {
         match idx {
-            0 => self.repair_constraint_first(build, pools, evals, deadline),
-            1 => self.set_repair(build, pools, items, evals, deadline),
-            2 => self.repair_skills_exact(build, evals, deadline),
-            3 => self.repair_skills_greedy(build, evals, deadline),
-            4 => self.devotions_beam(build, evals, deadline),
-            5 => self.gear_beam(build, pools, evals, deadline),
-            6 => self.attributes_exact(build, evals, deadline),
-            7 => self.repair_energy(build, evals, deadline),
-            8 => self.repair_button_burden(build, evals, deadline),
-            9 => self.repair_attrs_gear_joint(build, pools, evals, deadline),
-            _ => self.repair_farmability(build, evals, deadline),
+            0 => {
+                self.repair_constraint_first(build, pools, evals, deadline);
+                None
+            }
+            1 => {
+                self.set_repair(build, pools, items, evals, deadline);
+                None
+            }
+            2 => {
+                self.repair_skills_exact(build, evals, deadline);
+                None
+            }
+            3 => {
+                self.repair_skills_greedy(build, evals, deadline);
+                None
+            }
+            4 => {
+                self.devotions_beam(build, evals, deadline);
+                None
+            }
+            5 => {
+                self.gear_beam(build, pools, evals, deadline);
+                None
+            }
+            6 => {
+                self.attributes_exact(build, evals, deadline);
+                None
+            }
+            7 => {
+                self.repair_energy(build, evals, deadline);
+                None
+            }
+            8 => {
+                self.repair_button_burden(build, evals, deadline);
+                None
+            }
+            9 => Some(self.repair_attrs_gear_joint(build, pools, evals, deadline)),
+            _ => {
+                self.repair_farmability(build, evals, deadline);
+                None
+            }
         }
     }
 
@@ -2619,16 +2716,17 @@ impl<'a> SearchEngine<'a> {
     /// (the gear beam's prefiltered pool plus every requirement-bearing item
     /// the prefilter dropped) and applies the exact-rank winner. The oracle
     /// result is a candidate — the loop's exact evaluation and SA acceptance
-    /// decide; the oracle itself never ranks against the incumbent.
+    /// decide; the oracle itself never ranks against the incumbent. Returns
+    /// the structured proposal result the M21d telemetry consumes.
     fn repair_attrs_gear_joint(
         &mut self,
         build: &mut Build,
         pools: &Pools,
         evals: &mut u64,
         deadline: Instant,
-    ) {
+    ) -> crate::oracle::OracleProposalResult {
         if Instant::now() >= deadline {
-            return;
+            return crate::oracle::OracleProposalResult::not_triggered();
         }
         let prefiltered: Vec<Vec<u32>> = pools
             .items
@@ -2644,7 +2742,7 @@ impl<'a> SearchEngine<'a> {
             self.cfg.level,
             self.cfg.attribute_budget,
         );
-        oracle.repair(build, pools, &prefiltered, evals, deadline);
+        oracle.propose(build, pools, &prefiltered, evals, deadline)
     }
 
     /// M21c: the farmability-biased affix repair (the review's repair list).
@@ -3806,6 +3904,24 @@ impl<'a> SearchEngine<'a> {
         *build = result;
     }
 
+    /// The exact attribute allocator with the run's configured budget (the
+    /// refinement M21d's leftover-placement measurement compares the
+    /// oracle's frontier sample against; identical construction to
+    /// `attributes_exact`).
+    fn attribute_allocator(&self) -> AttributeAllocator<'_> {
+        let mut allocator = AttributeAllocator::new(
+            &self.ev,
+            &self.cfg.constraints,
+            self.cfg.objective.clone(),
+            self.cfg.baseline,
+            self.target(),
+            self.cfg.main_skill.as_deref(),
+            self.cfg.level,
+        );
+        allocator.budget = self.cfg.attribute_budget;
+        allocator
+    }
+
     /// Exact attribute allocation (M8): exhaustive enumeration of every
     /// legal distribution of the attribute budget, each evaluated exactly
     /// with gear requirements enforced (see
@@ -3815,20 +3931,7 @@ impl<'a> SearchEngine<'a> {
         if Instant::now() >= deadline {
             return;
         }
-        let allocator = AttributeAllocator::new(
-            &self.ev,
-            &self.cfg.constraints,
-            self.cfg.objective.clone(),
-            self.cfg.baseline,
-            self.target(),
-            self.cfg.main_skill.as_deref(),
-            self.cfg.level,
-        );
-        let allocator = AttributeAllocator {
-            budget: self.cfg.attribute_budget,
-            ..allocator
-        };
-        *build = allocator.allocate(build, evals);
+        *build = self.attribute_allocator().allocate(build, evals);
     }
 
     /// Devotion layout search: the growing beam (add-only) followed by an
