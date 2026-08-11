@@ -69,7 +69,8 @@ use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 use crate::archive::{
-    Archive, ArchiveConfig, ArchiveEntry, ArchivePoint, ArchiveRejection, DIMENSIONS, Dimension,
+    Archive, ArchiveConfig, ArchiveDelta, ArchiveEntry, ArchivePoint, ArchiveRejection, DIMENSIONS,
+    Dimension,
 };
 use crate::search::{DiverseScalar, Objective, SearchConfig, SearchEngine};
 use gd_evaluator::build::{Build, Evaluator};
@@ -96,6 +97,13 @@ pub const DEFAULT_RECENT_WINDOW: usize = 64;
 pub const DEFAULT_BIAS_STRENGTH: f32 = 4.0;
 /// Default target-cell repair cadence (ALNS iterations).
 pub const DEFAULT_REPAIR_INTERVAL: u64 = 32;
+/// Default exact-hypervolume dimensions. Three dimensions keep the report
+/// comparable with the original M21c output.
+pub const DEFAULT_HV_DIMS: [Dimension; 3] = [Dimension::Dps, Dimension::Survival, Dimension::Clear];
+/// The recursive exact-HV implementation is intentionally limited to four
+/// dimensions. Its cost rises steeply with both points and dimensions; see
+/// `docs/OPTIMIZATION_LOG.md` and the ignored baseline test.
+pub const MAX_EXACT_HV_DIMS: usize = 4;
 
 /// One chain's scalarization: a name plus the weight vector and floors.
 #[derive(Debug, Clone)]
@@ -217,9 +225,16 @@ pub fn canonical_chains() -> Vec<ChainSpec> {
 /// (exponential draws normalized; a dimension whose epsilon is degenerate
 /// still receives a weight — the scalarization skips it).
 pub fn dirichlet_weights(rng: &mut StdRng) -> [f32; 8] {
-    let raw: Vec<f32> = (0..8)
-        .map(|_| -rng.gen_range(0.0f32..1.0).ln_1p())
-        .collect();
+    let uniforms = std::array::from_fn(|_| 1.0 - rng.gen_range(0.0f32..1.0));
+    dirichlet_weights_from_uniforms(uniforms)
+}
+
+/// Transform controlled uniforms in `(0, 1]` into a Dirichlet(1) draw.
+/// Kept separate from RNG sampling so the exponential transform is pinned by
+/// an exact deterministic test.
+fn dirichlet_weights_from_uniforms(uniforms: [f32; 8]) -> [f32; 8] {
+    debug_assert!(uniforms.iter().all(|u| *u > 0.0 && *u <= 1.0));
+    let raw = uniforms.map(|u| -u.ln());
     let total: f32 = raw.iter().sum();
     let mut out = [0.0f32; 8];
     for (i, v) in raw.iter().enumerate() {
@@ -240,25 +255,53 @@ pub fn default_reference() -> [f32; 8] {
     refs
 }
 
-/// The normalized coordinate of one dimension value: `(v − ref)/eps` for
-/// maximized dimensions, `(ref − v)/eps` for minimized ones (both clamped
-/// at 0).
+/// The epsilon-scaled coordinate of one dimension value, oriented so larger
+/// is always better: `(v - ref) / eps` for maximized dimensions and
+/// `(ref - v) / eps` for minimized dimensions.
+pub fn oriented_value(value: f32, dim: Dimension, epsilon: f32, reference: f32) -> f32 {
+    if epsilon <= 0.0 {
+        return 0.0;
+    }
+    if dim.is_maximized() {
+        (value - reference) / epsilon
+    } else {
+        (reference - value) / epsilon
+    }
+}
+
+/// The exact-HV coordinate clamps the shared oriented transform at its fixed
+/// reference because boxes do not extend behind the reference point.
 pub fn normalized_value(
     value: f32,
     dim: Dimension,
     config: &ArchiveConfig,
     reference: &[f32; 8],
 ) -> f32 {
-    let eps = config.epsilon(dim);
-    if eps <= 0.0 {
-        return 0.0;
+    oriented_value(value, dim, config.epsilon(dim), reference[dim as usize]).max(0.0)
+}
+
+/// Validate the dimension subset before invoking the recursive exact-HV
+/// calculation. Duplicates are rejected instead of silently truncated or
+/// deduplicated so CLI and library callers get the same fail-closed contract.
+pub fn validate_hv_dims(dims: &[Dimension]) -> Result<(), String> {
+    if dims.is_empty() {
+        return Err("hypervolume dimensions must not be empty".to_string());
     }
-    let t = if dim.is_maximized() {
-        (value - reference[dim as usize]) / eps
-    } else {
-        (reference[dim as usize] - value) / eps
-    };
-    t.max(0.0)
+    if dims.len() > MAX_EXACT_HV_DIMS {
+        return Err(format!(
+            "exact hypervolume supports at most {MAX_EXACT_HV_DIMS} dimensions, got {}",
+            dims.len()
+        ));
+    }
+    for (i, dim) in dims.iter().enumerate() {
+        if dims[..i].contains(dim) {
+            return Err(format!(
+                "hypervolume dimension {:?} appears more than once",
+                dim.name()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The checkpoint writer's configuration: the archive file path, the wall-
@@ -284,6 +327,7 @@ pub struct DiverseConfig {
     pub checkpoint: Option<CheckpointConfig>,
     pub journal: Option<std::path::PathBuf>,
     pub reference: [f32; 8],
+    pub hv_dims: Vec<Dimension>,
     pub repair_interval: u64,
     pub recent_window: usize,
     pub bias_strength: f32,
@@ -302,6 +346,7 @@ impl Default for DiverseConfig {
             checkpoint: None,
             journal: None,
             reference: default_reference(),
+            hv_dims: DEFAULT_HV_DIMS.to_vec(),
             repair_interval: DEFAULT_REPAIR_INTERVAL,
             recent_window: DEFAULT_RECENT_WINDOW,
             bias_strength: DEFAULT_BIAS_STRENGTH,
@@ -315,9 +360,8 @@ impl Default for DiverseConfig {
 pub enum InsertResult {
     /// The entry joined the archive.
     Accepted,
-    /// The entry replaced the cell representative (or evicted another
-    /// member); `evicted` is true when the archive's hard cap forced an
-    /// eviction.
+    /// The entry joined the archive and the hard cap forced a separate
+    /// capacity eviction.
     AcceptedEvicted,
     /// Rejected: duplicate semantic build, dominated point, or the cell
     /// representative contest.
@@ -330,7 +374,9 @@ pub enum InsertResult {
 pub struct SharedArchive {
     pub config: ArchiveConfig,
     pub archive: Archive,
-    /// Bounded evicted history (the offline compaction's extra pool).
+    /// Bounded capacity-eviction history (the offline compaction's extra
+    /// pool). Same-cell replacements and dominance removals are semantic
+    /// archive mutations and never enter this history.
     pub evicted: Vec<ArchiveEntry>,
     pub evicted_cap: usize,
     /// The max entry count of the discovered archive (hard cap).
@@ -347,6 +393,8 @@ pub struct SharedArchive {
     pub rejected_duplicate_hash: u64,
     pub rejected_cell_representative: u64,
     pub rejected_dominated: u64,
+    pub replacements: u64,
+    pub dominance_removals: u64,
     pub evictions: u64,
     /// Optional compressed event journal (one JSON line per mutation).
     pub journal: Option<crate::journal::Journal>,
@@ -381,6 +429,8 @@ impl SharedArchive {
             rejected_duplicate_hash: 0,
             rejected_cell_representative: 0,
             rejected_dominated: 0,
+            replacements: 0,
+            dominance_removals: 0,
             evictions: 0,
             journal,
             checkpoint,
@@ -446,11 +496,10 @@ impl SharedArchive {
         out
     }
 
-    /// Insert a build into the shared archive. The archive's own invariants
-    /// (epsilon-dominance, one representative per cell, canonical-hash
-    /// dedup) apply; when the hard cap is reached, the weakest entry (min
-    /// dps, tie: max farm, then max hash) is evicted into the bounded
-    /// history so the archive can still accept new cells.
+    /// Insert a build into the shared archive. The archive transaction is
+    /// applied first. Only when that accepted transaction leaves the archive
+    /// above the hard cap is the weakest resulting entry (min dps, tie: max
+    /// farm, then max hash) capacity-evicted into the bounded history.
     pub fn insert(
         &mut self,
         chain: usize,
@@ -459,93 +508,74 @@ impl SharedArchive {
         point: ArchivePoint,
     ) -> InsertResult {
         self.attempts += 1;
-        // One canonical build per cell and per semantic build: probe first
-        // under the lock's own rules by attempting the insert; the eviction
-        // policy only engages when the point would join.
-        if self.archive.len() >= self.max_entries {
-            // The cap is binding: only accept the point when it would join
-            // the archive (the representative contest or a new cell) — probe
-            // with a throwaway clone.
-            let mut probe =
-                Archive::from_entries(self.config.clone(), self.archive.entries().to_vec());
-            let result = probe.insert_diagnosed(hash, build.clone(), point);
-            if let Err(reason) = result {
+        let delta = match self.archive.insert_diagnosed(hash, build, point) {
+            Ok(delta) => delta,
+            Err(reason) => {
                 self.record_rejection(reason);
-                if let Some(j) = &mut self.journal {
-                    j.write_insert(chain, hash, &point, false, None);
+                if let Some(journal) = &mut self.journal {
+                    journal.write_rejected(chain, hash, &point, reason);
                 }
                 return InsertResult::Rejected;
             }
-            // Evict the weakest current entry (deterministic rule).
-            let weakest = self
-                .archive
-                .entries()
-                .iter()
-                .enumerate()
-                .min_by(|(i, a), (j, b)| {
-                    a.point
-                        .dps()
-                        .partial_cmp(&b.point.dps())
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                        .then_with(|| {
-                            b.point
-                                .value(Dimension::Farm)
-                                .partial_cmp(&a.point.value(Dimension::Farm))
-                                .unwrap_or(std::cmp::Ordering::Equal)
-                        })
-                        .then_with(|| b.hash.cmp(&a.hash))
-                        .then_with(|| i.cmp(j))
-                })
-                .map(|(i, _)| i)
-                .expect("capped archive is nonempty");
-            let evicted_entry = self.archive.entries()[weakest].clone();
-            self.archive.remove_entry(weakest);
-            if self.evicted.len() >= self.evicted_cap {
-                self.evicted.remove(0);
-            }
-            self.evicted.push(evicted_entry.clone());
+        };
+        self.record_archive_delta(&delta);
+
+        let capacity_evicted = if self.archive.len() > self.max_entries {
+            let weakest = self.weakest_entry().expect("over-cap archive is nonempty");
+            let entry = self.archive.remove_entry(weakest);
+            self.retain_capacity_eviction(entry.clone());
             self.evictions += 1;
-            let accepted = self.archive.insert_diagnosed(hash, build, point);
-            debug_assert!(accepted.is_ok(), "the probe accepted the point");
-            if let Some(j) = &mut self.journal {
-                j.write_insert(
-                    chain,
-                    hash,
-                    &self.archive.entries().last().expect("just inserted").point,
-                    true,
-                    Some(evicted_entry.hash),
-                );
-            }
-            self.record_recent(chain, hash, &point);
-            return InsertResult::AcceptedEvicted;
-        }
-        let result = self.archive.insert_diagnosed(hash, build, point);
-        if result.is_ok() {
-            self.record_recent(chain, hash, &point);
-        } else if let Err(reason) = result {
-            self.record_rejection(reason);
-        }
-        if let Some(j) = &mut self.journal {
-            let point_ref = self
-                .archive
-                .entries()
-                .iter()
-                .rev()
-                .find(|e| e.hash == hash)
-                .map(|e| e.point);
-            j.write_insert(
-                chain,
-                hash,
-                &point_ref.unwrap_or(point),
-                result.is_ok(),
-                None,
-            );
-        }
-        if result.is_ok() {
-            InsertResult::Accepted
+            Some(entry)
         } else {
-            InsertResult::Rejected
+            None
+        };
+        debug_assert!(self.archive.len() <= self.max_entries);
+        if let Some(journal) = &mut self.journal {
+            journal.write_accepted(chain, hash, &point, &delta, capacity_evicted.as_ref());
         }
+        self.record_recent(chain, hash, &point);
+        if capacity_evicted.is_some() {
+            InsertResult::AcceptedEvicted
+        } else {
+            InsertResult::Accepted
+        }
+    }
+
+    fn record_archive_delta(&mut self, delta: &ArchiveDelta) {
+        self.replacements += u64::from(delta.replaced.is_some());
+        self.dominance_removals += delta.removed_by_dominance.len() as u64;
+    }
+
+    fn weakest_entry(&self) -> Option<usize> {
+        self.archive
+            .entries()
+            .iter()
+            .enumerate()
+            .min_by(|(i, a), (j, b)| {
+                a.point
+                    .dps()
+                    .partial_cmp(&b.point.dps())
+                    .unwrap_or(std::cmp::Ordering::Equal)
+                    .then_with(|| {
+                        b.point
+                            .value(Dimension::Farm)
+                            .partial_cmp(&a.point.value(Dimension::Farm))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .then_with(|| b.hash.cmp(&a.hash))
+                    .then_with(|| i.cmp(j))
+            })
+            .map(|(idx, _)| idx)
+    }
+
+    fn retain_capacity_eviction(&mut self, entry: ArchiveEntry) {
+        if self.evicted_cap == 0 {
+            return;
+        }
+        if self.evicted.len() == self.evicted_cap {
+            self.evicted.remove(0);
+        }
+        self.evicted.push(entry);
     }
 
     fn record_rejection(&mut self, reason: ArchiveRejection) {
@@ -578,6 +608,7 @@ impl SharedArchive {
         &self,
         _window: usize,
         bias_dims: Option<[f32; 8]>,
+        reference: &[f32; 8],
     ) -> Option<RepairTarget> {
         if self.archive.is_empty() {
             return None;
@@ -597,7 +628,15 @@ impl SharedArchive {
                     let dot = |e: &ArchiveEntry| -> f32 {
                         DIMENSIONS
                             .iter()
-                            .map(|d| direction[*d as usize] * e.point.value(*d))
+                            .map(|d| {
+                                direction[*d as usize]
+                                    * oriented_value(
+                                        e.point.value(*d),
+                                        *d,
+                                        self.config.epsilon(*d),
+                                        reference[*d as usize],
+                                    )
+                            })
                             .sum()
                     };
                     dot(a)
@@ -623,18 +662,18 @@ impl SharedArchive {
         let mut cells: Vec<(&Vec<i64>, usize)> = counts.iter().map(|(c, n)| (c, *n)).collect();
         cells.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(b.0)));
         let (cell, _) = cells[0];
-        // The direction is the cell's own coordinate vector, sign-folded so
-        // every dimension reads "more of the deficient direction": a high
-        // dps cell pushes toward more dps; a low-buttons cell (a negative
-        // grid coordinate) pushes toward even fewer buttons.
+        // The direction is the cell center's epsilon-scaled headroom from the
+        // fixed reference. Archive cells are already sign-folded so larger
+        // is better for every dimension.
         let mut raw = [0.0f32; 8];
         let mut idx = 0;
         for dim in DIMENSIONS {
-            if self.config.epsilon(dim) <= 0.0 {
+            let epsilon = self.config.epsilon(dim);
+            if epsilon <= 0.0 {
                 continue;
             }
-            let c = cell[idx] as f32;
-            raw[dim as usize] = if dim.is_maximized() { c } else { -c };
+            let reference_cell = oriented_value(reference[dim as usize], dim, epsilon, 0.0);
+            raw[dim as usize] = (cell[idx] as f32 + 0.5 - reference_cell).max(0.0);
             idx += 1;
         }
         let direction = crate::alns::DirectionBias::normalize(raw);
@@ -685,11 +724,7 @@ impl SharedArchive {
             if let Some(&c) = center.get(&(dim as usize)) {
                 let v = point.value(dim);
                 let eps = self.config.epsilon(dim);
-                let t = if dim.is_maximized() {
-                    v / eps
-                } else {
-                    -v / eps
-                };
+                let t = oriented_value(v, dim, eps, 0.0);
                 dist += (t - c).abs();
             }
         }
@@ -702,8 +737,9 @@ impl SharedArchive {
     }
 
     /// View 2: the offline epsilon-compaction — a fresh M18 pass over the
-    /// discovered entries plus the bounded evicted history (restores cells
-    /// the cap's evictions dropped from the discovered view).
+    /// discovered entries plus bounded capacity-eviction history. Replaced
+    /// and dominated entries are intentionally excluded because they lost
+    /// under the archive semantics rather than the storage cap.
     pub fn compacted(&self) -> Archive {
         let mut entries: Vec<ArchiveEntry> = self.archive.entries().to_vec();
         entries.extend(self.evicted.iter().cloned());
@@ -830,6 +866,8 @@ pub struct SharedStats {
     pub rejected_duplicate_hash: u64,
     pub rejected_cell_representative: u64,
     pub rejected_dominated: u64,
+    pub replacements: u64,
+    pub dominance_removals: u64,
     pub evictions: u64,
     pub entries: usize,
     pub cells: usize,
@@ -849,6 +887,7 @@ pub fn run_diverse_search(
     diverse: &DiverseConfig,
 ) -> Result<DiverseOutcome, String> {
     use rayon::prelude::*;
+    validate_hv_dims(&diverse.hv_dims)?;
     let chains = chain_specs(diverse.chain_count, diverse.seed);
     let journal = match &diverse.journal {
         Some(path) => Some(crate::journal::Journal::create(path)?),
@@ -884,7 +923,7 @@ pub fn run_diverse_search(
     let shared_guard = shared.lock().unwrap();
     let discovered = shared_guard.discovered();
     let compacted = shared_guard.compacted();
-    let hv_dims = vec![Dimension::Dps, Dimension::Survival, Dimension::Clear];
+    let hv_dims = diverse.hv_dims.clone();
     let hv_discovered = hypervolume(
         &discovered
             .entries()
@@ -919,6 +958,8 @@ pub fn run_diverse_search(
         rejected_duplicate_hash: shared_guard.rejected_duplicate_hash,
         rejected_cell_representative: shared_guard.rejected_cell_representative,
         rejected_dominated: shared_guard.rejected_dominated,
+        replacements: shared_guard.replacements,
+        dominance_removals: shared_guard.dominance_removals,
         evictions: shared_guard.evictions,
         entries: discovered.len(),
         cells: discovered
@@ -1110,6 +1151,23 @@ mod tests {
     }
 
     #[test]
+    fn exact_hypervolume_dimensions_are_validated_for_library_callers() {
+        assert!(validate_hv_dims(&DEFAULT_HV_DIMS).is_ok());
+        assert!(validate_hv_dims(&[]).is_err());
+        assert!(validate_hv_dims(&[Dimension::Dps, Dimension::Dps]).is_err());
+        assert!(
+            validate_hv_dims(&[
+                Dimension::Dps,
+                Dimension::Clear,
+                Dimension::Survival,
+                Dimension::Burst,
+                Dimension::Energy,
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
     fn hypervolume_2d_matches_brute_force_union() {
         let cfg = ArchiveConfig {
             epsilons: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
@@ -1199,6 +1257,41 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "measurement-only exact-HV recursion baseline"]
+    fn exact_hypervolume_dimension_baseline() {
+        let cfg = ArchiveConfig { epsilons: [1.0; 8] };
+        let refs = [0.0f32; 8];
+        let entries: Vec<ArchivePoint> = (0..64)
+            .map(|i| {
+                let i = i as f32;
+                point([
+                    i + 1.0,
+                    64.0 - i,
+                    (i * 17.0) % 67.0 + 1.0,
+                    (i * 29.0) % 71.0 + 1.0,
+                    (i * 43.0) % 73.0 + 1.0,
+                    (i * 53.0) % 79.0 + 1.0,
+                    (i * 61.0) % 83.0 + 1.0,
+                    (i * 71.0) % 89.0 + 1.0,
+                ])
+            })
+            .collect();
+        for dimension_count in 2..=6 {
+            let start = Instant::now();
+            let value = std::hint::black_box(hypervolume(
+                std::hint::black_box(&entries),
+                &cfg,
+                &refs,
+                &DIMENSIONS[..dimension_count],
+            ));
+            println!(
+                "exact HV: 64 points x {dimension_count} dims = {:.3} ms ({value:.3})",
+                start.elapsed().as_secs_f64() * 1_000.0
+            );
+        }
+    }
+
+    #[test]
     fn shared_archive_enforces_bounds_and_views_distinctness() {
         let cfg = test_config();
         // Six points spread over six cells; the cap of 4 forces evictions.
@@ -1256,6 +1349,128 @@ mod tests {
         let mut c: Vec<Vec<i64>> = compacted_cells.iter().cloned().collect();
         c.sort();
         assert_eq!(c.len(), compacted.len());
+    }
+
+    #[test]
+    fn same_cell_replacement_at_cap_has_no_capacity_eviction() {
+        let cfg = ArchiveConfig {
+            epsilons: [10.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        };
+        let mut shared = SharedArchive::new(cfg, 2, 8, 8, None, 1, None);
+        shared.insert(
+            0,
+            1,
+            Build::default(),
+            point([101.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+        shared.insert(
+            0,
+            2,
+            Build::default(),
+            point([91.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+
+        let result = shared.insert(
+            0,
+            3,
+            Build::default(),
+            point([109.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+
+        assert_eq!(result, InsertResult::Accepted);
+        assert_eq!(shared.archive.len(), 2);
+        assert_eq!(shared.replacements, 1);
+        assert_eq!(shared.dominance_removals, 0);
+        assert_eq!(shared.evictions, 0);
+        assert!(shared.evicted.is_empty());
+        let hashes = shared
+            .archive
+            .entries()
+            .iter()
+            .map(|entry| entry.hash)
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(hashes, std::collections::HashSet::from([2, 3]));
+    }
+
+    #[test]
+    fn dominating_new_cell_at_cap_has_no_capacity_eviction() {
+        let cfg = ArchiveConfig {
+            epsilons: [10.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        };
+        let mut shared = SharedArchive::new(cfg, 2, 8, 8, None, 1, None);
+        shared.insert(
+            0,
+            1,
+            Build::default(),
+            point([101.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+        shared.insert(
+            0,
+            2,
+            Build::default(),
+            point([91.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+
+        let result = shared.insert(
+            0,
+            3,
+            Build::default(),
+            point([111.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+
+        assert_eq!(result, InsertResult::Accepted);
+        assert_eq!(shared.archive.len(), 1);
+        assert_eq!(shared.archive.entries()[0].hash, 3);
+        assert_eq!(shared.replacements, 0);
+        assert_eq!(shared.dominance_removals, 2);
+        assert_eq!(shared.evictions, 0);
+        assert!(shared.evicted.is_empty());
+    }
+
+    #[test]
+    fn capacity_eviction_preserves_cap_with_zero_history_capacity() {
+        let cfg = ArchiveConfig {
+            epsilons: [10.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        };
+        let mut shared = SharedArchive::new(cfg, 2, 0, 8, None, 1, None);
+        let points = [
+            point([101.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            point([91.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            point([81.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        ];
+        for (hash, point) in (1..).zip(points) {
+            shared.insert(0, hash, Build::default(), point);
+            assert!(shared.archive.len() <= shared.max_entries);
+        }
+
+        assert_eq!(shared.archive.len(), 2);
+        assert_eq!(shared.evictions, 1);
+        assert!(shared.evicted.is_empty());
+        assert_eq!(shared.inserts, 3);
+        assert_eq!(shared.rejected, 0);
+    }
+
+    #[test]
+    fn capacity_eviction_history_keeps_only_its_configured_tail() {
+        let cfg = ArchiveConfig {
+            epsilons: [10.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        };
+        let mut shared = SharedArchive::new(cfg, 1, 1, 8, None, 1, None);
+        for (hash, point) in [
+            point([101.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            point([91.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            point([81.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            shared.insert(0, hash as u64 + 1, Build::default(), point);
+        }
+
+        assert_eq!(shared.archive.len(), 1);
+        assert_eq!(shared.evictions, 2);
+        assert_eq!(shared.evicted.len(), 1);
+        assert_eq!(shared.evicted[0].hash, 3);
     }
 
     #[test]
@@ -1339,6 +1554,83 @@ mod tests {
         assert_ne!(a, c);
     }
 
+    #[test]
+    fn dirichlet_transform_uses_negative_log_uniforms() {
+        let uniforms = std::array::from_fn(|i| (-((i + 1) as f32)).exp());
+        let weights = dirichlet_weights_from_uniforms(uniforms);
+        for (i, weight) in weights.iter().enumerate() {
+            let expected = (i + 1) as f32 / 36.0;
+            assert!(
+                (*weight - expected).abs() < 1e-6,
+                "weight {i}: {weight} != {expected}"
+            );
+        }
+    }
+
+    #[test]
+    fn dirichlet_fixed_seed_matches_first_and_second_moments() {
+        let mut rng = StdRng::seed_from_u64(0xD1A1_C4E7);
+        let samples = 32_768usize;
+        let mut means = [0.0f64; 8];
+        let mut second_moment = 0.0f64;
+        for _ in 0..samples {
+            let weights = dirichlet_weights(&mut rng);
+            for (i, weight) in weights.iter().enumerate() {
+                means[i] += f64::from(*weight);
+                second_moment += f64::from(*weight) * f64::from(*weight);
+            }
+        }
+        for mean in &mut means {
+            *mean /= samples as f64;
+            assert!((*mean - 0.125).abs() < 0.0025, "mean {mean}");
+        }
+        second_moment /= (samples * 8) as f64;
+        let expected_second_moment = 2.0 / (8.0 * 9.0);
+        assert!(
+            (second_moment - expected_second_moment).abs() < 0.001,
+            "second moment {second_moment} != {expected_second_moment}"
+        );
+    }
+
+    #[test]
+    fn user_bias_uses_oriented_epsilon_scaled_coordinates() {
+        let cfg = ArchiveConfig {
+            epsilons: [100.0, 0.0, 0.0, 0.0, 0.0, 1.0, 10.0, 1.0],
+        };
+        let mut shared = SharedArchive::new(cfg.clone(), 8, 0, 8, None, 1, None);
+        let high_dps_high_cost = point([1000.0, 0.0, 0.0, 0.0, 0.0, 9.0, 90.0, 9.0]);
+        let lower_dps_low_cost = point([900.0, 0.0, 0.0, 0.0, 0.0, 1.0, 10.0, 1.0]);
+        shared.insert(0, 1, Build::default(), high_dps_high_cost);
+        shared.insert(0, 2, Build::default(), lower_dps_low_cost);
+        let reference = default_reference();
+        let low_cost_cell = cfg.cell(&lower_dps_low_cost);
+
+        for dim in [Dimension::Buttons, Dimension::Apm, Dimension::Farm] {
+            let mut bias = [0.0; 8];
+            bias[dim as usize] = 1.0;
+            let target = shared
+                .repair_target(8, Some(bias), &reference)
+                .expect("target");
+            assert_eq!(
+                target.cell,
+                low_cost_cell,
+                "{} must steer lower",
+                dim.name()
+            );
+        }
+
+        let mut mixed = [0.0; 8];
+        mixed[Dimension::Dps as usize] = 1.0;
+        mixed[Dimension::Buttons as usize] = 1.0;
+        let target = shared
+            .repair_target(8, Some(mixed), &reference)
+            .expect("mixed target");
+        assert_eq!(
+            target.cell, low_cost_cell,
+            "raw DPS units must not dominate an equal buttons bias"
+        );
+    }
+
     // ---------------------------------------------------------------------
     // Fixture proofs (on the M18 known-front instance) and the four
     // target-cell bias menus.
@@ -1356,6 +1648,52 @@ mod tests {
     fn tiny_eps() -> ArchiveConfig {
         ArchiveConfig {
             epsilons: [1.0, 1.0, 1.0, 0.1, 0.05, 1.0, 1.0, 1.0],
+        }
+    }
+
+    #[test]
+    fn diverse_outcome_reports_the_configured_hypervolume_dimensions() {
+        let (inst, base) = tiny_base(0);
+        let items = &inst.synthetic.as_ref().expect("synthetic").items;
+        let configured = vec![Dimension::Farm, Dimension::Dps];
+        let cfg = DiverseConfig {
+            chain_count: 1,
+            workers: 1,
+            archive: tiny_eps(),
+            hv_dims: configured.clone(),
+            ..DiverseConfig::default()
+        };
+        let outcome = run_diverse_search(&base, &inst.evaluator(), items, &cfg)
+            .expect("custom hypervolume dimensions");
+        assert_eq!(outcome.hv_dims, configured);
+    }
+
+    #[test]
+    fn diverse_config_rejects_invalid_hypervolume_dimensions_before_search() {
+        let (inst, base) = tiny_base(0);
+        let items = &inst.synthetic.as_ref().expect("synthetic").items;
+        for invalid in [
+            vec![],
+            vec![Dimension::Dps, Dimension::Dps],
+            vec![
+                Dimension::Dps,
+                Dimension::Clear,
+                Dimension::Survival,
+                Dimension::Burst,
+                Dimension::Energy,
+            ],
+        ] {
+            let cfg = DiverseConfig {
+                chain_count: 1,
+                workers: 1,
+                archive: tiny_eps(),
+                hv_dims: invalid,
+                ..DiverseConfig::default()
+            };
+            assert!(
+                run_diverse_search(&base, &inst.evaluator(), items, &cfg).is_err(),
+                "invalid exact-HV config must fail before search"
+            );
         }
     }
 
@@ -1695,6 +2033,7 @@ mod tests {
             armor: 0.0,
             block: 0.0,
             block_chance: 0.0,
+            block_recovery_seconds: 0.0,
             two_hand: false,
         };
         // Affix paths carry the /prefix/ and /suffix/ directory markers the

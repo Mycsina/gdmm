@@ -62,7 +62,7 @@ use gd_model::vocab::{SparseStat, StatVocab};
 /// under. A table whose fingerprint differs from the current binary's is
 /// stale (the evaluator changed since the optima were solved) and must be
 /// regenerated with `gdmm bench --exhaustive --write-table`.
-pub const BENCH_FINGERPRINT: &str = "gdmm-m21-source-leech-v1";
+pub const BENCH_FINGERPRINT: &str = "gdmm-m21-block-recovery-source-leech-v1";
 
 /// The instance family, for reporting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -825,6 +825,7 @@ pub(crate) fn gear_item(
         armor: 0.0,
         block: 0.0,
         block_chance: 0.0,
+        block_recovery_seconds: 0.0,
         two_hand: false,
     }
 }

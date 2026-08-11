@@ -31,11 +31,86 @@ path then applied that scalar to all DPS, including DoT and pets.
 **Ranking impact**: survival objectives, survival floors, diverse ranks that
 consume survival, and their selected builds can change. The structural
 feasible set is unchanged except where a survival floor is enabled. The
-semantic benchmark fingerprint advances to `gdmm-m21-source-leech-v1`.
+final combined shield-block-recovery and source-leech semantic benchmark
+fingerprint is `gdmm-m21-block-recovery-source-leech-v1`.
 Adversarial tests pin pure WD healing, the >100% WD cap, skill-local versus
 global eligibility, chance/source pairing, DoT and pet exclusion, target
 mitigation, WPS attribution, proc eligibility/exclusion, static/rotation
 parity, and allocator/full survival parity.
+
+## 2026-08-11 — WS-1e: shield block recovery renewal model (evaluation-semantics change)
+
+Shield items now retain `blockRecoveryTime` as seconds, while additive
+`characterDefensiveBlockRecoveryReduction` sources from gear, devotions, and
+skills remain a raw percentage total until the final 0-100% clamp. The
+installed Steam build 24512838 data (fingerprint
+`1e81a1e4ec18809dde00e90a06ba7b1852f9da34e60fac2b3615af60dfc4aaf1`)
+contains 361 nonzero shield recovery records with representative values
+0.50-1.20 and 44 nonzero recovery-reduction records with values up to 100.
+The English data tags render the latter as a percent reduction to shield
+recovery time, which establishes the field units and multiplicative
+combination used here.
+
+For base block probability `p`, the scenario's landed-hit rate `lambda`, and
+post-reduction recovery time `c`, successful blocks now occur at
+`p*lambda/(1+p*lambda*c)`. Mean incoming damage therefore uses the effective
+per-landed-hit probability `p/(1+p*lambda*c)`. Zero recovery preserves the
+previous expected-block result; missing block amount or chance disables the
+effect. Temporary defensive-buff reductions are subtracted from the baseline
+and reapplied only in their scheduled windows. The deterministic burst second
+moment still squares expected post-block damage, so block-event variance is a
+documented approximation rather than a Monte Carlo simulation.
+
+This lowers survival and burst scores for shield builds when landed hits can
+arrive during recovery. Structural legality is unchanged, but scenario floors,
+balanced/Pareto ranking, and shield-build optima can change. Non-shield builds
+and zero-recovery synthetic fixtures are unchanged. The block-only branch's
+exhaustive synthetic table was regenerated with identical optimum values.
+After source-aware leech integration, the combined table uses
+`gdmm-m21-block-recovery-source-leech-v1`.
+
+## 2026-08-11 — M21-D D1+D5+D6: diverse scalarization and reporting repair
+
+Objective-diverse runs now carry the configured unique `--hv-dims` subset into
+both discovered-front and compacted-front exact hypervolume calculations and
+the run report. The default remains `dps,survival,clear`. Exact hypervolume
+fails closed above four dimensions; a 64-point recursion baseline measured
+about 0.77 ms at 3D, 11.34 ms at 4D, 165.22 ms at 5D, and 2.75 s at 6D, so the
+CLI no longer accepts dimensional growth that the current recursive algorithm
+cannot safely support.
+
+Random scalarization chains now sample Dirichlet(1) weights from normalized
+exponential variates `-ln(U)` for `U` in `(0,1]`. The old `-ln(1+U)` transform
+was not a Dirichlet draw and compressed the sampled chain directions.
+
+Diverse scalar scoring, hard-target deficits, exact-HV coordinates, and
+target-cell user bias now share one epsilon-scaled, direction-aware transform. Lower
+buttons, APM, and farm burden therefore steer toward lower raw values, and raw
+DPS units no longer swamp equally weighted small-unit targets. The feasible
+set and archive dominance semantics are unchanged. Search coverage can change
+because random-chain weights, infeasible-state ordering, and target-cell
+reseeding now follow their declared distributions and directions.
+
+## 2026-08-11 — M21-D D3+D4: transactional archive insertion and cap handling
+
+Archive insertion now validates a candidate without mutation, then returns an
+exact accepted delta: inserted cell, replaced same-cell representative,
+dominance removals, and net length change. A rejected same-cell challenger can
+no longer delete the old representative before a later dominance check.
+
+The shared archive applies this transaction before enforcing its hard cap. It
+capacity-evicts the weakest resulting entry only when the accepted delta leaves
+the archive over capacity. Same-cell replacements and new cells that remove
+dominated entries therefore do not evict unrelated cells. Only capacity
+evictions enter the bounded history used by the offline-compacted view;
+replacement and dominance removals are semantic archive decisions. A zero
+history cap retains nothing without panicking. Rejection counters and the
+compressed journal now report rejection reasons and accepted deltas separately
+from capacity eviction.
+
+Feasible-set and evaluator semantics are unchanged. Uncapped archive membership
+is unchanged for valid inputs; capped diverse-search coverage changes because
+spurious evictions no longer discard unrelated nondominated cells.
 
 ## 2026-08-11 — WS-1c: channeled DoT application rate (rotation-evaluation semantics change)
 

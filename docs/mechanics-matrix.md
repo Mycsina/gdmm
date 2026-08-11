@@ -47,6 +47,7 @@ records game values in a capture manifest.
 | resist cap and overcap — display caps with raw overcap preserved | `defensiveAllMaxResist` ✓ (30 records) | `sheet_resistance_view_preserves_raw_overcap_and_caps_only_display` | — | `equipped` — pending capture |
 | OA/DA — characterOffensiveAbilityModifier and the defensive counterpart | `characterOffensiveAbilityModifier` ✓ (766 records) | `final_attributes_drive_life_energy_oa_and_da` | — | `equipped` — pending capture |
 | armor and absorption — region-weighted armor, absorption percent | `defensiveProtectionModifier` ✓ (394 records)<br>`defensiveAbsorptionModifier` ✓ (18 records) | `armor_absorption_applies_to_the_covered_part_of_the_hit`<br>`local_bonus_armor_is_region_weighted_and_belt_armor_is_global` | — | `equipped` — pending capture |
+| shield block recovery — landed-hit renewal rate using shield seconds and additive recovery reduction | `defensiveBlock` ✓ (361 records)<br>`defensiveBlockChance` ✓ (361 records)<br>`blockRecoveryTime` ✓ (361 records)<br>`characterDefensiveBlockRecoveryReduction` ✓ (34 records) | `shield_block_recovery_parses_seconds_and_preserves_reduction_as_a_stat`<br>`gear_folding_carries_shield_recovery_and_additive_reductions_to_the_sheet`<br>`block_recovery_uses_the_landed_hit_renewal_rate`<br>`block_needs_amount_and_chance_and_zero_recovery_preserves_the_old_mean` | — | — (no capture state arbitrates this directly) |
 | weapon APS — attack-speed tags + record offsets on the 1.5 baseline | `characterBaseAttackSpeed` ✓ (2454 records) | `displayed_speed_factor_handles_unarmed_single_and_dual_ranged` | `dar.json` | `equipped` — pending capture |
 | attribute progression — level-derived attribute/stat progression (the model's level table, VALIDATED against live data) | — (rule only) | `level_100_progression_matches_live_game_data` | — | `+spirit` — pending capture |
 | retaliation — on-hit retaliation attacks and RATA | `retaliationGlobalChance` ✓ (6 records) | — | `retaliation.json` | `equipped` — pending capture |
@@ -59,4 +60,4 @@ records game values in a capture manifest.
 - **archetype fixture (M5)**: the fixture whose `mechanics` tags cover the mechanic.
 - **in-game capture**: the M21a protocol state that arbitrates the mechanic; every cell is `pending capture` until a manifest supplies game values.
 
-Mechanics: 38 rows; capture cells pending: 35 of 38.
+Mechanics: 39 rows; capture cells pending: 35 of 39.

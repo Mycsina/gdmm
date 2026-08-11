@@ -138,19 +138,27 @@ impl DiverseScalar {
             if w == 0.0 {
                 continue;
             }
-            let eps = self.epsilons[dim as usize];
-            if eps <= 0.0 {
-                continue;
-            }
             let v = values[dim as usize];
-            let t = if dim.is_maximized() {
-                (v - self.reference[dim as usize]) / eps
-            } else {
-                (self.reference[dim as usize] - v) / eps
-            };
+            let t = crate::diverse::oriented_value(
+                v,
+                dim,
+                self.epsilons[dim as usize],
+                self.reference[dim as usize],
+            );
             score += w * t;
         }
         score
+    }
+
+    /// Epsilon-scaled shortfall from a floor or ceiling. `target` is the
+    /// acceptable boundary; a positive result means `value` is worse than
+    /// that boundary, irrespective of the dimension's raw direction.
+    pub fn deficit(&self, value: f32, target: f32, dim: crate::archive::Dimension) -> f32 {
+        let epsilon = self.epsilons[dim as usize];
+        let reference = self.reference[dim as usize];
+        (crate::diverse::oriented_value(target, dim, epsilon, reference)
+            - crate::diverse::oriented_value(value, dim, epsilon, reference))
+        .max(0.0)
     }
 
     /// The normalized dimension values of an outcome (the eval-computed
@@ -1226,7 +1234,10 @@ impl<'a> SearchEngine<'a> {
         if let Some(floor) = sc.survival_floor {
             let agg = out.survival.as_ref().map(|s| s.aggregate).unwrap_or(0.0);
             if agg < floor {
-                deficits.push((floor - agg, "survival-floor"));
+                deficits.push((
+                    sc.deficit(agg, floor, crate::archive::Dimension::Survival),
+                    "survival-floor",
+                ));
             }
         }
         if let Some(floor) = sc.clear_floor {
@@ -1236,25 +1247,31 @@ impl<'a> SearchEngine<'a> {
                 .map(|e| e.clear_aggregate)
                 .unwrap_or(0.0);
             if clear < floor {
-                deficits.push((floor - clear, "clear-floor"));
+                deficits.push((
+                    sc.deficit(clear, floor, crate::archive::Dimension::Clear),
+                    "clear-floor",
+                ));
             }
         }
         if let Some(cap) = sc.max_buttons {
             let v = f32::from(out.result.metrics.rotation_buttons);
             if v > cap {
-                deficits.push((v - cap, "buttons"));
+                deficits.push((
+                    sc.deficit(v, cap, crate::archive::Dimension::Buttons),
+                    "buttons",
+                ));
             }
         }
         if let Some(cap) = sc.max_apm {
             let v = out.result.metrics.estimated_apm;
             if v > cap {
-                deficits.push((v - cap, "apm"));
+                deficits.push((sc.deficit(v, cap, crate::archive::Dimension::Apm), "apm"));
             }
         }
         if let Some(cap) = sc.max_farm {
             let v = out.farm.unwrap_or(0.0);
             if v > cap {
-                deficits.push((v - cap, "farm"));
+                deficits.push((sc.deficit(v, cap, crate::archive::Dimension::Farm), "farm"));
             }
         }
         if deficits.is_empty() {
@@ -1864,9 +1881,13 @@ impl<'a> SearchEngine<'a> {
             .expect("diverse repair requires a sink");
         let (recent_window, bias_dims, bias_strength) =
             (sink.recent_window, sink.bias_dims, sink.bias_strength);
+        let reference = match &self.cfg.objective {
+            Objective::Diverse(sc) => sc.reference,
+            _ => unreachable!("diverse repair requires a diverse objective"),
+        };
         let target = {
             let s = shared.lock().unwrap();
-            s.repair_target(recent_window, bias_dims)
+            s.repair_target(recent_window, bias_dims, &reference)
         };
         let Some(target) = target else {
             return;
@@ -4688,6 +4709,7 @@ mod tests {
             armor: 0.0,
             block: 0.0,
             block_chance: 0.0,
+            block_recovery_seconds: 0.0,
             two_hand,
         }
     }

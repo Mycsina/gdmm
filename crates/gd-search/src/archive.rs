@@ -273,6 +273,24 @@ pub struct ArchiveEntry {
     pub point: ArchivePoint,
 }
 
+/// The exact mutation made by one accepted archive insertion.
+///
+/// Replacements and dominance removals are archive-semantic removals, not
+/// capacity evictions. Callers that maintain an eviction history can use the
+/// distinction without reconstructing the pre-insert archive.
+#[derive(Debug, Clone)]
+pub struct ArchiveDelta {
+    /// The epsilon cell occupied by the inserted entry.
+    pub inserted_cell: Vec<i64>,
+    /// The previous representative of `inserted_cell`, when replaced.
+    pub replaced: Option<ArchiveEntry>,
+    /// Entries in other cells removed because the inserted cell dominates
+    /// them.
+    pub removed_by_dominance: Vec<ArchiveEntry>,
+    /// `len_after - len_before`, before any external capacity policy.
+    pub net_len_change: isize,
+}
+
 /// The Pareto archive: the epsilon-nondominated set over the inserted
 /// points, at most one representative per grid cell, never two entries with
 /// the same canonical build hash. Insertion is order-independent (pinned by
@@ -294,6 +312,17 @@ pub enum ArchiveRejection {
     DuplicateHash,
     CellRepresentative,
     Dominated,
+}
+
+impl ArchiveRejection {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NonFinite => "non-finite",
+            Self::DuplicateHash => "duplicate-hash",
+            Self::CellRepresentative => "cell-representative",
+            Self::Dominated => "dominated",
+        }
+    }
 }
 
 impl Archive {
@@ -318,10 +347,9 @@ impl Archive {
         &self.entries
     }
 
-    /// Rebuild an archive from an already-filtered entry list (e.g. a
-    /// search outcome's archive), recomputing the cell and hash indexes.
-    /// The re-insertion is idempotent: the entries are already
-    /// epsilon-nondominated and hash-distinct, so no entry is dropped.
+    /// Rebuild an archive from an entry list (e.g. a search outcome or the
+    /// discovered-plus-capacity-history compaction pool), recomputing the
+    /// indexes and applying the archive semantics in insertion order.
     pub fn from_entries(config: ArchiveConfig, entries: Vec<ArchiveEntry>) -> Self {
         let mut a = Self::new(config);
         for e in entries {
@@ -337,11 +365,6 @@ impl Archive {
             self.by_cell.insert(self.config.cell(&e.point), i);
             self.by_hash.insert(e.hash, i);
         }
-    }
-
-    fn remove(&mut self, idx: usize) {
-        self.entries.remove(idx);
-        self.rebuild_index();
     }
 
     /// Remove the entry at `idx` and return it (the shared archive's
@@ -371,15 +394,16 @@ impl Archive {
         self.insert_diagnosed(hash, build, point).is_ok()
     }
 
-    /// Insert a build and preserve the rejection category for diagnostic
-    /// counters. This has the same ordering and mutation semantics as
-    /// [`Self::insert`].
+    /// Insert a build transactionally and report its exact archive delta.
+    /// Every rejection leaves the entries and indexes unchanged, including
+    /// when a challenger wins its same-cell representative contest but is
+    /// subsequently found dominated by another cell.
     pub fn insert_diagnosed(
         &mut self,
         hash: u64,
         build: Build,
         point: ArchivePoint,
-    ) -> Result<(), ArchiveRejection> {
+    ) -> Result<ArchiveDelta, ArchiveRejection> {
         if !point.is_finite() {
             return Err(ArchiveRejection::NonFinite);
         }
@@ -387,11 +411,10 @@ impl Archive {
             return Err(ArchiveRejection::DuplicateHash);
         }
         let cell = self.config.cell(&point);
-        if let Some(&idx) = self.by_cell.get(&cell) {
+        let replaced_idx = self.by_cell.get(&cell).copied();
+        if let Some(idx) = replaced_idx {
             let cur = &self.entries[idx];
-            if Self::better_representative(&point, &cur.point, hash, cur.hash) {
-                self.remove(idx);
-            } else {
+            if !Self::better_representative(&point, &cur.point, hash, cur.hash) {
                 return Err(ArchiveRejection::CellRepresentative);
             }
         }
@@ -402,13 +425,45 @@ impl Archive {
         {
             return Err(ArchiveRejection::Dominated);
         }
-        self.entries
-            .retain(|e| !self.config.cell_dominates(&point, &e.point));
+
+        let dominated_indices: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, entry)| {
+                (Some(idx) != replaced_idx && self.config.cell_dominates(&point, &entry.point))
+                    .then_some(idx)
+            })
+            .collect();
+        let before_len = self.entries.len();
+        let mut replaced = None;
+        let mut removed_by_dominance = Vec::with_capacity(dominated_indices.len());
+        let mut dominated = dominated_indices.into_iter().peekable();
+        let mut retained = Vec::with_capacity(before_len + 1);
+        for (idx, entry) in std::mem::take(&mut self.entries).into_iter().enumerate() {
+            if Some(idx) == replaced_idx {
+                replaced = Some(entry);
+            } else if dominated.peek().is_some_and(|removed| *removed == idx) {
+                dominated.next();
+                removed_by_dominance.push(entry);
+            } else {
+                retained.push(entry);
+            }
+        }
+        retained.push(ArchiveEntry { hash, build, point });
+        self.entries = retained;
         self.rebuild_index();
-        self.entries.push(ArchiveEntry { hash, build, point });
-        self.by_cell.insert(cell, self.entries.len() - 1);
-        self.by_hash.insert(hash, self.entries.len() - 1);
-        Ok(())
+        let net_len_change = self.entries.len() as isize - before_len as isize;
+        debug_assert_eq!(
+            net_len_change,
+            1 - isize::from(replaced.is_some()) - removed_by_dominance.len() as isize
+        );
+        Ok(ArchiveDelta {
+            inserted_cell: cell,
+            replaced,
+            removed_by_dominance,
+            net_len_change,
+        })
     }
 
     /// The extremum on a dimension: best raw value, tie: higher `dps`, then
@@ -1131,6 +1186,107 @@ mod tests {
     }
 
     #[test]
+    fn insertion_delta_reports_replacement_and_dominance_removals_exactly() {
+        let config = ArchiveConfig {
+            epsilons: [10.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        };
+        let mut replaced = Archive::new(config.clone());
+        replaced.insert(
+            1,
+            Build::default(),
+            point([101.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+        let replacement = point([109.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let delta = replaced
+            .insert_diagnosed(2, Build::default(), replacement)
+            .expect("replacement");
+        assert_eq!(delta.inserted_cell, config.cell(&replacement));
+        assert_eq!(delta.replaced.as_ref().map(|entry| entry.hash), Some(1));
+        assert!(delta.removed_by_dominance.is_empty());
+        assert_eq!(delta.net_len_change, 0);
+        assert_eq!(replaced.entries()[0].hash, 2);
+
+        let mut dominated = Archive::new(config.clone());
+        dominated.insert(
+            3,
+            Build::default(),
+            point([101.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+        dominated.insert(
+            4,
+            Build::default(),
+            point([91.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+        let winner = point([111.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let delta = dominated
+            .insert_diagnosed(5, Build::default(), winner)
+            .expect("dominating insertion");
+        assert_eq!(delta.inserted_cell, config.cell(&winner));
+        assert!(delta.replaced.is_none());
+        assert_eq!(
+            delta
+                .removed_by_dominance
+                .iter()
+                .map(|entry| entry.hash)
+                .collect::<Vec<_>>(),
+            vec![3, 4]
+        );
+        assert_eq!(delta.net_len_change, -1);
+        assert_eq!(dominated.entries()[0].hash, 5);
+    }
+
+    #[test]
+    fn dominated_same_cell_challenger_is_rejected_atomically() {
+        let config = ArchiveConfig {
+            epsilons: [10.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        };
+        let old = ArchiveEntry {
+            hash: 1,
+            build: Build::default(),
+            point: point([101.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        };
+        let dominating = ArchiveEntry {
+            hash: 2,
+            build: Build::default(),
+            point: point([111.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        };
+        // Construct the adversarial pre-state directly: insertion must still
+        // be atomic even if an imported/corrupt archive violates dominance.
+        let mut archive = Archive::new(config);
+        archive.entries = vec![old, dominating];
+        archive.rebuild_index();
+        let before = archive
+            .entries()
+            .iter()
+            .map(|entry| entry.hash)
+            .collect::<Vec<_>>();
+
+        let result = archive.insert_diagnosed(
+            3,
+            Build::default(),
+            point([109.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+
+        assert_eq!(result.unwrap_err(), ArchiveRejection::Dominated);
+        assert_eq!(
+            archive
+                .entries()
+                .iter()
+                .map(|entry| entry.hash)
+                .collect::<Vec<_>>(),
+            before
+        );
+        assert!(archive.by_hash.contains_key(&1));
+        assert!(
+            archive.by_cell.contains_key(
+                &archive
+                    .config
+                    .cell(&point([101.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+            )
+        );
+    }
+
+    #[test]
     fn insertion_is_order_independent() {
         let mut fwd = Archive::new(ArchiveConfig {
             epsilons: [5.0, 0.1, 10.0, 0.5, 0.1, 1.0, 10.0, 0.25],
@@ -1431,6 +1587,7 @@ mod tests {
                     armor: 0.0,
                     block: 0.0,
                     block_chance: 0.0,
+                    block_recovery_seconds: 0.0,
                     two_hand: false,
                 }
             }
