@@ -5,6 +5,22 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-11 — WS-1a: direction-aware balanced archive selection
+
+The `balanced` archive preset now converts every dimension to desirability
+before applying weights: maximized dimensions use `(v - lo) / (hi - lo)`,
+minimized dimensions (`buttons`, `apm`, and `farm`) use
+`(hi - v) / (hi - lo)`, and degenerate dimensions remain 1.0. Previously the
+minimized dimensions used the maximize formula, so a build with more buttons,
+more actions per minute, or higher farming burden gained balanced score.
+
+This changes only balanced archive ranking; archive membership and the feasible
+set are unchanged. An adversarial test pins that a higher-DPS build with higher
+button burden loses when the configured button weight outweighs its DPS gain.
+The selector benchmark and performance result are recorded in
+`docs/OPTIMIZATION_LOG.md`; the selected build is identical before and after
+the bounds-scan optimization.
+
 ## 2026-08-06 — M21a (Track A): capture-ingestion tooling — compare-capture, capture-rolls, mechanics matrix (no evaluation semantics changed)
 
 **Tooling shipped** (all fail-closed, no values ever inferred):
