@@ -309,6 +309,22 @@ enum Command {
         #[arg(long, default_value = "20")]
         limit: usize,
     },
+    /// Map GrimTools name tags (or exact record paths) to local records.
+    /// Reads a JSON object {"tags": ["tagGDX2WeaponMelee2hD201", ...]} and
+    /// writes {"tag": [{"path", "class", "fields"}]} candidates per tag,
+    /// matching itemNameTag / affixNameTag / lootRandomizerName / skillName /
+    /// skillDisplayName / description fields exactly (description carries the
+    /// name tag of components, enchants and relics). An optional "queries"
+    /// array of {"fields": {name: [values]}} runs a stat-field search (all
+    /// listed fields must equal one of their values), for items whose name
+    /// tag is not indexed by GrimTools.
+    MapTags {
+        /// JSON file with the tag list (see the command docs above).
+        tags: PathBuf,
+        /// Write the candidate map to this file instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Run the minmax search for a class combination and main skill.
     Search {
         /// First mastery id (1-10) or name.
@@ -1901,6 +1917,7 @@ fn main() -> Result<()> {
             limit,
             show,
         } => resolve(&game_dir, &query, type_name.as_deref(), limit, show)?,
+        Command::MapTags { tags, out } => map_tags(&game_dir, &tags, out.as_deref())?,
         Command::Search {
             class1,
             class2,
@@ -4153,6 +4170,174 @@ fn resolve(
         }
     }
     Ok(())
+}
+
+/// The record fields that carry GrimTools name tags; `description` is the
+/// name-tag home of components, enchants and relics (their DBRs have no
+/// itemNameTag).
+const TAG_FIELDS: [&str; 7] = [
+    "itemNameTag",
+    "affixNameTag",
+    "lootRandomizerName",
+    "skillName",
+    "skillDisplayName",
+    "description",
+    "itemNameOnly",
+];
+
+/// Map GrimTools name tags to candidate local records (see [`Command::MapTags`]).
+/// The output feeds the scripts/gt-builds-convert.py converter, which picks
+/// the candidate whose numeric fields match the GrimTools entry.
+fn map_tags(
+    game_dir: &std::path::Path,
+    tags_file: &std::path::Path,
+    out: Option<&std::path::Path>,
+) -> Result<()> {
+    let store = gd_model::store::load_store(game_dir)?;
+    eprint!("{}", store.provenance.render());
+    let request: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(tags_file)?)
+        .with_context(|| format!("bad tags file {}", tags_file.display()))?;
+    let tags: Vec<String> = request["tags"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("tags file must be {{\"tags\": [...]}}"))?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| anyhow::anyhow!("every tag must be a string"))
+        })
+        .collect::<Result<_>>()?;
+    let mut by_tag: std::collections::BTreeMap<String, Vec<serde_json::Value>> = Default::default();
+    let exact_paths: std::collections::HashSet<&str> = tags
+        .iter()
+        .filter(|t| t.contains('/') && t.ends_with(".dbr"))
+        .map(String::as_str)
+        .collect();
+    for rec in store.records.values() {
+        if exact_paths.contains(rec.path.as_str()) {
+            by_tag
+                .entry(rec.path.clone())
+                .or_default()
+                .push(record_candidate(rec));
+        }
+        for f in &rec.fields {
+            if !TAG_FIELDS.contains(&f.name.as_str()) {
+                continue;
+            }
+            for v in &f.values {
+                let gd_data::record::FieldValue::Str(s) = v else {
+                    continue;
+                };
+                if tags.iter().any(|t| t == s) {
+                    by_tag
+                        .entry(s.clone())
+                        .or_default()
+                        .push(record_candidate(rec));
+                }
+            }
+        }
+    }
+    let mut missing: Vec<&str> = tags
+        .iter()
+        .map(String::as_str)
+        .filter(|t| !by_tag.contains_key(*t))
+        .collect();
+    missing.sort_unstable();
+    let mut map = serde_json::Map::new();
+    for tag in &tags {
+        map.insert(
+            tag.clone(),
+            serde_json::Value::Array(by_tag.get(tag).cloned().unwrap_or_default()),
+        );
+    }
+    let queries = request["queries"].as_array().cloned().unwrap_or_default();
+    for (qi, query) in queries.iter().enumerate() {
+        let fields = query["fields"].as_object().ok_or_else(|| {
+            anyhow::anyhow!("every query must be {{\"fields\": {{name: [values]}}}}")
+        })?;
+        let mut hits: Vec<serde_json::Value> = Vec::new();
+        for rec in store.records.values() {
+            let mut ok = true;
+            for (name, values) in fields {
+                let wanted: Vec<&serde_json::Value> = values
+                    .as_array()
+                    .map(|v| v.iter().collect())
+                    .unwrap_or_default();
+                let Some(field) = rec.fields.iter().find(|f| &f.name == name) else {
+                    ok = false;
+                    break;
+                };
+                if !field.values.iter().any(|v| {
+                    wanted.iter().any(|w| match (v, w) {
+                        (gd_data::record::FieldValue::Float(x), serde_json::Value::Number(n)) => {
+                            (x - n.as_f64().unwrap_or(f64::NAN) as f32).abs() < 0.51
+                        }
+                        (gd_data::record::FieldValue::UInt(x), serde_json::Value::Number(n)) => {
+                            *x as f64 == n.as_f64().unwrap_or(f64::NAN)
+                        }
+                        (gd_data::record::FieldValue::Str(s), serde_json::Value::String(w)) => {
+                            s == w
+                        }
+                        _ => false,
+                    })
+                }) {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                hits.push(record_candidate(rec));
+            }
+        }
+        map.insert(format!("_query{qi}"), serde_json::Value::Array(hits));
+    }
+    map.insert(
+        "_missing".to_string(),
+        serde_json::Value::Array(
+            missing
+                .iter()
+                .map(|s| serde_json::Value::String(s.to_string()))
+                .collect(),
+        ),
+    );
+    let json = serde_json::Value::Object(map);
+    match out {
+        Some(path) => {
+            std::fs::write(path, serde_json::to_string_pretty(&json)?)
+                .with_context(|| format!("writing {}", path.display()))?;
+        }
+        None => println!("{json}"),
+    }
+    Ok(())
+}
+
+fn record_candidate(rec: &gd_data::record::Record) -> serde_json::Value {
+    use gd_data::record::FieldValue;
+    let fields: serde_json::Value = serde_json::Value::Object(
+        rec.fields
+            .iter()
+            .map(|f| {
+                (
+                    f.name.clone(),
+                    serde_json::Value::Array(
+                        f.values
+                            .iter()
+                            .map(|v| match v {
+                                FieldValue::Float(x) => serde_json::json!(x),
+                                FieldValue::UInt(u) => serde_json::json!(u),
+                                FieldValue::Str(s) => serde_json::json!(s),
+                            })
+                            .collect(),
+                    ),
+                )
+            })
+            .collect(),
+    );
+    serde_json::json!({
+        "path": rec.path,
+        "class": rec.type_name,
+        "fields": fields,
+    })
 }
 
 /// Per-hit damage and DPS of a skill at every level, with no gear and no

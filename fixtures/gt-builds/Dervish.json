@@ -1,0 +1,116 @@
+{
+ "attributes": [
+  47,
+  0,
+  62
+ ],
+ "classes": [
+  3,
+  10
+ ],
+ "mastery": [
+  42,
+  50
+ ],
+ "skills": {
+  "records/skills/playerclass03/curse2.dbr": 10,
+  "records/skills/playerclass03/curse1.dbr": 2,
+  "records/skills/playerclass03/bloodofdreeg2.dbr": 12,
+  "records/skills/playerclass03/bloodofdreeg1.dbr": 16,
+  "records/skills/playerclass03/summon_raven1.dbr": 1,
+  "records/skills/playerclass10/leap1.dbr": 1,
+  "records/skills/playerclass10/wereraven1.dbr": 16,
+  "records/skills/playerclass10/bonechillingcry1.dbr": 12,
+  "records/skills/playerclass10/heartofastekarn1.dbr": 12,
+  "records/skills/playerclass10/rallyingcry2.dbr": 1,
+  "records/skills/playerclass10/amatokpact3.dbr": 10,
+  "records/skills/playerclass10/passive03.dbr": 2,
+  "records/skills/playerclass10/passive04.dbr": 1,
+  "records/skills/playerclass10/passive02.dbr": 1,
+  "records/skills/playerclass10/wereraven3.dbr": 12,
+  "records/skills/playerclass10/rallyingcry1.dbr": 12,
+  "records/skills/playerclass10/wereraven2.dbr": 9,
+  "records/skills/playerclass10/amatokpact1.dbr": 12,
+  "records/skills/playerclass10/amatokpact2.dbr": 1
+ },
+ "gear": {
+  "Main Hand": {
+   "item": "records/items/upgraded/gearweapons/caster/d005_scepter.dbr",
+   "component": "records/items/materia/compa_coldstone.dbr",
+   "augment": "records/items/enchants/b301a_enchant.dbr"
+  },
+  "Off Hand": {
+   "item": "records/items/gearweapons/focus/d307_focus.dbr",
+   "component": "records/items/materia/compa_coldstone.dbr",
+   "augment": "records/items/enchants/b301a_enchant.dbr"
+  },
+  "Head": {
+   "item": "records/items/gearhead/d311_head.dbr",
+   "component": "records/items/materia/compb_sacredplating.dbr",
+   "augment": "records/items/enchants/c01a_enchant.dbr"
+  },
+  "Amulet": {
+   "item": "records/items/gearaccessories/necklaces/d113c_necklace.dbr",
+   "component": "records/items/materia/compa_taintedheart.dbr",
+   "augment": "records/items/enchants/b111a_enchant.dbr"
+  },
+  "Chest": {
+   "item": "records/items/upgraded/geartorso/d019_torso.dbr",
+   "component": "records/items/materia/compb_titanplating.dbr",
+   "augment": "records/items/enchants/c01a_enchant.dbr"
+  },
+  "Legs": {
+   "item": "records/items/upgraded/gearlegs/d002_legs.dbr",
+   "component": "records/items/materia/compa_bladedplating.dbr",
+   "augment": "records/items/enchants/c01a_enchant.dbr"
+  },
+  "Feet": {
+   "item": "records/items/awakened/gearfeet/c013_feet.dbr",
+   "component": "records/items/materia/compb_markofmogdrogen.dbr",
+   "augment": "records/items/enchants/c207a_enchant.dbr"
+  },
+  "Hands": {
+   "item": "records/items/upgraded/gearhands/d006_hands.dbr",
+   "component": "records/items/materia/compb_unholyinscription.dbr",
+   "augment": "records/items/enchants/c207a_enchant.dbr"
+  },
+  "Ring 1": {
+   "item": "records/items/upgraded/gearaccessories/rings/d008_ring.dbr",
+   "component": "records/items/materia/compa_bloodiedcrystal.dbr",
+   "augment": "records/items/enchants/b208a_enchant.dbr"
+  },
+  "Ring 2": {
+   "item": "records/items/gearaccessories/rings/b308f_ring.dbr",
+   "component": "records/items/materia/compa_vengefulwraith.dbr",
+   "augment": "records/items/enchants/b208a_enchant.dbr",
+   "prefix": "records/items/lootaffixes/prefix/aa010b_damod_01.dbr",
+   "suffix": "records/items/lootaffixes/suffix/b_ar307_ar_e.dbr"
+  },
+  "Waist": {
+   "item": "records/items/gearaccessories/waist/d311_waist.dbr",
+   "component": "records/items/materia/compa_ugdenbogleather.dbr",
+   "augment": "records/items/enchants/c01a_enchant.dbr"
+  },
+  "Shoulders": {
+   "item": "records/items/gearshoulders/d312_shoulder.dbr",
+   "component": "records/items/materia/compb_sacredplating.dbr",
+   "augment": "records/items/enchants/c01a_enchant.dbr"
+  },
+  "Medal": {
+   "item": "records/items/gearaccessories/medals/d209_medal.dbr",
+   "component": "records/items/materia/compa_vengefulwraith.dbr",
+   "augment": "records/items/enchants/runes/d301_rune.dbr"
+  },
+  "Relic": {
+   "item": "records/items/gearrelic/d302_relic.dbr",
+   "relic_bonus": "records/items/lootaffixes/completionrelics/ashifter_20a.dbr"
+  }
+ },
+ "main_skill": "records/skills/default/defaultweaponattack.dbr",
+ "source": {
+  "gt_build": "Dervish",
+  "gt_url": "https://www.grimtools.com/calc/VLJ3gzdN",
+  "created_for_build": "1.3.0.6",
+  "level": 100
+ }
+}
