@@ -19,13 +19,14 @@ All work merged to m21/integration in the fixed order D -> C -> M21d -> E, then 
 | Fixture re-pin | 94429d3 | Re-pin to steam-build-24619876, build registry, gdmm fixtures repin, pet spawn type fix |
 | Study wiring | f61da02 | gdmm study runner, 8 predeclared instances, --report-oracle, SIGINT exit-130, resume |
 | Roll validation | 916a834 | 11-item validation set: 121/121 tooltip lines match; total-damage scaling fix |
+| Scale-aware corpus | 895879b | Corpus triples carry scaled bounds (attributeScalePercent); capture-rolls ingests tooltip values |
 | GT builds | 2de36eb | 3 GrimTools builds resolved to specs (Zealot, Dervish, Warder) |
 | Encounter capture | 8345232 | Beronath capture (2 fights, 95-row event log) plus first model-vs-observation comparison |
 | fold_sources fix | b9d6882 | Provenance attribution reconciles exactly (D2) |
 | Study warm-start | 3aba38e | Seed injection plus init budget cap (D1) |
 | Pet base attack | e16b7eb | Pet basic attack = innate record, not the weapon-pool; pet_dps 1862.6 -> 1317.4 |
 
-Gate state on the final tree: fmt clean; clippy only pre-existing warnings; fast suite 545/545; full suite green; doc tests green; tree clean.
+Gate state on the final tree: fmt clean; clippy only pre-existing warnings; fast suite 546/546; full suite 588/588 (4 skips); doc tests green; tree clean.
 
 ## 2. Verified combat semantics (regression-pinned)
 
@@ -42,7 +43,7 @@ Gate state on the final tree: fmt clean; clippy only pre-existing warnings; fast
 
 ## 3. Capture-calibrated mechanics (NEW — this round's captures)
 
-- Roll engine: validated against 12 live-game items (121/121 tooltip lines, including base-record jitter, rare affix jitter, and scaling). One engine bug found and fixed: offensiveTotalDamageModifier IS scaled by attributeScalePercent (Signet: 24 x 1.3 = 31). The amulet oracle (60/38/23) is green and range-confirmed [57-71]/[36-44]/[20-24].
+- Roll engine: validated against 12 live-game items (121/121 tooltip lines, including base-record jitter, rare affix jitter, and scaling). One engine bug found and fixed: offensiveTotalDamageModifier IS scaled by attributeScalePercent (Signet: 24 x 1.3 = 31). The amulet oracle (60/38/23) is green and range-confirmed [56-72]/[35.2-44.8]/[19.4-24.6] on scaled bounds. The corpus triples now carry scale-aware bounds, so capture-rolls ingests game tooltip values (3 observed, 97 short of the analysis threshold).
 - Pet tooltip (summon 16): +180% to All Damage chain confirmed. The model's base attack read the wrong record (weapon-pool slash01 instead of the innate "Thorned Claws"); corrected, pet_dps 1862.6 -> 1317.4, matching the capture. GrimTools' pet engine independently agrees (innate x 2.8).
 - GT builds: 3 specs at fixtures/gt-builds/ (Zealot 5,698 DPS, Dervish 13,469, Warder 26,615 incl. pet). Gaps documented: pet sub-skills, dual-wield off-hands, unique affixes. These are the differential instances for in-game checks.
 - Archetype regression rows: locked per build in fixtures/registry.json. A build mismatch fails with an actionable re-pin message.
