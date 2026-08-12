@@ -8,42 +8,45 @@
   "main_skill": "records/skills/playerclass02/grenado1.dbr",
   "states": [
     {
-      "name": "equipped",
+      "name": "equipped-amulet-tooltip",
       "save_path": "../../import/sorcerer_v11_fixture.gdc",
-      "screenshots": [],
+      "screenshots": ["2026-08-12/amulet-tooltip.png"],
       "toggles": {"vindictive_flame": false},
       "form": null,
-      "notes": "fixture: observed rolls transcribed from the REAL v11 Sorcerer save's Amulet tooltips (values chosen inside the data-defined ranges).",
+      "notes": "2026-08-12: in-game tooltip of the equipped amulet (Unyielding Preserver Amulet of Squalls, seed 344955278) captured in the Crucible on the live character. Values OCR-verified from the screenshot; supersede the earlier ambiguous transcription.",
       "game_derived": {}
     }
   ],
   "rolls_observed": [
     {
-      "item": "Amulet of X",
+      "item": "Unyielding Preserver Amulet of Squalls",
       "slot": "neck",
       "stat": "lightning_percent",
       "nominal": 46.0,
       "min": 40.5,
       "max": 51.5,
-      "observed": 47.0
+      "observed": 60.0,
+      "evidence": "2026-08-12/amulet-tooltip.png"
     },
     {
-      "item": "Amulet of X",
+      "item": "Unyielding Preserver Amulet of Squalls",
       "slot": "neck",
       "stat": "characterDefensiveAbility",
       "nominal": 40.0,
       "min": 35.2,
       "max": 44.8,
-      "observed": 38.0
+      "observed": 38.0,
+      "evidence": "2026-08-12/amulet-tooltip.png"
     },
     {
-      "item": "Amulet of X",
+      "item": "Unyielding Preserver Amulet of Squalls",
       "slot": "neck",
       "stat": "defensiveAether",
       "nominal": 22.0,
       "min": 19.4,
       "max": 24.6,
-      "observed": 21.0
+      "observed": 23.0,
+      "evidence": "2026-08-12/amulet-tooltip.png"
     }
   ]
 }

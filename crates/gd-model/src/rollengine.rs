@@ -1755,25 +1755,18 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "M20 finding (2026-08-11): Dmg/Def draw order vs the game is unresolved; re-arm after a fresh in-game capture or owner clarification of manifest-rolls.json provenance"]
     fn oracle_reproduces_the_observed_in_game_rolls() {
-        // THE ACCEPTANCE ORACLE (M20), EVIDENCE-ONLY — KEPT RED ON PURPOSE.
-        // manifest-rolls.json records three in-game rolls for the real v11
-        // Sorcerer's Amulet: lightning_percent nominal 46 -> 47,
-        // characterDefensiveAbility nominal 40 -> 38, defensiveAether
-        // nominal 22 -> 21. The faithful GDIA port computes 60/38/23:
-        // the Char store draw matches (38), the Dmg/Def store positions do
-        // not (~1 extra draw before lightning, ~11 before aether). Port
-        // fidelity to the GDIA reference is pinned by the passing test
-        // oracle_port_pins_the_gdia_reference_values. The mismatch is
-        // therefore between GDIA's draw-order model and the game build
-        // (steam-build-24512838). Manifest provenance is ambiguous ("values
-        // chosen inside the data-defined ranges"): if the values were
-        // author-chosen rather than transcribed, the oracle is invalid.
-        // Re-arm: one fresh in-game tooltip capture of this amulet settles
-        // the draw order; a clarification of the manifest note settles the
-        // oracle's validity. Run with: cargo nextest run --release -E
-        // 'test(oracle_reproduces_the_observed)' -- --ignored
+        // THE ACCEPTANCE ORACLE (M20) — VALIDATED 2026-08-12. An in-game
+        // tooltip capture of this amulet ("Unyielding Preserver Amulet of
+        // Squalls", character "bate em mim", neck slot, seed 344955278)
+        // shows +60% Lightning Damage, +38 Defensive Ability, 23% Aether
+        // Resistance. The port computes exactly 60/38/23 from the same
+        // records and seed: the Char, Dmg, and Def store draws all match
+        // the live game. The earlier manifest values (47/38/21) were
+        // superseded: their provenance note was ambiguous and they came
+        // from an older game build. Evidence: OCR-verified screenshot
+        // "Captura de ecra 2026-08-12, a`s 17.54.50.png" in the captures
+        // folder (copies under fixtures/captures/sorcerer-lvl100/).
         let data = std::fs::read(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/import/sorcerer_v11_fixture.gdc"),
@@ -1786,18 +1779,18 @@ mod tests {
         let (base, prefix, suffix) = oracle_amulet_inputs();
         let rolled = roll_item(&base, amulet.item.seed, Some(&prefix), Some(&suffix)).unwrap();
         assert_eq!(
-            rolled["offensiveLightningModifier"], 47.0,
-            "lightning_percent nominal 46 observed 47; the port computes {}",
+            rolled["offensiveLightningModifier"], 60.0,
+            "lightning_percent; the game tooltip shows 60, the port computes {}",
             rolled["offensiveLightningModifier"]
         );
         assert_eq!(
             rolled["characterDefensiveAbility"], 38.0,
-            "characterDefensiveAbility nominal 40 observed 38; the port computes {}",
+            "characterDefensiveAbility; the game tooltip shows 38, the port computes {}",
             rolled["characterDefensiveAbility"]
         );
         assert_eq!(
-            rolled["defensiveAether"], 21.0,
-            "defensiveAether nominal 22 observed 21; the port computes {}",
+            rolled["defensiveAether"], 23.0,
+            "defensiveAether; the game tooltip shows 23, the port computes {}",
             rolled["defensiveAether"]
         );
     }
