@@ -530,11 +530,10 @@ const SKILL: &[&str] = &[
 /// Damage store), before the deferred Skill position.
 const SKILL_EARLY: &[&str] = &["skillCooldownReduction", "skillManaCostReduction"];
 
-/// crit/total damage modifiers do NOT take item scale.
-const NON_SCALING: &[&str] = &[
-    "offensiveCritDamageModifier",
-    "offensiveTotalDamageModifier",
-];
+/// crit damage modifiers do NOT take item scale. Total-damage modifiers DO:
+/// validated live (2026-08-12, Signet "+31% to All Damage [26-39]":
+/// 24 unscaled x 1.3 attributeScalePercent -> 31.2 -> 31).
+const NON_SCALING: &[&str] = &["offensiveCritDamageModifier"];
 
 /// Fields that are present on items but never draw (echoed at base value).
 const FIXED: &[&str] = &[
