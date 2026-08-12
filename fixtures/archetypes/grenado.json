@@ -50,6 +50,20 @@
    "dps": 684.0
   }
  },
+ "expected_by_build": {
+  "steam-build-24619876": {
+   "grenado": {
+    "per_hit": 1552.5,
+    "rate": 0.4,
+    "dot_dps": 0.0,
+    "pet_dps": 0.0,
+    "retal_dps": 0.0,
+    "dps": 684.0
+   }
+  }
+ },
+ "pinned_build": "steam-build-24619876",
+ "pinned_fingerprint": "d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d",
  "reference": {
   "basis": "in-game tooltip capture (M4): naked Grenado level 26 = 2,475-2,955 physical; model avg 2,715 anchored. Zero ledger residual."
  }

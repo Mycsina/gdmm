@@ -51,8 +51,8 @@ Primary character: the level-100 Sorcerer (acceptance fixture basis).
 {
   "schema": "gdmm-capture-set-v1",
   "character": "sorcerer-lvl100",
-  "game_fingerprint": "1e81a1e4...",
-  "game_version": "steam-build-24512838",
+  "game_fingerprint": "d53bac85...",
+  "game_version": "steam-build-24619876",
   "difficulty": "ascendant",
   "level": 100,
   "states": [
@@ -146,6 +146,18 @@ With >= 100 observed rolls the four-question analysis (uniformity via KS,
 quantization, same-item cross-stat correlation, seed-dependence) runs and
 writes the verdict document; below that the run reports
 "insufficient — need N more" and makes no inference.
+
+## Update robustness (re-pin)
+
+The manifest's `game_fingerprint`/`game_version` pin the capture to one game
+build; every live-data fixture is governed by the build registry
+(`fixtures/registry.json`, see `gd_data::registry`). When the installed game
+build changes, `compare-capture`/`capture-rolls` fail with the actionable
+`gdmm fixtures repin` message instead of an assertion diff. Re-pinning is
+deliberate and reviewable: `gdmm fixtures repin --plan` writes the
+old-pinned vs new-value diff to `fixtures/repin-diff.md`, and
+`gdmm fixtures repin --yes` applies it (the commit of the diff is the review
+step). Rows marked unresolved in the fixtures abort the re-pin loudly.
 
 ## Acceptance (M21a)
 

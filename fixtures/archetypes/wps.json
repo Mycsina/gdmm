@@ -57,6 +57,20 @@
    "dps": 223.4
   }
  },
+ "expected_by_build": {
+  "steam-build-24619876": {
+   "default-attack": {
+    "per_hit": 137.9,
+    "rate": 1.47,
+    "dot_dps": 0.0,
+    "pet_dps": 0.0,
+    "retal_dps": 0.0,
+    "dps": 223.4
+   }
+  }
+ },
+ "pinned_build": "steam-build-24619876",
+ "pinned_fingerprint": "d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d",
  "reference": {
   "basis": "official combat guide: passive weapon skills each show their chance to activate; when the total exceeds 100% all basic attacks are replaced and the chances determine their relative frequency. Here Markovian's + Zolhan's at 26% each at 12 hard points (52% total <= 100%) keep their chances; the basic attack fills the remaining 48%.",
   "awaiting_capture": "in-game attack-dump of the WPS mix on a default-attack build"

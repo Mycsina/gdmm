@@ -4,6 +4,16 @@
 //! perfect optimizer over an archetype-wrong evaluator is unusable (ROADMAP
 //! gate before M8 exact search).
 //!
+//! Update robustness (build-pin): the locked rows are pinned per game build.
+//! The `archetypes` command resolves the installed build from the loaded
+//! data provenance and requires its entry in the build registry
+//! (`fixtures/registry.json`); an unpinned build fails with the actionable
+//! `gdmm fixtures repin` message, never with a confusing assertion diff.
+//! Re-pinning is deliberate: `gdmm fixtures repin --plan` writes the diff to
+//! `fixtures/repin-diff.md`, `--yes` applies it, and the commit of the diff
+//! is the human review step. Rows marked `"status": "unresolved-on-<build>"`
+//! in the fixtures are reported distinctly and refused by the re-pin.
+//!
 //! Runs the real binary against the installed game data (same convention as
 //! import_save.rs); skipped with a note when the game is not installed.
 

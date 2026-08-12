@@ -54,6 +54,20 @@
    "dps": 841.2
   }
  },
+ "expected_by_build": {
+  "steam-build-24619876": {
+   "grenado+canister": {
+    "per_hit": 1552.5,
+    "rate": 0.4,
+    "dot_dps": 92.4,
+    "pet_dps": 0.0,
+    "retal_dps": 0.0,
+    "dps": 841.2
+   }
+  }
+ },
+ "pinned_build": "steam-build-24619876",
+ "pinned_fingerprint": "d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d",
  "reference": {
   "basis": "static two-skill rotation: each cooldown skill fires at its isolated post-CDR rate and the rotation DPS is the sum. Cast-animation occupancy between skills (action overlap) is explicitly deferred to M16's rotation scheduler.",
   "awaiting_capture": "in-game rotation timing of Grenado + Canister Bomb"
