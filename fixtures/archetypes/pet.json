@@ -52,9 +52,9 @@
    "per_hit": 0.0,
    "rate": 0.056,
    "dot_dps": 0.0,
-   "pet_dps": 1862.6,
+   "pet_dps": 1317.4,
    "retal_dps": 0.0,
-   "dps": 1862.6
+   "dps": 1317.4
   }
  },
  "expected_by_build": {
@@ -63,16 +63,16 @@
     "per_hit": 0.0,
     "rate": 0.056,
     "dot_dps": 0.0,
-    "pet_dps": 1862.6,
+    "pet_dps": 1317.4,
     "retal_dps": 0.0,
-    "dps": 1862.6
+    "dps": 1317.4
    }
   }
  },
  "pinned_build": "steam-build-24619876",
  "pinned_fingerprint": "d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d",
  "reference": {
-  "basis": "official combat guide: pet-scaling pets benefit only from pet bonuses; player stats never apply. The pet's attack (slash) and innate growth are level-indexed by the summon level; the Cultist ring's pet bonus (+32% pet total damage) is the only % damage that reaches the pet. Player-side stats of the same ring never enter the pet base.",
-  "awaiting_capture": "in-game pet tooltip (Thorned Horror per-hit at summon level 16)"
+  "basis": "2026-08-12 capture fixtures/captures/sorcerer-lvl100/pet-briarthorn-16.json (build 24619876): the in-game summon tooltip's 'Thorned Claws' is the pet's INNATE attack (records/skills/playerclass06/pets/petskill_thornedhorror_innate1.dbr, display tag tagClass06SkillName06E), not the weapon-pool petskill_thornedhorror_slash01.dbr (which the game shows as 'Ground Slam'). At summon level 16 the innate reads 176-223 physical, 123 bleed/s (3 s), 445 retal; the tooltip's 310-392/591/445 add the Crucible/ascendant-difficulty modifiers the model does not model (retal 445 matches the innate base exactly). GrimTools petdb agrees (pet sheet damage = innate x pet bonuses only). The pet's base scales only with pet bonuses: +180% innate (petskill_raven_innate1 chain) + 32% Cultist ring = x3.12; player-side stats never enter the pet base.",
+  "awaiting_capture": "the remaining +76% physical / +60% bleed Crucible+ascendant tooltip multipliers (bounded unknown: difficulty+crucible+champion-classification adjustments, not fully reconstructible from data)"
  }
 }

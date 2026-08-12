@@ -5,6 +5,47 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-12 — M21 pet-base-damage: pet basic attack = innate record, not the weapon-pool skill
+
+The 2026-08-12 in-game capture (fixtures/captures/sorcerer-lvl100/
+pet-briarthorn-16.json, build 24619876, Crucible/Ascendant, summon level 16)
+records the Summon Briarthorn tooltip's "Thorned Claws" as 310-392 physical,
+591 bleeding over 3 s, 445 physical retaliation. The model's locked pet row
+computed 253-299 physical / 183 bleed/s from the weapon-pool
+`petskill_thornedhorror_slash01.dbr` — a different record than the tooltip's.
+
+Root cause (confirmed): the tooltip's attack section is the pet's INNATE
+attack `petskill_thornedhorror_innate1.dbr` (display tag tagClass06SkillName06E
+= "Thorned Claws"; the slash record shows in-game as "Ground Slam",
+tagClass06SkillName06C). At summon level 16 the innate reads 176-223 physical,
+123 bleed/s (3 s), 445 retaliation — the tooltip's retaliation matches this
+base EXACTLY, and its physical/bleed are the same base scaled by the
+Crucible+ascendant-difficulty modifiers (+76% / +60%; the +538% health scaling
+also seen on the pet HP). GrimTools' petdb independently confirms: pet sheet
+damage = innate attack x pet bonuses only (493-624 = 176-223 x 2.8 at level
+16), with the slash record listed separately as the special attack. A
+full-data scan of all 762 Pet records shows the pattern is universal: 486
+pets carry the innate-attack passive + stat passive (the briarthorn shape),
+104 have only the stat passive (raven family: basic attack 0), 21 item pets
+have only the innate, 4 item pets only a weapon-pool skill, 147 have none.
+
+Change: `pet_spawn_chain` now resolves the pet's basic attack as the
+`Skill_Passive` with `isPetDisplayable` that carries flat offensive stats
+(`offensive*Min/Max`, `retaliation*Min/Max`), falling back to the
+`Skill_AttackWeapon` only when no innate attack exists. The innate growth
+passive is the displayable passive without flats (this also corrects the
+devotion hounds, whose attack passive precedes the stat passive in field
+order). Pet evaluation semantics change: the pet fixture's locked pet_dps
+moves 1862.6 → 1317.4 (innate 199.5 avg x 3.12 x 1.5 + 123 x 3.12 bleed =
+622.44 x 1.5 + 383.76). The bench optima (fixtures/bench/optima.json,
+fingerprint `gdmm-m21-block-recovery-source-leech-v1`) are unaffected: every
+bench instance uses a synthetic model with manually constructed PetSpawn
+records, so no instance's objective or optimum changes. The capture's
+remaining +76% physical / +60% bleeding / +538% health multipliers are a
+bounded unknown (Crucible challenge-mode + ascendant-difficulty +
+champion-classification adjustments; the pet's own tooltip lines — +180% all
+damage, +33% crit, +90% health — match the data exactly).
+
 ## 2026-08-12 — M21b+M21d: study CLI wiring + predeclared instance files (measurement surface only)
 
 The M21b convergence-study contracts (budgets, checkpoints, lineage
