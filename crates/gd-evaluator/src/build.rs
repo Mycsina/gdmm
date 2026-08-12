@@ -7249,6 +7249,100 @@ mod tests {
     }
 
     #[test]
+    fn pet_innate_attack_computes_the_captured_summon_16_dps() {
+        // 2026-08-12 capture (fixtures/captures/sorcerer-lvl100/
+        // pet-briarthorn-16.json): the in-game Thorned Claws at summon level
+        // 16 read from the innate attack petskill_thornedhorror_innate1.dbr
+        // (176-223 physical, 123 bleed/s over 3 s, 445 retaliation; the
+        // tooltip's 310-392/591 add Crucible+ascendant-difficulty modifiers
+        // the model does not model, and the retal column matches the innate
+        // base exactly). With the +180% innate growth and the Cultist ring's
+        // +32% pet bonus the pet deals 199.5*3.12 physical per hit at 1.5
+        // APS plus 123*3.12 bleed/s: 622.44*1.5 + 383.76 = 1317.42 DPS.
+        let mut vocab = StatVocab::new();
+        let phys_min = vocab.intern("offensivePhysicalMin");
+        let phys_max = vocab.intern("offensivePhysicalMax");
+        let bleed = vocab.intern("offensiveSlowBleedingMin");
+        let bleed_dur = vocab.intern("offensiveSlowBleedingDurationMin");
+        let retal = vocab.intern("retaliationPhysicalMin");
+        let total_dmg = vocab.intern("offensiveTotalDamageModifier");
+        let mut attack = skill_with(
+            "skills/thorned_claws.dbr",
+            "Skill_Passive",
+            vec![
+                (phys_min, 176.0),
+                (phys_max, 223.0),
+                (bleed, 123.0),
+                (bleed_dur, 3.0),
+                (retal, 445.0),
+            ],
+        );
+        attack.max_level = 16;
+        attack.ultimate = 26;
+        let mut innate = skill_with(
+            "skills/pet_innate_growth.dbr",
+            "Skill_Passive",
+            vec![(total_dmg, 180.0)],
+        );
+        innate.max_level = 16;
+        innate.ultimate = 26;
+        let mut summon = skill_with(
+            "skills/summon_briarthorn.dbr",
+            "Skill_TargetedSpawnPet",
+            Vec::new(),
+        );
+        summon.max_level = 16;
+        summon.ultimate = 26;
+        summon.pet_spawn = Some(gd_model::skills::PetSpawn {
+            attack: Box::new(attack),
+            innate: Some(Box::new(innate)),
+            attack_speed_tag: Some("CharacterAttackSpeedAverage".to_string()),
+            pet_type: "Pet".to_string(),
+        });
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![summon],
+        }];
+        let mut ring = item("gear/ring.dbr", Slot::Ring1, Vec::new());
+        ring.pet_bonus = vec![(total_dmg, 32.0)];
+        let mut items = empty_items();
+        items.items.push(ring);
+        items.by_path.insert("gear/ring.dbr".to_string(), 0);
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build
+            .skills
+            .points
+            .insert("skills/summon_briarthorn.dbr".to_string(), 16);
+        build
+            .gear
+            .items
+            .insert(Slot::Ring1, "gear/ring.dbr".to_string());
+        let target = TargetProfile::default();
+        let cfg = CharConfig::from_allocations(100, [0; 3], [0, 0]);
+        let res = ev.evaluate_target(&build, Some("skills/summon_briarthorn.dbr"), &target, &cfg);
+        assert_eq!(res.pets.len(), 1);
+        let pet = &res.pets[0];
+        assert_eq!(pet.level, 16);
+        assert!((pet.rate - 1.5).abs() < 1e-4, "rate {}", pet.rate);
+        assert!(
+            (pet.hit[damage::PHYS as usize] - 622.44).abs() < 1e-2,
+            "phys hit {}",
+            pet.hit[damage::PHYS as usize]
+        );
+        assert!(
+            (pet.dot[damage::BLEEDING as usize] - 383.76).abs() < 1e-2,
+            "bleed dot {}",
+            pet.dot[damage::BLEEDING as usize]
+        );
+        assert!((pet.dps - 1317.42).abs() < 1e-2, "pet dps {}", pet.dps);
+        assert_eq!(pet.pet_bonus_sources, 1);
+    }
+
+    #[test]
     fn form_stats_fold_into_the_sheet_exactly() {
         let mut vocab = StatVocab::new();
         let life = vocab.intern("characterLife");

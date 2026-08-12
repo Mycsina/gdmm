@@ -545,6 +545,22 @@ fn float_of(rec: &Record, name: &str) -> f32 {
         .unwrap_or(0.0)
 }
 
+/// True when the record carries flat offensive stats: a field named
+/// `offensive*Min/Max` or `retaliation*Min/Max` with a non-zero value.
+/// Displayable passives with flats are the pet's innate attack; displayable
+/// passives without them are the pet's innate growth (percent) passive.
+fn record_has_offensive_flats(rec: &Record) -> bool {
+    rec.fields.iter().any(|f| {
+        (f.name.starts_with("offensive") || f.name.starts_with("retaliation"))
+            && (f.name.ends_with("Min") || f.name.ends_with("Max"))
+            && f.values.iter().any(|v| match v {
+                FieldValue::Float(x) => *x != 0.0,
+                FieldValue::UInt(u) => *u != 0,
+                FieldValue::Str(_) => false,
+            })
+    })
+}
+
 fn string_values<'a>(rec: &'a Record, name: &'a str) -> Vec<&'a str> {
     rec.fields
         .iter()
@@ -1003,11 +1019,18 @@ fn clear_metadata(chain: &[&Record]) -> ClearMeta {
 
 /// For `Skill_SpawnPet` and `Skill_TargetedSpawnPet`: resolve the pet-scaling
 /// pet's attack chain from the per-level `spawnObjects` monster records
-/// (level 1's record is the canonical chain): the monster's weapon-pool
-/// `Skill_AttackWeapon` is the pet's basic attack and its `Skill_Passive`
-/// with `isPetDisplayable` is the innate growth passive, both level-indexed
-/// by pet level. Player-scaling pets (`PetPlayerScaling`, e.g. Thermite
-/// Mines) scale with the player's own stats and resolve to `None` here.
+/// (level 1's record is the canonical chain). The pet's basic attack is its
+/// innate attack: the `Skill_Passive` with `isPetDisplayable` that carries
+/// the flat offensive stats (`offensive*Min/Max`, `retaliation*Min/Max`), as
+/// the in-game summon tooltip shows (Briarthorn's "Thorned Claws" =
+/// petskill_thornedhorror_innate1, not its weapon-pool
+/// petskill_thornedhorror_slash01, which is the "Ground Slam" special). The
+/// weapon-pool `Skill_AttackWeapon` is used only as a fallback for pets
+/// without an innate attack (e.g. item pets). The `Skill_Passive` with
+/// `isPetDisplayable` and no flat offensive stats is the innate growth
+/// passive, level-indexed by pet level. Player-scaling pets
+/// (`PetPlayerScaling`, e.g. Thermite Mines) scale with the player's own
+/// stats and resolve to `None` here.
 ///
 /// The 24619876 build moved the player summons (Briarthorn, Raven, Manticore,
 /// totems) from `Skill_SpawnPet` to `Skill_TargetedSpawnPet`; both types
@@ -1043,17 +1066,24 @@ fn pet_spawn_chain(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option
         let Some(skill_rec) = store.get(path) else {
             continue;
         };
-        if skill_rec.type_name == "Skill_AttackWeapon" && attack.is_none() {
+        let is_displayable_passive = skill_rec.type_name == "Skill_Passive"
+            && float_of(skill_rec, "isPetDisplayable") != 0.0;
+        if is_displayable_passive && record_has_offensive_flats(skill_rec) {
+            if attack.is_none() {
+                attack_rec_tag = string_values(skill_rec, "characterBaseAttackSpeedTag")
+                    .into_iter()
+                    .next()
+                    .map(str::to_string);
+                attack = Some(Box::new(parse_skill(skill_rec, store, vocab)));
+            }
+        } else if is_displayable_passive && innate.is_none() {
+            innate = Some(Box::new(parse_skill(skill_rec, store, vocab)));
+        } else if skill_rec.type_name == "Skill_AttackWeapon" && attack.is_none() {
             attack_rec_tag = string_values(skill_rec, "characterBaseAttackSpeedTag")
                 .into_iter()
                 .next()
                 .map(str::to_string);
             attack = Some(Box::new(parse_skill(skill_rec, store, vocab)));
-        } else if skill_rec.type_name == "Skill_Passive"
-            && innate.is_none()
-            && float_of(skill_rec, "isPetDisplayable") != 0.0
-        {
-            innate = Some(Box::new(parse_skill(skill_rec, store, vocab)));
         }
     }
     let attack = attack?;
@@ -1613,6 +1643,136 @@ mod tests {
             ),
         );
         assert!(pet_spawn_chain(&player_scaling, &store2, &mut vocab).is_none());
+    }
+
+    #[test]
+    fn pet_spawn_chain_uses_the_innate_attack_not_the_weapon_pool() {
+        // The 2026-08-12 in-game capture (fixtures/captures/sorcerer-lvl100/
+        // pet-briarthorn-16.json) shows the Briarthorn's summon tooltip attack
+        // section as "Thorned Claws" (tagClass06SkillName06E) with 445
+        // physical retaliation at summon level 16. Only the innate passive
+        // (petskill_thornedhorror_innate1.dbr) carries that retal; the
+        // weapon-pool petskill_thornedhorror_slash01.dbr ("Ground Slam") is
+        // the pet's special attack. The chain must therefore resolve the
+        // displayable passive with offensive flats as the pet's basic attack.
+        let at = |vals: &[f32], idx: usize| {
+            let mut v = vec![FieldValue::Float(0.0); 26];
+            v[idx] = FieldValue::Float(vals[0]);
+            v
+        };
+        let stat_passive = record(
+            "records/skills/playerclass03/pets/petskill_raven_innate1.dbr",
+            "Skill_Passive",
+            vec![
+                field("isPetDisplayable", vec![FieldValue::Float(1.0)]),
+                field(
+                    "offensiveTotalDamageModifier",
+                    vec![FieldValue::Float(0.0), FieldValue::Float(12.0)],
+                ),
+            ],
+        );
+        let innate_attack = record(
+            "records/skills/playerclass06/pets/petskill_thornedhorror_innate1.dbr",
+            "Skill_Passive",
+            vec![
+                field("isPetDisplayable", vec![FieldValue::Float(1.0)]),
+                field(
+                    "characterBaseAttackSpeedTag",
+                    vec![FieldValue::Str("CharacterAttackSpeedAverage".to_string())],
+                ),
+                field("offensivePhysicalMin", at(&[176.0], 15)),
+                field("offensivePhysicalMax", at(&[223.0], 15)),
+                field("offensiveSlowBleedingMin", at(&[123.0], 15)),
+                field(
+                    "offensiveSlowBleedingDurationMin",
+                    vec![FieldValue::Float(3.0)],
+                ),
+                field("retaliationPhysicalMin", at(&[445.0], 15)),
+            ],
+        );
+        let weapon_pool = record(
+            "records/skills/playerclass06/pets/petskill_thornedhorror_slash01.dbr",
+            "Skill_AttackWeapon",
+            vec![
+                field(
+                    "characterBaseAttackSpeedTag",
+                    vec![FieldValue::Str("CharacterAttackSpeedAverage".to_string())],
+                ),
+                field("offensivePhysicalMin", at(&[253.0], 15)),
+                field("offensivePhysicalMax", at(&[299.0], 15)),
+                field("offensiveSlowBleedingMin", at(&[183.0], 15)),
+            ],
+        );
+        let monster = record(
+            "records/skills/playerclass06/pets/thornedhorror_01.dbr",
+            "Pet",
+            vec![
+                field(
+                    "skillName1",
+                    vec![FieldValue::Str(stat_passive.path.clone())],
+                ),
+                field(
+                    "skillName4",
+                    vec![FieldValue::Str(innate_attack.path.clone())],
+                ),
+                field(
+                    "skillName5",
+                    vec![FieldValue::Str(weapon_pool.path.clone())],
+                ),
+            ],
+        );
+        let summon = record(
+            "records/skills/playerclass06/summon_briarthorn1.dbr",
+            "Skill_TargetedSpawnPet",
+            vec![field(
+                "spawnObjects",
+                vec![FieldValue::Str(monster.path.clone())],
+            )],
+        );
+        let store = Store {
+            records: HashMap::from([
+                (stat_passive.path.clone(), stat_passive),
+                (innate_attack.path.clone(), innate_attack),
+                (weapon_pool.path.clone(), weapon_pool),
+                (monster.path.clone(), monster),
+            ]),
+            tags: HashMap::new(),
+            anim_durations: HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = StatVocab::new();
+        let pet =
+            pet_spawn_chain(&summon, &store, &mut vocab).expect("briarthorn-shaped chain resolves");
+        assert_eq!(
+            pet.attack.path,
+            "records/skills/playerclass06/pets/petskill_thornedhorror_innate1.dbr"
+        );
+        assert_eq!(
+            pet.attack_speed_tag.as_deref(),
+            Some("CharacterAttackSpeedAverage")
+        );
+        let phys_min = vocab.intern("offensivePhysicalMin");
+        let phys_max = vocab.intern("offensivePhysicalMax");
+        let bleed = vocab.intern("offensiveSlowBleedingMin");
+        let bleed_dur = vocab.intern("offensiveSlowBleedingDurationMin");
+        let retal = vocab.intern("retaliationPhysicalMin");
+        assert_eq!(
+            pet.attack.level_stats[15],
+            vec![
+                (phys_min, 176.0),
+                (phys_max, 223.0),
+                (bleed, 123.0),
+                (bleed_dur, 3.0),
+                (retal, 445.0),
+            ]
+        );
+        let innate = pet.innate.expect("stat passive kept as innate growth");
+        assert_eq!(
+            innate.path,
+            "records/skills/playerclass03/pets/petskill_raven_innate1.dbr"
+        );
     }
 
     #[test]
