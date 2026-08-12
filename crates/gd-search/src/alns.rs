@@ -128,6 +128,9 @@ pub struct AlnsStats {
     /// Feasible, rejected candidates whose cheap archive projection was
     /// already occupied, so a full archive insertion was unnecessary.
     pub projection_skips: u64,
+    /// M21: restarts whose first incumbent was an injected warm-start build
+    /// (the study's parent-stage best) instead of a coordinate warm-up.
+    pub seeded_restarts: u64,
     /// Wall time spent in coordinate warm-up initialization.
     pub initialization_runtime: Duration,
     /// Wall time spent in ALNS candidate loops.
@@ -177,6 +180,7 @@ impl AlnsStats {
             candidates_generated: 0,
             infeasible_candidates: 0,
             projection_skips: 0,
+            seeded_restarts: 0,
             initialization_runtime: Duration::ZERO,
             search_runtime: Duration::ZERO,
             operators,
@@ -208,6 +212,7 @@ impl AlnsStats {
         self.candidates_generated += other.candidates_generated;
         self.infeasible_candidates += other.infeasible_candidates;
         self.projection_skips += other.projection_skips;
+        self.seeded_restarts += other.seeded_restarts;
         self.initialization_runtime += other.initialization_runtime;
         self.search_runtime += other.search_runtime;
         self.trap_iterations += other.trap_iterations;

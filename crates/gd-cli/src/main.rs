@@ -585,6 +585,12 @@ enum Command {
         /// M21c: the target-cell repair cadence (ALNS iterations).
         #[arg(long, default_value_t = 32)]
         repair_interval: u64,
+        /// M21: per-chain coordinate warm-up budget cap in seconds (ALNS
+        /// only). When the cap expires mid-init, the chain proceeds to the
+        /// destroy/repair loop with the partial build as its starting
+        /// incumbent; unset keeps the whole budget available to init.
+        #[arg(long)]
+        init_budget: Option<f64>,
     },
     /// M21f: the differential mutation harness. Parses the build spec, runs
     /// the eight mutation classes (replace one item, remove one component,
@@ -1986,6 +1992,7 @@ fn main() -> Result<()> {
             bias_dims,
             bias_strength,
             repair_interval,
+            init_budget,
         } => {
             let mut er = [0.0; gd_model::damage::N_TYPES];
             if let Some(s) = enemy_resists.as_deref() {
@@ -2080,6 +2087,7 @@ fn main() -> Result<()> {
                 &bias_dims,
                 bias_strength,
                 repair_interval,
+                init_budget,
             )?;
         }
         Command::Mutate {
@@ -3029,6 +3037,7 @@ fn search(
     bias_dims: &[String],
     bias_strength: f32,
     repair_interval: u64,
+    init_budget: Option<f64>,
 ) -> Result<()> {
     use gd_search::archive::{ArchiveConfig, ArchiveFile, Preset, select_preset};
     use gd_search::search::{Objective, SearchConfig, SearchEngine};
@@ -3041,6 +3050,9 @@ fn search(
     }
     if beam == Some(0) {
         bail!("--beam must be at least 1");
+    }
+    if init_budget.is_some_and(|cap| !cap.is_finite() || cap < 0.0) {
+        bail!("--init-budget must be a finite non-negative number of seconds");
     }
     let search_mode = gd_search::alns::SearchMode::parse(search_mode).ok_or_else(|| {
         anyhow::anyhow!(
@@ -3279,6 +3291,8 @@ fn search(
         search_mode,
         archive: archive_enabled.then_some(archive_config.clone()),
         diverse: None,
+        initial_build: None,
+        init_budget_seconds: init_budget,
     };
     let mut evaluator = gd_evaluator::build::Evaluator {
         trees: &trees,
@@ -3319,6 +3333,7 @@ fn search(
             archive,
             preset_enum,
             &balanced_weights,
+            init_budget,
         );
     }
     let mut engine = SearchEngine::new(evaluator, cfg);
@@ -3843,6 +3858,7 @@ fn search_diverse(
     archive: Option<&std::path::Path>,
     preset_enum: Option<gd_search::archive::Preset>,
     balanced_weights: &[f32; 8],
+    init_budget: Option<f64>,
 ) -> Result<()> {
     use gd_search::archive::{ArchiveFile, Dimension, Preset, select_preset};
     use gd_search::diverse::DiverseConfig;
@@ -3922,6 +3938,7 @@ fn search_diverse(
         recent_window: gd_search::diverse::DEFAULT_RECENT_WINDOW,
         bias_strength,
         bias_dims: bias_raw,
+        init_budget_seconds: init_budget,
     };
     let outcome = gd_search::diverse::run_diverse_search(base, ev, items, &cfg)
         .map_err(anyhow::Error::msg)?;

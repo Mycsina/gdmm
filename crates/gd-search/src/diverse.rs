@@ -335,6 +335,9 @@ pub struct DiverseConfig {
     pub recent_window: usize,
     pub bias_strength: f32,
     pub bias_dims: Option<[f32; 8]>,
+    /// M21 warm-start: the per-chain coordinate warm-up budget cap (see
+    /// `SearchConfig::init_budget_seconds`). `None` keeps init uncapped.
+    pub init_budget_seconds: Option<f64>,
 }
 
 impl Default for DiverseConfig {
@@ -354,6 +357,7 @@ impl Default for DiverseConfig {
             recent_window: DEFAULT_RECENT_WINDOW,
             bias_strength: DEFAULT_BIAS_STRENGTH,
             bias_dims: None,
+            init_budget_seconds: None,
         }
     }
 }
@@ -1309,6 +1313,8 @@ fn run_chain(
         rotation: base.rotation.clone(),
         search_mode: crate::alns::SearchMode::Alns,
         archive: None,
+        initial_build: None,
+        init_budget_seconds: diverse.init_budget_seconds,
         diverse: Some(crate::search::DiverseSink {
             chain: index,
             shared: shared.clone(),

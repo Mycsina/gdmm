@@ -76,10 +76,20 @@ pub struct RunMetrics {
     pub cache: CacheMetrics,
     pub archive: ArchiveMetrics,
     pub diversity: StructuralDiversityMetrics,
+    /// M21 warm-start: wall time of the per-chain coordinate warm-up init.
+    /// `#[serde(default)]` keeps v1 reports readable (the v1 schema's
+    /// init-only runs report 0).
+    #[serde(default)]
+    pub init_seconds: f64,
+    /// M21 warm-start: wall time of the ALNS search loop.
+    #[serde(default)]
+    pub search_seconds: f64,
 }
 
 /// One completed run, written alongside its checkpoint. `best_build` is the
-/// opaque build-spec JSON the warm-start chain resumes from.
+/// opaque build-spec JSON the warm-start chain resumes from;
+/// `seeded_from_budget_seconds` records the parent stage whose best build was
+/// injected as the step's starting incumbent (`None` on a fresh stage).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunReport {
     pub schema: String,
@@ -92,6 +102,8 @@ pub struct RunReport {
     pub checkpoint_path: StudyRelativePath,
     pub best_build: serde_json::Value,
     pub metrics: RunMetrics,
+    #[serde(default)]
+    pub seeded_from_budget_seconds: Option<u64>,
 }
 
 impl RunReport {
@@ -246,6 +258,7 @@ mod tests {
             )
             .unwrap(),
             best_build: serde_json::json!({"spec": "opaque to the engine"}),
+            seeded_from_budget_seconds: Some(1),
             metrics: RunMetrics {
                 best_score: 100.0,
                 median_score: 80.0,
@@ -283,6 +296,8 @@ mod tests {
                     distinct_devotion_layouts: 4,
                     mean_pairwise_slot_distance: 6.2,
                 },
+                init_seconds: 41.0,
+                search_seconds: 20.0,
             },
         }
     }

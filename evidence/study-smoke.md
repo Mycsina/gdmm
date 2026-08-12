@@ -4,6 +4,15 @@ Commit: 94429d3 (worktree `m21/study-cli`, branch tip at smoke time; the
 smoke itself ran on the dirty tree containing the wiring, which the lineage
 fingerprint records as `dirty_tree: true`).
 
+## 2026-08-12 update: M21 warm-start + init budget cap (branch m21/study-warmstart)
+
+The 0-iteration stages below are superseded by the M21 warm-start work
+(`cargo run --release -q -- study grenado-real --budgets 1,5 --seeds 1
+--out /tmp/study-ws-smoke` now yields init 0.2s -> search 0.8s with 10
+iterations at the 1 s stage, and `seeded from 1s best` with 15 iterations at
+the 5 s stage — see evidence/warmstart-smoke.md). The rest of this file
+documents the original M21b wiring smoke, kept for the record.
+
 ## Smoke run
 
 ```

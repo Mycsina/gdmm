@@ -172,6 +172,8 @@ impl Instance {
             search_mode: crate::alns::SearchMode::Coordinate,
             archive: Some(crate::archive::ArchiveConfig::default()),
             diverse: None,
+            initial_build: None,
+            init_budget_seconds: None,
         }
     }
 
@@ -4275,5 +4277,94 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// M21 warm-start: the injected build is the chain's starting incumbent.
+    /// Restart 0 skips its own coordinate warm-up (no initializations
+    /// started) and the destroy/repair loop runs from the injected build.
+    /// Injecting the exhaustive optimum pins the reported best to it —
+    /// nothing beats the optimum — so the run proves the chain seeded from
+    /// the injected incumbent instead of re-running init.
+    #[test]
+    fn alns_starts_from_the_injected_incumbent() {
+        let lib = library();
+        let r1 = lib
+            .iter()
+            .find(|i| i.name == "restricted-r1-skills")
+            .expect("r1 instance");
+        let optimum = solve_exhaustive(r1, 8);
+        let items = &r1.synthetic.as_ref().expect("synthetic instance").items;
+        let mut cfg = r1.search_config(Duration::from_secs(6), 42, false);
+        cfg.search_mode = crate::alns::SearchMode::Alns;
+        cfg.initial_build = Some(optimum.build.clone());
+        let mut engine = SearchEngine::new(r1.evaluator(), cfg);
+        let outcome = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("search pool")
+            .install(|| engine.run(items));
+        let stats = outcome.alns_stats.expect("alns runs carry stats");
+        assert!(
+            stats.iterations > 0 && stats.candidates_generated > 0,
+            "the chain must run the search loop from the injected incumbent"
+        );
+        assert_eq!(
+            stats.seeded_restarts, 1,
+            "restart 0 must seed from the injected build"
+        );
+        assert!(
+            stats.restarts >= 1,
+            "the seeded restart must complete and report"
+        );
+        let (best_f, _, _) = outcome.builds.first().expect("the chain reports its best");
+        assert!(
+            (*best_f - optimum.score).abs() < 1e-3,
+            "the chain must start from and hold the injected optimum: best {best_f:.2} vs \
+             optimum {:.2}",
+            optimum.score
+        );
+    }
+
+    /// M21 init budget cap: a cap that expires immediately still reaches the
+    /// search loop — the partial init build (spent) becomes the starting
+    /// incumbent (initializations started 1, completed 0) and the ALNS loop
+    /// iterates over the remaining budget, with restart-final archive
+    /// inserts from the search phase.
+    #[test]
+    fn init_budget_cap_still_reaches_the_search_loop() {
+        let lib = library();
+        let r1 = lib
+            .iter()
+            .find(|i| i.name == "restricted-r1-skills")
+            .expect("r1 instance");
+        let items = &r1.synthetic.as_ref().expect("synthetic instance").items;
+        let mut cfg = r1.search_config(Duration::from_secs(4), 42, false);
+        cfg.search_mode = crate::alns::SearchMode::Alns;
+        cfg.init_budget_seconds = Some(0.0);
+        let mut engine = SearchEngine::new(r1.evaluator(), cfg);
+        let outcome = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("search pool")
+            .install(|| engine.run(items));
+        let stats = outcome.alns_stats.expect("alns runs carry stats");
+        assert!(
+            stats.iterations > 0,
+            "the capped init must not abort the chain: {} iterations",
+            stats.iterations
+        );
+        assert_eq!(stats.seeded_restarts, 0, "no injection configured");
+        assert!(
+            stats.initializations_started >= 1,
+            "each restart still begins a (capped) warm-up"
+        );
+        assert_eq!(
+            stats.initializations_completed, 0,
+            "the cap expired before any warm-up completed"
+        );
+        assert!(
+            !outcome.archive.is_empty(),
+            "the search phase must insert restart-final builds into the archive"
+        );
     }
 }
