@@ -1,0 +1,89 @@
+{
+ "schema": "gdmm-instance-v1",
+ "name": "retal-real",
+ "title": "Retaliation/RATA Cadence tank \u2014 honest celestial target",
+ "classes": [
+  "Soldier",
+  "Demolitionist"
+ ],
+ "main_skill": "records/skills/playerclass01/cadence1.dbr",
+ "definition_hash": "c0beed21fbb85355e75799ebdca21f41592418d438f33bd30a39163cfa207784",
+ "initialization": {
+  "kind": "archetype-fixture",
+  "fixture": "fixtures/archetypes/retaliation.json"
+ },
+ "target": {
+  "difficulty": "ultimate",
+  "enemy_da": 3000.0,
+  "enemy_armor": 4000.0,
+  "enemy_absorption": 100.0,
+  "enemy_freeze_eligible": false,
+  "enemy_resists": [
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0
+  ],
+  "scenarios": [
+   "celestial"
+  ]
+ },
+ "search": {
+  "objective": "dps",
+  "preset": "celestial-killer",
+  "search_mode": "alns",
+  "archive_epsilons": {
+   "dps": 500.0,
+   "survival": 3.0,
+   "clear": 0.05
+  },
+  "hypervolume": {
+   "dimensions": [
+    "dps",
+    "survival",
+    "clear"
+   ],
+   "reference": {
+    "dps": 0.0,
+    "survival": 0.0,
+    "clear": 0.0
+   }
+  }
+ },
+ "confidence": {
+  "schema": "gdmm-confidence-manifest-v1",
+  "mechanics": [
+   {
+    "mechanic": "retaliation",
+    "level": "capture-calibrated",
+    "evidence": [
+     {
+      "kind": "unit-test",
+      "reference": "fixtures/archetypes/retaliation.json locked row (retaliation pools row)"
+     }
+    ]
+   },
+   {
+    "mechanic": "rata",
+    "level": "evaluator-only",
+    "evidence": []
+   },
+   {
+    "mechanic": "conversion",
+    "level": "capture-calibrated",
+    "evidence": []
+   },
+   {
+    "mechanic": "survival-scenario-magnitudes",
+    "level": "evaluator-only",
+    "evidence": []
+   }
+  ]
+ }
+}

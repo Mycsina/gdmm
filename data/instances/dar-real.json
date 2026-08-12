@@ -1,0 +1,109 @@
+{
+ "schema": "gdmm-instance-v1",
+ "name": "dar-real",
+ "title": "Fire Strike default-attack-replacer attacker (DAR/WPS) \u2014 honest celestial target",
+ "classes": [
+  "Soldier",
+  "Demolitionist"
+ ],
+ "main_skill": "records/skills/playerclass02/flamestrike1.dbr",
+ "definition_hash": "ce47b3d1b14e95c8e7632a53339f607d55ffff9563427c0d988f4114b72aff99",
+ "initialization": {
+  "kind": "archetype-fixture",
+  "fixture": "fixtures/archetypes/dar.json"
+ },
+ "target": {
+  "difficulty": "ultimate",
+  "enemy_da": 3000.0,
+  "enemy_armor": 4000.0,
+  "enemy_absorption": 100.0,
+  "enemy_freeze_eligible": false,
+  "enemy_resists": [
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0
+  ],
+  "scenarios": [
+   "celestial"
+  ]
+ },
+ "search": {
+  "objective": "dps",
+  "preset": "celestial-killer",
+  "search_mode": "alns",
+  "archive_epsilons": {
+   "dps": 500.0,
+   "survival": 3.0,
+   "clear": 0.05
+  },
+  "hypervolume": {
+   "dimensions": [
+    "dps",
+    "survival",
+    "clear"
+   ],
+   "reference": {
+    "dps": 0.0,
+    "survival": 0.0,
+    "clear": 0.0
+   }
+  }
+ },
+ "confidence": {
+  "schema": "gdmm-confidence-manifest-v1",
+  "mechanics": [
+   {
+    "mechanic": "default-attack-replacer",
+    "level": "capture-calibrated",
+    "evidence": [
+     {
+      "kind": "unit-test",
+      "reference": "fixtures/archetypes/dar.json locked row (fire-strike row)"
+     }
+    ]
+   },
+   {
+    "mechanic": "attack-speed-rate",
+    "level": "capture-calibrated",
+    "evidence": [
+     {
+      "kind": "unit-test",
+      "reference": "fixtures/archetypes/dar.json locked row (APS-driven rate)"
+     }
+    ]
+   },
+   {
+    "mechanic": "wps-renormalization",
+    "level": "capture-calibrated",
+    "evidence": [
+     {
+      "kind": "unit-test",
+      "reference": "fixtures/archetypes/wps.json locked row (WPS pool renormalization row)"
+     }
+    ]
+   },
+   {
+    "mechanic": "charged-finale-cycle",
+    "level": "evaluator-only",
+    "evidence": []
+   },
+   {
+    "mechanic": "conversion",
+    "level": "capture-calibrated",
+    "evidence": []
+   },
+   {
+    "mechanic": "survival-scenario-magnitudes",
+    "level": "evaluator-only",
+    "evidence": []
+   }
+  ]
+ }
+}

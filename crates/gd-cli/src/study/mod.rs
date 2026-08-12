@@ -84,6 +84,7 @@ mod io;
 mod lineage;
 mod path;
 mod report;
+mod runner;
 #[cfg(test)]
 mod test_support;
 
@@ -125,3 +126,4 @@ pub use report::{
     RunMetrics, RunReport, STUDY_SUMMARY_SCHEMA, StructuralDiversityMetrics, StudyProgress,
     StudySummary,
 };
+pub use runner::{StudyExit, print_instance_hash, run_study};

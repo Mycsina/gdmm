@@ -5,6 +5,33 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-12 — M21b+M21d: study CLI wiring + predeclared instance files (measurement surface only)
+
+The M21b convergence-study contracts (budgets, checkpoints, lineage
+fingerprints, durable writes, concurrency, reports) and the M21d oracle
+telemetry are now wired into `gdmm study <instance> --budgets 1,5,15,60,300,900
+--seeds <n> --out <dir> [--workers <n>] [--cold-seeds <n>] [--report-oracle]
+[--resume]`, plus `gdmm study hash <file>` (pins a definition hash) and the
+eight predeclared instances in `data/instances/*.json` (grenado-real, aar-real,
+dar-real, dot-real, pet-real, retal-real, shapeshift-real, rotation-real) with
+confidence manifests and pinned definition hashes verified at load time.
+
+No evaluator, search, survival, or archive semantics changed: the runner maps
+each instance's declared target/search block onto the existing `SearchEngine`
+call, executes the locked cumulative budget schedule with atomic checkpoints +
+run reports + study summary (`gdmm-run-report-v1`, `gdmm-study-summary-v1`),
+validates every lineage fingerprint on `--resume` (fail-closed supersession
+verified: a rebuilt binary invalidates the old lineage), publishes the 30 s
+heartbeat status file, and runs the ALNS search with the M21d oracle telemetry
+enabled under `--report-oracle` (per-seed + aggregate blocks, carried in each
+report's `metrics.oracle` slot). The v1 runner's known boundary: the search
+engine has no seeding API, so warm-start chains re-run each stage from scratch
+under the same seed — per-chain init consumes the whole incremental budget on
+real data (0 ALNS iterations), which is surfaced per step and reported
+normally. The feasible set, ranking, and search coverage of every fixture the
+suite evaluates are unchanged (smoke run on grenado-real reproduced the
+fixture's per-hit scale; no search-path code was touched).
+
 ## 2026-08-12 — M21-g: pet extraction on 24619876 + build-pinned live-data fixtures
 
 The installed game updated from steam-build-24512838 (data fingerprint
