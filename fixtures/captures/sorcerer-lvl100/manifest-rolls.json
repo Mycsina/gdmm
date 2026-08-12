@@ -22,9 +22,9 @@
       "item": "Unyielding Preserver Amulet of Squalls",
       "slot": "neck",
       "stat": "lightning_percent",
-      "nominal": 46.0,
-      "min": 40.5,
-      "max": 51.5,
+      "nominal": 64.0,
+      "min": 57.0,
+      "max": 71.0,
       "observed": 60.0,
       "evidence": "2026-08-12/amulet-tooltip.png"
     },
@@ -33,8 +33,8 @@
       "slot": "neck",
       "stat": "characterDefensiveAbility",
       "nominal": 40.0,
-      "min": 35.2,
-      "max": 44.8,
+      "min": 36.0,
+      "max": 44.0,
       "observed": 38.0,
       "evidence": "2026-08-12/amulet-tooltip.png"
     },
@@ -43,8 +43,8 @@
       "slot": "neck",
       "stat": "defensiveAether",
       "nominal": 22.0,
-      "min": 19.4,
-      "max": 24.6,
+      "min": 20.0,
+      "max": 24.0,
       "observed": 23.0,
       "evidence": "2026-08-12/amulet-tooltip.png"
     }

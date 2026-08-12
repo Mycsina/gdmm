@@ -219,9 +219,9 @@ fn capture_rolls_ingests_observed_rolls_and_reports_insufficiency_live_data() {
     // The three observations attached to real corpus triples.
     assert!(stdout.contains("observed rolls: 3"));
     for stat in [
-        "offensiveLightningModifier = 47",
+        "offensiveLightningModifier = 60",
         "characterDefensiveAbility = 38",
-        "defensiveAether = 21",
+        "defensiveAether = 23",
     ] {
         assert!(stdout.contains(stat), "ingested {stat}: {stdout}");
     }
@@ -243,7 +243,7 @@ fn capture_rolls_rejects_unmatched_observations_live_data() {
     )
     .unwrap();
     // A stat that passes validation but matches no corpus triple (the real
-    // Amulet has defensiveAether in [19.4, 24.6], not [1, 2]).
+    // Amulet has defensiveAether in [20, 24], not [1, 2]).
     manifest["rolls_observed"][2]["min"] = serde_json::Value::from(1.0);
     manifest["rolls_observed"][2]["max"] = serde_json::Value::from(2.0);
     manifest["rolls_observed"][2]["nominal"] = serde_json::Value::from(1.5);

@@ -46,7 +46,10 @@ fn encounter_capture_schema_and_partial_csv_status() {
     let csv = &v["event_log_csv"];
     assert_eq!(csv["preservation"], "complete");
     let rows = csv["rows"].as_i64().unwrap();
-    assert!(rows >= 90, "the restored event log must carry the full transcription");
+    assert!(
+        rows >= 90,
+        "the restored event log must carry the full transcription"
+    );
     assert!(
         csv["file"].as_str().is_some(),
         "the complete CSV must reference its file"
