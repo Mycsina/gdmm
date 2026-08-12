@@ -17,3 +17,4 @@ gd-model = { path = "../gd-model" }
 gd-search = { path = "../gd-search" }
 gd-rotation = { path = "../gd-rotation" }
 gd-survival = { path = "../gd-survival" }
+signal-hook = "0.3"

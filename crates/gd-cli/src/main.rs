@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
+use gd_cli::study;
 use gd_data::{arc, arz, tags};
 use gd_search::ablation::{DevotionAblation, MasteryAblation, SkillAblation, SlotAblation};
 
@@ -658,6 +659,58 @@ enum Command {
         /// requirements-trap counters) after the benchmark report.
         #[arg(long)]
         report_failures: bool,
+    },
+    /// M21b: run the convergence study on one declared instance
+    /// (`data/instances/<name>.json`, definition hash verified fail-closed).
+    /// Warm-start chains follow the locked cumulative budget schedule
+    /// (1, 5, 15, 60, 300, 900 s); every step checkpoints atomically with
+    /// its lineage fingerprint and resumes only when every semantically
+    /// relevant field matches (--resume).
+    Study {
+        /// Instance name (data/instances/<name>.json).
+        instance: Option<String>,
+        /// Cumulative warm-start budgets: a nonempty prefix of
+        /// 1,5,15,60,300,900 (incremental stages of 1, 4, 10, 45, 240,
+        /// 600 s).
+        #[arg(long, default_value = "1,5,15,60,300,900")]
+        budgets: String,
+        /// Warm-start seeds to run (0..n).
+        #[arg(long, default_value_t = 20)]
+        seeds: usize,
+        /// Study output root (default: results/).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Global worker budget (1-10; default 8; up to 2 seeds run at a
+        /// time with the budget split between them).
+        #[arg(long)]
+        workers: Option<usize>,
+        /// Cold-start control seeds (single-step lineages): seeds 0..n at
+        /// 60 s and seeds n..2n at 900 s. A cold lineage is exactly one
+        /// checkpoint, so one seed cannot carry both controls.
+        #[arg(long, default_value_t = 0)]
+        cold_seeds: usize,
+        /// M21d: collect the oracle-usefulness telemetry block and print it
+        /// per seed and aggregated (carried in every run report).
+        #[arg(long)]
+        report_oracle: bool,
+        /// Continue an existing study: every lineage fingerprint is
+        /// validated before any checkpoint is resumed; invalidated lineages
+        /// move to superseded-<ts>/ directories.
+        #[arg(long)]
+        resume: bool,
+        #[command(subcommand)]
+        command: Option<StudyCommand>,
+    },
+}
+
+#[derive(Subcommand)]
+enum StudyCommand {
+    /// Parse and validate an instance file and print its recomputed
+    /// definition hash (pin it in the file's declared definition_hash
+    /// field).
+    Hash {
+        /// Path to the instance JSON file.
+        path: PathBuf,
     },
 }
 
@@ -1689,9 +1742,14 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     // The archive render command reads a previously written file and never
     // touches the game data; skip the (potentially failing) discovery for
-    // it. Every other command resolves the install.
+    // it. Same for the study-hash helper, which only parses an instance
+    // file. Every other command resolves the install.
     let game_dir = match &cli.cmd {
         Command::Archive { .. } => cli.game_dir.clone().unwrap_or_default(),
+        Command::Study {
+            command: Some(StudyCommand::Hash { .. }),
+            ..
+        } => cli.game_dir.clone().unwrap_or_default(),
         _ => resolve_game_dir(cli.game_dir)?,
     };
     if !game_dir.as_os_str().is_empty() {
@@ -2096,6 +2154,47 @@ fn main() -> Result<()> {
                 report_failures,
             )?;
         }
+        Command::Study {
+            instance,
+            budgets,
+            seeds,
+            out,
+            workers,
+            cold_seeds,
+            report_oracle,
+            resume,
+            command,
+        } => match command {
+            Some(StudyCommand::Hash { path }) => {
+                if instance.is_some() {
+                    bail!("gdmm study hash takes an instance file path, not an instance name");
+                }
+                study::print_instance_hash(&path).map_err(anyhow::Error::msg)?;
+            }
+            None => {
+                let name = instance.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "gdmm study needs an instance name (data/instances/<name>.json) or the \
+                         hash subcommand"
+                    )
+                })?;
+                let exit = study::run_study(
+                    &game_dir,
+                    &name,
+                    &budgets,
+                    seeds,
+                    cold_seeds,
+                    &out.unwrap_or_else(|| PathBuf::from("results")),
+                    workers,
+                    report_oracle,
+                    resume,
+                )
+                .map_err(anyhow::Error::msg)?;
+                if exit == study::StudyExit::ShutdownRequested {
+                    std::process::exit(study::GRACEFUL_SHUTDOWN_EXIT_CODE);
+                }
+            }
+        },
     }
     Ok(())
 }
@@ -6456,10 +6555,13 @@ fn roll_corpus(game_dir: &std::path::Path, saves: &[PathBuf], report: bool) -> R
     println!("  - neither the v4 nor the v11 inventory layout stores per-item rolled");
     println!("    values (v11 adds only the ascended affix record and reroll counters),");
     println!("    and no in-game tooltip captures exist in this repo");
-    println!("  - the community seed-to-value formula (uniform draw over [min, max] from a");
-    println!("    seed-derived PRNG) cannot be validated against it (no observations)");
-    println!("  - missing for exact reproduction: observed values, the PRNG/hash constants,");
-    println!("    the per-stat draw order, and the value quantization (grid/rounding)");
+    println!("  - the M20 roll engine (gd_model::rollengine) predicts per-item values by");
+    println!("    replaying the seeds through the game's MINSTD PRNG (constants ported from");
+    println!("    the GDIA engine) and the GDIA-derived per-store draw order; the port is");
+    println!("    pinned to GDIA reference outputs, but the Dmg/Def draw order is not yet");
+    println!("    validated against fresh in-game captures (the oracle test stays ignored)");
+    println!("  - still missing for exact reproduction: observed values and the value");
+    println!("    quantization (grid/rounding) vs the game");
 
     if observed.is_empty() {
         println!("\nverdict: (b) not enough evidence; staying on M11 modes");

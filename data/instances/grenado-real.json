@@ -1,0 +1,103 @@
+{
+ "schema": "gdmm-instance-v1",
+ "name": "grenado-real",
+ "title": "Grenado cooldown caster (2/5) \u2014 honest celestial target",
+ "classes": [
+  "Demolitionist",
+  "Arcanist"
+ ],
+ "main_skill": "records/skills/playerclass02/grenado1.dbr",
+ "definition_hash": "67dd4a1df4aa4a98527c8bca6c2f37c3675a6abd59edcf4cd8762c6f0e26052a",
+ "initialization": {
+  "kind": "archetype-fixture",
+  "fixture": "fixtures/archetypes/grenado.json"
+ },
+ "target": {
+  "difficulty": "ultimate",
+  "enemy_da": 3000.0,
+  "enemy_armor": 4000.0,
+  "enemy_absorption": 100.0,
+  "enemy_freeze_eligible": false,
+  "enemy_resists": [
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0
+  ],
+  "scenarios": [
+   "celestial"
+  ]
+ },
+ "search": {
+  "objective": "dps",
+  "preset": "celestial-killer",
+  "search_mode": "alns",
+  "archive_epsilons": {
+   "dps": 500.0,
+   "survival": 3.0,
+   "clear": 0.05
+  },
+  "hypervolume": {
+   "dimensions": [
+    "dps",
+    "survival",
+    "clear"
+   ],
+   "reference": {
+    "dps": 0.0,
+    "survival": 0.0,
+    "clear": 0.0
+   }
+  }
+ },
+ "confidence": {
+  "schema": "gdmm-confidence-manifest-v1",
+  "mechanics": [
+   {
+    "mechanic": "skill-damage",
+    "level": "verified",
+    "evidence": [
+     {
+      "kind": "game-capture",
+      "reference": "M4 in-game tooltip capture: naked Grenado level 26 = 2475-2955 physical, model avg 2715 anchored, zero ledger residual"
+     },
+     {
+      "kind": "unit-test",
+      "reference": "fixtures/archetypes/grenado.json locked row (expected 684.0 dps)"
+     }
+    ]
+   },
+   {
+    "mechanic": "cooldown-casting",
+    "level": "capture-calibrated",
+    "evidence": [
+     {
+      "kind": "unit-test",
+      "reference": "fixtures/archetypes/grenado.json locked row (rate 0.4)"
+     }
+    ]
+   },
+   {
+    "mechanic": "conversion",
+    "level": "capture-calibrated",
+    "evidence": []
+   },
+   {
+    "mechanic": "energy-sustain",
+    "level": "evaluator-only",
+    "evidence": []
+   },
+   {
+    "mechanic": "survival-scenario-magnitudes",
+    "level": "evaluator-only",
+    "evidence": []
+   }
+  ]
+ }
+}

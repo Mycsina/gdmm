@@ -1,0 +1,111 @@
+{
+ "schema": "gdmm-instance-v1",
+ "name": "rotation-real",
+ "title": "Grenado + Canister Bomb rotation caster \u2014 honest celestial target",
+ "classes": [
+  "Demolitionist",
+  "Arcanist"
+ ],
+ "main_skill": "records/skills/playerclass02/grenado1.dbr",
+ "definition_hash": "aa5c19c404872761e5effef5ff89730e2bc12a558a9eb88695c8dbda50357e88",
+ "initialization": {
+  "kind": "archetype-fixture",
+  "fixture": "fixtures/archetypes/rotation.json"
+ },
+ "target": {
+  "difficulty": "ultimate",
+  "enemy_da": 3000.0,
+  "enemy_armor": 4000.0,
+  "enemy_absorption": 100.0,
+  "enemy_freeze_eligible": false,
+  "enemy_resists": [
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0
+  ],
+  "scenarios": [
+   "celestial"
+  ]
+ },
+ "search": {
+  "objective": "dps",
+  "preset": "celestial-killer",
+  "search_mode": "alns",
+  "archive_epsilons": {
+   "dps": 500.0,
+   "survival": 3.0,
+   "clear": 0.05
+  },
+  "hypervolume": {
+   "dimensions": [
+    "dps",
+    "survival",
+    "clear"
+   ],
+   "reference": {
+    "dps": 0.0,
+    "survival": 0.0,
+    "clear": 0.0
+   }
+  },
+  "rotation": {
+   "skills": [
+    "records/skills/playerclass02/grenado1.dbr",
+    "records/skills/playerclass02/canisterbomb1.dbr"
+   ],
+   "seconds": 30.0,
+   "movement_uptime_loss": 0.0
+  }
+ },
+ "confidence": {
+  "schema": "gdmm-confidence-manifest-v1",
+  "mechanics": [
+   {
+    "mechanic": "multi-skill-rate",
+    "level": "capture-calibrated",
+    "evidence": [
+     {
+      "kind": "unit-test",
+      "reference": "fixtures/archetypes/rotation.json locked row (two-skill static rotation row)"
+     }
+    ]
+   },
+   {
+    "mechanic": "cooldown-casting",
+    "level": "verified",
+    "evidence": [
+     {
+      "kind": "game-capture",
+      "reference": "M4 in-game tooltip capture: Grenado base damage anchored"
+     },
+     {
+      "kind": "unit-test",
+      "reference": "fixtures/archetypes/grenado.json locked row"
+     }
+    ]
+   },
+   {
+    "mechanic": "conversion",
+    "level": "capture-calibrated",
+    "evidence": []
+   },
+   {
+    "mechanic": "energy-sustain",
+    "level": "evaluator-only",
+    "evidence": []
+   },
+   {
+    "mechanic": "survival-scenario-magnitudes",
+    "level": "evaluator-only",
+    "evidence": []
+   }
+  ]
+ }
+}

@@ -1,0 +1,89 @@
+{
+ "schema": "gdmm-instance-v1",
+ "name": "dot-real",
+ "title": "Devouring Swarm DoT caster (per-source stacking) \u2014 honest celestial target",
+ "classes": [
+  "Shaman",
+  "Demolitionist"
+ ],
+ "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+ "definition_hash": "2633e65bb20fbcd5b46f1082f61f2746a85ed74fb420d2160e2db74258c74e09",
+ "initialization": {
+  "kind": "archetype-fixture",
+  "fixture": "fixtures/archetypes/dot.json"
+ },
+ "target": {
+  "difficulty": "ultimate",
+  "enemy_da": 3000.0,
+  "enemy_armor": 4000.0,
+  "enemy_absorption": 100.0,
+  "enemy_freeze_eligible": false,
+  "enemy_resists": [
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0
+  ],
+  "scenarios": [
+   "celestial"
+  ]
+ },
+ "search": {
+  "objective": "dps",
+  "preset": "celestial-killer",
+  "search_mode": "alns",
+  "archive_epsilons": {
+   "dps": 500.0,
+   "survival": 3.0,
+   "clear": 0.05
+  },
+  "hypervolume": {
+   "dimensions": [
+    "dps",
+    "survival",
+    "clear"
+   ],
+   "reference": {
+    "dps": 0.0,
+    "survival": 0.0,
+    "clear": 0.0
+   }
+  }
+ },
+ "confidence": {
+  "schema": "gdmm-confidence-manifest-v1",
+  "mechanics": [
+   {
+    "mechanic": "dot-stacking",
+    "level": "capture-calibrated",
+    "evidence": [
+     {
+      "kind": "unit-test",
+      "reference": "fixtures/archetypes/dot.json locked row (per-source independence row)"
+     }
+    ]
+   },
+   {
+    "mechanic": "dot-duration",
+    "level": "evaluator-only",
+    "evidence": []
+   },
+   {
+    "mechanic": "conversion",
+    "level": "capture-calibrated",
+    "evidence": []
+   },
+   {
+    "mechanic": "survival-scenario-magnitudes",
+    "level": "evaluator-only",
+    "evidence": []
+   }
+  ]
+ }
+}
