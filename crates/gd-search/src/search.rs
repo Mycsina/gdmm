@@ -267,6 +267,20 @@ pub struct SearchConfig {
     /// archive, and re-weights its operator roulette toward the
     /// underrepresented region at a fixed interval.
     pub diverse: Option<DiverseSink>,
+    /// M21 warm-start: an injected starting incumbent (the study's
+    /// parent-stage best build). When set, ALNS restart 0 skips its own
+    /// coordinate warm-up and enters the destroy/repair loop from this build
+    /// directly. The injected build still passes spend/legalize and the full
+    /// constraint report on entry, so injection cannot bypass the chain's
+    /// constraints. `None` keeps the chain's own random-init warm-up
+    /// (unchanged behavior).
+    pub initial_build: Option<Build>,
+    /// M21 init budget cap: the per-restart wall-clock bound of the
+    /// coordinate warm-up (ALNS only). When the cap expires mid-init, the
+    /// chain proceeds to the destroy/repair loop with the partial build as
+    /// its starting incumbent instead of aborting. `None` keeps the whole
+    /// budget available to init (unchanged behavior).
+    pub init_budget_seconds: Option<f64>,
 }
 
 /// M21c: a diverse chain's hook into the shared archive (see
@@ -326,6 +340,8 @@ impl Default for SearchConfig {
             search_mode: SearchMode::Coordinate,
             archive: None,
             diverse: None,
+            initial_build: None,
+            init_budget_seconds: None,
         }
     }
 }
@@ -1613,21 +1629,65 @@ impl<'a> SearchEngine<'a> {
                 .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
         {
             let pass_start = Instant::now();
-            global.initializations_started += 1;
-            let mut build = self.random_init(restart);
+            // M21 warm-start: restart 0 may seed from an injected build (the
+            // study's parent-stage best) instead of a coordinate warm-up.
+            // The injected build still passes spend/legalize and the full
+            // constraint report on entry, so injection cannot bypass the
+            // chain's constraints.
+            let injected = restart == 0 && self.cfg.initial_build.is_some();
+            if injected {
+                global.seeded_restarts += 1;
+            }
+            let mut build = if let Some(seed) = self.cfg.initial_build.as_ref().filter(|_| injected)
+            {
+                let mut b = seed.clone();
+                // The spec JSON carries no level; the engine's own level is
+                // the source of truth (the validator's budgets derive from
+                // it, so an unpinned injected build would read as
+                // over-budget).
+                b.level = self.cfg.level;
+                self.spend_remaining(&mut b);
+                self.legalize_skills(&mut b);
+                self.legalize_devotions(&mut b);
+                b
+            } else {
+                global.initializations_started += 1;
+                self.random_init(restart)
+            };
             // Warm-up: the full coordinate restart (three passes). ALNS
             // refines from here; the incumbent tracking guarantees the chain
-            // never reports worse than this pass.
-            let gear_done = self.coordinate_passes(
-                &mut build, &pools, items, &mut evals, deadline, debug, restart, pass_start, start,
-            );
-            if !gear_done {
+            // never reports worse than this pass. The init budget cap bounds
+            // the warm-up: when it expires mid-pass, the partial build (its
+            // leftover points spent) becomes the chain's starting incumbent
+            // and the destroy/repair loop gets the remaining budget.
+            if !injected {
+                let init_deadline = self
+                    .cfg
+                    .init_budget_seconds
+                    .map(|cap| start + Duration::from_secs_f64(cap))
+                    .unwrap_or(deadline);
+                let gear_done = self.coordinate_passes(
+                    &mut build,
+                    &pools,
+                    items,
+                    &mut evals,
+                    init_deadline,
+                    debug,
+                    restart,
+                    pass_start,
+                    start,
+                );
                 global.initialization_runtime += pass_start.elapsed();
-                break;
+                if !gear_done && self.cfg.init_budget_seconds.is_none() {
+                    break;
+                }
+                if gear_done {
+                    global.initializations_completed += 1;
+                } else {
+                    self.spend_remaining(&mut build);
+                }
             }
             let warm = self.eval(&build);
-            global.initialization_runtime += pass_start.elapsed();
-            global.initializations_completed += 1;
             let warm_feasible = self.constraint_report(&warm).feasible;
             if !warm_feasible {
                 global.infeasible_initializations += 1;
@@ -1668,7 +1728,12 @@ impl<'a> SearchEngine<'a> {
             );
             if debug {
                 eprintln!(
-                    "[alns] restart {restart} warm-up fitness {incumbent_f:.2}, evals {evals}"
+                    "[alns] restart {restart} {} fitness {incumbent_f:.2}, evals {evals}",
+                    if injected {
+                        "warm-start seeded incumbent"
+                    } else {
+                        "warm-up"
+                    }
                 );
             }
             let search_start = Instant::now();

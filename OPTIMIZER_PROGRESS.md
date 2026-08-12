@@ -5,6 +5,65 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-12 — M21 warm-start injection + init budget cap (search-coverage change; decision D1)
+
+**The two verified M21b/M21d problems, fixed.** (1) The study runner recorded
+each stage's parent best build but the next stage's search started from
+scratch — no seeding API existed. (2) On real instances the per-chain init
+(coordinate-pipeline beam/gear search before the ALNS loop) consumed the whole
+budget: the D acceptance runs showed `candidates 0 iters 0 search 0.00s` at
+300 s (evidence/grenado-300.stdout.log), so the study's long rows were
+init-only.
+
+**Warm-start seeding API.** `SearchConfig.initial_build: Option<Build>` —
+when set, ALNS restart 0 skips its own coordinate warm-up and enters the
+destroy/repair loop from the injected build. The injected build still passes
+spend/legalize and the full constraint report on entry (its `level` is pinned
+to the engine's: the spec JSON carries none and the validator's
+skill/attribute budgets derive from `build.level`), so injection cannot
+bypass constraints. The study runner parses the parent stage's run report
+(`read_run_report` + the new `build_from_spec_json` inverse of
+`build_spec_json`) and injects the parent's best build; `AlnsStats` gains
+`seeded_restarts` so the seeded path is observable.
+
+**Init budget cap.** `SearchConfig.init_budget_seconds: Option<f64>` — the
+per-restart coordinate warm-up bound. When the cap expires mid-init, the
+partial build (leftover points spent) becomes the chain's starting incumbent
+and the ALNS loop gets the remaining budget, instead of aborting the chain.
+Applied in `run_alns`, the single place shared by the single-objective ALNS
+path and every diverse chain (`DiverseConfig.init_budget_seconds` plus the
+CLI `--init-budget <secs>` flag on `search`). The study runner caps init at
+`min(60 s, 20% of the incremental budget)` per the review's starting point.
+
+**Measurement surface.** `RunMetrics.init_seconds` / `search_seconds` and
+`RunReport.seeded_from_budget_seconds` (all `#[serde(default)]` — the
+`gdmm-run-report-v1` schema stays readable both ways); the per-step console
+line prints `seeded from <budget>s best`.
+
+**Smoke (branch m21/study-warmstart; evidence/warmstart-smoke.md).**
+`study grenado-real --budgets 1,5 --seeds 1`: stage 1 init 0.2 s -> search
+0.8 s, 10 iterations (was 0); stage 2 `seeded from 1s best`, 15 iterations,
+best 910.80 -> 1457.39 (was 0 iterations). Diverse D smoke at 20 s with
+`--init-budget 5`: every chain `iters > 0`, `search ~15 s` (was 0/0.00s at
+300 s). Unit tests: the injected incumbent is restart 0's seed (inject the
+exhaustive optimum of restricted-r1-skills; the chain holds it); a zero init
+cap still reaches the search loop with `initializations_completed == 0` and
+search-phase archive inserts; the spec JSON round-trips.
+
+**Bench regression.** `bench restricted-r1-skills --seconds 10 --search-mode
+alns`: best 430.86 = exhaustive optimum at 1 s and 10 s (0.00% gap) — the
+ALNS floors hold; the suite's ALNS floor tests stay green. The new options
+default to `None`, so the unset path is the unchanged search trajectory.
+`fixtures/bench/optima.json` (fingerprint `gdmm-m21-block-recovery-source-leech-v1`)
+is untouched — no feasible-set/ranking semantics moved; the bench re-measures
+the same values.
+
+**Known boundary.** A short stage whose capped warm-up is cut mid-skills may
+report a partial-allocation build (structurally valid, constraint-report
+infeasible) as its best — pre-existing reporting behavior (infeasible finals
+rank below feasible ones); the warm-start chain seeds from it and the ALNS
+repairs climb out, exactly as they did for random-init incumbents.
+
 ## 2026-08-12 — M21b+M21d: study CLI wiring + predeclared instance files (measurement surface only)
 
 The M21b convergence-study contracts (budgets, checkpoints, lineage

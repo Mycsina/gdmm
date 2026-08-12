@@ -1081,6 +1081,92 @@ pub fn build_spec_json(build: &Build, target: &TargetProfile) -> serde_json::Val
     })
 }
 
+/// The inverse of [`build_spec_json`]: parse the opaque build-spec JSON back
+/// into a `Build` (the warm-start chain's seed). The spec's target fields
+/// (`enemy_*`) are evaluation-context metadata and ignored; `None` when the
+/// value is not a spec `build_spec_json` would produce.
+pub fn build_from_spec_json(value: &serde_json::Value) -> Option<Build> {
+    let obj = value.as_object()?;
+    let arr =
+        |key: &str| -> Option<Vec<serde_json::Value>> { Some(obj.get(key)?.as_array()?.clone()) };
+    let classes = arr("classes")?;
+    let mastery = arr("mastery")?;
+    let attributes = arr("attributes")?;
+    let mut skills = HashMap::new();
+    for (path, pts) in obj.get("skills")?.as_object()? {
+        skills.insert(path.clone(), pts.as_u64()? as u8);
+    }
+    let constellations = obj
+        .get("devotions")?
+        .as_array()?
+        .iter()
+        .map(|v| v.as_str().map(String::from))
+        .collect::<Option<Vec<_>>>()?;
+    let stars = obj
+        .get("devotion_stars")?
+        .as_array()?
+        .iter()
+        .map(|v| v.as_str().map(String::from))
+        .collect::<Option<Vec<_>>>()?;
+    let mut gear = gd_model::build_spec::GearChoice::default();
+    if let Some(gear_obj) = obj.get("gear").and_then(|v| v.as_object()) {
+        for (name, choice) in gear_obj {
+            let Some(slot) = items::SLOTS.iter().find(|s| s.name() == name) else {
+                continue;
+            };
+            let choice = choice.as_object()?;
+            if let Some(item) = choice.get("item").and_then(|v| v.as_str()) {
+                gear.items.insert(*slot, item.to_string());
+            }
+            for (key, map) in [
+                ("prefix", &mut gear.prefix),
+                ("suffix", &mut gear.suffix),
+                ("component", &mut gear.component),
+                ("augment", &mut gear.augment),
+            ] {
+                if let Some(path) = choice.get(key).and_then(|v| v.as_str()) {
+                    map.insert(*slot, path.to_string());
+                }
+            }
+            if *slot == items::Slot::Relic
+                && let Some(path) = choice.get("relic_bonus").and_then(|v| v.as_str())
+            {
+                gear.relic_bonus = Some(path.to_string());
+            }
+        }
+    }
+    Some(Build {
+        level: obj.get("level").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+        classes: [
+            classes.first()?.as_u64()? as u8,
+            classes.get(1)?.as_u64()? as u8,
+        ],
+        mastery: [
+            mastery.first()?.as_u64()? as u16,
+            mastery.get(1)?.as_u64()? as u16,
+        ],
+        attributes: [
+            attributes.first()?.as_u64()? as u16,
+            attributes.get(1)?.as_u64()? as u16,
+            attributes.get(2)?.as_u64()? as u16,
+        ],
+        skills: gd_model::build_spec::SkillPoints { points: skills },
+        devotions: gd_model::build_spec::DevotionSet {
+            constellations,
+            stars,
+            points_spent: obj
+                .get("devotion_points_spent")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32,
+        },
+        gear,
+        main_skill: obj
+            .get("main_skill")
+            .and_then(|v| v.as_str())
+            .map(String::from),
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -1773,5 +1859,47 @@ mod tests {
             100.0,
         );
         assert!((hungry.value(Dimension::Energy) - (-3.0 / 4.0)).abs() < 1e-6);
+    }
+
+    /// M21 warm-start: `build_from_spec_json` is the exact inverse of
+    /// `build_spec_json` — the opaque spec the run report carries round-trips
+    /// back into the build the next stage seeds from.
+    #[test]
+    fn build_spec_json_round_trips_through_the_inverse() {
+        let mut build = Build {
+            level: 100,
+            classes: [1, 2],
+            mastery: [40, 25],
+            attributes: [50, 30, 20],
+            skills: gd_model::build_spec::SkillPoints {
+                points: HashMap::from([("skill/a".to_string(), 12), ("skill/b".to_string(), 4)]),
+            },
+            devotions: gd_model::build_spec::DevotionSet {
+                constellations: vec!["const/a".to_string()],
+                stars: Vec::new(),
+                points_spent: 10,
+            },
+            gear: gd_model::build_spec::GearChoice {
+                items: HashMap::from([
+                    (gd_model::items::Slot::Head, "items/head".to_string()),
+                    (gd_model::items::Slot::Relic, "items/relic".to_string()),
+                ]),
+                prefix: HashMap::from([(gd_model::items::Slot::Head, "affix/p".to_string())]),
+                suffix: HashMap::from([(gd_model::items::Slot::Head, "affix/s".to_string())]),
+                component: HashMap::from([(gd_model::items::Slot::Head, "comp/c".to_string())]),
+                augment: HashMap::new(),
+                relic_bonus: Some("loot/bonus".to_string()),
+            },
+            main_skill: Some("skill/a".to_string()),
+        };
+        let target = TargetProfile::default();
+        let json = build_spec_json(&build, &target);
+        let parsed = build_from_spec_json(&json).expect("round trip");
+        build.level = 0;
+        assert!(
+            crate::search::builds_equal(&parsed, &build),
+            "spec round trip must reproduce the build"
+        );
+        assert!(build_from_spec_json(&serde_json::json!({"nope": true})).is_none());
     }
 }

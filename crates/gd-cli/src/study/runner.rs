@@ -22,13 +22,13 @@
 //! - write checkpoints, run reports, and the study summary via the
 //!   `gd_search::durable_io` writers.
 //!
-//! Known v1 boundaries (deliberate; the search engine has no seeding API, so
-//! warm-start chains re-run each stage from scratch under the same seed):
-//! the warm-start parent's best build is carried in the run report but not
-//! injected into the next stage's search; a stage whose per-chain init
-//! consumes its whole budget (ALNS iterations 0) completes, checkpoints, and
-//! reports normally, with the init/search breakdown surfaced on the console
-//! and in the ALNS block.
+//! Known v1 boundaries (deliberate): a stage whose per-chain init consumes
+//! its whole budget completes, checkpoints, and reports normally, with the
+//! init/search breakdown surfaced on the console, in the report metrics
+//! (`init_seconds`/`search_seconds`), and in the ALNS block. Warm-start
+//! stages (M21) inject the parent stage's best build as the search's initial
+//! incumbent and cap the per-chain init at min(60 s, 20% of the incremental
+//! budget), so the ALNS loop always gets search time.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -622,6 +622,8 @@ fn build_search_config(
         search_mode,
         archive: Some(archive_config.clone()),
         diverse: None,
+        initial_build: None,
+        init_budget_seconds: None,
     })
 }
 
@@ -959,6 +961,38 @@ fn run_lineage(context: &StudyContext<'_>, task: &LineageTask) -> Result<Lineage
         } else {
             None
         };
+        // M21 warm-start: the stage's search starts from the parent stage's
+        // best build (the run report's opaque spec is the chain's seed) and
+        // caps its per-chain init at min(60 s, 20% of the incremental
+        // budget), so the ALNS loop gets search time on real instances.
+        let (initial_build, seeded_from) = if task.warm_chain && index > 0 {
+            let parent_budget = task.budgets[index - 1];
+            let report = read_run_report(
+                context.out_root,
+                &StudyRelativePath::run_report_path(
+                    &task.instance,
+                    task.run_kind,
+                    task.seed,
+                    parent_budget,
+                )?,
+            )?;
+            if report.metrics.best_score > 0.0 && !report.best_build.is_null() {
+                let build = gd_search::archive::build_from_spec_json(&report.best_build)
+                    .ok_or_else(|| {
+                        format!(
+                            "parent run report at {parent_budget}s carries an unparsable \
+                             best_build; refusing to seed the {}s stage",
+                            budget
+                        )
+                    })?;
+                (Some(build), Some(parent_budget))
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+        let init_cap = Some((60.0f64).min(0.2 * incremental as f64));
         let wall_seconds_total = context.started.elapsed().as_secs_f64();
         let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             execute_step(
@@ -972,6 +1006,8 @@ fn run_lineage(context: &StudyContext<'_>, task: &LineageTask) -> Result<Lineage
                 task.seed,
                 incremental,
                 context.report_oracle,
+                initial_build,
+                init_cap,
             )
         }));
         let results = match step {
@@ -1031,6 +1067,7 @@ fn run_lineage(context: &StudyContext<'_>, task: &LineageTask) -> Result<Lineage
             checkpoint_path: checkpoint_path.clone(),
             best_build: results.best_spec.clone(),
             metrics: results.metrics.clone(),
+            seeded_from_budget_seconds: seeded_from,
         };
         let report_path =
             StudyRelativePath::run_report_path(&task.instance, task.run_kind, task.seed, budget)?;
@@ -1042,7 +1079,7 @@ fn run_lineage(context: &StudyContext<'_>, task: &LineageTask) -> Result<Lineage
             .mark(task, budget, JobStatus::Completed, &lineage_id);
         println!(
             "[study] {} seed {} {:?} {budget}s: best {:.2} ({} builds, {} evals, {:.1}s) \
-             | init {:.1}s/{} warm-ups, search {:.1}s, {} iterations, {} candidates | {}",
+             | init {:.1}s/{} warm-ups{}, search {:.1}s, {} iterations, {} candidates | {}",
             task.instance,
             task.seed,
             task.run_kind,
@@ -1060,6 +1097,9 @@ fn run_lineage(context: &StudyContext<'_>, task: &LineageTask) -> Result<Lineage
                 .as_ref()
                 .map(|a| a.initializations_completed)
                 .unwrap_or(0),
+            seeded_from
+                .map(|parent_budget| format!(", seeded from {parent_budget}s best"))
+                .unwrap_or_default(),
             results
                 .alns
                 .as_ref()
@@ -1191,8 +1231,10 @@ fn execute_step(
     seed: u64,
     budget_incremental: u64,
     report_oracle: bool,
+    initial_build: Option<Build>,
+    init_budget_seconds: Option<f64>,
 ) -> Result<StepResults, String> {
-    let cfg = build_search_config(
+    let mut cfg = build_search_config(
         instance,
         model,
         target,
@@ -1202,6 +1244,8 @@ fn execute_step(
         seed,
         budget_incremental,
     )?;
+    cfg.initial_build = initial_build;
+    cfg.init_budget_seconds = init_budget_seconds;
     let evaluator = build_evaluator(model)?;
     let mut engine = SearchEngine::new(evaluator, cfg);
     engine.oracle_telemetry = report_oracle;
@@ -1322,6 +1366,16 @@ fn compute_metrics(
         cache,
         archive,
         diversity,
+        init_seconds: outcome
+            .alns_stats
+            .as_ref()
+            .map(|a| a.initialization_runtime.as_secs_f64())
+            .unwrap_or(0.0),
+        search_seconds: outcome
+            .alns_stats
+            .as_ref()
+            .map(|a| a.search_runtime.as_secs_f64())
+            .unwrap_or(0.0),
     }
 }
 
