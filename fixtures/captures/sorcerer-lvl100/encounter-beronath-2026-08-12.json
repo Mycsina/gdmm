@@ -1,0 +1,90 @@
+{
+  "schema": "gdmm-encounter-capture-v1",
+  "character": "bate em mim",
+  "game_fingerprint": "d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d",
+  "game_version": "steam-build-24619876",
+  "difficulty": "ascendant",
+  "date": "2026-08-12",
+  "confidence": "video-derived, lower-bound, source attribution unverified",
+  "videos": {
+    "fight_1": {
+      "file": "Grim Dawn - 2026-08-12 18-06-05.mp4",
+      "duration_s": 37.55184,
+      "result": "player_death",
+      "player_max_hp_observed": 12119,
+      "boss": "Beronath, Corruptor of Asterkarn",
+      "boss_max_hp_observed": 7828961,
+      "boss_hp_snapshots": [
+        {"timestamp_s": 10.0, "hp": 7828961},
+        {"timestamp_s": 12.0, "hp": 6947536},
+        {"timestamp_s": 14.0, "hp": 5341446},
+        {"timestamp_s": 16.0, "hp": 3248602}
+      ],
+      "observed_min_incoming_damage_from_logged_net_drops": 16022,
+      "observed_positive_hp_recovery_from_logged_net_rises": 3903,
+      "key_event": "At ~17.50 s, HP falls 11825 -> 0 inside one 0.25 s sample while a large red/pink Beronath burst is on the player."
+    },
+    "fight_2": {
+      "file": "Grim Dawn - 2026-08-12 18-09-51.mp4",
+      "duration_s": 144.46998,
+      "result": "boss_killed_player_survives",
+      "player_max_hp_observed": 12119,
+      "boss": "Beronath, Corruptor of Asterkarn",
+      "boss_kill_timestamp_approx_s": 133.0,
+      "observed_min_incoming_damage_from_detailed_windows": 26871,
+      "observed_positive_hp_recovery_from_detailed_windows": 26866,
+      "key_event": "Lingering hostile effects continue to damage the player for several seconds after the kill banner."
+    }
+  },
+  "recovery_signatures": [
+    {"label": "base_recovery_tick_A", "observed_delta_hp_per_0_25s": "mostly +87 to +100, modal ~+93", "equivalent_rate_if_regen": "~372 HP/s at +93 per 0.25 s", "source": "unmapped", "interpretation": "Strongly consistent with a continuous/periodic low recovery source; do not assume pure Health Regeneration until matched to build telemetry."},
+    {"label": "recovery_pulse_A", "observed_delta_hp": "mostly +760 to +779", "cadence": "roughly ~1 s in several damaged windows", "source": "unmapped", "interpretation": "Candidate attack-linked sustain / devotion or skill heal. Video alone cannot safely distinguish these."},
+    {"label": "high_recovery_tick_B", "observed_delta_hp_per_0_25s": "often ~+349", "equivalent_rate_if_regen": "~1396 HP/s", "source": "unmapped", "interpretation": "Temporary high-recovery state or overlapping heal-over-time source."},
+    {"label": "health_tonic_activation", "timestamp_fight_2_s": 105.75, "observed_net_heal": 4711, "capped": true, "source": "Tonic/potion UI activation", "interpretation": "Do not use +4711 as the potion's true constant: the heal reaches max HP and Fangs of Asterkarn potion modifications can alter behavior."}
+  ],
+  "hotbar_visual_labels": {
+    "slot_1": "bright cyan/blue burst icon; exact skill unconfirmed",
+    "slot_2": "blue-black vortex icon; Nullification candidate",
+    "slot_3": "red cylindrical/mine-like icon; Thermite Mine candidate",
+    "slot_4": "orange diagonal/rune icon; movement/rune skill candidate",
+    "slot_5": "tan/gold icon; exact skill unconfirmed",
+    "slot_6": "bomb/grenade-like icon; Canister Bomb/Grenado family candidate",
+    "extra_green": "green skull/face icon; Aether Corruption candidate"
+  },
+  "build_match_note": {
+    "status": "provisional",
+    "text": "The visible dual-pistol lightning-bomb Sorcerer strongly resembles a Barrelsmith/Rahn's Rocket archetype, but exact skill/devotion naming should be keyed from the user's actual GrimTools/build export rather than inferred from icon art."
+  },
+  "simulator_notes": [
+    "Damage inferred from HP drops is a lower bound on incoming post-mitigation damage when healing can occur in the same sampling interval.",
+    "Healing inferred from HP rises is a lower bound on true healing when capped at max HP.",
+    "Do not terminate hostile hazard simulation immediately on boss HP == 0; fight 2 shows significant post-kill lingering damage.",
+    "Keep source identity and observed numerical signature separate. Exact devotion/skill attribution is the weakest part of video-only analysis."
+  ],
+  "events_file": "grim_dawn_beronath_event_log.csv",
+  "event_log_csv": {
+    "preservation": "partial",
+    "preservation_reason": "The full ~100-row CSV block was transcribed in the owning session's message context (the block following events_file) and was not available to the session that committed this capture. It is NOT reconstructed here: no rows are fabricated.",
+    "rows": [],
+    "restore_instructions": "Paste the CSV block from the owning session next to this file as grim_dawn_beronath_event_log.csv (or fill rows below) and set preservation to full. The block starts with a header row (expected columns include timestamp_s, event_type, hp_delta, hp_after, label)."
+  },
+  "summary_statistics_from_event_log": {
+    "fight_1": {
+      "min_incoming_net_drop": 16022,
+      "max_positive_net_rise": 3903,
+      "lethal_cluster": {"hp_before": 11825, "hp_after": 0, "window_s": 0.25, "timestamp_s": 17.5},
+      "note": "Net drops/rises are lower bounds: healing can occur inside the same 0.25 s sample, so the min incoming 16022 exceeds max HP 12119."
+    },
+    "fight_2": {
+      "min_incoming_net_drop_from_detailed_windows": 26871,
+      "max_positive_net_rise_from_detailed_windows": 26866,
+      "health_tonic_activation": {"timestamp_s": 105.75, "observed_net_heal": 4711, "capped": true}
+    },
+    "recovery_signatures": [
+      {"label": "base_recovery_tick_A", "per_0_25s": "mostly +87 to +100, modal ~+93", "equivalent_rate_if_regen": "~372 HP/s", "source": "unmapped"},
+      {"label": "recovery_pulse_A", "per_pulse": "mostly +760 to +779", "cadence": "~1 s in damaged windows", "source": "unmapped"},
+      {"label": "high_recovery_tick_B", "per_0_25s": "often ~+349", "equivalent_rate_if_regen": "~1396 HP/s", "source": "unmapped"}
+    ],
+    "boss_hp": {"max": 7828961, "fight_2_kill_timestamp_s": 133.0}
+  }
+}
