@@ -1,0 +1,113 @@
+{
+ "attributes": [
+  67,
+  0,
+  38
+ ],
+ "classes": [
+  9,
+  10
+ ],
+ "mastery": [
+  50,
+  50
+ ],
+ "skills": {
+  "records/skills/playerclass09/passive02.dbr": 4,
+  "records/skills/playerclass09/presenceofvirtue3.dbr": 10,
+  "records/skills/playerclass09/presenceofvirtue2.dbr": 3,
+  "records/skills/playerclass09/ascension1.dbr": 1,
+  "records/skills/playerclass09/presenceofvirtue1.dbr": 1,
+  "records/skills/playerclass09/ascension2.dbr": 1,
+  "records/skills/playerclass09/divinemandate1.dbr": 12,
+  "records/skills/playerclass09/summon_celestialguardian1.dbr": 14,
+  "records/skills/playerclass10/leap1.dbr": 1,
+  "records/skills/playerclass10/werewolf2.dbr": 12,
+  "records/skills/playerclass10/rallyingcry1b.dbr": 1,
+  "records/skills/playerclass10/rallyingcry2.dbr": 10,
+  "records/skills/playerclass10/passive03.dbr": 8,
+  "records/skills/playerclass10/passive04.dbr": 11,
+  "records/skills/playerclass10/passive02.dbr": 1,
+  "records/skills/playerclass10/rallyingcry1.dbr": 10,
+  "records/skills/playerclass10/werewolf3.dbr": 12,
+  "records/skills/playerclass10/werewolf1.dbr": 16
+ },
+ "gear": {
+  "Main Hand": {
+   "item": "records/items/gearweapons/axe1h/b302f_axe.dbr",
+   "component": "records/items/materia/compa_sealresonance.dbr",
+   "augment": "records/items/enchants/b26a_enchant.dbr",
+   "prefix": "records/items/lootaffixes/prefix/ao005b_fire_09.dbr",
+   "suffix": "records/items/lootaffixes/suffix/b_wpn001_melee1h_g.dbr"
+  },
+  "Head": {
+   "item": "records/items/gearhead/c218_head.dbr",
+   "component": "records/items/materia/compa_runestone.dbr",
+   "augment": "records/items/enchants/c01a_enchant.dbr"
+  },
+  "Amulet": {
+   "item": "records/items/faction/accessories/necklaces/f106a_necklace.dbr",
+   "component": "records/items/materia/compa_wardstone.dbr",
+   "augment": "records/items/enchants/b124a_enchant.dbr"
+  },
+  "Chest": {
+   "item": "records/items/faction/torso/f106b_torso.dbr",
+   "component": "records/items/materia/compb_kilriansoul.dbr",
+   "augment": "records/items/enchants/c01a_enchant.dbr"
+  },
+  "Legs": {
+   "item": "records/items/gearlegs/b002c_legs.dbr",
+   "component": "records/items/materia/compa_scalyhide.dbr",
+   "augment": "records/items/enchants/c01a_enchant.dbr",
+   "prefix": "records/items/lootaffixes/prefix/ad016a_res_life_05.dbr",
+   "suffix": "records/items/lootaffixes/suffix/a008b_ch_life_07.dbr"
+  },
+  "Feet": {
+   "item": "records/items/faction/feet/f003c_feet.dbr",
+   "component": "records/items/materia/compa_viscousvenom.dbr",
+   "augment": "records/items/enchants/c08a_enchant.dbr"
+  },
+  "Hands": {
+   "item": "records/items/gearhands/b201_hands.dbr",
+   "component": "records/items/materia/compa_consecratedwrappings.dbr",
+   "augment": "records/items/enchants/c101a_enchant.dbr",
+   "prefix": "records/items/lootaffixes/prefix/aa009a_oamod_01.dbr",
+   "suffix": "records/items/lootaffixes/suffix/b_ar003_ar_f.dbr"
+  },
+  "Ring 1": {
+   "item": "records/items/faction/accessories/rings/f104a_ring.dbr",
+   "component": "records/items/materia/compa_corpsedust.dbr",
+   "augment": "records/items/enchants/b114a_enchant.dbr"
+  },
+  "Ring 2": {
+   "item": "records/items/gearaccessories/rings/c117_ring.dbr",
+   "component": "records/items/materia/compa_corpsedust.dbr",
+   "augment": "records/items/enchants/b114a_enchant.dbr"
+  },
+  "Waist": {
+   "item": "records/items/gearaccessories/waist/c117_waist.dbr",
+   "component": "records/items/materia/compa_viscousvenom.dbr"
+  },
+  "Shoulders": {
+   "item": "records/items/faction/shoulders/f106b_shoulder.dbr",
+   "component": "records/items/materia/compa_scalyhide.dbr",
+   "augment": "records/items/enchants/c101a_enchant.dbr"
+  },
+  "Medal": {
+   "item": "records/items/gearaccessories/medals/c117_medal.dbr",
+   "component": "records/items/materia/compb_arcanespark.dbr",
+   "augment": "records/items/enchants/runes/b301_rune.dbr"
+  },
+  "Relic": {
+   "item": "records/items/gearrelic/c012_relic.dbr",
+   "relic_bonus": "records/items/lootaffixes/completionrelics/ad05b_poisonresist.dbr"
+  }
+ },
+ "main_skill": "records/skills/default/defaultweaponattack.dbr",
+ "source": {
+  "gt_build": "Zealot",
+  "gt_url": "https://www.grimtools.com/calc/ZrGERj0N",
+  "created_for_build": "1.3.0.6",
+  "level": 100
+ }
+}
