@@ -155,6 +155,14 @@ pub fn apply_scale(jittered: f64, scale_percent: f64) -> f64 {
     (num / 100.0_f32) as i32 as f64
 }
 
+/// Whether a rolled field is eligible for the item's offensive scale: the
+/// draw order's per-field `scales` flag. Flat damage, damage %-modifiers,
+/// and speed slows scale; character, defense, resist, leech, and
+/// retaliation fields never do.
+pub fn field_scales(field: &str) -> bool {
+    ORDER.iter().any(|e| e.field == field && e.scales)
+}
+
 /// One raw stat field of an item record. `text` carries textual payloads
 /// (the conversion in/out type names; the `Class` field value).
 #[derive(Debug, Clone, Copy)]

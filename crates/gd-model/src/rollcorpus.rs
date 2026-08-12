@@ -6,7 +6,10 @@
 //! base + affix + relic-bonus stats that carry a nonzero
 //! `lootRandomizerJitter` are enumerated against the data-derived roll range
 //! (`nominal * (1 ± jitter/100)`), and every triple is pinned by the M1 data
-//! fingerprint of the load it was collected under.
+//! fingerprint of the load it was collected under. Stats that scale with
+//! the item's offensive scale (`attributeScalePercent` + affix
+//! `lootRandomizerScale`) carry the scaled game-displayed bounds instead
+//! (see [`CorpusTriple::scale_pct`]).
 //!
 //! **Observation status (2026-08-11)**: the v4-layout saves the importer
 //! can read store only the per-item roll *seeds* (`seed`, `componentSeed`,
@@ -164,6 +167,13 @@ pub struct CorpusTriple {
     pub min: f32,
     pub max: f32,
     pub jitter_pct: f32,
+    /// The item's offensive scale percent: `attributeScalePercent` from the
+    /// base record plus `lootRandomizerScale` from the prefix and suffix
+    /// (the seed engine's resolution, see [`crate::rollengine::roll_item`]).
+    /// When nonzero and the stat is scale-eligible, `nominal`/`min`/`max`
+    /// carry the scaled game-displayed bounds (`apply_scale`); `jitter_pct`
+    /// stays the data jitter.
+    pub scale_pct: f32,
     /// The observed rolled value. Save imports attach `None` (saves store
     /// seeds, not values); a capture source (in-game tooltip dumps, a cracked
     /// value-carrying save format) attaches `Some`.
@@ -358,7 +368,8 @@ pub fn collect_corpus(input: CorpusInput<'_>) -> (Vec<CorpusTriple>, Vec<String>
                 item: &SaveItem,
                 record: &Item,
                 source: StatSource,
-                slot_roll: Option<&SlotRoll>| {
+                slot_roll: Option<&SlotRoll>,
+                scale_pct: f32| {
         if record.jitter == 0.0 {
             return;
         }
@@ -366,8 +377,18 @@ pub fn collect_corpus(input: CorpusInput<'_>) -> (Vec<CorpusTriple>, Vec<String>
             if value == 0.0 {
                 continue;
             }
-            let (min, max) = RollMode::Nominal.range(value, record.jitter);
             let stat = input.vocab.name(idx).to_string();
+            let (min, max) = RollMode::Nominal.range(value, record.jitter);
+            let (nominal, min, max) = if scale_pct > 0.0 && crate::rollengine::field_scales(&stat) {
+                let sp = f64::from(scale_pct);
+                (
+                    crate::rollengine::apply_scale(f64::from(value), sp) as f32,
+                    crate::rollengine::apply_scale(f64::from(min), sp) as f32,
+                    crate::rollengine::apply_scale(f64::from(max), sp) as f32,
+                )
+            } else {
+                (value, min, max)
+            };
             let predicted = slot_roll.and_then(|sr| {
                 // The engine's value for a field is the MERGED total over
                 // every contributing source; it only describes this
@@ -389,10 +410,11 @@ pub fn collect_corpus(input: CorpusInput<'_>) -> (Vec<CorpusTriple>, Vec<String>
                 source,
                 stat: stat.clone(),
                 family: StatFamily::classify(&stat),
-                nominal: value,
+                nominal,
                 min,
                 max,
                 jitter_pct: record.jitter,
+                scale_pct,
                 roll: None,
                 predicted,
                 data_fingerprint: input.data_fingerprint.clone(),
@@ -428,6 +450,31 @@ pub fn collect_corpus(input: CorpusInput<'_>) -> (Vec<CorpusTriple>, Vec<String>
             ));
         }
 
+        // The item's offensive scale: `attributeScalePercent` on the base
+        // record plus `lootRandomizerScale` on the prefix and suffix,
+        // mirroring the seed engine's resolution (rollengine::roll_item).
+        // Scale-eligible stats display scaled; everything else keeps the
+        // data bounds.
+        let scale_pct = {
+            let scale_field = |record: &Item, name: &str| {
+                record
+                    .stats
+                    .iter()
+                    .rev()
+                    .find(|&&(idx, _)| input.vocab.name(idx) == name)
+                    .map(|&(_, v)| v)
+                    .unwrap_or(0.0)
+            };
+            base.map(|r| scale_field(r, "attributeScalePercent"))
+                .unwrap_or(0.0)
+                + prefix
+                    .map(|r| scale_field(r, "lootRandomizerScale"))
+                    .unwrap_or(0.0)
+                + suffix
+                    .map(|r| scale_field(r, "lootRandomizerScale"))
+                    .unwrap_or(0.0)
+        };
+
         match base {
             Some(record) => emit(
                 &mut triples,
@@ -436,6 +483,7 @@ pub fn collect_corpus(input: CorpusInput<'_>) -> (Vec<CorpusTriple>, Vec<String>
                 record,
                 StatSource::BaseItem,
                 slot_roll.as_ref(),
+                scale_pct,
             ),
             None if !item.base_name.is_empty() => warnings.push(format!(
                 "{}: base item {} not in the item database",
@@ -451,6 +499,7 @@ pub fn collect_corpus(input: CorpusInput<'_>) -> (Vec<CorpusTriple>, Vec<String>
                 record,
                 StatSource::Prefix,
                 slot_roll.as_ref(),
+                scale_pct,
             ),
             None if !item.prefix_name.is_empty() => warnings.push(format!(
                 "{}: prefix {} not in the affix database",
@@ -466,6 +515,7 @@ pub fn collect_corpus(input: CorpusInput<'_>) -> (Vec<CorpusTriple>, Vec<String>
                 record,
                 StatSource::Suffix,
                 slot_roll.as_ref(),
+                scale_pct,
             ),
             None if !item.suffix_name.is_empty() => warnings.push(format!(
                 "{}: suffix {} not in the affix database",
@@ -484,6 +534,7 @@ pub fn collect_corpus(input: CorpusInput<'_>) -> (Vec<CorpusTriple>, Vec<String>
                 record,
                 StatSource::RelicBonus,
                 None,
+                scale_pct,
             ),
             None if !item.relic_bonus.is_empty() => warnings.push(format!(
                 "{}: relic bonus {} not in the affix database",
@@ -1008,6 +1059,7 @@ mod tests {
             (prefix_triple.min, prefix_triple.max)
         );
         assert_eq!(prefix_triple.jitter_pct, 20.0);
+        assert_eq!(prefix_triple.scale_pct, 0.0);
         assert_eq!(prefix_triple.seed, 0x1234);
         assert_eq!(prefix_triple.component_seed, 0x5678);
         assert_eq!(prefix_triple.augment_seed, 0x9abc);
@@ -1103,6 +1155,7 @@ mod tests {
                 min: 80.0,
                 max: 120.0,
                 jitter_pct: 20.0,
+                scale_pct: 0.0,
                 roll: Some(80.0 + 40.0 * (i % 100) as f32 / 99.0),
                 predicted: None,
                 data_fingerprint: "f".repeat(64),
@@ -1166,6 +1219,7 @@ mod tests {
             min: 5.0,
             max: 15.0,
             jitter_pct: 50.0,
+            scale_pct: 0.0,
             roll: Some(roll),
             predicted: None,
             data_fingerprint: "f".repeat(64),
@@ -1633,6 +1687,105 @@ mod tests {
             "every unpredicted triple is accounted for"
         );
     }
+    #[test]
+    fn collector_scales_scale_eligible_bounds_by_the_item_scale() {
+        let mut vocab = vocab();
+        let attr_scale = vocab.intern("attributeScalePercent");
+        let light = vocab.intern("offensiveLightningModifier");
+        let da = vocab.intern("characterDefensiveAbility");
+        let aether = vocab.intern("defensiveAether");
+
+        let base = base_item("records/items/gear/slot0.dbr", vec![(attr_scale, 40.0)]);
+        let items = ItemDb {
+            items: vec![base],
+            by_path: std::collections::HashMap::from([(
+                "records/items/gear/slot0.dbr".to_string(),
+                0,
+            )]),
+            prefixes: vec![affix(
+                "records/items/lootaffixes/prefix/test01.dbr",
+                12.0,
+                vec![(da, 40.0), (aether, 22.0)],
+            )],
+            suffixes: vec![affix(
+                "records/items/lootaffixes/suffix/test02.dbr",
+                12.0,
+                vec![(light, 46.0)],
+            )],
+            ..Default::default()
+        };
+        let save = SaveCharacter {
+            name: "T".to_string(),
+            equipment: vec![SaveEquipmentSlot {
+                used: true,
+                item: crate::save::SaveItem {
+                    base_name: "records/items/gear/slot0.dbr".to_string(),
+                    prefix_name: "records/items/lootaffixes/prefix/test01.dbr".to_string(),
+                    suffix_name: "records/items/lootaffixes/suffix/test02.dbr".to_string(),
+                    seed: 0x1234,
+                    ..Default::default()
+                },
+            }],
+            ..Default::default()
+        };
+        let (triples, warnings) = collect_corpus(CorpusInput {
+            save: &save,
+            save_label: "T /tmp/s.gdc".to_string(),
+            items: &items,
+            vocab: &vocab,
+            data_fingerprint: "f".repeat(64),
+            game_version: "test".to_string(),
+        });
+        assert!(warnings.is_empty(), "{warnings:?}");
+
+        // The scale-eligible damage modifier scales: 46 ± 12% = [40.48,
+        // 51.52], then x1.4 in float32 with truncation -> nominal 64,
+        // [56, 72] (the game-displayed bounds). The engine's predicted
+        // value is scaled the same way and lands inside.
+        let lightning = triples
+            .iter()
+            .find(|t| t.stat == "offensiveLightningModifier")
+            .unwrap();
+        assert_eq!(lightning.scale_pct, 40.0);
+        assert_eq!(lightning.jitter_pct, 12.0);
+        assert_eq!(lightning.nominal, 64.0);
+        assert_eq!(lightning.min, 56.0);
+        assert_eq!(lightning.max, 72.0);
+        let predicted = lightning.predicted.expect("lightning is rolled");
+        assert!(
+            (lightning.min..=lightning.max).contains(&predicted),
+            "predicted {predicted} in scaled range [{}, {}]",
+            lightning.min,
+            lightning.max
+        );
+        let pos = (predicted - lightning.min) / (lightning.max - lightning.min);
+        assert!((0.0..=1.0).contains(&pos), "predicted position {pos}");
+
+        // Character and defense fields never scale: same item scale, but
+        // the bounds stay the data jitter range.
+        let da_t = triples
+            .iter()
+            .find(|t| t.stat == "characterDefensiveAbility")
+            .unwrap();
+        let aether_t = triples
+            .iter()
+            .find(|t| t.stat == "defensiveAether")
+            .unwrap();
+        for t in [da_t, aether_t] {
+            assert_eq!(t.scale_pct, 40.0);
+            assert!(
+                (t.min - t.nominal * 0.88).abs() < 1e-3 && (t.max - t.nominal * 1.12).abs() < 1e-3,
+                "unscaled range for {}: {:?}",
+                t.stat,
+                (t.min, t.max)
+            );
+            assert!(
+                (t.min..=t.max).contains(&t.predicted.expect("rolled field")),
+                "predicted inside the unscaled range"
+            );
+        }
+    }
+
     #[test]
     fn negative_nominal_range_orders_and_position_uses_sorted_endpoints() {
         let mut vocab = vocab();

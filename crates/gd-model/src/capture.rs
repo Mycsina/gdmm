@@ -603,6 +603,7 @@ mod tests {
             min,
             max,
             jitter_pct: 20.0,
+            scale_pct: 0.0,
             roll: None,
             predicted: None,
             data_fingerprint: "f".repeat(64),
