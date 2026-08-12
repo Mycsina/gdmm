@@ -5,6 +5,39 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-12 — M22: ledger provenance fix (allocated modifiers fold at their full-build level)
+
+Fix for the pinned M21f finding 1 (seed 20260811):
+`gd_evaluator::ledger::fold_sources` folded each skill in isolation, so an
+allocated modifier (e.g. blastshield2 of the blastshield1 toggle) folded at
+level 0 inside its parent's source instead of its full-build level — the
+documented provenance contract ("the per-source values sum exactly to the
+full-build fold") was violated on every build with an allocated modifier
+chain. `fold_sources` now mirrors the full-build modifier allocations of
+permanent sheet skills into the isolated fold (the same level resolution
+`fold_skills_scoped` uses in the main fold path: points + gear bonus, capped
+at the modifier's ultimate), so the modifier folds at its full-build level
+inside its parent's source.
+
+On the pinned build, `characterDefensiveAbility` folded to 1651 but the
+per-source sum was 1551 (deficit 100 = blastshield2's DA at its full-build
+level 6, 120, minus its level-0 fold, 20); the per-source sum now equals the
+full fold exactly (1651). The pinned xfail test is un-ignored as the
+regression pin, a synthetic unit test pins the modifier-level fold directly
+(`ledger::tests::fold_sources_folds_allocated_modifiers_at_their_full_level`),
+and the M21f corpus gates on the allocated-modifier precondition are lifted:
+invariant 8's provenance-sum arm and the explain-ablations provenance sums
+now run on every corpus build (2506-build extended run clean, previously the
+gate skipped 2435 builds of that scale).
+
+This is a **provenance/attribution semantic change only**: `fold_sources` and
+`stat_provenance` feed `why`/`explain` and mutation attribution, not the
+optimizer objective (`fold_build_base` and the DPS pipeline are untouched, so
+scores, ranking, and feasible sets are bit-identical). The bench suite
+re-verified the optima table unchanged: 15/15 `gd-search` bench tests pass
+against `fixtures/bench/optima.json` (fingerprint `gdmm-m21-block-recovery-source-leech-v1`
+kept — no regeneration needed).
+
 ## 2026-08-12 — M21b+M21d: study CLI wiring + predeclared instance files (measurement surface only)
 
 The M21b convergence-study contracts (budgets, checkpoints, lineage

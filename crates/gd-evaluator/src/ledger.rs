@@ -79,11 +79,12 @@ fn active_exclusive<'a>(ev: &Evaluator, build: &'a Build) -> Option<&'a str> {
 /// Fold every build input in isolation and return its exact contribution.
 ///
 /// Every source is folded alone (character base, each gear piece, each set
-/// tier, each allocated skill at its full-build effective level, each mastery
-/// bar, each devotion star) so the per-source values sum exactly to the
-/// full-build fold — the folds are additive and the only cross-source
-/// interactions (exclusive selection, gear-driven effective levels, set
-/// tiers) are reproduced per source.
+/// tier, each allocated skill at its full-build effective level, with the
+/// skill's allocated modifiers folded at their full-build level inside its
+/// fold, each mastery bar, each devotion star) so the per-source values sum
+/// exactly to the full-build fold — the folds are additive and the only
+/// cross-source interactions (exclusive selection, gear-driven effective
+/// levels, set tiers, modifier allocations) are reproduced per source.
 pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<SourceFold> {
     fn push(out: &mut Vec<SourceFold>, sink: &mut [f32], name: String) {
         let stats: Vec<(u16, f32)> = sink
@@ -237,6 +238,21 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
             ..Default::default()
         };
         b.skills.points.insert(path.clone(), *pts);
+        // An allocated modifier of a permanent sheet skill folds inside its
+        // parent's fold at the points present in the build
+        // `fold_skills_scoped` receives; mirror the full-build allocations
+        // so the modifier folds at its full-build level (folding the parent
+        // alone would fold the modifier at level 0 and under-report every
+        // stat the modifier grants by its level delta).
+        if let Some(skill) = ev.find_skill(path)
+            && Evaluator::is_permanent_sheet_skill(skill)
+        {
+            for mod_path in &skill.modifiers {
+                if let Some(&mod_pts) = build.skills.points.get(mod_path) {
+                    b.skills.points.insert(mod_path.clone(), mod_pts);
+                }
+            }
+        }
         ev.fold_skills_scoped(&mut sink, &b);
         let gear_bonus = ev.gear_skill_bonus(build, path);
         let name = format!(
@@ -2392,6 +2408,88 @@ mod tests {
         let empty = stat_provenance(&ev, &b, &cfg, "characterLifeRegen");
         assert!(empty.sources.is_empty());
         assert!(render_stat_provenance(&empty).contains("no contributing source"));
+    }
+
+    /// M21f pin: an allocated modifier of a permanent sheet skill folds at
+    /// its full-build level inside its parent's source, so the per-source
+    /// sum reconciles with the full fold (the level-0 bug under-reported by
+    /// the modifier's level delta).
+    #[test]
+    fn fold_sources_folds_allocated_modifiers_at_their_full_level() {
+        let mut vocab = StatVocab::new();
+        let da = vocab.intern("characterDefensiveAbility");
+        let parent_path = "records/skills/parent.dbr";
+        let mod_path = "records/skills/mod.dbr";
+        let mut parent = make_skill(parent_path, vec![vec![]]);
+        parent.type_name = "Skill_BuffSelfToggled".to_string();
+        parent.modifiers = vec![mod_path.to_string()];
+        let mut modifier = make_skill(
+            mod_path,
+            vec![vec![(da, 10.0)], vec![(da, 30.0)], vec![(da, 60.0)]],
+        );
+        modifier.type_name = "Skill_Modifier".to_string();
+        let trees = vec![
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![parent, modifier],
+            },
+            ClassTree {
+                id: 1,
+                name: "Second".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let items = ItemDb {
+            items: Vec::new(),
+            by_path: std::collections::HashMap::new(),
+            augments: Vec::new(),
+            components: Vec::new(),
+            prefixes: Vec::new(),
+            suffixes: Vec::new(),
+            relic_bonuses: Vec::new(),
+            relic_bonus_tables: std::collections::HashMap::new(),
+            ascended_tables: std::collections::HashMap::new(),
+            by_slot: std::array::from_fn(|_| Vec::new()),
+            sets: std::collections::HashMap::new(),
+            augment_by_path: std::collections::HashMap::new(),
+            component_by_path: std::collections::HashMap::new(),
+            affix_by_path: std::collections::HashMap::new(),
+        };
+        let ev = evaluator(&trees, &vocab, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Default::default()
+        };
+        build.skills.points.insert(parent_path.to_string(), 1);
+        build.skills.points.insert(mod_path.to_string(), 3);
+        let cfg = CharConfig::default();
+        let (base, _) = crate::build::fold_build_base(&ev, &build, &cfg);
+        let full_da = base[da as usize];
+        let sources = fold_sources(&ev, &build, &cfg);
+        let parent_fold = sources
+            .iter()
+            .find(|f| f.name.contains(parent_path))
+            .expect("parent source");
+        let parent_da: f32 = parent_fold
+            .stats
+            .iter()
+            .filter(|(i, _)| *i == da)
+            .map(|(_, v)| v)
+            .sum();
+        assert_eq!(parent_da, 60.0, "the modifier must fold at its full level");
+        let sum: f32 = sources
+            .iter()
+            .flat_map(|f| f.stats.iter().copied())
+            .filter(|(i, _)| *i == da)
+            .map(|(_, v)| v)
+            .sum();
+        assert_eq!(
+            sum, full_da,
+            "the per-source sum must reconcile with the full fold"
+        );
     }
 
     /// M12 ledger cache: identical (build, skill, target) requests hit; a
