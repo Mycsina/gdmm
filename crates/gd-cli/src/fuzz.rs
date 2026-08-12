@@ -892,12 +892,10 @@ pub fn check_equip_order(
 }
 
 /// Whether the build allocates points in any skill that is a modifier of an
-/// allocated sheet skill — the declared precondition under which
-/// `ledger::fold_sources`' per-source sum does NOT reconcile with the full
-/// fold (M21f finding, pinned by `fuzz_pinned_ledger_provenance_modifier_level`:
-/// `fold_sources` folds each skill in isolation, so an allocated modifier
-/// folds at level 0 inside its parent's source instead of its full-build
-/// level).
+/// allocated sheet skill (the class of build that exhibited the M21f
+/// `ledger::fold_sources` modifier-level provenance defect, pinned by
+/// `fuzz_pinned_ledger_provenance_modifier_level` and fixed by mirroring the
+/// full-build modifier allocations of permanent sheet skills).
 pub fn has_allocated_modifier(ctx: &FuzzCtx, build: &Build) -> bool {
     for tree in &ctx.model.trees {
         for skill in &tree.skills {
@@ -919,10 +917,9 @@ pub fn has_allocated_modifier(ctx: &FuzzCtx, build: &Build) -> bool {
 
 /// Invariant 8: removing a source removes exactly its provenance
 /// contribution. The per-source folds sum to the full fold (the M12
-/// provenance contract, checked under the documented no-allocated-modifier
-/// precondition — see [`has_allocated_modifier`]); removing an
-/// isolation-folded source with no interaction flags subtracts exactly its
-/// own fold.
+/// provenance contract; allocated modifiers fold at their full-build level
+/// since the M21f fix); removing an isolation-folded source with no
+/// interaction flags subtracts exactly its own fold.
 pub fn check_source_removal(
     ctx: &FuzzCtx,
     seed: u64,
@@ -934,26 +931,23 @@ pub fn check_source_removal(
         return None;
     }
     let full = gd_evaluator::build::fold_build_base(&ctx.ev, build, cfg).0;
-    // The sum check: per stat, the sources sum to the full fold. Declared
-    // precondition: no allocated modifier (the M21f provenance finding).
-    if !has_allocated_modifier(ctx, build) {
-        let mut sum = vec![0.0f32; ctx.model.vocab.len()];
-        for fold in &sources {
-            for &(i, v) in &fold.stats {
-                sum[i as usize] += v;
-            }
+    // The sum check: per stat, the sources sum to the full fold.
+    let mut sum = vec![0.0f32; ctx.model.vocab.len()];
+    for fold in &sources {
+        for &(i, v) in &fold.stats {
+            sum[i as usize] += v;
         }
-        for (i, (a, b)) in sum.iter().zip(full.iter()).enumerate() {
-            if !close(*a, *b) {
-                return Some(CheckFail::new(
-                    "source-removal",
-                    seed,
-                    format!(
-                        "provenance sum mismatch at {}: {a} vs {b}",
-                        ctx.model.vocab.name(i as u16)
-                    ),
-                ));
-            }
+    }
+    for (i, (a, b)) in sum.iter().zip(full.iter()).enumerate() {
+        if !close(*a, *b) {
+            return Some(CheckFail::new(
+                "source-removal",
+                seed,
+                format!(
+                    "provenance sum mismatch at {}: {a} vs {b}",
+                    ctx.model.vocab.name(i as u16)
+                ),
+            ));
         }
     }
     // The removal check: an isolation-folded source (component or augment)
@@ -1072,28 +1066,26 @@ pub fn check_explain_ablations(
             format!("honesty violation: {v}"),
         ));
     }
-    // Provenance sums against the full fold for a few sheet stats (gated on
-    // the no-allocated-modifier precondition — the M21f finding).
-    if !has_allocated_modifier(ctx, build) {
-        let full_base = gd_evaluator::build::fold_build_base(&ctx.ev, build, cfg).0;
-        for stat in [
-            "characterLife",
-            "characterDefensiveAbility",
-            "characterOffensiveAbility",
-        ] {
-            let provenance = gd_evaluator::ledger::stat_provenance(&ctx.ev, build, cfg, stat);
-            if let Some(idx) = ctx.model.vocab.get(stat) {
-                let folded = full_base[idx as usize];
-                if !close(provenance.total, folded) {
-                    return Some(CheckFail::new(
-                        "explain-ablations",
-                        seed,
-                        format!(
-                            "provenance of {stat}: {} vs folded {folded}",
-                            provenance.total
-                        ),
-                    ));
-                }
+    // Provenance sums against the full fold for a few sheet stats (allocated
+    // modifiers fold at their full-build level since the M21f fix).
+    let full_base = gd_evaluator::build::fold_build_base(&ctx.ev, build, cfg).0;
+    for stat in [
+        "characterLife",
+        "characterDefensiveAbility",
+        "characterOffensiveAbility",
+    ] {
+        let provenance = gd_evaluator::ledger::stat_provenance(&ctx.ev, build, cfg, stat);
+        if let Some(idx) = ctx.model.vocab.get(stat) {
+            let folded = full_base[idx as usize];
+            if !close(provenance.total, folded) {
+                return Some(CheckFail::new(
+                    "explain-ablations",
+                    seed,
+                    format!(
+                        "provenance of {stat}: {} vs folded {folded}",
+                        provenance.total
+                    ),
+                ));
             }
         }
     }
@@ -2016,23 +2008,21 @@ mod tests {
         }
     }
 
-    /// PINNED M21f FINDING (xfail; run explicitly to verify the pinned state):
-    /// `gd_evaluator::ledger::fold_sources` folds each skill in isolation, so
-    /// an allocated modifier (e.g. blastshield2 of the blastshield1 toggle)
-    /// folds at level 0 inside its parent's source instead of its full-build
-    /// level. The documented provenance contract ("the per-source values sum
-    /// exactly to the full-build fold") is therefore violated on builds with
-    /// allocated modifiers — the M12 provenance sum does not reconcile with
-    /// the full fold, and the removal-delta of such a source is not its
-    /// isolated fold. Seed 20260811 (spec below, data fingerprint
-    /// d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d):
-    /// characterDefensiveAbility folds to 1694 but the per-source sum is
-    /// 1574 (deficit 120 = blastshield2's DA at its full-build level minus
-    /// its level-0 fold inside the parent's source). NOT fixed in this
-    /// milestone (measurement mandate); the corpus gates the provenance-sum
-    /// checks on the no-allocated-modifier precondition and counts skips.
+    /// PINNED M21f FINDING (regression pin): `gd_evaluator::ledger::fold_sources`
+    /// used to fold each skill in isolation, so an allocated modifier (e.g.
+    /// blastshield2 of the blastshield1 toggle) folded at level 0 inside its
+    /// parent's source instead of its full-build level. The documented
+    /// provenance contract ("the per-source values sum exactly to the
+    /// full-build fold") was therefore violated on builds with allocated
+    /// modifiers — the M12 provenance sum did not reconcile with the full
+    /// fold, and the removal-delta of such a source was not its isolated
+    /// fold. Seed 20260811 (spec below): characterDefensiveAbility folded to
+    /// 1651 but the per-source sum was 1551 (deficit 100 = blastshield2's DA
+    /// at its full-build level 6 (120) minus its level-0 fold (20) inside
+    /// the parent's source). FIXED in M22 (fold_sources mirrors the
+    /// full-build modifier allocations of permanent sheet skills); this test
+    /// pins the reconciliation.
     #[test]
-    #[ignore = "pinned M21f finding: ledger::fold_sources modifier-level provenance defect (orchestrator fix pending)"]
     fn fuzz_pinned_ledger_provenance_modifier_level() {
         let Some(model) = model() else {
             return;
@@ -2068,8 +2058,8 @@ mod tests {
             .sum();
         let full_da = full[da as usize];
         assert!(
-            (full_da - sum).abs() > 1.0,
-            "pinned defect no longer reproduces (DA full {full_da} vs sum {sum}); update the pin"
+            (full_da - sum).abs() <= 1.0,
+            "pinned defect regressed (DA full {full_da} vs per-source sum {sum}); the per-source folds must reconcile"
         );
     }
 
@@ -2094,10 +2084,6 @@ mod tests {
         let mut reproducers: Vec<String> = Vec::new();
         let ceiling = failure_ceiling();
         let mut counts: Vec<(String, usize)> = Vec::new();
-        // Builds carrying an allocated modifier skip the provenance-sum arm
-        // of invariant 8 (the declared precondition of the M21f finding);
-        // the removal arm still runs.
-        let mut provenance_skips = 0usize;
 
         // Cheap per-case invariants (1+e, 2, 3, 4, 8): full corpus.
         for (i, &seed) in seeds.iter().enumerate() {
@@ -2123,13 +2109,11 @@ mod tests {
                 failures.push(f.clone());
                 reproducers.push(render_reproducer(model, &f, &build, &target, &[]));
             }
-            if i % 2 == 0 {
-                if has_allocated_modifier(&ctx, &build) {
-                    provenance_skips += 1;
-                } else if let Some(f) = check_source_removal(&ctx, seed, &build, &cfg) {
-                    failures.push(f.clone());
-                    reproducers.push(render_reproducer(model, &f, &build, &target, &[]));
-                }
+            if i % 2 == 0
+                && let Some(f) = check_source_removal(&ctx, seed, &build, &cfg)
+            {
+                failures.push(f.clone());
+                reproducers.push(render_reproducer(model, &f, &build, &target, &[]));
             }
             if failures.len() >= ceiling {
                 break;
@@ -2246,7 +2230,7 @@ mod tests {
         counts.push(("search-output-validates".to_string(), search_iters));
 
         eprintln!(
-            "fuzz iterations: {} (provenance-sum checks skipped on allocated-modifier builds: {provenance_skips})",
+            "fuzz iterations: {}",
             counts
                 .iter()
                 .map(|(n, c)| format!("{n}={c}"))
