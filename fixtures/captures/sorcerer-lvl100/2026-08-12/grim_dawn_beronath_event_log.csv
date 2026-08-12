@@ -1,0 +1,96 @@
+type,hp_from,hp_to,delta,abs,net,label,confidence,note
+incoming_damage,12119,10530,-1589,1589,0,beronath_hit_cluster_A,medium,"first major contact; debuff icons appear"
+healing,10530,10879,349,0,349,high_recovery_tick_B,high,
+healing,10879,11228,349,0,349,high_recovery_tick_B,high,"second consecutive +349/0.25 s tick"
+healing,11228,12119,891,0,891,mixed_or_capped_recovery,medium,"+891 visible, capped at max HP"
+incoming_damage,12119,12102,-17,17,0,chip_or_dot,medium,
+incoming_damage,12102,9511,-2591,2591,0,beronath_hit_cluster_B,medium,"close combat / hostile effect overlap"
+healing,9511,9604,93,0,93,base_recovery_tick_A,high,
+healing,9604,9698,94,0,94,base_recovery_tick_A,high,
+healing,9698,10471,773,0,773,recovery_pulse_A,high,"+773 burst; plausibly attack-linked sustain, but exact source unproven"
+healing,10471,10564,93,0,93,base_recovery_tick_A,high,
+healing,10564,10657,93,0,93,base_recovery_tick_A,high,
+healing,10657,10750,93,0,93,base_recovery_tick_A,high,
+healing,10750,11825,1075,0,1075,mixed_recovery_pulse,medium,"+1075 in 0.25 s; likely more than one recovery contribution"
+incoming_damage_lethal,11825,0,-11825,11825,0,beronath_red_pink_burst,high,"large red/pink jagged lightning/starburst at player; at least 11825 damage lands inside the 0.25 s sampling interval"
+incoming_damage,12102,10760,-1342,1342,0,hazard_overlap_cluster_A,medium,"near boss / red-black ground effects"
+incoming_damage,10760,9913,-847,847,0,hazard_overlap_cluster_A,medium,
+healing,9913,10692,779,0,779,recovery_pulse_A,high,
+healing,10692,10785,93,0,93,base_recovery_tick_A,high,
+healing,10785,10872,87,0,87,base_recovery_tick_A,high,
+healing,10872,10965,93,0,93,base_recovery_tick_A,high,
+healing,10965,11738,773,0,773,recovery_pulse_A,high,
+healing,11738,11831,93,0,93,base_recovery_tick_A,high,
+healing,11831,11924,93,0,93,base_recovery_tick_A,high,
+healing,11924,12017,93,0,93,base_recovery_tick_A,high,
+healing,12017,12102,85,0,85,base_recovery_tick_A_capped,high,"+85 visible to cap"
+incoming_damage,12102,10325,-1777,1777,0,hazard_overlap_cluster_A,medium,"red-black/pink hostile effects"
+healing,10325,10418,93,0,93,base_recovery_tick_A,high,
+incoming_damage,10418,9266,-1152,1152,0,hazard_overlap_cluster_A,medium,
+healing,9266,9352,86,0,86,base_recovery_tick_A,high,
+healing,9352,9452,100,0,100,base_recovery_tick_A,high,
+healing,9452,9539,87,0,87,base_recovery_tick_A,high,
+healing,9539,10318,779,0,779,recovery_pulse_A,high,
+healing,10318,10411,93,0,93,base_recovery_tick_A,high,
+healing,10411,10504,93,0,93,base_recovery_tick_A,high,
+healing,10504,10597,93,0,93,base_recovery_tick_A,high,
+healing,10597,10690,93,0,93,base_recovery_tick_A,high,
+healing,10690,11457,767,0,767,recovery_pulse_A,high,
+healing,11457,11550,93,0,93,base_recovery_tick_A,high,
+healing,11550,11650,100,0,100,base_recovery_tick_A,high,
+healing,11650,11737,87,0,87,base_recovery_tick_A,high,
+healing,11737,12102,365,0,365,mixed_or_capped_recovery,medium,"+365 visible to cap"
+incoming_damage,12102,10962,-1140,1140,0,close_range_or_blue_hazard_B,medium,"under/near boss with electrical/ground effect overlap"
+healing,10962,11056,94,0,94,base_recovery_tick_A,high,
+healing,11056,11149,93,0,93,base_recovery_tick_A,high,
+healing,11149,11242,93,0,93,base_recovery_tick_A,high,
+healing,11242,12009,767,0,767,recovery_pulse_A,high,
+healing,12009,12102,93,0,93,base_recovery_tick_A,high,"+93 to cap"
+incoming_damage,12102,11276,-826,826,0,close_range_or_ground_overlap_B,medium,"boss overlap / orange-gold ring visible"
+healing,11276,12049,773,0,773,recovery_pulse_A,high,
+incoming_damage,12102,11170,-932,932,0,close_range_ground_cluster_C,medium,"boss at close range; black floor field / fire strip / electrical effects"
+healing,11170,11943,773,0,773,recovery_pulse_A,high,
+healing,11943,12036,93,0,93,base_recovery_tick_A,high,
+healing,12036,12102,66,0,66,base_recovery_tick_A_capped,high,"+66 visible to cap"
+incoming_damage,12102,10195,-1907,1907,0,close_range_ground_cluster_C,medium,
+healing,10195,10968,773,0,773,recovery_pulse_A,high,
+healing,10968,11061,93,0,93,base_recovery_tick_A,high,
+healing,11061,11154,93,0,93,base_recovery_tick_A,high,
+incoming_damage,11154,9347,-1807,1807,0,close_range_ground_cluster_C,medium,
+healing,9347,10108,761,0,761,recovery_pulse_A,high,
+healing,10108,10207,99,0,99,base_recovery_tick_A,high,
+incoming_damage,10207,10200,-7,7,0,dot_overlap_small,low,"-7 net; damage and healing may overlap"
+healing,10200,10393,193,0,193,mixed_recovery,medium,
+healing,10393,11160,767,0,767,recovery_pulse_A,high,
+healing,11160,11260,100,0,100,base_recovery_tick_A,high,
+healing,11260,11346,86,0,86,base_recovery_tick_A,high,
+healing,11346,11446,100,0,100,base_recovery_tick_A,high,
+healing,11446,12102,656,0,656,mixed_or_capped_recovery,medium,"+656 visible to cap"
+incoming_damage,12119,8751,-3368,3368,0,burst_cluster_D,medium,"red-black ground/ranged hostile effects; one of the largest nonlethal losses"
+healing,8751,8803,52,0,52,mixed_small_recovery,medium,
+healing,8803,9152,349,0,349,high_recovery_tick_B,high,
+healing,9152,9501,349,0,349,high_recovery_tick_B,high,
+incoming_damage,9501,6825,-2676,2676,0,burst_cluster_D,medium,
+healing,6825,7408,583,0,583,mixed_recovery,medium,
+healing_tonic_or_potion,7408,12119,4711,0,4711,health_tonic_activation,high,"potion/tonic quickbar state visibly changes; true healing can be larger because it is capped; Fangs of Asterkarn can alter potion behavior"
+incoming_damage,12119,10571,-1548,1548,0,boss_reentry_burst_E,medium,"boss re-enters close range"
+healing,10571,12114,1543,0,1543,large_recovery_pulse_or_mixed,medium,"+1543; source not isolated"
+incoming_damage,12119,10311,-1808,1808,0,red_pink_bolt_ground_cluster_F,medium,"multiple pink/red bolts and red orb/ground hazards"
+healing,10311,11340,1029,0,1029,large_recovery_mixed,medium,
+healing,11340,11713,373,0,373,high_recovery_tick_B_or_mixed,medium,
+healing,11713,12038,325,0,325,high_recovery_tick_B_or_mixed,medium,
+healing,12038,12119,81,0,81,capped_recovery,high,"+81 visible to cap"
+incoming_damage,12119,10970,-1149,1149,0,red_pink_bolt_ground_cluster_F,medium,
+healing,10970,11342,372,0,372,high_recovery_tick_B_or_mixed,medium,
+healing,11342,11691,349,0,349,high_recovery_tick_B,high,
+incoming_damage,11691,11086,-605,605,0,damage_overlapping_active_heal,medium,"-605 net despite active recovery; true incoming damage exceeds 605"
+healing,11086,12092,1006,0,1006,large_recovery_mixed,medium,
+boss_killed,,,,,,beronath_death,high,"Enemy Boss Killed banner / XP award; boss HP reaches zero around this point"
+incoming_damage_post_kill,12119,8725,-3394,3394,0,lingering_enemy_hazard,high,"red-black hazard persists after kill banner"
+incoming_damage_post_kill,8725,8139,-586,586,0,lingering_enemy_hazard,high,
+healing,8139,9168,1029,0,1029,large_recovery_mixed,medium,
+healing,9168,9517,349,0,349,high_recovery_tick_B,high,
+healing,9517,9843,326,0,326,high_recovery_tick_B_or_mixed,medium,
+healing,9843,10192,349,0,349,high_recovery_tick_B,high,
+healing,10192,10952,760,0,760,recovery_pulse_A,high,
+healing,10952,12119,1167,0,1167,mixed_or_capped_recovery,medium,"+1167 visible to cap"
