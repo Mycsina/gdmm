@@ -1,6 +1,13 @@
 //! End-to-end tests for the M21a capture tooling: `gdmm compare-capture`,
 //! `gdmm capture-rolls`, and `gdmm mechanics-matrix`. Skipped (with a note)
 //! when the game is not installed.
+//!
+//! Update robustness (build-pin): the manifests pin the data fingerprint and
+//! game version of the build the capture was taken against. A fingerprint
+//! mismatch fails with the actionable `gdmm fixtures repin` message (the
+//! build registry `fixtures/registry.json` governs every live-data fixture);
+//! re-pinning the manifests is part of the deliberate `gdmm fixtures repin`
+//! flow, whose diff is reviewed and committed.
 
 use std::path::PathBuf;
 use std::process::Command;

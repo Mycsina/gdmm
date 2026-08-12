@@ -221,8 +221,10 @@ dependencies = [
 name = "gd-data"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "lz4_flex",
  "serde",
+ "serde_json",
  "sha2",
 ]
 

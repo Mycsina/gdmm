@@ -387,8 +387,8 @@ mod tests {
     fn steam_buildid_reads_publicbuildid_preferring_it() {
         let manifest = "\"AppState\"\n{\n\t\"appid\"\t\t\"219990\"\n\t\"buildid\"\t\t\"123\"\n\t\"publicbuildid\"\t\t\"456\"\n}";
         assert_eq!(steam_buildid(manifest).as_deref(), Some("456"));
-        let minimal = "\"buildid\"\t\t\"24512838\"";
-        assert_eq!(steam_buildid(minimal).as_deref(), Some("24512838"));
+        let minimal = "\"buildid\"\t\t\"24619876\"";
+        assert_eq!(steam_buildid(minimal).as_deref(), Some("24619876"));
         assert_eq!(steam_buildid("no build here"), None);
     }
 

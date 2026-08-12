@@ -5,6 +5,47 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-12 — M21-g: pet extraction on 24619876 + build-pinned live-data fixtures
+
+The installed game updated from steam-build-24512838 (data fingerprint
+`1e81a1e4…`, records 82222) to steam-build-24619876 (fingerprint `d53bac85…`,
+records 82297). Two changes land with it.
+
+**1. Pet extraction fix (evaluator-relevant, evaluation semantics of pet
+builds on the new data).** The update converted the player summons
+(Briarthorn, Raven, Manticore, totems) from `Skill_SpawnPet` to
+`Skill_TargetedSpawnPet` (the summon records' `Class` field changed; the
+per-level `spawnObjects` pet records and every linked pet skill record are
+byte-identical to the old build, verified against the old build's store
+cache). `pet_spawn_chain` only accepted `Skill_SpawnPet`, so the converted
+summons lost their pet contribution entirely (pet_dps 0.0 — a model gap, not
+a value). The extractor now accepts both spawn types; all Pet-type targeted
+spawns have link-identical per-level records in the current data, so the
+level-1 canonical chain resolves exactly as before. The pet fixture's locked
+pet_dps stays 1862.6 — the pet data itself did not change, only the record
+type that gates its extraction.
+
+**2. Build-pinned live-data fixtures (update robustness).** Every locked
+live-data row (archetype regression rows, ARZ census counts, capture-manifest
+fingerprint/version pins) is now governed by a machine-readable build registry
+(`fixtures/registry.json`, build id → data fingerprint + census). A live-data
+test against an unpinned build fails with the actionable
+`gdmm fixtures repin` message instead of an assertion diff, and re-pinning is
+deliberate: `gdmm fixtures repin --plan` writes the old-pinned vs new-value
+diff to `fixtures/repin-diff.md`, `--yes` applies it, and the commit of the
+diff is the human review step. Rows marked
+`"status": "unresolved-on-<build>"` are a known model gap, not a value: the
+harness reports them distinctly and the re-pin refuses them loudly.
+Archetype fixtures keep their per-build locked rows in `expected_by_build`.
+
+**Re-pin diff (24512838 → 24619876).** Census: root 34117/82700 →
+34171/82816 records/strings, gdx1 18449/57206 → 18453/57248, gdx2 unchanged
+16454/56690, gdx3 24283/70543 → 24307/70589; total records 82222 → 82297.
+Capture manifests re-pinned to `d53bac85…` / steam-build-24619876. All ten
+archetype rows re-evaluated and unchanged (pet 1862.6 included). The
+optimizer's feasible set, ranking, and search coverage are unchanged on the
+new data for every fixture the suite evaluates.
+
 ## 2026-08-11 — M21f: differential mutation harness + build-level fuzz corpus
 
 Two measurement surfaces, no optimizer semantics changed.

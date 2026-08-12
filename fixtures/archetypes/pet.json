@@ -57,6 +57,20 @@
    "dps": 1862.6
   }
  },
+ "expected_by_build": {
+  "steam-build-24619876": {
+   "thorned-horror": {
+    "per_hit": 0.0,
+    "rate": 0.056,
+    "dot_dps": 0.0,
+    "pet_dps": 1862.6,
+    "retal_dps": 0.0,
+    "dps": 1862.6
+   }
+  }
+ },
+ "pinned_build": "steam-build-24619876",
+ "pinned_fingerprint": "d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d",
  "reference": {
   "basis": "official combat guide: pet-scaling pets benefit only from pet bonuses; player stats never apply. The pet's attack (slash) and innate growth are level-indexed by the summon level; the Cultist ring's pet bonus (+32% pet total damage) is the only % damage that reaches the pet. Player-side stats of the same ring never enter the pet base.",
   "awaiting_capture": "in-game pet tooltip (Thorned Horror per-hit at summon level 16)"

@@ -1,8 +1,8 @@
 {
   "schema": "gdmm-capture-set-v1",
   "character": "sorcerer-lvl100",
-  "game_fingerprint": "1e81a1e4ec18809dde00e90a06ba7b1852f9da34e60fac2b3615af60dfc4aaf1",
-  "game_version": "steam-build-24512838",
+  "game_fingerprint": "d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d",
+  "game_version": "steam-build-24619876",
   "difficulty": "ascendant",
   "level": 100,
   "main_skill": "records/skills/playerclass02/grenado1.dbr",

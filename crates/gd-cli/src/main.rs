@@ -108,6 +108,19 @@ enum Command {
         #[arg(long)]
         fixtures: Option<PathBuf>,
     },
+    /// The live-data fixture maintenance commands (update robustness).
+    ///
+    /// `gdmm fixtures repin` regenerates EVERY locked live-data row against
+    /// the installed game build — the archetype regression rows, the census
+    /// counts, and the capture-manifest fingerprint/version pins — writes
+    /// the old-pinned vs new-value diff to fixtures/repin-diff.md, and (with
+    /// `--yes`) applies the changes. The commit of the diff is the human
+    /// review step. Rows marked unresolved in the fixtures are refused and
+    /// abort the run.
+    Fixtures {
+        #[command(subcommand)]
+        cmd: FixturesCommand,
+    },
     /// Collect the M20 roll corpus: every jittered stat on every equipped
     /// item of the given saves, each pinned by the M1 data fingerprint and
     /// carrying its data-defined roll range, plus the held-out distribution
@@ -648,6 +661,29 @@ enum Command {
     },
 }
 
+#[derive(Subcommand)]
+enum FixturesCommand {
+    /// Regenerate every locked live-data fixture against the installed game
+    /// build: the archetype regression rows, the census counts, and the
+    /// capture-manifest fingerprint/version pins. Writes the old-pinned vs
+    /// new-value diff to fixtures/repin-diff.md, then applies the changes
+    /// with `--yes` (or an interactive confirm). Rows marked unresolved in
+    /// the fixtures abort the run loudly. The commit of the diff is the
+    /// human review step.
+    Repin {
+        /// Apply the re-pin after writing the diff (non-interactive).
+        #[arg(long)]
+        yes: bool,
+        /// Only write fixtures/repin-diff.md; change nothing.
+        #[arg(long)]
+        plan: bool,
+        /// Re-pin even when the installed build is already pinned (repairs
+        /// fixtures that drifted from the registry).
+        #[arg(long)]
+        force: bool,
+    },
+}
+
 /// Build a rotation configuration from the CLI flags plus the spec's
 /// optional `"rotation"` block (the block is the base, flags override).
 /// Returns `None` when rotation mode is disabled.
@@ -818,6 +854,641 @@ fn warn_unknown_fields(store: &gd_model::store::Store) {
             warned - 100
         );
     }
+}
+
+/// The `gdmm fixtures repin` implementation: regenerate every locked
+/// live-data fixture against the installed game build and apply the changes
+/// only after a reviewed diff.
+///
+/// Flow (deliberate and reviewable by construction):
+/// 1. The installed build's provenance is loaded and must NOT already be
+///    pinned in the build registry (a pinned build is a no-op).
+/// 2. Every locked value is regenerated: the archetype regression rows
+///    (re-evaluated against the installed data), the ARZ census counts, and
+///    the capture manifests' fingerprint/version pins.
+/// 3. Rows marked `"status": "unresolved-on-<build>"` in the fixtures are a
+///    known model gap, not a value: the run REFUSES them loudly and touches
+///    nothing.
+/// 4. The old-pinned vs new-value diff is written to
+///    `fixtures/repin-diff.md` (committed by the human as the review step).
+///    `--plan` stops here; `--yes` (or an interactive confirm) applies the
+///    changes to the fixtures, the manifests, and the registry.
+fn fixtures_repin(game_dir: &Path, yes: bool, plan: bool, force: bool) -> Result<()> {
+    use std::io::{IsTerminal, Write};
+
+    use gd_data::registry::{ArzCounts, BuildEntry, Registry};
+
+    let fixtures_root = archetypes::fixtures_dir()?.parent().unwrap().to_path_buf();
+    let archetype_dir = fixtures_root.join("archetypes");
+    let registry_path = fixtures_root.join(gd_data::registry::REGISTRY_FILE);
+    let diff_path = fixtures_root.join(gd_data::registry::REPIN_DIFF_FILE);
+
+    // 1. Installed build + registry state.
+    let store = gd_model::store::load_store(game_dir)?;
+    let provenance = &store.provenance;
+    let installed_build = provenance.game_version.clone();
+    let fingerprint = provenance.fingerprint();
+    let mut registry = match Registry::load(&registry_path) {
+        Ok(r) => r,
+        Err(e)
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            eprintln!(
+                "no build registry at {}; starting an empty one",
+                registry_path.display()
+            );
+            Registry {
+                schema: gd_data::registry::REGISTRY_SCHEMA.to_string(),
+                builds: Default::default(),
+            }
+        }
+        Err(e) => return Err(e),
+    };
+    if let Some(entry) = registry.entry(&installed_build)
+        && entry.data_fingerprint == fingerprint
+        && !force
+    {
+        bail!(
+            "installed build {installed_build} is already pinned in {} (fingerprint \
+             {fingerprint}); nothing to re-pin (use --force to repair drifted fixtures)",
+            registry_path.display()
+        );
+    }
+    let old_pins: Vec<String> = registry.builds.keys().cloned().collect();
+    let mut diff: Vec<String> = vec![
+        "# gdmm fixtures repin diff (commit this file with the re-pin)".to_string(),
+        String::new(),
+        format!("installed build: {installed_build}"),
+        format!("data fingerprint: {fingerprint}"),
+        format!(
+            "pinned builds before: {}",
+            if old_pins.is_empty() {
+                "(none)".to_string()
+            } else {
+                old_pins.join(", ")
+            }
+        ),
+        String::new(),
+    ];
+    let mut archetype_diff_lines = 0usize;
+
+    // 2a. Census: parse the four ARZ databases directly.
+    let mut census: std::collections::BTreeMap<String, ArzCounts> = Default::default();
+    for rel in [
+        "database/database.arz",
+        "gdx1/database/GDX1.arz",
+        "gdx2/database/GDX2.arz",
+        "gdx3/database/GDX3.arz",
+    ] {
+        let raw = std::fs::read(game_dir.join(rel))
+            .with_context(|| format!("reading {}", game_dir.join(rel).display()))?;
+        let db = gd_data::arz::parse_arz(&raw).map_err(anyhow::Error::msg)?;
+        let counts = ArzCounts {
+            records: db.records.len(),
+            strings: db.stats.string_count,
+        };
+        census.insert(rel.to_string(), counts.clone());
+        let old = registry
+            .entry(&installed_build)
+            .and_then(|e| e.census.get(rel))
+            .or_else(|| {
+                registry
+                    .builds
+                    .values()
+                    .rfind(|e| e.census.contains_key(rel))
+                    .and_then(|e| e.census.get(rel))
+            });
+        match old {
+            Some(old) if old != &counts => {
+                diff.push(format!(
+                    "- census {rel}: records {} strings {}",
+                    old.records, old.strings
+                ));
+                diff.push(format!(
+                    "+ census {rel}: records {} strings {}",
+                    counts.records, counts.strings
+                ));
+            }
+            Some(_) => {}
+            None => diff.push(format!(
+                "+ census {rel} (new): records {} strings {}",
+                counts.records, counts.strings
+            )),
+        }
+    }
+
+    // 2b. Capture manifests: fingerprint/version pins.
+    let mut manifests: Vec<PathBuf> = Vec::new();
+    let captures_dir = fixtures_root.join("captures");
+    if captures_dir.is_dir() {
+        for entry in std::fs::read_dir(&captures_dir)? {
+            let entry = entry?;
+            if !entry.path().is_dir() {
+                continue;
+            }
+            for file in std::fs::read_dir(entry.path())? {
+                let file = file?;
+                let name = file.file_name().to_string_lossy().into_owned();
+                if name.starts_with("manifest") && name.ends_with(".json") {
+                    manifests.push(file.path());
+                }
+            }
+        }
+    }
+    manifests.sort();
+    for path in &manifests {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("reading manifest {}", path.display()))?;
+        let manifest: serde_json::Value = serde_json::from_str(&raw)
+            .with_context(|| format!("bad manifest {}", path.display()))?;
+        if manifest.get("schema").and_then(|s| s.as_str())
+            != Some(gd_model::capture::CAPTURE_SCHEMA)
+        {
+            bail!(
+                "manifest {} is not schema {}",
+                path.display(),
+                gd_model::capture::CAPTURE_SCHEMA
+            );
+        }
+        let old_fp = manifest
+            .get("game_fingerprint")
+            .and_then(|v| v.as_str())
+            .unwrap_or("<none>")
+            .to_string();
+        let old_ver = manifest
+            .get("game_version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("<none>")
+            .to_string();
+        let short = path.file_name().unwrap().to_string_lossy().into_owned();
+        if old_fp != fingerprint {
+            diff.push(format!("- {short} game_fingerprint: {old_fp}"));
+            diff.push(format!("+ {short} game_fingerprint: {fingerprint}"));
+        }
+        if old_ver != installed_build {
+            diff.push(format!("- {short} game_version: {old_ver}"));
+            diff.push(format!("+ {short} game_version: {installed_build}"));
+        }
+    }
+
+    // 2c. Archetype rows: re-evaluate every fixture against the installed
+    //     data; refuse unresolved rows before writing anything.
+    let mut model = load_model(game_dir)?;
+    let mut fixtures_updated: Vec<(PathBuf, serde_json::Value, Option<Vec<String>>, String)> =
+        Vec::new();
+    let mut unresolved: Vec<String> = Vec::new();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&archetype_dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    files.sort();
+    for file in &files {
+        let fixture = archetypes::load_fixture(file)?;
+        let mut new_rows = serde_json::Map::new();
+        let rows = archetypes::evaluate_fixture_with_model(&mut model, &fixture)?;
+        for row in &rows {
+            new_rows.insert(
+                row.label.clone(),
+                serde_json::json!({
+                    "per_hit": fixture_num(row.per_hit, 1),
+                    "rate": fixture_num(row.rate, 3),
+                    "dot_dps": fixture_num(row.dot_dps, 1),
+                    "pet_dps": fixture_num(row.pet_dps, 1),
+                    "retal_dps": fixture_num(row.retal_dps, 1),
+                    "dps": fixture_num(row.dps, 1),
+                }),
+            );
+        }
+        let new_expected = serde_json::Value::Object(new_rows);
+        let old_build = fixture
+            .pinned_build
+            .clone()
+            .unwrap_or_else(|| "<pre-registry>".to_string());
+        let old_expected = fixture
+            .expected_by_build
+            .get(&old_build)
+            .cloned()
+            .unwrap_or_else(|| fixture.expected.clone());
+        for (label, new_row) in new_expected.as_object().unwrap() {
+            let new_row = new_row.as_object().unwrap();
+            let old_row = old_expected.get(label).and_then(|r| r.as_object());
+            let name = &fixture.name;
+            let Some(old_row) = old_row else {
+                archetype_diff_lines += 1;
+                diff.push(format!(
+                    "+ {old_build} -> {installed_build} {name} [{label}]: new row"
+                ));
+                continue;
+            };
+            for (field, new_v) in new_row {
+                match old_row.get(field) {
+                    Some(old_v) if old_v != new_v => {
+                        diff.push(format!("- {old_build} {name} [{label}] {field}: {old_v}"));
+                        diff.push(format!(
+                            "+ {installed_build} {name} [{label}] {field}: {new_v}"
+                        ));
+                    }
+                    None => {
+                        archetype_diff_lines += 1;
+                        diff.push(format!(
+                            "+ {installed_build} {name} [{label}] {field}: {new_v} (new)"
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Unresolved scan AFTER evaluation (the evaluation must still be
+        // seen to fail loudly if it is broken, but the re-pin refuses).
+        for (label, row) in &fixture.expected {
+            if archetypes::ArchetypeFixture::row_is_unresolved(row) {
+                unresolved.push(format!("{} [{}]", fixture.name, label));
+            }
+        }
+        let label_order: Vec<String> = fixture
+            .evaluations
+            .iter()
+            .map(|e| e.label.clone())
+            .collect();
+        fixtures_updated.push((
+            file.clone(),
+            new_expected,
+            Some(label_order),
+            installed_build.clone(),
+        ));
+    }
+    if !unresolved.is_empty() {
+        bail!(
+            "refusing to re-pin: the following rows are marked unresolved (a model gap, not a \
+             value) and cannot be silently re-pinned:\n  {}\nResolve them (or leave them \
+             marked) before re-pinning.",
+            unresolved.join("\n  ")
+        );
+    }
+
+    if archetype_diff_lines == 0 {
+        diff.push(String::new());
+        diff.push(
+            "archetype rows: re-evaluated against the installed build, no value changes"
+                .to_string(),
+        );
+    }
+
+    // 3. Write the diff file (always; the human commits it with the re-pin).
+    let diff_text = diff.join("\n");
+    std::fs::write(&diff_path, format!("{diff_text}\n"))
+        .with_context(|| format!("writing {}", diff_path.display()))?;
+    println!("diff written to {}", diff_path.display());
+    println!("{diff_text}");
+
+    if plan {
+        println!(
+            "plan mode: no files changed. Review {}, then run `gdmm fixtures repin --yes`.",
+            diff_path.display()
+        );
+        return Ok(());
+    }
+
+    // 4. Confirmation: explicit --yes, or an interactive prompt.
+    if !yes {
+        if std::io::stdin().is_terminal() {
+            print!(
+                "review {} and apply the re-pin? [y/N] ",
+                diff_path.display()
+            );
+            std::io::stdout().flush()?;
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            if !line.trim().eq_ignore_ascii_case("y") {
+                bail!("re-pin declined; nothing was changed");
+            }
+        } else {
+            bail!(
+                "refusing to apply without confirmation; review {} then run `gdmm fixtures \
+                 repin --yes`",
+                diff_path.display()
+            );
+        }
+    }
+
+    // 5. Apply.
+    let new_entry = BuildEntry {
+        game_version: installed_build.clone(),
+        data_fingerprint: fingerprint.clone(),
+        records_total: provenance.total_records,
+        census: census.clone(),
+    };
+    registry.builds.insert(installed_build.clone(), new_entry);
+    for (path, new_expected, label_order, build) in &fixtures_updated {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("reading fixture {}", path.display()))?;
+        let fixture = archetypes::load_fixture(path)?;
+        let expected_by_build: std::collections::BTreeMap<String, serde_json::Value> = fixture
+            .expected_by_build
+            .iter()
+            .map(|(b, rows)| {
+                (
+                    b.clone(),
+                    serde_json::Value::Object(serde_json::Map::from_iter(rows.clone())),
+                )
+            })
+            .chain(std::iter::once((
+                installed_build.clone(),
+                new_expected.clone(),
+            )))
+            .collect();
+        let patched = patch_fixture_json(
+            &raw,
+            &fixture,
+            new_expected,
+            &expected_by_build,
+            build,
+            &fingerprint,
+            label_order.as_deref(),
+        )?;
+        std::fs::write(path, patched)
+            .with_context(|| format!("writing fixture {}", path.display()))?;
+    }
+    for path in &manifests {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("reading manifest {}", path.display()))?;
+        let before: serde_json::Value = serde_json::from_str(&raw)
+            .with_context(|| format!("bad manifest {}", path.display()))?;
+        if before.get("schema").and_then(|s| s.as_str()) != Some(gd_model::capture::CAPTURE_SCHEMA)
+        {
+            bail!(
+                "manifest {} is not schema {}",
+                path.display(),
+                gd_model::capture::CAPTURE_SCHEMA
+            );
+        }
+        // Surgical line patch: only the fingerprint/version lines change,
+        // leaving the capture content (screenshots, notes, form null vs
+        // "Null") byte-identical.
+        let mut lines: Vec<String> = raw.lines().map(str::to_string).collect();
+        let mut replaced_fp = false;
+        let mut replaced_ver = false;
+        for line in lines.iter_mut() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("\"game_fingerprint\": ")
+                && rest.starts_with('"')
+            {
+                let indent = &line[..line.len() - line.trim_start().len()];
+                let comma = if trimmed.ends_with(',') { "," } else { "" };
+                *line = format!("{indent}\"game_fingerprint\": \"{fingerprint}\"{comma}");
+                replaced_fp = true;
+            } else if let Some(rest) = trimmed.strip_prefix("\"game_version\": ")
+                && rest.starts_with('"')
+            {
+                let indent = &line[..line.len() - line.trim_start().len()];
+                let comma = if trimmed.ends_with(',') { "," } else { "" };
+                *line = format!("{indent}\"game_version\": \"{installed_build}\"{comma}");
+                replaced_ver = true;
+            }
+        }
+        if !replaced_fp || !replaced_ver {
+            bail!(
+                "manifest {}: could not locate the fingerprint/version lines",
+                path.display()
+            );
+        }
+        let trailing = if raw.ends_with('\n') { "\n" } else { "" };
+        let patched = format!("{}{}", lines.join("\n"), trailing);
+        let after: serde_json::Value = serde_json::from_str(&patched)
+            .with_context(|| format!("manifest {}: patched JSON does not parse", path.display()))?;
+        if after.get("game_fingerprint").and_then(|s| s.as_str()) != Some(fingerprint.as_str())
+            || after.get("game_version").and_then(|s| s.as_str()) != Some(installed_build.as_str())
+        {
+            bail!(
+                "manifest {}: patched fingerprint/version are wrong",
+                path.display()
+            );
+        }
+        std::fs::write(path, patched)
+            .with_context(|| format!("writing manifest {}", path.display()))?;
+    }
+    registry.save(&registry_path)?;
+    println!(
+        "re-pinned {installed_build} (fingerprint {fingerprint}): {} fixture(s), {} manifest(s), \
+         registry updated. Commit {} with the changes.",
+        fixtures_updated.len(),
+        manifests.len(),
+        diff_path.display()
+    );
+    Ok(())
+}
+
+/// Round a computed fixture value to the fixture-file decimals (1 decimal,
+/// rates at 3) with ties-to-even — the same convention as the regression
+/// table's `{:10.1}` formatting — so re-pins match the displayed rows.
+fn fixture_num(v: f32, decimals: u32) -> f64 {
+    let scale = 10f64.powi(decimals as i32);
+    ((v as f64 * scale).round_ties_even()) / scale
+}
+
+/// The locked-row field order the fixtures use (semantic, matches the
+/// regression table columns).
+const ROW_FIELDS: [&str; 6] = ["per_hit", "rate", "dot_dps", "pet_dps", "retal_dps", "dps"];
+
+/// Render one locked row `"label": { per_hit, rate, ... }` in the fixtures'
+/// 1-space style with the canonical field order.
+fn render_row(
+    label: &str,
+    row: &serde_json::Map<String, serde_json::Value>,
+    indent: usize,
+    comma: bool,
+) -> Vec<String> {
+    let pad = " ".repeat(indent);
+    let mut out = vec![format!("{pad}\"{label}\": {{")];
+    for (i, f) in ROW_FIELDS.iter().enumerate() {
+        let v = row.get(*f).expect("locked row field");
+        out.push(format!(
+            "{pad} \"{f}\": {v}{}",
+            if i + 1 == ROW_FIELDS.len() { "" } else { "," }
+        ));
+    }
+    out.push(format!("{pad}}}{}", if comma { "," } else { "" }));
+    out
+}
+
+/// Render `"key": { ... }` (a value whose children are locked rows) in the
+/// fixtures' 1-space pretty style, one line per element. `comma` marks
+/// whether the key is followed by a sibling (its closing brace then gets a
+/// trailing comma). `order` optionally fixes the child key order (the
+/// fixture's evaluation order); without it the map's own order is used.
+fn render_keyed_object(
+    key: &str,
+    v: &serde_json::Value,
+    indent: usize,
+    comma: bool,
+    order: Option<&[String]>,
+) -> Vec<String> {
+    let pad = " ".repeat(indent);
+    let map = v.as_object().unwrap();
+    let keys: Vec<&String> = match order {
+        Some(order) => order.iter().filter(|k| map.contains_key(*k)).collect(),
+        None => map.keys().collect(),
+    };
+    let mut out = vec![format!("{pad}\"{key}\": {{")];
+    for (i, k) in keys.iter().enumerate() {
+        let Some(child) = map.get(*k) else {
+            continue;
+        };
+        let child_comma = i + 1 < keys.len();
+        match child {
+            serde_json::Value::Object(row)
+                if row.keys().all(|f| ROW_FIELDS.contains(&f.as_str())) =>
+            {
+                out.extend(render_row(k, row, indent + 1, child_comma));
+            }
+            serde_json::Value::Object(_) => {
+                out.extend(render_keyed_object(k, child, indent + 1, child_comma, None));
+            }
+            _ => unreachable!("expected blocks contain only row objects"),
+        }
+    }
+    out.push(format!("{pad}}}{}", if comma { "," } else { "" }));
+    out
+}
+
+/// Surgical JSON patch of an archetype fixture: replace the `expected`
+/// block with `new_expected` and the `expected_by_build`/`pinned_build`/
+/// `pinned_fingerprint` fields (inserting them when absent), leaving every
+/// other byte of the fixture untouched (minimal, reviewable diffs). The
+/// result is re-parsed and verified against the typed fixture before it is
+/// written.
+fn patch_fixture_json(
+    raw: &str,
+    fixture: &archetypes::ArchetypeFixture,
+    new_expected: &serde_json::Value,
+    expected_by_build: &std::collections::BTreeMap<String, serde_json::Value>,
+    build: &str,
+    fingerprint: &str,
+    label_order: Option<&[String]>,
+) -> Result<String> {
+    let lines: Vec<&str> = raw.lines().collect();
+
+    // Brace-match span of a top-level `"<key>": {` block (string contents
+    // are skipped).
+    let block_span = |start: usize| -> Result<usize> {
+        let mut depth = 0usize;
+        let mut end = start;
+        let mut in_string = false;
+        let mut string_escape = false;
+        for (i, line) in lines.iter().enumerate().skip(start) {
+            for ch in line.chars() {
+                if in_string {
+                    if string_escape {
+                        string_escape = false;
+                    } else if ch == '\\' {
+                        string_escape = true;
+                    } else if ch == '"' {
+                        in_string = false;
+                    }
+                } else if ch == '"' {
+                    in_string = true;
+                } else if ch == '{' {
+                    depth += 1;
+                } else if ch == '}' {
+                    depth -= 1;
+                }
+            }
+            if depth == 0 {
+                end = i;
+                break;
+            }
+        }
+        Ok(end)
+    };
+
+    let expected_idx = lines
+        .iter()
+        .position(|l| l.starts_with(" \"expected\": {"))
+        .ok_or_else(|| anyhow::anyhow!("fixture {}: no expected block", fixture.name))?;
+    let expected_end = block_span(expected_idx)?;
+    let ebb_idx = lines
+        .iter()
+        .position(|l| l.starts_with(" \"expected_by_build\": {"));
+    let ebb_end = match ebb_idx {
+        Some(i) => Some(block_span(i)?),
+        None => None,
+    };
+    let pinned_build_idx = lines
+        .iter()
+        .position(|l| l.starts_with(" \"pinned_build\":"));
+    let pinned_fingerprint_idx = lines
+        .iter()
+        .position(|l| l.starts_with(" \"pinned_fingerprint\":"));
+
+    // The replacement blocks in the fixture's 1-space style.
+    let mut block = Vec::new();
+    block.extend(render_keyed_object(
+        "expected",
+        new_expected,
+        1,
+        true,
+        label_order,
+    ));
+    let ebb = serde_json::Value::Object(
+        expected_by_build
+            .iter()
+            .map(|(b, rows)| (b.clone(), rows.clone()))
+            .collect(),
+    );
+    block.extend(render_keyed_object(
+        "expected_by_build",
+        &ebb,
+        1,
+        true,
+        None,
+    ));
+    block.push(format!(" \"pinned_build\": \"{build}\","));
+    block.push(format!(" \"pinned_fingerprint\": \"{fingerprint}\","));
+
+    // Splice: prefix, the fresh expected/ebb/pinned spans, then the suffix
+    // with the old ebb span and old pinned lines dropped.
+    let mut dropped: Vec<usize> = Vec::new();
+    if let (Some(s), Some(e)) = (ebb_idx, ebb_end) {
+        dropped.extend(s..=e);
+    }
+    for idx in [pinned_build_idx, pinned_fingerprint_idx]
+        .into_iter()
+        .flatten()
+    {
+        dropped.push(idx);
+    }
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len() + block.len());
+    out.extend_from_slice(&lines[..expected_idx]);
+    out.extend(block.iter().map(String::as_str));
+    for (i, line) in lines.iter().enumerate().skip(expected_end + 1) {
+        if !dropped.contains(&i) {
+            out.push(line);
+        }
+    }
+    let trailing = if raw.ends_with('\n') { "\n" } else { "" };
+    let patched = format!("{}{}", out.join("\n"), trailing);
+
+    // Verify: the patch must parse and agree with the typed fixture.
+    let verified: serde_json::Value = serde_json::from_str(&patched)
+        .with_context(|| format!("fixture {}: patched JSON does not parse", fixture.name))?;
+    let check: archetypes::ArchetypeFixture = serde_json::from_value(verified)
+        .with_context(|| format!("fixture {}: patched JSON lost a field", fixture.name))?;
+    let verified_value =
+        serde_json::Value::Object(serde_json::Map::from_iter(check.expected.clone()));
+    if &verified_value != new_expected {
+        bail!(
+            "fixture {}: patched expected does not match the evaluated rows",
+            fixture.name
+        );
+    }
+    if check.pinned_build.as_deref() != Some(build)
+        || check.pinned_fingerprint.as_deref() != Some(fingerprint)
+    {
+        bail!("fixture {}: patched pinned fields are wrong", fixture.name);
+    }
+    Ok(patched)
 }
 
 /// Data provenance + schema coverage: skill-template support per template,
@@ -1098,6 +1769,11 @@ fn main() -> Result<()> {
                 bail!("archetype regression failed:\n  {}", problems.join("\n  "));
             }
         }
+        Command::Fixtures { cmd } => match cmd {
+            FixturesCommand::Repin { yes, plan, force } => {
+                fixtures_repin(&game_dir, yes, plan, force)?
+            }
+        },
         Command::Ledger {
             spec,
             diff,
@@ -5943,9 +6619,13 @@ fn compare_capture(game_dir: &Path, manifest_path: &Path) -> Result<()> {
     if fingerprint != manifest.game_fingerprint {
         bail!(
             "manifest game_fingerprint {} does not match the loaded data fingerprint {}; \
-             the capture was taken against different data and its terms are not comparable",
+             the capture was taken against different data and its terms are not comparable \
+             (installed build {}, pinned build {} — run `gdmm fixtures repin` to re-pin the \
+             manifest and review the diff)",
             manifest.game_fingerprint,
-            fingerprint
+            fingerprint,
+            store.provenance.game_version,
+            manifest.game_version,
         );
     }
     let game_version = store.provenance.game_version.clone();
@@ -6248,9 +6928,13 @@ fn capture_rolls_from_manifest(
     if fingerprint != manifest.game_fingerprint {
         bail!(
             "manifest game_fingerprint {} does not match the loaded data fingerprint {}; \
-             the observed rolls were taken against different data and cannot be ingested",
+             the observed rolls were taken against different data and cannot be ingested \
+             (installed build {}, pinned build {} — run `gdmm fixtures repin` to re-pin the \
+             manifest and review the diff)",
             manifest.game_fingerprint,
-            fingerprint
+            fingerprint,
+            store.provenance.game_version,
+            manifest.game_version,
         );
     }
     let game_version = store.provenance.game_version.clone();

@@ -51,6 +51,20 @@
    "dps": 373.9
   }
  },
+ "expected_by_build": {
+  "steam-build-24619876": {
+   "panettis": {
+    "per_hit": 215.0,
+    "rate": 1.579,
+    "dot_dps": 0.0,
+    "pet_dps": 0.0,
+    "retal_dps": 0.0,
+    "dps": 373.9
+   }
+  }
+ },
+ "pinned_build": "steam-build-24619876",
+ "pinned_fingerprint": "d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d",
  "reference": {
   "basis": "data-driven expectation: no-cooldown spam casters are gated by the player cast animation (default spell-cast 0.6333s, cast-speed scaled - the same data-driven animation the M7 reset model uses).",
   "awaiting_capture": "in-game stopwatch of Panetti's casts at 100% cast speed"

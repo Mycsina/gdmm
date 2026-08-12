@@ -382,7 +382,7 @@ mod tests {
             "schema": "gdmm-capture-set-v1",
             "character": "sorcerer-lvl100",
             "game_fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "game_version": "steam-build-24512838",
+            "game_version": "steam-build-24619876",
             "difficulty": "ascendant",
             "level": 100,
             "states": [{

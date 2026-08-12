@@ -14,6 +14,12 @@
 //! The store cache must not change any observable command output, so every
 //! comparison here is byte-for-byte on stdout.
 //!
+//! Update robustness (build-pin): the cache lifecycle is build-agnostic
+//! (keyed by the M1 data fingerprint), and the archetype sub-step is
+//! governed by the build registry (`fixtures/registry.json`): an unpinned
+//! installed build makes `gdmm archetypes` fail with the actionable
+//! `gdmm fixtures repin` message instead of an assertion diff.
+//!
 //! Runs the real binary against the installed game data (same convention as
 //! archetypes.rs); skipped with a note when the game is not installed.
 

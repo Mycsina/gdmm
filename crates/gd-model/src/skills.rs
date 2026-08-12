@@ -1001,15 +1001,23 @@ fn clear_metadata(chain: &[&Record]) -> ClearMeta {
     }
 }
 
-/// For `Skill_SpawnPet`: resolve the pet-scaling pet's attack chain from the
-/// per-level `spawnObjects` monster records (level 1's record is the
-/// canonical chain): the monster's weapon-pool `Skill_AttackWeapon` is the
-/// pet's basic attack and its `Skill_Passive` with `isPetDisplayable` is the
-/// innate growth passive, both level-indexed by pet level. Player-scaling
-/// pets (`PetPlayerScaling`, e.g. Thermite Mines) scale with the player's
-/// own stats and resolve to `None` here.
+/// For `Skill_SpawnPet` and `Skill_TargetedSpawnPet`: resolve the pet-scaling
+/// pet's attack chain from the per-level `spawnObjects` monster records
+/// (level 1's record is the canonical chain): the monster's weapon-pool
+/// `Skill_AttackWeapon` is the pet's basic attack and its `Skill_Passive`
+/// with `isPetDisplayable` is the innate growth passive, both level-indexed
+/// by pet level. Player-scaling pets (`PetPlayerScaling`, e.g. Thermite
+/// Mines) scale with the player's own stats and resolve to `None` here.
+///
+/// The 24619876 build moved the player summons (Briarthorn, Raven, Manticore,
+/// totems) from `Skill_SpawnPet` to `Skill_TargetedSpawnPet`; both types
+/// carry one `spawnObjects` entry per pet level. The per-level Pet records of
+/// every Pet-type spawn are link-identical in the current data (verified
+/// across all 15 Pet-type targeted spawns; only nonplayer Monster-type
+/// spawns, which resolve to `None` here, diverge), so the level-1 record is
+/// canonical exactly as for `Skill_SpawnPet`.
 fn pet_spawn_chain(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<PetSpawn> {
-    if rec.type_name != "Skill_SpawnPet" {
+    if rec.type_name != "Skill_SpawnPet" && rec.type_name != "Skill_TargetedSpawnPet" {
         return None;
     }
     let monster_path = string_values(rec, "spawnObjects").into_iter().next()?;
@@ -1452,6 +1460,159 @@ mod tests {
             &mut vocab,
         );
         assert_eq!(no_data.cast_time_seconds, 0.0);
+    }
+
+    #[test]
+    fn pet_spawn_chain_resolves_both_spawn_styles_identically() {
+        // The 24619876 build moved the player summons from Skill_SpawnPet to
+        // Skill_TargetedSpawnPet; both carry one spawnObjects entry per pet
+        // level and must resolve to the same PetSpawn chain.
+        let attack = record(
+            "records/skills/playerclass06/pets/petskill_pet_attack.dbr",
+            "Skill_AttackWeapon",
+            vec![
+                field(
+                    "characterBaseAttackSpeedTag",
+                    vec![FieldValue::Str("CharacterAttackSpeedAverage".to_string())],
+                ),
+                field(
+                    "offensivePhysicalMin",
+                    vec![FieldValue::Float(14.0), FieldValue::Float(29.0)],
+                ),
+                field(
+                    "offensivePhysicalMax",
+                    vec![FieldValue::Float(20.0), FieldValue::Float(39.0)],
+                ),
+            ],
+        );
+        let innate = record(
+            "records/skills/playerclass06/pets/petskill_pet_innate.dbr",
+            "Skill_Passive",
+            vec![
+                field("isPetDisplayable", vec![FieldValue::Float(1.0)]),
+                field(
+                    "offensiveTotalDamageModifier",
+                    vec![FieldValue::Float(0.0), FieldValue::Float(12.0)],
+                ),
+            ],
+        );
+        let monster = record(
+            "records/skills/playerclass06/pets/pet_01.dbr",
+            "Pet",
+            vec![
+                field(
+                    "skillName1",
+                    vec![FieldValue::Str(
+                        "records/skills/playerclass06/pets/petskill_pet_attack.dbr".to_string(),
+                    )],
+                ),
+                field(
+                    "skillName2",
+                    vec![FieldValue::Str(
+                        "records/skills/playerclass06/pets/petskill_pet_innate.dbr".to_string(),
+                    )],
+                ),
+                field(
+                    "skillName3",
+                    vec![FieldValue::Str(
+                        "records/skills/playerclass03/pets/petskill_shared_passive.dbr".to_string(),
+                    )],
+                ),
+            ],
+        );
+        let non_displayable = record(
+            "records/skills/playerclass03/pets/petskill_shared_passive.dbr",
+            "Skill_Passive",
+            vec![field("isPetDisplayable", vec![FieldValue::Float(0.0)])],
+        );
+        let spawn = |path: &str, type_name: &str| {
+            record(
+                path,
+                type_name,
+                vec![field(
+                    "spawnObjects",
+                    vec![
+                        FieldValue::Str("records/skills/playerclass06/pets/pet_01.dbr".to_string()),
+                        FieldValue::Str("records/skills/playerclass06/pets/pet_02.dbr".to_string()),
+                    ],
+                )],
+            )
+        };
+        let store = Store {
+            records: HashMap::from([
+                (attack.path.clone(), attack),
+                (innate.path.clone(), innate),
+                (monster.path.clone(), monster),
+                (non_displayable.path.clone(), non_displayable),
+            ]),
+            tags: HashMap::new(),
+            anim_durations: HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = StatVocab::new();
+        let old_style = pet_spawn_chain(
+            &spawn(
+                "records/skills/playerclass06/summon_pet1.dbr",
+                "Skill_SpawnPet",
+            ),
+            &store,
+            &mut vocab,
+        )
+        .expect("Skill_SpawnPet resolves a pet chain");
+        let new_style = pet_spawn_chain(
+            &spawn(
+                "records/skills/playerclass06/summon_pet1.dbr",
+                "Skill_TargetedSpawnPet",
+            ),
+            &store,
+            &mut vocab,
+        )
+        .expect("Skill_TargetedSpawnPet resolves a pet chain");
+        assert_eq!(old_style.pet_type, "Pet");
+        assert_eq!(
+            old_style.attack_speed_tag.as_deref(),
+            Some("CharacterAttackSpeedAverage")
+        );
+        assert_eq!(old_style.attack.path, new_style.attack.path);
+        assert_eq!(
+            old_style.attack.level_stats[1],
+            vec![
+                (vocab.intern("offensivePhysicalMin"), 29.0),
+                (vocab.intern("offensivePhysicalMax"), 39.0)
+            ]
+        );
+        let innate = new_style.innate.expect("innate present");
+        assert_eq!(
+            innate.path,
+            "records/skills/playerclass06/pets/petskill_pet_innate.dbr"
+        );
+        assert_eq!(
+            innate.level_stats[1],
+            vec![(vocab.intern("offensiveTotalDamageModifier"), 12.0)]
+        );
+        // Non-pet spawn types stay unresolved.
+        let player_scaling = record(
+            "records/skills/playerclass02/traps1.dbr",
+            "Skill_TargetedSpawnPet",
+            vec![field(
+                "spawnObjects",
+                vec![FieldValue::Str(
+                    "records/skills/playerclass02/pets/trap_01.dbr".to_string(),
+                )],
+            )],
+        );
+        let mut store2 = store;
+        store2.records.insert(
+            "records/skills/playerclass02/pets/trap_01.dbr".to_string(),
+            record(
+                "records/skills/playerclass02/pets/trap_01.dbr",
+                "PetPlayerScaling",
+                vec![],
+            ),
+        );
+        assert!(pet_spawn_chain(&player_scaling, &store2, &mut vocab).is_none());
     }
 
     #[test]

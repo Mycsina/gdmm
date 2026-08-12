@@ -11,6 +11,18 @@
 //! data-driven expectation (the official combat-guide rule implemented by the
 //! model) and explicitly record what awaits an in-game capture. No reference
 //! is fabricated.
+//!
+//! Update robustness (build-pin): every fixture records the game build its
+//! locked rows were evaluated against (`pinned_build`/`pinned_fingerprint`)
+//! and keeps the per-build rows in `expected_by_build`. The build registry
+//! (`fixtures/registry.json`, `gd_data::registry`) maps each pinned build id
+//! to its data fingerprint and census counts. `run_archetypes` resolves the
+//! installed build from the loaded data provenance; an installed build with
+//! no registry entry (or a fingerprint mismatch) fails with the actionable
+//! `gdmm fixtures repin` message, never with a confusing assertion diff. A
+//! row marked `"status": "unresolved-on-<build>"` is a known model gap, not
+//! a value: the harness reports it distinctly and the repin tool refuses to
+//! touch it, so it can never be silently re-pinned to a fudged value.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -49,12 +61,60 @@ pub struct ArchetypeFixture {
     #[serde(default)]
     pub assumptions: BTreeMap<String, serde_json::Value>,
     pub expected: BTreeMap<String, serde_json::Value>,
+    /// Per-build locked rows (registry pattern): build id -> expected rows.
+    /// `expected` is the copy for `pinned_build`; the harness verifies they
+    /// agree, so a repin cannot drift them apart.
+    #[serde(default)]
+    pub expected_by_build: BTreeMap<String, BTreeMap<String, serde_json::Value>>,
+    /// The game build the locked rows were evaluated against.
+    #[serde(default)]
+    pub pinned_build: Option<String>,
+    /// The data fingerprint of that build.
+    #[serde(default)]
+    pub pinned_fingerprint: Option<String>,
     #[allow(dead_code)]
     pub reference: BTreeMap<String, String>,
     /// When set, the harness verifies the shapeshift form's sheet delta
     /// equals the form record's folded stats exactly.
     #[serde(default)]
     pub verify_form_sheet: bool,
+}
+
+impl ArchetypeFixture {
+    /// The locked rows for a build: `expected_by_build[build]`, falling back
+    /// to the bare `expected` block (fixtures pinned before the registry
+    /// pattern). `expected` must agree with `expected_by_build[pinned_build]`
+    /// when both exist.
+    pub fn expected_for_build(&self, build: &str) -> Result<&BTreeMap<String, serde_json::Value>> {
+        if let Some(by_build) = self.expected_by_build.get(build) {
+            if self.pinned_build.as_deref() == Some(build) && by_build != &self.expected {
+                bail!(
+                    "fixture {}: expected does not match expected_by_build[{build}]; \
+                     run `gdmm fixtures repin`",
+                    self.name
+                );
+            }
+            Ok(by_build)
+        } else if self.pinned_build.as_deref() == Some(build) {
+            Ok(&self.expected)
+        } else {
+            bail!(
+                "fixture {}: no locked rows for build {build} (pinned: {}); \
+                 run `gdmm fixtures repin`",
+                self.name,
+                self.pinned_build.as_deref().unwrap_or("<none>")
+            )
+        }
+    }
+
+    /// Whether a locked row carries the machine-readable unresolved marker
+    /// (`"status": "unresolved-on-<build>"`): a known model gap that the
+    /// repin tool must refuse to re-pin.
+    pub fn row_is_unresolved(row: &serde_json::Value) -> bool {
+        row.get("status")
+            .and_then(|s| s.as_str())
+            .is_some_and(|s| s.starts_with("unresolved"))
+    }
 }
 
 /// One evaluated row of the regression table.
@@ -270,8 +330,51 @@ pub(crate) fn evaluate_fixture_with_model(
 
 /// Print the full regression table and check every locked value. Returns the
 /// list of mismatched (fixture, label, field, expected, actual) entries.
+///
+/// The installed build is resolved from the loaded data provenance and must
+/// be pinned in the build registry (`fixtures/registry.json`); an unpinned
+/// build fails with the actionable `gdmm fixtures repin` message instead of
+/// an assertion diff. The per-fixture locked rows come from the pinned
+/// build's block (`expected_by_build`), and rows marked unresolved are
+/// reported distinctly.
 pub fn run_archetypes(game_dir: &Path, fixtures_dir: &Path) -> Result<Vec<String>> {
     let mut problems = Vec::new();
+    // The pinned-build resolution runs once: the registry entry for the
+    // installed build, or the actionable re-pin message.
+    let provenance = gd_model::store::load_store(game_dir)?.provenance;
+    let registry_path = fixtures_dir
+        .parent()
+        .unwrap_or(fixtures_dir)
+        .join(gd_data::registry::REGISTRY_FILE);
+    let registry = gd_data::registry::Registry::load(&registry_path)
+        .with_context(|| format!("build registry {}", registry_path.display()))?;
+    let pinned = gd_data::registry::pinned_builds(&registry);
+    let Some(entry) = registry.entry(&provenance.game_version) else {
+        bail!(
+            "{}",
+            gd_data::registry::unpinned_message(
+                &provenance.game_version,
+                &provenance.fingerprint(),
+                &registry_path,
+                &pinned,
+            )
+        );
+    };
+    if entry.data_fingerprint != provenance.fingerprint() {
+        bail!(
+            "installed game build {} (data fingerprint {}) does not match the registry \
+             fingerprint {}; the data changed under the same build id — \
+             run `gdmm fixtures repin` to re-pin and review the diff",
+            provenance.game_version,
+            provenance.fingerprint(),
+            entry.data_fingerprint,
+        );
+    }
+    let installed_build = provenance.game_version.clone();
+    println!(
+        "pinned build: {installed_build} (data fingerprint {})",
+        provenance.fingerprint()
+    );
     println!(
         "{:<14} {:<22} {:>10} {:>8} {:>10} {:>10} {:>10} {:>12}",
         "fixture", "evaluation", "per_hit", "rate", "dot", "pet", "retal", "dps"
@@ -303,10 +406,26 @@ pub fn run_archetypes(game_dir: &Path, fixtures_dir: &Path) -> Result<Vec<String
             row.dps
         );
     }
-    // Locked-value regression check per fixture.
+    // Locked-value regression check per fixture against the pinned build.
     for file in &files {
         let fixture = load_fixture(file)?;
-        let expected = &fixture.expected;
+        if let Some(pinned_build) = fixture.pinned_build.as_deref()
+            && pinned_build != installed_build
+        {
+            problems.push(format!(
+                "{}: fixture pinned to build {pinned_build}, installed build is \
+                 {installed_build}; run `gdmm fixtures repin`",
+                fixture.name
+            ));
+            continue;
+        }
+        let expected = match fixture.expected_for_build(&installed_build) {
+            Ok(e) => e,
+            Err(e) => {
+                problems.push(format!("{}: {e}", fixture.name));
+                continue;
+            }
+        };
         for eval in &fixture.evaluations {
             let Some(exp) = expected.get(&eval.label) else {
                 problems.push(format!(
@@ -315,6 +434,14 @@ pub fn run_archetypes(game_dir: &Path, fixtures_dir: &Path) -> Result<Vec<String
                 ));
                 continue;
             };
+            if ArchetypeFixture::row_is_unresolved(exp) {
+                problems.push(format!(
+                    "{} [{}]: row is marked unresolved-on-{installed_build} (model gap, not a \
+                     value); it cannot be re-pinned and stays unverified",
+                    fixture.name, eval.label
+                ));
+                continue;
+            }
             let row = rows
                 .iter()
                 .find(|r| r.fixture == fixture.name && r.label == eval.label);
