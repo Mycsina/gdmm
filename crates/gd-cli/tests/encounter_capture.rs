@@ -2,7 +2,9 @@
 //!
 //! Pure JSON validation: the capture file's required keys, the confidence
 //! label (never promoted to "measured"), and the event-CSV preservation
-//! status (partial, no fabricated rows). No game data needed.
+//! status (complete after the orchestrator restored the owner transcription,
+//! with the row count asserted so a truncation cannot pass silently). No
+//! game data needed.
 
 use std::path::PathBuf;
 
@@ -42,15 +44,12 @@ fn encounter_capture_schema_and_partial_csv_status() {
         "confidence must stay video-derived, never measured"
     );
     let csv = &v["event_log_csv"];
-    assert_eq!(csv["preservation"], "partial");
-    assert_eq!(
-        csv["rows"].as_array().unwrap().len(),
-        0,
-        "no fabricated rows"
-    );
+    assert_eq!(csv["preservation"], "complete");
+    let rows = csv["rows"].as_i64().unwrap();
+    assert!(rows >= 90, "the restored event log must carry the full transcription");
     assert!(
-        csv["restore_instructions"].as_str().is_some(),
-        "partial preservation must carry restore instructions"
+        csv["file"].as_str().is_some(),
+        "the complete CSV must reference its file"
     );
     for fight in ["fight_1", "fight_2"] {
         assert!(v["videos"][fight]["player_max_hp_observed"].is_number());
