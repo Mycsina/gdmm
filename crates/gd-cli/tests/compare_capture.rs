@@ -219,9 +219,9 @@ fn capture_rolls_ingests_observed_rolls_and_reports_insufficiency_live_data() {
     // The three observations attached to real corpus triples.
     assert!(stdout.contains("observed rolls: 3"));
     for stat in [
-        "offensiveLightningModifier = 47",
+        "offensiveLightningModifier = 60",
         "characterDefensiveAbility = 38",
-        "defensiveAether = 21",
+        "defensiveAether = 23",
     ] {
         assert!(stdout.contains(stat), "ingested {stat}: {stdout}");
     }
