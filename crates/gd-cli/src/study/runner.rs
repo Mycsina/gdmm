@@ -652,6 +652,7 @@ fn build_evaluator(model: &LoadedModel) -> Result<gd_evaluator::build::Evaluator
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&model.vocab),
         roll_mode: RollMode::Nominal,
+        imported_slot_rolls: Default::default(),
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };

@@ -133,6 +133,7 @@ impl Instance {
             refs: Default::default(),
             sheet_refs: charsheet::sheet_refs(&m.vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -2656,6 +2657,7 @@ pub fn solve_exhaustive(inst: &Instance, threads: usize) -> ExhaustiveResult {
                 * allocs.len() as u64)
                 + chunk_offsets[ck] as u64;
             let mut build = Build {
+                rolls: Default::default(),
                 level: inst.level,
                 classes: inst.classes,
                 mastery: [0, 0],
@@ -3193,6 +3195,7 @@ pub fn run_bench_full(
                 refs: Default::default(),
                 sheet_refs: charsheet::sheet_refs(ev.vocab),
                 roll_mode: ev.roll_mode,
+                imported_slot_rolls: Default::default(),
                 hash_values: std::collections::HashMap::new(),
                 cache: Default::default(),
             };
@@ -3436,6 +3439,7 @@ pub(crate) fn enumerate_archive_points(
     let mut out = Vec::new();
     for alloc in &allocs {
         let mut build = Build {
+            rolls: Default::default(),
             level: inst.level,
             classes: inst.classes,
             mastery: [0, 0],
@@ -3502,6 +3506,7 @@ mod tests {
             refs: Default::default(),
             sheet_refs: charsheet::sheet_refs(&vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };

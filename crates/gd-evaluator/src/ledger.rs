@@ -158,7 +158,7 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
         if let Some(path) = build.gear.augment.get(slot).cloned()
             && let Some(aug) = ev.items.augments.iter().find(|a| a.path == path)
         {
-            ev.fold_slot_stats(&mut sink, &aug.stats, *slot, 0.0);
+            ev.fold_slot_stats(&mut sink, &aug.stats, *slot, 0.0, None);
             let name = format!("gear {} augment {}", slot.name(), path);
             push(&mut out, &mut sink, name);
             sink.fill(0.0);
@@ -166,7 +166,7 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
         if let Some(path) = build.gear.component.get(slot).cloned()
             && let Some(comp) = ev.items.components.iter().find(|c| c.path == path)
         {
-            ev.fold_slot_stats(&mut sink, &comp.stats, *slot, 0.0);
+            ev.fold_slot_stats(&mut sink, &comp.stats, *slot, 0.0, None);
             let name = format!("gear {} component {}", slot.name(), path);
             push(&mut out, &mut sink, name);
             sink.fill(0.0);
@@ -2067,6 +2067,7 @@ mod tests {
             refs: crate::build::StatRefs::default(),
             sheet_refs: gd_model::charsheet::sheet_refs(vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -2860,6 +2861,7 @@ mod tests {
             refs: crate::build::StatRefs::default(),
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };

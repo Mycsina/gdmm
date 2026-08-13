@@ -1136,6 +1136,7 @@ pub fn build_from_spec_json(value: &serde_json::Value) -> Option<Build> {
         }
     }
     Some(Build {
+        rolls: Default::default(),
         level: obj.get("level").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
         classes: [
             classes.first()?.as_u64()? as u8,
@@ -1727,6 +1728,7 @@ mod tests {
             refs: Default::default(),
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -1811,6 +1813,7 @@ mod tests {
             refs: Default::default(),
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -1867,6 +1870,7 @@ mod tests {
     #[test]
     fn build_spec_json_round_trips_through_the_inverse() {
         let mut build = Build {
+            rolls: Default::default(),
             level: 100,
             classes: [1, 2],
             mastery: [40, 25],

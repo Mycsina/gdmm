@@ -5,6 +5,34 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-13 — M22: imported builds evaluate at their exact in-game stat rolls
+
+The evaluator now folds an imported build's gear at the game's exact rolled
+values instead of the record-nominal values, under `RollMode::Imported`
+(`build`/`ledger`/`compare-capture --roll-mode imported`). The M20 seed
+engine replays each slot's item seed over its base/prefix/suffix records
+(`gd_model::build_spec::imported_slot_rolls`, fed by the spec's `rolls`
+object) and `Evaluator::fold_gear` substitutes the merged per-field values;
+unmodeled slots are refused fail-closed. Two supporting fixes ride along:
+the engine now classifies `defensive*MaxResist` caps as fixed (zero draws),
+and the weapon-pool extraction reads the same reconstructed values so the
+global-flat subtraction stays consistent.
+
+Capture-proven (2026-08-13 full-build session, see
+`evidence/m22/full-build-verify.md`): the engine output equals the game's
+tooltips exactly (34 pinned values), and the imported sheet lands within one
+display unit of the captured sheet (HP 12120 vs 12119, energy/armor exact,
+regen 1454.4 vs 1454.44). The owner's build DPS moves from 207,908
+(nominal) to 248,773 (imported).
+
+This is an **evaluation-semantics change for imported builds only**: search
+evaluates at `RollMode::Nominal` and never carries roll seeds, so its
+feasible set and ranking are untouched. The bench regression
+(`bench restricted-r1-skills --seconds 10 --search-mode alns`) still reaches
+the pinned optimum (430.86, gap 0.00%); the bench fingerprint
+`gdmm-m21-block-recovery-source-leech-v1` and `fixtures/bench/optima.json`
+are unchanged.
+
 ## 2026-08-13 — M21g: gear locks (search-side hard equipment requirements)
 
 `gdmm search` gains `--lock-item <FRAGMENT[:COUNT]>` (repeatable): a candidate

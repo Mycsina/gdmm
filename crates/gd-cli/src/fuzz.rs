@@ -139,6 +139,7 @@ pub fn fresh_evaluator(model: &FuzzModel) -> Evaluator<'_> {
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&model.vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        imported_slot_rolls: Default::default(),
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -443,6 +444,7 @@ pub fn random_build(rng: &mut StdRng, ctx: &FuzzCtx) -> Build {
     let classes = random_classes(rng);
     let (points, mastery) = random_skills(rng, ctx, classes);
     let mut build = Build {
+        rolls: Default::default(),
         level: 100,
         classes,
         mastery,
@@ -1809,6 +1811,7 @@ fn synthetic_evaluator<'a>(
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        imported_slot_rolls: Default::default(),
         hash_values: HashMap::new(),
         cache: Default::default(),
     };
