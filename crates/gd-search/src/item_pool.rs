@@ -125,6 +125,8 @@ mod tests {
             block_chance: 0.0,
             block_recovery_seconds: 0.0,
             two_hand: false,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
         }
     }
 
