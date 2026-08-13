@@ -8,6 +8,9 @@ that model to predict build performance and search for viable high-quality
 builds. Damage is optimized inside defensive and legality constraints; it is
 not the sole definition of build quality.
 
+> **For players:** the [user guide](docs/user-guide.md) walks through the
+> main workflows with copy-paste commands (or run `gdmm guide <topic>`).
+
 > **Status:** early, active development. The current implementation is a
 > correctness-oriented foundation, not yet a complete optimizer for every
 > Grim Dawn mechanic.

@@ -1,0 +1,194 @@
+# gdmm user guide
+
+This guide is for players. You know Grim Dawn; you do not need to know how
+gdmm works inside. gdmm reads your game data, predicts what a build does
+against a chosen target, and searches for better gear and addons. All
+damage, survival, and clear numbers in gdmm output are model predictions,
+validated against in-game captures but not the game itself. Compare builds
+relatively (build X vs build Y under the same flags), not against your
+in-game sheet.
+
+`gdmm guide <topic>` prints one section of this guide in the terminal
+(topics: optimize, stash, search, names, results).
+
+## Setup (one time)
+
+Build the tool and put it on your PATH:
+
+    cargo build --release
+    cp target/release/gd-cli ~/.local/bin/gdmm
+
+Every command also accepts `--game-dir <install>` if your Grim Dawn is not
+in the auto-discovered CrossOver bottle. Run `gdmm <command> --help` for
+every flag.
+
+## Optimize your current build
+
+The fastest way to improve your existing character. gdmm imports your save
+and then re-picks the small changeable layer (components, augments, relic
+completion bonus) while keeping your gear, skills, devotions, and
+attributes exactly as they are.
+
+First, import the save. Find your `player.gdc` under
+`.../Grim Dawn/Save/main/_<character>/player.gdc` (on Windows:
+`Documents/My Games/Grim Dawn/Save/main/_<name>/`):
+
+    gdmm import-save "<path to _<name>/player.gdc>" --main-skill grenado --output build.json
+
+`--main-skill` is a skill name fragment; pick your build's main damage
+skill. Then optimize the addon layer (the default target: a level 100
+monster with 3000 DA, 4000 armor, 100% absorption, 60% everything):
+
+    gdmm optimize build.json --enemy-da 3000 --enemy-armor 4000 --enemy-absorption 100 --enemy-resists 60,60,60,60,60,60,60,60,60,60 --save build-optimized.json
+
+The ten `--enemy-resists` values are in fixed order: Physical, Pierce,
+Fire, Cold, Lightning, Aether, Chaos, Vitality, Poison, Bleeding. The run
+ends with a `== changes ==` list, one line per slot:
+
+    Chest       component   Hallowed Ground -> Dread Skull  (dps +2341)
+    Head        augment     Survivor's Ingenuity -> Osyr's Temper  (dps +1011)
+
+Each line: the slot, the addon kind, what the build has now, what to
+change it to, and the predicted DPS delta. Apply each change in-game:
+components at the blacksmith, augments at the faction quartermasters, the
+relic completion bonus at the inventor. Then check the whole sheet with
+`gdmm build build-optimized.json`.
+
+Roll mode is automatic: an imported spec carries your real roll seeds, and
+`optimize` evaluates under `imported` (your actual rolls) unless you pass
+`--roll-mode`. Pass `--roll-mode nominal` to compare on listed values
+instead.
+
+## Search with your stash
+
+Search the whole game, then tell it what you do not own? No: restrict the
+gear candidates to your stash, so every suggested item is already in your
+bank. Export your GDIA (Item Assistant) stash to a pool file:
+
+    python3 scripts/gdia-export.py "<GDIA userdata.db>" pool.json
+
+`userdata.db` is the SQLite database GDIA keeps (next to the GDIA app;
+on Windows typically under `%APPDATA%/Grim Dawn Item Assistant/`). Then
+run the search with the pool attached:
+
+    gdmm search demo arcanist --skill grenado --item-pool pool.json --save best.json
+
+The header reports how many pool entries resolved against the game
+database. Affix rolls, components, and augments stay unrestricted (they
+are farmable or craftable); only base gear comes from the pool.
+
+`best.json` lists complete gear (base + affixes + addons). Split it
+against your stash to get the farm list — what you still need to go get:
+
+    python3 scripts/pool-gear-diff.py pool.json best.json
+
+Each line marks a slot `OWNED` (already in the stash) or `FARM` (not
+owned; go farm it). Feed a FARM item name to `gdmm resolve` for its
+record, or look it up on GrimTools to see where it drops.
+
+## Constrained search
+
+Search flags let you pin gear, warm-start from a build, choose what
+"good" means, and keep every interesting trade-off build. Worked example:
+search around Grenado, warm-started from a previous result, one item
+family locked, keeping the whole trade-off front:
+
+    gdmm search demo arcanist --skill grenado \
+      --objective balanced --preset celestial-killer \
+      --lock-item barrelsmith \
+      --init-build best.json \
+      --archive front.json --seconds 120 --save best2.json
+
+- `--skill` — the main damage skill, by name fragment or record path.
+- `--lock-item` — require at least one equipped base item whose name
+  contains the fragment (repeatable; `fragment:2` means two pieces).
+- `--init-build` — start the search from a saved spec (a previous
+  `--save`, or your imported build) instead of from nothing.
+- `--archive` — write the whole Pareto front (every good trade-off
+  build over damage, clear, survival, complexity, and farm dimensions) to
+  a JSON file. `gdmm archive front.json` renders it as a table.
+- `--preset` — which archive entry is the headline build: `dps`,
+  `balanced`, `celestial-killer`, `campaign-clear`, or `survivalist`.
+- `--objective` — what the search maximizes:
+  - `dps` (default): predicted damage per second against the target
+    profile, among builds that satisfy your constraints.
+  - `balanced`: the knee of the archive — a build that is good on
+    several scales at once (damage, clear speed, survival, complexity)
+    instead of extreme on one.
+  - `diverse`: run many differently-weighted searches and report the
+    whole spread of good builds.
+  - `robust` / `survival`: maximize survival (time-to-wall with
+    sustain) across the scenario set; `--min-survival` turns a scenario
+    into a hard requirement.
+  - `ensemble` / `clear`: maximize clear speed across a profile
+    ensemble (boss, trash pack, celestial, and friends).
+
+## Finding names
+
+gdmm takes skill names by fragment (`--skill grenado`), but you often
+need the exact record path of an item or a raw name tag. `gdmm resolve`
+searches record paths and raw name-tag values, and prints each hit with
+its record path and display name:
+
+    gdmm resolve grenado                 # the Grenado skill records
+    gdmm resolve barrelsmith             # the Barrelsmith set records
+    gdmm resolve tagGDX2WeaponMelee2hD201   # a raw GrimTools tag -> record
+    gdmm resolve relic --type-name ItemArtifact  # restrict to one type
+
+Note: `resolve` matches record paths and raw tags (like
+`tagGDX2WeaponMelee2hD201`), not display names. When nothing matches it
+prints the closest display names across the vocabulary. A misspelled
+fragment in `--skill`, `--lock-item`, `--objective`, or `--preset` gets
+the same "did you mean" treatment.
+
+Importing a GrimTools build: save the build page's name tags into a JSON
+file `{"tags": ["tagGDX2WeaponMelee2hD201", ...]}` and run:
+
+    gdmm map-tags tags.json --out candidates.json
+
+`scripts/gt-builds-convert.py` turns the candidate map into a gdmm build
+spec.
+
+## Understanding results
+
+- `gdmm build spec.json` — evaluate one build: the full character sheet,
+  predicted DPS, constraint report (resists, DA, energy), and survival
+  scores. `--scenarios all` adds the per-scenario survival table.
+- `gdmm explain spec.json` — the ablation report: per gear slot, skill
+  point, and devotion, what removing it would cost in DPS and survival,
+  with the best alternative the search considered.
+- `gdmm why spec.json <stat>` — for one stat (e.g. `offensiveFireModifier`),
+  every source that contributes to it and each contribution, summing to
+  the folded value.
+- `gdmm ledger spec.json` — the damage ledger of the main skill: every
+  damage term with its source chain, in the order the model applies
+  them (base, modifiers, conversion, % bonuses).
+- `gdmm rerank spec.json --roll-mode <mode>` — re-score an existing
+  result under a different roll mode without re-running the search.
+
+## What the numbers mean
+
+- Roll modes: `nominal` evaluates every stat at its listed value with no
+  roll variance; `min`/`max` at the worst/best rolls;
+  `conservative-<percent>` at the p-th percentile of the roll range
+  (below 50 = pessimistic); `imported` reconstructs your real rolls from
+  the save's roll seeds. An imported spec defaults to `imported`.
+- Enemy target flags (`--enemy-da`, `--enemy-armor`,
+  `--enemy-absorption`, `--enemy-resists`, `--enemy-freeze-eligible`)
+  describe the monster you are tuning against. They change the predicted
+  numbers, never your build. Search defaults to all-zero resists (no
+  target); `optimize` defaults to 60% resists and capped armor.
+- Resistance floors: `--min-resist` is the effective resistance each
+  non-physical type must reach (after difficulty penalties); at
+  Ultimate/Ascendant that means 130 raw for an 80 cap.
+  `--min-overcap`/`--max-overcap` bound the uncapped excess.
+- DPS is model-predicted. The model is validated against in-game
+  captures, but predicted numbers are not in-game numbers. Rank builds
+  relative to each other under identical flags; treat every absolute
+  number as an estimate.
+
+## Shell completions
+
+    gdmm completions zsh > ~/.zfunc/_gdmm    # then add fpath=(~/.zfunc $fpath) to .zshrc
+    gdmm completions bash > "$(brew --prefix)/etc/bash_completion.d/gdmm"
+    gdmm completions fish > ~/.config/fish/completions/gdmm.fish
