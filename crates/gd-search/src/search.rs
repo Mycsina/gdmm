@@ -290,6 +290,13 @@ pub struct SearchConfig {
     /// constraint report marks builds that lose a locked piece infeasible.
     /// Empty (the default) keeps the search exactly as before.
     pub locked_items: Vec<LockSpec>,
+    /// M22 loot pool: when set, the per-slot gear candidate pools contain
+    /// only base records owned by the player (record paths from a pool JSON
+    /// written by `scripts/gdia-export.py`; see `crate::item_pool`). Affix
+    /// rolls, components, and augments stay unrestricted (farmable /
+    /// craftable). Lock validation becomes pool-aware and fails closed when
+    /// a lock matches no owned item. `None` keeps the full game database.
+    pub item_pool: Option<std::collections::HashSet<String>>,
 }
 
 /// M21g: one gear-lock requirement (see `SearchConfig::locked_items`).
@@ -369,6 +376,7 @@ impl Default for SearchConfig {
             initial_build: None,
             init_budget_seconds: None,
             locked_items: Vec::new(),
+            item_pool: None,
         }
     }
 }
@@ -785,7 +793,7 @@ impl<'a> SearchEngine<'a> {
     }
 
     pub fn build_pools(&self, items: &ItemDb) -> Pools {
-        build_pools(items)
+        build_pools(items, self.cfg.item_pool.as_ref())
     }
 
     /// Whether the equipped base item `path` satisfies any lock fragment
@@ -861,10 +869,12 @@ impl<'a> SearchEngine<'a> {
     }
 
     /// Resolve every lock fragment against the gear pool (fail-closed): a
-    /// fragment matching zero base items is an error. The returned per-lock
+    /// fragment matching zero base items is an error. Under an item pool
+    /// restriction the match set is intersected with the owned base records,
+    /// so a lock the stash cannot satisfy fails here. The returned per-lock
     /// match lists back the search header's lock lines.
     pub fn lock_report(&self, items: &ItemDb) -> Result<Vec<LockMatch>, String> {
-        validate_locks(&self.cfg.locked_items, items)
+        validate_locks(&self.cfg.locked_items, items, self.cfg.item_pool.as_ref())
     }
 
     /// M21g init force-equip: for each unsatisfied lock, equip a matching
@@ -4746,6 +4756,17 @@ impl<'a> SearchEngine<'a> {
                 if members.contains(member) {
                     continue;
                 }
+                // M22: under an item-pool restriction only owned set members
+                // may be equipped (owned pieces still count toward the set
+                // tiers through the normal fold).
+                if self
+                    .cfg
+                    .item_pool
+                    .as_ref()
+                    .is_some_and(|pool| !pool.contains(member))
+                {
+                    continue;
+                }
                 // Which slot does this member fit?
                 let Some(mut slot) = items
                     .by_path
@@ -5021,25 +5042,38 @@ pub(crate) fn slot_candidates(engine: &SearchEngine, items: &ItemDb, pool: &[u32
 
 /// M21g fail-closed lock validation: resolve every lock fragment against
 /// the gear pool. A fragment matching zero base items is an error (the
-/// search could never satisfy the lock). The per-lock match lists back the
-/// search header's lock lines.
-pub fn validate_locks(locked: &[LockSpec], items: &ItemDb) -> Result<Vec<LockMatch>, String> {
+/// search could never satisfy the lock). Under an M22 item-pool restriction
+/// the match set is the pool's intersection with the owned base records; a
+/// lock whose matches all lie outside the stash fails closed here. The
+/// per-lock match lists back the search header's lock lines.
+pub fn validate_locks(
+    locked: &[LockSpec],
+    items: &ItemDb,
+    item_pool: Option<&std::collections::HashSet<String>>,
+) -> Result<Vec<LockMatch>, String> {
     let mut out = Vec::new();
     for lock in locked {
         let lower = lock.fragment.to_ascii_lowercase();
         let mut matched: Vec<(String, u8, Slot)> = items
             .items
             .iter()
+            .filter(|i| item_pool.is_none_or(|p| p.contains(&i.path)))
             .filter(|i| i.name.to_ascii_lowercase().contains(&lower))
             .map(|i| (i.name.clone(), i.level, i.slot))
             .collect();
         matched.sort();
         if matched.is_empty() {
+            let pool_note = if item_pool.is_some() {
+                " (all matching base items lie outside the --item-pool restriction)"
+            } else {
+                ""
+            };
             return Err(format!(
-                "lock fragment {:?} matches no base items in the gear pool ({} items); \
+                "lock fragment {:?} matches no base items in the gear pool ({} items){}; \
                  refusing to run a search whose lock can never be satisfied",
                 lock.fragment,
-                items.items.len()
+                items.items.len(),
+                pool_note
             ));
         }
         out.push(LockMatch {
@@ -5055,15 +5089,21 @@ pub fn validate_locks(locked: &[LockSpec], items: &ItemDb) -> Result<Vec<LockMat
 ///
 /// `augments`/`components` hold indices into the db's own `augments` and
 /// `components` collections (separate from `items`), filtered by each
-/// slot's applicability flags.
-fn build_pools(items: &ItemDb) -> Pools {
+/// slot's applicability flags. The M22 loot-pool restriction (`item_pool`)
+/// filters only the base-gear pools to the owned base records; components
+/// and augments are craftable and stay unrestricted.
+fn build_pools(items: &ItemDb, item_pool: Option<&std::collections::HashSet<String>>) -> Pools {
     let mut pools = Pools {
         items: std::array::from_fn(|_| Vec::new()),
         augments: std::array::from_fn(|_| Vec::new()),
         components: std::array::from_fn(|_| Vec::new()),
     };
     for (slot_idx, slot) in SLOTS.iter().enumerate() {
-        pools.items[slot_idx] = items.by_slot[slot_idx].clone();
+        pools.items[slot_idx] = items.by_slot[slot_idx]
+            .iter()
+            .copied()
+            .filter(|&id| item_pool.is_none_or(|p| p.contains(&items.items[id as usize].path)))
+            .collect();
         for (id, aug) in items.augments.iter().enumerate() {
             if aug
                 .augment_slots
@@ -5579,7 +5619,7 @@ mod tests {
         db.by_slot[slot_index(Slot::Ring2)].push(0);
         db.by_slot[slot_index(Slot::Head)].push(1);
 
-        let pools = build_pools(&db);
+        let pools = build_pools(&db, None);
         assert_eq!(pools.items[slot_index(Slot::Ring1)], vec![0]);
         assert_eq!(pools.items[slot_index(Slot::Ring2)], vec![0]);
         assert_eq!(pools.items[slot_index(Slot::Head)], vec![1]);
@@ -5597,7 +5637,7 @@ mod tests {
         ];
         db.components = vec![addon("comp-shield", vec![("shield", true)])];
 
-        let pools = build_pools(&db);
+        let pools = build_pools(&db, None);
         assert_eq!(pools.augments[slot_index(Slot::Head)], vec![0]);
         assert_eq!(pools.augments[slot_index(Slot::Ring1)], vec![1]);
         assert_eq!(pools.augments[slot_index(Slot::Ring2)], vec![1]);
@@ -5606,6 +5646,204 @@ mod tests {
         assert!(pools.components[slot_index(Slot::Head)].is_empty());
         // Augments and components live in separate pools/collections.
         assert!(pools.components[slot_index(Slot::Ring1)].is_empty());
+    }
+
+    #[test]
+    fn item_pool_restricts_slot_candidates_to_owned_base_records() {
+        let mut db = empty_db();
+        db.items = vec![
+            gear_item("owned-head", Slot::Head, false),
+            gear_item("unowned-head", Slot::Head, false),
+            gear_item("owned-ring", Slot::Ring1, false),
+            gear_item("unowned-ring", Slot::Ring1, false),
+        ];
+        for (i, it) in db.items.iter_mut().enumerate() {
+            it.id = i as u32;
+        }
+        for (i, it) in db.items.iter().enumerate() {
+            db.by_path.insert(it.path.clone(), i as u32);
+            for &s in fill_slots(it.slot) {
+                db.by_slot[slot_index(s)].push(i as u32);
+            }
+        }
+        let pool: std::collections::HashSet<String> =
+            ["owned-head".to_string(), "owned-ring".to_string()]
+                .into_iter()
+                .collect();
+        let pools = build_pools(&db, Some(&pool));
+        let paths = |ids: &[u32]| -> Vec<&str> {
+            ids.iter()
+                .map(|&id| db.items[id as usize].path.as_str())
+                .collect()
+        };
+        assert_eq!(
+            paths(&pools.items[slot_index(Slot::Head)]),
+            vec!["owned-head"]
+        );
+        assert_eq!(
+            paths(&pools.items[slot_index(Slot::Ring1)]),
+            vec!["owned-ring"]
+        );
+        // Rings fill both ring slots from the same filtered pool.
+        assert_eq!(
+            paths(&pools.items[slot_index(Slot::Ring2)]),
+            vec!["owned-ring"]
+        );
+        assert!(pools.items[slot_index(Slot::MainHand)].is_empty());
+        // Without the restriction every item returns.
+        let open = build_pools(&db, None);
+        assert_eq!(
+            open.items[slot_index(Slot::Head)].len(),
+            2,
+            "unrestricted pools keep both head items"
+        );
+    }
+
+    #[test]
+    fn item_pool_leaves_components_and_augments_unrestricted() {
+        let mut db = empty_db();
+        db.augments = vec![addon("aug-head", vec![("head", true)])];
+        db.components = vec![addon("comp-ring", vec![("ring", true)])];
+        let pool: std::collections::HashSet<String> = ["records/items/not-this.dbr".to_string()]
+            .into_iter()
+            .collect();
+        let restricted = build_pools(&db, Some(&pool));
+        let open = build_pools(&db, None);
+        assert_eq!(
+            restricted.augments[slot_index(Slot::Head)],
+            open.augments[slot_index(Slot::Head)],
+            "craftable augments are not restricted by the loot pool"
+        );
+        assert_eq!(
+            restricted.components[slot_index(Slot::Ring1)],
+            open.components[slot_index(Slot::Ring1)],
+            "craftable components are not restricted by the loot pool"
+        );
+    }
+
+    #[test]
+    fn item_pool_preserves_prefilter_exemptions_for_owned_items() {
+        let mut vocab = StatVocab::new();
+        let mut conv = gear_item("conv-head", Slot::Head, false);
+        conv.conversions = vec![(1, 2, 1.0)];
+        let mut skill = gear_item("skill-head", Slot::Head, false);
+        skill.skill_bonuses = vec![("main".to_string(), 1)];
+        let mut set_piece = gear_item("set-head", Slot::Head, false);
+        set_piece.set = Some("set-a".to_string());
+        let mut db = empty_db();
+        db.items = vec![conv, skill, set_piece];
+        for i in 3..103 {
+            db.items
+                .push(gear_item(&format!("plain-head-{i}"), Slot::Head, false));
+        }
+        for (i, it) in db.items.iter_mut().enumerate() {
+            it.id = i as u32;
+        }
+        for (i, it) in db.items.iter().enumerate() {
+            db.by_path.insert(it.path.clone(), i as u32);
+            for &s in fill_slots(it.slot) {
+                db.by_slot[slot_index(s)].push(i as u32);
+            }
+        }
+        let stat = vocab.intern("offensivePhysicalMin");
+        db.sets.insert(
+            "set-a".to_string(),
+            SetRecord {
+                path: "set-a".to_string(),
+                name: "Set A".to_string(),
+                members: vec!["set-head".to_string()],
+                stats: vec![vec![], vec![(stat, 1.0)]],
+                conversions: vec![],
+                skill_bonuses: vec![],
+                mastery_bonuses: vec![],
+                skill_modifiers: vec![],
+                granted_skills: vec![],
+                dual_wield_melee: vec![],
+                dual_wield_ranged: vec![],
+            },
+        );
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![Skill {
+                path: "main".to_string(),
+                ..empty_skill()
+            }],
+        }];
+        let cfg = SearchConfig {
+            main_skill: Some("main".to_string()),
+            beam_width: 1,
+            item_pool: Some(
+                db.items
+                    .iter()
+                    .map(|it| it.path.clone())
+                    .collect::<std::collections::HashSet<_>>(),
+            ),
+            ..Default::default()
+        };
+        let engine = SearchEngine::new(evaluator(&trees, &vocab, &db.sets, &db), cfg);
+        let pool = build_pools(&db, engine.cfg.item_pool.as_ref());
+        let kept = slot_candidates(&engine, &db, &pool.items[slot_index(Slot::Head)]);
+        // k = max(8, 64): 64 scored plain items survive truncation, and the
+        // three exempt classes (conversion, main-skill +skill, set member)
+        // all survive among the owned items.
+        assert_eq!(kept.len(), 67);
+        let kept_paths: std::collections::HashSet<&str> = kept
+            .iter()
+            .map(|&id| db.items[id as usize].path.as_str())
+            .collect();
+        assert!(kept_paths.contains("conv-head"));
+        assert!(kept_paths.contains("skill-head"));
+        assert!(kept_paths.contains("set-head"));
+        for p in kept_paths {
+            assert!(
+                engine.cfg.item_pool.as_ref().unwrap().contains(p),
+                "kept candidate {p} is outside the item pool"
+            );
+        }
+    }
+
+    #[test]
+    fn item_pool_lock_validation_fails_closed_outside_the_pool() {
+        let mut db = empty_db();
+        db.items = vec![
+            gear_item("wanted-head", Slot::Head, false),
+            gear_item("owned-ring", Slot::Ring1, false),
+        ];
+        for (i, it) in db.items.iter_mut().enumerate() {
+            it.id = i as u32;
+            it.name = it.path.clone();
+        }
+        for (i, it) in db.items.iter().enumerate() {
+            db.by_path.insert(it.path.clone(), i as u32);
+            for &s in fill_slots(it.slot) {
+                db.by_slot[slot_index(s)].push(i as u32);
+            }
+        }
+        let locks = [LockSpec {
+            fragment: "wanted".to_string(),
+            count: 1,
+        }];
+        // No pool: the lock resolves against the full database.
+        assert_eq!(validate_locks(&locks, &db, None).unwrap().len(), 1);
+        // Pool without the matching item: fail closed with a clear error.
+        let pool: std::collections::HashSet<String> =
+            ["owned-ring".to_string()].into_iter().collect();
+        let err = validate_locks(&locks, &db, Some(&pool)).unwrap_err();
+        assert!(
+            err.contains("outside the --item-pool restriction"),
+            "unexpected error: {err}"
+        );
+        // Pool containing the matching item: the lock resolves to it only.
+        let pool: std::collections::HashSet<String> =
+            ["wanted-head".to_string()].into_iter().collect();
+        let matched = validate_locks(&locks, &db, Some(&pool)).unwrap();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(
+            matched[0].matched,
+            vec![("wanted-head".to_string(), 0, Slot::Head)]
+        );
     }
 
     #[test]
@@ -7438,6 +7676,103 @@ mod tests {
         let result = engine.eval(&build).result;
         assert!(result.dps > 0.0);
         eprintln!("real-data layout DPS {}", result.dps);
+    }
+
+    /// Real-data integration test: run a short loot-pool-restricted search
+    /// and verify the best build's gear uses only owned base records.
+    /// Skipped unless GDMM_REAL_TEST=1 and the game is present. The pool is
+    /// a deterministic ~1/7 sample of the installed item database (a strict
+    /// subset, so the restriction has room to bite); the builds `run`
+    /// returns are exactly what `search --save` serializes, so the gear
+    /// assertion covers the saved-spec gear.
+    #[test]
+    fn item_pool_search_keeps_saved_gear_owned_live_data() {
+        if std::env::var("GDMM_REAL_TEST").is_err() {
+            return;
+        }
+        let home = std::env::var_os("HOME").expect("HOME set");
+        let game_dir = std::path::PathBuf::from(home).join(
+            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+        );
+        if !game_dir.join("database/database.arz").is_file() {
+            eprintln!("SKIP: Grim Dawn not found under CrossOver");
+            return;
+        }
+        let store = gd_model::store::load_model_store(&game_dir).unwrap();
+        let mut vocab = StatVocab::new();
+        let trees = gd_model::skills::class_trees(&store, &mut vocab);
+        let items = gd_model::items::build_item_db(&store, &mut vocab);
+        let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
+        let pool: std::collections::HashSet<String> = items
+            .items
+            .iter()
+            .filter(|it| {
+                it.path
+                    .bytes()
+                    .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32))
+                    % 7
+                    == 0
+            })
+            .map(|it| it.path.clone())
+            .collect();
+        assert!(pool.len() > 50, "the sampled pool must not be degenerate");
+        assert!(
+            pool.len() < items.items.len() / 2,
+            "the pool must be a strict subset of the item database"
+        );
+        let mut ev = Evaluator {
+            trees: &trees,
+            items: &items,
+            vocab: &vocab,
+            constellations: &devotions.constellations,
+            star_stats: &devotions.star_stats,
+            affinity: &devotions.affinity,
+            devotion_names: &devotions.names,
+            procs: &devotions.procs,
+            sets: &items.sets,
+            skill_index: Default::default(),
+            item_sets: Default::default(),
+            refs: Default::default(),
+            sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+            roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
+        };
+        ev.build_index();
+        let cfg = SearchConfig {
+            classes: [2, 5],
+            main_skill: Some("records/skills/playerclass02/grenado1.dbr".to_string()),
+            beam_width: 32,
+            timeout: std::time::Duration::from_secs(45),
+            search_mode: SearchMode::Coordinate,
+            item_pool: Some(pool.clone()),
+            ..Default::default()
+        };
+        let mut engine = SearchEngine::new(ev, cfg);
+        let t = std::time::Instant::now();
+        let outcome = engine.run(&items);
+        eprintln!(
+            "real-data pooled search: {} evals in {:.1}s, first feasible {:?}, pool {} of {} bases",
+            outcome.evals,
+            t.elapsed().as_secs_f64(),
+            outcome.first_feasible,
+            pool.len(),
+            items.items.len()
+        );
+        assert!(
+            outcome.first_feasible.is_some(),
+            "the pooled search must find a feasible build"
+        );
+        let best = &outcome.builds[0].1;
+        let equipped: Vec<&String> = best.gear.items.values().collect();
+        assert!(!equipped.is_empty(), "the pooled search must equip gear");
+        for path in &equipped {
+            assert!(
+                pool.contains(*path),
+                "saved gear {path} is outside the owned item pool"
+            );
+        }
     }
 
     /// A synthetic one-level skill dealing flat per-type damage.

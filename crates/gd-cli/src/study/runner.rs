@@ -633,6 +633,7 @@ fn build_search_config(
                 count: lock.count,
             })
             .collect(),
+        item_pool: None,
     })
 }
 
