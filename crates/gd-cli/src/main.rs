@@ -150,6 +150,10 @@ enum Command {
     CompareCapture {
         /// Path to the capture manifest (gdmm-capture-set-v1).
         manifest: PathBuf,
+        /// Stat roll mode: nominal, min, max, conservative-<percent>, or
+        /// imported (M20 seed reconstruction from each state's save seeds).
+        #[arg(long, default_value = "nominal")]
+        roll_mode: String,
     },
     /// M21a: ingest a manifest's `rolls_observed` into the roll corpus:
     /// every observation is attached to the matching corpus triple (same
@@ -229,6 +233,10 @@ enum Command {
         /// ledger line's delta printed and checked for attribution.
         #[arg(long)]
         diff: Option<PathBuf>,
+        /// Stat roll mode: nominal, min, max, conservative-<percent>, or
+        /// imported (M20 seed reconstruction for specs carrying roll seeds).
+        #[arg(long, default_value = "nominal")]
+        roll_mode: String,
         /// Run the 12 Grenado tooltip-audit experiments (naked rank sweep,
         /// % damage, conversions, item skill modifiers, % total damage, crit
         /// damage, Spirit/Cunning, cooldown/cast speed, direct vs DoT,
@@ -1880,8 +1888,15 @@ fn main() -> Result<()> {
         Command::Ledger {
             spec,
             diff,
+            roll_mode,
             experiments,
-        } => ledger(&game_dir, &spec, diff.as_deref(), experiments)?,
+        } => ledger(
+            &game_dir,
+            &spec,
+            diff.as_deref(),
+            parse_roll_mode(Some(&roll_mode))?,
+            experiments,
+        )?,
         Command::Why { spec, stat } => why_stat(&game_dir, &spec, &stat)?,
         Command::Explain {
             spec,
@@ -1914,7 +1929,10 @@ fn main() -> Result<()> {
             main_skill,
         } => import_save(&game_dir, &save, output.as_deref(), main_skill.as_deref())?,
         Command::RollCorpus { saves, report } => roll_corpus(&game_dir, &saves, report)?,
-        Command::CompareCapture { manifest } => compare_capture(&game_dir, &manifest)?,
+        Command::CompareCapture {
+            manifest,
+            roll_mode,
+        } => compare_capture(&game_dir, &manifest, parse_roll_mode(Some(&roll_mode))?)?,
         Command::CaptureRolls { manifest, verdict } => {
             capture_rolls_from_manifest(&game_dir, &manifest, &verdict)?
         }
@@ -2935,6 +2953,7 @@ fn bench_full_scale(
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        imported_slot_rolls: Default::default(),
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -3390,6 +3409,7 @@ fn search(
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode,
         hash_values: std::collections::HashMap::new(),
+        imported_slot_rolls: Default::default(),
         cache: Default::default(),
     };
     evaluator.build_index();
@@ -4691,6 +4711,7 @@ fn tooltip(
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        imported_slot_rolls: Default::default(),
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -4872,9 +4893,11 @@ fn evaluate_spec_file(
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode,
         hash_values: std::collections::HashMap::new(),
+        imported_slot_rolls: Default::default(),
         cache: Default::default(),
     };
     ev.build_index();
+    attach_imported_rolls(&mut ev, &build, &items, &vocab)?;
     let res = match rotation {
         Some(rot) => gd_rotation::evaluate_rotation_targets(
             &ev,
@@ -5782,6 +5805,31 @@ pub(crate) fn parse_build_spec(
     // them to the CharConfig here (as this code previously did) double-counted
     // them against the sheet.
     let char_cfg = CharConfig::from_allocations(100, attributes, mastery);
+    if let Some(rolls_value) = spec.get("rolls") {
+        let rolls = rolls_value
+            .as_object()
+            .ok_or_else(|| anyhow::anyhow!("build spec rolls must be an object"))?;
+        for (slot, value) in rolls {
+            let map = value
+                .as_object()
+                .ok_or_else(|| anyhow::anyhow!("rolls[{slot:?}] must be an object"))?;
+            let mut seeds = gd_model::build_spec::SlotRollSeeds::default();
+            for (field, dst) in [
+                ("item_seed", &mut seeds.item_seed),
+                ("component_seed", &mut seeds.component_seed),
+                ("augment_seed", &mut seeds.augment_seed),
+                ("seed_rerolls", &mut seeds.seed_rerolls),
+                ("affix_rerolls", &mut seeds.affix_rerolls),
+            ] {
+                if let Some(raw) = map.get(field) {
+                    *dst = raw.as_u64().ok_or_else(|| {
+                        anyhow::anyhow!("rolls[{slot:?}].{field} must be an integer")
+                    })? as u32;
+                }
+            }
+            build.rolls.insert(slot.clone(), seeds);
+        }
+    }
     let main_skill = build.main_skill.clone();
     Ok((build, main_skill, target, char_cfg))
 }
@@ -6130,6 +6178,7 @@ fn run_ledger_experiments(
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        imported_slot_rolls: Default::default(),
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -6285,6 +6334,46 @@ fn run_ledger_experiments(
 }
 
 /// Construct an evaluator over a loaded model (shared by the ledger paths).
+/// Attach the M20 reconstructed slot rolls to an evaluator running under
+/// `RollMode::Imported`: the spec's per-slot seeds are replayed over the
+/// slot records ([`gd_model::build_spec::imported_slot_rolls`]) and stored
+/// on the evaluator, where `fold_gear` substitutes the exact values. A slot
+/// the engine cannot model is refused (fail-closed, never silent nominal).
+fn attach_imported_rolls(
+    ev: &mut gd_evaluator::build::Evaluator<'_>,
+    build: &gd_model::build_spec::Build,
+    items: &gd_model::items::ItemDb,
+    vocab: &gd_model::vocab::StatVocab,
+) -> Result<()> {
+    if ev.roll_mode != gd_model::rolls::RollMode::Imported {
+        return Ok(());
+    }
+    if build.rolls.is_empty() {
+        eprintln!(
+            "warning: roll mode imported, but the spec carries no per-slot roll seeds; \
+             evaluating at nominal values"
+        );
+        return Ok(());
+    }
+    match gd_model::build_spec::imported_slot_rolls(items, vocab, build) {
+        Ok(maps) => {
+            ev.imported_slot_rolls = maps;
+            Ok(())
+        }
+        Err(problems) => {
+            let rendered: Vec<String> = problems
+                .iter()
+                .map(|(slot, msg)| format!("{:?}: {msg}", slot))
+                .collect();
+            bail!(
+                "imported roll reconstruction failed for {} slot(s):\n  {}",
+                rendered.len(),
+                rendered.join("\n  ")
+            )
+        }
+    }
+}
+
 pub(crate) fn new_evaluator<'a>(
     trees: &'a [gd_model::skills::ClassTree],
     items: &'a gd_model::items::ItemDb,
@@ -6306,6 +6395,7 @@ pub(crate) fn new_evaluator<'a>(
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        imported_slot_rolls: Default::default(),
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -6320,6 +6410,7 @@ fn ledger(
     game_dir: &std::path::Path,
     spec_path: &std::path::Path,
     diff_path: Option<&std::path::Path>,
+    roll_mode: gd_model::rolls::RollMode,
     experiments: bool,
 ) -> Result<()> {
     let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
@@ -6338,7 +6429,9 @@ fn ledger(
 
     // Phase 1: the spec's ledger, checked against the full evaluator.
     {
-        let ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        let mut ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        ev.roll_mode = roll_mode;
+        attach_imported_rolls(&mut ev, &build, &items, &vocab)?;
         print_ledger(&ev, &build, &main_skill, &target, &char_cfg)?;
     }
 
@@ -6353,7 +6446,9 @@ fn ledger(
         if main_b != main_skill {
             bail!("ledger --diff requires the same main skill in both specs");
         }
-        let ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        let mut ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        ev.roll_mode = roll_mode;
+        attach_imported_rolls(&mut ev, &build, &items, &vocab)?;
         let ledger_a = gd_evaluator::ledger::build_ledger(
             &ev,
             &build,
@@ -7144,7 +7239,11 @@ fn manifest_path_resolve(manifest_dir: &Path, p: &str) -> PathBuf {
 /// exactly per docs/capture-protocol.md. `game-derived` is filled ONLY from
 /// the manifest's recorded values; unsupplied fields render "pending" and
 /// are never inferred. Exits nonzero on any validation failure.
-fn compare_capture(game_dir: &Path, manifest_path: &Path) -> Result<()> {
+fn compare_capture(
+    game_dir: &Path,
+    manifest_path: &Path,
+    roll_mode: gd_model::rolls::RollMode,
+) -> Result<()> {
     let manifest_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
     let raw = std::fs::read_to_string(manifest_path)
         .with_context(|| format!("reading manifest {}", manifest_path.display()))?;
@@ -7256,7 +7355,12 @@ fn compare_capture(game_dir: &Path, manifest_path: &Path) -> Result<()> {
             ));
             continue;
         };
-        let ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        let mut ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        ev.roll_mode = roll_mode;
+        if let Err(e) = attach_imported_rolls(&mut ev, &build, &items, &vocab) {
+            problems.push(format!("state {}: {e:#}", state.name));
+            continue;
+        }
         let ct = match gd_evaluator::ledger::capture_terms(
             &ev,
             &build,
@@ -8892,6 +8996,7 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        imported_slot_rolls: Default::default(),
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -8969,6 +9074,7 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        imported_slot_rolls: Default::default(),
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -9319,6 +9425,7 @@ mod tests {
             refs: Default::default(),
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };

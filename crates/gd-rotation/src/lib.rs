@@ -1857,6 +1857,7 @@ mod tests {
             refs: gd_evaluator::build::StatRefs::default(),
             sheet_refs: charsheet::sheet_refs(vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: HashMap::new(),
             cache: gd_evaluator::cache::EvalCache::default(),
         };

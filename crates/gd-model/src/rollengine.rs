@@ -780,6 +780,10 @@ fn is_fixed(f: &str) -> bool {
     if f.starts_with("offensiveBase") && (f.ends_with("Min") || f.ends_with("Max")) {
         return true;
     }
+    // Resistance caps draw no RNG (the Defense store omits them).
+    if f.starts_with("defensive") && f.ends_with("MaxResist") {
+        return true;
+    }
     if BLOCK_FIXED.contains(&f) {
         return true;
     }

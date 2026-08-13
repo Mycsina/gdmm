@@ -173,6 +173,12 @@ pub struct Evaluator<'a> {
     /// Affixes, addons, sets, and skill/attribute stats carry jitter 0 and are
     /// unaffected by the mode.
     pub roll_mode: gd_model::rolls::RollMode,
+    /// M20 reconstructed per-slot stat values (vocab index -> exact rolled
+    /// value) for imported builds evaluated under `RollMode::Imported`
+    /// ([`gd_model::build_spec::imported_slot_rolls`]). A slot present here
+    /// folds its base/prefix/suffix sources from these merged values
+    /// instead of the nominal per-source fold; empty outside Imported mode.
+    pub imported_slot_rolls: HashMap<gd_model::items::Slot, HashMap<u16, f32>>,
     /// Memoized SplitMix64 values of every model path (skills, items,
     /// affixes, addons, devotions): the M12 canonical hashes read these
     /// instead of re-hashing path strings per evaluation.
@@ -195,13 +201,41 @@ pub fn charge_skill(path: &str) -> bool {
 }
 
 impl<'a> Evaluator<'a> {
+    /// The stat source for a slot's own record: under `RollMode::Imported`
+    /// the M20 reconstructed merged values (exact in-game rolls), otherwise
+    /// the record's nominal stats. The pipeline reads the weapon pool
+    /// through this so the global-flat subtraction mirrors the fold.
+    fn slot_flat_stats<'b>(
+        &'b self,
+        slot: Slot,
+        item: &'b Item,
+    ) -> std::borrow::Cow<'b, [SparseStat]> {
+        if self.roll_mode == gd_model::rolls::RollMode::Imported
+            && let Some(map) = self.imported_slot_rolls.get(&slot)
+        {
+            let mut stats: Vec<SparseStat> = map.iter().map(|(&i, &v)| (i, v)).collect();
+            stats.sort_unstable_by_key(|&(i, _)| i);
+            std::borrow::Cow::Owned(stats)
+        } else {
+            std::borrow::Cow::Borrowed(&item.stats)
+        }
+    }
+
     /// Fold stats attached to one equipped slot. `defensiveBonusProtection`
     /// is local armor and therefore uses the same region weighting as the
     /// base armor piece (belt applies to every region); all other stats retain
     /// their ordinary global semantics. `jitter` is the stat source's
     /// `lootRandomizerJitter` percent; the evaluator's roll mode maps each
-    /// value into the source's roll range.
-    pub fn fold_slot_stats(&self, base: &mut [f32], stats: &[SparseStat], slot: Slot, jitter: f32) {
+    /// value into the source's roll range. `imported` carries the M20
+    /// reconstructed exact values for the folded source when present.
+    pub fn fold_slot_stats(
+        &self,
+        base: &mut [f32],
+        stats: &[SparseStat],
+        slot: Slot,
+        jitter: f32,
+        imported: Option<&HashMap<u16, f32>>,
+    ) {
         let bonus_armor = self.vocab.get("defensiveBonusProtection");
         let armor = self.vocab.get("defensiveProtection");
         let dbg = crate::build::dbg_enabled();
@@ -212,7 +246,9 @@ impl<'a> Evaluator<'a> {
             "characterSpellCastSpeedModifier",
         ];
         for &(idx, value) in stats {
-            let value = self.roll_mode.apply(value, jitter, None);
+            let value =
+                self.roll_mode
+                    .apply(value, jitter, imported.and_then(|m| m.get(&idx)).copied());
             if dbg && value.abs() > 0.0 && spd_names.contains(&self.vocab.name(idx)) {
                 println!(
                     "DEBUG spd write slot {:?} {} += {}",
@@ -1383,13 +1419,26 @@ impl<'a> Evaluator<'a> {
             let Some(path) = build.gear.items.get(slot) else {
                 continue;
             };
-            if let Some(item) = self
+            let Some(item) = self
                 .items
                 .by_path
                 .get(path)
                 .and_then(|&id| self.items.items.get(id as usize))
-            {
-                self.fold_slot_stats(base, &item.stats, *slot, item.jitter);
+            else {
+                continue;
+            };
+            let merged = (self.roll_mode == gd_model::rolls::RollMode::Imported)
+                .then(|| self.imported_slot_rolls.get(slot))
+                .flatten();
+            if let Some(map) = merged {
+                // M20 reconstructed values: fold the merged per-field
+                // engine output once (base + prefix + suffix), then only
+                // the fixed addons (augment/component) on top.
+                let mut stats: Vec<SparseStat> = map.iter().map(|(&idx, &v)| (idx, v)).collect();
+                stats.sort_unstable_by_key(|&(idx, _)| idx);
+                self.fold_slot_stats(base, &stats, *slot, 0.0, Some(map));
+            } else {
+                self.fold_slot_stats(base, &item.stats, *slot, item.jitter, None);
                 if crate::build::dbg_enabled() {
                     let life: f32 = item
                         .stats
@@ -1401,40 +1450,35 @@ impl<'a> Evaluator<'a> {
                         println!("DEBUG gear {} life_delta {}", item.path, life);
                     }
                 }
-            }
-            for affix_slot in [&build.gear.prefix, &build.gear.suffix] {
-                if let Some(apath) = affix_slot.get(slot)
-                    && let Some(affix) = self.find_affix(apath)
-                    && let Some(item) = self
-                        .items
-                        .by_path
-                        .get(path)
-                        .and_then(|&id| self.items.items.get(id as usize))
-                    // Only Common/Magical/Rare items roll affixes (a common
-                    // base with affixes is the game's "magic" item); Epics
-                    // and Legendaries are fixed and carry none.
-                    && matches!(
-                        item.classification,
-                        gd_model::items::Classification::Common
-                            | gd_model::items::Classification::Magical
-                            | gd_model::items::Classification::Rare
-                    )
-                {
-                    // Affix stats roll: LootRandomizer records carry the
-                    // `lootRandomizerJitter` percent that defines the
-                    // tooltip roll range.
-                    self.fold_slot_stats(base, &affix.stats, *slot, affix.jitter);
+                for affix_slot in [&build.gear.prefix, &build.gear.suffix] {
+                    if let Some(apath) = affix_slot.get(slot)
+                        && let Some(affix) = self.find_affix(apath)
+                        // Only Common/Magical/Rare items roll affixes (a common
+                        // base with affixes is the game's "magic" item); Epics
+                        // and Legendaries are fixed and carry none.
+                        && matches!(
+                            item.classification,
+                            gd_model::items::Classification::Common
+                                | gd_model::items::Classification::Magical
+                                | gd_model::items::Classification::Rare
+                        )
+                    {
+                        // Affix stats roll: LootRandomizer records carry the
+                        // `lootRandomizerJitter` percent that defines the
+                        // tooltip roll range.
+                        self.fold_slot_stats(base, &affix.stats, *slot, affix.jitter, None);
+                    }
                 }
             }
             if let Some(apath) = build.gear.augment.get(slot)
                 && let Some(aug) = self.find_augment(apath)
             {
-                self.fold_slot_stats(base, &aug.stats, *slot, 0.0);
+                self.fold_slot_stats(base, &aug.stats, *slot, 0.0, None);
             }
             if let Some(cpath) = build.gear.component.get(slot)
                 && let Some(comp) = self.find_component(cpath)
             {
-                self.fold_slot_stats(base, &comp.stats, *slot, 0.0);
+                self.fold_slot_stats(base, &comp.stats, *slot, 0.0, None);
             }
         }
         if let Some(path) = build.gear.relic_bonus.as_deref()
@@ -1444,7 +1488,7 @@ impl<'a> Evaluator<'a> {
                 .iter()
                 .find(|candidate| candidate.path == path)
         {
-            self.fold_slot_stats(base, &bonus.stats, Slot::Relic, bonus.jitter);
+            self.fold_slot_stats(base, &bonus.stats, Slot::Relic, bonus.jitter, None);
         }
     }
 
@@ -2547,7 +2591,8 @@ impl<'a> Evaluator<'a> {
                 // 1.5 * 0.96 = 1.44 sheet APS), not a raw APS addition.
                 base_aps = damage::weapon_aps(Some(tag), item.base_attack_speed);
             }
-            for &(i, v) in &item.stats {
+            let stats = self.slot_flat_stats(Slot::MainHand, item);
+            for &(i, v) in stats.iter() {
                 for t in 0..N_TYPES {
                     if i == r.flat_min[t] {
                         weapon_min[t] += v;
@@ -2606,7 +2651,8 @@ impl<'a> Evaluator<'a> {
                 .and_then(|&id| self.items.items.get(id as usize))
             && item.attack_speed_tag.is_some()
         {
-            for &(i, v) in &item.stats {
+            let stats = self.slot_flat_stats(Slot::OffHand, item);
+            for &(i, v) in stats.iter() {
                 for t in 0..N_TYPES {
                     if i == r.flat_min[t] {
                         offhand_min[t] += v;
@@ -4718,6 +4764,7 @@ mod tests {
             refs: StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -5002,15 +5049,15 @@ mod tests {
         let stats = vec![(bonus, 100.0)];
 
         let mut head = vec![0.0; vocab.len()];
-        ev.fold_slot_stats(&mut head, &stats, Slot::Head, 0.0);
+        ev.fold_slot_stats(&mut head, &stats, Slot::Head, 0.0, None);
         assert!((head[armor as usize] - 15.0).abs() < 1e-5);
 
         let mut belt = vec![0.0; vocab.len()];
-        ev.fold_slot_stats(&mut belt, &stats, Slot::Waist, 0.0);
+        ev.fold_slot_stats(&mut belt, &stats, Slot::Waist, 0.0, None);
         assert_eq!(belt[armor as usize], 100.0);
 
         let mut amulet = vec![0.0; vocab.len()];
-        ev.fold_slot_stats(&mut amulet, &stats, Slot::Amulet, 0.0);
+        ev.fold_slot_stats(&mut amulet, &stats, Slot::Amulet, 0.0, None);
         assert_eq!(amulet[armor as usize], 0.0);
     }
 
@@ -6727,6 +6774,7 @@ mod tests {
             refs: StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };

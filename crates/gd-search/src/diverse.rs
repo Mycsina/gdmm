@@ -1273,6 +1273,7 @@ fn run_chain(
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(ev.vocab),
         roll_mode: ev.roll_mode,
+        imported_slot_rolls: Default::default(),
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };

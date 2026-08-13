@@ -3568,7 +3568,7 @@ impl<'a> SearchEngine<'a> {
             };
             let item = &self.ev.items.items[id as usize];
             self.ev
-                .fold_slot_stats(&mut base0, &item.stats, *slot, item.jitter);
+                .fold_slot_stats(&mut base0, &item.stats, *slot, item.jitter, None);
             if let Some(sets) = item_sets.get(item.path.as_str()) {
                 for &sp in sets {
                     *locked_counts.entry(sp.to_string()).or_default() += 1;
@@ -3698,7 +3698,7 @@ impl<'a> SearchEngine<'a> {
                         // loop performs no per-item allocations; kept
                         // candidates clone the scratch when pushed.
                         base_work.copy_from_slice(base);
-                        ev.fold_slot_stats(&mut base_work, &item.stats, *slot, item.jitter);
+                        ev.fold_slot_stats(&mut base_work, &item.stats, *slot, item.jitter, None);
                         // Update the equipped piece counts for the set(s) this
                         // item belongs to (`item_sets` is built from the db's
                         // set records, so every listed set path is valid).
@@ -3787,7 +3787,7 @@ impl<'a> SearchEngine<'a> {
                             let mut cand = b.clone();
                             cand.gear.items.insert(*slot, item.path.clone());
                             let mut base_c = base.clone();
-                            ev.fold_slot_stats(&mut base_c, &item.stats, *slot, item.jitter);
+                            ev.fold_slot_stats(&mut base_c, &item.stats, *slot, item.jitter, None);
                             (cand, base_c, counts_c, folded_c, ext.clone())
                         })
                         .collect();
@@ -5438,6 +5438,7 @@ mod tests {
             refs: gd_evaluator::build::StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -6254,6 +6255,7 @@ mod tests {
             refs: gd_evaluator::build::StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -7386,6 +7388,7 @@ mod tests {
             refs: Default::default(),
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };

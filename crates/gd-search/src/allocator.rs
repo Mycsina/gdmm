@@ -1865,6 +1865,7 @@ mod tests {
             devotion_names: Box::leak(Box::new(HashMap::<String, String>::new())),
             procs: Box::leak(Box::new(HashMap::new())),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
