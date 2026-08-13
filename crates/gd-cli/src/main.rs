@@ -597,6 +597,13 @@ enum Command {
         /// defaults to 1). Locked slots are never mutated by the search.
         #[arg(long)]
         lock_item: Vec<String>,
+        /// M22: warm-start the search from a saved build spec (the JSON
+        /// written by `search --save`). ALNS restart 0 seeds from this build
+        /// instead of a coordinate warm-up; the build still passes
+        /// spend/legalize and the full constraint report on entry. A spec
+        /// that fails to parse is a hard error.
+        #[arg(long)]
+        init_build: Option<PathBuf>,
     },
     /// M21f: the differential mutation harness. Parses the build spec, runs
     /// the eight mutation classes (replace one item, remove one component,
@@ -2000,6 +2007,7 @@ fn main() -> Result<()> {
             repair_interval,
             init_budget,
             lock_item,
+            init_build,
         } => {
             let mut er = [0.0; gd_model::damage::N_TYPES];
             if let Some(s) = enemy_resists.as_deref() {
@@ -2020,6 +2028,7 @@ fn main() -> Result<()> {
                 }
                 er.copy_from_slice(&vals);
             }
+            let initial_build = init_build.as_deref().map(load_init_build).transpose()?;
             search(
                 &game_dir,
                 &class1,
@@ -2096,6 +2105,7 @@ fn main() -> Result<()> {
                 repair_interval,
                 init_budget,
                 &lock_item,
+                initial_build,
             )?;
         }
         Command::Mutate {
@@ -2543,6 +2553,25 @@ fn parse_lock_item(spec: &str) -> Result<gd_search::search::LockSpec> {
     Ok(gd_search::search::LockSpec {
         fragment: fragment.to_string(),
         count,
+    })
+}
+
+/// M22 warm-start CLI: parse a saved build spec into the search's
+/// initial build. The study runner's inverse parser
+/// (`gd_search::archive::build_from_spec_json`) is reused verbatim; a
+/// spec it cannot turn into a build is a hard error, not a silent
+/// archetype fallback.
+fn load_init_build(path: &Path) -> Result<gd_evaluator::build::Build> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("cannot read --init-build spec {}", path.display()))?;
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("bad --init-build JSON {}", path.display()))?;
+    gd_search::archive::build_from_spec_json(&value).ok_or_else(|| {
+        anyhow::anyhow!(
+            "{} is not a build spec (expected the JSON written by `search --save`): missing or \
+             malformed classes/mastery/attributes/skills/devotions/gear",
+            path.display()
+        )
     })
 }
 
@@ -3068,6 +3097,7 @@ fn search(
     repair_interval: u64,
     init_budget: Option<f64>,
     lock_item: &[String],
+    initial_build: Option<gd_evaluator::build::Build>,
 ) -> Result<()> {
     use gd_search::archive::{ArchiveConfig, ArchiveFile, Preset, select_preset};
     use gd_search::search::{Objective, SearchConfig, SearchEngine};
@@ -3325,7 +3355,7 @@ fn search(
         search_mode,
         archive: archive_enabled.then_some(archive_config.clone()),
         diverse: None,
-        initial_build: None,
+        initial_build,
         init_budget_seconds: init_budget,
         locked_items,
     };
@@ -3410,6 +3440,14 @@ fn search(
         seconds,
         beam.unwrap_or(64),
     );
+    if let Some(seed) = &engine.cfg.initial_build {
+        println!(
+            "warm start: seeded from the --init-build spec ({} skills, {} devotions, {} gear slots)",
+            seed.skills.points.len(),
+            seed.devotions.constellations.len() + seed.devotions.stars.len(),
+            seed.gear.items.len(),
+        );
+    }
     if let Some(rot) = &engine.cfg.rotation {
         println!(
             "rotation mode: window {:.1}s, max_actions_per_minute {}, movement_uptime_loss {:.2}",
@@ -8896,6 +8934,70 @@ mod tests {
         assert!(zero.contains("at least 1"), "{zero}");
         let bad = parse_lock_item("salvo:two").unwrap_err().to_string();
         assert!(bad.contains("positive integer"), "{bad}");
+    }
+
+    #[test]
+    fn init_build_flag_parses_to_a_path() {
+        let cli = Cli::try_parse_from([
+            "gdmm",
+            "search",
+            "demo",
+            "arcanist",
+            "--init-build",
+            "/tmp/seed.json",
+        ])
+        .unwrap();
+        let Command::Search { init_build, .. } = cli.cmd else {
+            panic!("expected search command");
+        };
+        assert_eq!(init_build, Some(PathBuf::from("/tmp/seed.json")));
+    }
+
+    #[test]
+    fn init_build_rejects_unparsable_specs() {
+        let dir = std::env::temp_dir().join(format!("gdmm-init-build-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let garbage = dir.join("garbage.json");
+        std::fs::write(&garbage, "not json").unwrap();
+        let err = load_init_build(&garbage).unwrap_err().to_string();
+        assert!(err.contains("bad --init-build JSON"), "{err}");
+        assert!(err.contains("garbage.json"), "{err}");
+
+        let wrong_shape = dir.join("wrong-shape.json");
+        std::fs::write(&wrong_shape, r#"{"nope": true}"#).unwrap();
+        let err = load_init_build(&wrong_shape).unwrap_err().to_string();
+        assert!(err.contains("not a build spec"), "{err}");
+
+        let missing = dir.join("missing.json");
+        let err = load_init_build(&missing).unwrap_err().to_string();
+        assert!(err.contains("cannot read"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn init_build_accepts_a_saved_spec_shape() {
+        let dir = std::env::temp_dir().join(format!("gdmm-init-build-ok-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = serde_json::json!({
+            "classes": [2, 5],
+            "mastery": [50, 50],
+            "attributes": [10, 10, 10],
+            "skills": {},
+            "devotions": [],
+            "devotion_stars": [],
+            "gear": {},
+            "main_skill": "records/skills/demolitionist/grenado1.dbr",
+        });
+        let path = dir.join("seed.json");
+        std::fs::write(&path, serde_json::to_string(&spec).unwrap()).unwrap();
+        let build = load_init_build(&path).unwrap();
+        assert_eq!(build.classes, [2, 5]);
+        assert_eq!(build.mastery, [50, 50]);
+        assert_eq!(
+            build.main_skill.as_deref(),
+            Some("records/skills/demolitionist/grenado1.dbr")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
