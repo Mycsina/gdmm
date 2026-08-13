@@ -13,14 +13,17 @@ use rand::{Rng, SeedableRng};
 /// The top-level search architecture. `Coordinate` is the pre-M13 phase
 /// pipeline (restarts of skills -> devotions -> attributes -> gear -> set
 /// repair -> affixes -> spend); `Alns` is the M13 destroy/repair loop with
-/// adaptive operator selection. `Coordinate` stays the default so existing
-/// runs and the M9 benchmark contract are unchanged unless the mode flag is
-/// passed.
+/// adaptive operator selection; `Optimize` (M22) fixes a spec build's gear,
+/// skills, devotions, and attributes exactly and searches only the addon
+/// layer (components, augments, relic completion bonus). `Coordinate` stays
+/// the default so existing runs and the M9 benchmark contract are unchanged
+/// unless the mode flag is passed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SearchMode {
     #[default]
     Coordinate,
     Alns,
+    Optimize,
 }
 
 impl SearchMode {
@@ -28,6 +31,7 @@ impl SearchMode {
         match s.to_ascii_lowercase().as_str() {
             "coordinate" => Some(Self::Coordinate),
             "alns" => Some(Self::Alns),
+            "optimize" => Some(Self::Optimize),
             _ => None,
         }
     }
@@ -36,6 +40,7 @@ impl SearchMode {
         match self {
             Self::Coordinate => "coordinate",
             Self::Alns => "alns",
+            Self::Optimize => "optimize",
         }
     }
 }

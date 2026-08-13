@@ -631,6 +631,47 @@ enum Command {
         #[arg(long)]
         item_pool: Option<PathBuf>,
     },
+    /// M22: optimize the changeable addon layer of an existing build spec —
+    /// components, augments, and the relic completion bonus. Gear, skills,
+    /// devotions, and attributes stay exactly as the spec defines them (the
+    /// user's build); the search space is the addon layer only, so a minute
+    /// of budget is far more than enough. The constraint report is unchanged:
+    /// feasibility (resists etc.) gates every candidate, so the build stays
+    /// legal.
+    Optimize {
+        /// Path to a JSON build spec (e.g. `import-save --output`).
+        spec: PathBuf,
+        /// Wall-clock budget in seconds (default 60).
+        #[arg(long, default_value = "60")]
+        seconds: u64,
+        /// Write the optimized spec to this path: the input spec with the
+        /// addon changes applied — skills, gear, and roll seeds preserved.
+        #[arg(long)]
+        save: Option<PathBuf>,
+        /// Stat roll mode: nominal, min, max, conservative-<percent>, or
+        /// imported. Default: imported when the spec carries roll seeds (the
+        /// user's real rolls), else nominal.
+        #[arg(long)]
+        roll_mode: Option<String>,
+        /// Difficulty used for player resistance penalties.
+        #[arg(long, default_value = "ultimate")]
+        difficulty: String,
+        /// Target defensive ability for outgoing crit/hit rolls (default 3000).
+        #[arg(long, default_value_t = 3000.0)]
+        enemy_da: f32,
+        /// Target armor value for physical mitigation (default 4000).
+        #[arg(long, default_value_t = 4000.0)]
+        enemy_armor: f32,
+        /// Target absorption percent (0-100) for physical mitigation (default 100).
+        #[arg(long, default_value_t = 100.0)]
+        enemy_absorption: f32,
+        /// Enemy resists in percent, 10 comma-separated values (default all 60).
+        #[arg(long)]
+        enemy_resists: Option<String>,
+        /// Minimum effective value for each non-physical primary resistance.
+        #[arg(long, default_value_t = 80.0)]
+        min_resist: f32,
+    },
     /// M21f: the differential mutation harness. Parses the build spec, runs
     /// the eight mutation classes (replace one item, remove one component,
     /// change one augment, move one skill point, remove one devotion, change
@@ -2150,6 +2191,30 @@ fn main() -> Result<()> {
                 item_pool.as_deref(),
             )?;
         }
+        Command::Optimize {
+            spec,
+            seconds,
+            save,
+            roll_mode,
+            difficulty,
+            enemy_da,
+            enemy_armor,
+            enemy_absorption,
+            enemy_resists,
+            min_resist,
+        } => optimize(
+            &game_dir,
+            &spec,
+            seconds,
+            save.as_deref(),
+            roll_mode.as_deref(),
+            &difficulty,
+            enemy_da,
+            enemy_armor,
+            enemy_absorption,
+            enemy_resists.as_deref(),
+            min_resist,
+        )?,
         Command::Mutate {
             spec,
             mutations,
@@ -3075,7 +3140,284 @@ fn render_report(report: &gd_search::bench::BenchReport) -> String {
     out
 }
 
+/// M22 `optimize`: fix the spec's build (gear, skills, devotions,
+/// attributes) and search only the addon layer. The spec's roll seeds are
+/// honored under the imported roll mode; the report names the mode it used.
 #[allow(clippy::too_many_arguments)]
+fn optimize(
+    game_dir: &std::path::Path,
+    spec_path: &std::path::Path,
+    seconds: u64,
+    save: Option<&std::path::Path>,
+    roll_mode_flag: Option<&str>,
+    difficulty: &str,
+    enemy_da: f32,
+    enemy_armor: f32,
+    enemy_absorption: f32,
+    enemy_resists: Option<&str>,
+    min_resist: f32,
+) -> Result<()> {
+    use gd_search::search::{AddonKind, Objective, SearchConfig, SearchEngine};
+
+    if seconds == 0 {
+        bail!("optimize budget must be at least one second");
+    }
+    let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
+        .with_context(|| format!("bad build spec {}", spec_path.display()))?;
+    // Roll mode: the explicit flag wins; without it a seeded spec evaluates
+    // under `imported` (the user's real rolls), everything else nominal.
+    let roll_mode = match roll_mode_flag {
+        Some(m) => parse_roll_mode(Some(m))?,
+        None => {
+            if spec
+                .get("rolls")
+                .and_then(|v| v.as_object())
+                .is_some_and(|r| !r.is_empty())
+            {
+                gd_model::rolls::RollMode::Imported
+            } else {
+                gd_model::rolls::RollMode::Nominal
+            }
+        }
+    };
+    let mut er = [0.0; gd_model::damage::N_TYPES];
+    if let Some(s) = enemy_resists {
+        let vals: Vec<f32> = s
+            .split(',')
+            .map(|v| {
+                v.trim()
+                    .parse::<f32>()
+                    .with_context(|| format!("invalid enemy resist {v:?}"))
+            })
+            .collect::<Result<_>>()?;
+        if vals.len() != er.len() {
+            bail!(
+                "--enemy-resists requires exactly {} comma-separated values, got {}",
+                er.len(),
+                vals.len()
+            );
+        }
+        er.copy_from_slice(&vals);
+    }
+    let target = make_target(er, enemy_da, enemy_armor, enemy_absorption, false)?;
+    let difficulty = match difficulty.to_ascii_lowercase().as_str() {
+        "normal" => gd_evaluator::quality::Difficulty::Normal,
+        "elite" => gd_evaluator::quality::Difficulty::Elite,
+        "ultimate" => gd_evaluator::quality::Difficulty::Ultimate,
+        "ascendant" => gd_evaluator::quality::Difficulty::Ascendant,
+        _ => bail!("difficulty must be normal, elite, ultimate, or ascendant"),
+    };
+    let mut constraints = gd_evaluator::quality::BuildConstraints::ascendant();
+    constraints.difficulty = difficulty;
+    constraints.min_resists = [0.0; gd_model::damage::N_TYPES];
+    for &t in &gd_model::charsheet::CONSTRAINT_RESISTS {
+        constraints.min_resists[t as usize] = min_resist;
+    }
+    let LoadedModel {
+        store,
+        mut vocab,
+        mut trees,
+        items,
+        devotions,
+    } = load_model(game_dir)?;
+    let (build, spec_main, _spec_target, _char_cfg) =
+        parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
+    let main_skill = build.main_skill.clone().or(spec_main);
+    if main_skill.is_none() {
+        eprintln!(
+            "warning: the spec carries no main skill; dps evaluates to 0 (patch \"main_skill\" into the spec or re-import with --main-skill)"
+        );
+    }
+    let mut evaluator = new_evaluator(&trees, &items, &vocab, &devotions);
+    evaluator.roll_mode = roll_mode;
+    // Attach the spec's reconstructed slot rolls before the build moves into
+    // the config (the evaluator must see them for every evaluation).
+    attach_imported_rolls(&mut evaluator, &build, &items, &vocab)?;
+    let cfg = SearchConfig {
+        classes: build.classes,
+        main_skill,
+        objective: Objective::Dps,
+        baseline: gd_search::search::Baseline::default(),
+        constraints,
+        level: 100,
+        enemy_resist: target.resists,
+        enemy_da: target.da,
+        enemy_armor: target.armor,
+        enemy_absorption: target.absorption,
+        enemy_freeze_eligible: target.freeze_eligible,
+        enemy_pack_size: 1.0,
+        enemy_pack_radius: 6.0,
+        beam_width: 64,
+        timeout: std::time::Duration::from_secs(seconds),
+        top_n: 1,
+        seed: 42,
+        roll_mode,
+        skill_budget: None,
+        attribute_budget: None,
+        devotion_budget: None,
+        rotation: None,
+        search_mode: gd_search::alns::SearchMode::Optimize,
+        archive: None,
+        diverse: None,
+        initial_build: Some(build),
+        init_budget_seconds: None,
+        locked_items: Vec::new(),
+    };
+    let mut engine = SearchEngine::new(evaluator, cfg);
+    println!(
+        "optimize {} (gear/skills/devotions/attributes fixed; addon layer searched) budget {}s",
+        spec_path.display(),
+        seconds
+    );
+    println!(
+        "roll mode: {} ({} slot rolls reconstructed)",
+        roll_mode.label(),
+        engine.ev.imported_slot_rolls.len()
+    );
+    println!(
+        "target: resists {:?}, DA {}, armor {}, absorption {}",
+        target.resists, target.da, target.armor, target.absorption
+    );
+    println!(
+        "constraints: {:?}, effective resists >= {:.0}",
+        engine.cfg.constraints.difficulty, min_resist
+    );
+    let outcome = engine.run(&items);
+    let Some(report) = &outcome.optimize else {
+        bail!("optimize mode produced no report");
+    };
+    let (_, final_build, result) = &outcome.builds[0];
+    for (slot, path) in &report.unresolved_gear {
+        eprintln!(
+            "warning: spec gear {path:?} in slot {} does not resolve in the item db — left unequipped",
+            slot.name()
+        );
+    }
+    let out = gd_search::search::EvalOutcome {
+        result: result.clone(),
+        ensemble: None,
+        survival: None,
+        farm: None,
+        hash: None,
+        lock_violations: Vec::new(),
+    };
+    let cr = engine.constraint_report(&out);
+    println!(
+        "\n== before ==\ndps {:.0}  constraint violations {}  (spec as imported)",
+        report.baseline_dps, report.baseline_violations
+    );
+    println!(
+        "== after ==\ndps {:.0}  ({:+.0} vs before)",
+        report.final_dps,
+        report.final_dps - report.baseline_dps
+    );
+    println!(
+        "done in {:.1}s, {} evals",
+        outcome.elapsed.as_secs_f64(),
+        outcome.evals
+    );
+    println!(
+        "build_viable: {}  constraint_violations: {}  skills {}  devotions {}  gear slots {} (frozen from the spec)",
+        cr.feasible,
+        cr.violation_count,
+        final_build.skills.points.len(),
+        final_build.devotions.constellations.len() + final_build.devotions.stars.len(),
+        final_build.gear.items.len(),
+    );
+    let effective: Vec<String> = gd_model::charsheet::CONSTRAINT_RESISTS
+        .iter()
+        .map(|&t| {
+            format!(
+                "{} {:.0}%",
+                gd_model::damage::TYPE_NAMES[t as usize],
+                cr.effective_resists[t as usize]
+            )
+        })
+        .collect();
+    println!("effective_resists: {}", effective.join(", "));
+    if report.changes.is_empty() {
+        println!("== changes ==\nnone: the spec's addons are already optimal");
+    } else {
+        println!("== changes ==");
+        for change in &report.changes {
+            let before = change
+                .before
+                .as_deref()
+                .map(|p| addon_name(&items, p))
+                .unwrap_or_else(|| "(none)".to_string());
+            let after = change
+                .after
+                .as_deref()
+                .map(|p| addon_name(&items, p))
+                .unwrap_or_else(|| "(none)".to_string());
+            let delta = if change.restored_dps.is_finite() {
+                format!("{:+.0}", change.final_dps - change.restored_dps)
+            } else {
+                "n/a".to_string()
+            };
+            println!(
+                "  {:<10} {:<10} {} -> {}  (dps {})",
+                change.slot.name(),
+                match change.kind {
+                    AddonKind::Component => "component",
+                    AddonKind::Augment => "augment",
+                    AddonKind::RelicBonus => "relic bonus",
+                },
+                before,
+                after,
+                delta
+            );
+        }
+    }
+    if let Some(path) = save {
+        let mut out_spec = spec;
+        if let Some(gear_obj) = out_spec.get_mut("gear").and_then(|g| g.as_object_mut()) {
+            for change in &report.changes {
+                let key = change.slot.name().to_string();
+                let field = match change.kind {
+                    AddonKind::Component => "component",
+                    AddonKind::Augment => "augment",
+                    AddonKind::RelicBonus => "relic_bonus",
+                };
+                let entry = gear_obj
+                    .entry(key)
+                    .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+                match entry.as_object_mut() {
+                    Some(map) => match &change.after {
+                        Some(after) => {
+                            map.insert(field.to_string(), serde_json::Value::from(after.clone()));
+                        }
+                        None => {
+                            map.remove(field);
+                        }
+                    },
+                    None => {
+                        bail!(
+                            "cannot save: gear slot {} is not an object",
+                            change.slot.name()
+                        )
+                    }
+                }
+            }
+        }
+        std::fs::write(path, serde_json::to_string_pretty(&out_spec)?)?;
+        println!("saved optimized spec to {}", path.display());
+        println!("verify: gdmm build {}", path.display());
+    }
+    Ok(())
+}
+
+/// Display name of an addon path (component, augment, or relic bonus), or
+/// the raw path when the db does not know it.
+fn addon_name(items: &gd_model::items::ItemDb, path: &str) -> String {
+    for db in [&items.components, &items.augments, &items.relic_bonuses] {
+        if let Some(it) = db.iter().find(|it| it.path == path) {
+            return it.name.clone();
+        }
+    }
+    path.to_string()
+}
+
 fn search(
     game_dir: &std::path::Path,
     class1: &str,
@@ -9313,6 +9655,174 @@ mod tests {
             Some("records/skills/demolitionist/grenado1.dbr")
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_help_smoke() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn optimize_flag_defaults_and_parses() {
+        let cli = Cli::try_parse_from(["gdmm", "optimize", "/tmp/owner.json"]).unwrap();
+        let Command::Optimize {
+            spec,
+            seconds,
+            save,
+            roll_mode,
+            difficulty,
+            enemy_da,
+            enemy_armor,
+            enemy_absorption,
+            enemy_resists,
+            min_resist,
+        } = cli.cmd
+        else {
+            panic!("expected optimize command");
+        };
+        assert_eq!(spec, PathBuf::from("/tmp/owner.json"));
+        assert_eq!(seconds, 60);
+        assert_eq!(save, None);
+        assert_eq!(roll_mode, None);
+        assert_eq!(difficulty, "ultimate");
+        assert_eq!(enemy_da, 3000.0);
+        assert_eq!(enemy_armor, 4000.0);
+        assert_eq!(enemy_absorption, 100.0);
+        assert_eq!(enemy_resists, None);
+        assert_eq!(min_resist, 80.0);
+
+        let cli = Cli::try_parse_from([
+            "gdmm",
+            "optimize",
+            "/tmp/owner.json",
+            "--seconds",
+            "5",
+            "--save",
+            "/tmp/out.json",
+            "--roll-mode",
+            "imported",
+            "--enemy-resists",
+            "60,60,60,60,60,60,60,60,60,60",
+            "--min-resist",
+            "75",
+        ])
+        .unwrap();
+        let Command::Optimize {
+            seconds,
+            save,
+            roll_mode,
+            enemy_resists,
+            min_resist,
+            ..
+        } = cli.cmd
+        else {
+            panic!("expected optimize command");
+        };
+        assert_eq!(seconds, 5);
+        assert_eq!(save, Some(PathBuf::from("/tmp/out.json")));
+        assert_eq!(roll_mode.as_deref(), Some("imported"));
+        assert_eq!(
+            enemy_resists.as_deref(),
+            Some("60,60,60,60,60,60,60,60,60,60")
+        );
+        assert_eq!(min_resist, 75.0);
+    }
+
+    /// Real-data test (skipped when the game is not installed): optimize the
+    /// imported owner save under the showcase target. The gear paths must not
+    /// change (the addon layer is the only searchable dimension), the report
+    /// must exist, and the saved spec must parse as a build spec.
+    #[test]
+    fn optimize_owner_spec_freezes_gear_and_saves_a_parsing_spec_live_data() {
+        let Some(game_dir) = default_game_dir() else {
+            return;
+        };
+        if !game_dir.join("database/database.arz").is_file() {
+            return;
+        }
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/import/sorcerer_v11_fixture.gdc");
+        let tmp = std::env::temp_dir().join(format!("gdmm-optimize-live-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let spec_path = tmp.join("owner.json");
+        let save_path = tmp.join("optimized.json");
+        import_save(
+            &game_dir,
+            &fixture,
+            Some(&spec_path),
+            Some("records/skills/playerclass02/grenado1.dbr"),
+        )
+        .unwrap();
+        let before: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&spec_path).unwrap()).unwrap();
+        let before_gear = before
+            .get("gear")
+            .and_then(|g| g.as_object())
+            .expect("spec carries gear")
+            .clone();
+
+        let seconds = 5;
+        let save = Some(save_path.as_path());
+        optimize(
+            &game_dir,
+            &spec_path,
+            seconds,
+            save,
+            None,
+            "ultimate",
+            3000.0,
+            4000.0,
+            100.0,
+            Some("60,60,60,60,60,60,60,60,60,60"),
+            80.0,
+        )
+        .unwrap();
+
+        let after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&save_path).unwrap()).unwrap();
+        let after_gear = after
+            .get("gear")
+            .and_then(|g| g.as_object())
+            .expect("saved spec carries gear");
+        for (slot, choice) in &before_gear {
+            let before_item = choice
+                .as_object()
+                .and_then(|c| c.get("item"))
+                .cloned()
+                .or_else(|| Some(choice.clone()).filter(|v| v.is_string()));
+            let after_item = after_gear.get(slot).and_then(|c| {
+                c.as_object()
+                    .and_then(|m| m.get("item").cloned())
+                    .or_else(|| c.as_str().map(serde_json::Value::from))
+            });
+            assert_eq!(
+                before_item, after_item,
+                "gear path of slot {slot} must not change in optimize mode"
+            );
+        }
+        // The saved spec still parses as a build spec (the full spec parser
+        // — `load_init_build` only accepts `search --save` shapes, which
+        // carry a `devotions` key the imported specs do not).
+        let LoadedModel {
+            store,
+            mut vocab,
+            mut trees,
+            items,
+            devotions,
+        } = load_model(&game_dir).unwrap();
+        let saved_raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&save_path).unwrap()).unwrap();
+        let (saved_build, saved_main, _, _) = parse_build_spec(
+            &saved_raw, &store, &mut vocab, &mut trees, &items, &devotions,
+        )
+        .unwrap();
+        assert_eq!(saved_build.classes, [2, 5]);
+        assert_eq!(
+            saved_main.as_deref(),
+            Some("records/skills/playerclass02/grenado1.dbr")
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]

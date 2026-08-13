@@ -1,0 +1,288 @@
+{
+  "attributes": [
+    50,
+    15,
+    44
+  ],
+  "classes": [
+    2,
+    5
+  ],
+  "devotion_points_spent": 55,
+  "devotion_stars": [
+    "records/skills/devotion/tier1_25a.dbr",
+    "records/skills/devotion/tier1_25b.dbr",
+    "records/skills/devotion/tier1_25c.dbr",
+    "records/skills/devotion/tier1_25d.dbr",
+    "records/skills/devotion/tier1_29a.dbr",
+    "records/skills/devotion/tier1_29b.dbr",
+    "records/skills/devotion/tier1_29c.dbr",
+    "records/skills/devotion/tier1_29d.dbr",
+    "records/skills/devotion/tier2_09a.dbr",
+    "records/skills/devotion/tier2_09b.dbr",
+    "records/skills/devotion/tier2_09c.dbr",
+    "records/skills/devotion/tier2_09d.dbr",
+    "records/skills/devotion/tier2_09e.dbr",
+    "records/skills/devotion/tier2_09f_skill.dbr",
+    "records/skills/devotion/tier2_13a.dbr",
+    "records/skills/devotion/tier2_13b.dbr",
+    "records/skills/devotion/tier2_13c.dbr",
+    "records/skills/devotion/tier2_13d.dbr",
+    "records/skills/devotion/tier2_13e.dbr",
+    "records/skills/devotion/tier2_13f.dbr",
+    "records/skills/devotion/tier2_13g_skill.dbr",
+    "records/skills/devotion/tier2_17a.dbr",
+    "records/skills/devotion/tier2_17b.dbr",
+    "records/skills/devotion/tier2_17c_skill.dbr",
+    "records/skills/devotion/tier2_17d.dbr",
+    "records/skills/devotion/tier2_17e.dbr",
+    "records/skills/devotion/tier2_22a.dbr",
+    "records/skills/devotion/tier2_22b.dbr",
+    "records/skills/devotion/tier2_22c.dbr",
+    "records/skills/devotion/tier2_22d.dbr",
+    "records/skills/devotion/tier2_22e.dbr",
+    "records/skills/devotion/tier2_22f.dbr",
+    "records/skills/devotion/tier2_28a.dbr",
+    "records/skills/devotion/tier2_28b.dbr",
+    "records/skills/devotion/tier2_28c.dbr",
+    "records/skills/devotion/tier2_28d.dbr",
+    "records/skills/devotion/tier2_28e.dbr",
+    "records/skills/devotion/tier2_28f_skill.dbr",
+    "records/skills/devotion/tier2_31a.dbr",
+    "records/skills/devotion/tier2_31b.dbr",
+    "records/skills/devotion/tier2_31c.dbr",
+    "records/skills/devotion/tier2_31d.dbr",
+    "records/skills/devotion/tier2_31e.dbr",
+    "records/skills/devotion/tier2_31f.dbr",
+    "records/skills/devotion/tier1_25e_skill.dbr",
+    "records/skills/devotion/tier1_29e_skill.dbr",
+    "records/skills/devotion/tier3_14a.dbr",
+    "records/skills/devotion/tier3_14b.dbr",
+    "records/skills/devotion/tier3_14d.dbr",
+    "records/skills/devotion/tier3_14e.dbr",
+    "records/skills/devotion/tier3_14f_skill.dbr",
+    "records/skills/devotion/tier1_46a.dbr",
+    "records/skills/devotion/tier1_46b.dbr",
+    "records/skills/devotion/tier1_46c.dbr",
+    "records/skills/devotion/tier1_46d.dbr"
+  ],
+  "gear": {
+    "Amulet": {
+      "augment": "records/items/enchants/b114a_enchant.dbr",
+      "component": "records/items/materia/compa_taintedheart.dbr",
+      "item": "records/items/gearaccessories/necklaces/a08_necklace02.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_ar020_je_f.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar040_ar_f.dbr"
+    },
+    "Chest": {
+      "augment": "records/items/enchants/c17a_enchant.dbr",
+      "component": "records/items/materia/compb_chainsofoleron.dbr",
+      "item": "records/items/geartorso/d107_torso.dbr"
+    },
+    "Feet": {
+      "augment": "records/items/enchants/c17a_enchant.dbr",
+      "component": "records/items/materia/compa_bladedplating.dbr",
+      "item": "records/items/gearfeet/d110_feet.dbr"
+    },
+    "Hands": {
+      "augment": "records/items/enchants/c09a_enchant.dbr",
+      "component": "records/items/materia/compb_spellwoventhreads.dbr",
+      "item": "records/items/gearhands/d110_hands.dbr"
+    },
+    "Head": {
+      "augment": "records/items/enchants/c105a_enchant.dbr",
+      "component": "records/items/materia/compa_bladedplating.dbr",
+      "item": "records/items/gearhead/c211_head.dbr"
+    },
+    "Legs": {
+      "augment": "records/items/enchants/c107a_enchant.dbr",
+      "component": "records/items/materia/compa_bladedplating.dbr",
+      "item": "records/items/upgraded/gearlegs/d012_legs.dbr"
+    },
+    "Main Hand": {
+      "augment": "records/items/enchants/b05a_enchant.dbr",
+      "component": "records/items/materia/compa_sealcorruption.dbr",
+      "item": "records/items/upgraded/gearweapons/guns1h/d009_gun1h.dbr"
+    },
+    "Medal": {
+      "augment": "records/items/enchants/runes/c214_rune.dbr",
+      "component": "records/items/materia/compa_wardstone.dbr",
+      "item": "records/items/gearaccessories/medals/b004d_medal.dbr",
+      "prefix": "records/items/lootaffixes/prefix/ad018b_res_aether_04.dbr",
+      "suffix": "records/items/lootaffixes/suffix/a031b_off_dmg%lightning_09_je.dbr"
+    },
+    "Off Hand": {
+      "augment": "records/items/enchants/b05a_enchant.dbr",
+      "component": "records/items/materia/compa_sealcorruption.dbr",
+      "item": "records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr"
+    },
+    "Relic": {
+      "item": "records/items/gearrelic/d008_relic.dbr",
+      "relic_bonus": "records/items/lootaffixes/completionrelics/ademo_18a.dbr"
+    },
+    "Ring 1": {
+      "augment": "records/items/enchants/a18a_enchant.dbr",
+      "component": "records/items/materia/compa_soulshard.dbr",
+      "item": "records/items/gearaccessories/rings/a006_ring03.dbr",
+      "prefix": "records/items/lootaffixes/prefix/ad009b_res_piercepoison_05.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar009_je_c.dbr"
+    },
+    "Ring 2": {
+      "augment": "records/items/enchants/b114a_enchant.dbr",
+      "component": "records/items/materia/compa_bloodiedcrystal.dbr",
+      "item": "records/items/gearaccessories/rings/d115_ring.dbr"
+    },
+    "Shoulders": {
+      "augment": "records/items/enchants/c105a_enchant.dbr",
+      "component": "records/items/materia/compb_livingarmor.dbr",
+      "item": "records/items/upgraded/gearshoulders/d019_shoulder.dbr"
+    },
+    "Waist": {
+      "augment": "records/items/enchants/c16a_enchant.dbr",
+      "component": "records/items/materia/compa_bladedplating.dbr",
+      "item": "records/items/gearaccessories/waist/d010_waist.dbr"
+    }
+  },
+  "main_skill": "records/skills/playerclass02/grenado1.dbr",
+  "mastery": [
+    50,
+    50
+  ],
+  "rolls": {
+    "Amulet": {
+      "affix_rerolls": 0,
+      "augment_seed": 39372041,
+      "component_seed": 1259633769,
+      "item_seed": 344955278,
+      "seed_rerolls": 0
+    },
+    "Chest": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 1741130053,
+      "item_seed": 929844897,
+      "seed_rerolls": 0
+    },
+    "Feet": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 1070173338,
+      "item_seed": 834505925,
+      "seed_rerolls": 0
+    },
+    "Hands": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 912328647,
+      "item_seed": 247162380,
+      "seed_rerolls": 0
+    },
+    "Head": {
+      "affix_rerolls": 0,
+      "augment_seed": 2111758381,
+      "component_seed": 1947921894,
+      "item_seed": 1837011752,
+      "seed_rerolls": 0
+    },
+    "Legs": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 1356109728,
+      "item_seed": 1174989305,
+      "seed_rerolls": 0
+    },
+    "Main Hand": {
+      "affix_rerolls": 0,
+      "augment_seed": 718368598,
+      "component_seed": 1568945918,
+      "item_seed": 1283873106,
+      "seed_rerolls": 0
+    },
+    "Medal": {
+      "affix_rerolls": 0,
+      "augment_seed": 844993911,
+      "component_seed": 180122586,
+      "item_seed": 598306578,
+      "seed_rerolls": 0
+    },
+    "Off Hand": {
+      "affix_rerolls": 0,
+      "augment_seed": 718368598,
+      "component_seed": 1136501137,
+      "item_seed": 1949576675,
+      "seed_rerolls": 0
+    },
+    "Relic": {
+      "affix_rerolls": 0,
+      "augment_seed": 0,
+      "component_seed": 0,
+      "item_seed": 677725386,
+      "seed_rerolls": 0
+    },
+    "Ring 1": {
+      "affix_rerolls": 3,
+      "augment_seed": 39372041,
+      "component_seed": 1259633769,
+      "item_seed": 2114719605,
+      "seed_rerolls": 0
+    },
+    "Ring 2": {
+      "affix_rerolls": 0,
+      "augment_seed": 856503880,
+      "component_seed": 0,
+      "item_seed": 1425403669,
+      "seed_rerolls": 0
+    },
+    "Shoulders": {
+      "affix_rerolls": 0,
+      "augment_seed": 2111758381,
+      "component_seed": 579803372,
+      "item_seed": 226303682,
+      "seed_rerolls": 0
+    },
+    "Waist": {
+      "affix_rerolls": 0,
+      "augment_seed": 2111758381,
+      "component_seed": 2143804297,
+      "item_seed": 29260714,
+      "seed_rerolls": 0
+    }
+  },
+  "skills": {
+    "records/skills/playerclass02/blastshield1.dbr": 12,
+    "records/skills/playerclass02/blastshield2.dbr": 1,
+    "records/skills/playerclass02/canisterbomb1.dbr": 3,
+    "records/skills/playerclass02/canisterbomb1b.dbr": 3,
+    "records/skills/playerclass02/canisterbomb2.dbr": 1,
+    "records/skills/playerclass02/flashbang1.dbr": 1,
+    "records/skills/playerclass02/flashbang2.dbr": 1,
+    "records/skills/playerclass02/grenado1.dbr": 12,
+    "records/skills/playerclass02/grenado1b.dbr": 1,
+    "records/skills/playerclass02/grenado2.dbr": 12,
+    "records/skills/playerclass02/grenado3.dbr": 12,
+    "records/skills/playerclass02/passive1.dbr": 1,
+    "records/skills/playerclass02/passive2.dbr": 10,
+    "records/skills/playerclass02/thermitemines1.dbr": 16,
+    "records/skills/playerclass02/vindictiveflame1.dbr": 16,
+    "records/skills/playerclass02/vindictiveflame2.dbr": 1,
+    "records/skills/playerclass05/arcaneshield.dbr": 1,
+    "records/skills/playerclass05/elementalinfusion1.dbr": 1,
+    "records/skills/playerclass05/elementalinfusion2.dbr": 1,
+    "records/skills/playerclass05/elementalinfusion3.dbr": 1,
+    "records/skills/playerclass05/mindovermatter2.dbr": 12,
+    "records/skills/playerclass05/nullification.dbr": 1,
+    "records/skills/playerclass05/passive01.dbr": 12,
+    "records/skills/playerclass05/passive02.dbr": 1,
+    "records/skills/playerclass05/passive03.dbr": 1,
+    "records/skills/playerclass05/sphereofprotection1.dbr": 12,
+    "records/skills/playerclass05/sphereofprotection2.dbr": 1
+  },
+  "source": {
+    "character": "bate em mim",
+    "data_fingerprint": "d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d",
+    "game_version": "steam-build-24619876",
+    "hardcore": false,
+    "import_save": "fixtures/import/sorcerer_v11_fixture.gdc",
+    "level": 100
+  }
+}
