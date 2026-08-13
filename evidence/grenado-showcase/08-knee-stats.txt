@@ -1,0 +1,513 @@
+game dir: /Users/mycsina/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn
+data store: cache hit /Users/mycsina/Library/Caches/gdmm/store-34936f79f93df501cdedb1fcfca6e366bc50d9984b485a88f5f69a60e0697fa2.bin
+== provenance ==
+game version: steam-build-24619876 (source: steam-manifest)
+executable sha256: 219e5506875e49d00f3879bc8cd53bc87a65a0b6ecd81edaea42eebc465d641d
+data fingerprint: d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d
+arz root  2ad6d379285cfb745462316949e8d59e9450cb58a13f9ffa2fdeb70193183bfd
+arz gdx1  431e64e1d372e4ebee5d1048d3aca458923e1df8c97844274636f5373a01e292
+arz gdx2  13fa0b93be15835958968ad672b9efa5159d7221a279aca791590390dd81a072
+arz gdx3  e990e1265f14ff2ee241658433d4d666d399a5b0be27543ae9481fc97d6a2ae4
+arc root  1105b1eef70c83914a00d0516ea6db3a25ed06fad8ec91757481e66879d58a27
+arc gdx1  85baef4bd2a44eadadbb779c409cfa5238c4b4de2ce5182cb2ed9cf32797093a
+arc gdx2  8aec9207b5dd0b33cb981455ec867d71ebc0d1646fa27e85b59b4556e8d814a1
+arc gdx3  001b87bd0c52ac210ebf5fab42f94aef11ee68130b384776144de6443088dc08
+expansions: base+GDX1+GDX2+GDX3(FoA)
+records: 82297
+  <empty>                          12658
+  Actor                            1
+  AmbientSession                   40
+  AreaOfInterest                   284
+  ArmorJewelry_Amulet              435
+  ArmorJewelry_Medal               420
+  ArmorJewelry_Ring                431
+  ArmorProtective_Chest            764
+  ArmorProtective_Feet             203
+  ArmorProtective_Hands            237
+  ArmorProtective_Head             849
+  ArmorProtective_Legs             297
+  ArmorProtective_Shoulders        745
+  ArmorProtective_Waist            309
+  AscendantAltar                   1
+  AscendantAltarFormula            23
+  AttributePak                     118
+  BossMusicSession                 23
+  BoxTrigger                       258
+  CerberusGeyserMarker             1
+  ChallengeArea                    16
+  ChaosBeam                        28
+  CharonGeyserMarker               8
+  ControllerBaseCharacter          1
+  ControllerCharacter              1
+  ControllerGraeae                 2
+  ControllerMonster                357
+  ControllerMonsterHidden          6
+  ControllerMonsterSynergy         2
+  ControllerNpc                    1
+  ControllerNpc2                   2
+  ControllerPlayer                 1
+  ControllerSpirit                 2
+  ControllerSpiritHost             2
+  ControllerStationaryMonster      54
+  ControllerTotem                  18
+  DayNightLight                    20
+  Decal                            394
+  DecalType                        72
+  Decoration                       8403
+  Destructible                     429
+  DungeonEntrance                  364
+  DynamicDoor                      3
+  DynamicTeleporter                8
+  EffectEntity                     4739
+  EndlessBuffShrine                5
+  EndlessDungeonEntrance           2
+  EndlessDungeonExit               1
+  EndlessDungeonFloor              126
+  EndlessDungeonGenerator          16
+  FireLight                        93
+  FixedDoor                        21
+  FixedItem                        85
+  FixedItemBlastContainer          2
+  FixedItemContainer               644
+  FixedItemDoor                    171
+  FixedItemDungeonTeleport         1
+  FixedItemGravestone              1
+  FixedItemShrine                  2
+  FixedItemSkill_Buff              1
+  FixedItemTeleport                1
+  FixedLever                       10
+  FlickerLight                     1
+  Floater                          9
+  FxMesh                           151
+  FxPak                            990
+  GMIActor_Icy                     12
+  Gib                              194
+  GibEffectEntity                  73
+  GridEntrance                     1
+  GridEntranceDynamic              2
+  GridSystem                       5
+  ItemArtifact                     103
+  ItemArtifactFormula              991
+  ItemAscensionFormula             9
+  ItemAttributeReset               2
+  ItemDevotionReset                1
+  ItemDifficultyUnlock             5
+  ItemEnchantment                  386
+  ItemFactionBooster               30
+  ItemFactionWarrant               12
+  ItemNote                         315
+  ItemRandomSetFormula             2
+  ItemRelic                        107
+  ItemRerollFormula                3
+  ItemSetFormula                   1
+  ItemTransmuter                   85
+  ItemTransmuterSet                28
+  ItemUsableSkill                  17
+  LevelTable                       1268
+  Light                            8
+  LightOfRaMarker                  1
+  Lightning                        34
+  Lightning2                       12
+  LineEffect2                      17
+  LootItemTable_DynWeight          2663
+  LootMasterTable                  922
+  LootRandomizer                   7984
+  LootRandomizerTable              1081
+  Monster                          3742
+  MonsterShrine                    26
+  MusicSession                     32
+  Mutator                          27
+  NavBlocker                       3
+  NightLight                       1
+  NoiseTexture                     7
+  Npc                              671
+  NpcCaravan                       7
+  NpcCauldron                      3
+  NpcCrafter                       21
+  NpcEnchanter                     4
+  NpcItemAscension                 1
+  NpcMerchant                      66
+  NpcSkillReallocator              5
+  NpcTransmuter                    6
+  NpcWanderPoint                   4
+  OneShot_EndlessDungeon           17
+  OneShot_Food                     3
+  OneShot_Gold                     1
+  OneShot_PotionHealth             4
+  OneShot_PotionMana               1
+  OneShot_Sack                     1
+  OneShot_Scroll                   47
+  OneShot_Skill                    1
+  OneShot_SkillUnlock              33
+  PatrolPoint                      4
+  Pet                              762
+  PetPlayerScaling                 1244
+  PhysicsDecoration                5
+  Player                           3
+  PlayerSpawnPoint                 2
+  PointDisturbance                 4
+  ProjectileAreaEffect             259
+  ProjectileArrowLike              116
+  ProjectileBoomerang              36
+  ProjectileChain                  8
+  ProjectileExploding              133
+  ProjectileFireballLike           125
+  ProjectileFragmenting            3
+  ProjectileGrenade                250
+  ProjectileHoming                 20
+  ProjectileInverse                19
+  ProjectileOrbiting               71
+  ProjectileSpark                  46
+  ProjectileTerrainFollowing       49
+  Prop                             7
+  Proxy                            1179
+  ProxyAccessoryPool               117
+  ProxyAmbush                      454
+  ProxyEndless                     270
+  ProxyMenu                        1
+  PulseLight                       9
+  Punctuation                      16
+  QuestItem                        228
+  ScriptEntity                     1759
+  SetPiece                         621
+  SetPiecePart                     57
+  SetPiecePool                     587
+  SkillActivated_Suicide           2
+  SkillBuff_BuffImmobilize         1
+  SkillBuff_Contageous             41
+  SkillBuff_Debuf                  280
+  SkillBuff_DebufFreeze            9
+  SkillBuff_DebufProjectile        2
+  SkillBuff_DebufRadius            6
+  SkillBuff_DebufTrap              21
+  SkillBuff_DispelMagic            11
+  SkillBuff_Passive                273
+  SkillBuff_PassiveCharged         4
+  SkillBuff_PassiveEndless         5
+  SkillBuff_PassiveShield          2
+  SkillChanneled                   1
+  SkillSecondary_AttackProjectileAreaEffect 18
+  SkillSecondary_AttackProjectileDrop 4
+  SkillSecondary_AttackProjectileOrbiting 3
+  SkillSecondary_AttackProjectileRing 12
+  SkillSecondary_AttackRadius      13
+  SkillSecondary_AttackRadiusLightning 11
+  SkillSecondary_Bonus             1
+  SkillSecondary_BuffAttackRadiusDrop 1
+  SkillSecondary_BuffAttackRadiusDuration 3
+  SkillSecondary_BuffRadius        1
+  SkillSecondary_BuffSelfDuration  23
+  SkillSecondary_ChainBonus        10
+  SkillSecondary_ChainLightning    4
+  SkillSecondary_ForkLightning     2
+  SkillSecondary_OnHitBuffRadius   3
+  SkillSecondary_OnKillAttackRadius 3
+  SkillSecondary_PetModifier       337
+  SkillSecondary_PetSpawn          2
+  SkillSecondary_TargetedSpawnPet  20
+  SkillSecondary_Tether            14
+  SkillTree                        18
+  Skill_AktaiosLightOfRa           1
+  Skill_AktaiosMirage              4
+  Skill_AttackBuff                 140
+  Skill_AttackBuffRadius           82
+  Skill_AttackChain                42
+  Skill_AttackInherent             1
+  Skill_AttackLine                 1
+  Skill_AttackLineFan              13
+  Skill_AttackPathCharge           30
+  Skill_AttackPattern              43
+  Skill_AttackProjectile           299
+  Skill_AttackProjectileAreaEffect 234
+  Skill_AttackProjectileBurst      245
+  Skill_AttackProjectileChain      3
+  Skill_AttackProjectileDebuf      20
+  Skill_AttackProjectileDrop       71
+  Skill_AttackProjectileFan        87
+  Skill_AttackProjectileMultiHit   1
+  Skill_AttackProjectileOrbiting   56
+  Skill_AttackProjectileRing       265
+  Skill_AttackProjectileSpawnPet   14
+  Skill_AttackRadius               379
+  Skill_AttackRadiusDisengage      20
+  Skill_AttackRadiusGrow           3
+  Skill_AttackRadiusLeap           43
+  Skill_AttackRadiusLightning      26
+  Skill_AttackRadiusLightning2     16
+  Skill_AttackRadiusLightningSpawnPet 1
+  Skill_AttackRadiusSpin           4
+  Skill_AttackRadiusTeleport       24
+  Skill_AttackSpell                16
+  Skill_AttackSpellBeam            5
+  Skill_AttackSpellChaos           32
+  Skill_AttackSpellChaosSpawnPet   5
+  Skill_AttackSpellCone            6
+  Skill_AttackSpellDrain           4
+  Skill_AttackSpellReflectLink     4
+  Skill_AttackSpellTeleport        2
+  Skill_AttackSpellTeleportSelf    5
+  Skill_AttackTelekinesis          1
+  Skill_AttackWave                 360
+  Skill_AttackWeapon               344
+  Skill_AttackWeaponBlink          59
+  Skill_AttackWeaponCharge         82
+  Skill_AttackWeaponRadius         13
+  Skill_AttackWeaponRangedSpread   1
+  Skill_Buff                       1
+  Skill_BuffAttackRadiusDrop       56
+  Skill_BuffAttackRadiusDuration   59
+  Skill_BuffAttackRadiusLightning  16
+  Skill_BuffAttackRadiusToggled    93
+  Skill_BuffOther                  48
+  Skill_BuffRadius                 50
+  Skill_BuffRadiusToggled          284
+  Skill_BuffSelfColossus           4
+  Skill_BuffSelfDuration           222
+  Skill_BuffSelfImmobilize         8
+  Skill_BuffSelfInvulnerable       1
+  Skill_BuffSelfShield             15
+  Skill_BuffSelfSick               1
+  Skill_BuffSelfToggled            81
+  Skill_CerberusGeysers            1
+  Skill_ChargePotion               2
+  Skill_ChargedBuffOther           4
+  Skill_CharonGeysers              8
+  Skill_DefensiveGround            1
+  Skill_DefensiveLine              1
+  Skill_DefensiveWall              1
+  Skill_DispelMagic                8
+  Skill_DropProjectileTelekinesis  1
+  Skill_E3FauxAttack               1
+  Skill_Evade                      1
+  Skill_GiveBonus                  27
+  Skill_Kick                       1
+  Skill_Mastery                    10
+  Skill_MeleeModifierRadius        1
+  Skill_Modifier                   3418
+  Skill_MonsterGenerator           111
+  Skill_Move                       1
+  Skill_OnDeathSpawnActor          17
+  Skill_OnHitAttackRadius          13
+  Skill_OnHitBuffSelf              1
+  Skill_OrmenosChainLaser          1
+  Skill_Passive                    1375
+  Skill_PassiveDualWieldWeapon     2
+  Skill_PassiveOnCritBuffSelf      5
+  Skill_PassiveOnHitBuffSelf       5
+  Skill_PassiveOnHitBuffShield     11
+  Skill_PassiveOnLifeBuffSelf      107
+  Skill_PassiveShield              1
+  Skill_PetAttack                  1
+  Skill_PotionContainer            12
+  Skill_PotionModifier             26
+  Skill_ProjectileModifier         10
+  Skill_ProjectileTransmuter       1
+  Skill_RefreshCooldown            7
+  Skill_RefreshCooldownModifier    2
+  Skill_Shapeshift                 9
+  Skill_SpawnMegalesiosSpirit      2
+  Skill_SpawnMiniPet               10
+  Skill_SpawnPet                   149
+  Skill_SpawnPetMonster            53
+  Skill_SpawnPetTransmuter         5
+  Skill_SpawnQuestPet              1
+  Skill_TargetedSpawnPet           120
+  Skill_Transmuter                 36
+  Skill_TurretFireControl          23
+  Skill_TyphonSkillTransfer        1
+  Skill_WPAttack_AttackWave        9
+  Skill_WPAttack_BasicAttack       100
+  Skill_WPAttack_ProjectileBurst   9
+  Skill_WPAttack_RadialCrit        1
+  Skill_WPAttack_Radius            4
+  Skill_WeaponPool_BasicAttack     31
+  Skill_WeaponPool_ChargedFinale   42
+  Skill_WeaponPool_ChargedLinear   47
+  Skill_WeaponPool_ChargedScaling  22
+  Skill_WeaponPool_Default         1
+  SoundObject                      15
+  SoundPak                         1899
+  SpiritHost                       2
+  StaticRespawner                  1
+  StaticShrine                     70
+  StaticTeleporter                 86
+  TerrainDecoration                359
+  TerrainType                      322
+  TrailEffect                      5
+  Turret                           24
+  UIActorDescription               2
+  UIQuestWidget                    1
+  UISceneView                      12
+  WeaponArmor_Offhand              519
+  WeaponArmor_Shield               367
+  WeaponEnchantmentPak             46
+  WeaponHunting_Ranged1h           248
+  WeaponHunting_Ranged2h           311
+  WeaponMagical_Staff              1
+  WeaponMelee_Axe                  263
+  WeaponMelee_Axe2h                114
+  WeaponMelee_Dagger               310
+  WeaponMelee_Mace                 288
+  WeaponMelee_Mace2h               130
+  WeaponMelee_Scepter              275
+  WeaponMelee_Spear2h              117
+  WeaponMelee_Sword                282
+  WeaponMelee_Sword2h              135
+  WeaponTrail                      77
+  WeatherDecoration                4
+model built in 1.3s (vocab 596)
+warning: unknown field absorbShieldPercentHealth on 2 records, e.g. [records/skills/itemskillsgdx3/potionmodifiers/energypotion_absorbing.dbr, records/skills/itemskillsgdx3/potionmodifiers/healthpotion_absorbing.dbr]
+warning: unknown field aetherDamageQualifier on 5 records, e.g. [records/skills/devotion/tier2_17c_skill.dbr, records/skills/itemskillsgdx1/componentskills/compb_ancestralward.dbr, records/skills/itemskillsgdx1/legendary/boneshield.dbr]
+warning: unknown field allowedSkillTypes on 1 records, e.g. [records/skills/itemskillsgdx3/relics/fangs.dbr]
+warning: unknown field armorClassification on 2701 records, e.g. [records/creatures/npcs/npcgear/npc_emissary_head01a.dbr, records/creatures/npcs/npcgear/npc_emissary_shoulder01a.dbr, records/creatures/npcs/npcgear/npc_emissary_torso01a.dbr]
+warning: unknown field artifactClassification on 103 records, e.g. [records/items/gearrelic/b001_relic.dbr, records/items/gearrelic/b002_relic.dbr, records/items/gearrelic/b003_relic.dbr]
+warning: unknown field attackWidth on 4 records, e.g. [records/skills/itemskillsgdx3/legendary/beronathclaw_chaos.dbr, records/skills/itemskillsgdx3/legendary/beronathclaw_fire.dbr, records/skills/itemskillsgdx3/legendary/beronathclaw_ice.dbr]
+warning: unknown field augmentAllLevel on 55 records, e.g. [records/endlessdungeon/items/q001_torso.dbr, records/items/awakened/gearaccessories/waist/c011_waist.dbr, records/items/awakened/gearweapons/caster/c307_dagger.dbr]
+warning: unknown field beamAngle on 5 records, e.g. [records/skills/itemskillsgdx1/skillmodifiers/faction/necklace_f109_aetherray.dbr, records/skills/itemskillsgdx2/skillmodifiers/legendary/focus_d218_aetherray.dbr, records/skills/itemskillsgdx3/skillmodifiers/legendary/medal_d317_aetherray.dbr]
+warning: unknown field beamNumber on 6 records, e.g. [records/skills/itemskillsgdx1/skillmodifiers/faction/necklace_f109_aetherray.dbr, records/skills/itemskillsgdx2/skillmodifiers/legendary/focus_d218_aetherray.dbr, records/skills/itemskillsgdx3/skillmodifiers/legendary/medal_d317_aetherray.dbr]
+warning: unknown field beamThickness on 3 records, e.g. [records/skills/itemskills/legendary/item_obliteration.dbr, records/skills/itemskills/relics/relic_conflagration.dbr, records/skills/playerclass05/aetherray1.dbr]
+warning: unknown field bgTile on 1 records, e.g. [records/ui/skills/devotion/devotion_mastertable.dbr]
+warning: unknown field bleedingDamageQualifier on 2 records, e.g. [records/skills/itemskills/legendary/item_wyrmscale.dbr, records/skills/itemskillsgdx2/legendary/deathwalker.dbr]
+warning: unknown field canUseWhileMoving on 2 records, e.g. [records/skills/itemskillsgdx2/relics/hungeringreach.dbr, records/skills/playerclass09/eyeofreckoning1.dbr]
+warning: unknown field chaosDamageQualifier on 4 records, e.g. [records/skills/devotion/tier2_17c_skill.dbr, records/skills/itemskills/legendary/item_voidwalker.dbr, records/skills/itemskillsgdx1/componentskills/compb_ancestralward.dbr]
+warning: unknown field charLevel on 2003 records, e.g. [records/skills/devotion/pets/pet_arcanecurrent_01.dbr, records/skills/devotion/pets/pet_arcanecurrent_02.dbr, records/skills/devotion/pets/pet_arcanecurrent_03.dbr]
+warning: unknown field characterArmorStrengthReqReduction on 14 records, e.g. [records/items/gearaccessories/waist/c026_waist.dbr, records/items/gearaccessories/waist/d006_waist.dbr, records/items/gearaccessories/waist/d014_waist.dbr]
+warning: unknown field characterConstitutionModifier on 21 records, e.g. [records/endlessdungeon/items/q001_torso.dbr, records/items/enchants/c205a_enchant.dbr, records/items/gearaccessories/rings/d003_ring.dbr]
+warning: unknown field characterDeflectProjectile on 255 records, e.g. [records/items/awakened/gearshoulders/c019_shoulder.dbr, records/items/awakened/geartorso/c040_torso.dbr, records/items/faction/head/f008a_head.dbr]
+warning: unknown field characterEnergyAbsorptionPercent on 102 records, e.g. [records/creatures/npcs/npcgear/npc_exile_head_01b.dbr, records/creatures/npcs/npcgear/npc_head_blacklegion01.dbr, records/creatures/npcs/npcgear/npc_head_blacklegion02.dbr]
+warning: unknown field characterGlobalReqReduction on 7 records, e.g. [records/items/lootaffixes/completion/b11_chest_requirements.dbr, records/items/lootaffixes/suffix/b_ar001_to.dbr, records/items/lootaffixes/suffix/b_ar001_to_b.dbr]
+warning: unknown field characterHealIncreasePercent on 68 records, e.g. [records/items/awakened/gearweapons/guns2h/c203_gun2h.dbr, records/items/enchants/b209a_enchant.dbr, records/items/enchants/c301a_enchant.dbr]
+warning: unknown field characterHuntingDexterityReqReduction on 21 records, e.g. [records/items/gearhands/c031_hands.dbr, records/items/gearhands/d011_hands.dbr, records/items/geartorso/c003_torso.dbr]
+warning: unknown field characterJewelryIntelligenceReqReduction on 1 records, e.g. [records/skills/devotion/tier1_26d.dbr]
+warning: unknown field characterLevelReqReduction on 2 records, e.g. [records/items/awakened/gearhands/c207_hands.dbr, records/items/gearhands/c207_hands.dbr]
+warning: unknown field characterLifeMultModifier on 1 records, e.g. [records/skills/itemskillsgdx3/granted/nerf.dbr]
+warning: unknown field characterLightRadius on 150 records, e.g. [records/items/gearaccessories/medals/b3000_medal.dbr, records/items/gearaccessories/necklaces/c006_necklace.dbr, records/items/gearaccessories/necklaces/c046_necklace.dbr]
+warning: unknown field characterManaLimitReserve on 80 records, e.g. [records/skills/itemskills/componentskills/comp_aetheraura_01.dbr, records/skills/itemskills/componentskills/comp_aetherresistaura_01.dbr, records/skills/itemskills/componentskills/comp_bladeaura_01.dbr]
+warning: unknown field characterMeleeDexterityReqReduction on 13 records, e.g. [records/items/gearaccessories/medals/c031_medal.dbr, records/items/gearaccessories/medals/d002_medal.dbr, records/items/gearaccessories/medals/d104_medal.dbr]
+warning: unknown field characterMeleeIntelligenceReqReduction on 3 records, e.g. [records/items/gearaccessories/medals/d002_medal.dbr, records/items/gearaccessories/medals/d104_medal.dbr, records/items/gearaccessories/medals/d110_medal.dbr]
+warning: unknown field characterMeleeStrengthReqReduction on 5 records, e.g. [records/items/gearaccessories/medals/c031_medal.dbr, records/items/gearaccessories/medals/d002_medal.dbr, records/items/gearaccessories/medals/d104_medal.dbr]
+warning: unknown field characterRunSpeed on 1768 records, e.g. [records/skills/devotion/pets/pet_arcanecurrent_01.dbr, records/skills/devotion/pets/pet_arcanecurrent_02.dbr, records/skills/devotion/pets/pet_arcanecurrent_03.dbr]
+warning: unknown field characterRunSpeedJitter on 21 records, e.g. [records/skills/devotion/pets/pet_shadowclone_01.dbr, records/skills/devotion/pets/pet_shadowclone_02.dbr, records/skills/devotion/pets/pet_shadowclone_03.dbr]
+warning: unknown field characterShieldStrengthReqReduction on 1 records, e.g. [records/skills/devotion/tier1_29b.dbr]
+warning: unknown field characterSpellCastSpeed on 2003 records, e.g. [records/skills/devotion/pets/pet_arcanecurrent_01.dbr, records/skills/devotion/pets/pet_arcanecurrent_02.dbr, records/skills/devotion/pets/pet_arcanecurrent_03.dbr]
+warning: unknown field characterWeaponIntelligenceReqReduction on 2 records, e.g. [records/skills/devotion/tier1_26d.dbr, records/skills/devotion/tier1_31c.dbr]
+warning: unknown field characterWeaponStrengthReqReduction on 5 records, e.g. [records/items/gearaccessories/medals/b004a_medal.dbr, records/items/gearaccessories/medals/b004b_medal.dbr, records/items/gearaccessories/medals/b004c_medal.dbr]
+warning: unknown field completedRelicLevel on 107 records, e.g. [records/items/materia/compa_aethersoul.dbr, records/items/materia/compa_aethersteelalloy.dbr, records/items/materia/compa_aethersteelbolts.dbr]
+warning: unknown field contagionInterval on 27 records, e.g. [records/skills/devotion/tier2_11e_skill_buff.dbr, records/skills/devotion/tier2_32d_skill_buff.dbr, records/skills/itemskills/granted/item_plagueofbrittlebones_buff.dbr]
+warning: unknown field contagionLimit on 27 records, e.g. [records/skills/devotion/tier2_11e_skill_buff.dbr, records/skills/devotion/tier2_32d_skill_buff.dbr, records/skills/itemskills/granted/item_plagueofbrittlebones_buff.dbr]
+warning: unknown field contagionMaxSpread on 27 records, e.g. [records/skills/devotion/tier2_11e_skill_buff.dbr, records/skills/devotion/tier2_32d_skill_buff.dbr, records/skills/itemskills/granted/item_plagueofbrittlebones_buff.dbr]
+warning: unknown field contagionRadius on 27 records, e.g. [records/skills/devotion/tier2_11e_skill_buff.dbr, records/skills/devotion/tier2_32d_skill_buff.dbr, records/skills/itemskills/granted/item_plagueofbrittlebones_buff.dbr]
+warning: unknown field cooldownCharges on 66 records, e.g. [records/skills/itemskillsgdx1/skillmodifiers/legendarygdx1/eldritchwhispers/set1_nightblade4.dbr, records/skills/itemskillsgdx1/skillmodifiers/legendarygdx1/set_d112_sigilofconsumption.dbr, records/skills/itemskillsgdx1/skillmodifiers/monsterinfrequents/axe2h_b006_blitz.dbr]
+warning: unknown field cooldownTime on 12 records, e.g. [records/skills/itemskillsgdx1/skillmodifiers/legendarygdx1/gun1h_d105_mortartrap.dbr, records/skills/itemskillsgdx1/skillmodifiers/legendarygdx1/medal_d109_summonblightfiend.dbr, records/skills/itemskillsgdx1/skillmodifiers/legendarygdx1/necklace_d115_summonhellhound.dbr]
+warning: unknown field damageAbsorptionReflectPercent on 1 records, e.g. [records/skills/playerclass08/soultransfer.dbr]
+warning: unknown field debuff on 1 records, e.g. [records/skills/playerclass08/spectralarmor2.dbr]
+warning: unknown field defensiveBleedingDuration on 26 records, e.g. [records/items/gearaccessories/waist/c009_waist.dbr, records/items/gearaccessories/waist/c032_waist.dbr, records/items/gearaccessories/waist/d008_waist.dbr]
+warning: unknown field defensiveBleedingDurationModifier on 2 records, e.g. [records/items/gearaccessories/medals/c030_medal.dbr, records/items/upgraded/gearaccessories/medals/c030_medal.dbr]
+warning: unknown field defensiveBlockModifier on 146 records, e.g. [records/endlessdungeon/scriptentities/portal_s01.dbr, records/endlessdungeon/scriptentities/portal_s02.dbr, records/endlessdungeon/scriptentities/portal_s03.dbr]
+warning: unknown field defensiveColdDuration on 17 records, e.g. [records/items/gearlegs/b202_legs.dbr, records/items/gearweapons/shields/c013_shield.dbr, records/items/gearweapons/shields/c022_shield.dbr]
+warning: unknown field defensiveConfusion on 14 records, e.g. [records/skills/devotion/pets/petskill_shadowclone_passive.dbr, records/skills/devotion/pets/petskill_skeleton_passive.dbr, records/skills/itemskills/pets/petskill_nemesis_passiveproperties.dbr]
+warning: unknown field defensiveConvert on 24 records, e.g. [records/skills/devotion/pets/petskill_shadowclone_passive.dbr, records/skills/devotion/pets/petskill_skeleton_passive.dbr, records/skills/devotion/tier2_35f_petbonus.dbr]
+warning: unknown field defensiveDisruption on 48 records, e.g. [records/items/awakened/gearfeet/c013_feet.dbr, records/items/awakened/gearhands/c029_hands.dbr, records/items/gearaccessories/necklaces/c015_necklace.dbr]
+warning: unknown field defensiveElementalResistanceChance on 1 records, e.g. [records/items/gearweapons/shields/c001_shield.dbr]
+warning: unknown field defensiveFear on 13 records, e.g. [records/skills/devotion/pets/petskill_shadowclone_passive.dbr, records/skills/devotion/pets/petskill_skeleton_passive.dbr, records/skills/itemskills/pets/petskill_nemesis_passiveproperties.dbr]
+warning: unknown field defensiveFireDuration on 27 records, e.g. [records/items/gearhands/b202_hands.dbr, records/items/gearshoulders/b002_shoulder.dbr, records/items/gearshoulders/b002b_shoulder.dbr]
+warning: unknown field defensiveFreeze on 1974 records, e.g. [records/items/awakened/gearaccessories/medals/c305_medal.dbr, records/items/awakened/gearaccessories/necklaces/c309_necklace.dbr, records/items/awakened/gearfeet/c303_feet.dbr]
+warning: unknown field defensiveFreezeChance on 1 records, e.g. [records/items/gearrelic/b004_relic.dbr]
+warning: unknown field defensiveFreezeMaxResist on 1 records, e.g. [records/skills/itemskillsgdx3/potionmodifiers/energypotion_freezeimmunity_buff.dbr]
+warning: unknown field defensiveKnockdown on 1720 records, e.g. [records/skills/devotion/pets/pet_arcanecurrent_01.dbr, records/skills/devotion/pets/pet_arcanecurrent_02.dbr, records/skills/devotion/pets/pet_arcanecurrent_03.dbr]
+warning: unknown field defensiveLifeDuration on 13 records, e.g. [records/skills/devotion/pets/petskill_shadowclone_passive.dbr, records/skills/devotion/pets/petskill_skeleton_passive.dbr, records/skills/devotion/tier3_01b.dbr]
+warning: unknown field defensiveLightningDuration on 17 records, e.g. [records/items/gearlegs/b201_legs.dbr, records/items/gearweapons/shields/c013_shield.dbr, records/items/gearweapons/shields/c022_shield.dbr]
+warning: unknown field defensiveManaBurn on 2 records, e.g. [records/skills/playerclass02/pets/traps_innate1.dbr, records/skills/playerclass06/pets/petskill_totem_immunities.dbr]
+warning: unknown field defensiveManaBurnRatio on 2 records, e.g. [records/skills/playerclass02/pets/traps_innate1.dbr, records/skills/playerclass06/pets/petskill_totem_immunities.dbr]
+warning: unknown field defensivePercentCurrentLife on 26 records, e.g. [records/items/awakened/gearweapons/focus/c208_focus.dbr, records/items/gearweapons/focus/c208_focus.dbr, records/sandbox/test_ring.dbr]
+warning: unknown field defensivePercentReflectionResistance on 33 records, e.g. [records/items/awakened/gearweapons/focus/c208_focus.dbr, records/items/enchants/a307a_enchant.dbr, records/items/enchants/b309a_enchant.dbr]
+warning: unknown field defensivePetrify on 1420 records, e.g. [records/items/awakened/gearaccessories/rings/c305_ring.dbr, records/items/awakened/gearlegs/c108_legs.dbr, records/items/awakened/gearweapons/focus/c306_focus.dbr]
+warning: unknown field defensivePetrifyMaxResist on 1 records, e.g. [records/skills/itemskillsgdx3/potionmodifiers/energypotion_freezeimmunity_buff.dbr]
+warning: unknown field defensivePhysicalChance on 2 records, e.g. [records/items/faction/weapons/blunt1h/f002b_blunt.dbr, records/items/faction/weapons/blunt1h/f002c_blunt.dbr]
+warning: unknown field defensivePhysicalDuration on 9 records, e.g. [records/skills/devotion/pets/petskill_shadowclone_passive.dbr, records/skills/devotion/pets/petskill_skeleton_passive.dbr, records/skills/devotion/tier3_01b.dbr]
+warning: unknown field defensivePoisonDuration on 25 records, e.g. [records/items/gearaccessories/waist/d001_waist.dbr, records/items/gearhands/b201_hands.dbr, records/items/gearweapons/focus/d010_focus.dbr]
+warning: unknown field defensiveProtectionChance on 1 records, e.g. [records/items/gearaccessories/waist/b005_waist.dbr]
+warning: unknown field defensiveReflect on 4 records, e.g. [records/items/lootaffixes/completionrelics/ad15a_reflect.dbr, records/items/lootaffixes/crafting/ad11_reflect.dbr, records/skills/itemskills/pets/petskill_revenant_shielddefense_buff.dbr]
+warning: unknown field defensiveSleep on 1132 records, e.g. [records/skills/devotion/pets/pet_arcanecurrent_01.dbr, records/skills/devotion/pets/pet_arcanecurrent_02.dbr, records/skills/devotion/pets/pet_arcanecurrent_03.dbr]
+warning: unknown field defensiveSlowLifeLeach on 44 records, e.g. [records/items/enchants/a109a_enchant.dbr, records/items/gearaccessories/rings/c004_ring.dbr, records/items/gearaccessories/rings/c010_ring.dbr]
+warning: unknown field defensiveSlowLifeLeachDuration on 6 records, e.g. [records/skills/devotion/pets/petskill_shadowclone_passive.dbr, records/skills/devotion/pets/petskill_skeleton_passive.dbr, records/skills/devotion/tier3_01b.dbr]
+warning: unknown field defensiveSlowLifeLeachMaxResist on 1 records, e.g. [records/skills/playerclass09/pets/petskill_celestialguardian_innate01.dbr]
+warning: unknown field defensiveSlowManaLeach on 20 records, e.g. [records/items/gearweapons/focus/d006_focus.dbr, records/items/materia/compa_soulshard.dbr, records/items/upgraded/gearweapons/focus/d006_focus.dbr]
+warning: unknown field defensiveSlowManaLeachDuration on 5 records, e.g. [records/skills/devotion/pets/petskill_shadowclone_passive.dbr, records/skills/devotion/pets/petskill_skeleton_passive.dbr, records/skills/playerclass02/pets/traps_innate1.dbr]
+warning: unknown field defensiveSlowManaLeachMaxResist on 1 records, e.g. [records/skills/playerclass09/pets/petskill_celestialguardian_innate01.dbr]
+warning: unknown field defensiveStun on 2164 records, e.g. [records/items/awakened/gearaccessories/medals/c020_medal.dbr, records/items/awakened/gearaccessories/necklaces/c061_necklace.dbr, records/items/awakened/gearfeet/c209_feet.dbr]
+warning: unknown field defensiveStunMaxResist on 1 records, e.g. [records/skills/itemskillsgdx3/potionmodifiers/energypotion_freezeimmunity_buff.dbr]
+warning: unknown field defensiveTaunt on 7 records, e.g. [records/skills/devotion/pets/petskill_shadowclone_passive.dbr, records/skills/devotion/pets/petskill_skeleton_passive.dbr, records/skills/playerclass02/pets/traps_innate1.dbr]
+warning: unknown field defensiveTotalSpeedResistance on 361 records, e.g. [records/items/awakened/gearfeet/c209_feet.dbr, records/items/awakened/gearweapons/melee2h/c306_sword2h.dbr, records/items/enchants/b13a_enchant.dbr]
+warning: unknown field defensiveTrap on 1453 records, e.g. [records/items/awakened/gearfeet/c013_feet.dbr, records/items/awakened/gearhead/c304_head.dbr, records/items/awakened/gearlegs/c205_legs.dbr]
+warning: unknown field defensiveTrapMaxResist on 1 records, e.g. [records/skills/itemskillsgdx3/potionmodifiers/energypotion_freezeimmunity_buff.dbr]
+warning: unknown field dispelDamageOverTime on 3 records, e.g. [records/skills/devotion/tier2_30e_skill.dbr, records/skills/itemskillsgdx3/legendary/purge.dbr, records/skills/playerclass05/nullification.dbr]
+warning: unknown field dispelFriendly on 1 records, e.g. [records/skills/itemskillsgdx2/consumableskills/item_elixir_special_01_buff.dbr]
+warning: unknown field elementalDamageQualifier on 3 records, e.g. [records/skills/devotion/tier2_17c_skill.dbr, records/skills/itemskills/legendary/item_wyrmscale.dbr, records/skills/itemskillsgdx1/legendary/runeguard.dbr]
+warning: unknown field endRadiusMultiplier on 12 records, e.g. [records/skills/itemskillsgdx2/runes/rush_00_basic.dbr, records/skills/itemskillsgdx2/runes/rush_c207.dbr, records/skills/itemskillsgdx2/runes/rush_c208.dbr]
+warning: unknown field endWidth on 2 records, e.g. [records/skills/itemskillsgdx1/componentskills/compa_acidspray.dbr, records/skills/playerclass07/purifyingflame1.dbr]
+warning: unknown field explosionDamageScale on 4 records, e.g. [records/skills/itemskillsgdx3/legendary/beronathclaw_chaos.dbr, records/skills/itemskillsgdx3/legendary/beronathclaw_fire.dbr, records/skills/itemskillsgdx3/legendary/beronathclaw_ice.dbr]
+warning: unknown field explosionDistance on 4 records, e.g. [records/skills/itemskillsgdx3/legendary/beronathclaw_chaos.dbr, records/skills/itemskillsgdx3/legendary/beronathclaw_fire.dbr, records/skills/itemskillsgdx3/legendary/beronathclaw_ice.dbr]
+warning: unknown field healSkillDelay on 1182 records, e.g. [records/skills/devotion/pets/pet_arcanecurrent_01.dbr, records/skills/devotion/pets/pet_arcanecurrent_02.dbr, records/skills/devotion/pets/pet_arcanecurrent_03.dbr]
+warning: unknown field hurtsTarget on 1 records, e.g. [records/skills/playerclass07/lightningnet2.dbr]
+warning: unknown field instantCast on 237 records, e.g. [records/skills/devotion/pets/petskill_blackblood_aura.dbr, records/skills/devotion/pets/petskill_elementalseeker_aura.dbr, records/skills/devotion/tier1_06e_skill.dbr]
+warning: unknown field isPetBonusScaling on 165 records, e.g. [records/skills/devotion/pets/petskill_devotionpetinnate_tier2.dbr, records/skills/devotion/pets/petskill_hound_passive.dbr, records/skills/devotion/pets/petskill_hound_passive_02.dbr]
+warning: unknown field lifeDamageQualifier on 5 records, e.g. [records/skills/devotion/tier2_17c_skill.dbr, records/skills/itemskills/legendary/item_voidwalker.dbr, records/skills/itemskillsgdx1/legendary/boneshield.dbr]
+warning: unknown field lifeTime on 4 records, e.g. [records/skills/itemskillsgdx3/legendary/beronathclaw_chaos.dbr, records/skills/itemskillsgdx3/legendary/beronathclaw_fire.dbr, records/skills/itemskillsgdx3/legendary/beronathclaw_ice.dbr]
+warning: unknown field lineLength on 4 records, e.g. [records/skills/itemskillsgdx3/legendary/beronathclaw_chaos.dbr, records/skills/itemskillsgdx3/legendary/beronathclaw_fire.dbr, records/skills/itemskillsgdx3/legendary/beronathclaw_ice.dbr]
+warning: unknown field linkDelay on 1 records, e.g. [records/skills/playerclass08/soultransfer.dbr]
+warning: ... and 238 more unknown fields (see `gdmm coverage`)
+roll mode: nominal
+== character sheet ==
+physique 492  cunning 1262  spirit 581
+life 13983  energy 3312  regen 241.3/s  energy_regen 44.4/s
+OA 2693  DA 2221  PTH 103.6  crit 14.1%  crit_mult 1.04
+armor 1453  absorption 95.2%  atk_speed 139.0%  cast_speed 145.0%  run_speed 143.0%
+cooldown_reduction 10.0%  skill_energy_cost -0.0%  actives 4
+  Physical   resist  28.0% / cap 80  dps_share 0
+  Pierce     resist 232.0% / cap 84  dps_share 10
+  Fire       resist 227.0% / cap 84  dps_share 3133
+  Cold       resist 227.0% / cap 84  dps_share 63
+  Lightning  resist 227.0% / cap 84  dps_share 5141
+  Aether     resist 253.0% / cap 83  dps_share 215
+  Chaos      resist 187.0% / cap 83  dps_share 0
+  Vitality   resist 307.0% / cap 86  dps_share 11
+  Poison     resist 347.0% / cap 87  dps_share 0
+  Bleeding   resist 259.0% / cap 87  dps_share 0
+DPS 4424  sustained rate (reset approx) 0.590/s  cast_time 0.397s  reset_chance 0.30  reset-chain casts/cycle 1.43  cooldown 2.250s  energy_cost 16.0/use (9.4/s)  skill pts 250  devotion pts 55
+RATA: 1107.0 retaliation damage added per hit
+== button metrics ==
+rotation_buttons 1  setup_toggles 3  reactive 0  movement 0  transformation 0  debuff 0  ground_targeted 1
+estimated_apm 4.3  buff maintenance (min duration/cooldown) 36%  legacy --actives count 4
+clear score 0.000  (radius 4.5m  projectiles 1  chain 0  pierce 0%  placement util 85%  expected targets/cast 1.0  dmg/target 7495)
+== life leech ==
+eligible direct 4112.8 DPS  health returned 0.0/s
+  DamageOverTime records/skills/playerclass02/grenado1.dbr: 311.4 DPS -> 0/s (damage over time cannot trigger ADCTH)
+  Unknown records/skills/devotion/tier2_30e_skill.dbr: 0.0 DPS -> 0/s (static evaluation does not schedule devotion proc triggers; use rotation evaluation)
+  Unknown records/skills/devotion/tier3_03g_skill.dbr: 0.0 DPS -> 0/s (static evaluation does not schedule devotion proc triggers; use rotation evaluation)
+  Unknown records/skills/itemskills/legendary/item_barrelsmithcrossfire.dbr: 0.0 DPS -> 0/s (item-granted skill trigger and damage are not modeled; no player ADCTH credited)
+  Unknown records/skills/itemskills/legendary/item_barrelsmithsalvo.dbr: 0.0 DPS -> 0/s (item-granted skill trigger and damage are not modeled; no player ADCTH credited)
+  Unknown records/skills/itemskills/legendary/item_duelist.dbr: 0.0 DPS -> 0/s (item-granted skill trigger and damage are not modeled; no player ADCTH credited)
+  Unknown records/skills/itemskills/legendary/item_powerofgazer.dbr: 0.0 DPS -> 0/s (item-granted skill trigger and damage are not modeled; no player ADCTH credited)
+  Unknown records/skills/itemskills/legendary/item_tinkersingenuity.dbr: 0.0 DPS -> 0/s (item-granted skill trigger and damage are not modeled; no player ADCTH credited)
+  Unknown records/skills/itemskillsgdx2/legendary/earthquake.dbr: 0.0 DPS -> 0/s (item-granted skill trigger and damage are not modeled; no player ADCTH credited)
+  Unknown records/skills/itemskillsgdx2/runes/teleport_c205.dbr: 0.0 DPS -> 0/s (item-granted skill trigger and damage are not modeled; no player ADCTH credited)
+  Unknown records/skills/itemskillsgdx3/legendary/obsidianfaultline.dbr: 0.0 DPS -> 0/s (item-granted skill trigger and damage are not modeled; no player ADCTH credited)
+  Unknown records/skills/itemskillsgdx3/relics/fangs.dbr: 0.0 DPS -> 0/s (item-granted skill trigger and damage are not modeled; no player ADCTH credited)
+== energy ==
+max 3312  reserved 698  available 2614  regen 44.4/s  sustained_cost 9.4/s
+burst infs (window 14s)  recovery 29.5s (floor 50%)
+resists_ok: true
+== resistance sheet (Ascendant) ==
+  Physical   raw_uncapped   28.0%  post_penalty_uncapped   28.0%  displayed  28.0% / cap 80%
+  Pierce     raw_uncapped  232.0%  post_penalty_uncapped  182.0%  displayed  84.0% / cap 84%
+  Fire       raw_uncapped  227.0%  post_penalty_uncapped  177.0%  displayed  84.0% / cap 84%
+  Cold       raw_uncapped  227.0%  post_penalty_uncapped  177.0%  displayed  84.0% / cap 84%
+  Lightning  raw_uncapped  227.0%  post_penalty_uncapped  177.0%  displayed  84.0% / cap 84%
+  Aether     raw_uncapped  253.0%  post_penalty_uncapped  228.0%  displayed  83.0% / cap 83%
+  Chaos      raw_uncapped  187.0%  post_penalty_uncapped  162.0%  displayed  83.0% / cap 83%
+  Vitality   raw_uncapped  307.0%  post_penalty_uncapped  282.0%  displayed  86.0% / cap 86%
+  Poison     raw_uncapped  347.0%  post_penalty_uncapped  297.0%  displayed  87.0% / cap 87%
+  Bleeding   raw_uncapped  259.0%  post_penalty_uncapped  234.0%  displayed  87.0% / cap 87%
+sheet_acceptance(primary resists capped after penalty): true
+fitness(resists_ok, dps) = (true, 4424)
