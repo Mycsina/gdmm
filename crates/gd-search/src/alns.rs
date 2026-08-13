@@ -263,6 +263,12 @@ impl AlnsStats {
                 self.bias_events, self.reseeds
             ));
         }
+        if self.seeded_restarts > 0 {
+            out.push_str(&format!(
+                "  seeded restarts: {} (warm-start injections)\n",
+                self.seeded_restarts
+            ));
+        }
         out.push_str(&format!(
             "  {:<20} {:<8} {:>7} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}\n",
             "operator",
