@@ -3262,6 +3262,7 @@ fn optimize(
         initial_build: Some(build),
         init_budget_seconds: None,
         locked_items: Vec::new(),
+        item_pool: None,
     };
     let mut engine = SearchEngine::new(evaluator, cfg);
     println!(

@@ -29,43 +29,41 @@ The saved spec: `evidence/m22/optimize-mode-owner-spec.json` (the input spec
 with the addon changes applied — skills, gear, devotions, and roll seeds
 preserved verbatim).
 
-## Results
+## Results (post-rebase run, m22/optimize-mode @ 8c30a27)
 
 | Metric | Before (spec as imported) | After |
 |---|---|---|
-| DPS (showcase target, imported rolls) | 87,853 | 119,067 (+31,214, +35.5%) |
+| DPS (showcase target, imported rolls) | 87,853 | 116,544 (+28,691, +32.7%) |
 | Constraint violations | 0 | 0 |
 | build_viable | true | true |
-| Effective resists | all >= 80 | Fire 89, Cold 95, Lightning 83, Poison 89, Pierce 92, Aether 94, Chaos 138, Vitality 90, Bleeding 81 |
+| Effective resists | all >= 80 | Fire 89, Cold 83, Lightning 83, Poison 86, Pierce 91, Aether 92, Chaos 138, Vitality 83, Bleeding 91 |
 
-Wall time: 18.0 s (model load ~5 s, search ~13 s; the 60 s budget was far
-more than needed). Evaluations: 87,932.
+Wall time: 19.1 s (model load ~5 s; the 60 s budget is far more than
+needed). Evaluations: 87,926.
 
 ### Per-slot change list (this run)
 
 | Slot | Kind | Before | After | dps delta |
 |---|---|---|---|---|
-| Head | augment | Outcast's Skyguard Powder | Armor | +0 |
-| Head | component | Prismatic Diamond | Bladed Plating | +699 |
+| Head | component | Prismatic Diamond | Bladed Plating | +700 |
 | Shoulders | augment | Outcast's Skyguard Powder | Armor | +0 |
-| Shoulders | component | Silk Swatch | Living Armor | +622 |
-| Chest | augment | (none) | Outcast's Skyguard Powder | +0 |
-| Chest | component | Sacred Plating | Chains of Oleron | +2,116 |
-| Hands | augment | (none) | Kymon's Blessing | +0 |
-| Hands | component | Molten Skin | Spellwoven Threads | +1,271 |
+| Shoulders | component | Silk Swatch | Living Armor | +599 |
+| Chest | augment | (none) | Armor | +0 |
+| Chest | component | Sacred Plating | Chains of Oleron | +1,377 |
+| Hands | augment | (none) | Flameweave Powder | +0 |
+| Hands | component | Molten Skin | Spellwoven Threads | +1,234 |
 | Legs | augment | (none) | Armor | +0 |
-| Legs | component | Silk Swatch | Bladed Plating | +699 |
-| Waist | augment | Outcast's Skyguard Powder | Outcast's Elemental Scales | +0 |
-| Waist | component | Molten Skin | Bladed Plating | +699 |
+| Legs | component | Silk Swatch | Bladed Plating | +700 |
+| Waist | augment | Outcast's Skyguard Powder | Kymon's Blessing | +0 |
+| Waist | component | Molten Skin | Bladed Plating | +700 |
 | Feet | augment | (none) | Outcast's Skyguard Powder | +0 |
-| Feet | component | Mark of Mogdrogen | Bladed Plating | +699 |
-| Amulet | augment | Slith Venom | Accessory | +1,416 |
-| Amulet | component | Soul Shard | Tainted Heart | +938 |
-| Ring 2 | augment | Slith Venom | Accessory | +1,416 |
+| Feet | component | Mark of Mogdrogen | Bladed Plating | +700 |
+| Amulet | augment | Slith Venom | Accessory | +2,789 |
+| Amulet | component | Soul Shard | Attuned Lodestone | +2,006 |
+| Ring 2 | augment | Slith Venom | Accessory | +910 |
 | Ring 2 | component | (none) | Bloodied Crystal | +0 |
-| Main Hand | augment | Weapons | Oleron's Fervor | +5,511 |
-| Main Hand | component | Seal of Resonance | Seal of Corruption | +373 |
-| Off Hand | augment | Weapons | Oleron's Fervor | +5,511 |
+| Main Hand | augment | Weapons | Oleron's Fervor | +5,525 |
+| Main Hand | component | Seal of Resonance | Seal of Corruption | +342 |
 
 Deltas are marginals measured in the final context (the final build with
 that one change reverted). The +0-dps augment swaps are not noise: they cut
@@ -73,9 +71,10 @@ resistance overcap waste (the search rank discounts overcap beyond the
 configured ceiling), which is why the effective resists settle just above
 the 80% floor.
 
-No relic-bonus change in this run; earlier runs swapped the completion leaf
-(ademo_18a -> ademo_13a) at +0 dps. Gear items, skills (27), devotions
-(55), and attributes are untouched by construction and verified unchanged.
+Gear items, skills (27), devotions (55), and attributes are untouched by
+construction and verified unchanged. The saved spec re-evaluates at 282,245
+dps at the default target under imported rolls (vs 248,773 for the
+pre-optimize spec: +13.5%).
 
 ## Context numbers
 
@@ -86,8 +85,6 @@ No relic-bonus change in this run; earlier runs swapped the completion leaf
 - The optimize baseline (87,853) is the same build at the showcase target
   (enemy DA 3000, 60% resists, armor 4000): the target, not the mode,
   explains the drop from 248k.
-- The optimized spec at the default target, imported rolls: 294,952 dps
-  (+18.6% vs the pre-optimize 248,773).
 
 ## Honest observations
 
@@ -111,17 +108,15 @@ No relic-bonus change in this run; earlier runs swapped the completion leaf
    "leave the slot empty" is a candidate the scan already considers.
 4. `GDMM_DEBUG=1` runs are slow (per-eval eprintln) and can reach the
    descent deadline before round 1 finishes — the report then shows no
-   changes. Cosmetic; the normal path converges in ~2-10 rounds well within
-   the budget.
+   changes. Cosmetic; the normal path converges well within the budget.
 
-## Verification
+## Verification (post-rebase, shared CARGO_TARGET_DIR)
 
 - `cargo fmt --check`: clean.
 - `cargo clippy --all-targets --all-features`: 0 errors; only pre-existing
   gd-model warnings (rollcorpus/build_spec — untouched files).
-- `cargo nextest run --release`: 563 passed, 49 skipped (heavy markers).
-- `cargo nextest run --release --profile full`: see commit message / run
-  log.
+- `cargo nextest run --release`: 564 passed, 48 skipped.
+- `cargo nextest run --release --profile full`: 609 passed, 3 skipped.
 - `cargo test --doc --workspace`: 0 doc tests, ok.
 
 New tests: three gd-search unit tests (exact-equip init fixes every spec

@@ -68,14 +68,14 @@
   ],
   "gear": {
     "Amulet": {
-      "augment": "records/items/enchants/b114a_enchant.dbr",
-      "component": "records/items/materia/compa_taintedheart.dbr",
+      "augment": "records/items/enchants/b220a_enchant.dbr",
+      "component": "records/items/materia/compb_lodestone.dbr",
       "item": "records/items/gearaccessories/necklaces/a08_necklace02.dbr",
       "prefix": "records/items/lootaffixes/prefix/b_ar020_je_f.dbr",
       "suffix": "records/items/lootaffixes/suffix/b_ar040_ar_f.dbr"
     },
     "Chest": {
-      "augment": "records/items/enchants/c17a_enchant.dbr",
+      "augment": "records/items/enchants/c203a_enchant.dbr",
       "component": "records/items/materia/compb_chainsofoleron.dbr",
       "item": "records/items/geartorso/d107_torso.dbr"
     },
@@ -85,12 +85,12 @@
       "item": "records/items/gearfeet/d110_feet.dbr"
     },
     "Hands": {
-      "augment": "records/items/enchants/c09a_enchant.dbr",
+      "augment": "records/items/enchants/c07a_enchant.dbr",
       "component": "records/items/materia/compb_spellwoventhreads.dbr",
       "item": "records/items/gearhands/d110_hands.dbr"
     },
     "Head": {
-      "augment": "records/items/enchants/c105a_enchant.dbr",
+      "augment": "records/items/enchants/c17a_enchant.dbr",
       "component": "records/items/materia/compa_bladedplating.dbr",
       "item": "records/items/gearhead/c211_head.dbr"
     },
@@ -112,7 +112,7 @@
       "suffix": "records/items/lootaffixes/suffix/a031b_off_dmg%lightning_09_je.dbr"
     },
     "Off Hand": {
-      "augment": "records/items/enchants/b05a_enchant.dbr",
+      "augment": "records/items/enchants/b221a_enchant.dbr",
       "component": "records/items/materia/compa_sealcorruption.dbr",
       "item": "records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr"
     },
@@ -133,12 +133,12 @@
       "item": "records/items/gearaccessories/rings/d115_ring.dbr"
     },
     "Shoulders": {
-      "augment": "records/items/enchants/c105a_enchant.dbr",
+      "augment": "records/items/enchants/c107a_enchant.dbr",
       "component": "records/items/materia/compb_livingarmor.dbr",
       "item": "records/items/upgraded/gearshoulders/d019_shoulder.dbr"
     },
     "Waist": {
-      "augment": "records/items/enchants/c16a_enchant.dbr",
+      "augment": "records/items/enchants/c09a_enchant.dbr",
       "component": "records/items/materia/compa_bladedplating.dbr",
       "item": "records/items/gearaccessories/waist/d010_waist.dbr"
     }

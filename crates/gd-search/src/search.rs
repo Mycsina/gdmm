@@ -3941,7 +3941,7 @@ impl<'a> SearchEngine<'a> {
         for slot in SLOTS {
             // M22 optimize mode: an exact-gear slot is never re-decided (its
             // item survives; the addon layer stays re-decidable below).
-            if self.slot_gear_fixed(build, slot) {
+            if self.slot_gear_fixed(build, *slot) {
                 continue;
             }
             build.gear.items.remove(slot);
@@ -9216,6 +9216,7 @@ mod tests {
             "the beam must climb a pinned lock tier to the higher-level match"
         );
         assert!(engine.lock_violations_for(&build.gear.items).is_empty());
+    }
 
     // ---------------------------------------------------------------------
     // M22: optimize mode (exact-gear init, frozen build, addon-only scan).
