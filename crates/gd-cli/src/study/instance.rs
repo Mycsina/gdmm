@@ -123,6 +123,22 @@ pub struct SearchDefinition {
     pub hypervolume: HypervolumeDefinition,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<RotationDefinition>,
+    /// M21g gear locks: hard requirements on equipped base items (see the
+    /// search's --lock-item). Empty (the default) keeps the search free.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked_items: Vec<LockItemDefinition>,
+}
+
+/// M21g: one declared gear lock ("fragment[:count]" under --lock-item).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockItemDefinition {
+    pub fragment: String,
+    #[serde(default = "default_lock_count")]
+    pub count: u32,
+}
+
+fn default_lock_count() -> u32 {
+    1
 }
 
 /// The declared target/scenario profile. Its canonical JSON is the
@@ -376,6 +392,14 @@ impl SearchDefinition {
         self.hypervolume.validate()?;
         if let Some(rotation) = &self.rotation {
             rotation.validate()?;
+        }
+        for lock in &self.locked_items {
+            if lock.fragment.trim().is_empty() {
+                return Err("search locked_items fragments must not be empty".to_string());
+            }
+            if lock.count == 0 {
+                return Err("search locked_items counts must be at least 1".to_string());
+            }
         }
         Ok(())
     }
@@ -690,5 +714,60 @@ mod tests {
             parsed.recompute_definition_hash().unwrap(),
             parsed.definition_hash
         );
+    }
+
+    #[test]
+    fn search_locked_items_round_trip_and_are_hashed() {
+        let base = sample_instance();
+        let mut locked = base.clone();
+        locked.search.locked_items = vec![
+            LockItemDefinition {
+                fragment: "barrelsmith".to_string(),
+                count: 2,
+            },
+            LockItemDefinition {
+                fragment: "salvo".to_string(),
+                count: 1,
+            },
+        ];
+        locked.definition_hash = locked.recompute_definition_hash().unwrap();
+        assert!(locked.validate().is_ok());
+
+        // The search-config hash covers the locks (fail-closed lineage).
+        assert_ne!(
+            locked.search_config_hash().unwrap(),
+            base.search_config_hash().unwrap()
+        );
+
+        let json = serde_json::to_value(&locked.search).unwrap();
+        let reparsed: SearchDefinition = serde_json::from_value(json).unwrap();
+        assert_eq!(reparsed.locked_items, locked.search.locked_items);
+        assert_eq!(reparsed.locked_items[0].count, 2);
+        assert_eq!(reparsed.locked_items[1].count, 1);
+
+        // The declared count defaults to 1 and an absent list is empty.
+        let defaulted: SearchDefinition = serde_json::from_value(serde_json::json!({
+            "objective": "dps",
+            "search_mode": "alns",
+            "archive_epsilons": {"dps": 500.0},
+            "hypervolume": {"dimensions": ["dps"], "reference": {"dps": 0.0}},
+            "locked_items": [{"fragment": "barrelsmith"}]
+        }))
+        .unwrap();
+        assert_eq!(defaulted.locked_items[0].count, 1);
+
+        // Invalid locks are rejected.
+        let mut bad = base.clone();
+        bad.search.locked_items = vec![LockItemDefinition {
+            fragment: "".to_string(),
+            count: 1,
+        }];
+        assert!(bad.validate().is_err());
+        let mut bad = base.clone();
+        bad.search.locked_items = vec![LockItemDefinition {
+            fragment: "x".to_string(),
+            count: 0,
+        }];
+        assert!(bad.validate().is_err());
     }
 }

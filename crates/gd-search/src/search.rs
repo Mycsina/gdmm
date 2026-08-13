@@ -281,6 +281,31 @@ pub struct SearchConfig {
     /// its starting incumbent instead of aborting. `None` keeps the whole
     /// budget available to init (unchanged behavior).
     pub init_budget_seconds: Option<f64>,
+    /// M21g gear locks: hard requirements on equipped base items. A
+    /// candidate build satisfies a lock when at least `count` equipped
+    /// items' base names contain `fragment` (case-insensitive substring).
+    /// The lock is enforced three ways: the init force-equips matching
+    /// items, every gear-slot mutation skips locked slots, and the
+    /// constraint report marks builds that lose a locked piece infeasible.
+    /// Empty (the default) keeps the search exactly as before.
+    pub locked_items: Vec<LockSpec>,
+}
+
+/// M21g: one gear-lock requirement (see `SearchConfig::locked_items`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockSpec {
+    pub fragment: String,
+    pub count: u32,
+}
+
+/// One lock's resolved match report against the gear pool (the search
+/// header's per-lock line).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LockMatch {
+    pub fragment: String,
+    pub count: u32,
+    /// Every base item whose name contains the fragment: (name, level, slot).
+    pub matched: Vec<(String, u8, Slot)>,
 }
 
 /// M21c: a diverse chain's hook into the shared archive (see
@@ -342,6 +367,7 @@ impl Default for SearchConfig {
             diverse: None,
             initial_build: None,
             init_budget_seconds: None,
+            locked_items: Vec::new(),
         }
     }
 }
@@ -569,6 +595,11 @@ pub struct EvalOutcome {
     /// fast-path outcomes, whose pre-folded base is not a function of the
     /// build. The constraint-report cache is keyed on it.
     pub hash: Option<u64>,
+    /// M21g: the gear-lock fragments this build violates (empty when all
+    /// locks are satisfied or no locks are configured). Computed from the
+    /// build's gear at evaluation time and folded into the constraint
+    /// report as hard violations.
+    pub lock_violations: Vec<String>,
 }
 
 /// Equipped set piece counts per set record path, tracked by each partial
@@ -756,6 +787,182 @@ impl<'a> SearchEngine<'a> {
         build_pools(items)
     }
 
+    /// Whether the equipped base item `path` satisfies any lock fragment
+    /// (case-insensitive substring of the item's base name).
+    pub(crate) fn item_matches_lock(&self, path: &str) -> bool {
+        if self.cfg.locked_items.is_empty() {
+            return false;
+        }
+        let Some(name) = self
+            .ev
+            .items
+            .by_path
+            .get(path)
+            .and_then(|&id| self.ev.items.items.get(id as usize))
+            .map(|i| i.name.as_str())
+        else {
+            return false;
+        };
+        let lower = name.to_ascii_lowercase();
+        self.cfg
+            .locked_items
+            .iter()
+            .any(|lock| lower.contains(&lock.fragment.to_ascii_lowercase()))
+    }
+
+    /// Whether `slot` currently holds an item matching a lock fragment. A
+    /// locked slot is untouchable: every gear mutation skips it.
+    fn slot_is_locked(&self, build: &Build, slot: Slot) -> bool {
+        build
+            .gear
+            .items
+            .get(&slot)
+            .is_some_and(|path| self.item_matches_lock(path))
+    }
+
+    /// The number of equipped base items whose names contain `fragment`
+    /// (case-insensitive).
+    fn locked_count(&self, build: &Build, fragment: &str) -> u32 {
+        let lower = fragment.to_ascii_lowercase();
+        build
+            .gear
+            .items
+            .values()
+            .filter(|path| {
+                self.ev
+                    .items
+                    .by_path
+                    .get(*path)
+                    .and_then(|&id| self.ev.items.items.get(id as usize))
+                    .is_some_and(|i| i.name.to_ascii_lowercase().contains(&lower))
+            })
+            .count() as u32
+    }
+
+    /// The fragments of the locks this gear loadout violates (each missing
+    /// piece is one violation). Empty when every lock is satisfied.
+    pub fn lock_violations_for(
+        &self,
+        gear: &std::collections::HashMap<Slot, String>,
+    ) -> Vec<String> {
+        let mut build = Build {
+            level: self.cfg.level,
+            classes: self.cfg.classes,
+            ..Default::default()
+        };
+        build.gear.items = gear.clone();
+        self.cfg
+            .locked_items
+            .iter()
+            .filter(|lock| self.locked_count(&build, &lock.fragment) < lock.count)
+            .map(|lock| lock.fragment.clone())
+            .collect()
+    }
+
+    /// Resolve every lock fragment against the gear pool (fail-closed): a
+    /// fragment matching zero base items is an error. The returned per-lock
+    /// match lists back the search header's lock lines.
+    pub fn lock_report(&self, items: &ItemDb) -> Result<Vec<LockMatch>, String> {
+        validate_locks(&self.cfg.locked_items, items)
+    }
+
+    /// M21g init force-equip: for each unsatisfied lock, equip a matching
+    /// pool item into a legal slot of the current loadout. The legality is
+    /// the same the repair phase applies (`loadout_legal` plus per-item
+    /// requirements against the character fold). A lock that cannot be
+    /// placed stays unsatisfied; the constraint report then keeps the build
+    /// infeasible.
+    fn force_equip_locks(&mut self, build: &mut Build, items: &ItemDb) {
+        if self.cfg.locked_items.is_empty() {
+            return;
+        }
+        let debug = gd_evaluator::build::dbg_enabled();
+        for lock in self.cfg.locked_items.clone() {
+            let lower = lock.fragment.to_ascii_lowercase();
+            let mut pool: Vec<u32> = items
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.name.to_ascii_lowercase().contains(&lower))
+                .map(|(id, _)| id as u32)
+                .collect();
+            pool.sort_by_key(|&id| &items.items[id as usize].path);
+            let mut satisfied = self.locked_count(build, &lock.fragment);
+            while satisfied < lock.count {
+                let Some(&item_id) = pool.first() else {
+                    break;
+                };
+                if self.equip_lock_item(build, items, item_id) {
+                    satisfied += 1;
+                    if debug {
+                        eprintln!(
+                            "[search] lock {:?}: force-equipped {} in {:?} ({} matching pool items)",
+                            lock.fragment,
+                            items.items[item_id as usize].name,
+                            items.items[item_id as usize].slot,
+                            pool.len()
+                        );
+                    }
+                }
+                // Remove the item from the pool either way so a failed
+                // placement cannot stall the loop on the same item.
+                pool.remove(0);
+            }
+        }
+    }
+
+    /// Try to equip one matching pool item into a legal slot: the item's
+    /// native slot first (one-hand weapons may use the offhand, rings the
+    /// second ring), never clobbering another locked slot, and never
+    /// creating an illegal loadout (a two-handed main hand additionally
+    /// clears a free offhand). Requirements must be met against the current
+    /// character fold.
+    fn equip_lock_item(&self, build: &mut Build, items: &ItemDb, item_id: u32) -> bool {
+        let item = &items.items[item_id as usize];
+        let mut slots: Vec<Slot> = vec![item.slot];
+        if item.slot == Slot::MainHand && !item.two_hand {
+            slots.push(Slot::OffHand);
+        }
+        if item.slot == Slot::Ring1 {
+            slots.push(Slot::Ring2);
+        }
+        let base = {
+            let cfg = self.char_config(build);
+            let mut base = vec![0.0; self.ev.vocab.len()];
+            charsheet::fold_character(&mut base, self.ev.vocab, &cfg);
+            self.ev.fold_skills(&mut base, build);
+            self.ev.fold_devotions(&mut base, build);
+            base
+        };
+        if !item_requirements_met(item, &base, self.ev.vocab, self.cfg.level) {
+            return false;
+        }
+        for slot in slots {
+            if self.slot_is_locked(build, slot) {
+                continue;
+            }
+            let mut cand = build.gear.items.clone();
+            cand.insert(slot, item.path.clone());
+            if loadout_legal(items, &cand) {
+                build.gear.items = cand;
+                return true;
+            }
+            if slot == Slot::MainHand
+                && item.two_hand
+                && let Some(off) = build.gear.items.get(&Slot::OffHand)
+                && !self.item_matches_lock(off)
+            {
+                let mut cand = cand.clone();
+                cand.remove(&Slot::OffHand);
+                if loadout_legal(items, &cand) {
+                    build.gear.items = cand;
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     fn target(&self) -> TargetProfile {
         TargetProfile {
             resists: self.cfg.enemy_resist,
@@ -842,6 +1049,7 @@ impl<'a> SearchEngine<'a> {
                 survival: Some(report.scores),
                 farm: Some(crate::archive::farmability_score(&self.ev, build)),
                 hash: Some(self.ev.build_hash(build)),
+                lock_violations: self.lock_violations_for(&build.gear.items),
             };
         }
         // M21c: the scalarized chain's whole-build evaluation. The primary
@@ -892,6 +1100,7 @@ impl<'a> SearchEngine<'a> {
                 survival,
                 farm: Some(crate::archive::farmability_score(&self.ev, build)),
                 hash: Some(self.ev.build_hash(build)),
+                lock_violations: self.lock_violations_for(&build.gear.items),
             };
         }
         let targets = self.ensemble_targets();
@@ -901,7 +1110,7 @@ impl<'a> SearchEngine<'a> {
             ),
             None => self.ev.evaluate_targets(build, main_skill, &targets, &cfg),
         };
-        self.bundle_results(results, Some(self.ev.build_hash(build)))
+        self.bundle_results(results, Some(self.ev.build_hash(build)), &build.gear.items)
     }
 
     /// Assemble the ensemble scores and the primary result from per-profile
@@ -910,7 +1119,12 @@ impl<'a> SearchEngine<'a> {
     /// from a whole-build evaluation (the gear beam's fast path passes
     /// `None`: its pre-folded base is not a function of the build, so its
     /// constraint reports must not be cached under the build hash).
-    fn bundle_results(&self, results: Vec<BuildResult>, hash: Option<u64>) -> EvalOutcome {
+    fn bundle_results(
+        &self,
+        results: Vec<BuildResult>,
+        hash: Option<u64>,
+        gear: &std::collections::HashMap<Slot, String>,
+    ) -> EvalOutcome {
         let Some(ecfg) = self.ensemble_config() else {
             // M21c: the diverse fast path (the gear beam) scores the
             // configured target plus the default ensemble's profiles (the
@@ -940,6 +1154,7 @@ impl<'a> SearchEngine<'a> {
                     survival: None,
                     farm: None,
                     hash,
+                    lock_violations: self.lock_violations_for(gear),
                 };
             }
             return EvalOutcome {
@@ -948,6 +1163,7 @@ impl<'a> SearchEngine<'a> {
                 survival: None,
                 farm: None,
                 hash,
+                lock_violations: self.lock_violations_for(gear),
             };
         };
         let primary = ecfg
@@ -964,6 +1180,7 @@ impl<'a> SearchEngine<'a> {
             survival: None,
             farm: None,
             hash,
+            lock_violations: self.lock_violations_for(gear),
         }
     }
 
@@ -1209,6 +1426,19 @@ impl<'a> SearchEngine<'a> {
     /// The uncached body of [`constraint_report`](Self::constraint_report).
     fn constraint_report_uncached(&self, out: &EvalOutcome) -> ConstraintReport {
         let mut report = self.cfg.constraints.evaluate(&out.result);
+        // M21g: gear locks fold in as hard violations (one per violated
+        // fragment, deficit 1 each — the build simply lacks the piece).
+        if !out.lock_violations.is_empty() {
+            let target = report.total_normalized_deficit.max(1.0);
+            for _ in &out.lock_violations {
+                report.violation_count += 1;
+                report.total_normalized_deficit += 1.0 / target;
+                report.minimum_normalized_margin =
+                    report.minimum_normalized_margin.min(-1.0 / target);
+            }
+            report.feasible = report.violation_count == 0;
+            report.lock_violations = out.lock_violations.clone();
+        }
         let Some(es) = &out.ensemble else {
             let report = self.survival_constraint_report(out, report);
             return self.diverse_constraint_report(out, report);
@@ -1407,6 +1637,9 @@ impl<'a> SearchEngine<'a> {
         let debug = gd_evaluator::build::dbg_enabled();
         while Instant::now() < deadline {
             let mut build = self.random_init(restart);
+            // M21g: equip the gear locks into the fresh init (the beam's
+            // locked-slot guards preserve them through every pass).
+            self.force_equip_locks(&mut build, items);
             let pass_start = Instant::now();
             // Iterated coordinate descent with restarts. Global phases
             // (skills, devotions, attributes) are cheap while the build has
@@ -1507,6 +1740,7 @@ impl<'a> SearchEngine<'a> {
                     survival: survival.clone(),
                     farm: None,
                     hash: Some(self.ev.build_hash(&b)),
+                    lock_violations: self.lock_violations_for(&b.gear.items),
                 };
                 ensemble_scores.push(ensemble);
                 survival_scores.push(survival);
@@ -1654,6 +1888,10 @@ impl<'a> SearchEngine<'a> {
                 global.initializations_started += 1;
                 self.random_init(restart)
             };
+            // M21g: equip the gear locks into the starting build (the
+            // injected warm-start build too — the locks are the chain's own
+            // constraint, not the parent stage's).
+            self.force_equip_locks(&mut build, items);
             // Warm-up: the full coordinate restart (three passes). ALNS
             // refines from here; the incumbent tracking guarantees the chain
             // never reports worse than this pass. The init budget cap bounds
@@ -2010,6 +2248,7 @@ impl<'a> SearchEngine<'a> {
                     survival: survival.clone(),
                     farm: None,
                     hash: Some(self.ev.build_hash(&b)),
+                    lock_violations: self.lock_violations_for(&b.gear.items),
                 };
                 ensemble_scores.push(ensemble);
                 survival_scores.push(survival);
@@ -2292,21 +2531,28 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
-    /// Remove one equipped slot's item, affixes, and addons.
-    fn clear_slot(build: &mut Build, slot: Slot) {
+    /// Remove one equipped slot's item, affixes, and addons. M21g: a slot
+    /// whose item matches a lock fragment is untouchable — the clear is
+    /// skipped and `false` returned (the destroy counts only actual clears).
+    fn clear_slot(&self, build: &mut Build, slot: Slot) -> bool {
+        if self.slot_is_locked(build, slot) {
+            return false;
+        }
         build.gear.items.remove(&slot);
         build.gear.prefix.remove(&slot);
         build.gear.suffix.remove(&slot);
         build.gear.augment.remove(&slot);
         build.gear.component.remove(&slot);
+        true
     }
 
-    /// Random 2-4 gear slots (with their affixes and addons).
+    /// Random 2-4 gear slots (with their affixes and addons). Locked slots
+    /// are excluded from the draw.
     fn destroy_random_slots(&mut self, build: &mut Build) -> u32 {
         let mut slots: Vec<Slot> = SLOTS
             .iter()
             .copied()
-            .filter(|s| build.gear.items.contains_key(s))
+            .filter(|s| build.gear.items.contains_key(s) && !self.slot_is_locked(build, *s))
             .collect();
         if slots.is_empty() {
             return 0;
@@ -2316,10 +2562,13 @@ impl<'a> SearchEngine<'a> {
             let j = self.rng.gen_range(i..slots.len());
             slots.swap(i, j);
         }
+        let mut cleared = 0u32;
         for s in &slots[..n] {
-            Self::clear_slot(build, *s);
+            if self.clear_slot(build, *s) {
+                cleared += 1;
+            }
         }
-        n as u32
+        cleared
     }
 
     /// The equipped slots contributing least to the current resistance
@@ -2336,6 +2585,7 @@ impl<'a> SearchEngine<'a> {
             .gear
             .items
             .keys()
+            .filter(|s| !self.slot_is_locked(build, **s))
             .map(|s| {
                 let item = self
                     .ev
@@ -2363,14 +2613,19 @@ impl<'a> SearchEngine<'a> {
             .collect();
         scored.sort_by(|a, b| a.0.total_cmp(&b.0));
         let n = (2 + self.rng.gen_range(0..2)).min(scored.len());
+        let mut cleared = 0u32;
         for (_, s) in &scored[..n] {
-            Self::clear_slot(build, *s);
+            if self.clear_slot(build, *s) {
+                cleared += 1;
+            }
         }
-        n as u32
+        cleared
     }
 
     /// A complete set package: every equipped piece of one randomly chosen
     /// set. Falls back to `destroy_random_slots` when nothing is equipped.
+    /// Locked slots inside the package stay put (the lock wins over the
+    /// package).
     fn destroy_set_package(&mut self, build: &mut Build) -> u32 {
         let equipped_sets: Vec<&String> = self
             .ev
@@ -2388,8 +2643,8 @@ impl<'a> SearchEngine<'a> {
         for s in SLOTS.iter().copied() {
             if let Some(path) = build.gear.items.get(&s)
                 && members.contains(path)
+                && self.clear_slot(build, s)
             {
-                Self::clear_slot(build, s);
                 changed += 1;
             }
         }
@@ -2460,12 +2715,15 @@ impl<'a> SearchEngine<'a> {
     }
 
     /// Components and augments: either every addon-bearing slot or a random
-    /// 2-4 slot subset.
+    /// 2-4 slot subset. Locked slots keep their addons.
     fn destroy_components_augments(&mut self, build: &mut Build) -> u32 {
         let mut slots: Vec<Slot> = SLOTS
             .iter()
             .copied()
-            .filter(|s| build.gear.component.contains_key(s) || build.gear.augment.contains_key(s))
+            .filter(|s| {
+                (build.gear.component.contains_key(s) || build.gear.augment.contains_key(s))
+                    && !self.slot_is_locked(build, *s)
+            })
             .collect();
         if slots.is_empty() {
             return 0;
@@ -2513,7 +2771,7 @@ impl<'a> SearchEngine<'a> {
         let slots: Vec<Slot> = SLOTS
             .iter()
             .copied()
-            .filter(|s| build.gear.items.contains_key(s))
+            .filter(|s| build.gear.items.contains_key(s) && !self.slot_is_locked(build, *s))
             .collect();
         if slots.is_empty() || deficits.iter().all(|d| *d <= 1e-3) {
             return;
@@ -2807,7 +3065,24 @@ impl<'a> SearchEngine<'a> {
             self.cfg.level,
             self.cfg.attribute_budget,
         );
-        oracle.propose(build, pools, &prefiltered, evals, deadline)
+        // M21g: the oracle proposes slot replacements without knowing the
+        // locks; snapshot the locked slots and restore any it touches (the
+        // attribute proposal stands — attributes cannot violate a gear lock).
+        let locked_snapshot: Vec<(Slot, String)> = SLOTS
+            .iter()
+            .filter(|s| self.slot_is_locked(build, **s))
+            .map(|s| (*s, build.gear.items[s].clone()))
+            .collect();
+        let result = oracle.propose(build, pools, &prefiltered, evals, deadline);
+        for (slot, path) in locked_snapshot {
+            if build.gear.items.get(&slot) != Some(&path) {
+                build.gear.items.insert(slot, path);
+                if gd_evaluator::build::dbg_enabled() {
+                    eprintln!("[search] oracle replaced locked slot {slot:?}; lock restored");
+                }
+            }
+        }
+        result
     }
 
     /// M21c: the farmability-biased affix repair (the review's repair list).
@@ -2835,6 +3110,7 @@ impl<'a> SearchEngine<'a> {
             .gear
             .items
             .keys()
+            .filter(|s| !self.slot_is_locked(build, **s))
             .filter_map(|s| {
                 let mut cost = 0.0f32;
                 if let Some(path) = build.gear.prefix.get(s) {
@@ -3246,19 +3522,29 @@ impl<'a> SearchEngine<'a> {
         // after the beam completes.
         let mut retained: Vec<(Slot, HashMap<u32, RankKey>)> = Vec::new();
         let cfg = self.char_config(build);
-        // Base dense stats without any gear.
+        // M21g: locked slots stay equipped through the beam — their items are
+        // fixed, so only the re-decidable gear is cleared and re-scanned.
+        for slot in SLOTS.iter().copied() {
+            if self.slot_is_locked(build, slot) {
+                continue;
+            }
+            build.gear.items.remove(&slot);
+            build.gear.augment.remove(&slot);
+            build.gear.component.remove(&slot);
+            build.gear.prefix.remove(&slot);
+            build.gear.suffix.remove(&slot);
+        }
+        if !self.slot_is_locked(build, Slot::Relic) {
+            build.gear.relic_bonus = None;
+        }
+        // Base dense stats without any re-decidable gear. The locked items'
+        // +skill bonuses folded through `fold_skills_scoped` like every
+        // equipped piece's; their slot stats and set piece counts fold in
+        // below, exactly like a candidate the beam would keep.
         let mut base0 = vec![0.0; self.ev.vocab.len()];
         charsheet::fold_character(&mut base0, self.ev.vocab, &cfg);
         let skill_fold = self.ev.fold_skills_scoped(&mut base0, build);
         self.ev.fold_devotions(&mut base0, build);
-        // Clear gear and fold nothing. Affixes are cleared too: they are
-        // re-picked per pass from the final item loadout (see pick_affixes).
-        build.gear.items.clear();
-        build.gear.augment.clear();
-        build.gear.component.clear();
-        build.gear.prefix.clear();
-        build.gear.suffix.clear();
-        build.gear.relic_bonus = None;
 
         // item path -> the set(s) it belongs to, in deterministic order, so a
         // beam state can update its set piece counts when a slot is filled.
@@ -3274,6 +3560,21 @@ impl<'a> SearchEngine<'a> {
             }
         }
 
+        let mut locked_counts: HashMap<String, u32> = HashMap::new();
+        for (slot, path) in &build.gear.items {
+            let Some(&id) = self.ev.items.by_path.get(path) else {
+                continue;
+            };
+            let item = &self.ev.items.items[id as usize];
+            self.ev
+                .fold_slot_stats(&mut base0, &item.stats, *slot, item.jitter);
+            if let Some(sets) = item_sets.get(item.path.as_str()) {
+                for &sp in sets {
+                    *locked_counts.entry(sp.to_string()).or_default() += 1;
+                }
+            }
+        }
+
         // Beam of (build, base WITHOUT set bonuses, set piece counts, folded
         // skill bonuses, external skill damage-%). Set tiers are folded per
         // candidate from the exact counts (see fold_set_tiers), so the stored
@@ -3281,7 +3582,7 @@ impl<'a> SearchEngine<'a> {
         let mut beam: Vec<BeamState> = vec![(
             build.clone(),
             base0,
-            Arc::new(HashMap::new()),
+            Arc::new(locked_counts),
             Arc::new(HashMap::new()),
             Arc::new(skill_fold.combat_stats),
         )];
@@ -3289,6 +3590,11 @@ impl<'a> SearchEngine<'a> {
         for (slot_idx, slot) in SLOTS.iter().enumerate() {
             if Instant::now() >= deadline {
                 break;
+            }
+            // M21g: a locked slot is never re-scanned (its item survives in
+            // every beam state).
+            if self.slot_is_locked(build, *slot) {
+                continue;
             }
             let pool = &pools.items[slot_idx];
             if pool.is_empty() {
@@ -3361,7 +3667,7 @@ impl<'a> SearchEngine<'a> {
                             ext,
                             &mut eval_scratch,
                         );
-                        let out = self.bundle_results(results, None);
+                        let out = self.bundle_results(results, None, &b.gear.items);
                         scored.push((self.rank(&out), u32::MAX, counts.clone(), folded.clone()));
                     }
                     for (item_idx, &item_id) in pool.iter().enumerate() {
@@ -3447,7 +3753,7 @@ impl<'a> SearchEngine<'a> {
                             ext,
                             &mut eval_scratch,
                         );
-                        let out = self.bundle_results(results, None);
+                        let out = self.bundle_results(results, None, &cand.gear.items);
                         scored.push((self.rank(&out), item_id, counts_c, folded_c));
                         cand.gear.items.remove(slot);
                     }
@@ -3529,7 +3835,7 @@ impl<'a> SearchEngine<'a> {
                         &st.4,
                         &mut trim_scratch,
                     );
-                    let rank = self.rank(&self.bundle_results(results, None));
+                    let rank = self.rank(&self.bundle_results(results, None, &st.0.gear.items));
                     (rank, st)
                 })
                 .collect();
@@ -3589,6 +3895,9 @@ impl<'a> SearchEngine<'a> {
             .enumerate()
             .filter_map(|(slot_idx, slot)| {
                 if Instant::now() >= deadline {
+                    return None;
+                }
+                if self.slot_is_locked(build, *slot) {
                     return None;
                 }
                 let best = self.pick_addon_best(
@@ -3743,6 +4052,9 @@ impl<'a> SearchEngine<'a> {
                 if Instant::now() >= deadline {
                     return None;
                 }
+                if self.slot_is_locked(build, *slot) {
+                    return None;
+                }
                 let (prefix, suffix) = self.pick_affix_best(*slot, build, &eval_count, deadline);
                 Some((*slot, prefix, suffix))
             })
@@ -3757,7 +4069,7 @@ impl<'a> SearchEngine<'a> {
                 None => build.gear.suffix.remove(&slot),
             };
         }
-        if Instant::now() < deadline {
+        if Instant::now() < deadline && !self.slot_is_locked(build, Slot::Relic) {
             match self.pick_relic_bonus(build, &eval_count, deadline) {
                 Some(path) => build.gear.relic_bonus = Some(path),
                 None => build.gear.relic_bonus = None,
@@ -4454,6 +4766,19 @@ impl<'a> SearchEngine<'a> {
                         Slot::Ring2
                     };
                 }
+                // M21g: never overwrite a locked slot; rings may fall back to
+                // the other ring.
+                if self.slot_is_locked(&cand, slot) {
+                    let alternate = match slot {
+                        Slot::Ring1 => Some(Slot::Ring2),
+                        Slot::Ring2 => Some(Slot::Ring1),
+                        _ => None,
+                    };
+                    match alternate {
+                        Some(alt) if !self.slot_is_locked(&cand, alt) => slot = alt,
+                        _ => continue,
+                    }
+                }
                 cand.gear.items.insert(slot, member.clone());
                 changed = true;
             }
@@ -4691,6 +5016,38 @@ pub(crate) fn slot_candidates(engine: &SearchEngine, items: &ItemDb, pool: &[u32
     scored.sort_by(|a, b| b.0.total_cmp(&a.0));
     scored.truncate(k);
     scored.into_iter().map(|(_, id)| id).chain(exempt).collect()
+}
+
+/// M21g fail-closed lock validation: resolve every lock fragment against
+/// the gear pool. A fragment matching zero base items is an error (the
+/// search could never satisfy the lock). The per-lock match lists back the
+/// search header's lock lines.
+pub fn validate_locks(locked: &[LockSpec], items: &ItemDb) -> Result<Vec<LockMatch>, String> {
+    let mut out = Vec::new();
+    for lock in locked {
+        let lower = lock.fragment.to_ascii_lowercase();
+        let mut matched: Vec<(String, u8, Slot)> = items
+            .items
+            .iter()
+            .filter(|i| i.name.to_ascii_lowercase().contains(&lower))
+            .map(|i| (i.name.clone(), i.level, i.slot))
+            .collect();
+        matched.sort();
+        if matched.is_empty() {
+            return Err(format!(
+                "lock fragment {:?} matches no base items in the gear pool ({} items); \
+                 refusing to run a search whose lock can never be satisfied",
+                lock.fragment,
+                items.items.len()
+            ));
+        }
+        out.push(LockMatch {
+            fragment: lock.fragment.clone(),
+            count: lock.count,
+            matched,
+        });
+    }
+    Ok(out)
 }
 
 /// Build the per-slot candidate pools from the item db.
@@ -5165,6 +5522,7 @@ mod tests {
             survival: None,
             farm: None,
             hash: None,
+            lock_violations: Vec::new(),
         }
     }
 
@@ -7767,6 +8125,208 @@ mod tests {
         assert!(
             !report.feasible && report.movement_deficit == 1.0,
             "without a movement-classed skill the requirement cannot be met"
+        );
+    }
+
+    // ---------------------------------------------------------------------
+    // M21g: gear locks (feasibility, mutation guards, init force-equip).
+    // ---------------------------------------------------------------------
+
+    /// A db with a named one-hand pistol (main hand), a helmet, and a chest.
+    fn lock_fixture() -> (StatVocab, ItemDb) {
+        let vocab = StatVocab::new();
+        let mut pistol = gear_item("salvo_pistol", Slot::MainHand, false);
+        pistol.name = "Barrelsmith's Salvo".to_string();
+        pistol.level = 94;
+        let mut helm = gear_item("helm", Slot::Head, false);
+        helm.name = "Some Helm".to_string();
+        let mut chest = gear_item("chest", Slot::Chest, false);
+        chest.name = "Some Chest".to_string();
+        let db = db_with(vec![pistol, helm, chest], HashMap::new());
+        (vocab, db)
+    }
+
+    fn lock_engine<'a>(
+        vocab: &'a StatVocab,
+        db: &'a ItemDb,
+        locks: Vec<LockSpec>,
+    ) -> SearchEngine<'a> {
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![],
+        }];
+        let trees: &'static [ClassTree] = Box::leak(Box::new(trees));
+        let sets: &'static HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
+        let evaluator = evaluator(trees, vocab, sets, db);
+        SearchEngine::new(
+            evaluator,
+            SearchConfig {
+                classes: [0, 0],
+                main_skill: None,
+                constraints: noop_constraints(),
+                locked_items: locks,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn lock_report_fails_closed_and_names_matches() {
+        let (vocab, db) = lock_fixture();
+        let engine = lock_engine(
+            &vocab,
+            &db,
+            vec![LockSpec {
+                fragment: "barrelsmith".to_string(),
+                count: 1,
+            }],
+        );
+        let matches = engine.lock_report(&db).unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].matched.len(), 1);
+        assert_eq!(matches[0].matched[0].0, "Barrelsmith's Salvo");
+        assert_eq!(matches[0].matched[0].1, 94);
+        assert_eq!(matches[0].matched[0].2, Slot::MainHand);
+
+        let missing = lock_engine(
+            &vocab,
+            &db,
+            vec![LockSpec {
+                fragment: "nosuchitemxyz".to_string(),
+                count: 1,
+            }],
+        );
+        let err = missing.lock_report(&db).unwrap_err();
+        assert!(
+            err.contains("nosuchitemxyz") && err.contains("3 items"),
+            "fail-closed error must name the fragment and the pool size: {err}"
+        );
+    }
+
+    #[test]
+    fn lock_violations_gate_feasibility_and_name_the_fragment() {
+        let (vocab, db) = lock_fixture();
+        let engine = lock_engine(
+            &vocab,
+            &db,
+            vec![LockSpec {
+                fragment: "salvo".to_string(),
+                count: 1,
+            }],
+        );
+
+        // Without the locked item the build violates the lock.
+        let mut gear: HashMap<Slot, String> = HashMap::new();
+        gear.insert(Slot::Head, "helm".to_string());
+        assert_eq!(engine.lock_violations_for(&gear), vec!["salvo".to_string()]);
+
+        let mut out = bundle(result_with(0.0, [0.0; N_TYPES]));
+        out.lock_violations = engine.lock_violations_for(&gear);
+        let report = engine.constraint_report(&out);
+        assert!(!report.feasible);
+        assert_eq!(report.lock_violations, vec!["salvo".to_string()]);
+        assert!(report.violation_count >= 1);
+
+        // With the locked item equipped the build satisfies the lock.
+        let mut gear: HashMap<Slot, String> = HashMap::new();
+        gear.insert(Slot::Head, "helm".to_string());
+        gear.insert(Slot::MainHand, "salvo_pistol".to_string());
+        assert!(engine.lock_violations_for(&gear).is_empty());
+        let mut out = bundle(result_with(0.0, [0.0; N_TYPES]));
+        out.lock_violations = engine.lock_violations_for(&gear);
+        assert!(engine.constraint_report(&out).feasible);
+    }
+
+    #[test]
+    fn destroy_operators_skip_locked_slots_and_report_noops() {
+        let (vocab, db) = lock_fixture();
+        let mut engine = lock_engine(
+            &vocab,
+            &db,
+            vec![LockSpec {
+                fragment: "salvo".to_string(),
+                count: 1,
+            }],
+        );
+        let mut build = Build {
+            level: 100,
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        build
+            .gear
+            .items
+            .insert(Slot::MainHand, "salvo_pistol".to_string());
+        build.gear.items.insert(Slot::Head, "helm".to_string());
+        build.gear.items.insert(Slot::Chest, "chest".to_string());
+
+        // The locked main hand survives every draw; the two free slots are
+        // cleared (2..4 eligible -> exactly the two eligible).
+        let cleared = engine.destroy_random_slots(&mut build);
+        assert_eq!(cleared, 2);
+        assert!(build.gear.items.contains_key(&Slot::MainHand));
+        assert!(!build.gear.items.contains_key(&Slot::Head));
+        assert!(!build.gear.items.contains_key(&Slot::Chest));
+
+        // With only the locked slot equipped the destroy is a counted no-op.
+        let mut only_locked = Build {
+            level: 100,
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        only_locked
+            .gear
+            .items
+            .insert(Slot::MainHand, "salvo_pistol".to_string());
+        let cleared = engine.destroy_random_slots(&mut only_locked);
+        assert_eq!(cleared, 0);
+        assert!(only_locked.gear.items.contains_key(&Slot::MainHand));
+
+        // Component/augment destruction leaves the locked slot's addons too.
+        only_locked
+            .gear
+            .augment
+            .insert(Slot::MainHand, "aug".to_string());
+        only_locked
+            .gear
+            .augment
+            .insert(Slot::Head, "aug".to_string());
+        let cleared = engine.destroy_components_augments(&mut only_locked);
+        assert_eq!(cleared, 1);
+        assert!(only_locked.gear.augment.contains_key(&Slot::MainHand));
+    }
+
+    #[test]
+    fn init_force_equip_satisfies_the_lock() {
+        let (vocab, db) = lock_fixture();
+        let mut engine = lock_engine(
+            &vocab,
+            &db,
+            vec![LockSpec {
+                fragment: "salvo".to_string(),
+                count: 1,
+            }],
+        );
+        let mut build = engine.random_init(0);
+        engine.force_equip_locks(&mut build, &db);
+        assert_eq!(
+            build.gear.items.get(&Slot::MainHand).map(String::as_str),
+            Some("salvo_pistol")
+        );
+        assert!(engine.lock_violations_for(&build.gear.items).is_empty());
+        // The incumbent keeps the lock through a gear beam pass.
+        let pools = engine.build_pools(&db);
+        let mut evals = 0u64;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        engine.gear_beam(&mut build, &pools, &mut evals, deadline);
+        assert_eq!(
+            build.gear.items.get(&Slot::MainHand).map(String::as_str),
+            Some("salvo_pistol"),
+            "the beam must not replace a locked slot"
         );
     }
 }

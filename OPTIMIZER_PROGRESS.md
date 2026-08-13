@@ -5,6 +5,52 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-13 — M21g: gear locks (search-side hard equipment requirements)
+
+`gdmm search` gains `--lock-item <FRAGMENT[:COUNT]>` (repeatable): a candidate
+build is feasible only while it equips at least `count` base items whose names
+contain the fragment (case-insensitive substring; count defaults to 1).
+Everything else about the build stays free. This is a **search-semantics
+change**: a lock shrinks the feasible set to builds carrying the pinned gear.
+With no locks (the default), the search is bit-identical to before — the
+guards all test `locked_items.is_empty()` first, and the bench instances carry
+no locks (bench fingerprint `gdmm-m21-block-recovery-source-leech-v1` unchanged,
+`fixtures/bench/optima.json` untouched).
+
+Enforcement layers:
+
+- **Startup (fail-closed):** every fragment is resolved against the gear pool
+  (`ItemDb::items`, 7949 base items on the installed data). A fragment matching
+  zero items refuses the run with the fragment name and the pool size; each
+  lock's matched items (name/level/slot) print in the search header.
+- **Init force-equip:** after the starting build is constructed (both the
+  random-init warm-up and the M21 warm-start injection), unsatisfied locks
+  equip matching pool items into legal slots — native slot preferred, one-hand
+  weapons may use the offhand, rings the second ring, never clobbering another
+  locked slot, with the same legality the repair phase applies
+  (`loadout_legal`, data-backed dual-wield grants included, plus item
+  requirements against the character fold). Unplaceable locks stay
+  unsatisfied; the constraint report keeps the build infeasible.
+- **Mutation guards:** locked slots are untouchable. Every gear destroy skips
+  them (and reports the skip through its existing removed-count no-op), the
+  gear beam preserves them (their stats/set counts fold into the beam base),
+  affix/addon/relic-bonus scans, set repair, constraint-first and farmability
+  repairs skip them, and the M14 joint attrs+gear oracle's replacements on
+  locked slots are restored (its attribute proposal stands).
+- **Feasibility:** the constraint report folds one hard violation per violated
+  fragment and names the fragment (`ConstraintReport::lock_violations`).
+
+`gdmm build` and the study instance schema are untouched semantically; the
+instance `search` block gained an optional `locked_items` field (default
+empty) so the search-configuration hash covers it. Study/bench instances
+declare no locks today.
+
+Smoke: `search demolitionist arcanist --skill grenado --objective dps
+--seconds 15 --init-budget 5 --search-mode alns --lock-item barrelsmith:2`
+reported a viable Grenado build at 175,157 DPS equipping Barrelsmith's Salvo
+(main hand) + Barrelsmith's Crossfire (off hand), the Barrelsmith's Twins
+2-piece tier active, 0 constraint violations.
+
 ## 2026-08-12 — M22: ledger provenance fix (allocated modifiers fold at their full-build level)
 
 Fix for the pinned M21f finding 1 (seed 20260811):

@@ -895,6 +895,7 @@ fn best_alternative_for_slot(
         survival: None,
         farm: None,
         hash: None,
+        lock_violations: Vec::new(),
     };
     let chosen_score = engine.objective(&chosen_out);
     let scored: Vec<(RankKey, u32, f32, usize)> = candidates
@@ -917,6 +918,7 @@ fn best_alternative_for_slot(
                 survival: None,
                 farm: None,
                 hash: None,
+                lock_violations: Vec::new(),
             };
             let rank = engine.rank(&out);
             let score = engine.objective(&out);
