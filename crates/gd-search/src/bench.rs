@@ -176,6 +176,7 @@ impl Instance {
             initial_build: None,
             init_budget_seconds: None,
             locked_items: Vec::new(),
+            item_pool: None,
         }
     }
 

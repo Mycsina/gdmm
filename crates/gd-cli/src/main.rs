@@ -622,6 +622,14 @@ enum Command {
         /// that fails to parse is a hard error.
         #[arg(long)]
         init_build: Option<PathBuf>,
+        /// M22 loot pool: restrict gear candidates to the base records the
+        /// player owns (the JSON written by `scripts/gdia-export.py` from a
+        /// GDIA stash). Affix rolls, components, and augments stay
+        /// unrestricted (farmable/craftable). An empty or unparseable pool
+        /// is a hard error; a gear lock whose matches all lie outside the
+        /// pool fails closed.
+        #[arg(long)]
+        item_pool: Option<PathBuf>,
     },
     /// M21f: the differential mutation harness. Parses the build spec, runs
     /// the eight mutation classes (replace one item, remove one component,
@@ -2040,6 +2048,7 @@ fn main() -> Result<()> {
             init_budget,
             lock_item,
             init_build,
+            item_pool,
         } => {
             let mut er = [0.0; gd_model::damage::N_TYPES];
             if let Some(s) = enemy_resists.as_deref() {
@@ -2138,6 +2147,7 @@ fn main() -> Result<()> {
                 init_budget,
                 &lock_item,
                 initial_build,
+                item_pool.as_deref(),
             )?;
         }
         Command::Mutate {
@@ -3131,6 +3141,7 @@ fn search(
     init_budget: Option<f64>,
     lock_item: &[String],
     initial_build: Option<gd_evaluator::build::Build>,
+    item_pool_path: Option<&std::path::Path>,
 ) -> Result<()> {
     use gd_search::archive::{ArchiveConfig, ArchiveFile, Preset, select_preset};
     use gd_search::search::{Objective, SearchConfig, SearchEngine};
@@ -3167,6 +3178,57 @@ fn search(
         items,
         devotions,
     } = load_model(game_dir)?;
+    // M22 loot pool: the owned-base restriction (resolved against the item
+    // database; an empty or unparseable pool fails closed in the resolver).
+    let item_pool = match item_pool_path {
+        None => None,
+        Some(path) => {
+            let raw = std::fs::read_to_string(path)
+                .with_context(|| format!("cannot read --item-pool {}", path.display()))?;
+            let pool =
+                gd_search::item_pool::resolve_pool(&raw, &items).map_err(anyhow::Error::msg)?;
+            println!(
+                "item pool {}: {} entries, {} owned base records resolved ({} dropped)",
+                path.display(),
+                pool.entries,
+                pool.resolved,
+                pool.skipped.len()
+            );
+            for skipped in pool.skipped.iter().take(10) {
+                eprintln!("item pool: no game-database record for {skipped} (dropped)");
+            }
+            if pool.skipped.len() > 10 {
+                eprintln!(
+                    "item pool: ... and {} more dropped",
+                    pool.skipped.len() - 10
+                );
+            }
+            Some(pool.paths)
+        }
+    };
+    // M22: a warm-started build is a starting point, not a candidate source,
+    // so gear it carries that lies outside the pool is allowed to persist
+    // until the search replaces it — but say so loudly.
+    if let (Some(pool), Some(init)) = (&item_pool, &initial_build) {
+        let outside: Vec<String> = init
+            .gear
+            .items
+            .values()
+            .filter(|path| !pool.contains(*path))
+            .cloned()
+            .collect();
+        if !outside.is_empty() {
+            eprintln!(
+                "warning: --init-build carries {} equipped item(s) outside the --item-pool \
+                 (e.g. {}); they stay equipped until a gear mutation replaces them",
+                outside.len(),
+                outside
+                    .first()
+                    .map(|p| p.rsplit('/').next().unwrap_or(p))
+                    .unwrap_or("?")
+            );
+        }
+    }
     let c1 = parse_class(&store, class1)?;
     let c2 = parse_class(&store, class2)?;
     if c1 == c2 {
@@ -3392,6 +3454,7 @@ fn search(
         initial_build,
         init_budget_seconds: init_budget,
         locked_items,
+        item_pool,
     };
     let mut evaluator = gd_evaluator::build::Evaluator {
         trees: &trees,
@@ -3414,10 +3477,12 @@ fn search(
     };
     evaluator.build_index();
     // M21g: fail-closed lock validation and the per-lock header lines (both
-    // the diverse driver and the single-engine search share this path).
+    // the diverse driver and the single-engine search share this path; the
+    // M22 item pool restricts the match set to the owned base records).
     if !cfg.locked_items.is_empty() {
-        let lock_matches = gd_search::search::validate_locks(&cfg.locked_items, &items)
-            .map_err(anyhow::Error::msg)?;
+        let lock_matches =
+            gd_search::search::validate_locks(&cfg.locked_items, &items, cfg.item_pool.as_ref())
+                .map_err(anyhow::Error::msg)?;
         for lock in &lock_matches {
             let preview: Vec<String> = lock
                 .matched

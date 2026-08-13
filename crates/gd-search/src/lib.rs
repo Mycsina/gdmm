@@ -5,6 +5,7 @@ pub mod archive;
 pub mod bench;
 pub mod diverse;
 pub mod durable_io;
+pub mod item_pool;
 pub mod journal;
 pub mod oracle;
 pub mod search;
