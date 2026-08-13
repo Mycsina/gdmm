@@ -1997,15 +1997,14 @@ impl<'a> SearchEngine<'a> {
         unresolved
     }
 
-    /// Whether a slot's base item may not be mutated by the search: a gear
-    /// lock holds it (`slot_is_locked`) or the optimize mode's exact-gear
-    /// fix does (every equipped slot of the spec build). The optimize mode
-    /// still re-decides the addon layer, so the addon scans keep their own
-    /// narrower guard.
+    /// Whether a slot's base item may not be mutated by the search: the
+    /// optimize mode's exact-gear fix (every equipped slot of the spec
+    /// build). Lock-bound slots are NOT fixed here — the M22 tier fix
+    /// re-decides them from their fragment-filtered pools so a pinned tier
+    /// can climb. The optimize mode still re-decides the addon layer, so
+    /// the addon scans keep their own narrower guard.
     fn slot_gear_fixed(&self, build: &Build, slot: Slot) -> bool {
-        self.slot_is_locked(build, slot)
-            || (self.cfg.search_mode == SearchMode::Optimize
-                && build.gear.items.contains_key(&slot))
+        self.cfg.search_mode == SearchMode::Optimize && build.gear.items.contains_key(&slot)
     }
 
     /// The pre-M13 coordinate pipeline: restarts of three passes of
