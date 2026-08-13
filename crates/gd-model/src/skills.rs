@@ -69,6 +69,15 @@ pub struct Skill {
     /// animation. Zero for instant-cast skills and when no animation data is
     /// available.
     pub cast_time_seconds: f32,
+    /// The default spell-cast animation duration in seconds, for skills with
+    /// a named special animation. The engine's cast-rate math (verified:
+    /// `Player::CalculateSkillDps` computes
+    /// `GetSpellCastSpeed x anim_fps/anim_frames` from the DEFAULT cast
+    /// animation) drives the cooldown-charge cycle interval, so the
+    /// charge-cycle `a` term uses this instead of the special-animation
+    /// duration. Zero when the skill charges up (`skillChargeTime`) or is
+    /// instant-cast.
+    pub cast_time_default: f32,
     /// For pet-spawn skills of pet-scaling pets (`Pet` monster records): the
     /// pet's attack and innate growth skills, level-indexed like any other
     /// skill. Player-scaling pets (`PetPlayerScaling`, e.g. Thermite Mines)
@@ -105,6 +114,14 @@ pub struct Skill {
     /// nonzero values (absorption, protection, max resists, life/regen,
     /// block recovery).
     pub has_defensive_fields: bool,
+    /// Whether the skill is a cooldown-charge skill (Grenado, Canister
+    /// Bomb, Stun Jacks): its own `cooldownCharges` exceeds one, or a
+    /// cooldown-charge passive declares it via `skillDependancy` (Ulzuin's
+    /// Chosen). Set by `class_trees` once every parsed tree skill is known.
+    /// The engine normalizes such skills' per-use energy cost to
+    /// base cost / base cooldown at profile load (the 40 = 100 / 2.5
+    /// identity of the owner's Grenado tooltip).
+    pub is_charge_skill: bool,
 }
 
 /// The button-burden class of a skill: how the player interacts with it.
@@ -775,6 +792,11 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
     // the skill charges (Cadence/Savagery/Righteous Fervor), otherwise the
     // named cast animation's duration, otherwise the default spell-cast
     // animation. Instant-cast skills have no cast time.
+    let default_anim_duration = store
+        .anim_durations
+        .get(crate::animations::DEFAULT_CAST_ANIM)
+        .copied()
+        .unwrap_or(0.0);
     let cast_time_seconds = if metadata("instantCast") != 0.0 {
         0.0
     } else if metadata("skillChargeTime") > 0.0 {
@@ -790,6 +812,11 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
                     .copied()
             })
             .unwrap_or(0.0)
+    };
+    let cast_time_default = if metadata("instantCast") != 0.0 || metadata("skillChargeTime") > 0.0 {
+        0.0
+    } else {
+        default_anim_duration
     };
     let tier = metadata("skillTier") as u8;
     let mastery_req = metadata("skillMasteryLevelRequired") as u8;
@@ -921,6 +948,7 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
             .iter()
             .any(|c| c == &"SkillBuff_DebufFreeze"),
         cast_time_seconds,
+        cast_time_default,
         charge_level: metadata("skillChargeLevel") as u8,
         pet_spawn: pet_spawn_chain(rec, store, vocab),
         granted_attack: string_values(implementation, "grantedSkills")
@@ -939,6 +967,7 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
         targeting_mode_point: btn.targeting_mode_point,
         has_debuff_fields: btn.has_debuff_fields,
         has_defensive_fields: btn.has_defensive_fields,
+        is_charge_skill: false,
     }
 }
 
@@ -1296,6 +1325,7 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
                 exclusive: false,
                 rr_freezebound: false,
                 cast_time_seconds: 0.0,
+                cast_time_default: 0.0,
                 charge_level: 0,
                 pet_spawn: None,
                 granted_attack: None,
@@ -1308,6 +1338,7 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
                 targeting_mode_point: false,
                 has_debuff_fields: false,
                 has_defensive_fields: false,
+                is_charge_skill: false,
             });
         trees.push(ClassTree {
             id,
@@ -1315,6 +1346,53 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
             mastery,
             skills,
         });
+    }
+    // Cooldown-charge classification (after every tree is parsed): a skill
+    // with its own multi-charge pool, or one a cooldown-charge passive
+    // declares via `skillDependancy`, is a charge skill. The engine
+    // normalizes such skills' per-use energy cost at profile load.
+    let charges_idx = vocab.get("cooldownCharges");
+    for tree in &mut trees {
+        let carries_charges: Vec<bool> = tree
+            .skills
+            .iter()
+            .map(|s| {
+                s.level_stats.iter().any(|lv| {
+                    lv.iter()
+                        .any(|&(i, v)| v > 0.0 && charges_idx.is_some_and(|idx| i == idx))
+                })
+            })
+            .collect();
+        let targets: Vec<Vec<String>> = tree
+            .skills
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                if carries_charges[i] {
+                    s.links
+                        .iter()
+                        .filter(|(f, _)| f == "skillDependancy")
+                        .map(|(_, t)| t.clone())
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        let own_multi_charge: Vec<bool> = tree
+            .skills
+            .iter()
+            .map(|s| {
+                s.level_stats.iter().any(|lv| {
+                    lv.iter()
+                        .any(|&(i, v)| v > 1.0 && charges_idx.is_some_and(|idx| i == idx))
+                })
+            })
+            .collect();
+        for (i, s) in tree.skills.iter_mut().enumerate() {
+            let declared = targets.iter().any(|list| list.iter().any(|t| t == &s.path));
+            s.is_charge_skill = own_multi_charge[i] || declared;
+        }
     }
     trees
 }
@@ -1899,6 +1977,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -1911,6 +1990,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 

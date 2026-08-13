@@ -153,6 +153,9 @@ struct OwnedInputs {
     itemmod_flat_min: [f32; N_TYPES],
     itemmod_flat_max: [f32; N_TYPES],
     itemmod_flat_single: [f32; N_TYPES],
+    mod_flat_min: [f32; N_TYPES],
+    mod_flat_max: [f32; N_TYPES],
+    mod_flat_single: [f32; N_TYPES],
     flat_min: [f32; N_TYPES],
     flat_max: [f32; N_TYPES],
     flat_single: [f32; N_TYPES],
@@ -171,6 +174,9 @@ impl OwnedInputs {
             itemmod_flat_min: inputs.itemmod_flat_min,
             itemmod_flat_max: inputs.itemmod_flat_max,
             itemmod_flat_single: inputs.itemmod_flat_single,
+            mod_flat_min: inputs.mod_flat_min,
+            mod_flat_max: inputs.mod_flat_max,
+            mod_flat_single: inputs.mod_flat_single,
             flat_min: inputs.flat_min,
             flat_max: inputs.flat_max,
             flat_single: inputs.flat_single,
@@ -190,6 +196,9 @@ impl OwnedInputs {
             itemmod_flat_min: self.itemmod_flat_min,
             itemmod_flat_max: self.itemmod_flat_max,
             itemmod_flat_single: self.itemmod_flat_single,
+            mod_flat_min: self.mod_flat_min,
+            mod_flat_max: self.mod_flat_max,
+            mod_flat_single: self.mod_flat_single,
             flat_min: self.flat_min,
             flat_max: self.flat_max,
             flat_single: self.flat_single,
@@ -599,6 +608,7 @@ fn dummy_skill(path: String, type_name: String) -> Skill {
         exclusive: false,
         rr_freezebound: false,
         cast_time_seconds: 0.0,
+        cast_time_default: 0.0,
         charge_level: 0,
         pet_spawn: None,
         granted_attack: None,
@@ -611,6 +621,7 @@ fn dummy_skill(path: String, type_name: String) -> Skill {
         targeting_mode_point: false,
         has_debuff_fields: false,
         has_defensive_fields: false,
+        is_charge_skill: false,
     }
 }
 
@@ -1008,14 +1019,14 @@ fn skill_energy_cost(
     if channeled {
         return reduced_cost(base_skill_cost) as f64;
     }
-    if gd_evaluator::build::charge_skill(&skill.path) {
+    if skill.is_charge_skill {
         let base_cooldown: f32 = stats
             .iter()
             .filter(|(i, _)| *i == r.cooldown)
             .map(|(_, v)| *v)
             .sum::<f32>()
             .max(0.001);
-        return (base_skill_cost / base_cooldown) as f64;
+        return gd_evaluator::build::charge_skill_cost(base_skill_cost, base_cooldown) as f64;
     }
     reduced_cost(base_skill_cost) as f64
 }
@@ -1225,7 +1236,10 @@ fn rotation_target_dps(
     let result = BuildResult {
         sheet: sheet.clone(),
         dps,
+        sheet_dps: 0.0,
         rate: main_rate,
+        charges: 0.0,
+        sheet_per_hit: 0.0,
         dmg_breakdown: dmg,
         dot_breakdown: dot,
         dot_dps: dot.iter().sum(),
@@ -1588,6 +1602,9 @@ fn proc_inputs<'a>(ev: &'a Evaluator<'_>, proc: &'a StarProc) -> (SkillInputs<'a
         itemmod_flat_min: [0.0; N_TYPES],
         itemmod_flat_max: [0.0; N_TYPES],
         itemmod_flat_single: [0.0; N_TYPES],
+        mod_flat_min: [0.0; N_TYPES],
+        mod_flat_max: [0.0; N_TYPES],
+        mod_flat_single: [0.0; N_TYPES],
         flat_min,
         flat_max,
         flat_single,
@@ -1737,6 +1754,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -1749,6 +1767,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 

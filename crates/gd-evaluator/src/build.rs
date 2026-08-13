@@ -84,6 +84,9 @@ pub struct StatRefs {
     pub cooldown: u16,
     pub cooldown_reduction: u16,
     pub cooldown_reduction_modifier: u16,
+    /// Maximum stored charges of a cooldown-charge skill
+    /// (`cooldownCharges`; u16::MAX when the field is absent).
+    pub cooldown_charges: u16,
     pub mana_cost: u16,
     pub mana_cost_reduction: u16,
     pub mana_cost_reduction_modifier: u16,
@@ -189,15 +192,12 @@ pub struct Evaluator<'a> {
     pub cache: crate::cache::EvalCache,
 }
 
-/// Charge skills (engine constants, not in the dbr): the game normalizes
-/// their per-use energy cost by the base cooldown at profile load.
-pub fn charge_skill(path: &str) -> bool {
-    matches!(
-        path,
-        "records/skills/playerclass02/grenado1.dbr"
-            | "records/skills/playerclass02/canisterbomb1.dbr"
-            | "records/skills/playerclass02/blackwater1.dbr"
-    )
+/// Charge-skill per-use energy: the engine normalizes cooldown-charge
+/// skills' tooltip cost to base skill cost / base skill cooldown at profile
+/// load. The charge classification is data-driven (see
+/// `Skill::is_charge_skill`).
+pub fn charge_skill_cost(base_skill_cost: f32, base_cooldown: f32) -> f32 {
+    base_skill_cost / base_cooldown.max(0.001)
 }
 
 impl<'a> Evaluator<'a> {
@@ -371,6 +371,7 @@ impl<'a> Evaluator<'a> {
             cooldown: i("skillCooldownTime"),
             cooldown_reduction: i("skillCooldownReduction"),
             cooldown_reduction_modifier: i("skillCooldownReductionModifier"),
+            cooldown_charges: i("cooldownCharges"),
             mana_cost: i("skillManaCost"),
             mana_cost_reduction: i("skillManaCostReduction"),
             mana_cost_reduction_modifier: i("skillManaCostReductionModifier"),
@@ -1827,6 +1828,7 @@ impl<'a> Evaluator<'a> {
         // applied after the pipeline runs.
         let sheet = charsheet::compute_sheet_refs(base, &self.sheet_refs);
         let mut dps = 0.0;
+        let sheet_dps = 0.0;
         let mut rate = None;
         let mut dmg_breakdown = [0.0; N_TYPES];
         let mut dot_breakdown = [0.0; N_TYPES];
@@ -1837,6 +1839,8 @@ impl<'a> Evaluator<'a> {
         let mut energy_cost_per_sec = 0.0;
         let mut energy_cost_per_use = 0.0;
         let mut main_skill_cooldown = 0.0;
+        let charges = 0.0;
+        let sheet_per_hit = 0.0;
         let mut reset_chance = 0.0;
         let mut cast_time = 0.0;
         let mut reset_chain_casts = 0.0;
@@ -1907,7 +1911,10 @@ impl<'a> Evaluator<'a> {
         BuildResult {
             sheet,
             dps,
+            sheet_dps,
             rate: rate.unwrap_or(1.5),
+            charges,
+            sheet_per_hit,
             dmg_breakdown,
             dot_breakdown,
             dot_dps,
@@ -2060,6 +2067,7 @@ impl<'a> Evaluator<'a> {
             .iter()
             .map(|target| {
                 let mut dps = 0.0;
+                let mut sheet_dps = 0.0;
                 let mut rate = None;
                 let mut dmg_breakdown = [0.0; N_TYPES];
                 let mut dot_breakdown = [0.0; N_TYPES];
@@ -2070,6 +2078,8 @@ impl<'a> Evaluator<'a> {
                 let mut energy_cost_per_sec = 0.0;
                 let mut energy_cost_per_use = 0.0;
                 let mut main_skill_cooldown = 0.0;
+                let mut charges = 0.0;
+                let mut sheet_per_hit = 0.0;
                 let mut reset_chance = 0.0;
                 let mut cast_time = 0.0;
                 let mut reset_chain_casts = 0.0;
@@ -2089,6 +2099,7 @@ impl<'a> Evaluator<'a> {
                         context,
                     );
                     dps = result.dps;
+                    sheet_dps = result.sheet_dps;
                     rate = Some(result.rate);
                     dmg_breakdown = result.dmg_breakdown;
                     dot_breakdown = result.dot_breakdown;
@@ -2099,6 +2110,8 @@ impl<'a> Evaluator<'a> {
                     energy_cost_per_sec = result.energy_cost_per_sec;
                     energy_cost_per_use = result.energy_cost_per_use;
                     main_skill_cooldown = result.cooldown;
+                    charges = result.charges;
+                    sheet_per_hit = result.sheet_per_hit;
                     reset_chance = result.reset_chance;
                     cast_time = result.cast_time;
                     reset_chain_casts = result.reset_chain_casts;
@@ -2125,7 +2138,10 @@ impl<'a> Evaluator<'a> {
                 BuildResult {
                     sheet: sheet.clone(),
                     dps,
+                    sheet_dps,
                     rate: rate.unwrap_or(1.5),
+                    charges,
+                    sheet_per_hit,
                     dmg_breakdown,
                     dot_breakdown,
                     dot_dps,
@@ -2252,14 +2268,19 @@ impl<'a> Evaluator<'a> {
         let mut per_hit = [0.0; N_TYPES];
         let mut attack_mix_direct = Vec::with_capacity(attack_mix.len());
         let rata_pct = self.rata_pct(stats);
+        let mut rata_shares = [0.0; N_TYPES];
         if attack_mix.is_empty() {
             // The ordinary single-skill path: the main skill's hit is every
-            // hit.
+            // hit. RATA is real combat damage and stays in the product; the
+            // sheet-mode per-hit below excludes it (the game's tooltip/DPS
+            // line carries no retaliation term).
             let mut pre = hit;
+            let mut rata_share = [0.0; N_TYPES];
             if rata_pct > 0.0 {
                 let retal = self.compute_retaliation(base, build);
                 for t in 0..N_TYPES {
-                    pre[t] += retal[t] * rata_pct / 100.0;
+                    rata_share[t] = retal[t] * rata_pct / 100.0;
+                    pre[t] += rata_share[t];
                 }
             }
             for t in 0..N_TYPES {
@@ -2280,7 +2301,9 @@ impl<'a> Evaluator<'a> {
                 }
                 final_per_type[t] = d;
                 per_hit[t] = pre[t];
+                rata_share[t] *= hit_result.tooltip_mult[t] / hit_result.combat_mult[t];
             }
+            rata_shares = rata_share;
         } else {
             for row in &attack_mix {
                 let mut pre = row.hit;
@@ -2398,7 +2421,7 @@ impl<'a> Evaluator<'a> {
             let tick = self.channel_tick(main_skill_stats).max(0.25);
             let per_sec = reduced_cost(raw_energy_cost);
             (per_sec * tick, per_sec)
-        } else if charge_skill(&skill.path) {
+        } else if skill.is_charge_skill {
             // Engine normalization at profile load (decompiled): charge
             // skills show per-use cost = base skill cost / base skill
             // cooldown, unreduced (their tooltip skips % reductions via the
@@ -2415,8 +2438,8 @@ impl<'a> Evaluator<'a> {
                     .max(0.001)
             };
             (
-                base_skill_cost / base_cooldown,
-                base_skill_cost / base_cooldown * rate,
+                charge_skill_cost(base_skill_cost, base_cooldown),
+                charge_skill_cost(base_skill_cost, base_cooldown) * rate,
             )
         } else {
             let cost = reduced_cost(raw_energy_cost);
@@ -2438,8 +2461,13 @@ impl<'a> Evaluator<'a> {
             &self.combined_clear_meta(skill),
             &clear_model::Pack::from_target(context.target),
         );
+        let mut sheet_total = 0.0;
+        for t in 0..N_TYPES {
+            sheet_total += hit_result.tooltip_hit[t] - rata_shares[t];
+        }
         MainSkillDps {
             dps: direct_dps + dot_total * crit_mult,
+            sheet_dps: sheet_total * rate,
             dmg_breakdown: final_per_type,
             dot_breakdown: dot_per_type,
             dot_dps: dot_total,
@@ -2457,6 +2485,8 @@ impl<'a> Evaluator<'a> {
             energy_cost_per_sec: energy_per_sec,
             rate,
             cooldown,
+            charges: rate_terms.charges,
+            sheet_per_hit: sheet_total,
             energy_cost_per_use: energy_per_use,
             reset_chance,
             cast_time,
@@ -2511,6 +2541,16 @@ impl<'a> Evaluator<'a> {
             flat_min_eff[t] += inputs.flat_min[t];
             flat_max_eff[t] += inputs.flat_max[t];
         }
+        // The tooltip-side exclusion: tree-modifier flat in types no
+        // conversion covers never reaches the hit's DISPLAYED line (the
+        // game's transmuted tooltip is a single converted line — Skyfire
+        // Grenado drops High Impact's fire). The combat hit keeps the flat
+        // (the GI overlay shows real fire per hit); only the tooltip hit
+        // drops it. The excluded portion runs through the same conversion
+        // chain as the kept flat (the owner's gear converts fire, so the
+        // dropped mod fire splits like the rest).
+        let (excluded_flat, _, _) = excluded_tree_mod_flat(inputs);
+        let mut excluded_d = excluded_flat;
 
         // % damage bonuses (main skill + modifiers + passives + gear +
         // devotions), by type and global. Damage-% folded from OTHER skills'
@@ -2789,6 +2829,9 @@ impl<'a> Evaluator<'a> {
                     let amount = d * pct / 100.0;
                     d -= amount;
                     hit[dst as usize] += amount;
+                    let e_amount = excluded_d[t] * pct / 100.0;
+                    excluded_d[t] -= e_amount;
+                    excluded_d[dst as usize] += e_amount;
                     let a_min = d_min * pct / 100.0;
                     d_min -= a_min;
                     hit_min[dst as usize] += a_min;
@@ -2802,6 +2845,9 @@ impl<'a> Evaluator<'a> {
                     let amount = d * pct / 100.0;
                     d -= amount;
                     hit[dst as usize] += amount;
+                    let e_amount = excluded_d[t] * pct / 100.0;
+                    excluded_d[t] -= e_amount;
+                    excluded_d[dst as usize] += e_amount;
                     let a_min = d_min * pct / 100.0;
                     d_min -= a_min;
                     hit_min[dst as usize] += a_min;
@@ -2837,8 +2883,19 @@ impl<'a> Evaluator<'a> {
         // conversions -> percentage bonuses; converted damage keeps only the
         // new type's bonuses). Fixture-verified: 100 phys, 100% phys->fire,
         // +100% phys, +300% fire => 400 fire.
+        //
+        // The skill-side terms follow the same per-type rule in the damage
+        // math. The game's TOOLTIP multiplier (and thus its sheet DPS) is
+        // different: `GetTotalSkillAttribute(0=Damage)` accumulates the
+        // skill's % modifiers over ONE cross-type damage attribute (the
+        // pool formula's `|base| + |base|·bonus/100`), so the sheet-mode
+        // line applies `terms_total` cross-type in `main_skill_dps_inner`.
+        // The damage-math multiplier per type (character pools + the
+        // skill-side terms applied per type).
+        let mut combat_mult = [1.0f32; N_TYPES];
         for t in 0..N_TYPES {
             let mult = 1.0 + (pct[t] + global_pct + terms[t].abs()) / 100.0;
+            combat_mult[t] = mult;
             hit[t] *= mult;
             hit_min[t] *= mult;
             hit_max[t] *= mult;
@@ -2913,6 +2970,15 @@ impl<'a> Evaluator<'a> {
             }
             println!("DEBUG dps hit post-pct [{s}]");
         }
+        let terms_total: f32 = terms.iter().map(|v| v.abs()).sum();
+        let mut tooltip_mult = [1.0f32; N_TYPES];
+        let mut tooltip_hit = [0.0f32; N_TYPES];
+        for t in 0..N_TYPES {
+            tooltip_mult[t] = 1.0 + (pct[t] + global_pct + terms_total) / 100.0;
+            // The tooltip line: the cross-type multiplier on the hit without
+            // the uncovered tree-modifier flat (after its conversions).
+            tooltip_hit[t] = (hit[t] / combat_mult[t] - excluded_d[t]) * tooltip_mult[t];
+        }
         HitResult {
             flat,
             global_flat,
@@ -2922,8 +2988,12 @@ impl<'a> Evaluator<'a> {
             pct,
             global_pct,
             terms,
+            terms_total,
             pre_pct,
             hit,
+            combat_mult,
+            tooltip_mult,
+            tooltip_hit,
             hit_min,
             hit_max,
             is_weapon_skill,
@@ -3049,10 +3119,74 @@ impl<'a> Evaluator<'a> {
         let cooldown = raw_cooldown
             * (1.0 - local_cooldown_reduction.clamp(0.0, 100.0) / 100.0)
             * (1.0 - global_cooldown_reduction.clamp(0.0, 100.0) / 100.0);
+        // Cooldown-charge pool: the skill's stored charge count is its own
+        // `cooldownCharges` (the engine default is one use in a row when the
+        // field is absent) plus every allocated non-exclusive skill that
+        // declares the main skill in its `skillDependancy` links at its own
+        // level value (Ulzuin's Chosen carries [1..1, 2..2]: Grenado = 1 + 2
+        // = 3 charges, matching the game tooltip).
+        let mut charges = 0.0f32;
+        if r.cooldown_charges != u16::MAX {
+            charges += stats
+                .iter()
+                .filter(|(i, _)| *i == r.cooldown_charges)
+                .map(|(_, v)| *v)
+                .sum::<f32>();
+        }
+        charges = charges.max(1.0);
+        for (path, &pts) in &build.skills.points {
+            if pts == 0 {
+                continue;
+            }
+            let Some(contributor) = self.find_skill(path) else {
+                continue;
+            };
+            if contributor.exclusive {
+                continue;
+            }
+            let targets_main = contributor
+                .links
+                .iter()
+                .any(|(field, target)| field == "skillDependancy" && target == &skill.path);
+            if !targets_main {
+                continue;
+            }
+            let level =
+                (pts + self.gear_skill_bonus(build, &contributor.path)).min(contributor.ultimate);
+            charges += self
+                .skill_at(contributor, level)
+                .iter()
+                .filter(|(i, _)| *i == r.cooldown_charges)
+                .map(|(_, v)| *v)
+                .sum::<f32>();
+        }
+        let charges = charges.max(1.0);
+        // The charge-cycle cast gate `a`: the engine's default-cast-animation
+        // timing scaled by cast speed (decompiled: GetSpellCastSpeed x
+        // anim_fps/anim_frames on the DEFAULT cast animation), not the
+        // special-animation duration.
+        let charge_a = if charges > 1.0 {
+            let anim = if skill.cast_time_default > 0.0 {
+                skill.cast_time_default
+            } else {
+                skill.cast_time_seconds
+            };
+            anim * 100.0 / sheet.cast_speed_pct.max(1.0)
+        } else {
+            0.0
+        };
         // Cooldown takes precedence over weaponDamagePct: skills such as
         // Grenado contain a weapon-damage component but remain recharge
         // skills, so attack speed must not determine their use rate.
-        let rate = if cooldown > 0.0 {
+        let rate = if charges > 1.0 && cooldown > 0.0 {
+            // Charge-cycle sustained rate: a full charge pool drains over
+            // `charges` casts, each gated by the cast animation (`a`), and
+            // then the cooldown recharges the pool. The game's sheet
+            // identity is rate = charges / (charges·a + C) with the
+            // DISPLAYED recharge (1.2 = round(1.152)) — verified: the
+            // effective 1.152 s fails the 160,642 identity.
+            charge_cycle_rate(charges, charge_a, cooldown)
+        } else if cooldown > 0.0 {
             1.0 / cooldown
         } else if Self::is_channeled_skill(skill) {
             // Channeled skills deal their hit once per tick while the skill
@@ -3119,7 +3253,13 @@ impl<'a> Evaluator<'a> {
             let q = reset_chance.min(95.0) / 100.0;
             reset_q = q;
             // The animation gates consecutive casts; cast speed shortens it.
-            cast_time = skill.cast_time_seconds * 100.0 / sheet.cast_speed_pct.max(1.0);
+            // A charge pool's gate is the charge-cycle `a`; otherwise the
+            // skill's own animation.
+            cast_time = if charges > 1.0 {
+                charge_a
+            } else {
+                skill.cast_time_seconds * 100.0 / sheet.cast_speed_pct.max(1.0)
+            };
             let (sustained, chain_casts) = reset_rate_terms(q, cooldown, cast_time);
             reset_chain_casts = chain_casts;
             reset_rate = Some(sustained);
@@ -3130,12 +3270,20 @@ impl<'a> Evaluator<'a> {
                 );
             }
         }
-        let rate = reset_rate.unwrap_or(rate);
+        let rate = if charges > 1.0 {
+            // A charge pool replaces the reset-chain approximation: the
+            // charge cycle already models the sustained rate; the reset
+            // terms are still computed for the energy ledger.
+            rate
+        } else {
+            reset_rate.unwrap_or(rate)
+        };
         RateTerms {
             raw_cooldown,
             local_cooldown_reduction,
             cooldown,
             rate,
+            charges,
             reset_chance_sum: reset_chance,
             reset_chance: reset_q,
             cast_time,
@@ -3373,6 +3521,7 @@ impl<'a> Evaluator<'a> {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -3385,6 +3534,7 @@ impl<'a> Evaluator<'a> {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 
@@ -3973,7 +4123,16 @@ impl<'a> Evaluator<'a> {
         let mut itemmod_flat_min = [0.0; N_TYPES];
         let mut itemmod_flat_max = [0.0; N_TYPES];
         let mut itemmod_flat_single = [0.0; N_TYPES];
-        let mut pool_source = |slice: &[SparseStat], itemmod: bool| {
+        let mut mod_flat_min = [0.0; N_TYPES];
+        let mut mod_flat_max = [0.0; N_TYPES];
+        let mut mod_flat_single = [0.0; N_TYPES];
+        #[derive(Clone, Copy, PartialEq)]
+        enum FlatSource {
+            Main,
+            TreeMod,
+            ItemMod,
+        }
+        let mut pool_source = |slice: &[SparseStat], source: FlatSource| {
             for t in 0..N_TYPES {
                 let mut mn = 0.0f32;
                 let mut mx = 0.0f32;
@@ -3990,10 +4149,18 @@ impl<'a> Evaluator<'a> {
                 flat_min_pool[t] += mn;
                 flat_max_pool[t] += if mx > 0.0 { mx } else { mn };
                 flat_single_pool[t] += sg;
-                if itemmod {
-                    itemmod_flat_min[t] += mn;
-                    itemmod_flat_max[t] += mx;
-                    itemmod_flat_single[t] += sg;
+                match source {
+                    FlatSource::ItemMod => {
+                        itemmod_flat_min[t] += mn;
+                        itemmod_flat_max[t] += mx;
+                        itemmod_flat_single[t] += sg;
+                    }
+                    FlatSource::TreeMod => {
+                        mod_flat_min[t] += mn;
+                        mod_flat_max[t] += if mx > 0.0 { mx } else { mn };
+                        mod_flat_single[t] += sg;
+                    }
+                    FlatSource::Main => {}
                 }
             }
             // Flat elemental damage splits 1/3 into each of fire, cold, and
@@ -4016,14 +4183,22 @@ impl<'a> Evaluator<'a> {
                 flat_min_pool[t as usize] += emn / 3.0;
                 flat_max_pool[t as usize] += (if emx > 0.0 { emx } else { emn }) / 3.0;
                 flat_single_pool[t as usize] += esg / 3.0;
-                if itemmod {
-                    itemmod_flat_min[t as usize] += emn / 3.0;
-                    itemmod_flat_max[t as usize] += emx / 3.0;
-                    itemmod_flat_single[t as usize] += esg / 3.0;
+                match source {
+                    FlatSource::ItemMod => {
+                        itemmod_flat_min[t as usize] += emn / 3.0;
+                        itemmod_flat_max[t as usize] += emx / 3.0;
+                        itemmod_flat_single[t as usize] += esg / 3.0;
+                    }
+                    FlatSource::TreeMod => {
+                        mod_flat_min[t as usize] += emn / 3.0;
+                        mod_flat_max[t as usize] += (if emx > 0.0 { emx } else { emn }) / 3.0;
+                        mod_flat_single[t as usize] += esg / 3.0;
+                    }
+                    FlatSource::Main => {}
                 }
             }
         };
-        pool_source(main_skill_stats, false);
+        pool_source(main_skill_stats, FlatSource::Main);
         for mod_path in &skill.modifiers {
             let Some(pts) = build.skills.points.get(mod_path) else {
                 continue;
@@ -4033,14 +4208,14 @@ impl<'a> Evaluator<'a> {
             }
             if let Some(m) = self.find_skill(mod_path) {
                 let mlevel = (*pts + self.gear_skill_bonus(build, mod_path)).min(m.ultimate);
-                pool_source(self.skill_at(m, mlevel), false);
+                pool_source(self.skill_at(m, mlevel), FlatSource::TreeMod);
             }
         }
         for modifier in &item_modifiers {
             for &(idx, value) in &modifier.stats {
                 scratch[idx as usize] += value;
             }
-            pool_source(&modifier.stats, true);
+            pool_source(&modifier.stats, FlatSource::ItemMod);
             stats.extend_from_slice(&modifier.stats);
             skill_conversions.extend(modifier.conversions.iter().copied());
             dot_sources.push((modifier.modifier_skill.clone(), modifier.stats.clone()));
@@ -4062,6 +4237,9 @@ impl<'a> Evaluator<'a> {
             itemmod_flat_min,
             itemmod_flat_max,
             itemmod_flat_single,
+            mod_flat_min,
+            mod_flat_max,
+            mod_flat_single,
             flat_min: flat_min_pool,
             flat_max: flat_max_pool,
             flat_single: flat_single_pool,
@@ -4156,6 +4334,14 @@ pub struct SkillInputs<'a> {
     pub itemmod_flat_min: [f32; N_TYPES],
     pub itemmod_flat_max: [f32; N_TYPES],
     pub itemmod_flat_single: [f32; N_TYPES],
+    /// Tree-modifier flat damage per type (min/max/single). When the skill
+    /// chain carries a conversion, modifier flat in types no conversion
+    /// covers is excluded from the main hit: the game's transmuted tooltip
+    /// shows a single converted line (Skyfire Grenado drops High Impact's
+    /// fire from the tooltip line; the vanilla tooltip keeps it).
+    pub mod_flat_min: [f32; N_TYPES],
+    pub mod_flat_max: [f32; N_TYPES],
+    pub mod_flat_single: [f32; N_TYPES],
     /// Skill-side flat pools, pooled per source so a Min-only (fixed) source
     /// counts in both the min and max sides.
     pub flat_min: [f32; N_TYPES],
@@ -4194,10 +4380,23 @@ pub struct HitResult {
     pub global_pct: f32,
     /// Skill-side per-type % terms (skill + tree modifiers only).
     pub terms: [f32; N_TYPES],
+    /// The skill-side terms summed across types (the game's
+    /// `GetTotalSkillAttribute(0=Damage)`): the tooltip/sheet-mode
+    /// multiplier applies this cross-type, the damage math per-type.
+    pub terms_total: f32,
     /// Per-type damage after conversions, before % bonuses.
     pub pre_pct: [f32; N_TYPES],
     /// Per-type damage after % bonuses, before target resists.
     pub hit: [f32; N_TYPES],
+    /// The per-type damage-math multipliers (character pools + per-type
+    /// skill terms) and the tooltip-math multipliers (character pools +
+    /// the cross-type `terms_total`), for the sheet-mode re-scale.
+    pub combat_mult: [f32; N_TYPES],
+    pub tooltip_mult: [f32; N_TYPES],
+    /// The tooltip-semantics per-type hit: the cross-type multiplier on the
+    /// hit WITHOUT the uncovered tree-modifier flat (the game's displayed
+    /// line drops it; the combat hit keeps it).
+    pub tooltip_hit: [f32; N_TYPES],
     /// Min/max sides of `hit` (the tooltip's displayed range): the same
     /// pipeline with the flat min/max sides carried through conversions and
     /// the % pool. In the unclamped case `(hit_min + hit_max) / 2 == hit`.
@@ -4229,8 +4428,12 @@ pub struct RateTerms {
     pub local_cooldown_reduction: f32,
     /// Cooldown after local and global reduction.
     pub cooldown: f32,
-    /// Sustained cast rate (with a reset passive: the isolated model's rate).
+    /// Sustained cast rate (charge skills: the charge-cycle rate; with a
+    /// reset passive on a single-charge skill: the isolated model's rate).
     pub rate: f32,
+    /// Stored charge count of the skill's charge pool (>= 1; 1 means no
+    /// charge pool and the ordinary cooldown/reset rate applies).
+    pub charges: f32,
     /// Sum of per-cast reset chances (uncapped).
     pub reset_chance_sum: f32,
     /// Capped per-cast reset probability (0.95).
@@ -4323,6 +4526,10 @@ fn skill_bonus_from_pairs(bonuses: &[(String, u8)], skill_path: &str) -> u8 {
 /// `reset_chain_casts` document the terms that produced it.
 pub struct MainSkillDps {
     pub dps: f32,
+    /// The sheet-formula DPS (verification mode): per-hit x rate, with NO
+    /// crit roll and NO enemy mitigation — the game's in-game sheet line.
+    /// Never used for search ranking.
+    pub sheet_dps: f32,
     pub dmg_breakdown: [f32; N_TYPES],
     /// Per-type sustained DoT damage per second (after resists).
     pub dot_breakdown: [f32; N_TYPES],
@@ -4340,6 +4547,12 @@ pub struct MainSkillDps {
     pub energy_cost_per_sec: f32,
     /// Attacks per second used for the main skill (weapon base or unarmed).
     pub rate: f32,
+    /// Stored charge count of the main skill's charge pool (>= 1; 1 means
+    /// no charge pool).
+    pub charges: f32,
+    /// The sheet-mode per-hit mean: the tooltip-semantics hit (cross-type
+    /// skill terms, no crit, no enemy mitigation).
+    pub sheet_per_hit: f32,
     /// Effective main-skill cooldown after local and global deterministic
     /// recharge reduction. Zero denotes a non-cooldown skill.
     pub cooldown: f32,
@@ -4363,6 +4576,49 @@ pub struct MainSkillDps {
     pub leech: LeechReport,
 }
 
+/// The cooldown-charge cycle's sustained rate: a full charge pool drains
+/// over `charges` casts gated by the cast animation `a`, then the cooldown
+/// recharges the pool. The game's sheet identity is
+/// `rate = charges / (charges·a + C)` with the DISPLAYED recharge
+/// (1.2 = round(1.152)) — verified: the effective 1.152 s fails the
+/// 160,642 identity.
+pub fn charge_cycle_rate(charges: f32, cast_a: f32, cooldown: f32) -> f32 {
+    let displayed = (cooldown * 10.0).round() / 10.0;
+    charges / (charges * cast_a + displayed)
+}
+
+/// Tree-modifier flat excluded from the main hit when the skill chain
+/// carries conversions: types no conversion covers never reach the hit's
+/// displayed line (the game's transmuted tooltip is a single converted
+/// line — Skyfire Grenado drops High Impact's fire; without a transmuter
+/// the fire stays, as in vanilla). Returns the (mean, min, max) exclusions.
+pub fn excluded_tree_mod_flat(
+    inputs: &SkillInputs<'_>,
+) -> ([f32; N_TYPES], [f32; N_TYPES], [f32; N_TYPES]) {
+    let mut excluded = [0.0f32; N_TYPES];
+    let mut excluded_min = [0.0f32; N_TYPES];
+    let mut excluded_max = [0.0f32; N_TYPES];
+    if inputs.skill_conversions.is_empty() {
+        return (excluded, excluded_min, excluded_max);
+    }
+    let mut covered = [false; N_TYPES];
+    for &(src, _, pct) in &inputs.skill_conversions {
+        if pct > 0.0 {
+            covered[src as usize] = true;
+        }
+    }
+    for t in 0..N_TYPES {
+        if covered[t] {
+            continue;
+        }
+        excluded[t] =
+            inputs.mod_flat_single[t] + (inputs.mod_flat_min[t] + inputs.mod_flat_max[t]) * 0.5;
+        excluded_min[t] = inputs.mod_flat_single[t] + inputs.mod_flat_min[t];
+        excluded_max[t] = inputs.mod_flat_single[t] + inputs.mod_flat_max[t];
+    }
+    (excluded, excluded_min, excluded_max)
+}
+
 /// Isolated cooldown-reset rate model (expert review, M7):
 ///
 /// - `a`: minimum time between consecutive casts (cast/animation time)
@@ -4384,9 +4640,19 @@ fn reset_rate_terms(q: f32, cooldown: f32, cast_time: f32) -> (f32, f32) {
 pub struct BuildResult {
     pub sheet: Sheet,
     pub dps: f32,
+    /// The sheet-formula DPS (verification mode): per-hit x rate, with NO
+    /// crit roll and NO enemy mitigation — the game's in-game sheet line.
+    /// Never used for search ranking.
+    pub sheet_dps: f32,
     /// Attacks per second used for the main skill (weapon base or unarmed).
     /// With a cooldown-reset passive this is the sustained reset rate.
     pub rate: f32,
+    /// Stored charge count of the main skill's charge pool (>= 1; 1 means
+    /// no charge pool).
+    pub charges: f32,
+    /// The sheet-mode per-hit mean: the tooltip-semantics hit (cross-type
+    /// skill terms, no crit, no enemy mitigation).
+    pub sheet_per_hit: f32,
     pub dmg_breakdown: [f32; N_TYPES],
     /// Per-type sustained DoT damage per second (after resists).
     pub dot_breakdown: [f32; N_TYPES],
@@ -4485,7 +4751,24 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
             s.resists[t], s.max_resists[t], result.dmg_breakdown[t]
         );
     }
-    if result.reset_chance > 0.0 {
+    if result.charges > 1.0 {
+        println!(
+            "DPS {:.0}  charge cycle {:.0} charges {:.3}/s = {:.0}/({:.0} x {:.3}s + {:.1}s)  cast_time {:.3}s  cooldown {:.3}s  energy_cost {:.1}/use ({:.1}/s)  skill pts {}  devotion pts {}",
+            result.dps_total(),
+            result.charges,
+            result.rate,
+            result.charges,
+            result.charges,
+            result.cast_time,
+            (result.main_skill_cooldown * 10.0).round() / 10.0,
+            result.cast_time,
+            result.main_skill_cooldown,
+            result.energy_cost_per_use,
+            result.energy_cost_per_sec,
+            result.skill_points,
+            result.devotion_points
+        );
+    } else if result.reset_chance > 0.0 {
         println!(
             "DPS {:.0}  sustained rate (reset approx) {:.3}/s  cast_time {:.3}s  reset_chance {:.2}  reset-chain casts/cycle {:.2}  cooldown {:.3}s  energy_cost {:.1}/use ({:.1}/s)  skill pts {}  devotion pts {}",
             result.dps_total(),
@@ -4527,6 +4810,12 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
         println!(
             "RATA: {:.1} retaliation damage added per hit",
             result.rata_damage
+        );
+    }
+    if result.sheet_dps > 0.0 {
+        println!(
+            "SHEET-MODE dps {:.0}  per-hit {:.0} x rate {:.3}/s  (no crit, no enemy mitigation — verification mode, not the combat product)",
+            result.sheet_dps, result.sheet_per_hit, result.rate
         );
     }
     // M-A button-burden metrics block: per-class button counts, estimated
@@ -4675,6 +4964,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -4687,6 +4977,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 
@@ -5124,6 +5415,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -5136,6 +5428,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let mut mastery = empty_skill();
         mastery.path = "records/skills/playerclass02/_classtraining_class02.dbr".to_string();
@@ -5224,6 +5517,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -5236,6 +5530,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let mut conditional = skill(conditional_path, "Skill_PassiveOnLifeBuffSelf", 100.0);
         conditional
@@ -5300,6 +5595,7 @@ mod tests {
             exclusive: true,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -5312,6 +5608,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let mut trees = [
             ClassTree {
@@ -5389,6 +5686,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -5401,6 +5699,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let trees = [ClassTree {
             id: 0,
@@ -5461,6 +5760,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -5473,6 +5773,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let modifier = Skill {
             path: modifier_path.to_string(),
@@ -5493,6 +5794,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -5505,6 +5807,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let trees = [ClassTree {
             id: 0,
@@ -5586,6 +5889,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -5598,6 +5902,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let modifier = Skill {
             path: modifier_path.to_string(),
@@ -5615,6 +5920,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -5627,6 +5933,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let trees = [ClassTree {
             id: 0,
@@ -5695,6 +6002,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -5707,6 +6015,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let trees = [ClassTree {
             id: 0,
@@ -5775,6 +6084,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -5787,6 +6097,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let trees = [ClassTree {
             id: 0,
@@ -5848,6 +6159,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -5860,6 +6172,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let trees = [ClassTree {
             id: 0,
@@ -5925,6 +6238,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -5937,6 +6251,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let trees = [ClassTree {
             id: 0,
@@ -6042,6 +6357,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -6054,6 +6370,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let passive = Skill {
             path: passive_path.to_string(),
@@ -6074,6 +6391,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -6086,6 +6404,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let trees = [
             ClassTree {
@@ -6192,6 +6511,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -6204,6 +6524,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let toggle = skill(
             toggle_path,
@@ -6339,6 +6660,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.5758,
+            cast_time_default: 0.6333,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -6351,6 +6673,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let passive = Skill {
             path: passive_path.to_string(),
@@ -6368,6 +6691,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -6380,6 +6704,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let trees = [
             ClassTree {
@@ -6459,6 +6784,11 @@ mod tests {
             } else {
                 0.0
             },
+            cast_time_default: if type_name == "Skill_Targeted" {
+                0.6333
+            } else {
+                0.0
+            },
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -6471,6 +6801,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let trees = [
             ClassTree {
@@ -6564,6 +6895,7 @@ mod tests {
             rr_freezebound: false,
             // skillChargeTime = 0.35s (Cadence's authored charge time).
             cast_time_seconds: 0.35,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -6576,6 +6908,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let passive = Skill {
             path: passive_path.to_string(),
@@ -6593,6 +6926,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -6605,6 +6939,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let trees = [
             ClassTree {
@@ -6679,6 +7014,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -6691,6 +7027,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: true,
         };
         let trees = [
             ClassTree {
@@ -6726,6 +7063,359 @@ mod tests {
         assert!((result.energy_cost_per_use - 40.0).abs() < 0.001);
         // Sustained drain = normalized cost x rate (1/2.5).
         assert!((result.energy_cost_per_sec - 16.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn charge_cycle_rate_reproduces_the_game_identity() {
+        // The owner's Grenado: 3 charges, a = 0.357 s (the default cast
+        // animation scaled by cast speed), displayed recharge 1.2 s. The
+        // game's sheet reads 160,642 = 121,646.5 x 3/(3 x 0.357 + 1.2).
+        let rate = charge_cycle_rate(3.0, 0.357, 1.2);
+        assert!((rate - 3.0 / (3.0 * 0.357 + 1.2)).abs() < 1e-6);
+        // The game's anchor: 160,642 = 121,646.5 x 3/(3 x 0.357 + 1.2).
+        // The 0.357 is the capture-derived a; the exact game value implies
+        // a = 0.35725 (a cast-speed exactness residual), so tolerate the
+        // sub-0.1% spread.
+        assert!((121_646.5 * rate - 160_642.0).abs() < 100.0);
+        // The DISPLAYED recharge is the cycle input: the effective 1.152 s
+        // rounds to the same displayed 1.2 s (the game shows 1.2 and its
+        // sheet math reproduces from the displayed value).
+        assert!(
+            (charge_cycle_rate(3.0, 0.357, 1.152) - charge_cycle_rate(3.0, 0.357, 1.2)).abs()
+                < 1e-6
+        );
+        // A single charge degenerates to the cooldown-only rate when the
+        // cast gate vanishes: 1/(1 x 0 + 1.2).
+        assert!((charge_cycle_rate(1.0, 0.0, 1.2) - 1.0 / 1.2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn single_charge_skills_keep_the_plain_cooldown_rate() {
+        let mut vocab = StatVocab::new();
+        let cooldown = vocab.intern("skillCooldownTime");
+        let phys_min = vocab.intern("offensivePhysicalMin");
+        let main_path = "skills/onecharge.dbr";
+        let skill = |path: &str, stats: Vec<SparseStat>| Skill {
+            path: path.to_string(),
+            type_name: "Skill_Targeted".to_string(),
+            name: path.to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![stats],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.0,
+            cast_time_default: 0.6333,
+            charge_level: 0,
+            pet_spawn: None,
+            granted_attack: None,
+            sub_skill: None,
+            name_tag: None,
+            clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
+            is_charge_skill: false,
+        };
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![skill(main_path, vec![(cooldown, 1.5), (phys_min, 100.0)])],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let items = empty_items();
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        build.main_skill = Some(main_path.to_string());
+        build.skills.points.insert(main_path.to_string(), 1);
+        let result = ev.evaluate(
+            &build,
+            Some(main_path),
+            &[0.0; N_TYPES],
+            &CharConfig::default(),
+        );
+        // No charge pool: the rate is the plain 1/cooldown, not a cycle.
+        assert!(result.charges < 1.01);
+        assert!((result.rate - 1.0 / 1.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn sheet_mode_is_per_hit_times_rate_without_crit_or_mitigation() {
+        let mut vocab = StatVocab::new();
+        let phys_min = vocab.intern("offensivePhysicalMin");
+        let main_path = "skills/sheetmode.dbr";
+        let skill = Skill {
+            path: main_path.to_string(),
+            type_name: "Skill_Targeted".to_string(),
+            name: main_path.to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![vec![(phys_min, 100.0)]],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
+            charge_level: 0,
+            pet_spawn: None,
+            granted_attack: None,
+            sub_skill: None,
+            name_tag: None,
+            clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
+            is_charge_skill: false,
+        };
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![skill],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let items = empty_items();
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        build.main_skill = Some(main_path.to_string());
+        build.skills.points.insert(main_path.to_string(), 1);
+        let result = ev.evaluate(
+            &build,
+            Some(main_path),
+            &[90.0; N_TYPES],
+            &CharConfig::default(),
+        );
+        // Sheet mode: the tooltip-semantics per-hit x rate — independent of
+        // the target's 90% resists and of the crit roll.
+        assert!((result.sheet_dps - result.sheet_per_hit * result.rate).abs() < 1e-2);
+        // The combat product applies the target's mitigation, so the
+        // headline drops far below the unmitigated sheet line.
+        assert!(
+            result.dps < result.sheet_dps * 0.5,
+            "dps {} sheet {} rate {} dmg {:?} per_hit {:?}",
+            result.dps,
+            result.sheet_dps,
+            result.rate,
+            result.dmg_breakdown,
+            result.per_hit
+        );
+        assert!((result.sheet_dps - 100.0 * result.rate).abs() < 1e-2);
+    }
+
+    #[test]
+    fn transmuted_skill_drops_uncovered_tree_modifier_flat() {
+        let mut vocab = StatVocab::new();
+        let phys_min = vocab.intern("offensivePhysicalMin");
+        let fire_min = vocab.intern("offensiveFireMin");
+        let main_path = "skills/transmutedmain.dbr";
+        let mod_path = "skills/transmutedmod.dbr";
+        let transmuter_path = "skills/transmuter.dbr";
+        let skill = |path: &str,
+                     type_name: &str,
+                     stats: Vec<SparseStat>,
+                     conversions: Vec<(u8, u8, f32)>| Skill {
+            path: path.to_string(),
+            type_name: type_name.to_string(),
+            name: path.to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions,
+            level_stats: vec![stats],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
+            charge_level: 0,
+            pet_spawn: None,
+            granted_attack: None,
+            sub_skill: None,
+            name_tag: None,
+            clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
+            is_charge_skill: false,
+        };
+        let mut main = skill(
+            main_path,
+            "Skill_AttackProjectile",
+            vec![(phys_min, 100.0)],
+            Vec::new(),
+        );
+        main.modifiers = vec![mod_path.to_string(), transmuter_path.to_string()];
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![
+                    main,
+                    skill(
+                        mod_path,
+                        "Skill_Modifier",
+                        vec![(fire_min, 50.0)],
+                        Vec::new(),
+                    ),
+                    skill(
+                        transmuter_path,
+                        "Skill_Transmuter",
+                        Vec::new(),
+                        vec![(damage::PHYS, damage::LIGHTNING, 100.0)],
+                    ),
+                ],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let items = empty_items();
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        build.main_skill = Some(main_path.to_string());
+        build.skills.points.insert(main_path.to_string(), 1);
+        build.skills.points.insert(mod_path.to_string(), 1);
+        build.skills.points.insert(transmuter_path.to_string(), 1);
+        let result = ev.evaluate(
+            &build,
+            Some(main_path),
+            &[0.0; N_TYPES],
+            &CharConfig::default(),
+        );
+        // Skyfire-style: the modifier's fire flat is not covered by the
+        // conversion and never reaches the tooltip line (the game's
+        // transmuted tooltip is a single lightning line) — the COMBAT hit
+        // keeps it (the GI overlay shows real fire per hit).
+        assert!(
+            result.per_hit[damage::FIRE as usize] > 49.0,
+            "combat hit must keep the modifier fire: {:?}",
+            result.per_hit
+        );
+        assert!(
+            (result.sheet_per_hit - 100.0).abs() < 1e-2,
+            "tooltip per-hit must drop the uncovered fire: {}",
+            result.sheet_per_hit
+        );
+        assert!(result.per_hit[damage::LIGHTNING as usize] > 99.0);
+    }
+
+    #[test]
+    fn mastery_bonus_applies_only_to_its_own_class_skills() {
+        let vocab = StatVocab::new();
+        let demo = "records/skills/playerclass02/_classtree_class02.dbr".to_string();
+        let demo_mastery = "records/skills/playerclass02/_classtraining_class02.dbr".to_string();
+        let demo_skill = "records/skills/playerclass02/some1.dbr".to_string();
+        let arc_skill = "records/skills/playerclass03/some1.dbr".to_string();
+        let mk = |path: &str| Skill {
+            path: path.to_string(),
+            type_name: "Skill_Passive".to_string(),
+            name: path.to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![Vec::new()],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
+            charge_level: 0,
+            pet_spawn: None,
+            granted_attack: None,
+            sub_skill: None,
+            name_tag: None,
+            clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
+            is_charge_skill: false,
+        };
+        let mut demo_mastery_skill = mk(&demo_mastery);
+        demo_mastery_skill.type_name = "Skill_Mastery".to_string();
+        let trees = [
+            ClassTree {
+                id: 2,
+                name: "Demolitionist".to_string(),
+                mastery: demo_mastery_skill,
+                skills: vec![mk(&demo_skill)],
+            },
+            ClassTree {
+                id: 3,
+                name: "Arcanist".to_string(),
+                mastery: empty_skill(),
+                skills: vec![mk(&arc_skill)],
+            },
+        ];
+        let items = empty_items();
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        // "+1 to Demolitionist" (the belt's mastery-wide bonus) adds to the
+        // Demo skill only; the Arcanist skill must not leak.
+        assert_eq!(ev.mastery_bonus(&[(demo.clone(), 1)], &demo_skill), 1);
+        assert_eq!(ev.mastery_bonus(&[(demo.clone(), 1)], &arc_skill), 0);
+        // The training-record spelling resolves the same tree.
+        assert_eq!(ev.mastery_bonus(&[(demo_mastery, 1)], &demo_skill), 1);
     }
 
     #[test]
@@ -7448,12 +8138,20 @@ mod tests {
         }
         let path = "skills/leech.dbr";
         let skill = skill_with(path, "Skill_AttackProjectile", stats);
-        let trees = [ClassTree {
-            id: 0,
-            name: "Test".to_string(),
-            mastery: empty_skill(),
-            skills: vec![skill],
-        }];
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![skill],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
         let sets = HashMap::new();
         let items = empty_items();
         let ev = evaluator(&trees, &vocab, &sets, &items);

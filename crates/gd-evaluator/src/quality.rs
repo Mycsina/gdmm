@@ -594,12 +594,15 @@ mod tests {
 
     fn result_with_raw_resists(raw: [f32; N_TYPES]) -> BuildResult {
         BuildResult {
+            sheet_dps: 0.0,
             sheet: Sheet {
                 resists: raw,
                 max_resists: [80.0; N_TYPES],
                 ..Sheet::default()
             },
             dps: 0.0,
+            charges: 0.0,
+            sheet_per_hit: 0.0,
             rate: 0.0,
             dmg_breakdown: [0.0; N_TYPES],
             dot_breakdown: [0.0; N_TYPES],

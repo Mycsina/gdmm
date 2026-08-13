@@ -5901,6 +5901,12 @@ fn print_ledger(
         res.dps,
         ledger.dps - res.dps
     );
+    if res.sheet_dps > 0.0 {
+        println!(
+            "SHEET-MODE dps {:.0}  per-hit {:.0} x rate {:.3}/s  (no crit, no enemy mitigation — verification mode, not the combat product)",
+            res.sheet_dps, res.sheet_per_hit, res.rate
+        );
+    }
     Ok(())
 }
 
@@ -9485,18 +9491,128 @@ mod tests {
             report.feasible || report.violation_count <= 1,
             "the allocated build must not regress constraints: {report:?}"
         );
+        // M22 dps calibration moved the landscape (charge-cycle rate, sheet
+        // mode): the fixture's own allocation is no longer the raw-dps
+        // optimum, so the lock is the allocator's OBJECTIVE improvement —
+        // the found allocation must rank above the fixture's own (the rank
+        // folds the complexity waste) without collapsing the dps.
+        // The allocator's objective: dps x (1 - 0.5 x (overcap + complexity
+        // waste)) — the same formula the search ranks by.
+        let objective = |r: &gd_evaluator::build::BuildResult| {
+            let report = constraints.evaluate(r);
+            r.dps_total() * (1.0 - 0.5 * (report.overcap_waste + report.complexity_waste)).max(0.05)
+        };
         assert!(
-            allocated_result.dps >= fixture_result.dps,
-            "allocator DPS {:.0} must not regress the fixture's {:.0}",
+            objective(&allocated_result) > objective(&fixture_result),
+            "allocator objective {:.0} must beat the fixture's {:.0}",
+            objective(&allocated_result),
+            objective(&fixture_result)
+        );
+        assert!(
+            allocated_result.dps >= fixture_result.dps * 0.8,
+            "allocator DPS {:.0} must not collapse against the fixture's {:.0}",
             allocated_result.dps,
             fixture_result.dps
         );
+    }
+
+    /// The shared-term acceptance of the M22 dps calibration, on the owner's
+    /// imported build (`import-save` of the checked-in fixture, Grenado main,
+    /// `--roll-mode imported`). Pins, against the game's captured anchors
+    /// (tooltip mean 121,646.5; sheet DPS 160,642 = 121,646.5 x 3/(3 x
+    /// 0.357 + 1.2); "3 Charges"): the charge count, the structural
+    /// charge-cycle identity, and the sheet-mode formula (per-hit x rate, no
+    /// crit, no mitigation). The per-hit residual vs the tooltip mean is the
+    /// documented gap of the missing `|base|·bonus/100` pool term and the
+    /// Ultos pool question — pinned as a band, not silently tuned.
+    #[test]
+    fn imported_sorc_fixture_shared_terms_match_the_game_anchors_live_data() {
+        let Some(game_dir) = default_game_dir() else {
+            return;
+        };
+        let save = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/import/sorcerer_v11_fixture.gdc");
+        let tmp = std::env::temp_dir().join("gdmm-m22-dps-calibration-spec.json");
+        import_save(&game_dir, &save, Some(&tmp), Some("grenado")).unwrap();
+        let spec: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&tmp).unwrap()).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+
+        let LoadedModel {
+            store,
+            mut vocab,
+            mut trees,
+            items,
+            devotions,
+        } = load_model(&game_dir).unwrap();
+        let (build, main_skill, target, cfg) =
+            parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions).unwrap();
+        let main_skill = main_skill.expect("import_save set the grenado main skill");
+        let mut evaluator = gd_evaluator::build::Evaluator {
+            trees: &trees,
+            items: &items,
+            vocab: &vocab,
+            constellations: &devotions.constellations,
+            star_stats: &devotions.star_stats,
+            affinity: &devotions.affinity,
+            devotion_names: &devotions.names,
+            procs: &devotions.procs,
+            sets: &items.sets,
+            skill_index: Default::default(),
+            item_sets: Default::default(),
+            refs: Default::default(),
+            sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+            roll_mode: gd_model::rolls::RollMode::Imported,
+            imported_slot_rolls: Default::default(),
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
+        };
+        evaluator.build_index();
+        attach_imported_rolls(&mut evaluator, &build, &items, &vocab).unwrap();
+        let result = evaluator.evaluate_target(&build, Some(&main_skill), &target, &cfg);
+
+        // The game tooltip: "3 Charges", recharge displayed 1.2 s.
         assert!(
-            allocated_result.dps > fixture_result.dps * 1.1,
-            "allocator DPS {:.0} should clearly beat the fixture's {:.0}",
-            allocated_result.dps,
-            fixture_result.dps
+            (result.charges - 3.0).abs() < 0.01,
+            "charge count {} must match the tooltip's 3",
+            result.charges
         );
+        // Structural charge-cycle identity: rate = 3/(3 x a + 1.2) with a =
+        // the default cast animation (19/30 s) scaled by cast speed — the
+        // engine's cast-rate math, no fitted constants.
+        let a = 19.0 / 30.0 * 100.0 / result.sheet.cast_speed_pct.max(1.0);
+        let expected_rate =
+            gd_evaluator::build::charge_cycle_rate(3.0, a, result.main_skill_cooldown);
+        assert!(
+            (result.rate - expected_rate).abs() < 1e-5,
+            "rate {:.5} must equal the charge-cycle identity {:.5}",
+            result.rate,
+            expected_rate
+        );
+        // Sheet mode: per-hit x rate, no crit, no enemy mitigation.
+        assert!(
+            (result.sheet_dps - result.sheet_per_hit * result.rate).abs() < 1.0,
+            "sheet dps {} must be per-hit {} x rate {}",
+            result.sheet_dps,
+            result.sheet_per_hit,
+            result.rate
+        );
+        // The shared-term anchor: the sheet per-hit against the game's
+        // tooltip mean 121,646.5. The residual band is the documented gap
+        // (missing `|base|·bonus/100` pool term, knowledge/04 open item; the
+        // Ultos pool question) — the anchor must be consulted before and
+        // after any dps-semantics change.
+        let ratio = result.sheet_per_hit / 121_646.5;
+        assert!(
+            (0.8..=1.2).contains(&ratio),
+            "sheet per-hit {:.0} is {:.1}% off the tooltip mean 121646.5; \
+             the residual must stay attributable to the named open items",
+            result.sheet_per_hit,
+            (ratio - 1.0) * 100.0
+        );
+        // The energy identity survives the data-driven charge classification:
+        // 40 = 100 / 2.5 per use.
+        assert!((result.energy_cost_per_use - 40.0).abs() < 0.01);
     }
 
     /// The spec shape `search --save` writes (build-independent fields), so
