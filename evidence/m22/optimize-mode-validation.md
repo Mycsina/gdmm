@@ -29,41 +29,44 @@ The saved spec: `evidence/m22/optimize-mode-owner-spec.json` (the input spec
 with the addon changes applied — skills, gear, devotions, and roll seeds
 preserved verbatim).
 
-## Results (post-rebase run, m22/optimize-mode @ 8c30a27)
+## Results (post-rebase run, m22/optimize-mode @ cc669b9)
 
 | Metric | Before (spec as imported) | After |
 |---|---|---|
-| DPS (showcase target, imported rolls) | 87,853 | 116,544 (+28,691, +32.7%) |
+| DPS (showcase target, imported rolls) | 87,853 | 119,148 (+31,295, +35.6%) |
 | Constraint violations | 0 | 0 |
 | build_viable | true | true |
-| Effective resists | all >= 80 | Fire 89, Cold 83, Lightning 83, Poison 86, Pierce 91, Aether 92, Chaos 138, Vitality 83, Bleeding 91 |
+| Effective resists | all >= 80 | Fire 85, Cold 85, Lightning 85, Poison 89, Pierce 92, Aether 94, Chaos 130, Vitality 90, Bleeding 81 |
 
-Wall time: 19.1 s (model load ~5 s; the 60 s budget is far more than
-needed). Evaluations: 87,926.
+Wall time: 43.5 s (model load ~5 s, descent to fixpoint ~38 s; the 60 s
+budget is far more than needed on an idle machine — the recorded run
+competed with the full test suite). Evaluations: 123,089.
 
 ### Per-slot change list (this run)
 
 | Slot | Kind | Before | After | dps delta |
 |---|---|---|---|---|
-| Head | component | Prismatic Diamond | Bladed Plating | +700 |
+| Head | augment | Outcast's Skyguard Powder | Armor | +0 |
+| Head | component | Prismatic Diamond | Bladed Plating | +704 |
 | Shoulders | augment | Outcast's Skyguard Powder | Armor | +0 |
-| Shoulders | component | Silk Swatch | Living Armor | +599 |
+| Shoulders | component | Silk Swatch | Bladed Plating | +704 |
 | Chest | augment | (none) | Armor | +0 |
-| Chest | component | Sacred Plating | Chains of Oleron | +1,377 |
-| Hands | augment | (none) | Flameweave Powder | +0 |
-| Hands | component | Molten Skin | Spellwoven Threads | +1,234 |
+| Chest | component | Sacred Plating | Chains of Oleron | +2,578 |
+| Hands | augment | (none) | Armor | +0 |
+| Hands | component | Molten Skin | Spellwoven Threads | +1,278 |
 | Legs | augment | (none) | Armor | +0 |
-| Legs | component | Silk Swatch | Bladed Plating | +700 |
-| Waist | augment | Outcast's Skyguard Powder | Kymon's Blessing | +0 |
-| Waist | component | Molten Skin | Bladed Plating | +700 |
-| Feet | augment | (none) | Outcast's Skyguard Powder | +0 |
-| Feet | component | Mark of Mogdrogen | Bladed Plating | +700 |
-| Amulet | augment | Slith Venom | Accessory | +2,789 |
-| Amulet | component | Soul Shard | Attuned Lodestone | +2,006 |
-| Ring 2 | augment | Slith Venom | Accessory | +910 |
+| Legs | component | Silk Swatch | Bladed Plating | +704 |
+| Waist | augment | Outcast's Skyguard Powder | Armor | +0 |
+| Waist | component | Molten Skin | Bladed Plating | +704 |
+| Feet | augment | (none) | Armor | +0 |
+| Feet | component | Mark of Mogdrogen | Bladed Plating | +704 |
+| Amulet | augment | Slith Venom | Accessory | +1,868 |
+| Amulet | component | Soul Shard | Tainted Heart | +923 |
+| Ring 2 | augment | Slith Venom | Accessory | +1,868 |
 | Ring 2 | component | (none) | Bloodied Crystal | +0 |
-| Main Hand | augment | Weapons | Oleron's Fervor | +5,525 |
-| Main Hand | component | Seal of Resonance | Seal of Corruption | +342 |
+| Main Hand | augment | Weapons | Oleron's Fervor | +5,502 |
+| Main Hand | component | Seal of Resonance | Seal of Corruption | +649 |
+| Off Hand | augment | Weapons | Oleron's Fervor | +5,502 |
 
 Deltas are marginals measured in the final context (the final build with
 that one change reverted). The +0-dps augment swaps are not noise: they cut
@@ -89,8 +92,8 @@ pre-optimize spec: +13.5%).
 ## Honest observations
 
 1. Run-to-run spread: repeated 60 s runs converge to different local optima
-   (after-dps observed 116,544 / 119,067 / 119,231 / 122,069 / 122,748;
-   +33-40%). Round 1 is byte-identical across processes; divergence appears
+   (after-dps observed 116,544 / 119,067 / 119,148 / 119,231 / 122,069 /
+   122,748; +33-40%). Round 1 is byte-identical across processes; divergence appears
    in later descent rounds through rank-tie cascades. The evaluator is
    deterministic per process (`gdmm build` repeated runs are identical), so
    the noise source is the fold's float-summation order over
@@ -115,8 +118,8 @@ pre-optimize spec: +13.5%).
 - `cargo fmt --check`: clean.
 - `cargo clippy --all-targets --all-features`: 0 errors; only pre-existing
   gd-model warnings (rollcorpus/build_spec — untouched files).
-- `cargo nextest run --release`: 564 passed, 48 skipped.
-- `cargo nextest run --release --profile full`: 609 passed, 3 skipped.
+- `cargo nextest run --release`: 574 passed, 50 skipped.
+- `cargo nextest run --release --profile full`: 620 passed, 4 skipped.
 - `cargo test --doc --workspace`: 0 doc tests, ok.
 
 New tests: three gd-search unit tests (exact-equip init fixes every spec
