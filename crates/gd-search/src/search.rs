@@ -578,6 +578,49 @@ pub struct SearchOutcome {
     /// canonical build hash and epsilon-nondominated over the archive
     /// dimensions (see `crate::archive`).
     pub archive: Vec<crate::archive::ArchiveEntry>,
+    /// M22: the optimize-mode report (baseline vs final plus the per-slot
+    /// addon changes with marginal score deltas). `None` outside optimize
+    /// mode.
+    pub optimize: Option<OptimizeReport>,
+}
+
+/// M22 optimize-mode report: the spec build's baseline evaluation, the final
+/// build's evaluation, and the per-slot addon changes with their marginal
+/// score deltas (each measured in the final context — the final build with
+/// that one change reverted).
+#[derive(Debug, Clone)]
+pub struct OptimizeReport {
+    pub baseline_dps: f32,
+    /// The spec build's constraint violations (before any change).
+    pub baseline_violations: u32,
+    pub final_dps: f32,
+    pub changes: Vec<AddonChange>,
+    /// Spec gear paths that do not resolve in the item db (the slot is left
+    /// unequipped; the report must name them).
+    pub unresolved_gear: Vec<(Slot, String)>,
+}
+
+/// One addon-layer change of the optimize mode: the slot, the changeable
+/// kind, the spec's choice, the optimized choice, and the marginal score.
+#[derive(Debug, Clone)]
+pub struct AddonChange {
+    pub slot: Slot,
+    pub kind: AddonKind,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// The final build's DPS with this change reverted (the marginal before).
+    /// NaN when the deadline expired before the marginal was measured.
+    pub restored_dps: f32,
+    /// The final build's DPS (the marginal after).
+    pub final_dps: f32,
+}
+
+/// The changeable addon layer of the optimize mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddonKind {
+    Component,
+    Augment,
+    RelicBonus,
 }
 
 /// One entry of the search's reported-top list: the rank, the build, its
@@ -1654,13 +1697,314 @@ impl<'a> SearchEngine<'a> {
     }
 
     /// The top-level search entry. Dispatches to the coordinate phase
-    /// pipeline (the pre-M13 architecture, default) or the M13 ALNS loop
-    /// according to `cfg.search_mode`.
+    /// pipeline (the pre-M13 architecture, default), the M13 ALNS loop, or
+    /// the M22 optimize mode according to `cfg.search_mode`.
     pub fn run(&mut self, items: &ItemDb) -> SearchOutcome {
         match self.cfg.search_mode {
             SearchMode::Coordinate => self.run_coordinate(items),
             SearchMode::Alns => self.run_alns(items),
+            SearchMode::Optimize => self.run_optimize(items),
         }
+    }
+
+    /// M22 optimize mode: fix the spec's build (gear, skills, devotions,
+    /// attributes — the user's build) and search ONLY the addon layer:
+    /// per-slot components and augments plus the relic completion-bonus
+    /// leaf. The search is a coordinate descent: each round scans every
+    /// slot in parallel, then applies the picks sequentially in slot order
+    /// and only on a strict rank improvement, so the build stays at least
+    /// as feasible as the spec at every step (feasibility outranks dps in
+    /// the rank). `spend_remaining` never runs: leftover skill points are
+    /// the user's.
+    fn run_optimize(&mut self, items: &ItemDb) -> SearchOutcome {
+        let pools = self.build_pools(items);
+        let start = Instant::now();
+        let deadline = start + self.cfg.timeout;
+        let mut evals = 0u64;
+        let debug = gd_evaluator::build::dbg_enabled();
+        let spec = self
+            .cfg
+            .initial_build
+            .clone()
+            .expect("optimize mode requires SearchConfig::initial_build (the spec build)");
+        let mut build = Build {
+            level: self.cfg.level,
+            classes: self.cfg.classes,
+            mastery: spec.mastery,
+            attributes: spec.attributes,
+            skills: spec.skills.clone(),
+            devotions: spec.devotions.clone(),
+            main_skill: spec
+                .main_skill
+                .clone()
+                .or_else(|| self.cfg.main_skill.clone()),
+            ..Default::default()
+        };
+        let unresolved = self.exact_equip_init(&mut build, items);
+        if debug {
+            for (slot, path) in &unresolved {
+                eprintln!(
+                    "[search] optimize: spec gear {path:?} in slot {slot:?} does not resolve in the item db — left unequipped"
+                );
+            }
+        }
+        // The spec build as imported: the delta report's before-column.
+        evals += 1;
+        let baseline = self.eval(&build);
+        let baseline_dps = baseline.result.dps_total();
+        let baseline_violations = u32::from(self.constraint_report(&baseline).violation_count);
+        // Coordinate descent over the addon layer. Each round scans every
+        // slot in parallel against the current build, then applies the
+        // picks sequentially in slot order — but only on a strict rank
+        // improvement (feasibility outranks dps, so a pick that would break
+        // the build's legality in the drifted context is rejected). The
+        // rank therefore rises monotonically and the loop terminates; a
+        // round with no accepted pick is a true fixpoint (its scans were
+        // against the final build). The scans themselves evaluate the exact
+        // candidate builds, so the acceptance checks hit the M12 cache.
+        let addon_evals = std::sync::atomic::AtomicU64::new(0);
+        let mut current_rank = self.rank(&baseline);
+        let descent_deadline = deadline
+            .checked_sub(std::time::Duration::from_secs(5))
+            .unwrap_or(deadline);
+        let mut rounds = 0u32;
+        loop {
+            if Instant::now() >= descent_deadline {
+                break;
+            }
+            let picks: Vec<(Slot, Option<String>, Option<String>)> = {
+                use rayon::prelude::*;
+                SLOTS
+                    .par_iter()
+                    .enumerate()
+                    .filter_map(|(slot_idx, slot)| {
+                        if Instant::now() >= descent_deadline {
+                            return None;
+                        }
+                        let best = self.pick_addon_best(
+                            *slot,
+                            &pools.augments[slot_idx],
+                            &pools.components[slot_idx],
+                            &build,
+                            &addon_evals,
+                            descent_deadline,
+                        );
+                        Some((*slot, best.0, best.1))
+                    })
+                    .collect()
+            };
+            let mut changed = false;
+            for (slot, aug, comp) in picks {
+                if Instant::now() >= descent_deadline {
+                    break;
+                }
+                let mut cand = build.clone();
+                match aug {
+                    Some(path) => cand.gear.augment.insert(slot, path),
+                    None => cand.gear.augment.remove(&slot),
+                };
+                match comp {
+                    Some(path) => cand.gear.component.insert(slot, path),
+                    None => cand.gear.component.remove(&slot),
+                };
+                if cand.gear.augment.get(&slot) == build.gear.augment.get(&slot)
+                    && cand.gear.component.get(&slot) == build.gear.component.get(&slot)
+                {
+                    continue;
+                }
+                evals += 1;
+                let cand_out = self.eval(&cand);
+                let cand_rank = self.rank(&cand_out);
+                if cand_rank > current_rank {
+                    build = cand;
+                    current_rank = cand_rank;
+                    changed = true;
+                }
+            }
+            // The relic completion-bonus leaf joins the descent: pick the
+            // best reachable leaf and accept it only on a strict rank gain
+            // (the current bonus, if any, is a leaf the scan may keep).
+            if Instant::now() < descent_deadline {
+                let old_bonus = build.gear.relic_bonus.clone();
+                let best = self.pick_relic_bonus(&build, &addon_evals, descent_deadline);
+                if best != old_bonus {
+                    let mut cand = build.clone();
+                    cand.gear.relic_bonus = best;
+                    evals += 1;
+                    let cand_out = self.eval(&cand);
+                    let cand_rank = self.rank(&cand_out);
+                    if cand_rank > current_rank {
+                        build = cand;
+                        current_rank = cand_rank;
+                        changed = true;
+                    }
+                }
+            }
+            rounds += 1;
+            if !changed {
+                break;
+            }
+        }
+        evals += addon_evals.load(std::sync::atomic::Ordering::Relaxed);
+        // Net changes vs the spec (across all descent rounds).
+        let mut changes: Vec<AddonChange> = Vec::new();
+        for slot in SLOTS.iter().copied() {
+            if spec.gear.augment.get(&slot).cloned() != build.gear.augment.get(&slot).cloned() {
+                changes.push(AddonChange {
+                    slot,
+                    kind: AddonKind::Augment,
+                    before: spec.gear.augment.get(&slot).cloned(),
+                    after: build.gear.augment.get(&slot).cloned(),
+                    restored_dps: f32::NAN,
+                    final_dps: f32::NAN,
+                });
+            }
+            if spec.gear.component.get(&slot).cloned() != build.gear.component.get(&slot).cloned() {
+                changes.push(AddonChange {
+                    slot,
+                    kind: AddonKind::Component,
+                    before: spec.gear.component.get(&slot).cloned(),
+                    after: build.gear.component.get(&slot).cloned(),
+                    restored_dps: f32::NAN,
+                    final_dps: f32::NAN,
+                });
+            }
+        }
+        if spec.gear.relic_bonus != build.gear.relic_bonus {
+            changes.push(AddonChange {
+                slot: Slot::Relic,
+                kind: AddonKind::RelicBonus,
+                before: spec.gear.relic_bonus.clone(),
+                after: build.gear.relic_bonus.clone(),
+                restored_dps: f32::NAN,
+                final_dps: f32::NAN,
+            });
+        }
+        evals += 1;
+        let final_out = self.eval(&build);
+        let final_dps = final_out.result.dps_total();
+        if debug {
+            eprintln!(
+                "[search] optimize: {} descent rounds, {} changes, dps {:.0} -> {:.0}",
+                rounds,
+                changes.len(),
+                baseline_dps,
+                final_dps
+            );
+        }
+        // Marginal score of every change: the final build with that one
+        // change reverted (one eval per change, skipped past the deadline).
+        let mut marginal = build.clone();
+        for change in &mut changes {
+            if Instant::now() >= deadline {
+                break;
+            }
+            match change.kind {
+                AddonKind::Augment => {
+                    marginal.gear.augment.remove(&change.slot);
+                    if let Some(before) = &change.before {
+                        marginal.gear.augment.insert(change.slot, before.clone());
+                    }
+                }
+                AddonKind::Component => {
+                    marginal.gear.component.remove(&change.slot);
+                    if let Some(before) = &change.before {
+                        marginal.gear.component.insert(change.slot, before.clone());
+                    }
+                }
+                AddonKind::RelicBonus => marginal.gear.relic_bonus = change.before.clone(),
+            }
+            evals += 1;
+            change.restored_dps = self.eval(&marginal).result.dps_total();
+            change.final_dps = final_dps;
+            match change.kind {
+                AddonKind::Augment => {
+                    marginal.gear.augment.remove(&change.slot);
+                    if let Some(after) = &change.after {
+                        marginal.gear.augment.insert(change.slot, after.clone());
+                    }
+                }
+                AddonKind::Component => {
+                    marginal.gear.component.remove(&change.slot);
+                    if let Some(after) = &change.after {
+                        marginal.gear.component.insert(change.slot, after.clone());
+                    }
+                }
+                AddonKind::RelicBonus => marginal.gear.relic_bonus = change.after.clone(),
+            }
+        }
+        let hash = final_out.hash;
+        let out = EvalOutcome {
+            result: final_out.result.clone(),
+            ensemble: final_out.ensemble,
+            survival: final_out.survival,
+            farm: final_out.farm,
+            hash,
+            lock_violations: Vec::new(),
+        };
+        let score = self.objective(&out);
+        let report = self.constraint_report(&out);
+        let feasible = report.feasible;
+        let cache_stats = self.ev.cache.stats();
+        SearchOutcome {
+            builds: vec![(score, build, out.result)],
+            ensemble_scores: Vec::new(),
+            survival_scores: Vec::new(),
+            evals,
+            elapsed: start.elapsed(),
+            first_feasible: feasible.then(|| start.elapsed()),
+            feasible_restarts: u32::from(feasible),
+            cache_hits: cache_stats.total_hits(),
+            cache_stats,
+            slot_runner_ups: Vec::new(),
+            alns_stats: None,
+            archive: Vec::new(),
+            optimize: Some(OptimizeReport {
+                baseline_dps,
+                baseline_violations,
+                final_dps,
+                changes,
+                unresolved_gear: unresolved,
+            }),
+        }
+    }
+
+    /// M22 optimize-mode exact-equip init: plant the spec's exact gear (base
+    /// items, affixes, addons, relic bonus) into the working build and
+    /// verify every equipped base path resolves in the item db. A slot whose
+    /// path does not resolve is reported and left unequipped (fail-closed at
+    /// the report, never a silent guess). Skills, devotions, attributes, and
+    /// mastery are planted by the caller from the spec.
+    fn exact_equip_init(&mut self, build: &mut Build, items: &ItemDb) -> Vec<(Slot, String)> {
+        let spec = self
+            .cfg
+            .initial_build
+            .clone()
+            .expect("optimize mode requires SearchConfig::initial_build (the spec build)");
+        build.gear = spec.gear.clone();
+        let mut unresolved = Vec::new();
+        for (slot, path) in build.gear.items.clone() {
+            if self.ev.items.by_path.contains_key(&path) || items.by_path.contains_key(&path) {
+                continue;
+            }
+            unresolved.push((slot, path));
+            build.gear.items.remove(&slot);
+            build.gear.augment.remove(&slot);
+            build.gear.component.remove(&slot);
+            build.gear.prefix.remove(&slot);
+            build.gear.suffix.remove(&slot);
+        }
+        unresolved
+    }
+
+    /// Whether a slot's base item may not be mutated by the search: the
+    /// optimize mode's exact-gear fix (every equipped slot of the spec
+    /// build). Lock-bound slots are NOT fixed here — the M22 tier fix
+    /// re-decides them from their fragment-filtered pools so a pinned tier
+    /// can climb. The optimize mode still re-decides the addon layer, so
+    /// the addon scans keep their own narrower guard.
+    fn slot_gear_fixed(&self, build: &Build, slot: Slot) -> bool {
+        self.cfg.search_mode == SearchMode::Optimize && build.gear.items.contains_key(&slot)
     }
 
     /// The pre-M13 coordinate pipeline: restarts of three passes of
@@ -1816,6 +2160,7 @@ impl<'a> SearchEngine<'a> {
             slot_runner_ups,
             alns_stats: None,
             archive: archive_entries,
+            optimize: None,
         }
     }
 
@@ -2324,6 +2669,7 @@ impl<'a> SearchEngine<'a> {
             slot_runner_ups,
             alns_stats: Some(global),
             archive: archive_entries,
+            optimize: None,
         }
     }
 
@@ -3592,15 +3938,24 @@ impl<'a> SearchEngine<'a> {
             })
             .collect();
         for slot in SLOTS {
+            // M22 optimize mode: an exact-gear slot is never re-decided (its
+            // item survives; the addon layer stays re-decidable below).
+            if self.slot_gear_fixed(build, *slot) {
+                continue;
+            }
             build.gear.items.remove(slot);
             build.gear.augment.remove(slot);
             build.gear.component.remove(slot);
             build.gear.prefix.remove(slot);
             build.gear.suffix.remove(slot);
         }
-        build.gear.relic_bonus = None;
-        // Base dense stats without any gear: every slot is re-decided by the
-        // beam below (lock-bound slots from their fragment-filtered pools).
+        if !self.slot_gear_fixed(build, Slot::Relic) {
+            build.gear.relic_bonus = None;
+        }
+        // Base dense stats without any re-decidable gear: every slot is
+        // re-decided by the beam below (lock-bound slots from their
+        // fragment-filtered pools; optimize-mode exact-gear slots are
+        // skipped above and fold in below like kept candidates).
         let mut base0 = vec![0.0; self.ev.vocab.len()];
         charsheet::fold_character(&mut base0, self.ev.vocab, &cfg);
         let skill_fold = self.ev.fold_skills_scoped(&mut base0, build);
@@ -3639,6 +3994,11 @@ impl<'a> SearchEngine<'a> {
                 break;
             }
             let raw_pool = &pools.items[slot_idx];
+            // M22 optimize mode: an exact-gear slot is never re-scanned (its
+            // item survives in every beam state).
+            if self.slot_gear_fixed(build, *slot) {
+                continue;
+            }
             if raw_pool.is_empty() {
                 continue;
             }
@@ -4116,6 +4476,9 @@ impl<'a> SearchEngine<'a> {
             .enumerate()
             .filter_map(|(_, slot)| {
                 if Instant::now() >= deadline {
+                    return None;
+                }
+                if self.slot_gear_fixed(build, *slot) {
                     return None;
                 }
                 let (prefix, suffix) = self.pick_affix_best(*slot, build, &eval_count, deadline);
@@ -8852,5 +9215,154 @@ mod tests {
             "the beam must climb a pinned lock tier to the higher-level match"
         );
         assert!(engine.lock_violations_for(&build.gear.items).is_empty());
+    }
+
+    // ---------------------------------------------------------------------
+    // M22: optimize mode (exact-gear init, frozen build, addon-only scan).
+    // ---------------------------------------------------------------------
+
+    /// An optimize-mode engine over a fixture: one main-hand gun, one helm,
+    /// and a damage component matching the gun.
+    fn optimize_fixture() -> (StatVocab, &'static [ClassTree], ItemDb, Build) {
+        let mut vocab = StatVocab::new();
+        let flat_min = vocab.intern("offensivePhysicalMin");
+        let flat_max = vocab.intern("offensivePhysicalMax");
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main_skill(&mut vocab)],
+        }];
+        let trees: &'static [ClassTree] = Box::leak(Box::new(trees));
+        let mut gun = gear_item("gun", Slot::MainHand, false);
+        gun.type_name = "WeaponHunting_Ranged1h".to_string();
+        let mut helm = gear_item("helm", Slot::Head, false);
+        helm.name = "Some Helm".to_string();
+        let mut db = db_with(vec![gun, helm], HashMap::new());
+        let mut comp = addon("comp_dmg", vec![("ranged1h", true)]);
+        comp.stats = vec![(flat_min, 50.0), (flat_max, 50.0)];
+        db.components = vec![comp];
+        db.component_by_path.insert("comp_dmg".to_string(), 0u32);
+        let mut spec = Build {
+            level: 100,
+            classes: [0, 0],
+            mastery: [0, 0],
+            attributes: [0, 0, 0],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        spec.gear.items.insert(Slot::MainHand, "gun".to_string());
+        spec.gear.items.insert(Slot::Head, "helm".to_string());
+        (vocab, trees, db, spec)
+    }
+
+    fn optimize_engine<'a>(
+        vocab: &'a StatVocab,
+        trees: &'a [ClassTree],
+        db: &'a ItemDb,
+        spec: Build,
+    ) -> SearchEngine<'a> {
+        let sets: &'static HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
+        let evaluator = evaluator(trees, vocab, sets, db);
+        SearchEngine::new(
+            evaluator,
+            SearchConfig {
+                classes: [0, 0],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                search_mode: SearchMode::Optimize,
+                initial_build: Some(spec),
+                timeout: Duration::from_secs(30),
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn optimize_exact_equip_init_fixes_every_spec_slot_and_mutations_skip() {
+        let (vocab, trees, db, spec) = optimize_fixture();
+        let mut engine = optimize_engine(&vocab, trees, &db, spec.clone());
+        let mut build = Build {
+            level: 100,
+            classes: [0, 0],
+            ..Default::default()
+        };
+        let unresolved = engine.exact_equip_init(&mut build, &db);
+        assert!(
+            unresolved.is_empty(),
+            "every spec path resolves: {unresolved:?}"
+        );
+        assert_eq!(build.gear.items, spec.gear.items, "the spec's exact gear");
+        for slot in SLOTS {
+            assert_eq!(
+                engine.slot_gear_fixed(&build, *slot),
+                spec.gear.items.contains_key(slot),
+                "slot {slot:?}: fixed iff the spec equips it"
+            );
+        }
+        // The gear beam must not move a single fixed slot (and the addon scan
+        // on the empty pools changes nothing either).
+        let pools = engine.build_pools(&db);
+        let mut evals = 0u64;
+        engine.gear_beam(
+            &mut build,
+            &pools,
+            &mut evals,
+            Instant::now() + Duration::from_secs(10),
+        );
+        assert_eq!(
+            build.gear.items, spec.gear.items,
+            "gear mutations skip every exact-equip slot"
+        );
+        assert!(
+            !build.gear.prefix.contains_key(&Slot::MainHand)
+                && !build.gear.suffix.contains_key(&Slot::MainHand),
+            "affixes are never invented for the fixed slots"
+        );
+    }
+
+    #[test]
+    fn optimize_run_upgrades_addons_and_freezes_the_build() {
+        let (vocab, trees, db, spec) = optimize_fixture();
+        let mut engine = optimize_engine(&vocab, trees, &db, spec.clone());
+        let outcome = engine.run(&db);
+        let report = outcome.optimize.as_ref().expect("optimize report");
+        assert!(report.unresolved_gear.is_empty());
+        // The damage component is equipped where the spec had none.
+        let comp_change = report
+            .changes
+            .iter()
+            .find(|c| c.kind == AddonKind::Component && c.slot == Slot::MainHand)
+            .expect("main-hand component change");
+        assert_eq!(comp_change.before, None);
+        assert_eq!(comp_change.after.as_deref(), Some("comp_dmg"));
+        assert!(
+            report.final_dps > report.baseline_dps,
+            "the component raises dps"
+        );
+        assert!(comp_change.final_dps > comp_change.restored_dps);
+        let (_, build, _) = &outcome.builds[0];
+        assert_eq!(build.gear.items, spec.gear.items, "gear is frozen");
+        assert!(build.skills.points.is_empty(), "skills are frozen");
+        assert_eq!(build.attributes, [0, 0, 0], "attributes are frozen");
+        assert_eq!(build.devotions.stars, Vec::<String>::new());
+    }
+
+    #[test]
+    fn optimize_run_reports_unresolved_spec_gear() {
+        let (vocab, trees, db, mut spec) = optimize_fixture();
+        spec.gear
+            .items
+            .insert(Slot::Chest, "no_such_item".to_string());
+        let mut engine = optimize_engine(&vocab, trees, &db, spec);
+        let outcome = engine.run(&db);
+        let report = outcome.optimize.as_ref().expect("optimize report");
+        assert_eq!(report.unresolved_gear.len(), 1);
+        assert_eq!(report.unresolved_gear[0].0, Slot::Chest);
+        let (_, build, _) = &outcome.builds[0];
+        assert!(
+            !build.gear.items.contains_key(&Slot::Chest),
+            "an unresolvable slot is left unequipped"
+        );
     }
 }
