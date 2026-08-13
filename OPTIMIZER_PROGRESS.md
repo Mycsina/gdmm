@@ -5,6 +5,65 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-13 — M22: locked searches see the real tiers (lock init tier pick + name-constrained locked-slot mutations + per-gun dual-wield grants)
+
+The 2026-08-13 tier audit (`evidence/m22/tier-audit.md`) proved that locked
+searches never evaluated the lvl 94 Barrelsmith pistols: the lock init sorted
+its pool by record path (`records/items/gearweapons/...` before
+`records/items/upgraded/...`) and force-equipped the lvl 65s, the locked slots
+were then frozen against every gear mutation, and the model's dual-wield
+legality additionally made any mixed-tier pair illegal (the same-set 2-piece
+tier was the only accepted grant). The full evaluator scores the same owner
+build 207,908 DPS with the 94s vs 129,632 with the 65s (+60%), so the pinned
+tier was a search-architecture artifact. Three changes land together.
+
+**1. Lock init tier pick (`force_equip_locks`).** The force-equip pool now
+iterates highest `itemLevel` first (path ascending on ties) instead of path
+order, so a locked search starts on the best tier of each match. Unit-pinned:
+two tiers of one locked item equip the higher level.
+
+**2. Name-constrained locked-slot mutations.** The gear lock is a name
+constraint, not a slot pin. The gear beam re-decides lock-bound slots each
+pass from a pool restricted to items matching the same lock fragments, so a
+pinned tier can climb (65→94) without ever dropping the lock; the incumbent
+is always in the pool and the empty-offhand candidate is suppressed for
+lock-bound offhands. A deadline-cut scan can leave a lock-bound slot empty,
+so the beam re-equips unsatisfied locks at pass end (a cut pass cannot leak
+the lock into the next destroy/repair cycle). Destroys and other
+replacement-less operators still protect locked base items (a removal has no
+replacement to check against the lock), while affix/addon/relic-bonus scans
+now include locked slots — addons never violate a base-item-name lock. The
+constraint layer is unchanged: the beam's rank already caps lock-violating
+candidates through `lock_violations_for`.
+
+**3. Per-gun dual-wield grants.** `loadout_legal` now accepts a
+main-hand/offhand one-hander pair when either weapon's own granted skill
+(`itemSkillName` resolved through the skill record's `dualWieldOnly` /
+`dualRangedOnly`) grants the pair's family, in addition to the existing
+same-set exact-tier grant. Evidence: both Barrelsmith pistols' granted skills
+(`item_barrelsmithsalvo.dbr`, `item_barrelsmithcrossfire.dbr`) carry
+`dualRangedOnly = 1`, and the 2026-08-13 tooltip captures (OCR-verified)
+read "Also enables the ability to dual wield ranged weapons" under each gun's
+own granted skill. Mixed-tier pairs are therefore legal in-game, and the
+audit's two mixed-tier probe specs now validate (previously
+`TwoHandWithOffhand`). Pinned by a model test with the record evidence cited.
+
+**Semantics change (locked searches only).** With no locks (the default) the
+search trajectory is unchanged: the fragment snapshot and pool filter are
+skipped, the pass-start clear now covers every slot exactly as before (all
+slots were already cleared on lock-free builds), and the addon guards only
+ever differed on lock-bound slots. Locked searches now see the real tiers.
+
+Smoke: `search demolitionist arcanist --skill grenado --objective dps
+--seconds 20 --init-budget 5 --search-mode alns --lock-item salvo
+--lock-item crossfire --seed 1308` (enemy DA 3000, armor 4000, absorption
+100, resists 60) saves a build equipping the upgraded tier — Main Hand
+`records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr`, Off Hand
+`records/items/upgraded/gearweapons/guns1h/d009_gun1h.dbr` (the 65s are the
+`records/items/gearweapons/...` paths). Follow-ups (out of scope here):
+granted-skill damage/trigger modeling and weapon attribute-requirement
+modeling (the audit's items 4-5).
+
 ## 2026-08-13 — M22: imported builds evaluate at their exact in-game stat rolls
 
 The evaluator now folds an imported build's gear at the game's exact rolled

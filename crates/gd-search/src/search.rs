@@ -286,8 +286,10 @@ pub struct SearchConfig {
     /// candidate build satisfies a lock when at least `count` equipped
     /// items' base names contain `fragment` (case-insensitive substring).
     /// The lock is enforced three ways: the init force-equips matching
-    /// items, every gear-slot mutation skips locked slots, and the
-    /// constraint report marks builds that lose a locked piece infeasible.
+    /// items (highest tier first), base-item removals and replacements are
+    /// lock-checked (a locked item can be replaced only by another item
+    /// matching the same fragments), and the constraint report marks builds
+    /// that lose a locked piece infeasible.
     /// Empty (the default) keeps the search exactly as before.
     pub locked_items: Vec<LockSpec>,
 }
@@ -811,8 +813,34 @@ impl<'a> SearchEngine<'a> {
             .any(|lock| lower.contains(&lock.fragment.to_ascii_lowercase()))
     }
 
+    /// The fragments of the locks an equipped base item's name satisfies
+    /// (case-insensitive substring, one lowercase entry per fragment).
+    /// Empty when the item matches nothing.
+    fn lock_fragments_for(&self, path: &str) -> Vec<String> {
+        let Some(name) = self
+            .ev
+            .items
+            .by_path
+            .get(path)
+            .and_then(|&id| self.ev.items.items.get(id as usize))
+            .map(|i| i.name.as_str())
+        else {
+            return Vec::new();
+        };
+        let lower = name.to_ascii_lowercase();
+        self.cfg
+            .locked_items
+            .iter()
+            .filter(|lock| lower.contains(&lock.fragment.to_ascii_lowercase()))
+            .map(|lock| lock.fragment.to_ascii_lowercase())
+            .collect()
+    }
+
     /// Whether `slot` currently holds an item matching a lock fragment. A
-    /// locked slot is untouchable: every gear mutation skips it.
+    /// locked slot is protected from operators with no lock-checkable
+    /// replacement (destroys, set repair, the oracle): the lock is a name
+    /// constraint, not a slot pin, so the gear beam re-decides such slots
+    /// from a fragment-filtered pool instead of freezing them.
     fn slot_is_locked(&self, build: &Build, slot: Slot) -> bool {
         build
             .gear
@@ -873,6 +901,12 @@ impl<'a> SearchEngine<'a> {
     /// requirements against the character fold). A lock that cannot be
     /// placed stays unsatisfied; the constraint report then keeps the build
     /// infeasible.
+    ///
+    /// M22: the pool iterates highest `itemLevel` first (path ascending on
+    /// ties) instead of path order, so a locked search starts on the best
+    /// tier of each match. The 2026-08-13 tier audit showed the path sort
+    /// (`records/items/gearweapons/...` before `records/items/upgraded/...`)
+    /// pinned the lvl 65 Barrelsmith pistols over the lvl 94s.
     fn force_equip_locks(&mut self, build: &mut Build, items: &ItemDb) {
         if self.cfg.locked_items.is_empty() {
             return;
@@ -887,7 +921,16 @@ impl<'a> SearchEngine<'a> {
                 .filter(|(_, i)| i.name.to_ascii_lowercase().contains(&lower))
                 .map(|(id, _)| id as u32)
                 .collect();
-            pool.sort_by_key(|&id| &items.items[id as usize].path);
+            pool.sort_by(|a, b| {
+                items.items[*b as usize]
+                    .level
+                    .cmp(&items.items[*a as usize].level)
+                    .then_with(|| {
+                        items.items[*a as usize]
+                            .path
+                            .cmp(&items.items[*b as usize].path)
+                    })
+            });
             let mut satisfied = self.locked_count(build, &lock.fragment);
             while satisfied < lock.count {
                 let Some(&item_id) = pool.first() else {
@@ -897,9 +940,10 @@ impl<'a> SearchEngine<'a> {
                     satisfied += 1;
                     if debug {
                         eprintln!(
-                            "[search] lock {:?}: force-equipped {} in {:?} ({} matching pool items)",
+                            "[search] lock {:?}: force-equipped {} (lvl {}) in {:?} ({} matching pool items)",
                             lock.fragment,
                             items.items[item_id as usize].name,
+                            items.items[item_id as usize].level,
                             items.items[item_id as usize].slot,
                             pool.len()
                         );
@@ -2532,9 +2576,13 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
-    /// Remove one equipped slot's item, affixes, and addons. M21g: a slot
-    /// whose item matches a lock fragment is untouchable — the clear is
-    /// skipped and `false` returned (the destroy counts only actual clears).
+    /// Remove one equipped slot's item, affixes, and addons. A slot whose
+    /// item matches a lock fragment is protected: a destroy has no
+    /// replacement item to check against the lock, so the clear is skipped
+    /// and `false` returned (the destroy counts only actual clears). The
+    /// lock's own mutation channel is the gear beam's fragment-filtered
+    /// pool, which replaces a locked item only with another item matching
+    /// the same fragments.
     fn clear_slot(&self, build: &mut Build, slot: Slot) -> bool {
         if self.slot_is_locked(build, slot) {
             return false;
@@ -2716,15 +2764,13 @@ impl<'a> SearchEngine<'a> {
     }
 
     /// Components and augments: either every addon-bearing slot or a random
-    /// 2-4 slot subset. Locked slots keep their addons.
+    /// 2-4 slot subset. Addons are not part of the gear lock (the lock
+    /// constrains base-item names only), so locked slots are included.
     fn destroy_components_augments(&mut self, build: &mut Build) -> u32 {
         let mut slots: Vec<Slot> = SLOTS
             .iter()
             .copied()
-            .filter(|s| {
-                (build.gear.component.contains_key(s) || build.gear.augment.contains_key(s))
-                    && !self.slot_is_locked(build, *s)
-            })
+            .filter(|s| build.gear.component.contains_key(s) || build.gear.augment.contains_key(s))
             .collect();
         if slots.is_empty() {
             return 0;
@@ -2772,7 +2818,7 @@ impl<'a> SearchEngine<'a> {
         let slots: Vec<Slot> = SLOTS
             .iter()
             .copied()
-            .filter(|s| build.gear.items.contains_key(s) && !self.slot_is_locked(build, *s))
+            .filter(|s| build.gear.items.contains_key(s))
             .collect();
         if slots.is_empty() || deficits.iter().all(|d| *d <= 1e-3) {
             return;
@@ -3111,7 +3157,6 @@ impl<'a> SearchEngine<'a> {
             .gear
             .items
             .keys()
-            .filter(|s| !self.slot_is_locked(build, **s))
             .filter_map(|s| {
                 let mut cost = 0.0f32;
                 if let Some(path) = build.gear.prefix.get(s) {
@@ -3523,25 +3568,29 @@ impl<'a> SearchEngine<'a> {
         // after the beam completes.
         let mut retained: Vec<(Slot, HashMap<u32, RankKey>)> = Vec::new();
         let cfg = self.char_config(build);
-        // M21g: locked slots stay equipped through the beam — their items are
-        // fixed, so only the re-decidable gear is cleared and re-scanned.
-        for slot in SLOTS.iter().copied() {
-            if self.slot_is_locked(build, slot) {
-                continue;
-            }
-            build.gear.items.remove(&slot);
-            build.gear.augment.remove(&slot);
-            build.gear.component.remove(&slot);
-            build.gear.prefix.remove(&slot);
-            build.gear.suffix.remove(&slot);
+        // M22: lock-bound slots are re-decided each pass instead of frozen.
+        // Their pools are restricted to items matching the same lock
+        // fragments, so a pinned tier can climb to a better tier without
+        // ever dropping the lock (the tier audit's 65→94 transition).
+        // Snapshot the fragments before the slots are cleared.
+        let lock_fragments: HashMap<Slot, Vec<String>> = SLOTS
+            .iter()
+            .copied()
+            .filter_map(|s| {
+                let frags = self.lock_fragments_for(build.gear.items.get(&s)?);
+                (!frags.is_empty()).then_some((s, frags))
+            })
+            .collect();
+        for slot in SLOTS {
+            build.gear.items.remove(slot);
+            build.gear.augment.remove(slot);
+            build.gear.component.remove(slot);
+            build.gear.prefix.remove(slot);
+            build.gear.suffix.remove(slot);
         }
-        if !self.slot_is_locked(build, Slot::Relic) {
-            build.gear.relic_bonus = None;
-        }
-        // Base dense stats without any re-decidable gear. The locked items'
-        // +skill bonuses folded through `fold_skills_scoped` like every
-        // equipped piece's; their slot stats and set piece counts fold in
-        // below, exactly like a candidate the beam would keep.
+        build.gear.relic_bonus = None;
+        // Base dense stats without any gear: every slot is re-decided by the
+        // beam below (lock-bound slots from their fragment-filtered pools).
         let mut base0 = vec![0.0; self.ev.vocab.len()];
         charsheet::fold_character(&mut base0, self.ev.vocab, &cfg);
         let skill_fold = self.ev.fold_skills_scoped(&mut base0, build);
@@ -3561,29 +3610,16 @@ impl<'a> SearchEngine<'a> {
             }
         }
 
-        let mut locked_counts: HashMap<String, u32> = HashMap::new();
-        for (slot, path) in &build.gear.items {
-            let Some(&id) = self.ev.items.by_path.get(path) else {
-                continue;
-            };
-            let item = &self.ev.items.items[id as usize];
-            self.ev
-                .fold_slot_stats(&mut base0, &item.stats, *slot, item.jitter, None);
-            if let Some(sets) = item_sets.get(item.path.as_str()) {
-                for &sp in sets {
-                    *locked_counts.entry(sp.to_string()).or_default() += 1;
-                }
-            }
-        }
-
         // Beam of (build, base WITHOUT set bonuses, set piece counts, folded
         // skill bonuses, external skill damage-%). Set tiers are folded per
         // candidate from the exact counts (see fold_set_tiers), so the stored
-        // base never accumulates set bonuses across slots.
+        // base never accumulates set bonuses across slots. All slots start
+        // empty: lock-bound slots are refilled from their fragment-filtered
+        // pools below.
         let mut beam: Vec<BeamState> = vec![(
             build.clone(),
             base0,
-            Arc::new(locked_counts),
+            Arc::new(HashMap::new()),
             Arc::new(HashMap::new()),
             Arc::new(skill_fold.combat_stats),
         )];
@@ -3592,19 +3628,27 @@ impl<'a> SearchEngine<'a> {
             if Instant::now() >= deadline {
                 break;
             }
-            // M21g: a locked slot is never re-scanned (its item survives in
-            // every beam state).
-            if self.slot_is_locked(build, *slot) {
+            let raw_pool = &pools.items[slot_idx];
+            if raw_pool.is_empty() {
                 continue;
             }
-            let pool = &pools.items[slot_idx];
-            if pool.is_empty() {
-                continue;
-            }
-            // Eager pre-filter: keep the top-K cheap-scored items plus
-            // set/conversion/+skill exempts. Cuts pool size before the
-            // expensive exact evaluations.
-            let pool = slot_candidates(self, self.ev.items, pool);
+            // M22: a lock-bound slot scans only the items matching the same
+            // lock fragments (every tier of the match), so the beam can climb
+            // a pinned tier. The fragment pool is small; skip the pre-filter.
+            let pool: Vec<u32> = match lock_fragments.get(slot) {
+                Some(frags) => raw_pool
+                    .iter()
+                    .copied()
+                    .filter(|&id| {
+                        let name = self.ev.items.items[id as usize].name.to_ascii_lowercase();
+                        frags.iter().all(|f| name.contains(f))
+                    })
+                    .collect(),
+                // Eager pre-filter: keep the top-K cheap-scored items plus
+                // set/conversion/+skill exempts. Cuts pool size before the
+                // expensive exact evaluations.
+                None => slot_candidates(self, self.ev.items, raw_pool),
+            };
             if gd_evaluator::build::dbg_enabled() {
                 let exempts = pool
                     .iter()
@@ -3619,10 +3663,15 @@ impl<'a> SearchEngine<'a> {
                     })
                     .count();
                 eprintln!(
-                    "[search] slot {slot:?}: raw {} prefiltered {} ({} exempt)",
-                    pools.items[slot_idx].len(),
+                    "[search] slot {slot:?}: raw {} prefiltered {} ({} exempt){}",
+                    raw_pool.len(),
                     pool.len(),
-                    exempts
+                    exempts,
+                    if lock_fragments.contains_key(slot) {
+                        " lock-fragment pool"
+                    } else {
+                        ""
+                    }
                 );
             }
             let mut next: Vec<BeamState> = Vec::new();
@@ -3656,7 +3705,10 @@ impl<'a> SearchEngine<'a> {
                     // A legal two-handed loadout has no offhand. Keep that
                     // state as an explicit candidate instead of dropping the
                     // entire beam prefix when every offhand item is illegal.
-                    if *slot == Slot::OffHand {
+                    // A lock-bound offhand offers no empty state: leaving it
+                    // empty violates the lock, and its fragment pool always
+                    // contains the incumbent.
+                    if *slot == Slot::OffHand && !lock_fragments.contains_key(slot) {
                         eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         base_work.copy_from_slice(base);
                         scratch.copy_from_slice(&base_work);
@@ -3854,6 +3906,12 @@ impl<'a> SearchEngine<'a> {
         if let Some((b, _, _, _, _)) = beam.first() {
             *build = b.clone();
         }
+        // M22: a deadline-cut scan can end with a lock-bound slot still
+        // empty (its scan never ran). Re-equip the locks so a cut pass
+        // cannot leak them; the next pass's fragment snapshot then keeps
+        // the slot lock-bound.
+        let items = self.ev.items;
+        self.force_equip_locks(build, items);
         // Milestone B: commit the retained runner-ups with each slot's
         // chosen item resolved against the pass-final build (the item the
         // beam ended with; `None` when the slot is empty or a later repair
@@ -3896,9 +3954,6 @@ impl<'a> SearchEngine<'a> {
             .enumerate()
             .filter_map(|(slot_idx, slot)| {
                 if Instant::now() >= deadline {
-                    return None;
-                }
-                if self.slot_is_locked(build, *slot) {
                     return None;
                 }
                 let best = self.pick_addon_best(
@@ -4053,9 +4108,6 @@ impl<'a> SearchEngine<'a> {
                 if Instant::now() >= deadline {
                     return None;
                 }
-                if self.slot_is_locked(build, *slot) {
-                    return None;
-                }
                 let (prefix, suffix) = self.pick_affix_best(*slot, build, &eval_count, deadline);
                 Some((*slot, prefix, suffix))
             })
@@ -4070,7 +4122,7 @@ impl<'a> SearchEngine<'a> {
                 None => build.gear.suffix.remove(&slot),
             };
         }
-        if Instant::now() < deadline && !self.slot_is_locked(build, Slot::Relic) {
+        if Instant::now() < deadline {
             match self.pick_relic_bonus(build, &eval_count, deadline) {
                 Some(path) => build.gear.relic_bonus = Some(path),
                 None => build.gear.relic_bonus = None,
@@ -5340,6 +5392,8 @@ mod tests {
             block: 0.0,
             block_chance: 0.0,
             block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
             two_hand,
         }
     }
@@ -8244,7 +8298,7 @@ mod tests {
     }
 
     #[test]
-    fn destroy_operators_skip_locked_slots_and_report_noops() {
+    fn destroy_operators_keep_locked_base_items() {
         let (vocab, db) = lock_fixture();
         let mut engine = lock_engine(
             &vocab,
@@ -8290,7 +8344,9 @@ mod tests {
         assert_eq!(cleared, 0);
         assert!(only_locked.gear.items.contains_key(&Slot::MainHand));
 
-        // Component/augment destruction leaves the locked slot's addons too.
+        // Addons are not part of the gear lock (it constrains base-item
+        // names only), so component/augment destruction includes the locked
+        // slot's addons.
         only_locked
             .gear
             .augment
@@ -8300,8 +8356,8 @@ mod tests {
             .augment
             .insert(Slot::Head, "aug".to_string());
         let cleared = engine.destroy_components_augments(&mut only_locked);
-        assert_eq!(cleared, 1);
-        assert!(only_locked.gear.augment.contains_key(&Slot::MainHand));
+        assert_eq!(cleared, 2);
+        assert!(only_locked.gear.augment.is_empty());
     }
 
     #[test]
@@ -8322,7 +8378,9 @@ mod tests {
             Some("salvo_pistol")
         );
         assert!(engine.lock_violations_for(&build.gear.items).is_empty());
-        // The incumbent keeps the lock through a gear beam pass.
+        // The lock survives a gear beam pass: the beam re-decides the locked
+        // slot from a fragment-filtered pool, which here contains only the
+        // incumbent.
         let pools = engine.build_pools(&db);
         let mut evals = 0u64;
         let deadline = Instant::now() + Duration::from_secs(10);
@@ -8330,7 +8388,134 @@ mod tests {
         assert_eq!(
             build.gear.items.get(&Slot::MainHand).map(String::as_str),
             Some("salvo_pistol"),
-            "the beam must not replace a locked slot"
+            "the beam must keep the lock satisfied"
         );
+    }
+
+    /// Two tiers of one locked item: the base record path sorts before the
+    /// upgraded path (`records/items/gearweapons/...` <
+    /// `records/items/upgraded/...`), which pinned the lvl 65 tier before
+    /// the M22 tier pick (2026-08-13 tier audit). Init must equip the
+    /// highest itemLevel.
+    #[test]
+    fn force_equip_locks_picks_the_highest_tier() {
+        let (vocab, _) = lock_fixture();
+        let mut base = gear_item(
+            "records/items/gearweapons/guns1h/d008_gun1h.dbr",
+            Slot::MainHand,
+            false,
+        );
+        base.name = "Barrelsmith's Salvo".to_string();
+        base.level = 65;
+        let mut upgraded = gear_item(
+            "records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr",
+            Slot::MainHand,
+            false,
+        );
+        upgraded.name = "Barrelsmith's Salvo".to_string();
+        upgraded.level = 94;
+        let db = db_with(vec![base, upgraded], HashMap::new());
+        let mut engine = lock_engine(
+            &vocab,
+            &db,
+            vec![LockSpec {
+                fragment: "salvo".to_string(),
+                count: 1,
+            }],
+        );
+        let mut build = engine.random_init(0);
+        engine.force_equip_locks(&mut build, &db);
+        assert_eq!(
+            build.gear.items.get(&Slot::MainHand).map(String::as_str),
+            Some("records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr"),
+            "the lock init must equip the highest itemLevel, not the first \
+             record path"
+        );
+    }
+
+    /// A locked slot holding a lower tier may be replaced by a higher tier
+    /// of the same lock match: the gear beam re-decides lock-bound slots
+    /// from a fragment-filtered pool instead of freezing them.
+    #[test]
+    fn beam_replaces_a_locked_tier_with_a_better_matching_tier() {
+        let mut vocab = StatVocab::new();
+        let flat_min = vocab.intern("offensivePhysicalMin");
+        let flat_max = vocab.intern("offensivePhysicalMax");
+        let damage_pct = vocab.intern("offensiveTotalDamageModifier");
+        let mut low = gear_item(
+            "records/items/gearweapons/guns1h/d008_gun1h.dbr",
+            Slot::MainHand,
+            false,
+        );
+        low.name = "Barrelsmith's Salvo".to_string();
+        low.level = 65;
+        low.stats = vec![(damage_pct, 10.0)];
+        let mut high = gear_item(
+            "records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr",
+            Slot::MainHand,
+            false,
+        );
+        high.name = "Barrelsmith's Salvo".to_string();
+        high.level = 94;
+        high.stats = vec![(damage_pct, 100.0)];
+        let db = db_with(vec![low, high], HashMap::new());
+
+        let mut main = empty_skill();
+        main.path = "main".to_string();
+        main.type_name = "Skill_Targeted".to_string();
+        main.max_level = 2;
+        main.ultimate = 2;
+        main.level_stats = vec![vec![(flat_min, 50.0), (flat_max, 50.0)]; 2];
+        let trees: Vec<ClassTree> = vec![
+            ClassTree {
+                id: 0,
+                name: "Damage".to_string(),
+                mastery: empty_skill(),
+                skills: vec![main],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: vec![],
+            },
+        ];
+        let trees: &'static [ClassTree] = Box::leak(Box::new(trees));
+        let sets: &'static HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
+        let evaluator = evaluator(trees, &vocab, sets, &db);
+        let mut engine = SearchEngine::new(
+            evaluator,
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                locked_items: vec![LockSpec {
+                    fragment: "salvo".to_string(),
+                    count: 1,
+                }],
+                beam_width: 4,
+                seed: 7,
+                skill_budget: Some(8),
+                ..Default::default()
+            },
+        );
+
+        // Pin the lvl 65 tier (as the pre-fix init did), then let the beam
+        // re-decide the lock-bound slot.
+        let mut build = engine.random_init(0);
+        build.gear.items.insert(
+            Slot::MainHand,
+            "records/items/gearweapons/guns1h/d008_gun1h.dbr".to_string(),
+        );
+        let pools = engine.build_pools(&db);
+        let mut evals = 0u64;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        engine.gear_beam(&mut build, &pools, &mut evals, deadline);
+        assert_eq!(
+            build.gear.items.get(&Slot::MainHand).map(String::as_str),
+            Some("records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr"),
+            "the beam must climb a pinned lock tier to the higher-level match"
+        );
+        assert!(engine.lock_violations_for(&build.gear.items).is_empty());
     }
 }

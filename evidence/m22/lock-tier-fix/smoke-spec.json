@@ -1,0 +1,99 @@
+{
+  "attributes": [
+    109,
+    0,
+    0
+  ],
+  "classes": [
+    2,
+    5
+  ],
+  "devotion_points_spent": 55,
+  "devotion_stars": [],
+  "devotions": [
+    "records/ui/skills/devotion/constellations/constellation31.dbr",
+    "records/ui/skills/devotion/constellations/constellation102.dbr",
+    "records/ui/skills/devotion/constellations/constellation52.dbr",
+    "records/ui/skills/devotion/constellations/constellation103.dbr",
+    "records/ui/skills/devotion/constellations/constellation32.dbr",
+    "records/ui/skills/devotion/constellations/constellation17.dbr",
+    "records/ui/skills/devotion/constellations/constellation65.dbr",
+    "records/ui/skills/devotion/constellations/constellation96.dbr",
+    "records/ui/skills/devotion/constellations/constellation54.dbr",
+    "records/ui/skills/devotion/constellations/constellation16.dbr",
+    "records/ui/skills/devotion/constellations/constellation82.dbr",
+    "records/ui/skills/devotion/constellations/constellation83.dbr",
+    "records/ui/skills/devotion/constellations/constellation93.dbr"
+  ],
+  "enemy_absorption": 100.0,
+  "enemy_armor": 4000.0,
+  "enemy_da": 3000.0,
+  "enemy_resists": [
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0
+  ],
+  "gear": {
+    "Amulet": {
+      "item": "records/items/gearaccessories/necklaces/b102e_necklace.dbr"
+    },
+    "Chest": {
+      "item": "records/items/geartorso/c207_torso.dbr"
+    },
+    "Feet": {
+      "item": "records/items/gearfeet/d205_feet.dbr"
+    },
+    "Hands": {
+      "item": "records/items/upgraded/gearhands/c023_hands.dbr"
+    },
+    "Head": {
+      "item": "records/items/gearhead/c048_head.dbr"
+    },
+    "Legs": {
+      "item": "records/items/gearlegs/d204_legs.dbr"
+    },
+    "Main Hand": {
+      "item": "records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr"
+    },
+    "Off Hand": {
+      "item": "records/items/upgraded/gearweapons/guns1h/d009_gun1h.dbr"
+    },
+    "Shoulders": {
+      "item": "records/items/gearshoulders/b102e_shoulder.dbr"
+    },
+    "Waist": {
+      "item": "records/items/upgraded/gearaccessories/waist/d006_waist.dbr"
+    }
+  },
+  "main_skill": "records/skills/playerclass02/grenado1.dbr",
+  "mastery": [
+    50,
+    7
+  ],
+  "skills": {
+    "records/skills/playerclass02/blastshield1.dbr": 12,
+    "records/skills/playerclass02/grenado1.dbr": 16,
+    "records/skills/playerclass02/grenado1b.dbr": 1,
+    "records/skills/playerclass02/grenado2.dbr": 12,
+    "records/skills/playerclass02/grenado3.dbr": 12,
+    "records/skills/playerclass02/passive2.dbr": 10,
+    "records/skills/playerclass02/thermitemines1.dbr": 16,
+    "records/skills/playerclass02/vindictiveflame1.dbr": 16,
+    "records/skills/playerclass05/arcaneshield.dbr": 12,
+    "records/skills/playerclass05/chillingsurge2.dbr": 12,
+    "records/skills/playerclass05/devastation.dbr": 16,
+    "records/skills/playerclass05/elementalinfusion1.dbr": 12,
+    "records/skills/playerclass05/elementalinfusion2.dbr": 12,
+    "records/skills/playerclass05/mindovermatter2.dbr": 12,
+    "records/skills/playerclass05/passive01.dbr": 12,
+    "records/skills/playerclass05/passive03.dbr": 10
+  },
+  "weapon_swap": "single"
+}
