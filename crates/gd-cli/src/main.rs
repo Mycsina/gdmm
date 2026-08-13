@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use gd_cli::study;
 use gd_data::{arc, arz, tags};
 use gd_search::ablation::{DevotionAblation, MasteryAblation, SkillAblation, SlotAblation};
@@ -631,6 +631,18 @@ enum Command {
         #[arg(long)]
         item_pool: Option<PathBuf>,
     },
+    /// Print a shell completion script for the given shell to stdout, for
+    /// sourcing into the shell (see docs/user-guide.md "Shell completions").
+    Completions {
+        /// Shell to generate the completion script for.
+        shell: ShellKind,
+    },
+    /// Print a section of the player guide (docs/user-guide.md). With no
+    /// topic, print the topic list.
+    Guide {
+        /// Guide topic: optimize, stash, search, names, or results.
+        topic: Option<String>,
+    },
     /// M22: optimize the changeable addon layer of an existing build spec —
     /// components, augments, and the relic completion bonus. Gear, skills,
     /// devotions, and attributes stay exactly as the spec defines them (the
@@ -837,6 +849,24 @@ enum FixturesCommand {
         #[arg(long)]
         force: bool,
     },
+}
+
+/// The shells `gdmm completions` can generate a completion script for.
+#[derive(clap::ValueEnum, Clone, Copy)]
+enum ShellKind {
+    Zsh,
+    Bash,
+    Fish,
+}
+
+impl ShellKind {
+    fn complete(self) -> clap_complete::Shell {
+        match self {
+            Self::Zsh => clap_complete::Shell::Zsh,
+            Self::Bash => clap_complete::Shell::Bash,
+            Self::Fish => clap_complete::Shell::Fish,
+        }
+    }
 }
 
 /// Build a rotation configuration from the CLI flags plus the spec's
@@ -1852,12 +1882,36 @@ fn main() -> Result<()> {
             command: Some(StudyCommand::Hash { .. }),
             ..
         } => cli.game_dir.clone().unwrap_or_default(),
+        Command::Completions { .. } | Command::Guide { .. } => {
+            cli.game_dir.clone().unwrap_or_default()
+        }
         _ => resolve_game_dir(cli.game_dir)?,
     };
     if !game_dir.as_os_str().is_empty() {
         println!("game dir: {}", game_dir.display());
     }
     match cli.cmd {
+        Command::Completions { shell } => {
+            let mut cmd = Cli::command();
+            let mut buf: Vec<u8> = Vec::new();
+            clap_complete::generate(shell.complete(), &mut cmd, "gdmm", &mut buf);
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
+            let _ = out.write_all(&buf);
+            let _ = out.flush();
+        }
+        Command::Guide { topic } => match topic {
+            Some(topic) => match gd_cli::guide::section(&topic) {
+                Some(text) => print!("{text}"),
+                None => {
+                    bail!(
+                        "unknown guide topic {topic:?} (topics: {})",
+                        gd_cli::guide::topic_names().join(", ")
+                    );
+                }
+            },
+            None => print!("{}", gd_cli::guide::overview()),
+        },
         Command::Census => census(&game_dir)?,
         Command::Index => {
             let t = std::time::Instant::now();
@@ -3595,7 +3649,18 @@ fn search(
                 .map(|sk| sk.path.clone());
             match hit {
                 Some(p) => Some(p),
-                None => bail!("no skill matches {s:?}"),
+                None => {
+                    let names: Vec<&str> = trees
+                        .iter()
+                        .flat_map(|t| t.skills.iter())
+                        .map(|sk| sk.name.as_str())
+                        .collect();
+                    bail!(
+                        "no skill matches {s:?}{} (use `gdmm resolve {}` to browse)",
+                        gd_cli::suggest::suffix(s, names, 5),
+                        s
+                    );
+                }
             }
         }
     };
@@ -3614,7 +3679,8 @@ fn search(
         None => None,
         Some(name) => Some(Preset::parse(name).ok_or_else(|| {
             anyhow::anyhow!(
-                "unknown --preset {name:?} (presets: {})",
+                "unknown preset {name:?}{} (presets: {})",
+                gd_cli::suggest::suffix(name, Preset::ALL, 5),
                 Preset::ALL.join(", ")
             )
         })?),
@@ -3665,8 +3731,13 @@ fn search(
             }
         }
         _ => {
+            const OBJECTIVES: [&str; 7] = [
+                "dps", "balanced", "diverse", "ensemble", "clear", "robust", "survival",
+            ];
             bail!(
-                "objective must be dps, balanced, ensemble, clear, robust, or survival (survivability belongs in build constraints)"
+                "unknown objective {objective:?}{} (objectives: {})",
+                gd_cli::suggest::suffix(objective, OBJECTIVES, 5),
+                OBJECTIVES.join(", ")
             )
         }
     };
@@ -3821,11 +3892,36 @@ fn search(
     evaluator.build_index();
     // M21g: fail-closed lock validation and the per-lock header lines (both
     // the diverse driver and the single-engine search share this path; the
-    // M22 item pool restricts the match set to the owned base records).
+    // M22 item pool restricts the match set to the owned base records). A
+    // lock that matches nothing fails with close-name suggestions.
     if !cfg.locked_items.is_empty() {
         let lock_matches =
             gd_search::search::validate_locks(&cfg.locked_items, &items, cfg.item_pool.as_ref())
-                .map_err(anyhow::Error::msg)?;
+                .map_err(|err| {
+                    let in_scope = |i: &gd_model::items::Item| {
+                        cfg.item_pool.as_ref().is_none_or(|p| p.contains(&i.path))
+                    };
+                    let failing = cfg.locked_items.iter().find(|lock| {
+                        let lower = lock.fragment.to_ascii_lowercase();
+                        !items
+                            .items
+                            .iter()
+                            .any(|i| in_scope(i) && i.name.to_ascii_lowercase().contains(&lower))
+                    });
+                    match failing {
+                        Some(lock) => {
+                            let names: Vec<&str> = items
+                                .items
+                                .iter()
+                                .filter(|i| in_scope(i))
+                                .map(|i| i.name.as_str())
+                                .collect();
+                            let hint = gd_cli::suggest::suffix(&lock.fragment, names, 5);
+                            anyhow::anyhow!("{err}{hint}")
+                        }
+                        None => anyhow::anyhow!("{err}"),
+                    }
+                })?;
         for lock in &lock_matches {
             let preview: Vec<String> = lock
                 .matched
@@ -4750,6 +4846,8 @@ fn resolve(
     let store = gd_model::store::load_store(game_dir)?;
     print!("{}", store.provenance.render());
     let q = query.to_ascii_lowercase();
+    let mut hits = 0usize;
+    let mut exact = false;
     let mut by_field: std::collections::BTreeMap<String, Vec<(String, String)>> =
         Default::default();
     for rec in store.records.values() {
@@ -4759,6 +4857,7 @@ fn resolve(
             continue;
         }
         if rec.path.to_ascii_lowercase() == q {
+            exact = true;
             println!("== {} ==", rec.path);
             for f in &rec.fields {
                 let vals: Vec<String> = f
@@ -4775,6 +4874,7 @@ fn resolve(
             continue;
         }
         if rec.path.to_ascii_lowercase().contains(&q) {
+            hits += 1;
             if show {
                 println!("== {} ==", rec.path);
                 for f in &rec.fields {
@@ -4797,18 +4897,13 @@ fn resolve(
                 .push((rec.path.clone(), rec.type_name.clone()));
         }
         for f in &rec.fields {
-            if f.name != "itemNameTag"
-                && f.name != "skillName"
-                && f.name != "skillDisplayName"
-                && f.name != "affixNameTag"
-                && f.name != "constellationDisplayTag"
-                && f.name != "lootRandomizerName"
-            {
+            if !NAME_FIELDS.contains(&f.name.as_str()) {
                 continue;
             }
             for v in &f.values {
                 let FieldValue::Str(s) = v else { continue };
                 if s.to_ascii_lowercase().contains(&q) {
+                    hits += 1;
                     by_field.entry(f.name.clone()).or_default().push((
                         rec.path.clone(),
                         format!("{} [{}]", store.display_name(s).unwrap_or("?"), s),
@@ -4817,14 +4912,54 @@ fn resolve(
             }
         }
     }
-    for (field, hits) in by_field {
-        println!("== {field} ({}) ==", hits.len());
-        for (path, name) in hits.iter().take(limit) {
+    for (field, field_hits) in by_field {
+        println!("== {field} ({}) ==", field_hits.len());
+        for (path, name) in field_hits.iter().take(limit) {
             println!("  {path}  # {name}");
         }
     }
+    if hits == 0 && !exact {
+        let mut names: Vec<String> = Vec::new();
+        for rec in store.records.values() {
+            if let Some(t) = type_name
+                && t != rec.type_name
+            {
+                continue;
+            }
+            for f in &rec.fields {
+                if !NAME_FIELDS.contains(&f.name.as_str()) {
+                    continue;
+                }
+                for v in &f.values {
+                    let FieldValue::Str(s) = v else { continue };
+                    let Some(display) = store.display_name(s) else {
+                        continue;
+                    };
+                    if display != "?" && !display.is_empty() {
+                        names.push(format!("{display} ({})", rec.path));
+                    }
+                }
+            }
+        }
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        bail!(
+            "no matches for {query:?}{} (resolve searches record paths and raw name tags)",
+            gd_cli::suggest::suffix(query, names, 3)
+        );
+    }
     Ok(())
 }
+
+/// The record fields that carry names `resolve` searches and suggests from:
+/// the tag home of items, skills, affixes, and constellations.
+const NAME_FIELDS: [&str; 6] = [
+    "itemNameTag",
+    "skillName",
+    "skillDisplayName",
+    "affixNameTag",
+    "constellationDisplayTag",
+    "lootRandomizerName",
+];
 
 /// The record fields that carry GrimTools name tags; `description` is the
 /// name-tag home of components, enchants and relics (their DBRs have no
