@@ -5983,6 +5983,8 @@ fn run_ledger_experiments(
             block: 0.0,
             block_chance: 0.0,
             block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
             two_hand: false,
         }
     };

@@ -2606,6 +2606,8 @@ mod tests {
             block: 0.0,
             block_chance: 0.0,
             block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
             two_hand: false,
         };
         // Affix paths carry the /prefix/ and /suffix/ directory markers the
