@@ -154,6 +154,17 @@ fn normalized_selection_value(dim: Dimension, value: f32, lo: f32, hi: f32) -> f
     }
 }
 
+/// The balanced selection's smoothing floor (M22): the effective weight of a
+/// dimension is `w / (normalized value + KNEE_SMOOTHING)`, bounding how much
+/// any single dimension's weight can outvote the others. A dimension at the
+/// top of its range contributes at most `w / (1 + KNEE_SMOOTHING)`; a
+/// collapsed dimension's effective weight rises to `w / KNEE_SMOOTHING`, so
+/// the knee cannot ride one dimension while a baseline dimension collapses
+/// below its influence floor. 0.1 is one tenth of the normalized value
+/// range, calibrated on the Grenado showcase front (survival weight 3
+/// collapsed the knee's dps to the bottom decile of 1,752-102,380).
+pub const KNEE_SMOOTHING: f32 = 0.1;
+
 /// The values of one build along the eight dimensions.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArchivePoint {
@@ -499,6 +510,18 @@ impl Archive {
     /// entry).
     /// Default weights are 1.0 per dimension; `weights` must have 8 entries
     /// aligned with `DIMENSIONS`.
+    ///
+    /// M22: each dimension's contribution is bounded to
+    /// `w_d · norm_d / (norm_d + KNEE_SMOOTHING)` — the effective weight
+    /// `w_d / (norm_d + KNEE_SMOOTHING)` caps the relative weight
+    /// contribution. The unbounded sum lets one dimension's weight
+    /// overwhelm the others: with survival weight 3 on the Grenado showcase
+    /// front the knee collapsed dps to 4,424, the bottom decile of its
+    /// 1,752-102,380 range. The bound caps a dimension near its top at
+    /// `w_d / (1 + KNEE_SMOOTHING)` of its weight and raises a collapsed
+    /// dimension's effective weight to `w_d / KNEE_SMOOTHING`, so no single
+    /// dimension's effective weight can collapse another dimension's
+    /// influence below the smoothing floor.
     pub fn weighted_best(&self, weights: &[f32; 8]) -> Option<usize> {
         let bounds = DIMENSIONS.map(|dim| {
             if weights[dim as usize] == 0.0 {
@@ -521,7 +544,7 @@ impl Archive {
                 }
                 let (lo, hi) = bounds[dim as usize];
                 let norm = normalized_selection_value(dim, e.point.value(dim), lo, hi);
-                score += w * norm;
+                score += w * norm / (norm + KNEE_SMOOTHING);
             }
             if best.is_none_or(|(_, s)| score > s) {
                 best = Some((i, score));
@@ -1440,6 +1463,58 @@ mod tests {
         // outweigh its dps lead).
         let eq = a.weighted_best(&weights).expect("front");
         assert_ne!(a.entries()[eq].point.dps(), 110.0);
+    }
+
+    /// M22: the Grenado showcase overshoot — `--balanced-weight survival=3`
+    /// selected a knee with dps 4,424 against the archive's dps range
+    /// 1,752-102,380 (survival 8.1-31.9): the survival dimension's weight
+    /// collapsed dps to the bottom decile. The bounded contribution (see
+    /// `weighted_best` and `KNEE_SMOOTHING`) moves the knee to the
+    /// mid-front tradeoff: its dps stays above the bottom decile while the
+    /// survival weight is still honored.
+    #[test]
+    fn balanced_knee_bound_prevents_the_grenado_showcase_overshoot() {
+        let dps_lo = 1_752.2;
+        let dps_hi = 102_379.7;
+        let surv_lo = 8.1;
+        let surv_hi = 31.9;
+        // The showcase front's dps/survival tradeoff (the other dimensions
+        // constant across the front, as clear was in the showcase archive).
+        let front: [(f32, f32); 5] = [
+            (1_752.2, 31.93),
+            (4_424.2, 28.19),
+            (6_834.8, 23.0),
+            (68_046.3, 14.66),
+            (102_379.7, 8.14),
+        ];
+        let mut archive = Archive::new(ArchiveConfig {
+            epsilons: [500.0, 0.05, 3.0, 0.25, 0.1, 1.0, 10.0, 0.25],
+        });
+        for (i, (dps, survival)) in front.iter().enumerate() {
+            archive.insert(
+                i as u64,
+                Build::default(),
+                point([*dps, 0.321, *survival, 1.0, 0.5, 2.0, 90.0, 0.0]),
+            );
+        }
+        assert_eq!(archive.len(), front.len(), "one cell per front entry");
+        let mut weights = default_weights();
+        weights[Dimension::Survival as usize] = 3.0;
+        let winner = &archive.entries()[archive.weighted_best(&weights).expect("front")];
+        let dps_norm = (winner.point.dps() - dps_lo) / (dps_hi - dps_lo);
+        assert!(
+            dps_norm > 0.1,
+            "the knee's dps is not collapsed to the bottom decile (dps {:.0}, norm {:.3})",
+            winner.point.dps(),
+            dps_norm
+        );
+        let surv_norm = (winner.point.value(Dimension::Survival) - surv_lo) / (surv_hi - surv_lo);
+        assert!(
+            surv_norm > 0.25,
+            "the knee still honors the survival weight (survival {:.1}s, norm {:.3})",
+            winner.point.value(Dimension::Survival),
+            surv_norm
+        );
     }
 
     #[test]

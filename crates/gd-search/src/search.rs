@@ -38,9 +38,10 @@ pub struct Baseline {
 
 impl Default for Baseline {
     fn default() -> Self {
-        // Model-side values of the acceptance build (the user's Sorcerer).
+        // Model-side values of the acceptance build (the owner's Sorcerer);
+        // dps re-baselined 2026-08-13 (the Grenado showcase re-model).
         Self {
-            dps: 107_931.0,
+            dps: 207_908.0,
             life: 12_006.0,
             da: 2_446.0,
             armor: 1_779.0,

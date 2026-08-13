@@ -99,6 +99,11 @@ enum Command {
         /// Write the produced spec to this path (default: print it).
         #[arg(long)]
         output: Option<PathBuf>,
+        /// Main skill for the spec: a skill name fragment or record path,
+        /// resolved like the search --skill. Unset: the spec carries no main
+        /// skill and `gdmm build` evaluates its dps as 0 (a warning prints).
+        #[arg(long)]
+        main_skill: Option<String>,
     },
     /// The archetype evaluator matrix (M5): evaluate every fixture build,
     /// print the locked regression table, and verify each row against its
@@ -347,9 +352,9 @@ enum Command {
         /// absorption geometric mean).
         #[arg(long, default_value_t = 1.0)]
         survival_weight: f32,
-        /// Baseline DPS for the balanced objective (default: your Sorcerer,
-        /// model values).
-        #[arg(long, default_value_t = 107_931.0)]
+        /// Baseline DPS for the balanced objective (default: owner Sorcerer,
+        /// model, 2026-08-13 re-baseline).
+        #[arg(long, default_value_t = 207_908.0)]
         baseline_dps: f32,
         /// Baseline life for the balanced objective.
         #[arg(long, default_value_t = 12_006.0)]
@@ -535,6 +540,11 @@ enum Command {
         archive_eps: Vec<String>,
         /// M18: override one archive dimension's weight in the balanced
         /// selection, "dim=weight" (repeatable; default 1.0 per dimension).
+        /// M22: the selection bounds each dimension's contribution
+        /// (effective weight w / (normalized value + 0.1)), so no single
+        /// dimension's weight can collapse another dimension's influence
+        /// below the smoothing floor (the Grenado survival=3 overshoot:
+        /// the knee's dps had collapsed to the bottom decile).
         #[arg(long)]
         balanced_weight: Vec<String>,
         /// M21c: the objective-diverse mode's chain count. The nine
@@ -1898,7 +1908,11 @@ fn main() -> Result<()> {
             None,
             None,
         )?,
-        Command::ImportSave { save, output } => import_save(&game_dir, &save, output.as_deref())?,
+        Command::ImportSave {
+            save,
+            output,
+            main_skill,
+        } => import_save(&game_dir, &save, output.as_deref(), main_skill.as_deref())?,
         Command::RollCorpus { saves, report } => roll_corpus(&game_dir, &saves, report)?,
         Command::CompareCapture { manifest } => compare_capture(&game_dir, &manifest)?,
         Command::CaptureRolls { manifest, verdict } => {
@@ -3195,7 +3209,8 @@ fn search(
         "balanced" => {
             eprintln!(
                 "note: --objective balanced (M18) reports the archive's balanced selection: the \
-                 entry maximizing the sum of the min-max-normalized archive dimensions (equal \
+                 entry maximizing the sum of the min-max-normalized archive dimensions, each \
+                 dimension's contribution bounded (effective weight w / (norm + 0.1); equal \
                  weights, overridable via --balanced-weight). The M17-deprecated scalar \
                  life/DA/armor compat mode is removed; --dps-weight/--survival-weight/--baseline-* \
                  are accepted but ignored"
@@ -3419,6 +3434,7 @@ fn search(
             archive,
             preset_enum,
             &balanced_weights,
+            save,
             init_budget,
         );
     }
@@ -3930,7 +3946,9 @@ fn search(
 /// the parallel scalarized chains into one shared archive, then reports the
 /// three archive views (as-discovered, after offline epsilon-compaction,
 /// preset-selected-from-archive) and the hypervolume against the fixed
-/// reference, and writes the compacted front to `--archive`.
+/// reference, writes the compacted front to `--archive`, and writes the
+/// preset-selected headline build as a spec to `--save` (the same spec
+/// shape the scalar search saves).
 fn parse_hv_dimensions(raw: &str) -> Result<Vec<gd_search::archive::Dimension>> {
     use gd_search::archive::Dimension;
     let mut dims = Vec::new();
@@ -3946,6 +3964,68 @@ fn parse_hv_dimensions(raw: &str) -> Result<Vec<gd_search::archive::Dimension>> 
     }
     gd_search::diverse::validate_hv_dims(&dims).map_err(anyhow::Error::msg)?;
     Ok(dims)
+}
+
+/// The `--save` spec JSON of one build — the same shape the scalar search
+/// writes: the build's allocated points and gear plus the target profile.
+fn search_spec_json(
+    build: &gd_evaluator::build::Build,
+    main_skill: Option<String>,
+    target: &gd_model::damage::TargetProfile,
+) -> serde_json::Value {
+    let mut skills = serde_json::Map::new();
+    for (p, pts) in &build.skills.points {
+        skills.insert(p.clone(), serde_json::Value::from(*pts));
+    }
+    let devos: Vec<serde_json::Value> = build
+        .devotions
+        .constellations
+        .iter()
+        .map(|p| serde_json::Value::from(p.clone()))
+        .collect();
+    let devotion_stars: Vec<serde_json::Value> = build
+        .devotions
+        .stars
+        .iter()
+        .map(|p| serde_json::Value::from(p.clone()))
+        .collect();
+    let mut gear = serde_json::Map::new();
+    for (slot, p) in &build.gear.items {
+        let mut choice = serde_json::Map::new();
+        choice.insert("item".to_string(), serde_json::Value::from(p.clone()));
+        for (kind, selections) in [
+            ("prefix", &build.gear.prefix),
+            ("suffix", &build.gear.suffix),
+            ("component", &build.gear.component),
+            ("augment", &build.gear.augment),
+        ] {
+            if let Some(path) = selections.get(slot).filter(|path| !path.is_empty()) {
+                choice.insert(kind.to_string(), serde_json::Value::from(path.clone()));
+            }
+        }
+        if *slot == gd_model::items::Slot::Relic
+            && let Some(path) = build.gear.relic_bonus.as_deref()
+        {
+            choice.insert("relic_bonus".to_string(), serde_json::Value::from(path));
+        }
+        gear.insert(slot.name().to_string(), serde_json::Value::Object(choice));
+    }
+    serde_json::json!({
+        "classes": build.classes,
+        "mastery": build.mastery,
+        "attributes": build.attributes,
+        "skills": skills,
+        "devotions": devos,
+        "devotion_stars": devotion_stars,
+        "devotion_points_spent": build.devotions.points_spent,
+        "gear": gear,
+        "main_skill": main_skill,
+        "weapon_swap": "single",
+        "enemy_resists": target.resists,
+        "enemy_da": target.da,
+        "enemy_armor": target.armor,
+        "enemy_absorption": target.absorption,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3968,6 +4048,7 @@ fn search_diverse(
     archive: Option<&std::path::Path>,
     preset_enum: Option<gd_search::archive::Preset>,
     balanced_weights: &[f32; 8],
+    save: Option<&std::path::Path>,
     init_budget: Option<f64>,
 ) -> Result<()> {
     use gd_search::archive::{ArchiveFile, Dimension, Preset, select_preset};
@@ -4160,12 +4241,30 @@ fn search_diverse(
                 e.point.value(Dimension::Farm),
                 e.hash,
             );
+            if let Some(path) = save {
+                let spec = search_spec_json(
+                    &e.build,
+                    e.build
+                        .main_skill
+                        .clone()
+                        .or_else(|| base.main_skill.clone()),
+                    target,
+                );
+                std::fs::write(path, serde_json::to_string_pretty(&spec)?)?;
+                println!("saved spec to {}", path.display());
+            }
         }
         None => {
             println!(
                 "selection ({}): no entry satisfies the rule (front empty or below its floor)",
                 chosen_preset.name()
             );
+            if save.is_some() {
+                eprintln!(
+                    "note: --save requested but the {} selection found no entry; nothing written",
+                    chosen_preset.name()
+                );
+            }
         }
     }
     let all_dims: Vec<Dimension> = gd_search::archive::DIMENSIONS.to_vec();
@@ -6697,26 +6796,68 @@ fn render_devotion_ablation(
 /// roll seeds, not the rolled values; seeds ride along so the M20 seed
 /// reconstruction can recover the exact rolls, and the spec evaluates at the
 /// nominal values (or under `--roll-mode min/max` envelopes) until then.
+/// The save does not record the main attack skill: `--main-skill` resolves
+/// one (name fragment or record path, like the search --skill); without it
+/// the spec leaves `main_skill` unset and dps evaluates to 0.
 fn import_save(
     game_dir: &std::path::Path,
     save_path: &std::path::Path,
     output: Option<&std::path::Path>,
+    main_skill: Option<&str>,
 ) -> Result<()> {
     let data = std::fs::read(save_path)
         .with_context(|| format!("reading save {}", save_path.display()))?;
     let character = gd_model::save::parse_save(&data)
         .with_context(|| format!("parsing save {}", save_path.display()))?;
 
-    let LoadedModel { store, items, .. } = load_model(game_dir)?;
+    let LoadedModel {
+        store,
+        trees,
+        items,
+        ..
+    } = load_model(game_dir)?;
     let fingerprint = store.provenance.fingerprint();
 
-    let spec = character_spec(
+    // Resolve the main skill like the search --skill: exact record path, or
+    // a case-insensitive skill-name fragment.
+    let main_skill = match main_skill {
+        None => None,
+        Some(s) => {
+            let hit = trees
+                .iter()
+                .flat_map(|t| t.skills.iter())
+                .find(|sk| {
+                    sk.path == s
+                        || sk
+                            .name
+                            .to_ascii_lowercase()
+                            .contains(&s.to_ascii_lowercase())
+                })
+                .map(|sk| sk.path.clone());
+            match hit {
+                Some(p) => Some(p),
+                None => bail!("--main-skill: no skill matches {s:?}"),
+            }
+        }
+    };
+
+    let mut spec = character_spec(
         &character,
         &items,
         save_path,
         &fingerprint,
         &store.provenance.game_version,
     )?;
+    if let Some(path) = main_skill {
+        spec.as_object_mut()
+            .expect("character_spec returns an object")
+            .insert("main_skill".to_string(), serde_json::Value::from(path));
+    } else {
+        eprintln!(
+            "WARNING: the imported spec has no main skill; `gdmm build` evaluates its dps as 0. \
+             Pass --main-skill <skill-name-or-record-path> (e.g. --main-skill grenado) to set it."
+        );
+    }
     let json = serde_json::to_string_pretty(&spec)?;
     match output {
         Some(path) => {
@@ -8604,8 +8745,9 @@ fn character_spec(
     }
 
     // The save does not record which skill is the main attack, so the
-    // imported spec leaves `main_skill` unset; the user pins it (or the
-    // sheet comparison runs without a DPS number).
+    // imported spec leaves `main_skill` unset unless `--main-skill`
+    // resolves one; the user pins it (or the sheet comparison runs without
+    // a DPS number).
     Ok(serde_json::json!({
         "source": {
             "import_save": save_path.display().to_string(),
