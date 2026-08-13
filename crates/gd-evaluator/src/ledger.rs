@@ -1365,6 +1365,8 @@ pub fn build_ledger(
     let mut total = 0.0f32;
     let mut dot_per_type = [0.0f32; N_TYPES];
     if attack_mix.is_empty() {
+        // RATA is real combat damage (mirrors `main_skill_dps_inner`); the
+        // sheet-mode per-hit excludes it via the tooltip re-scale.
         let mut pre = hr.hit;
         if rata_pct > 0.0 {
             for t in 0..N_TYPES {
@@ -1415,6 +1417,7 @@ pub fn build_ledger(
             });
         }
     } else {
+        let rata = ev.compute_retaliation(&folded, build);
         for row in &attack_mix {
             let mut pre = row.hit;
             if row.rata_pct > 0.0 {
@@ -2000,6 +2003,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -2012,6 +2016,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 
@@ -2095,6 +2100,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -2107,6 +2113,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 

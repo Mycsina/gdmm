@@ -5824,6 +5824,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -5836,6 +5837,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 
@@ -5859,6 +5861,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -5871,6 +5874,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 
@@ -5940,12 +5944,15 @@ mod tests {
 
     fn result_with(dps: f32, resists: [f32; N_TYPES]) -> BuildResult {
         BuildResult {
+            sheet_dps: 0.0,
             sheet: gd_model::charsheet::Sheet {
                 resists,
                 max_resists: [80.0; N_TYPES],
                 ..Default::default()
             },
             dps,
+            charges: 0.0,
+            sheet_per_hit: 0.0,
             rate: 1.0,
             dmg_breakdown: [0.0; N_TYPES],
             dot_breakdown: [0.0; N_TYPES],
@@ -6319,6 +6326,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -6331,6 +6339,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let trees = [
             ClassTree {
@@ -7143,6 +7152,9 @@ mod tests {
         BuildResult {
             sheet,
             dps,
+            sheet_dps: 0.0,
+            charges: 0.0,
+            sheet_per_hit: 0.0,
             rate: 0.0,
             dmg_breakdown: [0.0; N_TYPES],
             dot_breakdown: [0.0; N_TYPES],
@@ -8222,6 +8234,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -8234,6 +8247,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 

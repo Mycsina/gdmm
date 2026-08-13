@@ -63,6 +63,50 @@ Smoke: `search demolitionist arcanist --skill grenado --objective dps
 `records/items/gearweapons/...` paths). Follow-ups (out of scope here):
 granted-skill damage/trigger modeling and weapon attribute-requirement
 modeling (the audit's items 4-5).
+## 2026-08-13 — M22: dps calibration — charge-cycle rate, sheet-mode diagnostic, tooltip per-hit terms
+
+The three supported causes of the headline-DPS overshoot (evidence/m22
+full-build-verify-supplement §3) are implemented under the calibration-layer
+framing (knowledge/11): the game's sheet DPS anchors the SHARED terms only;
+the combat dps (crit vs target DA, mitigation) stays the product.
+
+- **Charge cycle (rate semantics change).** `cooldownCharges` /
+  `cooldownChargeRechargeTime` are now parsed (read-set + coverage; the
+  ~66-record unknown-field warnings for these names are gone), and a
+  cooldown-charge skill's sustained rate is the game's identity
+  `charges / (charges·a + C)` with the DISPLAYED recharge and `a` = the
+  default cast animation (19/30 s) scaled by cast speed (the engine's
+  `GetSpellCastSpeed x fps/frames` math, decompiled). Charges = the skill's
+  own value (absent = 1) plus every allocated skill declaring it via
+  `skillDependancy` (Ulzuin's Chosen [1..1, 2..2]: Grenado = 1 + 2 = 3).
+  The reset-chain approximation is gone for charge pools (it stays for
+  single-charge skills); the hardcoded charge-skill table is replaced by
+  the data-driven `Skill::is_charge_skill` (energy identity 40 = 100/2.5
+  intact). Owner's build: rate 1.160 → 1.323/s (imported).
+- **Tooltip per-hit terms (sheet-mode only).** The damage math keeps the
+  fixture-verified per-type rule (skill-side % terms do NOT follow
+  conversions); the game's `GetTotalSkillAttribute(0=Damage)` cross-type
+  multiplier is reproduced in a new SHEET-MODE diagnostic line
+  (`gdmm build`/`ledger`): per-hit x rate, no crit, no enemy mitigation,
+  no RATA, and no tree-modifier flat in types no conversion covers (the
+  game's transmuted tooltip is a single line). It is a verification mode;
+  never ranked.
+- **Shared-term anchors.** Imported build: sheet-mode per-hit 109,567 vs
+  the game's tooltip mean 121,646.5 (−9.9%), sheet-mode dps 144,967 vs
+  the game's 160,642 (−9.8%). The residual is the documented net of the
+  missing `|base|·bonus/100` pool term (knowledge/04 open item; the game's
+  multiplier 44.8 needs bonus ≈ 3.1x on the 428% skill base), the Ultos
+  pool question, and the imported-roll pool inflation vs the game's
+  base-record tooltip pools — all named, none tuned away. Combat headline
+  (imported): 248,773 → 283,531.
+- **Search/bench impact.** The bench instance (restricted-r1-skills,
+  alns) has no charge skills and ranks only the combat dps, which keeps
+  the pre-change per-type/RATA semantics — the pinned optimum holds
+  (430.86, gap 0.00%), `fixtures/bench/optima.json` and the bench
+  fingerprint are unchanged. The acceptance-fixture allocator test's
+  landscape moved (the fixture's own allocation is no longer the raw-dps
+  optimum under the charge cycle); its lock is now the allocator's
+  objective rank plus an 0.8x dps floor.
 
 ## 2026-08-13 — M22: imported builds evaluate at their exact in-game stat rolls
 

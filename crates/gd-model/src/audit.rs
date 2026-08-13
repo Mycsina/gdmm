@@ -90,6 +90,11 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "onHitActivationChance",
         "skillChargeLevel",
         "skillChargeDuration",
+        // M22 charge-cycle fields: the maximum stored charge count and the
+        // per-charge recharge time of cooldown-charge skills (Grenado,
+        // Canister Bomb, Stun Jacks; +charges passives like Ulzuin's Chosen).
+        "cooldownCharges",
+        "cooldownChargeRechargeTime",
         "retaliationDamagePct",
         "retaliationTotalDamageModifier",
         "retaliationDamageMultModifier",
