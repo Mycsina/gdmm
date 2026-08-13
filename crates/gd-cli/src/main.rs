@@ -591,6 +591,12 @@ enum Command {
         /// incumbent; unset keeps the whole budget available to init.
         #[arg(long)]
         init_budget: Option<f64>,
+        /// M21g: pin specific equipment. "fragment[:count]" (repeatable):
+        /// a candidate build must equip at least `count` base items whose
+        /// names contain the fragment (case-insensitive substring; count
+        /// defaults to 1). Locked slots are never mutated by the search.
+        #[arg(long)]
+        lock_item: Vec<String>,
     },
     /// M21f: the differential mutation harness. Parses the build spec, runs
     /// the eight mutation classes (replace one item, remove one component,
@@ -1993,6 +1999,7 @@ fn main() -> Result<()> {
             bias_strength,
             repair_interval,
             init_budget,
+            lock_item,
         } => {
             let mut er = [0.0; gd_model::damage::N_TYPES];
             if let Some(s) = enemy_resists.as_deref() {
@@ -2088,6 +2095,7 @@ fn main() -> Result<()> {
                 bias_strength,
                 repair_interval,
                 init_budget,
+                &lock_item,
             )?;
         }
         Command::Mutate {
@@ -2515,6 +2523,27 @@ fn parse_name_value(spec: &str, flag: &str) -> Result<(String, f32)> {
         .parse()
         .map_err(|_| anyhow::anyhow!("--{flag} value must be a number (got {spec:?})"))?;
     Ok((name.trim().to_string(), value))
+}
+
+/// M21g: parse one --lock-item "fragment[:count]" spec (count defaults to 1).
+fn parse_lock_item(spec: &str) -> Result<gd_search::search::LockSpec> {
+    let (fragment, count) = match spec.rsplit_once(':') {
+        Some((fragment, count)) => (fragment.trim(), count.trim()),
+        None => (spec.trim(), "1"),
+    };
+    if fragment.is_empty() {
+        bail!("--lock-item fragment must not be empty (got {spec:?})");
+    }
+    let count: u32 = count.parse().map_err(|_| {
+        anyhow::anyhow!("--lock-item count must be a positive integer (got {spec:?})")
+    })?;
+    if count == 0 {
+        bail!("--lock-item count must be at least 1 (got {spec:?})");
+    }
+    Ok(gd_search::search::LockSpec {
+        fragment: fragment.to_string(),
+        count,
+    })
 }
 
 /// Render one scenario's outcome table (shared by `build --scenarios` and
@@ -3038,6 +3067,7 @@ fn search(
     bias_strength: f32,
     repair_interval: u64,
     init_budget: Option<f64>,
+    lock_item: &[String],
 ) -> Result<()> {
     use gd_search::archive::{ArchiveConfig, ArchiveFile, Preset, select_preset};
     use gd_search::search::{Objective, SearchConfig, SearchEngine};
@@ -3265,6 +3295,10 @@ fn search(
         bail!("--max-apm must be a finite positive number of presses per minute");
     }
     let archive_enabled = archive.is_some() || preset_enum.is_some() || objective_preset.is_some();
+    let locked_items: Vec<gd_search::search::LockSpec> = lock_item
+        .iter()
+        .map(|spec| parse_lock_item(spec))
+        .collect::<Result<_>>()?;
     let cfg = SearchConfig {
         classes: [c1, c2],
         main_skill: main_skill.clone(),
@@ -3293,6 +3327,7 @@ fn search(
         diverse: None,
         initial_build: None,
         init_budget_seconds: init_budget,
+        locked_items,
     };
     let mut evaluator = gd_evaluator::build::Evaluator {
         trees: &trees,
@@ -3313,6 +3348,27 @@ fn search(
         cache: Default::default(),
     };
     evaluator.build_index();
+    // M21g: fail-closed lock validation and the per-lock header lines (both
+    // the diverse driver and the single-engine search share this path).
+    if !cfg.locked_items.is_empty() {
+        let lock_matches = gd_search::search::validate_locks(&cfg.locked_items, &items)
+            .map_err(anyhow::Error::msg)?;
+        for lock in &lock_matches {
+            let preview: Vec<String> = lock
+                .matched
+                .iter()
+                .take(3)
+                .map(|(name, level, slot)| format!("{name} (lvl {level}, {})", slot.name()))
+                .collect();
+            println!(
+                "lock {:?} (count {}): {} matching items, e.g. {}",
+                lock.fragment,
+                lock.count,
+                lock.matched.len(),
+                preview.join(", ")
+            );
+        }
+    }
     if diverse_requested {
         return search_diverse(
             &cfg,
@@ -3450,6 +3506,21 @@ fn search(
         // The search engine scored every candidate and evaluated each reported
         // build against the full target profile (resists + DA + armor +
         // absorption), so these results and their fitness are target-aware.
+        let lock_violations = if engine.cfg.locked_items.is_empty() {
+            Vec::new()
+        } else {
+            engine.lock_violations_for(&build.gear.items)
+        };
+        if !lock_violations.is_empty() {
+            println!(
+                "lock violations: {} (infeasible until every lock is equipped)",
+                lock_violations
+                    .iter()
+                    .map(|fragment| format!("{fragment:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
         match &engine.cfg.objective {
             Objective::Balanced {
                 dps_weight: _,
@@ -3591,6 +3662,7 @@ fn search(
             survival: None,
             farm: None,
             hash: None,
+            lock_violations: Vec::new(),
         };
         let report = engine.constraint_report(&out);
         let effective: Vec<String> = gd_model::charsheet::CONSTRAINT_RESISTS
@@ -8777,6 +8849,53 @@ mod tests {
             };
             assert_eq!(difficulty, "ascendant");
         }
+    }
+
+    #[test]
+    fn lock_item_flag_is_repeatable_and_parses_counts() {
+        let cli = Cli::try_parse_from([
+            "gdmm",
+            "search",
+            "demo",
+            "arcanist",
+            "--lock-item",
+            "salvo",
+            "--lock-item",
+            "barrelsmith:2",
+        ])
+        .unwrap();
+        let Command::Search { lock_item, .. } = cli.cmd else {
+            panic!("expected search command");
+        };
+        assert_eq!(
+            lock_item,
+            vec!["salvo".to_string(), "barrelsmith:2".to_string()]
+        );
+
+        let parsed: Vec<gd_search::search::LockSpec> = lock_item
+            .iter()
+            .map(|spec| parse_lock_item(spec).unwrap())
+            .collect();
+        assert_eq!(parsed[0].fragment, "salvo");
+        assert_eq!(parsed[0].count, 1);
+        assert_eq!(parsed[1].fragment, "barrelsmith");
+        assert_eq!(parsed[1].count, 2);
+    }
+
+    #[test]
+    fn lock_item_rejects_bad_specs() {
+        for spec in ["", ":", ":x", "salvo:0", "salvo:two", "salvo:-1"] {
+            assert!(
+                parse_lock_item(spec).is_err(),
+                "lock spec {spec:?} must be rejected"
+            );
+        }
+        let empty = parse_lock_item("  ").unwrap_err().to_string();
+        assert!(empty.contains("fragment must not be empty"), "{empty}");
+        let zero = parse_lock_item("salvo:0").unwrap_err().to_string();
+        assert!(zero.contains("at least 1"), "{zero}");
+        let bad = parse_lock_item("salvo:two").unwrap_err().to_string();
+        assert!(bad.contains("positive integer"), "{bad}");
     }
 
     #[test]

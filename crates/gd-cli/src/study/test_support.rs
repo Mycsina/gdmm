@@ -51,6 +51,7 @@ pub(crate) fn sample_instance() -> InstanceDefinition {
                 max_actions_per_minute: None,
                 movement_uptime_loss: 0.0,
             }),
+            locked_items: vec![],
         },
         confidence: ConfidenceManifest {
             schema: CONFIDENCE_SCHEMA.to_string(),

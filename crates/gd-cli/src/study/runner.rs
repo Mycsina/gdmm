@@ -624,6 +624,15 @@ fn build_search_config(
         diverse: None,
         initial_build: None,
         init_budget_seconds: None,
+        locked_items: instance
+            .search
+            .locked_items
+            .iter()
+            .map(|lock| gd_search::search::LockSpec {
+                fragment: lock.fragment.clone(),
+                count: lock.count,
+            })
+            .collect(),
     })
 }
 
