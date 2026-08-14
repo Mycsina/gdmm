@@ -77,6 +77,56 @@ Gate results: fmt clean; clippy workspace all-targets all-features at the
 pre-existing warning count (17); nextest fast suite 604 passed / 51 skipped;
 full suite 651 passed / 4 skipped.
 
+## 2026-08-14 — M23 P0-A: charge semantics — additive charge pools, dependency-aware rotation scheduler, gear-granted dependencies
+
+`evidence/m23/ulzuin-charge-audit.md` records the full audit. The charge rule
+is now the engine's: **every skill has 1 charge by default and authored
+`cooldownCharges` values ADD** (Crate forum, FoA: "Charges are additional uses
+of the ability. By default, every skill has 1 charge..."). The evaluator
+output changes in three ways; all pinned/calibrated fixture rows are unchanged
+(verified below).
+
+**1. The rotation scheduler now sees dependency charges (correctness fix).**
+The scheduler's charge pool read only the skill's own `cooldownCharges`;
+Grenado (no own field) always had 1 charge, so Ulzuin's Chosen changed nothing
+in the stream. It now uses the same generic `Evaluator::dependency_charge_bonus`
+as the static rate: Grenado casts/60s 24 → 48 at Ulzuin rank 1 (second charge)
+and 48 → 72 at rank 15 (third charge). Before/after, rotation surface
+(casts/60s at Ulzuin ranks 0/1/2/14/15): 24/25/27/33/33 → 24/48/48/48/72.
+
+**2. Authored charge values add to the base 1 (semantics correction).** The
+static pool was `max(1, own) + dependencies`, which made every authored charge
+grant on the skill's own pool inert (Aegis of Menhir + Reprisal's `[1 x9,
+2 x11]`, the item "+1 Charge" Grenado modifiers, the Sky Shard set +2). The
+rule is now `1 + own pool (incl. tree modifiers and item skill modifiers) +
+dependency contributions`, all at their per-level values. The five pinned
+points are unchanged (Grenado's own pool is 0: 1/2/2/2/3). Aegis+Reprisal:
+charges 1/2/2/3 at ranks 0/1/9/10 (was 1/1/2/2). Reprisal also classifies Aegis
+as a charge skill (energy normalization, `is_charge_skill` covers modifier
+grants): Aegis energy 54/48.6/39.4/38.9 → 21.6 flat.
+
+**3. Gear-granted dependencies contribute (correctness fix).** The dependency
+loop skipped `pts == 0`, so a passive granted purely by gear (+5 Ulzuin's
+Chosen on an item, 0 hard points) contributed nothing; effective level
+(pts + gear bonus) now decides. Ulzuin 0 hard + 5 gear: charges 1 → 2.
+
+Why the old behavior was wrong: it treated the skill's own `cooldownCharges`
+as a replacement total (`max(1, pool)`), which contradicted (a) the pinned
+base-1 observation, (b) the existence of item modifiers that grant "+1 Charge"
+to Grenado (they would grant nothing), and (c) the engine's additive-attribute
+modifier model. The scheduler ignored dependencies entirely (the old M7
+reset-chain approximation), so its stream contradicted the pinned tooltip.
+
+Fixture impact: the M22 imported Sorcerer fixture is unchanged (charges 3,
+rate 1.32309, energy 40; its own pool is 0) — `imported_sorc_fixture_shared_terms_match_the_game_anchors_live_data` passes as before; the acceptance allocator test passes unchanged; the rotation archetype fixture has no Ulzuin and is unchanged. Search coverage: the exact allocator's marginal at Ulzuin rank 1 and effective rank 15 now shows the large discrete charge jumps (`allocator_sees_the_ulzuin_charge_breakpoints_live_data`); no fixture repin was required.
+
+Tests: `charge_pool_pinned_points_and_authored_breakpoints_live_data`
+(gd-evaluator), `scheduler_charge_pool_follows_the_dependency_breakpoints_live_data`
+(gd-rotation), `charge_skill_classification_covers_dependencies_and_modifiers_live_data`
+(gd-model), `allocator_sees_the_ulzuin_charge_breakpoints_live_data` (gd-cli);
+the scheduler unit test `charges_allow_back_to_back_casts_then_recharge` was
+updated to the additive semantics (+2 authored = 3 charges).
+
 ## 2026-08-13 — M22: locked searches see the real tiers (lock init tier pick + name-constrained locked-slot mutations + per-gun dual-wield grants)
 
 The 2026-08-13 tier audit (`evidence/m22/tier-audit.md`) proved that locked

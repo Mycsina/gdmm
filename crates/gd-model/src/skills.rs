@@ -1348,8 +1348,9 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
         });
     }
     // Cooldown-charge classification (after every tree is parsed): a skill
-    // with its own multi-charge pool, or one a cooldown-charge passive
-    // declares via `skillDependancy`, is a charge skill. The engine
+    // with its own multi-charge pool, with a charge grant on one of its
+    // tree modifiers (Reprisal on Aegis of Menhir), or one a cooldown-charge
+    // passive declares via `skillDependancy`, is a charge skill. The engine
     // normalizes such skills' per-use energy cost at profile load.
     let charges_idx = vocab.get("cooldownCharges");
     for tree in &mut trees {
@@ -1385,13 +1386,29 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
             .map(|s| {
                 s.level_stats.iter().any(|lv| {
                     lv.iter()
-                        .any(|&(i, v)| v > 1.0 && charges_idx.is_some_and(|idx| i == idx))
+                        .any(|&(i, v)| v > 0.0 && charges_idx.is_some_and(|idx| i == idx))
+                })
+            })
+            .collect();
+        // A tree modifier carrying its own charge grant (Reprisal's
+        // `cooldownCharges` on Aegis of Menhir) makes the skill a charge
+        // skill: every skill has 1 base charge and authored values add,
+        // so a skill with any own/modifier charge value stores > 1.
+        let modifier_carries: Vec<bool> = tree
+            .skills
+            .iter()
+            .map(|s| {
+                s.modifiers.iter().any(|m| {
+                    tree.skills
+                        .iter()
+                        .enumerate()
+                        .any(|(j, ms)| ms.path == *m && own_multi_charge[j])
                 })
             })
             .collect();
         for (i, s) in tree.skills.iter_mut().enumerate() {
             let declared = targets.iter().any(|list| list.iter().any(|t| t == &s.path));
-            s.is_charge_skill = own_multi_charge[i] || declared;
+            s.is_charge_skill = own_multi_charge[i] || declared || modifier_carries[i];
         }
     }
     trees
@@ -2608,5 +2625,44 @@ mod tests {
             "records/skills/playerclass05/devastation.dbr",
             ButtonClass::Rotation,
         );
+    }
+
+    /// P0-A: charge-skill classification on installed data. A skill is a
+    /// charge skill when it carries its own `cooldownCharges`, when a
+    /// charge-carrying skill declares it via `skillDependancy` (Ulzuin's
+    /// Chosen declares Grenado/Canister Bomb/Stun Jacks), or when one of
+    /// its tree modifiers carries a charge grant (Reprisal on Aegis of
+    /// Menhir).
+    #[test]
+    fn charge_skill_classification_covers_dependencies_and_modifiers_live_data() {
+        let home = std::env::var_os("HOME").expect("HOME set");
+        let game_dir = std::path::PathBuf::from(home).join(
+            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+        );
+        if !game_dir.join("database/database.arz").is_file() {
+            eprintln!("SKIP: Grim Dawn not found under CrossOver");
+            return;
+        }
+        let store = crate::store::load_model_store(&game_dir).expect("model store loads");
+        let mut vocab = StatVocab::new();
+        let trees = class_trees(&store, &mut vocab);
+        let is_charge = |path: &str| -> bool {
+            trees
+                .iter()
+                .flat_map(|t| &t.skills)
+                .find(|s| s.path == path)
+                .unwrap_or_else(|| panic!("{path} not in the class trees"))
+                .is_charge_skill
+        };
+        // Declared by Ulzuin's Chosen's skillDependancy.
+        assert!(is_charge("records/skills/playerclass02/grenado1.dbr"));
+        assert!(is_charge("records/skills/playerclass02/canisterbomb1.dbr"));
+        assert!(is_charge("records/skills/playerclass02/stunjacks1.dbr"));
+        // Aegis of Menhir: no own charges, no dependency — the charge grant
+        // lives on its tree modifier Reprisal (aegis3.dbr).
+        assert!(is_charge("records/skills/playerclass09/aegis1.dbr"));
+        // A non-charge main skill stays unclassified (Fire Strike's charge
+        // grant is its own skillChargeLevel mechanic, a different field).
+        assert!(!is_charge("records/skills/playerclass02/flamestrike1.dbr"));
     }
 }
