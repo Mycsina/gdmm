@@ -5,6 +5,78 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-14 — M23 P0-C: cache identity correctness (roll mode, imported rolls, data and semantics fingerprints in every eval-cache key)
+
+M23 P0-C (`tasks/m23.md` §4) audited the in-process evaluation caches for
+identity correctness. The previous audit's finding was confirmed: `roll_mode`
+and the imported slot rolls were not part of every relevant cache key or
+verification, so two evaluations of the *same structural build* under
+different roll identities could share a cached result. The fold cache, the
+score cache, and the ledger cache all had the gap. No evaluation numbers
+changed for a given identity: this is a cache-identity fix, so no fixture was
+repinned and no benchmark result moved.
+
+**Identity inputs and their placement** (all three caches now agree):
+
+| Input | Key component | Exact verification |
+|---|---|---|
+| build structure | full build hash (existing) | `BuildSig` (existing) |
+| target profile / cfg / main skill / set flag / combat | existing key fields | existing (base/combat exact) |
+| roll mode | new `roll` key field | exact `RollMode` equality |
+| actual imported rolls | new (mixed into `roll`) | exact per-slot stat map equality |
+| game-data fingerprint | new `semantics` key field | exact u64 equality |
+| evaluator semantic fingerprint | new (mixed into `semantics`) | same-binary constant |
+
+- New `crate::hashes::EVALUATOR_SEMANTIC_VERSION` string +
+  `evaluator_semantics_fingerprint()`: bump the string whenever an evaluator
+  rule change alters output for identical inputs; every cache key mixes it in,
+  so a bump invalidates all in-process entries instead of serving stale
+  results.
+- Game data identity uses the existing M1 provenance fingerprint:
+  `hash_str(0, &store.provenance.fingerprint())`, stored on
+  `Evaluator::data_fingerprint` and set at every real-data CLI site.
+- `Evaluator::imported_slot_rolls` is now `Arc`-shared so cache entries can
+  keep the exact roll map without copying; sessions replace it wholesale.
+
+**Why the old behavior was wrong.** The caches keyed and verified the build
+structure only. The evaluator's roll mode and imported rolls change the fold
+(`fold_gear`, `fold_slot_stats`) and the DPS pipeline's out-of-band reads
+(the weapon pool via `slot_flat_stats`, the jittered leech terms). A session
+that switches roll mode or imported rolls (the interactive G1 use case, and
+the existing `optimize --roll-mode imported` flow that attaches rolls per
+spec) could therefore be served a result computed under another identity.
+
+**Before/after** (synthetic jittered-affix build, caching enabled, one
+evaluator; identical structural build throughout):
+
+```
+fold cache   BEFORE: nominal 650 -> imported 650  (2 req, 1 hit; wrong)
+             AFTER:  nominal 650 -> imported 700  (3 req, 1 hit; recomputed)
+score cache  BEFORE: nominal 154.1 dps -> imported 154.1 dps (wrong)
+             AFTER:  nominal 154.1 dps -> imported 215.7 dps (recomputed)
+ledger cache BEFORE: nominal 308.2 dps -> imported 308.2 dps (wrong)
+             AFTER:  nominal 308.2 dps -> imported 349.3 dps (recomputed)
+```
+
+Every nominal -> imported -> nominal round trip now reproduces the first
+nominal result bit-identically, with the cache serving exactly the repeated
+identity (3 requests, 1 hit).
+
+**Regression tests** (all in `crates/gd-evaluator`):
+
+- `hashes::roll_identity_distinguishes_modes_and_imported_rolls`
+- `hashes::semantics_identity_is_stable_and_sensitive`
+- `cache::fold_cache_does_not_share_results_across_roll_identities`
+- `cache::score_cache_does_not_share_results_across_roll_identities`
+- `build::fold_cache_nominal_imported_nominal_reproduces_the_same_nominal_results`
+- `build::fold_cache_does_not_share_roll_dependent_results_between_imported_roll_sets`
+- `build::score_cache_does_not_share_weapon_pool_results_across_roll_identity`
+- `ledger::ledger_cache_nominal_imported_nominal_reproduces_the_same_ledger`
+
+Gate results: fmt clean; clippy workspace all-targets all-features at the
+pre-existing warning count (17); nextest fast suite 604 passed / 51 skipped;
+full suite 651 passed / 4 skipped.
+
 ## 2026-08-13 — M22: locked searches see the real tiers (lock init tier pick + name-constrained locked-slot mutations + per-gun dual-wield grants)
 
 The 2026-08-13 tier audit (`evidence/m22/tier-audit.md`) proved that locked

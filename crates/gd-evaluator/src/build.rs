@@ -181,7 +181,17 @@ pub struct Evaluator<'a> {
     /// ([`gd_model::build_spec::imported_slot_rolls`]). A slot present here
     /// folds its base/prefix/suffix sources from these merged values
     /// instead of the nominal per-source fold; empty outside Imported mode.
-    pub imported_slot_rolls: HashMap<gd_model::items::Slot, HashMap<u16, f32>>,
+    /// The map is shared by reference into every cache entry, so a session
+    /// must replace it wholesale (never mutate it in place) while the cache
+    /// is live.
+    pub imported_slot_rolls: Arc<HashMap<gd_model::items::Slot, HashMap<u16, f32>>>,
+    /// M1 game-data provenance fingerprint hash of the data this evaluator
+    /// was built over (0 = unknown/synthetic data; in-process caches are
+    /// per-evaluator, so a constant is sound). Real-data callers set
+    /// `crate::hashes::hash_str(0, &store.provenance.fingerprint())`. Mixed
+    /// into every cache key: an evaluation can never be served a result
+    /// computed over other data or under other evaluator semantics.
+    pub data_fingerprint: u64,
     /// Memoized SplitMix64 values of every model path (skills, items,
     /// affixes, addons, devotions): the M12 canonical hashes read these
     /// instead of re-hashing path strings per evaluation.
@@ -540,6 +550,20 @@ impl<'a> Evaluator<'a> {
             h = crate::hashes::combine(h, v.to_bits() as u64);
         }
         h
+    }
+
+    /// The evaluation identity of this evaluator's current state: the roll
+    /// mode, the actual imported rolls, and the game-data fingerprint.
+    /// Every cache key mixes it in and every cache hit verifies it exactly,
+    /// so a session that switches roll mode or imported rolls (or, in a
+    /// future persistent cache, faces other data) never serves stale
+    /// results.
+    pub fn eval_identity(&self) -> crate::cache::EvalIdentity {
+        crate::cache::EvalIdentity {
+            roll_mode: self.roll_mode,
+            imported_rolls: self.imported_slot_rolls.clone(),
+            data_fingerprint: self.data_fingerprint,
+        }
     }
 }
 
@@ -1694,23 +1718,28 @@ impl<'a> Evaluator<'a> {
             return self.score_target_inner(base, build, target, combat_stats, false, &mut scratch);
         }
         let (sig, build_hash) = self.build_sig_and_hash(build);
+        let identity = self.eval_identity();
         let key = crate::cache::ScoreKey {
             build: build_hash,
             combat: crate::hashes::hash_sparse(1, combat_stats),
             target: crate::hashes::hash_target(target),
             flag: false,
+            roll: identity.roll_key(),
+            semantics: identity.semantics_key(),
         };
-        let results = self.cache.score_get_or(&key, base, &sig, combat_stats, || {
-            let mut scratch = Vec::new();
-            Arc::new(vec![self.score_target_inner(
-                base,
-                build,
-                target,
-                combat_stats,
-                false,
-                &mut scratch,
-            )])
-        });
+        let results = self
+            .cache
+            .score_get_or(&key, &identity, base, &sig, combat_stats, || {
+                let mut scratch = Vec::new();
+                Arc::new(vec![self.score_target_inner(
+                    base,
+                    build,
+                    target,
+                    combat_stats,
+                    false,
+                    &mut scratch,
+                )])
+            });
         results[0].clone()
     }
 
@@ -1730,22 +1759,27 @@ impl<'a> Evaluator<'a> {
             return self.score_target_inner(base, build, target, combat_stats, true, skill_scratch);
         }
         let (sig, build_hash) = self.build_sig_and_hash(build);
+        let identity = self.eval_identity();
         let key = crate::cache::ScoreKey {
             build: build_hash,
             combat: crate::hashes::hash_sparse(1, combat_stats),
             target: crate::hashes::hash_target(target),
             flag: true,
+            roll: identity.roll_key(),
+            semantics: identity.semantics_key(),
         };
-        let results = self.cache.score_get_or(&key, base, &sig, combat_stats, || {
-            Arc::new(vec![self.score_target_inner(
-                base,
-                build,
-                target,
-                combat_stats,
-                true,
-                skill_scratch,
-            )])
-        });
+        let results = self
+            .cache
+            .score_get_or(&key, &identity, base, &sig, combat_stats, || {
+                Arc::new(vec![self.score_target_inner(
+                    base,
+                    build,
+                    target,
+                    combat_stats,
+                    true,
+                    skill_scratch,
+                )])
+            });
         results[0].clone()
     }
 
@@ -1769,22 +1803,34 @@ impl<'a> Evaluator<'a> {
                 .collect();
         }
         let (sig, build_hash) = self.build_sig_and_hash(build);
+        let identity = self.eval_identity();
         let key = crate::cache::ScoreKey {
             build: build_hash,
             combat: crate::hashes::hash_sparse(1, combat_stats),
             target: crate::hashes::hash_targets(targets),
             flag: true,
+            roll: identity.roll_key(),
+            semantics: identity.semantics_key(),
         };
-        let results = self.cache.score_get_or(&key, base, &sig, combat_stats, || {
-            Arc::new(
-                targets
-                    .iter()
-                    .map(|t| {
-                        self.score_target_inner(base, build, t, combat_stats, true, skill_scratch)
-                    })
-                    .collect(),
-            )
-        });
+        let results = self
+            .cache
+            .score_get_or(&key, &identity, base, &sig, combat_stats, || {
+                Arc::new(
+                    targets
+                        .iter()
+                        .map(|t| {
+                            self.score_target_inner(
+                                base,
+                                build,
+                                t,
+                                combat_stats,
+                                true,
+                                skill_scratch,
+                            )
+                        })
+                        .collect(),
+                )
+            });
         (*results).clone()
     }
 
@@ -1978,9 +2024,9 @@ impl<'a> Evaluator<'a> {
     /// result.
     ///
     /// Results are served from the M12 fold cache when the identical
-    /// (build, main skill, target list, character config) was evaluated
-    /// before; the canonical build signature is compared exactly before a
-    /// hit is served.
+    /// (build, main skill, target list, character config, evaluation
+    /// identity) was evaluated before; the canonical build signature and
+    /// the evaluation identity are compared exactly before a hit is served.
     pub fn evaluate_targets(
         &self,
         build: &Build,
@@ -1992,13 +2038,16 @@ impl<'a> Evaluator<'a> {
             return self.evaluate_targets_fold(build, main_skill, targets, cfg);
         }
         let (sig, build_hash) = self.build_sig_and_hash(build);
+        let identity = self.eval_identity();
         let key = crate::cache::FoldKey {
             build: build_hash,
             main_skill: self.main_skill_hash(main_skill),
             target: crate::hashes::hash_targets(targets),
             cfg: self.cfg_hash(cfg),
+            roll: identity.roll_key(),
+            semantics: identity.semantics_key(),
         };
-        let results = self.cache.fold_get_or(&key, &sig, || {
+        let results = self.cache.fold_get_or(&key, &identity, &sig, || {
             Arc::new(self.evaluate_targets_fold(build, main_skill, targets, cfg))
         });
         (*results).clone()
@@ -5058,6 +5107,7 @@ mod tests {
             sheet_refs: charsheet::SheetRefs::default(),
             roll_mode: gd_model::rolls::RollMode::Nominal,
             imported_slot_rolls: Default::default(),
+            data_fingerprint: 0,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -7467,6 +7517,7 @@ mod tests {
             sheet_refs: charsheet::SheetRefs::default(),
             roll_mode: gd_model::rolls::RollMode::Nominal,
             imported_slot_rolls: Default::default(),
+            data_fingerprint: 0,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -8279,5 +8330,190 @@ mod tests {
                 && term.application == LeechApplication::Ineligible
                 && term.health_per_second == 0.0
         }));
+    }
+
+    // --- P0-C cache identity (roll mode + imported rolls + semantics) ----
+
+    /// The P0-C fixture: one jittered affix on a magical ring, so every roll
+    /// mode folds a different `characterLife` value into the sheet.
+    fn roll_fixture<'a>(vocab: &'a StatVocab) -> (Evaluator<'a>, Build) {
+        let life = vocab.get("characterLife").expect("life interned");
+        let sets: &'a HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
+        let trees: &'a [ClassTree] = Box::leak(Box::new([tree0()]));
+        let mut ring = item("magic-ring", Slot::Ring1, Vec::new());
+        ring.classification = Classification::Magical;
+        let mut affix = item("pref", Slot::Ring1, Vec::new());
+        affix.stats = vec![(life, 400.0)];
+        affix.jitter = 25.0;
+        let mut items = empty_items();
+        items.items = vec![ring];
+        items.by_path.insert("magic-ring".to_string(), 0);
+        items.prefixes = vec![affix];
+        let items: &'a ItemDb = Box::leak(Box::new(items));
+        let ev = evaluator(trees, vocab, sets, items);
+        let mut build = Build::default();
+        build
+            .gear
+            .items
+            .insert(Slot::Ring1, "magic-ring".to_string());
+        build.gear.prefix.insert(Slot::Ring1, "pref".to_string());
+        (ev, build)
+    }
+
+    #[test]
+    fn fold_cache_nominal_imported_nominal_reproduces_the_same_nominal_results() {
+        let mut vocab = StatVocab::new();
+        vocab.intern("characterLife");
+        let (mut ev, build) = roll_fixture(&vocab);
+        let cfg = CharConfig::default();
+        let target = TargetProfile::default();
+        let life_of = |results: &[BuildResult]| results[0].sheet.life;
+
+        let nominal = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
+        assert_eq!(
+            nominal, 650.0,
+            "nominal folds the 400-life affix on the 250-life base"
+        );
+
+        // Actual: the same structural build under RollMode::Imported with
+        // reconstructed rolls. With caching enabled, this must recompute —
+        // never be served the nominal entry.
+        ev.roll_mode = gd_model::rolls::RollMode::Imported;
+        ev.imported_slot_rolls = Arc::new(HashMap::from([(
+            Slot::Ring1,
+            HashMap::from([(vocab.get("characterLife").unwrap(), 450.0)]),
+        )]));
+        let imported = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
+        assert_eq!(
+            imported, 700.0,
+            "the imported evaluation must fold the reconstructed 450-life roll"
+        );
+
+        // Nominal again: the second nominal result must be bit-identical to
+        // the first (and served from the cache, not recomputed).
+        ev.roll_mode = gd_model::rolls::RollMode::Nominal;
+        ev.imported_slot_rolls = Arc::new(HashMap::new());
+        let nominal_again = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
+        assert_eq!(
+            nominal_again, nominal,
+            "nominal -> imported -> nominal must reproduce the same nominal result"
+        );
+        let stats = ev.cache.stats();
+        assert_eq!(stats.fold_requests, 3);
+        assert_eq!(
+            stats.fold_hits, 1,
+            "the second nominal request must hit the first nominal entry"
+        );
+    }
+
+    #[test]
+    fn fold_cache_does_not_share_roll_dependent_results_between_imported_roll_sets() {
+        let mut vocab = StatVocab::new();
+        vocab.intern("characterLife");
+        let (mut ev, build) = roll_fixture(&vocab);
+        let cfg = CharConfig::default();
+        let target = TargetProfile::default();
+        let life = vocab.get("characterLife").unwrap();
+        let life_of = |results: &[BuildResult]| results[0].sheet.life;
+
+        // Two identical structural builds whose only difference is the
+        // actual imported rolls must not share roll-dependent results.
+        ev.roll_mode = gd_model::rolls::RollMode::Imported;
+        ev.imported_slot_rolls = Arc::new(HashMap::from([(
+            Slot::Ring1,
+            HashMap::from([(life, 350.0)]),
+        )]));
+        let low = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
+        assert_eq!(low, 600.0, "the 350-life roll folds exactly");
+        ev.imported_slot_rolls = Arc::new(HashMap::from([(
+            Slot::Ring1,
+            HashMap::from([(life, 460.0)]),
+        )]));
+        let high = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
+        assert_eq!(
+            high, 710.0,
+            "the 460-life roll folds exactly, not the cached 350-life result"
+        );
+        // The first roll set is still its own cache entry.
+        ev.imported_slot_rolls = Arc::new(HashMap::from([(
+            Slot::Ring1,
+            HashMap::from([(life, 350.0)]),
+        )]));
+        let low_again = life_of(&ev.evaluate_targets(&build, None, &[target], &cfg));
+        assert_eq!(
+            low_again, low,
+            "each imported roll set keeps its own result"
+        );
+        let stats = ev.cache.stats();
+        assert_eq!(stats.fold_requests, 3);
+        assert_eq!(stats.fold_hits, 1, "only the repeated roll set hits");
+    }
+
+    #[test]
+    fn score_cache_does_not_share_weapon_pool_results_across_roll_identity() {
+        let mut vocab = StatVocab::new();
+        let phys_min = vocab.intern("offensivePhysicalMin");
+        let phys_max = vocab.intern("offensivePhysicalMax");
+        let wpct = vocab.intern("weaponDamagePct");
+        let sets = HashMap::new();
+        let main_path = "skills/basic.dbr";
+        let mut main = skill_with(main_path, "Skill_WeaponPool_Default", Vec::new());
+        main.level_stats[0] = vec![(wpct, 100.0)];
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main],
+        }];
+        let mut items = empty_items();
+        let mut weapon = item("weapons/basic.dbr", Slot::MainHand, Vec::new());
+        weapon.stats = vec![(phys_min, 100.0), (phys_max, 100.0)];
+        weapon.jitter = 25.0;
+        items.items = vec![weapon];
+        items.by_path.insert("weapons/basic.dbr".to_string(), 0);
+        let mut ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.skills.points.insert(main_path.to_string(), 1);
+        build
+            .gear
+            .items
+            .insert(Slot::MainHand, "weapons/basic.dbr".to_string());
+        let target = TargetProfile::default();
+        // The caller folds the base once; the evaluator's roll identity then
+        // changes. The score cache must not serve the nominal result, because
+        // the DPS pipeline reads the weapon pool out of band (build.rs
+        // `slot_flat_stats`), outside the pre-folded base.
+        let mut base = vec![0.0; vocab.len()];
+        ev.fold_gear(&mut base, &build);
+        let nominal = ev.score_target(&base, &build, &target, &[]);
+        assert!(
+            nominal.dps > 0.0,
+            "the basic attack must deal weapon damage"
+        );
+
+        ev.roll_mode = gd_model::rolls::RollMode::Imported;
+        ev.imported_slot_rolls = Arc::new(HashMap::from([(
+            Slot::MainHand,
+            HashMap::from([(phys_min, 140.0), (phys_max, 140.0)]),
+        )]));
+        let imported = ev.score_target(&base, &build, &target, &[]);
+        assert_ne!(
+            imported.dps, nominal.dps,
+            "the imported weapon pool must recompute, not reuse the nominal score"
+        );
+
+        ev.roll_mode = gd_model::rolls::RollMode::Nominal;
+        ev.imported_slot_rolls = Arc::new(HashMap::new());
+        let nominal_again = ev.score_target(&base, &build, &target, &[]);
+        assert_eq!(
+            nominal_again.dps, nominal.dps,
+            "nominal -> imported -> nominal must reproduce the same nominal score"
+        );
+        let stats = ev.cache.stats();
+        assert_eq!(stats.score_requests, 3);
+        assert_eq!(
+            stats.score_hits, 1,
+            "the second nominal score must hit the first nominal entry"
+        );
     }
 }

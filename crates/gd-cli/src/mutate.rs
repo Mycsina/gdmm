@@ -1590,6 +1590,7 @@ pub fn build_context_with_vocab<'a>(
         sheet_refs: gd_model::charsheet::sheet_refs(vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
         imported_slot_rolls: Default::default(),
+        data_fingerprint: 0,
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
