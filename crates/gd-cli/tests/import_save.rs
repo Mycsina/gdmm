@@ -138,6 +138,64 @@ fn import_save_round_trips_the_fixture_into_a_buildable_spec_live_data() {
     std::fs::remove_file(&tmp).ok();
 }
 
+/// M21a: the current-format (inventory block v11, skills v8, play summary
+/// v12) level-100 Sorcerer save imports into the same spec shape as the
+/// v4-era fixture: gear with affixes, per-item seeds, reroll counters.
+#[test]
+fn import_save_parses_the_v11_fixture_live_data() {
+    let Some(_game) = game_dir() else {
+        eprintln!("SKIP: Grim Dawn not found under CrossOver");
+        return;
+    };
+    let stdout = run(&[
+        "import-save",
+        fixture("import/sorcerer_v11_fixture.gdc").to_str().unwrap(),
+    ]);
+    let spec = parse_spec_output(&stdout);
+
+    assert_eq!(spec["classes"], serde_json::json!([2, 5]));
+    assert_eq!(spec["source"]["level"], serde_json::json!(100));
+    let gear = spec["gear"].as_object().unwrap();
+    for slot in [
+        "Head",
+        "Amulet",
+        "Chest",
+        "Legs",
+        "Feet",
+        "Hands",
+        "Ring 1",
+        "Ring 2",
+        "Waist",
+        "Shoulders",
+        "Medal",
+        "Relic",
+        "Main Hand",
+        "Off Hand",
+    ] {
+        assert!(gear.contains_key(slot), "slot {slot} imported");
+    }
+    assert_eq!(
+        gear["Main Hand"]["item"],
+        serde_json::json!("records/items/upgraded/gearweapons/guns1h/d009_gun1h.dbr")
+    );
+    let rolls = spec["rolls"].as_object().unwrap();
+    assert!(rolls["Main Hand"]["item_seed"].as_u64().unwrap() > 0);
+    assert!(rolls["Medal"]["component_seed"].as_u64().unwrap() > 0);
+    // The v11 reroll counters ride along (the Sorcerer has rerolled one
+    // item).
+    let rerolled = rolls
+        .values()
+        .filter(|v| {
+            v["seed_rerolls"].as_u64().unwrap_or(0) > 0
+                || v["affix_rerolls"].as_u64().unwrap_or(0) > 0
+        })
+        .count();
+    assert!(
+        rerolled >= 1,
+        "at least one v11 item carries reroll counters"
+    );
+}
+
 #[test]
 fn imported_build_sheet_lies_within_the_roll_envelope_of_the_reference_live_data() {
     let Some(_game) = game_dir() else {
@@ -235,4 +293,81 @@ fn validate_accepts_an_imported_spec_with_roll_mode_live_data() {
     assert!(out.contains("== character sheet =="));
     assert!(out.contains("roll mode: imported"));
     std::fs::remove_file(&tmp).ok();
+}
+
+#[test]
+fn imported_build_reproduces_the_2026_08_13_capture_sheet_live_data() {
+    let Some(_game) = game_dir() else {
+        eprintln!("SKIP: Grim Dawn not found under CrossOver");
+        return;
+    };
+    // M22 full-build anchor (2026-08-13, character "BATE EM MIM", Ultimate):
+    // with the M20 seed reconstruction the imported build's sheet must lie
+    // within one display unit of the owner's captured character sheet
+    // (OCR-verified screenshots in /Volumes/Projects/gd/captures/).
+    let stdout = run(&[
+        "import-save",
+        fixture("import/sorcerer_v11_fixture.gdc").to_str().unwrap(),
+    ]);
+    let mut spec = parse_spec_output(&stdout);
+    spec["main_skill"] = serde_json::json!("records/skills/playerclass02/grenado1.dbr");
+    let tmp = std::env::temp_dir().join(format!("gdmm-m22-{}.json", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec(&spec).unwrap()).unwrap();
+    let out = run(&["build", tmp.to_str().unwrap(), "--roll-mode", "imported"]);
+
+    let mut stats = std::collections::HashMap::new();
+    for line in out.lines() {
+        let line = line.trim_start();
+        if let Some(rest) = line.strip_prefix("physique ") {
+            // "physique 905  cunning 515  spirit 1184"
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            stats.insert("physique".to_string(), parts[0].parse().unwrap());
+            stats.insert("cunning".to_string(), parts[2].parse().unwrap());
+            stats.insert("spirit".to_string(), parts[4].parse().unwrap());
+        }
+        if let Some(rest) = line.strip_prefix("life ") {
+            // "life 12120  energy 6118  regen 1454.4/s  energy_regen 113.4/s"
+            let parts: Vec<&str> = rest.split_whitespace().collect();
+            stats.insert("life".to_string(), parts[0].parse().unwrap());
+            stats.insert("energy".to_string(), parts[2].parse().unwrap());
+            stats.insert(
+                "regen".to_string(),
+                parts[4].trim_end_matches("/s").parse().unwrap(),
+            );
+        }
+        if let Some(rest) = line.strip_prefix("OA ") {
+            let mut parts = rest.split_whitespace();
+            stats.insert("oa".to_string(), parts.next().unwrap().parse().unwrap());
+            stats.insert("da".to_string(), parts.nth(1).unwrap().parse().unwrap());
+        }
+        if let Some(rest) = line.strip_prefix("armor ") {
+            stats.insert(
+                "armor".to_string(),
+                rest.split_whitespace().next().unwrap().parse().unwrap(),
+            );
+        }
+    }
+    // Captured 2026-08-13: physique 904, cunning 514, spirit 1184,
+    // life 12119, energy max 6118, regen 1454.44/s, OA 2909, DA 2455,
+    // armor 1779. The sheet rounds to the display unit; the model must
+    // reproduce each term within one unit (energy and armor exactly).
+    let close = |key: &str, captured: f64| {
+        let model: f64 = stats[key];
+        assert!(
+            (model - captured).abs() <= 1.01,
+            "{key}: model {model} vs captured {captured}"
+        );
+    };
+    close("physique", 904.0);
+    close("cunning", 514.0);
+    close("spirit", 1184.0);
+    close("life", 12119.0);
+    close("oa", 2909.0);
+    close("da", 2455.0);
+    close("regen", 1454.44);
+    assert_eq!(
+        stats["energy"], 6118.0,
+        "energy matches the capture exactly"
+    );
+    assert_eq!(stats["armor"], 1779.0, "armor matches the capture exactly");
 }

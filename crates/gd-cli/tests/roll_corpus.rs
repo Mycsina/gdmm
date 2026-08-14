@@ -126,10 +126,11 @@ fn roll_corpus_scans_the_bottle_saves_when_no_paths_are_given_live_data() {
         return;
     };
     let stdout = run(&["roll-corpus"]);
-    // The bottle holds at least one v4 save that parses; the v11 saves are
-    // reported as rejected, never silently dropped.
+    // Every bottle save parses since M21a (both the v4- and the v11-layout
+    // inventories); each is either imported (jittered stats reported) or
+    // loudly rejected, never silently dropped.
     assert!(
-        stdout.contains("inventory block version 11") || stdout.contains("jittered stats over"),
+        stdout.contains("jittered stats over"),
         "bottle saves are either imported or loudly rejected"
     );
     let total_line = stdout

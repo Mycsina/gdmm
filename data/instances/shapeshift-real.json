@@ -1,0 +1,94 @@
+{
+ "schema": "gdmm-instance-v1",
+ "name": "shapeshift-real",
+ "title": "Berserker shapeshift claw attacker \u2014 honest celestial target",
+ "classes": [
+  "Berserker",
+  "Soldier"
+ ],
+ "main_skill": "records/skills/playerclass10/werewolf1_skill01_claws.dbr",
+ "definition_hash": "b2db1546cf7ef80c7a2a502e5b9911b16793ddf0c099a114d2ab94093a42cf7d",
+ "initialization": {
+  "kind": "archetype-fixture",
+  "fixture": "fixtures/archetypes/shapeshift.json"
+ },
+ "target": {
+  "difficulty": "ultimate",
+  "enemy_da": 3000.0,
+  "enemy_armor": 4000.0,
+  "enemy_absorption": 100.0,
+  "enemy_freeze_eligible": false,
+  "enemy_resists": [
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0
+  ],
+  "scenarios": [
+   "celestial"
+  ]
+ },
+ "search": {
+  "objective": "dps",
+  "preset": "celestial-killer",
+  "search_mode": "alns",
+  "archive_epsilons": {
+   "dps": 500.0,
+   "survival": 3.0,
+   "clear": 0.05
+  },
+  "hypervolume": {
+   "dimensions": [
+    "dps",
+    "survival",
+    "clear"
+   ],
+   "reference": {
+    "dps": 0.0,
+    "survival": 0.0,
+    "clear": 0.0
+   }
+  }
+ },
+ "confidence": {
+  "schema": "gdmm-confidence-manifest-v1",
+  "mechanics": [
+   {
+    "mechanic": "shapeshift-form",
+    "level": "evaluator-only",
+    "evidence": []
+   },
+   {
+    "mechanic": "granted-attack",
+    "level": "evaluator-only",
+    "evidence": []
+   },
+   {
+    "mechanic": "claw-attack-damage",
+    "level": "capture-calibrated",
+    "evidence": [
+     {
+      "kind": "unit-test",
+      "reference": "fixtures/archetypes/shapeshift.json locked row (claw attack row)"
+     }
+    ]
+   },
+   {
+    "mechanic": "conversion",
+    "level": "capture-calibrated",
+    "evidence": []
+   },
+   {
+    "mechanic": "survival-scenario-magnitudes",
+    "level": "evaluator-only",
+    "evidence": []
+   }
+  ]
+ }
+}

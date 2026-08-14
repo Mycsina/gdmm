@@ -1,0 +1,89 @@
+{
+ "schema": "gdmm-instance-v1",
+ "name": "pet-real",
+ "title": "Briarthorn pet build (6/5) \u2014 honest celestial target",
+ "classes": [
+  "Shaman",
+  "Arcanist"
+ ],
+ "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
+ "definition_hash": "0e270b3241a0026b64b0c2e2d2d8b41a31140f0c6bdd18ad9c97d0f6e9ddb12d",
+ "initialization": {
+  "kind": "archetype-fixture",
+  "fixture": "fixtures/archetypes/pet.json"
+ },
+ "target": {
+  "difficulty": "ultimate",
+  "enemy_da": 3000.0,
+  "enemy_armor": 4000.0,
+  "enemy_absorption": 100.0,
+  "enemy_freeze_eligible": false,
+  "enemy_resists": [
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0,
+   60.0
+  ],
+  "scenarios": [
+   "celestial"
+  ]
+ },
+ "search": {
+  "objective": "dps",
+  "preset": "celestial-killer",
+  "search_mode": "alns",
+  "archive_epsilons": {
+   "dps": 500.0,
+   "survival": 3.0,
+   "clear": 0.05
+  },
+  "hypervolume": {
+   "dimensions": [
+    "dps",
+    "survival",
+    "clear"
+   ],
+   "reference": {
+    "dps": 0.0,
+    "survival": 0.0,
+    "clear": 0.0
+   }
+  }
+ },
+ "confidence": {
+  "schema": "gdmm-confidence-manifest-v1",
+  "mechanics": [
+   {
+    "mechanic": "pet-stats",
+    "level": "evaluator-only",
+    "evidence": [
+     {
+      "kind": "unit-test",
+      "reference": "fixtures/archetypes/pet.json locked row (player/pet separation row)"
+     }
+    ]
+   },
+   {
+    "mechanic": "pet-scaling",
+    "level": "evaluator-only",
+    "evidence": []
+   },
+   {
+    "mechanic": "player-pet-separation",
+    "level": "evaluator-only",
+    "evidence": []
+   },
+   {
+    "mechanic": "survival-scenario-magnitudes",
+    "level": "evaluator-only",
+    "evidence": []
+   }
+  ]
+ }
+}

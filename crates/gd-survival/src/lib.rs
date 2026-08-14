@@ -11,9 +11,9 @@
 //! # Outcome metrics
 //!
 //! Per scenario the model produces: time to death without healing, time to
-//! death with sustain (life regen + life leech at rotation-derived rates —
-//! leech is `life_leech_pct/100 ×` the M16 rotation DPS against the
-//! scenario's outgoing target), the mitigated burst-window percentile
+//! death with sustain (life regen + the evaluator's target-specific,
+//! source-aware ADCTH result at rotation-derived rates), the mitigated
+//! burst-window percentile
 //! damage, burst survival with and without circuit-breaker coverage, and CC
 //! exposure (seconds CC-vulnerable per second after the player's CC
 //! resistance).
@@ -22,11 +22,13 @@
 //!
 //! Like the M16 rotation scheduler, the survival model is a deterministic
 //! event simulation, never Monte Carlo: incoming damage is the expected
-//! process (the OA/DA roll, dodge, and block enter as expected values per
-//! hit), the health trajectory is piecewise linear between circuit-breaker
-//! events, and the burst percentile is a compound-Poisson normal
-//! approximation (`λTμ + Φ⁻¹(p)·√(λT·E[X²])` over the window, with the
-//! mixture's second moment).
+//! process (the OA/DA roll and dodge enter as expected values per hit; shield
+//! block uses its landed-hit renewal rate), the health trajectory is
+//! piecewise linear between circuit-breaker events, and the burst percentile
+//! is a compound-Poisson normal approximation
+//! (`λTμ + Φ⁻¹(p)·√(λT·E[X²])` over the window, with the mixture's second
+//! moment). The second moment squares expected post-block damage, so
+//! Bernoulli block variance remains approximate.
 //!
 //! # Circuit breakers
 //!
@@ -393,8 +395,9 @@ impl Scenario {
 
 /// The player's folded defense model (M17 §3).
 ///
-/// `block`/`block_chance` come from the equipped shield (`defensiveBlock` /
-/// `defensiveBlockChance`, per-slot items). Fumble is not modeled on the
+/// `block`/`block_chance`/`block_recovery_seconds` come from the equipped
+/// shield (`defensiveBlock` / `defensiveBlockChance` / `blockRecoveryTime`,
+/// per-slot items). Fumble is not modeled on the
 /// player side: the installed data carries no player-side fumble stat (M1
 /// coverage: `offensiveFumble*` are attacker stats), so attacker fumble is a
 /// documented approximation of the M1 coverage reference. Dodge is modeled
@@ -411,7 +414,8 @@ pub struct PlayerDefense {
     /// Current resist caps.
     pub max_resists: [f32; N_TYPES],
     pub life_regen: f32,
-    /// Percent of damage dealt restored as health.
+    /// Authored global ADCTH percent for reporting only. Scenario healing is
+    /// supplied by the evaluator's target-specific `SustainInput`.
     pub life_leech_pct: f32,
     /// Flat damage absorbed per incoming hit.
     pub damage_absorbed: f32,
@@ -429,6 +433,10 @@ pub struct PlayerDefense {
     pub block: f32,
     /// Shield block chance percent.
     pub block_chance: f32,
+    /// Authored recovery time of the equipped shield, in seconds.
+    pub block_recovery_seconds: f32,
+    /// Total reduction to shield recovery time, in percent.
+    pub block_recovery_reduction_pct: f32,
 }
 
 impl PlayerDefense {
@@ -450,7 +458,27 @@ impl PlayerDefense {
             cc_resist_max: sheet.cc_resist_max,
             block: sheet.block,
             block_chance: sheet.block_chance,
+            block_recovery_seconds: sheet.block_recovery_seconds,
+            block_recovery_reduction_pct: sheet.block_recovery_reduction_pct,
         }
+    }
+
+    /// Shield recovery after the additive character reduction. Installed
+    /// data and its localized tooltip identify `blockRecoveryTime` as seconds
+    /// and `characterDefensiveBlockRecoveryReduction` as a percentage.
+    pub fn effective_block_recovery_seconds(&self) -> f32 {
+        self.block_recovery_seconds.max(0.0)
+            * (1.0 - self.block_recovery_reduction_pct.clamp(0.0, 100.0) / 100.0)
+    }
+
+    /// Per-landed-hit block probability for the deterministic renewal model.
+    fn effective_block_probability(&self, landed_hits_per_sec: f32) -> f32 {
+        if self.block <= 0.0 || self.block_chance <= 0.0 {
+            return 0.0;
+        }
+        let p = (self.block_chance / 100.0).clamp(0.0, 1.0);
+        let recovery = self.effective_block_recovery_seconds();
+        p / (1.0 + p * landed_hits_per_sec.max(0.0) * recovery)
     }
 
     /// The per-type effective resist multiplier (0..1): the resist is capped
@@ -481,6 +509,8 @@ pub struct CbPayload {
     /// CC resistance while active.
     pub cc_resist: f32,
     pub cc_resist_max: f32,
+    /// Shield recovery reduction percent while active.
+    pub block_recovery_reduction_pct: f32,
 }
 
 /// Attacker CC delivered by on-hit defensive procs.
@@ -536,13 +566,13 @@ pub struct CircuitBreaker {
     pub schedule: Vec<(f64, f64)>,
 }
 
-/// Sustained healing inputs (M16-derived): sheet life regen plus life leech
-/// at the rotation's per-scenario DPS.
+/// Sustained healing inputs: sheet life regen plus the evaluator's
+/// target-specific source-aware ADCTH result.
 #[derive(Debug, Clone, Copy)]
 pub struct SustainInput {
     pub life_regen: f32,
-    /// Leech percent of damage dealt × the rotation's DPS against the
-    /// scenario's outgoing target.
+    /// Health returned per second after source eligibility and target
+    /// mitigation.
     pub leech_per_sec: f32,
 }
 
@@ -580,7 +610,7 @@ pub struct ScenarioOutcome {
     /// Effective sustain per second at the base state: regen + leech ×
     /// (1 − CC fraction).
     pub sustain_per_sec: f32,
-    /// Leech healing per second at the rotation's scenario DPS.
+    /// Source-aware leech healing per second against this scenario target.
     pub leech_per_sec: f32,
     /// Fraction of time the player is CC-vulnerable (0..1).
     pub cc_fraction: f32,
@@ -803,9 +833,11 @@ fn inv_normal(p: f64) -> f64 {
 ///
 /// Deterministic expectations: the OA/DA roll enters as the expected hit
 /// chance and the expected crit multiplier per landed hit (`crit_mult /
-/// pth`), dodge/deflect as an avoidance fraction, block as its expected
-/// reduction per hit, and armor as the per-hit factor of the physical
-/// portion (nonlinear in hit size, so evaluated per mixture bin).
+/// pth`), dodge/deflect as an avoidance fraction, block as its cooldown-
+/// adjusted expected reduction per hit, and armor as the per-hit factor of
+/// the physical portion (nonlinear in hit size, so evaluated per mixture
+/// bin). The burst second moment remains approximate: it squares the
+/// expected post-block damage rather than modeling the Bernoulli block event.
 #[allow(clippy::too_many_arguments)]
 fn incoming_process(
     scenario: &Scenario,
@@ -829,6 +861,7 @@ fn incoming_process(
     let avoid = (d.dodge_pct + scenario.projectile_share * d.deflect_pct).clamp(0.0, 100.0) / 100.0;
     let rate = scenario.attack_rate.max(0.0) * (1.0 - attacker_cc.clamp(0.0, 1.0));
     let landed = rate * hit_chance * (1.0 - avoid);
+    let block_probability = d.effective_block_probability(landed) as f64;
 
     let mut mean = 0.0f64;
     let mut second = 0.0f64;
@@ -837,15 +870,16 @@ fn incoming_process(
         for t in 0..N_TYPES {
             let h = scenario.dps_by_type[t] / scenario.attack_rate.max(1e-9) * mult;
             let phys = t == damage::PHYS as usize;
+            let post_resist = h * d.resist_mult(t);
             let factor = if phys {
-                damage::armor_factor(d.armor, d.absorption / 100.0, h) as f64
+                damage::armor_factor_post_resist(d.armor, d.absorption / 100.0, post_resist) as f64
             } else {
                 1.0
             };
-            raw += h as f64 * d.resist_mult(t) as f64 * factor;
+            raw += post_resist as f64 * factor;
         }
         // Block (expected value per hit), then % absorb, then flat absorb.
-        let blocked = (d.block_chance as f64 / 100.0).clamp(0.0, 1.0) * (d.block as f64).min(raw);
+        let blocked = block_probability * (d.block.max(0.0) as f64).min(raw);
         let after = ((raw - blocked)
             * (1.0 - (d.damage_absorbed_pct / 100.0).clamp(0.0, 1.0) as f64)
             - d.damage_absorbed as f64)
@@ -1184,6 +1218,7 @@ fn apply_payload(d: &mut PlayerDefense, p: &CbPayload) {
     }
     d.cc_resist += p.cc_resist;
     d.cc_resist_max += p.cc_resist_max;
+    d.block_recovery_reduction_pct += p.block_recovery_reduction_pct;
 }
 
 /// Remove every active-buff breaker's payload from the sheet-derived defense
@@ -1203,6 +1238,7 @@ pub fn subtract_active_buff_leaks(breakers: &[CircuitBreaker], defense: &mut Pla
             deflect_pct: -cb.payload.deflect_pct,
             cc_resist: -cb.payload.cc_resist,
             cc_resist_max: -cb.payload.cc_resist_max,
+            block_recovery_reduction_pct: -cb.payload.block_recovery_reduction_pct,
             resists: [0.0; N_TYPES],
             max_resists: [0.0; N_TYPES],
         };
@@ -1468,6 +1504,7 @@ fn payload_has_defense(p: &CbPayload) -> bool {
         || p.dodge_pct != 0.0
         || p.deflect_pct != 0.0
         || p.cc_resist != 0.0
+        || p.block_recovery_reduction_pct != 0.0
         || p.resists.iter().any(|&v| v != 0.0)
         || p.max_resists.iter().any(|&v| v != 0.0)
 }
@@ -1486,6 +1523,7 @@ struct CbRefs {
     deflect: u16,
     cc_resist: u16,
     cc_resist_max: u16,
+    block_recovery_reduction_pct: u16,
     all_res: u16,
     all_max: u16,
     elemental: u16,
@@ -1520,6 +1558,7 @@ fn cb_refs(vocab: &gd_model::vocab::StatVocab) -> CbRefs {
         deflect: g("characterDeflectProjectile"),
         cc_resist: g("defensiveCrowdControl"),
         cc_resist_max: g("defensiveCrowdControlMaxResist"),
+        block_recovery_reduction_pct: g("characterDefensiveBlockRecoveryReduction"),
         all_res: g("defensiveAllResistance"),
         all_max: g("defensiveAllMaxResist"),
         elemental: g("defensiveElementalResistance"),
@@ -1575,6 +1614,7 @@ fn cb_payload(refs: &CbRefs, stats: &[SparseStat]) -> CbPayload {
         deflect_pct: stat_sum_idx(stats, refs.deflect),
         cc_resist: stat_sum_idx(stats, refs.cc_resist),
         cc_resist_max: stat_sum_idx(stats, refs.cc_resist_max),
+        block_recovery_reduction_pct: stat_sum_idx(stats, refs.block_recovery_reduction_pct),
         ..CbPayload::default()
     };
     for t in 0..N_TYPES {
@@ -1846,19 +1886,20 @@ pub fn evaluate_survival(
         .filter_map(|s| Scenario::preset(s.name))
         .collect();
 
-    // Per-scenario outgoing DPS (the leech source) and the rotation
-    // report for the active-buff window schedules.
-    let (per_scenario_dps, rotation_report): (Vec<f32>, Option<RotationReport>) = match rotation {
+    // Per-scenario evaluator-produced healing and the rotation report for
+    // active-buff window schedules. No survival path reconstructs leech from
+    // aggregate DPS.
+    let (per_scenario_leech, rotation_report): (Vec<f32>, Option<RotationReport>) = match rotation {
         Some(rot) => {
             let targets: Vec<TargetProfile> = scenarios.iter().map(|s| s.outgoing).collect();
             let results = evaluate_rotation_targets(ev, build, main_skill, &targets, char_cfg, rot);
             let report = results.first().and_then(|r| r.rotation.clone());
-            let dps = results.iter().map(|r| r.dps).collect();
-            (dps, report)
+            let leech = results.iter().map(|r| r.leech.health_per_second).collect();
+            (leech, report)
         }
         None => {
             let skill = main_skill.and_then(|p| ev.find_skill(p));
-            let dps = scenarios
+            let leech = scenarios
                 .iter()
                 .map(|s| {
                     skill
@@ -1874,12 +1915,13 @@ pub fn evaluate_survival(
                                     include_set_bonuses: true,
                                 },
                             )
-                            .dps
+                            .leech
+                            .health_per_second
                         })
                         .unwrap_or(0.0)
                 })
                 .collect();
-            (dps, None)
+            (leech, None)
         }
     };
 
@@ -1897,10 +1939,9 @@ pub fn evaluate_survival(
 
     let mut outcomes = Vec::with_capacity(scenarios.len());
     for (i, scenario) in scenarios.iter().enumerate() {
-        let leech_per_sec = defense.life_leech_pct / 100.0 * per_scenario_dps[i];
         let sustain = SustainInput {
             life_regen: defense.life_regen,
-            leech_per_sec,
+            leech_per_sec: per_scenario_leech[i],
         };
         outcomes.push(evaluate_scenario(
             scenario,
@@ -1969,6 +2010,8 @@ mod tests {
             cc_resist_max: 0.0,
             block: 0.0,
             block_chance: 0.0,
+            block_recovery_seconds: 0.0,
+            block_recovery_reduction_pct: 0.0,
         }
     }
 
@@ -2239,6 +2282,34 @@ mod tests {
         );
     }
 
+    #[test]
+    fn active_buff_block_recovery_reduction_is_removed_and_reapplied() {
+        let mut defense = base_defense();
+        defense.block = 2_000.0;
+        defense.block_chance = 50.0;
+        defense.block_recovery_seconds = 1.0;
+        defense.block_recovery_reduction_pct = 130.0;
+        let cb = CircuitBreaker {
+            path: "fixtures/overguard.dbr".to_string(),
+            trigger: CbTrigger::ActiveBuff,
+            window_seconds: 5.0,
+            cooldown_seconds: 20.0,
+            payload: CbPayload {
+                block_recovery_reduction_pct: 50.0,
+                ..CbPayload::default()
+            },
+            attacker_cc: AttackerCc::default(),
+            schedule: Vec::new(),
+        };
+
+        subtract_active_buff_leaks(std::slice::from_ref(&cb), &mut defense);
+        assert_eq!(defense.block_recovery_reduction_pct, 80.0);
+        assert!((defense.effective_block_recovery_seconds() - 0.2).abs() < 1e-6);
+        apply_payload(&mut defense, &cb.payload);
+        assert_eq!(defense.block_recovery_reduction_pct, 130.0);
+        assert_eq!(defense.effective_block_recovery_seconds(), 0.0);
+    }
+
     /// On-hit breakers follow the §8.1 renewal rate on the scenario's
     /// landed-hit stream: `pλ/(1 + pλc)`.
     #[test]
@@ -2330,6 +2401,85 @@ mod tests {
         blocking.block_chance = 100.0;
         let (_, _, _, incoming, _) = incoming_process(&scenario, &blocking, 0.0);
         assert!((incoming - 0.9 * (5_000.0 - 2_000.0) * crit_cond).abs() < 1.0);
+    }
+
+    #[test]
+    fn block_recovery_uses_the_landed_hit_renewal_rate() {
+        let scenario = burst_scenario();
+        let mut defense = base_defense();
+        defense.block = 2_000.0;
+        defense.block_chance = 50.0;
+        defense.block_recovery_seconds = 1.0;
+
+        let (landed, mean, second, incoming, _) = incoming_process(&scenario, &defense, 0.0);
+        let p = 0.5;
+        let expected_probability = p / (1.0 + p * landed);
+        let expected_rate = p * landed / (1.0 + p * landed);
+        let crit_cond = damage::crit_mult(1_000.0, 1_000.0, 0.0) / 0.9;
+        let expected_mean = (5_000.0 - expected_probability * 2_000.0) * crit_cond;
+
+        assert!((defense.effective_block_probability(landed) - expected_probability).abs() < 1e-6);
+        assert!((expected_probability * landed - expected_rate).abs() < 1e-6);
+        assert!((mean - expected_mean).abs() < 1e-3, "mean {mean}");
+        assert!((incoming - landed * expected_mean).abs() < 1e-3);
+        assert!(
+            (second - mean * mean).abs() < mean * mean * 1e-6,
+            "the burst second moment deliberately squares expected post-block damage"
+        );
+
+        defense.block_recovery_reduction_pct = 50.0;
+        let reduced_probability = p / (1.0 + p * landed * 0.5);
+        assert!((defense.effective_block_probability(landed) - reduced_probability).abs() < 1e-6);
+        defense.block_recovery_reduction_pct = 150.0;
+        assert_eq!(defense.effective_block_recovery_seconds(), 0.0);
+        assert_eq!(defense.effective_block_probability(landed), p);
+        defense.block_recovery_reduction_pct = -50.0;
+        assert_eq!(defense.effective_block_recovery_seconds(), 1.0);
+    }
+
+    #[test]
+    fn block_needs_amount_and_chance_and_zero_recovery_preserves_the_old_mean() {
+        let scenario = burst_scenario();
+        let (_, _, _, base_incoming, _) = incoming_process(&scenario, &base_defense(), 0.0);
+
+        let mut no_amount = base_defense();
+        no_amount.block_chance = 100.0;
+        no_amount.block_recovery_seconds = 1.0;
+        let (_, _, _, no_amount_incoming, _) = incoming_process(&scenario, &no_amount, 0.0);
+        assert_eq!(no_amount_incoming, base_incoming);
+
+        let mut no_chance = base_defense();
+        no_chance.block = 2_000.0;
+        no_chance.block_recovery_seconds = 1.0;
+        let (_, _, _, no_chance_incoming, _) = incoming_process(&scenario, &no_chance, 0.0);
+        assert_eq!(no_chance_incoming, base_incoming);
+
+        let mut immediate = base_defense();
+        immediate.block = 2_000.0;
+        immediate.block_chance = 100.0;
+        let (_, _, _, immediate_incoming, _) = incoming_process(&scenario, &immediate, 0.0);
+        let crit_cond = damage::crit_mult(1_000.0, 1_000.0, 0.0) / 0.9;
+        assert!((immediate_incoming - 0.9 * 3_000.0 * crit_cond).abs() < 1.0);
+    }
+
+    #[test]
+    fn incoming_physical_armor_uses_the_post_resistance_hit() {
+        let mut scenario = burst_scenario();
+        scenario.dps_by_type[damage::PHYS as usize] = 1_000.0;
+        let mut defense = base_defense();
+        defense.resists[damage::PHYS as usize] = 50.0;
+        defense.armor = 400.0;
+        defense.absorption = 100.0;
+        let crit_cond = damage::crit_mult(1_000.0, 1_000.0, 0.0) / 0.9;
+
+        let (landed, mean, _, incoming, _) = incoming_process(&scenario, &defense, 0.0);
+
+        assert!((landed - 0.9).abs() < 1e-6);
+        assert!((mean - 100.0 * crit_cond).abs() < 1e-3, "mean {mean}");
+        assert!(
+            (incoming - landed * 100.0 * crit_cond).abs() < 1e-3,
+            "incoming {incoming}"
+        );
     }
 
     /// The normal-approximation z-values used by the burst percentiles.
@@ -2427,17 +2577,18 @@ mod tests {
         assert!((scores.aggregate - 152.5).abs() < 1e-4);
     }
 
-    /// Leech at the rotation-derived DPS scales the sustain linearly.
+    /// The survival model consumes the evaluator's source-aware healing rate
+    /// directly; it never reconstructs healing from aggregate DPS.
     #[test]
-    fn leech_sustain_scales_with_the_rotation_dps() {
+    fn source_aware_leech_input_extends_survival() {
         let scenario = burst_scenario();
-        let mut defense = base_defense();
-        defense.life_leech_pct = 10.0;
-        // A 2,000-DPS rotation at 10% leech = 200/s sustain; the scenario
-        // has no CC, so the sustain is exactly regen + leech.
+        let defense = base_defense();
+        // The evaluator has already classified sources and computed 200/s
+        // target-specific healing. This scenario has no CC, so sustain is
+        // exactly regen + the supplied leech rate.
         let sustain = SustainInput {
             life_regen: 0.0,
-            leech_per_sec: defense.life_leech_pct / 100.0 * 2_000.0,
+            leech_per_sec: 200.0,
         };
         let outcome = evaluate_scenario(&scenario, &defense, sustain, Vec::new());
         assert!((outcome.leech_per_sec - 200.0).abs() < 1e-4);

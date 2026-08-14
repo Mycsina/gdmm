@@ -69,6 +69,15 @@ pub struct Skill {
     /// animation. Zero for instant-cast skills and when no animation data is
     /// available.
     pub cast_time_seconds: f32,
+    /// The default spell-cast animation duration in seconds, for skills with
+    /// a named special animation. The engine's cast-rate math (verified:
+    /// `Player::CalculateSkillDps` computes
+    /// `GetSpellCastSpeed x anim_fps/anim_frames` from the DEFAULT cast
+    /// animation) drives the cooldown-charge cycle interval, so the
+    /// charge-cycle `a` term uses this instead of the special-animation
+    /// duration. Zero when the skill charges up (`skillChargeTime`) or is
+    /// instant-cast.
+    pub cast_time_default: f32,
     /// For pet-spawn skills of pet-scaling pets (`Pet` monster records): the
     /// pet's attack and innate growth skills, level-indexed like any other
     /// skill. Player-scaling pets (`PetPlayerScaling`, e.g. Thermite Mines)
@@ -105,6 +114,14 @@ pub struct Skill {
     /// nonzero values (absorption, protection, max resists, life/regen,
     /// block recovery).
     pub has_defensive_fields: bool,
+    /// Whether the skill is a cooldown-charge skill (Grenado, Canister
+    /// Bomb, Stun Jacks): its own `cooldownCharges` exceeds one, or a
+    /// cooldown-charge passive declares it via `skillDependancy` (Ulzuin's
+    /// Chosen). Set by `class_trees` once every parsed tree skill is known.
+    /// The engine normalizes such skills' per-use energy cost to
+    /// base cost / base cooldown at profile load (the 40 = 100 / 2.5
+    /// identity of the owner's Grenado tooltip).
+    pub is_charge_skill: bool,
 }
 
 /// The button-burden class of a skill: how the player interacts with it.
@@ -545,6 +562,22 @@ fn float_of(rec: &Record, name: &str) -> f32 {
         .unwrap_or(0.0)
 }
 
+/// True when the record carries flat offensive stats: a field named
+/// `offensive*Min/Max` or `retaliation*Min/Max` with a non-zero value.
+/// Displayable passives with flats are the pet's innate attack; displayable
+/// passives without them are the pet's innate growth (percent) passive.
+fn record_has_offensive_flats(rec: &Record) -> bool {
+    rec.fields.iter().any(|f| {
+        (f.name.starts_with("offensive") || f.name.starts_with("retaliation"))
+            && (f.name.ends_with("Min") || f.name.ends_with("Max"))
+            && f.values.iter().any(|v| match v {
+                FieldValue::Float(x) => *x != 0.0,
+                FieldValue::UInt(u) => *u != 0,
+                FieldValue::Str(_) => false,
+            })
+    })
+}
+
 fn string_values<'a>(rec: &'a Record, name: &'a str) -> Vec<&'a str> {
     rec.fields
         .iter()
@@ -759,6 +792,11 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
     // the skill charges (Cadence/Savagery/Righteous Fervor), otherwise the
     // named cast animation's duration, otherwise the default spell-cast
     // animation. Instant-cast skills have no cast time.
+    let default_anim_duration = store
+        .anim_durations
+        .get(crate::animations::DEFAULT_CAST_ANIM)
+        .copied()
+        .unwrap_or(0.0);
     let cast_time_seconds = if metadata("instantCast") != 0.0 {
         0.0
     } else if metadata("skillChargeTime") > 0.0 {
@@ -774,6 +812,11 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
                     .copied()
             })
             .unwrap_or(0.0)
+    };
+    let cast_time_default = if metadata("instantCast") != 0.0 || metadata("skillChargeTime") > 0.0 {
+        0.0
+    } else {
+        default_anim_duration
     };
     let tier = metadata("skillTier") as u8;
     let mastery_req = metadata("skillMasteryLevelRequired") as u8;
@@ -905,6 +948,7 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
             .iter()
             .any(|c| c == &"SkillBuff_DebufFreeze"),
         cast_time_seconds,
+        cast_time_default,
         charge_level: metadata("skillChargeLevel") as u8,
         pet_spawn: pet_spawn_chain(rec, store, vocab),
         granted_attack: string_values(implementation, "grantedSkills")
@@ -923,6 +967,7 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
         targeting_mode_point: btn.targeting_mode_point,
         has_debuff_fields: btn.has_debuff_fields,
         has_defensive_fields: btn.has_defensive_fields,
+        is_charge_skill: false,
     }
 }
 
@@ -1001,15 +1046,30 @@ fn clear_metadata(chain: &[&Record]) -> ClearMeta {
     }
 }
 
-/// For `Skill_SpawnPet`: resolve the pet-scaling pet's attack chain from the
-/// per-level `spawnObjects` monster records (level 1's record is the
-/// canonical chain): the monster's weapon-pool `Skill_AttackWeapon` is the
-/// pet's basic attack and its `Skill_Passive` with `isPetDisplayable` is the
-/// innate growth passive, both level-indexed by pet level. Player-scaling
-/// pets (`PetPlayerScaling`, e.g. Thermite Mines) scale with the player's
-/// own stats and resolve to `None` here.
+/// For `Skill_SpawnPet` and `Skill_TargetedSpawnPet`: resolve the pet-scaling
+/// pet's attack chain from the per-level `spawnObjects` monster records
+/// (level 1's record is the canonical chain). The pet's basic attack is its
+/// innate attack: the `Skill_Passive` with `isPetDisplayable` that carries
+/// the flat offensive stats (`offensive*Min/Max`, `retaliation*Min/Max`), as
+/// the in-game summon tooltip shows (Briarthorn's "Thorned Claws" =
+/// petskill_thornedhorror_innate1, not its weapon-pool
+/// petskill_thornedhorror_slash01, which is the "Ground Slam" special). The
+/// weapon-pool `Skill_AttackWeapon` is used only as a fallback for pets
+/// without an innate attack (e.g. item pets). The `Skill_Passive` with
+/// `isPetDisplayable` and no flat offensive stats is the innate growth
+/// passive, level-indexed by pet level. Player-scaling pets
+/// (`PetPlayerScaling`, e.g. Thermite Mines) scale with the player's own
+/// stats and resolve to `None` here.
+///
+/// The 24619876 build moved the player summons (Briarthorn, Raven, Manticore,
+/// totems) from `Skill_SpawnPet` to `Skill_TargetedSpawnPet`; both types
+/// carry one `spawnObjects` entry per pet level. The per-level Pet records of
+/// every Pet-type spawn are link-identical in the current data (verified
+/// across all 15 Pet-type targeted spawns; only nonplayer Monster-type
+/// spawns, which resolve to `None` here, diverge), so the level-1 record is
+/// canonical exactly as for `Skill_SpawnPet`.
 fn pet_spawn_chain(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<PetSpawn> {
-    if rec.type_name != "Skill_SpawnPet" {
+    if rec.type_name != "Skill_SpawnPet" && rec.type_name != "Skill_TargetedSpawnPet" {
         return None;
     }
     let monster_path = string_values(rec, "spawnObjects").into_iter().next()?;
@@ -1035,17 +1095,24 @@ fn pet_spawn_chain(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option
         let Some(skill_rec) = store.get(path) else {
             continue;
         };
-        if skill_rec.type_name == "Skill_AttackWeapon" && attack.is_none() {
+        let is_displayable_passive = skill_rec.type_name == "Skill_Passive"
+            && float_of(skill_rec, "isPetDisplayable") != 0.0;
+        if is_displayable_passive && record_has_offensive_flats(skill_rec) {
+            if attack.is_none() {
+                attack_rec_tag = string_values(skill_rec, "characterBaseAttackSpeedTag")
+                    .into_iter()
+                    .next()
+                    .map(str::to_string);
+                attack = Some(Box::new(parse_skill(skill_rec, store, vocab)));
+            }
+        } else if is_displayable_passive && innate.is_none() {
+            innate = Some(Box::new(parse_skill(skill_rec, store, vocab)));
+        } else if skill_rec.type_name == "Skill_AttackWeapon" && attack.is_none() {
             attack_rec_tag = string_values(skill_rec, "characterBaseAttackSpeedTag")
                 .into_iter()
                 .next()
                 .map(str::to_string);
             attack = Some(Box::new(parse_skill(skill_rec, store, vocab)));
-        } else if skill_rec.type_name == "Skill_Passive"
-            && innate.is_none()
-            && float_of(skill_rec, "isPetDisplayable") != 0.0
-        {
-            innate = Some(Box::new(parse_skill(skill_rec, store, vocab)));
         }
     }
     let attack = attack?;
@@ -1258,6 +1325,7 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
                 exclusive: false,
                 rr_freezebound: false,
                 cast_time_seconds: 0.0,
+                cast_time_default: 0.0,
                 charge_level: 0,
                 pet_spawn: None,
                 granted_attack: None,
@@ -1270,6 +1338,7 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
                 targeting_mode_point: false,
                 has_debuff_fields: false,
                 has_defensive_fields: false,
+                is_charge_skill: false,
             });
         trees.push(ClassTree {
             id,
@@ -1277,6 +1346,53 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
             mastery,
             skills,
         });
+    }
+    // Cooldown-charge classification (after every tree is parsed): a skill
+    // with its own multi-charge pool, or one a cooldown-charge passive
+    // declares via `skillDependancy`, is a charge skill. The engine
+    // normalizes such skills' per-use energy cost at profile load.
+    let charges_idx = vocab.get("cooldownCharges");
+    for tree in &mut trees {
+        let carries_charges: Vec<bool> = tree
+            .skills
+            .iter()
+            .map(|s| {
+                s.level_stats.iter().any(|lv| {
+                    lv.iter()
+                        .any(|&(i, v)| v > 0.0 && charges_idx.is_some_and(|idx| i == idx))
+                })
+            })
+            .collect();
+        let targets: Vec<Vec<String>> = tree
+            .skills
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                if carries_charges[i] {
+                    s.links
+                        .iter()
+                        .filter(|(f, _)| f == "skillDependancy")
+                        .map(|(_, t)| t.clone())
+                        .collect()
+                } else {
+                    Vec::new()
+                }
+            })
+            .collect();
+        let own_multi_charge: Vec<bool> = tree
+            .skills
+            .iter()
+            .map(|s| {
+                s.level_stats.iter().any(|lv| {
+                    lv.iter()
+                        .any(|&(i, v)| v > 1.0 && charges_idx.is_some_and(|idx| i == idx))
+                })
+            })
+            .collect();
+        for (i, s) in tree.skills.iter_mut().enumerate() {
+            let declared = targets.iter().any(|list| list.iter().any(|t| t == &s.path));
+            s.is_charge_skill = own_multi_charge[i] || declared;
+        }
     }
     trees
 }
@@ -1455,6 +1571,289 @@ mod tests {
     }
 
     #[test]
+    fn pet_spawn_chain_resolves_both_spawn_styles_identically() {
+        // The 24619876 build moved the player summons from Skill_SpawnPet to
+        // Skill_TargetedSpawnPet; both carry one spawnObjects entry per pet
+        // level and must resolve to the same PetSpawn chain.
+        let attack = record(
+            "records/skills/playerclass06/pets/petskill_pet_attack.dbr",
+            "Skill_AttackWeapon",
+            vec![
+                field(
+                    "characterBaseAttackSpeedTag",
+                    vec![FieldValue::Str("CharacterAttackSpeedAverage".to_string())],
+                ),
+                field(
+                    "offensivePhysicalMin",
+                    vec![FieldValue::Float(14.0), FieldValue::Float(29.0)],
+                ),
+                field(
+                    "offensivePhysicalMax",
+                    vec![FieldValue::Float(20.0), FieldValue::Float(39.0)],
+                ),
+            ],
+        );
+        let innate = record(
+            "records/skills/playerclass06/pets/petskill_pet_innate.dbr",
+            "Skill_Passive",
+            vec![
+                field("isPetDisplayable", vec![FieldValue::Float(1.0)]),
+                field(
+                    "offensiveTotalDamageModifier",
+                    vec![FieldValue::Float(0.0), FieldValue::Float(12.0)],
+                ),
+            ],
+        );
+        let monster = record(
+            "records/skills/playerclass06/pets/pet_01.dbr",
+            "Pet",
+            vec![
+                field(
+                    "skillName1",
+                    vec![FieldValue::Str(
+                        "records/skills/playerclass06/pets/petskill_pet_attack.dbr".to_string(),
+                    )],
+                ),
+                field(
+                    "skillName2",
+                    vec![FieldValue::Str(
+                        "records/skills/playerclass06/pets/petskill_pet_innate.dbr".to_string(),
+                    )],
+                ),
+                field(
+                    "skillName3",
+                    vec![FieldValue::Str(
+                        "records/skills/playerclass03/pets/petskill_shared_passive.dbr".to_string(),
+                    )],
+                ),
+            ],
+        );
+        let non_displayable = record(
+            "records/skills/playerclass03/pets/petskill_shared_passive.dbr",
+            "Skill_Passive",
+            vec![field("isPetDisplayable", vec![FieldValue::Float(0.0)])],
+        );
+        let spawn = |path: &str, type_name: &str| {
+            record(
+                path,
+                type_name,
+                vec![field(
+                    "spawnObjects",
+                    vec![
+                        FieldValue::Str("records/skills/playerclass06/pets/pet_01.dbr".to_string()),
+                        FieldValue::Str("records/skills/playerclass06/pets/pet_02.dbr".to_string()),
+                    ],
+                )],
+            )
+        };
+        let store = Store {
+            records: HashMap::from([
+                (attack.path.clone(), attack),
+                (innate.path.clone(), innate),
+                (monster.path.clone(), monster),
+                (non_displayable.path.clone(), non_displayable),
+            ]),
+            tags: HashMap::new(),
+            anim_durations: HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = StatVocab::new();
+        let old_style = pet_spawn_chain(
+            &spawn(
+                "records/skills/playerclass06/summon_pet1.dbr",
+                "Skill_SpawnPet",
+            ),
+            &store,
+            &mut vocab,
+        )
+        .expect("Skill_SpawnPet resolves a pet chain");
+        let new_style = pet_spawn_chain(
+            &spawn(
+                "records/skills/playerclass06/summon_pet1.dbr",
+                "Skill_TargetedSpawnPet",
+            ),
+            &store,
+            &mut vocab,
+        )
+        .expect("Skill_TargetedSpawnPet resolves a pet chain");
+        assert_eq!(old_style.pet_type, "Pet");
+        assert_eq!(
+            old_style.attack_speed_tag.as_deref(),
+            Some("CharacterAttackSpeedAverage")
+        );
+        assert_eq!(old_style.attack.path, new_style.attack.path);
+        assert_eq!(
+            old_style.attack.level_stats[1],
+            vec![
+                (vocab.intern("offensivePhysicalMin"), 29.0),
+                (vocab.intern("offensivePhysicalMax"), 39.0)
+            ]
+        );
+        let innate = new_style.innate.expect("innate present");
+        assert_eq!(
+            innate.path,
+            "records/skills/playerclass06/pets/petskill_pet_innate.dbr"
+        );
+        assert_eq!(
+            innate.level_stats[1],
+            vec![(vocab.intern("offensiveTotalDamageModifier"), 12.0)]
+        );
+        // Non-pet spawn types stay unresolved.
+        let player_scaling = record(
+            "records/skills/playerclass02/traps1.dbr",
+            "Skill_TargetedSpawnPet",
+            vec![field(
+                "spawnObjects",
+                vec![FieldValue::Str(
+                    "records/skills/playerclass02/pets/trap_01.dbr".to_string(),
+                )],
+            )],
+        );
+        let mut store2 = store;
+        store2.records.insert(
+            "records/skills/playerclass02/pets/trap_01.dbr".to_string(),
+            record(
+                "records/skills/playerclass02/pets/trap_01.dbr",
+                "PetPlayerScaling",
+                vec![],
+            ),
+        );
+        assert!(pet_spawn_chain(&player_scaling, &store2, &mut vocab).is_none());
+    }
+
+    #[test]
+    fn pet_spawn_chain_uses_the_innate_attack_not_the_weapon_pool() {
+        // The 2026-08-12 in-game capture (fixtures/captures/sorcerer-lvl100/
+        // pet-briarthorn-16.json) shows the Briarthorn's summon tooltip attack
+        // section as "Thorned Claws" (tagClass06SkillName06E) with 445
+        // physical retaliation at summon level 16. Only the innate passive
+        // (petskill_thornedhorror_innate1.dbr) carries that retal; the
+        // weapon-pool petskill_thornedhorror_slash01.dbr ("Ground Slam") is
+        // the pet's special attack. The chain must therefore resolve the
+        // displayable passive with offensive flats as the pet's basic attack.
+        let at = |vals: &[f32], idx: usize| {
+            let mut v = vec![FieldValue::Float(0.0); 26];
+            v[idx] = FieldValue::Float(vals[0]);
+            v
+        };
+        let stat_passive = record(
+            "records/skills/playerclass03/pets/petskill_raven_innate1.dbr",
+            "Skill_Passive",
+            vec![
+                field("isPetDisplayable", vec![FieldValue::Float(1.0)]),
+                field(
+                    "offensiveTotalDamageModifier",
+                    vec![FieldValue::Float(0.0), FieldValue::Float(12.0)],
+                ),
+            ],
+        );
+        let innate_attack = record(
+            "records/skills/playerclass06/pets/petskill_thornedhorror_innate1.dbr",
+            "Skill_Passive",
+            vec![
+                field("isPetDisplayable", vec![FieldValue::Float(1.0)]),
+                field(
+                    "characterBaseAttackSpeedTag",
+                    vec![FieldValue::Str("CharacterAttackSpeedAverage".to_string())],
+                ),
+                field("offensivePhysicalMin", at(&[176.0], 15)),
+                field("offensivePhysicalMax", at(&[223.0], 15)),
+                field("offensiveSlowBleedingMin", at(&[123.0], 15)),
+                field(
+                    "offensiveSlowBleedingDurationMin",
+                    vec![FieldValue::Float(3.0)],
+                ),
+                field("retaliationPhysicalMin", at(&[445.0], 15)),
+            ],
+        );
+        let weapon_pool = record(
+            "records/skills/playerclass06/pets/petskill_thornedhorror_slash01.dbr",
+            "Skill_AttackWeapon",
+            vec![
+                field(
+                    "characterBaseAttackSpeedTag",
+                    vec![FieldValue::Str("CharacterAttackSpeedAverage".to_string())],
+                ),
+                field("offensivePhysicalMin", at(&[253.0], 15)),
+                field("offensivePhysicalMax", at(&[299.0], 15)),
+                field("offensiveSlowBleedingMin", at(&[183.0], 15)),
+            ],
+        );
+        let monster = record(
+            "records/skills/playerclass06/pets/thornedhorror_01.dbr",
+            "Pet",
+            vec![
+                field(
+                    "skillName1",
+                    vec![FieldValue::Str(stat_passive.path.clone())],
+                ),
+                field(
+                    "skillName4",
+                    vec![FieldValue::Str(innate_attack.path.clone())],
+                ),
+                field(
+                    "skillName5",
+                    vec![FieldValue::Str(weapon_pool.path.clone())],
+                ),
+            ],
+        );
+        let summon = record(
+            "records/skills/playerclass06/summon_briarthorn1.dbr",
+            "Skill_TargetedSpawnPet",
+            vec![field(
+                "spawnObjects",
+                vec![FieldValue::Str(monster.path.clone())],
+            )],
+        );
+        let store = Store {
+            records: HashMap::from([
+                (stat_passive.path.clone(), stat_passive),
+                (innate_attack.path.clone(), innate_attack),
+                (weapon_pool.path.clone(), weapon_pool),
+                (monster.path.clone(), monster),
+            ]),
+            tags: HashMap::new(),
+            anim_durations: HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = StatVocab::new();
+        let pet =
+            pet_spawn_chain(&summon, &store, &mut vocab).expect("briarthorn-shaped chain resolves");
+        assert_eq!(
+            pet.attack.path,
+            "records/skills/playerclass06/pets/petskill_thornedhorror_innate1.dbr"
+        );
+        assert_eq!(
+            pet.attack_speed_tag.as_deref(),
+            Some("CharacterAttackSpeedAverage")
+        );
+        let phys_min = vocab.intern("offensivePhysicalMin");
+        let phys_max = vocab.intern("offensivePhysicalMax");
+        let bleed = vocab.intern("offensiveSlowBleedingMin");
+        let bleed_dur = vocab.intern("offensiveSlowBleedingDurationMin");
+        let retal = vocab.intern("retaliationPhysicalMin");
+        assert_eq!(
+            pet.attack.level_stats[15],
+            vec![
+                (phys_min, 176.0),
+                (phys_max, 223.0),
+                (bleed, 123.0),
+                (bleed_dur, 3.0),
+                (retal, 445.0),
+            ]
+        );
+        let innate = pet.innate.expect("stat passive kept as innate growth");
+        assert_eq!(
+            innate.path,
+            "records/skills/playerclass03/pets/petskill_raven_innate1.dbr"
+        );
+    }
+
+    #[test]
     fn buff_wrapper_keeps_tree_identity_and_uses_linked_metadata_and_stats_once() {
         let wrapper_path = "records/skills/playerclass05/elementalinfusion1.dbr";
         let buff_path = "records/skills/playerclass05/elementalinfusion1_buff.dbr";
@@ -1522,6 +1921,45 @@ mod tests {
         assert_eq!(skill.level_stats[1], vec![(life, 200.0)]);
     }
 
+    #[test]
+    fn block_recovery_reduction_remains_a_level_indexed_character_stat() {
+        let path = "records/skills/playerclass01/passiveshield.dbr";
+        let rec = record(
+            path,
+            "Skill_Passive",
+            vec![
+                field("skillMaxLevel", vec![FieldValue::UInt(3)]),
+                field("skillUltimateLevel", vec![FieldValue::UInt(3)]),
+                field(
+                    "characterDefensiveBlockRecoveryReduction",
+                    vec![
+                        FieldValue::Float(2.0),
+                        FieldValue::Float(4.0),
+                        FieldValue::Float(5.0),
+                    ],
+                ),
+            ],
+        );
+        let store = Store {
+            records: HashMap::from([(path.to_string(), rec.clone())]),
+            tags: HashMap::new(),
+            anim_durations: HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = StatVocab::new();
+        let parsed = parse_skill(&rec, &store, &mut vocab);
+        let recovery = vocab
+            .get("characterDefensiveBlockRecoveryReduction")
+            .unwrap();
+
+        assert_eq!(parsed.level_stats.len(), 3);
+        assert_eq!(parsed.level_stats[0], vec![(recovery, 2.0)]);
+        assert_eq!(parsed.level_stats[1], vec![(recovery, 4.0)]);
+        assert_eq!(parsed.level_stats[2], vec![(recovery, 5.0)]);
+    }
+
     fn skill_of(type_name: &str) -> Skill {
         Skill {
             path: "records/skills/playerclass01/x1.dbr".to_string(),
@@ -1539,6 +1977,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -1551,6 +1990,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 

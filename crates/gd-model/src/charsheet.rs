@@ -132,10 +132,10 @@ pub struct Sheet {
     pub pth: f32,
     pub crit_chance: f32,
     pub crit_mult: f32,
-    /// M17 defense inputs: percent of damage dealt restored as health
-    /// (`offensiveLifeLeechMin/Max`, averaged — 8 = 8%). The scenario
-    /// survival model turns it into a healing rate at the rotation's
-    /// per-scenario DPS.
+    /// Authored global ADCTH percent shown for sheet reporting. Production
+    /// data stores fixed values in `offensiveLifeLeechMin`; Max is used only
+    /// when a true range is present. Target-specific healing is computed by
+    /// the evaluator's source-aware leech contract, not from this scalar.
     pub life_leech_pct: f32,
     /// Flat damage absorbed per incoming hit (`damageAbsorption`).
     pub damage_absorbed: f32,
@@ -153,6 +153,13 @@ pub struct Sheet {
     pub block: f32,
     /// Shield block chance percent (`defensiveBlockChance`).
     pub block_chance: f32,
+    /// Authored recovery time of the equipped shield, in seconds
+    /// (`blockRecoveryTime`).
+    pub block_recovery_seconds: f32,
+    /// Total reduction to shield recovery time, in percent
+    /// (`characterDefensiveBlockRecoveryReduction`). The raw additive total
+    /// is retained so temporary-buff subtraction does not lose overcap.
+    pub block_recovery_reduction_pct: f32,
 }
 
 /// Fold a sparse vector onto the dense stat buffer.
@@ -276,6 +283,8 @@ pub struct SheetRefs {
     pub cc_resist_max: u16,
     pub block: u16,
     pub block_chance: u16,
+    pub block_recovery_seconds: u16,
+    pub block_recovery_reduction_pct: u16,
 }
 
 pub fn sheet_refs(vocab: &StatVocab) -> SheetRefs {
@@ -333,6 +342,8 @@ pub fn sheet_refs(vocab: &StatVocab) -> SheetRefs {
         cc_resist_max: g("defensiveCrowdControlMaxResist"),
         block: g("defensiveBlock"),
         block_chance: g("defensiveBlockChance"),
+        block_recovery_seconds: g("blockRecoveryTime"),
+        block_recovery_reduction_pct: g("characterDefensiveBlockRecoveryReduction"),
     };
     for t in 0..N_TYPES {
         let tn = damage::field_name(t as u8);
@@ -450,7 +461,15 @@ pub fn compute_sheet_refs(base: &[f32], r: &SheetRefs) -> Sheet {
         pth,
         crit_chance,
         crit_mult,
-        life_leech_pct: 0.5 * (gv(base, r.life_leech_min) + gv(base, r.life_leech_max)),
+        life_leech_pct: {
+            let min = gv(base, r.life_leech_min);
+            let max = gv(base, r.life_leech_max);
+            if min != 0.0 && max != 0.0 {
+                0.5 * (min + max)
+            } else {
+                min + max
+            }
+        },
         damage_absorbed: gv(base, r.damage_absorbed),
         damage_absorbed_pct: gv(base, r.damage_absorbed_pct),
         dodge_pct: gv(base, r.dodge_pct),
@@ -458,6 +477,8 @@ pub fn compute_sheet_refs(base: &[f32], r: &SheetRefs) -> Sheet {
         cc_resist_max: gv(base, r.cc_resist_max),
         block: gv(base, r.block),
         block_chance: gv(base, r.block_chance),
+        block_recovery_seconds: gv(base, r.block_recovery_seconds).max(0.0),
+        block_recovery_reduction_pct: gv(base, r.block_recovery_reduction_pct),
     }
 }
 
@@ -661,6 +682,26 @@ mod tests {
         // Elemental (fire/cold/lightning) + all-res bonuses are folded in.
         let fire = b.resists[damage::FIRE as usize];
         assert!((fire - (5.0 + 12.0 + 8.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn block_recovery_sheet_keeps_raw_reduction_overcap_but_floors_base_time() {
+        let mut vocab = StatVocab::new();
+        let recovery = vocab.intern("blockRecoveryTime");
+        let reduction = vocab.intern("characterDefensiveBlockRecoveryReduction");
+        let mut base = vec![0.0; vocab.len()];
+
+        base[recovery as usize] = -0.5;
+        base[reduction as usize] = -25.0;
+        let floored = compute_sheet(&base, &vocab);
+        assert_eq!(floored.block_recovery_seconds, 0.0);
+        assert_eq!(floored.block_recovery_reduction_pct, -25.0);
+
+        base[recovery as usize] = 0.8;
+        base[reduction as usize] = 135.0;
+        let capped = compute_sheet(&base, &vocab);
+        assert_eq!(capped.block_recovery_seconds, 0.8);
+        assert_eq!(capped.block_recovery_reduction_pct, 135.0);
     }
 
     #[test]

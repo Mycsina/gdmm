@@ -1,0 +1,57 @@
+{
+  "schema": "gdmm-encounter-scenario-v1",
+  "name": "beronath-corruptor-of-asterkarn",
+  "boss": "Beronath, Corruptor of Asterkarn",
+  "game_fingerprint": "d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d",
+  "game_version": "steam-build-24619876",
+  "difficulty": "ascendant",
+  "source": "fixtures/captures/sorcerer-lvl100/encounter-beronath-2026-08-12.json",
+  "confidence": "video-derived, lower-bound, source attribution unverified",
+  "character": "bate em mim",
+  "parameters": {
+    "attacker_oa": null,
+    "attacker_crit_damage_pct": null,
+    "attack_rate": null,
+    "dps_by_type": null,
+    "hit_size_mix": null,
+    "burst_window_seconds": 0.25,
+    "burst_percentile": null,
+    "cc_chance": null,
+    "cc_duration": null,
+    "projectile_share": null,
+    "cc_eligible": null
+  },
+  "parameters_notes": [
+    "burst_window_seconds 0.25: the lethal cluster (HP 11825 -> 0) and the largest logged net drops land inside a single 0.25 s sampling interval; the true delivery window is <= 0.25 s, so this is an upper bound for the window.",
+    "All attacker-profile fields (OA, crit bonus, attack rate, per-type dps, hit-size mixture, CC, projectile share) are unmeasurable from video at this fidelity. dps_by_type per-type is unknown; total post-mitigation incoming per second is not derivable without the event CSV (partial preservation).",
+    "burst_percentile null: the observed cluster was lethal (upper tail); video alone cannot place it on the model's percentile scale."
+  ],
+  "observed": {
+    "player_max_hp": 12119,
+    "player_death_time_s": 17.5,
+    "lethal_cluster_post_mitigation": {"lower_bound": 11825, "window_s": 0.25},
+    "largest_single_interval_net_drop_fight_1": 16022,
+    "largest_single_interval_net_drop_fight_2": 26871,
+    "base_recovery_signature_hp_per_s": 372,
+    "attack_linked_pulse_hp_per_pulse": [760, 779],
+    "attack_linked_pulse_cadence_s": 1.0,
+    "high_recovery_tick_hp_per_s": 1396,
+    "boss_max_hp": 7828961,
+    "boss_kill_time_s": 133.0,
+    "boss_hp_snapshots_fight_1": [
+      {"timestamp_s": 10.0, "hp": 7828961},
+      {"timestamp_s": 12.0, "hp": 6947536},
+      {"timestamp_s": 14.0, "hp": 5341446},
+      {"timestamp_s": 16.0, "hp": 3248602}
+    ],
+    "lingering_damage_after_kill_banner": true
+  },
+  "m21e_integration_notes": [
+    "Scenario parameters are still code-only (crates/gd-survival/src/lib.rs Scenario::preset; the six built-ins are confidence: qualitative). This file is the first data-driven row in the M21e shape; the model does not read it yet.",
+    "M21e step 1 needs a JSON reader (scenario-name -> Scenario) with the six presets kept as-is and this file parsed as a seventh data row; the reader must refuse to promote confidence 'video-derived...' to 'measured'.",
+    "Before this row can be simulated, the following capture -> parameter conversions are still missing: attacker OA/DA and crit bonus (needs character-sheet telemetry, not video), per-type dps split (needs death/damage-type capture), hit-size mixture and attack rate (needs the full event CSV), and CC profile (not observed).",
+    "Burst semantics mismatch to resolve: the model's burst percentile is a window total (large-burst: 99th-percentile damage over 3 s), while the observation is a single 0.25 s sample lower bound. A data-driven row needs the same window semantics as the model or an explicit window-scaling rule.",
+    "The recovery signatures (base ~372 HP/s, pulses ~770 HP/s at ~1 s, high tick ~1396 HP/s) are scenario-relevant sustain inputs once their sources are attributed to build telemetry.",
+    "Fight 2's post-kill lingering damage and the fight-1 death at 17.5 s are the outcome rows a relative-ranking checker would compare against TTW-with-sustain predictions."
+  ]
+}

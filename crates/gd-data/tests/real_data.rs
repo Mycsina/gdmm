@@ -1,13 +1,16 @@
 //! Integration tests against the real game data installed in the local
 //! CrossOver bottle. Skipped (with a note) when the game is not installed.
 //!
-//! Exact counts pin the currently installed game version
-//! (v1.3.0.0, includes Fangs of Asterkarn = gdx3). If the game updates,
-//! re-extract and refresh these numbers deliberately.
+//! Exact counts are pinned per game build in the build registry
+//! (`fixtures/registry.json`, see `gd_data::registry`): `parses_all_databases`
+//! resolves the installed build from its provenance and compares against the
+//! registry entry for that build. A game update that has not been re-pinned
+//! fails with the registry's actionable message (run `gdmm fixtures repin`),
+//! never with a confusing assertion diff, and never silently passes.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use gd_data::{arc, arz, tags};
+use gd_data::{arc, arz, provenance, registry, tags};
 
 fn game_dir() -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
@@ -18,6 +21,13 @@ fn game_dir() -> Option<PathBuf> {
         .join("database.arz")
         .is_file()
         .then_some(p)
+}
+
+/// The build registry path: `<repo>/fixtures/registry.json`.
+fn registry_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures")
+        .join(registry::REGISTRY_FILE)
 }
 
 fn parse_arz(game: &std::path::Path, rel: &str) -> (arz::ArzDatabase, usize) {
@@ -33,16 +43,66 @@ fn parses_all_databases_live_data() {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
     };
-    let cases = [
-        ("database/database.arz", 34_117, 82_700),
-        ("gdx1/database/GDX1.arz", 18_449, 57_206),
-        ("gdx2/database/GDX2.arz", 16_454, 56_690),
-        ("gdx3/database/GDX3.arz", 24_283, 70_543),
+    // Resolve the installed build from its provenance and its registry
+    // entry. An unpinned (or fingerprint-mismatched) build fails with the
+    // actionable re-pin message instead of an assertion diff.
+    let arz_files = [
+        ("root", game.join("database/database.arz")),
+        ("gdx1", game.join("gdx1/database/GDX1.arz")),
+        ("gdx2", game.join("gdx2/database/GDX2.arz")),
+        ("gdx3", game.join("gdx3/database/GDX3.arz")),
     ];
-    for (rel, records, strings) in cases {
+    let provenance = provenance::collect(
+        &game,
+        &arz_files,
+        &[
+            ("root", game.join("resources/Text_EN.arc")),
+            ("gdx1", game.join("gdx1/resources/Text_EN.arc")),
+            ("gdx2", game.join("gdx2/resources/Text_EN.arc")),
+            ("gdx3", game.join("gdx3/resources/Text_EN.arc")),
+        ],
+    );
+    let registry = registry::Registry::load(&registry_path())
+        .unwrap_or_else(|e| panic!("build registry is part of the fixtures: {e}"));
+    let entry = registry.entry(&provenance.game_version).unwrap_or_else(|| {
+        let pinned = registry::pinned_builds(&registry);
+        panic!(
+            "{}",
+            registry::unpinned_message(
+                &provenance.game_version,
+                &provenance.fingerprint(),
+                &registry_path(),
+                &pinned,
+            )
+        )
+    });
+    assert_eq!(
+        entry.data_fingerprint,
+        provenance.fingerprint(),
+        "registry entry for {} carries fingerprint {} but the installed data is {}; \
+         run `gdmm fixtures repin` to re-pin",
+        provenance.game_version,
+        entry.data_fingerprint,
+        provenance.fingerprint()
+    );
+    for rel in [
+        "database/database.arz",
+        "gdx1/database/GDX1.arz",
+        "gdx2/database/GDX2.arz",
+        "gdx3/database/GDX3.arz",
+    ] {
         let (db, ms) = parse_arz(&game, rel);
-        assert_eq!(db.records.len(), records, "{rel} record count");
-        assert_eq!(db.stats.string_count, strings, "{rel} string count");
+        let expected = entry.census.get(rel).unwrap_or_else(|| {
+            panic!(
+                "registry entry for {} pins no census for {rel}; run `gdmm fixtures repin`",
+                provenance.game_version
+            )
+        });
+        assert_eq!(db.records.len(), expected.records, "{rel} record count");
+        assert_eq!(
+            db.stats.string_count, expected.strings,
+            "{rel} string count"
+        );
         assert!(
             db.stats.errors.is_empty(),
             "{rel} parse errors: {:?}",

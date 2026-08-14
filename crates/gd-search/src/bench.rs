@@ -62,7 +62,7 @@ use gd_model::vocab::{SparseStat, StatVocab};
 /// under. A table whose fingerprint differs from the current binary's is
 /// stale (the evaluator changed since the optima were solved) and must be
 /// regenerated with `gdmm bench --exhaustive --write-table`.
-pub const BENCH_FINGERPRINT: &str = "gdmm-ma-eval-v1";
+pub const BENCH_FINGERPRINT: &str = "gdmm-m21-block-recovery-source-leech-v1";
 
 /// The instance family, for reporting.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -133,6 +133,7 @@ impl Instance {
             refs: Default::default(),
             sheet_refs: charsheet::sheet_refs(&m.vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -171,6 +172,11 @@ impl Instance {
             rotation: rotation.then(gd_rotation::RotationConfig::default),
             search_mode: crate::alns::SearchMode::Coordinate,
             archive: Some(crate::archive::ArchiveConfig::default()),
+            diverse: None,
+            initial_build: None,
+            init_budget_seconds: None,
+            locked_items: Vec::new(),
+            item_pool: None,
         }
     }
 
@@ -218,7 +224,7 @@ fn devotion_rules(inst: &Instance) -> DevotionRules<'_> {
 // Synthetic model builders
 // ---------------------------------------------------------------------------
 
-fn skill(
+pub(crate) fn skill(
     path: &str,
     type_name: &str,
     max_level: u8,
@@ -243,6 +249,7 @@ fn skill(
         exclusive,
         rr_freezebound: false,
         cast_time_seconds: 0.0,
+        cast_time_default: 0.0,
         charge_level: 0,
         pet_spawn: None,
         granted_attack: None,
@@ -255,10 +262,11 @@ fn skill(
         targeting_mode_point: false,
         has_debuff_fields: false,
         has_defensive_fields: false,
+        is_charge_skill: false,
     }
 }
 
-fn mastery(path: &str, max_level: u8, level_stats: Vec<Vec<SparseStat>>) -> Skill {
+pub(crate) fn mastery(path: &str, max_level: u8, level_stats: Vec<Vec<SparseStat>>) -> Skill {
     skill(
         path,
         "Skill_Mastery",
@@ -275,7 +283,7 @@ fn mastery(path: &str, max_level: u8, level_stats: Vec<Vec<SparseStat>>) -> Skil
 /// still satisfies the two-class `Build` model. The bar's stats are a single
 /// empty entry: `fold_skills_scoped` indexes it only when points > 0, and the
 /// random init can transiently hold points there before the allocator clamps.
-fn empty_tree(id: u8) -> ClassTree {
+pub(crate) fn empty_tree(id: u8) -> ClassTree {
     ClassTree {
         id,
         name: format!("Empty{id}"),
@@ -365,7 +373,7 @@ fn archetype_instances() -> Vec<Instance> {
 /// Loose constraints shared by every known-optimum instance: no resistance,
 /// life, DA, armor, energy, or actives requirements, so the only feasibility
 /// interactions are the instance's own (exclusive reserve, requirements).
-fn loose_constraints() -> BuildConstraints {
+pub(crate) fn loose_constraints() -> BuildConstraints {
     let mut c = BuildConstraints::ultimate();
     c.min_resists = [0.0; N_TYPES];
     c.min_overcap = [0.0; N_TYPES];
@@ -379,7 +387,7 @@ fn loose_constraints() -> BuildConstraints {
 }
 
 /// The default target: zero resists, DA, armor, absorption.
-fn bare_target() -> TargetProfile {
+pub(crate) fn bare_target() -> TargetProfile {
     TargetProfile::from_resists(&[0.0; N_TYPES])
 }
 
@@ -771,7 +779,7 @@ pub fn archive_front_instance() -> Instance {
     )
 }
 
-fn empty_items() -> ItemDb {
+pub(crate) fn empty_items() -> ItemDb {
     ItemDb {
         items: vec![],
         by_path: HashMap::new(),
@@ -790,7 +798,7 @@ fn empty_items() -> ItemDb {
     }
 }
 
-fn gear_item(
+pub(crate) fn gear_item(
     id: u32,
     path: &str,
     slot: Slot,
@@ -824,6 +832,9 @@ fn gear_item(
         armor: 0.0,
         block: 0.0,
         block_chance: 0.0,
+        block_recovery_seconds: 0.0,
+        dual_wield_melee: false,
+        dual_wield_ranged: false,
         two_hand: false,
     }
 }
@@ -2651,6 +2662,7 @@ pub fn solve_exhaustive(inst: &Instance, threads: usize) -> ExhaustiveResult {
                 * allocs.len() as u64)
                 + chunk_offsets[ck] as u64;
             let mut build = Build {
+                rolls: Default::default(),
                 level: inst.level,
                 classes: inst.classes,
                 mastery: [0, 0],
@@ -3188,6 +3200,7 @@ pub fn run_bench_full(
                 refs: Default::default(),
                 sheet_refs: charsheet::sheet_refs(ev.vocab),
                 roll_mode: ev.roll_mode,
+                imported_slot_rolls: Default::default(),
                 hash_values: std::collections::HashMap::new(),
                 cache: Default::default(),
             };
@@ -3417,6 +3430,58 @@ pub fn table_entry<'a>(table: &'a OptimaTable, name: &str) -> Option<&'a Optimum
     table.instances.iter().find(|e| e.name == name)
 }
 
+/// Evaluate every candidate of a tiny instance's space and produce its
+/// archive point (the same `archive_point` the search uses, so the
+/// enumerated front is comparable to the search's). Crate-public (test
+/// build): the M21c diverse-mode fixture tests verify their fronts against
+/// it.
+#[cfg(test)]
+pub(crate) fn enumerate_archive_points(
+    inst: &Instance,
+) -> Vec<(u64, crate::archive::ArchivePoint)> {
+    let ev = inst.evaluator();
+    let (allocs, paths) = enumerate_skill_allocations(inst);
+    let mut out = Vec::new();
+    for alloc in &allocs {
+        let mut build = Build {
+            rolls: Default::default(),
+            level: inst.level,
+            classes: inst.classes,
+            mastery: [0, 0],
+            attributes: [0, 0, 0],
+            skills: SkillPoints {
+                points: HashMap::new(),
+            },
+            devotions: Default::default(),
+            gear: Default::default(),
+            main_skill: Some(inst.main_skill.clone()),
+        };
+        build.mastery = [alloc.mastery, 0];
+        for &(i, p) in &alloc.points {
+            build.skills.points.insert(paths[i as usize].clone(), p);
+        }
+        let cfg = CharConfig::from_allocations(inst.level, build.attributes, build.mastery);
+        let result = ev.evaluate_target(&build, Some(&inst.main_skill), &inst.target, &cfg);
+        if !inst.constraints.evaluate(&result).feasible {
+            continue;
+        }
+        let point = crate::archive::archive_point(
+            &ev,
+            &build,
+            Some(&inst.main_skill),
+            &cfg,
+            None,
+            result.dps_total(),
+            &result.metrics,
+            result.sheet.energy_regen,
+            result.energy_cost_per_sec,
+            result.sheet.life,
+        );
+        out.push((ev.build_hash(&build), point));
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3446,6 +3511,7 @@ mod tests {
             refs: Default::default(),
             sheet_refs: charsheet::sheet_refs(&vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -3809,7 +3875,18 @@ mod tests {
             stats.iterations,
             stats.restarts
         );
-        assert_eq!(stats.operators.len(), 6 + 10, "six destroys + ten repairs");
+        assert_eq!(
+            stats.operators.len(),
+            6 + 11,
+            "six destroys + eleven repairs (M21c adds farmability_repair)"
+        );
+        assert!(stats.initializations_started > 0);
+        assert!(stats.initializations_completed > 0);
+        assert!(stats.initializations_completed <= stats.initializations_started);
+        assert_eq!(stats.candidates_generated, stats.iterations);
+        assert!(stats.infeasible_candidates <= stats.candidates_generated);
+        assert!(stats.initialization_runtime > Duration::ZERO);
+        assert!(stats.search_runtime > Duration::ZERO);
         for op in &stats.operators {
             assert!(op.uses > 0, "{} must be used (weight floor)", op.name);
             assert!(
@@ -4042,52 +4119,6 @@ mod tests {
         }
     }
 
-    /// Evaluate every candidate of the tiny archive-front instance's space
-    /// and produce its archive point (the same `archive_point` the search
-    /// uses, so the enumerated front is comparable to the search's).
-    fn enumerate_archive_points(inst: &Instance) -> Vec<(u64, crate::archive::ArchivePoint)> {
-        let ev = inst.evaluator();
-        let (allocs, paths) = enumerate_skill_allocations(inst);
-        let mut out = Vec::new();
-        for alloc in &allocs {
-            let mut build = Build {
-                level: inst.level,
-                classes: inst.classes,
-                mastery: [0, 0],
-                attributes: [0, 0, 0],
-                skills: SkillPoints {
-                    points: HashMap::new(),
-                },
-                devotions: Default::default(),
-                gear: Default::default(),
-                main_skill: Some(inst.main_skill.clone()),
-            };
-            build.mastery = [alloc.mastery, 0];
-            for &(i, p) in &alloc.points {
-                build.skills.points.insert(paths[i as usize].clone(), p);
-            }
-            let cfg = CharConfig::from_allocations(inst.level, build.attributes, build.mastery);
-            let result = ev.evaluate_target(&build, Some(&inst.main_skill), &inst.target, &cfg);
-            if !inst.constraints.evaluate(&result).feasible {
-                continue;
-            }
-            let point = crate::archive::archive_point(
-                &ev,
-                &build,
-                Some(&inst.main_skill),
-                &cfg,
-                None,
-                result.dps_total(),
-                &result.metrics,
-                result.sheet.energy_regen,
-                result.energy_cost_per_sec,
-                result.sheet.life,
-            );
-            out.push((ev.build_hash(&build), point));
-        }
-        out
-    }
-
     /// The reference epsilon-front over a point list: the points whose
     /// epsilon-cells are not dominated by any other point's cell, one
     /// representative per cell (max `dps`, tie: lower hash) — the same
@@ -4257,5 +4288,94 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// M21 warm-start: the injected build is the chain's starting incumbent.
+    /// Restart 0 skips its own coordinate warm-up (no initializations
+    /// started) and the destroy/repair loop runs from the injected build.
+    /// Injecting the exhaustive optimum pins the reported best to it —
+    /// nothing beats the optimum — so the run proves the chain seeded from
+    /// the injected incumbent instead of re-running init.
+    #[test]
+    fn alns_starts_from_the_injected_incumbent() {
+        let lib = library();
+        let r1 = lib
+            .iter()
+            .find(|i| i.name == "restricted-r1-skills")
+            .expect("r1 instance");
+        let optimum = solve_exhaustive(r1, 8);
+        let items = &r1.synthetic.as_ref().expect("synthetic instance").items;
+        let mut cfg = r1.search_config(Duration::from_secs(6), 42, false);
+        cfg.search_mode = crate::alns::SearchMode::Alns;
+        cfg.initial_build = Some(optimum.build.clone());
+        let mut engine = SearchEngine::new(r1.evaluator(), cfg);
+        let outcome = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("search pool")
+            .install(|| engine.run(items));
+        let stats = outcome.alns_stats.expect("alns runs carry stats");
+        assert!(
+            stats.iterations > 0 && stats.candidates_generated > 0,
+            "the chain must run the search loop from the injected incumbent"
+        );
+        assert_eq!(
+            stats.seeded_restarts, 1,
+            "restart 0 must seed from the injected build"
+        );
+        assert!(
+            stats.restarts >= 1,
+            "the seeded restart must complete and report"
+        );
+        let (best_f, _, _) = outcome.builds.first().expect("the chain reports its best");
+        assert!(
+            (*best_f - optimum.score).abs() < 1e-3,
+            "the chain must start from and hold the injected optimum: best {best_f:.2} vs \
+             optimum {:.2}",
+            optimum.score
+        );
+    }
+
+    /// M21 init budget cap: a cap that expires immediately still reaches the
+    /// search loop — the partial init build (spent) becomes the starting
+    /// incumbent (initializations started 1, completed 0) and the ALNS loop
+    /// iterates over the remaining budget, with restart-final archive
+    /// inserts from the search phase.
+    #[test]
+    fn init_budget_cap_still_reaches_the_search_loop() {
+        let lib = library();
+        let r1 = lib
+            .iter()
+            .find(|i| i.name == "restricted-r1-skills")
+            .expect("r1 instance");
+        let items = &r1.synthetic.as_ref().expect("synthetic instance").items;
+        let mut cfg = r1.search_config(Duration::from_secs(4), 42, false);
+        cfg.search_mode = crate::alns::SearchMode::Alns;
+        cfg.init_budget_seconds = Some(0.0);
+        let mut engine = SearchEngine::new(r1.evaluator(), cfg);
+        let outcome = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("search pool")
+            .install(|| engine.run(items));
+        let stats = outcome.alns_stats.expect("alns runs carry stats");
+        assert!(
+            stats.iterations > 0,
+            "the capped init must not abort the chain: {} iterations",
+            stats.iterations
+        );
+        assert_eq!(stats.seeded_restarts, 0, "no injection configured");
+        assert!(
+            stats.initializations_started >= 1,
+            "each restart still begins a (capped) warm-up"
+        );
+        assert_eq!(
+            stats.initializations_completed, 0,
+            "the cap expired before any warm-up completed"
+        );
+        assert!(
+            !outcome.archive.is_empty(),
+            "the search phase must insert restart-final builds into the archive"
+        );
     }
 }

@@ -492,6 +492,7 @@ impl BuildConstraints {
             ensemble_min_dps_deficit: 0.0,
             clear_deficit: 0.0,
             survival_floor_deficit: 0.0,
+            lock_violations: Vec::new(),
         }
     }
 }
@@ -559,6 +560,9 @@ pub struct ConstraintReport {
     /// M17 survival-floor deficit: the normalized sum of the per-scenario
     /// TTW-with-sustain floor deficits (0 when unset or satisfied).
     pub survival_floor_deficit: f32,
+    /// M21g: the gear-lock fragments the build violates (empty when every
+    /// `SearchConfig::locked_items` lock is satisfied or no locks are set).
+    pub lock_violations: Vec<String>,
 }
 
 /// Energy budget verdicts for one build.
@@ -590,12 +594,15 @@ mod tests {
 
     fn result_with_raw_resists(raw: [f32; N_TYPES]) -> BuildResult {
         BuildResult {
+            sheet_dps: 0.0,
             sheet: Sheet {
                 resists: raw,
                 max_resists: [80.0; N_TYPES],
                 ..Sheet::default()
             },
             dps: 0.0,
+            charges: 0.0,
+            sheet_per_hit: 0.0,
             rate: 0.0,
             dmg_breakdown: [0.0; N_TYPES],
             dot_breakdown: [0.0; N_TYPES],
@@ -618,6 +625,7 @@ mod tests {
             metrics: ButtonMetrics::default(),
             clear: Default::default(),
             rotation: None,
+            leech: Default::default(),
         }
     }
 

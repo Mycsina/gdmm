@@ -17,21 +17,19 @@ Two nextest profiles live in `.config/nextest.toml`:
 Doc tests are not run by nextest; the merge gate also runs
 `cargo test --doc --workspace` (currently 0 doc tests).
 
-Counts (release profile, macOS + installed game data): **401 tests total**
-(18 gd-cli unit + 12 gd-cli integration + 36 gd-data unit + 5 gd-data
-integration + 330 gd-model unit). Dev builds add 2 tests behind
-`#[cfg(debug_assertions)]` (`audit::dev_mode_rejects_unknown_fields_on_installed_data`,
-`ledger::twelve_grenado_experiments_are_attributable_on_installed_data`),
-both live-data. The fast suite selects **373 tests** after Phase 1 (28
-heavy tests excluded: 26 live-data + 2 non-live long-budget benches, minus
-the 2 dev-only live-data tests that do not exist in release).
+Counts are checkout-specific. At the verified M21 integration baseline
+(`131bb7c`, release profile, macOS + installed game data), the full suite
+passed **450 tests**. The fast profile passed **412 tests** and skipped
+**38**. Use the commands below as the gate; do not treat these snapshot
+counts as a fixed suite contract.
 
 ## The four inner-loop commands
 
 1. While editing: `cargo affected run` — experimental affected-only
    selection (see below). Not yet trusted: full suites still gate.
 2. Before commit: `cargo nextest run --release` (fast suite).
-3. Before merge: `cargo nextest run --release --profile full` (all 401).
+3. Before merge: `cargo nextest run --release --profile full` (all tests in
+   the current checkout).
 4. Before merge: `cargo test --doc --workspace`.
 
 `cargo test --release` (libtest) still works unchanged and still runs every
@@ -77,8 +75,9 @@ cargo affected clean                   # wipe the coverage DB
 
 Known behavior observed in Phase 1 (v0.4.0):
 
-- A one-comment-line test-only change selects **1 test** (the edited test)
-  out of 401; an empty Rust diff selects 0.
+- At the Phase 1 baseline, a one-comment-line test-only change selected **1
+  test** (the edited test) out of the then-current 401; an empty Rust diff
+  selected 0.
 - `collect` runs the dev profile with `-C instrument-coverage`. The gd-cli
   integration suites are release-only — the dev-mode audit fails them in
   dev builds (SYSTEM.md §9) — so use `cargo affected collect --allow-dirty
@@ -121,7 +120,7 @@ week, and note any failures in the row's notes.
 1. **cargo-affected**: keep if its median selected count stays well below
    the full suite (20-50 vs ~400) without full-suite failures leaking into
    the inner loop; drop if it misses failures the full suite catches.
-2. **Fast suite**: if the fast suite (371 tests) misses a failure that the
+2. **Fast suite**: if the fast suite misses a failure that the
    full suite catches, move the responsible test into a heavy category
    (rename with the marker) rather than slowing the inner loop.
 3. **Categories**: if a marker category is never selected in a week (e.g.

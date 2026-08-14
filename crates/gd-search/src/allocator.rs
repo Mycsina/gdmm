@@ -919,6 +919,9 @@ impl<'a> SkillAllocator<'a> {
                 cand,
                 self.ev,
             ),
+            Objective::Diverse(sc) => {
+                diverse_rank(sc, self.constraints, results, base, cand, self.ev)
+            }
             Objective::Dps | Objective::Balanced { .. } => rank_build(
                 &self.objective,
                 &self.baseline,
@@ -1029,13 +1032,44 @@ impl<'a> SkillAllocator<'a> {
                     &scratch.fold.combat_stats,
                     &mut scratch.dps_scratch,
                 ),
-                None => vec![self.ev.score_target_with_sets(
-                    &scratch.work,
-                    cand,
-                    &self.target,
-                    &scratch.fold.combat_stats,
-                    &mut scratch.dps_scratch,
-                )],
+                None => match &self.objective {
+                    // M21c: the scalarized chains evaluate the configured
+                    // target plus the default ensemble profiles and (when the
+                    // scalarization reads survival) the default scenario
+                    // outgoing targets — the same union the whole-build eval
+                    // uses, so the allocator's fast path ranks by the chain's
+                    // own scalarization.
+                    Objective::Diverse(sc) => {
+                        let mut targets: Vec<TargetProfile> = vec![self.target];
+                        if sc.uses_clear() {
+                            let ecfg = gd_evaluator::ensemble::EnsembleConfig::default();
+                            targets.extend(ecfg.profiles.iter().map(|p| p.target));
+                        }
+                        if sc.uses_survival() {
+                            let scfg = gd_survival::SurvivalConfig::default();
+                            targets.extend(
+                                scfg.scenarios
+                                    .iter()
+                                    .filter_map(|s| gd_survival::Scenario::preset(s.name))
+                                    .map(|s| s.outgoing),
+                            );
+                        }
+                        self.ev.score_targets_with_sets(
+                            &scratch.work,
+                            cand,
+                            &targets,
+                            &scratch.fold.combat_stats,
+                            &mut scratch.dps_scratch,
+                        )
+                    }
+                    _ => vec![self.ev.score_target_with_sets(
+                        &scratch.work,
+                        cand,
+                        &self.target,
+                        &scratch.fold.combat_stats,
+                        &mut scratch.dps_scratch,
+                    )],
+                },
             },
         }
     }
@@ -1287,16 +1321,42 @@ pub(crate) fn rank_candidate(
                 );
                 ensemble_rank(objective, constraints, results)
             }
-            None => {
-                let result = ev.score_target_with_sets(
-                    &scratch.work,
-                    cand,
-                    target,
-                    &fold.combat_stats,
-                    &mut scratch.dps_scratch,
-                );
-                rank_build(objective, baseline, constraints, &result)
-            }
+            None => match objective {
+                Objective::Diverse(sc) => {
+                    let mut targets: Vec<TargetProfile> = vec![*target];
+                    if sc.uses_clear() {
+                        let ecfg = gd_evaluator::ensemble::EnsembleConfig::default();
+                        targets.extend(ecfg.profiles.iter().map(|p| p.target));
+                    }
+                    if sc.uses_survival() {
+                        let scfg = gd_survival::SurvivalConfig::default();
+                        targets.extend(
+                            scfg.scenarios
+                                .iter()
+                                .filter_map(|s| gd_survival::Scenario::preset(s.name))
+                                .map(|s| s.outgoing),
+                        );
+                    }
+                    let results = ev.score_targets_with_sets(
+                        &scratch.work,
+                        cand,
+                        &targets,
+                        &fold.combat_stats,
+                        &mut scratch.dps_scratch,
+                    );
+                    diverse_rank(sc, constraints, results, &scratch.work, cand, ev)
+                }
+                _ => {
+                    let result = ev.score_target_with_sets(
+                        &scratch.work,
+                        cand,
+                        target,
+                        &fold.combat_stats,
+                        &mut scratch.dps_scratch,
+                    );
+                    rank_build(objective, baseline, constraints, &result)
+                }
+            },
         },
     }
 }
@@ -1378,6 +1438,9 @@ pub(crate) fn rank_build(
             Objective::Survival(_) => {
                 unreachable!("survival objectives route through survival_rank")
             }
+            Objective::Diverse(_) => {
+                unreachable!("diverse objectives route through diverse_rank")
+            }
         };
         let objective =
             raw * (1.0 - 0.5 * (report.overcap_waste + report.complexity_waste)).max(0.05);
@@ -1409,6 +1472,7 @@ pub(crate) fn ensemble_targets(objective: &Objective) -> Option<Vec<TargetProfil
             Some(cfg.profiles.iter().map(|p| p.target).collect())
         }
         Objective::Dps | Objective::Balanced { .. } | Objective::Survival(_) => None,
+        Objective::Diverse(_) => None,
     }
 }
 
@@ -1467,6 +1531,7 @@ fn ensemble_rank(
         Objective::Ensemble(_) => scores.aggregate,
         Objective::Clear(_) => scores.clear_aggregate,
         Objective::Dps | Objective::Balanced { .. } | Objective::Survival(_) => unreachable!(),
+        Objective::Diverse(_) => unreachable!("diverse objectives route through diverse_rank"),
     };
     if report.feasible {
         (
@@ -1494,6 +1559,7 @@ fn bundle_ensemble_results(
     let ecfg = match objective {
         Objective::Ensemble(cfg) | Objective::Clear(cfg) => cfg,
         Objective::Dps | Objective::Balanced { .. } | Objective::Survival(_) => unreachable!(),
+        Objective::Diverse(_) => unreachable!("diverse objectives route through diverse_rank"),
     };
     let primary = ecfg
         .primary_index()
@@ -1526,42 +1592,13 @@ fn survival_rank(
     cand: &Build,
     ev: &Evaluator,
 ) -> RankKey {
-    use gd_survival::{
-        PlayerDefense, Scenario, ScenarioOutcome, SurvivalScores, SustainInput,
-        subtract_active_buff_leaks,
-    };
     let cfg = match objective {
         Objective::Survival(cfg) => cfg,
         _ => unreachable!(),
     };
-    let sheet = gd_model::charsheet::compute_sheet_refs(base, &ev.sheet_refs);
-    let mut defense = PlayerDefense::from_sheet(&sheet);
-    let adjustment = cfg.difficulty.resistance_adjustment();
-    for (resist, adj) in defense.resists.iter_mut().zip(adjustment) {
-        *resist += adj;
-    }
-    let breakers = gd_survival::circuit_breakers(ev, cand, base, &sheet, None);
-    subtract_active_buff_leaks(&breakers, &mut defense);
-
-    let mut outcomes: Vec<ScenarioOutcome> = Vec::with_capacity(cfg.scenarios.len());
-    for (i, spec) in cfg.scenarios.iter().enumerate() {
-        let Some(scenario) = Scenario::preset(spec.name) else {
-            continue;
-        };
-        let dps = results.get(i).map(|r| r.dps).unwrap_or(0.0);
-        let sustain = SustainInput {
-            life_regen: defense.life_regen,
-            leech_per_sec: defense.life_leech_pct / 100.0 * dps,
-        };
-        outcomes.push(gd_survival::evaluate_scenario(
-            &scenario,
-            &defense,
-            sustain,
-            breakers.clone(),
-        ));
-    }
-    let scores = SurvivalScores::compute(cfg, outcomes);
-    let mut report = constraints.evaluate(results.first().expect("survival results"));
+    let primary = results.first().expect("survival results").clone();
+    let scores = survival_scores_from_results(cfg, results, base, cand, ev);
+    let mut report = constraints.evaluate(&primary);
     report.survival_floor_deficit = scores.floor_deficit;
     if scores.floor_deficit > 0.0 {
         let target = report.total_normalized_deficit.max(1.0);
@@ -1585,6 +1622,194 @@ fn survival_rank(
             -(report.violation_count as f32),
             -report.total_normalized_deficit,
             scores.aggregate,
+        )
+    }
+}
+
+/// The M17 scenario scores of a state from its per-scenario outgoing-target
+/// results (the survival rank's shared body; the M21c diverse rank uses the
+/// same machinery over the default scenario ensemble).
+pub(crate) fn survival_scores_from_results(
+    cfg: &gd_survival::SurvivalConfig,
+    results: Vec<BuildResult>,
+    base: &[f32],
+    cand: &Build,
+    ev: &Evaluator,
+) -> gd_survival::SurvivalScores {
+    use gd_survival::{
+        PlayerDefense, Scenario, ScenarioOutcome, SustainInput, subtract_active_buff_leaks,
+    };
+    let sheet = gd_model::charsheet::compute_sheet_refs(base, &ev.sheet_refs);
+    let mut defense = PlayerDefense::from_sheet(&sheet);
+    let adjustment = cfg.difficulty.resistance_adjustment();
+    for (resist, adj) in defense.resists.iter_mut().zip(adjustment) {
+        *resist += adj;
+    }
+    let breakers = gd_survival::circuit_breakers(ev, cand, base, &sheet, None);
+    subtract_active_buff_leaks(&breakers, &mut defense);
+
+    let mut outcomes: Vec<ScenarioOutcome> = Vec::with_capacity(cfg.scenarios.len());
+    for (i, spec) in cfg.scenarios.iter().enumerate() {
+        let Some(scenario) = Scenario::preset(spec.name) else {
+            continue;
+        };
+        let leech_per_sec = results
+            .get(i)
+            .map(|r| r.leech.health_per_second)
+            .unwrap_or(0.0);
+        let sustain = SustainInput {
+            life_regen: defense.life_regen,
+            leech_per_sec,
+        };
+        outcomes.push(gd_survival::evaluate_scenario(
+            &scenario,
+            &defense,
+            sustain,
+            breakers.clone(),
+        ));
+    }
+    gd_survival::SurvivalScores::compute(cfg, outcomes)
+}
+
+/// M21c: the scalarized rank of the allocator's fast path. The results are
+/// the union list `eval_state` produced (the configured target, then the
+/// default ensemble's profiles, then the default scenarios' outgoing
+/// targets); the scalarized score is the chain's fixed transform over the
+/// eight archive dimensions, and the chain's hard floors fold into the
+/// constraint report exactly like the ensemble floors. The fast path ranks
+/// the same states the whole-build evaluation does under a Diverse
+/// objective (the identical split, the identical floors).
+#[allow(clippy::too_many_arguments)]
+fn diverse_rank(
+    sc: &crate::search::DiverseScalar,
+    constraints: &BuildConstraints,
+    results: Vec<BuildResult>,
+    base: &[f32],
+    cand: &Build,
+    ev: &Evaluator,
+) -> RankKey {
+    let mut it = results.into_iter();
+    let primary = it
+        .next()
+        .expect("diverse results carry the configured target");
+    let mut values = [0.0f32; 8];
+    values[crate::archive::Dimension::Dps as usize] = primary.dps_total();
+    if sc.uses_clear() {
+        let rest: Vec<BuildResult> = it.by_ref().take(8).collect();
+        let profile_dps: Vec<f32> = rest.iter().map(|r| r.dps_total()).collect();
+        let profile_clear: Vec<f32> = rest.iter().map(|r| r.clear.score).collect();
+        let ecfg = gd_evaluator::ensemble::EnsembleConfig::default();
+        let scores =
+            gd_evaluator::ensemble::EnsembleScores::compute(&ecfg, &profile_dps, &profile_clear);
+        values[crate::archive::Dimension::Clear as usize] = scores.clear_aggregate;
+    }
+    if sc.uses_survival() {
+        let rest: Vec<BuildResult> = it.collect();
+        let scfg = gd_survival::SurvivalConfig::default();
+        let scores = survival_scores_from_results(&scfg, rest, base, cand, ev);
+        values[crate::archive::Dimension::Survival as usize] = scores.aggregate;
+        let life = primary.sheet.life;
+        values[crate::archive::Dimension::Burst as usize] = scores
+            .outcomes
+            .iter()
+            .map(|o| life / o.burst_damage_percentile.max(1.0))
+            .fold(f32::INFINITY, f32::min);
+    }
+    values[crate::archive::Dimension::Energy as usize] = (primary.sheet.energy_regen
+        - primary.energy_cost_per_sec)
+        / primary
+            .sheet
+            .energy_regen
+            .max(primary.energy_cost_per_sec)
+            .max(1.0);
+    values[crate::archive::Dimension::Buttons as usize] =
+        f32::from(primary.metrics.rotation_buttons);
+    values[crate::archive::Dimension::Apm as usize] = primary.metrics.estimated_apm;
+    values[crate::archive::Dimension::Farm as usize] = crate::archive::farmability_score(ev, cand);
+
+    let mut report = constraints.evaluate(&primary);
+    let mut deficits: Vec<(f32, &str)> = Vec::new();
+    if let Some(floor) = sc.survival_floor
+        && values[crate::archive::Dimension::Survival as usize] < floor
+    {
+        deficits.push((
+            sc.deficit(
+                values[crate::archive::Dimension::Survival as usize],
+                floor,
+                crate::archive::Dimension::Survival,
+            ),
+            "survival-floor",
+        ));
+    }
+    if let Some(floor) = sc.clear_floor
+        && values[crate::archive::Dimension::Clear as usize] < floor
+    {
+        deficits.push((
+            sc.deficit(
+                values[crate::archive::Dimension::Clear as usize],
+                floor,
+                crate::archive::Dimension::Clear,
+            ),
+            "clear-floor",
+        ));
+    }
+    if let Some(cap) = sc.max_buttons
+        && values[crate::archive::Dimension::Buttons as usize] > cap
+    {
+        deficits.push((
+            sc.deficit(
+                values[crate::archive::Dimension::Buttons as usize],
+                cap,
+                crate::archive::Dimension::Buttons,
+            ),
+            "buttons",
+        ));
+    }
+    if let Some(cap) = sc.max_apm
+        && values[crate::archive::Dimension::Apm as usize] > cap
+    {
+        deficits.push((
+            sc.deficit(
+                values[crate::archive::Dimension::Apm as usize],
+                cap,
+                crate::archive::Dimension::Apm,
+            ),
+            "apm",
+        ));
+    }
+    if let Some(cap) = sc.max_farm
+        && values[crate::archive::Dimension::Farm as usize] > cap
+    {
+        deficits.push((
+            sc.deficit(
+                values[crate::archive::Dimension::Farm as usize],
+                cap,
+                crate::archive::Dimension::Farm,
+            ),
+            "farm",
+        ));
+    }
+    if !deficits.is_empty() {
+        let target = report.total_normalized_deficit.max(1.0);
+        for (deficit, _) in &deficits {
+            report.violation_count += 1;
+            report.total_normalized_deficit += deficit / target;
+            report.minimum_normalized_margin =
+                report.minimum_normalized_margin.min(-deficit / target);
+        }
+        report.feasible = report.violation_count == 0;
+    }
+    if report.feasible {
+        let raw = sc.score(&values);
+        let objective =
+            raw * (1.0 - 0.5 * (report.overcap_waste + report.complexity_waste)).max(0.05);
+        (1, objective, report.minimum_normalized_margin, 0.0)
+    } else {
+        (
+            0,
+            -(report.violation_count as f32),
+            -report.total_normalized_deficit,
+            primary.dps_total(),
         )
     }
 }
@@ -1640,6 +1865,7 @@ mod tests {
             devotion_names: Box::leak(Box::new(HashMap::<String, String>::new())),
             procs: Box::leak(Box::new(HashMap::new())),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -1672,6 +1898,7 @@ mod tests {
             exclusive,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -1684,6 +1911,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 
@@ -2496,6 +2724,9 @@ mod tests {
             armor: 0.0,
             block: 0.0,
             block_chance: 0.0,
+            block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
             two_hand: false,
         };
         let fire_pct = vocab.intern("offensiveFireModifier");

@@ -137,16 +137,35 @@ expert review, with the done items marked.
    rate.
 8. DPS = (per-hit damage) x crit multiplier x rate, summed over the
    post-conversion type breakdown.
+9. Life leech is a target-specific, source-attributed output of the same
+   damage pipeline. Installed production data authors fixed ADCTH in
+   `offensiveLifeLeechMin` (a nonzero `Max` is a true range endpoint, not a
+   required partner); `offensiveLifeLeechChance` is a percent chance paired
+   with its source. Skill-local ADCTH applies to all eligible direct damage
+   of that skill. Equipment/global ADCTH applies only through the skill's
+   weapon-damage effect, scaled by `min(weaponDamagePct, 100)%`. Both use
+   damage after target resistance, physical armor, and crit. DoT contributes
+   zero. WPS rows retain their own local source and WD scale. Modeled
+   rotation devotion procs use the same contract; static/unbound damage
+   procs are explicit zero-healing terms because their trigger rate is not
+   scheduled. Pet damage is explicit zero player healing because it heals
+   the pet, not the player. Item-granted skills are retained as named unknown
+   zero terms because their trigger/damage streams are not yet scheduled.
+   Unknown sources are never inferred from total DPS.
 
 ## 4. Survival model
 
 - Life (flat + % from physique/mastery/gear), DA, OA, armor + absorption
   (armor x absorption percent is the tankiness metric used in the balanced
   objective), resists with difficulty penalties, and the M17 defense inputs:
-  life leech (offensiveLifeLeechMin/Max), flat/percent damage absorbed
+  authored life-leech fields (offensiveLifeLeechMin/Max/Chance; the sheet
+  scalar is reporting only), flat/percent damage absorbed
   (damageAbsorption/damageAbsorptionPercent), dodge (characterDodgePercent),
   crowd-control resistance (defensiveCrowdControl + its max),
-  shield block (defensiveBlock/defensiveBlockChance on the shield).
+  shield block (`defensiveBlock`/`defensiveBlockChance` and the shield's
+  `blockRecoveryTime` in seconds). Additive
+  `characterDefensiveBlockRecoveryReduction` sources reduce that recovery
+  time by a total clamped to 0-100%.
 - Proc-gated stats are excluded from the "full-health, no-procs" sheet:
   `Skill_PassiveOnLifeBuffSelf` (Arcane Will, Blast Shield) contribute
   nothing; `Skill_OnHit*` (Vindictive Flame) contribute their always-on
@@ -159,13 +178,18 @@ expert review, with the done items marked.
   type, a normalized hit-size mixture, a burst-window percentile, the CC it
   applies, and the enemy's defensive profile (the leech source). Per
   scenario the model reports: time to death without healing, time to death
-  with sustain (life regen + life leech at the rotation's per-scenario DPS
-  from M16), the mitigated 99th-percentile burst-window damage, burst
+  with sustain (life regen + the evaluator's target-specific health returned
+  per second, from the static skill or M16 rotation), the mitigated
+  99th-percentile burst-window damage, burst
   survival with and without circuit-breaker coverage, and CC exposure
   (seconds CC-vulnerable per second after CC resistance). The model is a
   deterministic event simulation (never Monte Carlo): the OA/DA roll,
-  dodge, and block enter as expected values per hit, health is piecewise
-  linear between circuit-breaker events, and burst percentiles use a
+  dodge enter as expected values per hit. Shield block uses the landed-hit
+  renewal correction: for base block probability `p`, landed-hit rate `λ`,
+  and effective recovery `c`, successful blocks occur at
+  `pλ/(1 + pλc)` and the per-landed-hit probability is
+  `p/(1 + pλc)`. Health is piecewise linear between circuit-breaker events,
+  and burst percentiles use a
   compound-Poisson normal approximation (`E + Φ⁻¹(p)·σ`).
 - **Circuit breakers (M17)**: stateful defensive events, not averages.
   `Skill_PassiveOnLifeBuffSelf` records (Blast Shield, Arcane Will) trigger
@@ -182,8 +206,9 @@ expert review, with the done items marked.
   side (the installed data carries no player-side fumble stat; M1 coverage
   lists `offensiveFumble*` as attacker stats); percent-life heals
   (skillLifePercent) are not modeled as sustain; the burst percentile
-  ignores the crit roll's own variance; the percentile event is realized as
-  a uniform rate multiplier over the burst window.
+  ignores the crit roll's own variance and squares expected post-block damage
+  instead of modeling the block event's Bernoulli variance; the percentile
+  event is realized as a uniform rate multiplier over the burst window.
 
 ## 5. Constraints (all hard unless noted)
 

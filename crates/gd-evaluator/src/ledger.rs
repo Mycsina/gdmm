@@ -79,11 +79,12 @@ fn active_exclusive<'a>(ev: &Evaluator, build: &'a Build) -> Option<&'a str> {
 /// Fold every build input in isolation and return its exact contribution.
 ///
 /// Every source is folded alone (character base, each gear piece, each set
-/// tier, each allocated skill at its full-build effective level, each mastery
-/// bar, each devotion star) so the per-source values sum exactly to the
-/// full-build fold — the folds are additive and the only cross-source
-/// interactions (exclusive selection, gear-driven effective levels, set
-/// tiers) are reproduced per source.
+/// tier, each allocated skill at its full-build effective level, with the
+/// skill's allocated modifiers folded at their full-build level inside its
+/// fold, each mastery bar, each devotion star) so the per-source values sum
+/// exactly to the full-build fold — the folds are additive and the only
+/// cross-source interactions (exclusive selection, gear-driven effective
+/// levels, set tiers, modifier allocations) are reproduced per source.
 pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<SourceFold> {
     fn push(out: &mut Vec<SourceFold>, sink: &mut [f32], name: String) {
         let stats: Vec<(u16, f32)> = sink
@@ -157,7 +158,7 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
         if let Some(path) = build.gear.augment.get(slot).cloned()
             && let Some(aug) = ev.items.augments.iter().find(|a| a.path == path)
         {
-            ev.fold_slot_stats(&mut sink, &aug.stats, *slot, 0.0);
+            ev.fold_slot_stats(&mut sink, &aug.stats, *slot, 0.0, None);
             let name = format!("gear {} augment {}", slot.name(), path);
             push(&mut out, &mut sink, name);
             sink.fill(0.0);
@@ -165,7 +166,7 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
         if let Some(path) = build.gear.component.get(slot).cloned()
             && let Some(comp) = ev.items.components.iter().find(|c| c.path == path)
         {
-            ev.fold_slot_stats(&mut sink, &comp.stats, *slot, 0.0);
+            ev.fold_slot_stats(&mut sink, &comp.stats, *slot, 0.0, None);
             let name = format!("gear {} component {}", slot.name(), path);
             push(&mut out, &mut sink, name);
             sink.fill(0.0);
@@ -237,6 +238,21 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
             ..Default::default()
         };
         b.skills.points.insert(path.clone(), *pts);
+        // An allocated modifier of a permanent sheet skill folds inside its
+        // parent's fold at the points present in the build
+        // `fold_skills_scoped` receives; mirror the full-build allocations
+        // so the modifier folds at its full-build level (folding the parent
+        // alone would fold the modifier at level 0 and under-report every
+        // stat the modifier grants by its level delta).
+        if let Some(skill) = ev.find_skill(path)
+            && Evaluator::is_permanent_sheet_skill(skill)
+        {
+            for mod_path in &skill.modifiers {
+                if let Some(&mod_pts) = build.skills.points.get(mod_path) {
+                    b.skills.points.insert(mod_path.clone(), mod_pts);
+                }
+            }
+        }
         ev.fold_skills_scoped(&mut sink, &b);
         let gear_bonus = ev.gear_skill_bonus(build, path);
         let name = format!(
@@ -1349,6 +1365,8 @@ pub fn build_ledger(
     let mut total = 0.0f32;
     let mut dot_per_type = [0.0f32; N_TYPES];
     if attack_mix.is_empty() {
+        // RATA is real combat damage (mirrors `main_skill_dps_inner`); the
+        // sheet-mode per-hit excludes it via the tooltip re-scale.
         let mut pre = hr.hit;
         if rata_pct > 0.0 {
             for t in 0..N_TYPES {
@@ -1358,9 +1376,14 @@ pub fn build_ledger(
         for t in 0..N_TYPES {
             let resist =
                 damage::effective_resist(target.resists[t], rr.stack[t], rr.reduced[t], rr.flat[t]);
-            let mut fv = pre[t] * (1.0 - resist);
+            let post_resist = pre[t] * (1.0 - resist);
+            let mut fv = post_resist;
             if t as u8 == damage::PHYS {
-                fv *= damage::armor_factor(target.armor, target.absorption / 100.0, pre[t]);
+                fv *= damage::armor_factor_post_resist(
+                    target.armor,
+                    target.absorption / 100.0,
+                    post_resist,
+                );
             }
             final_per_type[t] = fv;
             per_hit[t] = pre[t];
@@ -1370,17 +1393,22 @@ pub fn build_ledger(
                 dmg_type: t as u8,
                 key: format!("resist:{}:effective", t),
                 source: format!(
-                    "{}: hit {:.1} x (1 - {:.2}% effective resist{}, armor factor {:.3})",
+                    "{}: hit {:.1} x (1 - {:.2}% effective resist) = {:.1} post-resistance hit{}, armor factor {:.3}",
                     damage::type_name(t as u8),
                     pre[t],
                     resist * 100.0,
+                    post_resist,
                     if t as u8 == damage::PHYS {
-                        ", target armor"
+                        ", then target armor"
                     } else {
                         ""
                     },
                     if t as u8 == damage::PHYS {
-                        damage::armor_factor(target.armor, target.absorption / 100.0, pre[t])
+                        damage::armor_factor_post_resist(
+                            target.armor,
+                            target.absorption / 100.0,
+                            post_resist,
+                        )
                     } else {
                         1.0
                     }
@@ -1389,6 +1417,7 @@ pub fn build_ledger(
             });
         }
     } else {
+        let rata = ev.compute_retaliation(&folded, build);
         for row in &attack_mix {
             let mut pre = row.hit;
             if row.rata_pct > 0.0 {
@@ -1415,9 +1444,14 @@ pub fn build_ledger(
                     rr.reduced[t],
                     rr.flat[t],
                 );
-                let mut fv = pre[t] * (1.0 - resist) * row.weight;
+                let post_resist = pre[t] * (1.0 - resist);
+                let mut fv = post_resist * row.weight;
                 if t as u8 == damage::PHYS {
-                    fv *= damage::armor_factor(target.armor, target.absorption / 100.0, pre[t]);
+                    fv *= damage::armor_factor_post_resist(
+                        target.armor,
+                        target.absorption / 100.0,
+                        post_resist,
+                    );
                 }
                 final_per_type[t] += fv;
                 per_hit[t] += pre[t] * row.weight;
@@ -1619,6 +1653,155 @@ pub fn verify_against_evaluator(
     }
 }
 
+/// The capture-comparison extraction over a build's main skill: the
+/// protocol's per-term table (docs/capture-protocol.md) plus the full
+/// ledger it derives from. The ledger must reconcile with the evaluator
+/// exactly; any residual is an error, never a fudge factor.
+///
+/// Term keys (stable identities the manifest's `game_derived` map keys
+/// into; the game side is filled by the CLI from the manifest, never
+/// inferred):
+/// - `raw_skill_damage.{type}` — the skill + tree modifiers' own flat
+///   damage at the effective level;
+/// - `flat_modifier_pool.{type}` — item skill modifiers + global (non
+///   weapon) flat damage;
+/// - `converted_{src}_to_{type}` — flat damage converted into the type;
+/// - `pct_pool.{type}` — the effective % damage pool of the type
+///   (offensive{Type}Modifier + elemental + global + skill-side terms);
+/// - `total_damage_multiplier` — offensiveDamageMultModifier +
+///   offensiveTotalDamageModifier;
+/// - `final_tooltip_min.{type}` / `final_tooltip_max.{type}` — the
+///   tooltip's displayed per-hit range (post-% pool, pre-resist/pre-crit).
+#[derive(Debug, Clone)]
+pub struct CaptureTerms {
+    /// The fixed protocol terms.
+    pub terms: Vec<CaptureTerm>,
+    /// Every ledger line (the "+ any ledger terms" rows of the table).
+    pub ledger: DamageLedger,
+    /// Ledger dps minus evaluator dps (zero by contract).
+    pub dps_residual: f32,
+}
+
+/// One row of the capture-comparison table: canonical key, display label,
+/// and the model's value.
+#[derive(Debug, Clone)]
+pub struct CaptureTerm {
+    pub key: String,
+    pub label: String,
+    pub model: f32,
+}
+
+/// Extract the compare-capture terms of a build's main skill. Runs the
+/// ledger's own verification first, so a nonzero residual fails the
+/// extraction before any term is reported.
+pub fn capture_terms(
+    ev: &Evaluator,
+    build: &Build,
+    skill_path: &str,
+    target: &TargetProfile,
+    cfg: &CharConfig,
+) -> Result<CaptureTerms, String> {
+    verify_against_evaluator(ev, build, skill_path, target, &[], true, cfg)?;
+    let ledger = build_ledger(ev, build, skill_path, target, &[], true, cfg)?;
+    let result = ev.evaluate_target(build, Some(skill_path), target, cfg);
+
+    // The final-tooltip min/max rows need the pipeline's min/max sides,
+    // which only the HitResult carries.
+    let skill = ev
+        .find_skill(skill_path)
+        .ok_or_else(|| format!("main skill {skill_path} not indexed"))?;
+    let mut scratch = Vec::new();
+    let (folded, folded_combat) = crate::build::fold_build_base(ev, build, cfg);
+    let inputs = ev.collect_skill_inputs(&folded, build, skill, &folded_combat, &mut scratch);
+    let base = scratch.as_slice();
+    let gear_convs = ev.gear_conversions(build, true);
+    let hr = ev.compute_hit(base, &inputs, &gear_convs, build, inputs.level, skill);
+
+    let type_key = |t: u8| gd_model::capture::type_key(t);
+    let type_name = |t: u8| damage::type_name(t);
+    let sum_lines = |prefix: &str| -> f32 {
+        ledger
+            .lines
+            .iter()
+            .filter(|l| l.key.starts_with(prefix))
+            .map(|l| l.value)
+            .sum()
+    };
+    let has_content = |t: u8| {
+        // A type is in the table when the skill deals any of it: flat
+        // damage, converted-in damage, or a nonzero final range. A % pool
+        // on a type with no damage at all contributes nothing to the
+        // tooltip and renders no rows.
+        hr.hit[t as usize] != 0.0
+            || ledger.lines.iter().any(|l| {
+                l.dmg_type == t && matches!(l.stage, "base" | "conv") && l.value.abs() > 1e-4
+            })
+    };
+    let clean = |v: f32| if v == 0.0 { 0.0 } else { v };
+
+    let mut terms: Vec<CaptureTerm> = Vec::new();
+    let active: Vec<u8> = (0..N_TYPES as u8).filter(|&t| has_content(t)).collect();
+    if active.is_empty() {
+        return Err(format!(
+            "main skill {skill_path} has no damage terms; nothing to compare"
+        ));
+    }
+    for &t in &active {
+        let tk = type_key(t);
+        let tn = type_name(t);
+        terms.push(CaptureTerm {
+            key: format!("raw_skill_damage.{tk}"),
+            label: format!("raw skill damage ({tn})"),
+            model: clean(sum_lines(&format!("base:{t}:skill:"))),
+        });
+        terms.push(CaptureTerm {
+            key: format!("flat_modifier_pool.{tk}"),
+            label: format!("flat modifier pool ({tn})"),
+            model: clean(
+                sum_lines(&format!("base:{t}:itemmod:")) + sum_lines(&format!("base:{t}:global:")),
+            ),
+        });
+        for src in 0..N_TYPES as u8 {
+            let v = sum_lines(&format!("conv:{src}:{t}:"));
+            if v.abs() > 1e-4 {
+                terms.push(CaptureTerm {
+                    key: format!("converted_{}_to_{}", type_key(src), tk),
+                    label: format!("converted {} -> {tn}", type_name(src)),
+                    model: clean(v),
+                });
+            }
+        }
+        terms.push(CaptureTerm {
+            key: format!("pct_pool.{tk}"),
+            label: format!("{tn} percentage pool"),
+            model: clean(sum_lines(&format!("pct:{t}:"))),
+        });
+        terms.push(CaptureTerm {
+            key: format!("final_tooltip_min.{tk}"),
+            label: format!("final tooltip minimum ({tn})"),
+            model: clean(hr.hit_min[t as usize]),
+        });
+        terms.push(CaptureTerm {
+            key: format!("final_tooltip_max.{tk}"),
+            label: format!("final tooltip maximum ({tn})"),
+            model: clean(hr.hit_max[t as usize]),
+        });
+    }
+    terms.push(CaptureTerm {
+        key: "total_damage_multiplier".to_string(),
+        label:
+            "total-damage multiplier (offensiveDamageMultModifier + offensiveTotalDamageModifier)"
+                .to_string(),
+        model: clean(hr.global_pct),
+    });
+    let dps_residual = ledger.dps - result.dps;
+    Ok(CaptureTerms {
+        terms,
+        ledger,
+        dps_residual,
+    })
+}
+
 /// Align two ledgers by line key.
 #[derive(Debug, Clone, Default)]
 pub struct LedgerDiff {
@@ -1801,6 +1984,7 @@ mod tests {
     use gd_model::items::{Classification, Item, ItemDb, Slot};
     use gd_model::skills::ClassTree;
     use gd_model::vocab::StatVocab;
+    use std::collections::HashMap;
 
     fn empty_skill() -> gd_model::skills::Skill {
         gd_model::skills::Skill {
@@ -1819,6 +2003,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -1831,6 +2016,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 
@@ -1861,6 +2047,9 @@ mod tests {
             armor: 0.0,
             block: 0.0,
             block_chance: 0.0,
+            block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
             two_hand: false,
         }
     }
@@ -1885,6 +2074,7 @@ mod tests {
             refs: crate::build::StatRefs::default(),
             sheet_refs: gd_model::charsheet::sheet_refs(vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -1910,6 +2100,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -1922,6 +2113,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 
@@ -1987,6 +2179,38 @@ mod tests {
         TargetProfile::from_resists(&[0.0; N_TYPES])
     }
 
+    fn physical_fixture() -> (StatVocab, Vec<ClassTree>, ItemDb, Build) {
+        let mut vocab = StatVocab::new();
+        let phys_min = vocab.intern("offensivePhysicalMin");
+        let path = "records/skills/physical.dbr";
+        let main = make_skill(path, vec![vec![(phys_min, 1_000.0)]]);
+        let trees = vec![ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main],
+        }];
+        let items = ItemDb {
+            items: Vec::new(),
+            by_path: HashMap::new(),
+            augments: Vec::new(),
+            components: Vec::new(),
+            prefixes: Vec::new(),
+            suffixes: Vec::new(),
+            relic_bonuses: Vec::new(),
+            relic_bonus_tables: HashMap::new(),
+            by_slot: std::array::from_fn(|_| Vec::new()),
+            ascended_tables: HashMap::new(),
+            sets: HashMap::new(),
+            augment_by_path: HashMap::new(),
+            component_by_path: HashMap::new(),
+            affix_by_path: HashMap::new(),
+        };
+        let mut build = Build::default();
+        build.skills.points.insert(path.to_string(), 1);
+        (vocab, trees, items, build)
+    }
+
     #[test]
     fn ledger_reproduces_the_pipeline_and_every_line_is_sourced() {
         let (vocab, trees, items, build) = fixture();
@@ -2022,6 +2246,108 @@ mod tests {
         for line in &ledger.lines {
             assert!(!line.source.is_empty(), "every line has a source chain");
         }
+    }
+
+    #[test]
+    fn ledger_applies_physical_resistance_before_armor() {
+        let (vocab, trees, items, build) = physical_fixture();
+        let ev = evaluator(&trees, &vocab, &items);
+        let mut target = TargetProfile::default();
+        target.resists[damage::PHYS as usize] = 50.0;
+        target.armor = 400.0;
+        target.absorption = 100.0;
+
+        let ledger = build_ledger(
+            &ev,
+            &build,
+            "records/skills/physical.dbr",
+            &target,
+            &[],
+            false,
+            &CharConfig::default(),
+        )
+        .expect("physical ledger builds");
+
+        assert!(
+            (ledger.final_per_type[damage::PHYS as usize] - 100.0).abs() < 1e-3,
+            "ledger dealt {} physical instead of 100",
+            ledger.final_per_type[damage::PHYS as usize]
+        );
+    }
+
+    /// M21a: the capture-comparison table on the M3 conversion fixture —
+    /// the protocol terms (raw skill damage, flat pool, converted,
+    /// % pool, total-damage multiplier, final tooltip min/max) carry the
+    /// model's values, the min/max sides average to the pipeline hit, and
+    /// the ledger reconciles with the evaluator.
+    #[test]
+    fn capture_terms_extract_the_protocol_table_and_minmax_reconcile() {
+        let (vocab, trees, items, build) = fixture();
+        let cfg = CharConfig::default();
+        let ev = evaluator(&trees, &vocab, &items);
+        let ct = capture_terms(&ev, &build, "records/skills/main.dbr", &target0(), &cfg)
+            .expect("capture terms");
+        assert!(ct.dps_residual.abs() < 1e-3, "residual {}", ct.dps_residual);
+        let get = |key: &str| {
+            ct.terms
+                .iter()
+                .find(|t| t.key == key)
+                .map(|t| t.model)
+                .unwrap_or_else(|| panic!("missing term {key}"))
+        };
+        assert_eq!(get("raw_skill_damage.physical"), 100.0);
+        assert_eq!(get("flat_modifier_pool.fire"), 50.0);
+        assert_eq!(get("converted_physical_to_fire"), 100.0);
+        assert_eq!(get("pct_pool.fire"), 300.0);
+        assert_eq!(get("pct_pool.physical"), 100.0);
+        assert_eq!(get("final_tooltip_min.fire"), 600.0);
+        assert_eq!(get("final_tooltip_max.fire"), 600.0);
+        assert_eq!(get("total_damage_multiplier"), 0.0);
+        assert_eq!(get("final_tooltip_min.physical"), 0.0);
+        assert_eq!(get("final_tooltip_max.physical"), 0.0);
+
+        // The min/max sides average to the ledger's per-type hit exactly
+        // (single-value flat on both sides: min == max here).
+        let hit_fire = ct
+            .ledger
+            .lines
+            .iter()
+            .find(|l| l.key == format!("hit:{}", damage::FIRE))
+            .expect("hit line")
+            .value;
+        let avg = (get("final_tooltip_min.fire") + get("final_tooltip_max.fire")) / 2.0;
+        assert!((avg - hit_fire).abs() < 1e-3, "avg {avg} vs hit {hit_fire}");
+
+        // A type with no damage terms at all is not in the table.
+        assert!(!ct.terms.iter().any(|t| t.key.ends_with(".poison")));
+        assert!(
+            ct.terms
+                .iter()
+                .all(|t| !t.label.is_empty() && !t.key.is_empty())
+        );
+    }
+
+    /// M21a: capture_terms refuses a skill with no damage terms (a pure
+    /// utility skill cannot produce a tooltip comparison).
+    #[test]
+    fn capture_terms_rejects_damageless_skills() {
+        let (mut vocab, trees, items, build) = fixture();
+        let cfg = CharConfig::default();
+        let life = vocab.intern("characterLife");
+        let mut dud = make_skill("records/skills/dud.dbr", vec![vec![(life, 10.0)]]);
+        dud.type_name = "Skill_Passive".to_string();
+        let mut trees = trees;
+        trees[0].skills.push(dud);
+        let ev = evaluator(&trees, &vocab, &items);
+        let mut b = build;
+        b.skills.points.clear();
+        b.gear.items.clear();
+        b.skills
+            .points
+            .insert("records/skills/dud.dbr".to_string(), 1);
+        let err = capture_terms(&ev, &b, "records/skills/dud.dbr", &target0(), &cfg)
+            .expect_err("no damage terms");
+        assert!(err.contains("no damage terms"), "{err}");
     }
 
     /// M12 provenance: every folded stat's sources sum to its value in the
@@ -2092,6 +2418,88 @@ mod tests {
         let empty = stat_provenance(&ev, &b, &cfg, "characterLifeRegen");
         assert!(empty.sources.is_empty());
         assert!(render_stat_provenance(&empty).contains("no contributing source"));
+    }
+
+    /// M21f pin: an allocated modifier of a permanent sheet skill folds at
+    /// its full-build level inside its parent's source, so the per-source
+    /// sum reconciles with the full fold (the level-0 bug under-reported by
+    /// the modifier's level delta).
+    #[test]
+    fn fold_sources_folds_allocated_modifiers_at_their_full_level() {
+        let mut vocab = StatVocab::new();
+        let da = vocab.intern("characterDefensiveAbility");
+        let parent_path = "records/skills/parent.dbr";
+        let mod_path = "records/skills/mod.dbr";
+        let mut parent = make_skill(parent_path, vec![vec![]]);
+        parent.type_name = "Skill_BuffSelfToggled".to_string();
+        parent.modifiers = vec![mod_path.to_string()];
+        let mut modifier = make_skill(
+            mod_path,
+            vec![vec![(da, 10.0)], vec![(da, 30.0)], vec![(da, 60.0)]],
+        );
+        modifier.type_name = "Skill_Modifier".to_string();
+        let trees = vec![
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![parent, modifier],
+            },
+            ClassTree {
+                id: 1,
+                name: "Second".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let items = ItemDb {
+            items: Vec::new(),
+            by_path: std::collections::HashMap::new(),
+            augments: Vec::new(),
+            components: Vec::new(),
+            prefixes: Vec::new(),
+            suffixes: Vec::new(),
+            relic_bonuses: Vec::new(),
+            relic_bonus_tables: std::collections::HashMap::new(),
+            ascended_tables: std::collections::HashMap::new(),
+            by_slot: std::array::from_fn(|_| Vec::new()),
+            sets: std::collections::HashMap::new(),
+            augment_by_path: std::collections::HashMap::new(),
+            component_by_path: std::collections::HashMap::new(),
+            affix_by_path: std::collections::HashMap::new(),
+        };
+        let ev = evaluator(&trees, &vocab, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Default::default()
+        };
+        build.skills.points.insert(parent_path.to_string(), 1);
+        build.skills.points.insert(mod_path.to_string(), 3);
+        let cfg = CharConfig::default();
+        let (base, _) = crate::build::fold_build_base(&ev, &build, &cfg);
+        let full_da = base[da as usize];
+        let sources = fold_sources(&ev, &build, &cfg);
+        let parent_fold = sources
+            .iter()
+            .find(|f| f.name.contains(parent_path))
+            .expect("parent source");
+        let parent_da: f32 = parent_fold
+            .stats
+            .iter()
+            .filter(|(i, _)| *i == da)
+            .map(|(_, v)| v)
+            .sum();
+        assert_eq!(parent_da, 60.0, "the modifier must fold at its full level");
+        let sum: f32 = sources
+            .iter()
+            .flat_map(|f| f.stats.iter().copied())
+            .filter(|(i, _)| *i == da)
+            .map(|(_, v)| v)
+            .sum();
+        assert_eq!(
+            sum, full_da,
+            "the per-source sum must reconcile with the full fold"
+        );
     }
 
     /// M12 ledger cache: identical (build, skill, target) requests hit; a
@@ -2462,6 +2870,7 @@ mod tests {
             refs: crate::build::StatRefs::default(),
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };

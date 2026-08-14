@@ -49,3 +49,50 @@ Return in the final message, in this order:
 
 If blocked: stop, report what is blocking and what was tried. Do NOT
 implement around a blocker.
+
+## Inner loop (affected-first — M21+)
+
+Agents MUST NOT run the full 400-test suite for every dev iteration. The
+inner loop is:
+
+1. **Session start**: `cargo affected status` — if the DB is stale or
+   absent, run `cargo affected collect` ONCE (takes ~7 min; the DB is
+   cached per baseline, do not re-collect per iteration).
+2. **Dev cycles**: `cargo affected run` — this is the fast selection
+   (~1 test for a one-line change; median ~33 for a rename). Use it after
+   every change batch. `cargo build`/`cargo fmt`/`cargo clippy` as usual.
+3. **Data collection (for the switch decision)**: append one row per
+   session to `.metrics/affected-usage.csv` (gitignored):
+   `date, task, affected_runs, selections_min, selections_median,
+   selections_max, affected_total_s, full_gate_s, full_only_failures`.
+   Report this row in the final message. The owner is gathering data to
+   decide whether to fully switch the project to `cargo affected run`.
+4. **Full gates run ONCE, at milestone completion** — never mid-iteration.
+
+The merge gate below remains full-suite (fail-closed); affected is the
+development loop, not the merge gate.
+
+## Merge gate (unattended mode — M21+)
+
+All M21 work lands on `m21/integration`, never directly on `main`. The
+orchestrator merges agent branches sequentially in a FIXED order for
+overlapping crates (D → C → E), then promotes `m21/integration` to `main`
+only after inspecting the final summary report.
+
+Every merge into `m21/integration` must pass, in order:
+
+1. `cargo fmt --check`
+2. `cargo clippy --workspace --all-targets --all-features` (no new warnings)
+3. Fast suite: `cargo nextest run --release` (at the verified M21 integration
+   baseline: 412 passed, 38 skipped by the fast profile)
+4. Full suite: `cargo nextest run --release --profile full` (at the same
+   baseline: 450 passed)
+5. `cargo test --doc --workspace`
+6. Working tree clean (no uncommitted files)
+7. No conflict markers anywhere (`rg '^<<<<<<<|^>>>>>>>'`)
+8. `fixtures/bench/optima.json` fingerprint unchanged unless the branch
+   explicitly declares a semantic change (then the table regenerates and
+   the diff is shown)
+
+Resolver agents: work on `m21/integration` only; NEVER amend, reset,
+force-push, or otherwise rewrite history on `main`.

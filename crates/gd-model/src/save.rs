@@ -6,12 +6,36 @@
 //! (`key = rotr32(key, 1) * 39916801`), and every subsequent byte decrypts as
 //! `plain = raw ^ key`, after which the key advances
 //! (`key ^= table[raw]`). Integers, floats, and strings are read with this
-//! stream; the block framing (`ret`, length, trailing zero) is part of it.
+//! stream; the block framing (`ret`, length, trailing state) is part of it.
 //!
-//! Verified against the saves in the local CrossOver bottle (2026-08-04):
-//! eight `player.gdc` files of v1.3-era characters all parse, including the
-//! v6 skills block (item-skill entries + trailing int) that the older
-//! readers do not know.
+//! The layout is versioned, per the GDCX reference implementation
+//! (codeberg.org/alex-ilchukov/gdcx v2.0.0, Go, MIT): a header (versions 1-2),
+//! an archive (version 8) that holds numbered blocks (kinds 1-17), and every
+//! regular block opens with its own version int. The reader is explicit about
+//! which block versions it supports, and rejects the rest:
+//!
+//! | block kind | meaning | versions |
+//! |---|---|---|
+//! | 1 | character info | 5 |
+//! | 2 | attributes | 8 |
+//! | 3 | inventory (sacks, equipment, weapon sets) | 4, 11 |
+//! | 4 | stash | 6, 11 |
+//! | 5/6/7 | spawn points / teleports / markers | 1 |
+//! | 8 | skills | 5, 6, 8 |
+//! | 10 | tokens | 2 |
+//! | 12 | lore notes | 1 |
+//! | 13 | factions | 5 |
+//! | 14 | ui settings | 5, 6, 7 |
+//! | 15 | tutorials | 1 |
+//! | 16 | play summary | 11, 12 |
+//! | 17 | shrines | 2 |
+//!
+//! The item record comes in two pseudo-versions (GDCX `Item`): version 1
+//! (inventory block 4 / stash block 6) and version 2 (inventory block 11 /
+//! stash block 11). Pseudo-version 2 inserts the ascended affix and an
+//! unknown string after the augment seed, and appends the seed-reroll and
+//! affix-reroll counters after the amount; neither pseudo-version stores any
+//! *resolved* stat value.
 //!
 //! The save stores each equipped item's record paths and its roll *seeds*
 //! (`seed`, `componentSeed`, `augmentSeed`), not the rolled stat values; the
@@ -24,6 +48,10 @@ use std::fmt;
 pub type Uid = [u8; 16];
 
 /// A gear piece as stored in the save: record paths + the roll seeds.
+///
+/// Field set is the union of the item pseudo-versions (GDCX `Item` v1/v2);
+/// the v2-only fields (ascended affix, unknown string, reroll counters) are
+/// empty/zero on v1 (inventory block 4, stash block 6) saves.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SaveItem {
     pub base_name: String,
@@ -36,8 +64,14 @@ pub struct SaveItem {
     pub relic_bonus: String,
     pub component_seed: u32,
     pub augment_name: String,
+    pub unknown1: u32,
     pub augment_seed: u32,
+    pub ascended_name: String,
+    pub unknown2: String,
+    pub completion: u32,
     pub stack_size: u32,
+    pub seed_rerolls: u32,
+    pub affix_rerolls: u32,
 }
 
 /// An equipped slot: the item plus whether the slot is in use.
@@ -47,12 +81,15 @@ pub struct SaveEquipmentSlot {
     pub used: bool,
 }
 
-/// A skill as stored: record path + points.
+/// A skill as stored: record path + points. `locked` is only set on skills
+/// block version 8: locked skills are not shown to the player (potion
+/// modifiers).
 #[derive(Debug, Clone)]
 pub struct SaveSkill {
     pub name: String,
     pub level: u32,
     pub enabled: bool,
+    pub locked: bool,
     pub devotion_level: u32,
     pub active: u32,
 }
@@ -105,10 +142,16 @@ pub fn parse_save(data: &[u8]) -> Result<SaveCharacter, SaveError> {
     let class_info = r.read_string()?;
     let level = r.read_int()?;
     let hardcore = r.read_byte()? != 0;
-    let played = r.read_byte()?;
-    // The byte after the header is 1 for untouched characters, 3 for played
-    // ones, and 7 on some 1.3-era saves; it carries no parseable meaning.
-    let _ = played;
+    // Header version 2 (GDCX Header) adds an expansion bitset byte after
+    // hardcore: bit 0 Ashes of Malmouth, bit 1 Forgotten Gods, bit 2 Fangs
+    // of Asterkarn (so 1 = AoM, 3 = AoM+FG, 7 = all three). Earlier readers
+    // called this "played"; it carries no parseable meaning for the build.
+    let expansion = if _file_magic_version >= 2 {
+        r.read_byte()?
+    } else {
+        0
+    };
+    let _ = expansion;
     let _zero = r.read_int_no_update()?;
     let file_version = r.read_int()?;
     if file_version != 8 {
@@ -169,7 +212,10 @@ pub fn parse_save(data: &[u8]) -> Result<SaveCharacter, SaveError> {
     let energy = r.read_float()?;
     r.block_end(end)?;
 
-    // Block 3: inventory (bags, equipped slots, both weapon sets).
+    // Block 3: inventory (bags, equipped slots, both weapon sets). Version 4
+    // and version 11 (GDCX Block3) share the frame; the item records differ
+    // (item pseudo-versions 1 and 2). Version 11 adds the ascended affix +
+    // unknown string and the seed/affix reroll counters per item.
     let (ret, end) = r.block_start()?;
     if ret != 3 {
         return Err(SaveError::Format(format!(
@@ -177,15 +223,12 @@ pub fn parse_save(data: &[u8]) -> Result<SaveCharacter, SaveError> {
         )));
     }
     let inventory_version = r.read_int()?;
-    if inventory_version != 4 {
-        // v1.3-era saves (e.g. the local level-100 Sorcerer) write
-        // inventory version 11 with a different item encoding; the crack is
-        // an open item (see OPTIMIZER_PROGRESS M11 report).
+    if !(4..=11).contains(&inventory_version) {
         return Err(SaveError::Unsupported(format!(
-            "inventory block version {inventory_version}, only 4 is supported \
-             (v11-era saves: item encoding not yet cracked)"
+            "inventory block version {inventory_version}, only 4 and 11 are supported"
         )));
     }
+    let item_version = if inventory_version >= 11 { 2 } else { 1 };
     let (mut equipment, mut weapons1, mut weapons2) = (Vec::new(), Vec::new(), Vec::new());
     if r.read_byte()? != 0 {
         let bags = r.read_int()?;
@@ -201,31 +244,38 @@ pub fn parse_save(data: &[u8]) -> Result<SaveCharacter, SaveError> {
             r.read_byte()?;
             let count = r.read_int()?;
             for _ in 0..count {
-                let _item = read_item(&mut r)?;
+                let _item = read_item(&mut r, item_version)?;
                 let _x = r.read_int()?;
                 let _y = r.read_int()?;
             }
             r.block_end(end)?;
         }
         r.read_byte()?; // use alternate
-        equipment = read_equipment(&mut r, 12)?;
+        equipment = read_equipment(&mut r, 12, item_version)?;
         r.read_byte()?; // alternate 1
-        weapons1 = read_equipment(&mut r, 2)?;
+        weapons1 = read_equipment(&mut r, 2, item_version)?;
         r.read_byte()?; // alternate 2
-        weapons2 = read_equipment(&mut r, 2)?;
+        weapons2 = read_equipment(&mut r, 2, item_version)?;
     }
     r.block_end(end)?;
 
     // Block 4: personal stash (skipped, only the equipped loadout imports).
+    // Version 6 and version 11 (GDCX Block4) share the frame; version 11
+    // item records are pseudo-version 2 and every tab carries a theme block
+    // (border/color/icon indices + title) after its items.
     let (ret, end) = r.block_start()?;
     if ret != 4 {
         return Err(SaveError::Format(format!(
             "stash block id {ret}, expected 4"
         )));
     }
-    if r.read_int()? != 6 {
-        return Err(SaveError::Format("stash block version, expected 6".into()));
+    let stash_version = r.read_int()?;
+    if !(6..=11).contains(&stash_version) {
+        return Err(SaveError::Unsupported(format!(
+            "stash block version {stash_version}, only 6 and 11 are supported"
+        )));
     }
+    let stash_item_version = if stash_version >= 11 { 2 } else { 1 };
     let stash_count = r.read_int()?;
     for _ in 0..stash_count {
         let (ret, end) = r.block_start()?;
@@ -236,9 +286,16 @@ pub fn parse_save(data: &[u8]) -> Result<SaveCharacter, SaveError> {
         let _height = r.read_int()?;
         let count = r.read_int()?;
         for _ in 0..count {
-            let _item = read_item(&mut r)?;
+            let _item = read_item(&mut r, stash_item_version)?;
             let _x = r.read_float()?;
             let _y = r.read_float()?;
+        }
+        if stash_version >= 11 {
+            let _border = r.read_int()?;
+            let _background = r.read_int()?;
+            let _icon = r.read_int()?;
+            let _foreground = r.read_int()?;
+            let _title = r.read_wstring()?;
         }
         r.block_end(end)?;
     }
@@ -291,9 +348,9 @@ pub fn parse_save(data: &[u8]) -> Result<SaveCharacter, SaveError> {
         )));
     }
     let skills_version = r.read_int()?;
-    if skills_version != 5 && skills_version != 6 {
-        return Err(SaveError::Format(format!(
-            "skills block version {skills_version}, expected 5 or 6"
+    if !(5..=8).contains(&skills_version) {
+        return Err(SaveError::Unsupported(format!(
+            "skills block version {skills_version}, only 5, 6 and 8 are supported"
         )));
     }
     let skill_count = r.read_int()?;
@@ -302,6 +359,14 @@ pub fn parse_save(data: &[u8]) -> Result<SaveCharacter, SaveError> {
         let name = r.read_string()?;
         let level = r.read_int()?;
         let enabled = r.read_byte()? != 0;
+        // Version 8 (GDCX Block8) inserts a "locked" flag right after
+        // enabled; locked skills are not shown to the player (potion
+        // modifiers).
+        let locked = if skills_version >= 8 {
+            r.read_byte()? != 0
+        } else {
+            false
+        };
         let devotion_level = r.read_int()?;
         let _experience = r.read_int()?;
         let active = r.read_int()?;
@@ -313,6 +378,7 @@ pub fn parse_save(data: &[u8]) -> Result<SaveCharacter, SaveError> {
             name,
             level,
             enabled,
+            locked,
             devotion_level,
             active,
         });
@@ -432,14 +498,21 @@ pub fn parse_save(data: &[u8]) -> Result<SaveCharacter, SaveError> {
     }
     r.block_end(end)?;
 
-    // Block 14: play stats.
+    // Block 14: play stats. Version 11 (GDCX Block16) ends with two unknown
+    // ints; version 12 inserts ascendant-mode champion kills and hidden
+    // chests opened before them.
     let (ret, end) = r.block_start()?;
     if ret != 16 {
         return Err(SaveError::Format(format!(
             "play stats block id {ret}, expected 16"
         )));
     }
-    let _version = r.read_int()?;
+    let play_stats_version = r.read_int()?;
+    if !(11..=12).contains(&play_stats_version) {
+        return Err(SaveError::Unsupported(format!(
+            "play stats block version {play_stats_version}, only 11 and 12 are supported"
+        )));
+    }
     let _play_time = r.read_int()?;
     let _deaths = r.read_int()?;
     let _kills = r.read_int()?;
@@ -486,6 +559,10 @@ pub fn parse_save(data: &[u8]) -> Result<SaveCharacter, SaveError> {
     let _sr_souls = r.read_int()?;
     let _sr_essence = r.read_int()?;
     let _difficulty_skip = r.read_byte()?;
+    if play_stats_version >= 12 {
+        let _ascendant_champion_kills = r.read_int()?;
+        let _hidden_chests_opened = r.read_int()?;
+    }
     let _unknown1 = r.read_int()?;
     let _unknown2 = r.read_int()?;
     r.block_end(end)?;
@@ -542,17 +619,235 @@ pub fn parse_save(data: &[u8]) -> Result<SaveCharacter, SaveError> {
     })
 }
 
-fn read_equipment(r: &mut Reader, count: usize) -> Result<Vec<SaveEquipmentSlot>, SaveError> {
+/// One block as seen by the version/block walker ([`dump_save`]): framing,
+/// version, offsets, and the decryption state around it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SaveBlockInfo {
+    /// Block kind (0 = pseudo-block, otherwise the game's block id).
+    pub kind: u32,
+    /// First int of the content for regular blocks; `None` for
+    /// pseudo-blocks (kind 0), which carry no version.
+    pub version: Option<u32>,
+    /// Declared content length in bytes (the block size field).
+    pub declared_size: u32,
+    /// Offset of the kind field.
+    pub start: usize,
+    /// Offset of the first content byte (after kind + size).
+    pub content_start: usize,
+    /// Offset one past the declared content.
+    pub content_end: usize,
+    /// Decryption state when the content starts (after kind + size).
+    pub state_before: u32,
+    /// Decryption state after all content bytes were consumed. For kinds
+    /// that nest pseudo-blocks (inventory 3, stash 4) the walker over-
+    /// transforms at the nested markers (it does not know their positions),
+    /// so this differs from the game's true end-of-content state; the
+    /// field-level parse ([`parse_save`]) is authoritative for those.
+    pub state_after: u32,
+    /// The raw trailing marker value (the game writes its end-of-content
+    /// state bare). The walker adopts this value as its decryption state,
+    /// exactly like the GDCX reference (`pop.Block`), so the stream stays
+    /// in sync regardless of nested markers.
+    pub trailing: u32,
+    /// Whether the trailing marker matches the walker's state after the
+    /// content (`trailing == state_after`). Only meaningful for kinds
+    /// without nested pseudo-blocks: the inventory (3) and stash (4)
+    /// blocks always fail this walker-level check and are verified by the
+    /// field-level parse instead ([`SaveBlockInfo::has_nested`]).
+    pub checksum_ok: bool,
+    /// Whether the block kind nests pseudo-blocks (inventory sacks, stash
+    /// tabs), whose markers the schema-free walker cannot verify.
+    pub has_nested: bool,
+}
+
+/// The result of the version/block walk over a save. The walk never fails
+/// wholesale: it reports the blocks it could read and stops at the first
+/// stream error, which is exactly the first structural divergence byte.
+#[derive(Debug, Clone)]
+pub struct SaveDump {
+    pub header_version: u32,
+    pub expansion: u8,
+    pub archive_version: u32,
+    pub uuid: Uid,
+    pub blocks: Vec<SaveBlockInfo>,
+    /// Bytes consumed up to the stopping point.
+    pub consumed: usize,
+    /// First stream error, if the walk stopped early.
+    pub error: Option<String>,
+}
+
+/// Walk a `player.gdc` byte stream block by block, recording for every block
+/// its kind, version, declared size, offsets, and the decryption state before
+/// and after its content (per the brief's version/block dump protocol). The
+/// walk is shallow: it only reads the version int of each block, then skips
+/// the remaining content, so it needs no per-version field knowledge and
+/// cannot misparse a block it does not understand.
+pub fn dump_save(data: &[u8]) -> SaveDump {
+    let mut r = Reader::new(data);
+    let mut dump = SaveDump {
+        header_version: 0,
+        expansion: 0,
+        archive_version: 0,
+        uuid: [0; 16],
+        blocks: Vec::new(),
+        consumed: 0,
+        error: None,
+    };
+    macro_rules! fail {
+        ($msg:expr) => {{
+            return SaveDump {
+                header_version: dump.header_version,
+                expansion: dump.expansion,
+                archive_version: dump.archive_version,
+                uuid: dump.uuid,
+                blocks: dump.blocks.clone(),
+                consumed: r.offset,
+                error: Some($msg.to_string()),
+            };
+        }};
+    }
+    if let Err(e) = r.read_key() {
+        fail!(e);
+    }
+    let magic = match r.read_int() {
+        Ok(m) => m,
+        Err(e) => fail!(e),
+    };
+    if magic != 0x5843_4447 {
+        fail!(format!("magic 0x{magic:08X}, expected 0x58434447"));
+    }
+    dump.header_version = match r.read_int() {
+        Ok(v) => v,
+        Err(e) => fail!(e),
+    };
+    if let Err(e) = r.read_wstring() {
+        fail!(format!("header name: {e}"));
+    }
+    if let Err(e) = r.read_byte() {
+        fail!(format!("header sex: {e}"));
+    }
+    if let Err(e) = r.read_string() {
+        fail!(format!("header class info: {e}"));
+    }
+    if let Err(e) = r.read_int() {
+        fail!(format!("header level: {e}"));
+    }
+    if let Err(e) = r.read_byte() {
+        fail!(format!("header hardcore: {e}"));
+    }
+    if dump.header_version >= 2 {
+        dump.expansion = match r.read_byte() {
+            Ok(b) => b,
+            Err(e) => fail!(format!("header expansion: {e}")),
+        };
+    }
+    // The bare state after the header is read without transforming the key
+    // (it is the resume state the game wrote raw).
+    if let Err(e) = r.read_int_no_update() {
+        fail!(e);
+    }
+    dump.archive_version = match r.read_int() {
+        Ok(v) => v,
+        Err(e) => fail!(e),
+    };
+    dump.uuid = match r.read_uid() {
+        Ok(u) => u,
+        Err(e) => fail!(e),
+    };
+
+    loop {
+        let start = r.offset;
+        let kind = match r.read_int() {
+            Ok(k) => k,
+            Err(e) => fail!(e),
+        };
+        let declared_size = match r.read_int_no_update() {
+            Ok(s) => s,
+            Err(e) => fail!(e),
+        };
+        let content_start = r.offset;
+        let content_end = match content_start.checked_add(declared_size as usize) {
+            Some(e) => e,
+            None => fail!("block size overflows usize"),
+        };
+        let mut info = SaveBlockInfo {
+            kind,
+            version: None,
+            declared_size,
+            start,
+            content_start,
+            content_end,
+            state_before: r.key,
+            state_after: r.key,
+            trailing: 0,
+            checksum_ok: false,
+            has_nested: matches!(kind, 3 | 4),
+        };
+        if kind != 0 {
+            match r.read_int() {
+                Ok(v) => info.version = Some(v),
+                Err(e) => fail!(e),
+            }
+        }
+        if content_end > data.len() {
+            fail!(format!(
+                "block kind {kind} at byte {start} declares size {declared_size}, \
+                 content would run past the end of the save (byte {content_end} of {})",
+                data.len()
+            ));
+        }
+        // Skip the content byte by byte so the state tracks the raw stream.
+        // Nested pseudo-block markers (inside kinds 3 and 4) transform this
+        // state differently than the game does; the raw marker read below
+        // restores the true state either way.
+        while r.offset < content_end {
+            if let Err(e) = r.read_byte() {
+                fail!(e);
+            }
+        }
+        info.state_after = r.key;
+        // The trailing marker is the game's end-of-content state written
+        // raw: read it bare and adopt it as the stream state (GDCX
+        // `pop.Block`/`push.Block` semantics).
+        let raw = match r.take(4) {
+            Ok(b) => u32::from_le_bytes(b.try_into().unwrap()),
+            Err(e) => fail!(e),
+        };
+        info.trailing = raw;
+        info.checksum_ok = raw == info.state_after;
+        r.key = raw;
+        dump.blocks.push(info);
+        if r.offset == data.len() {
+            break;
+        }
+    }
+    dump.consumed = r.offset;
+    dump
+}
+
+fn read_equipment(
+    r: &mut Reader,
+    count: usize,
+    item_version: u32,
+) -> Result<Vec<SaveEquipmentSlot>, SaveError> {
     let mut out = Vec::with_capacity(count);
     for _ in 0..count {
-        let item = read_item(r)?;
+        let item = read_item(r, item_version)?;
         let used = r.read_byte()? != 0;
         out.push(SaveEquipmentSlot { item, used });
     }
     Ok(out)
 }
 
-fn read_item(r: &mut Reader) -> Result<SaveItem, SaveError> {
+/// Read one item record. `item_version` is the item pseudo-version (1 for
+/// inventory/stash block versions 4/6, 2 for 11), per GDCX `Item`:
+///
+/// v1: name, prefix, suffix, crafting bonus, illusion, seed, component,
+///     relic bonus, component seed, augment, unknown u32, augment seed,
+///     completion, amount.
+/// v2: the same through the augment seed, then ascended affix string,
+///     unknown string, completion, amount, seed rerolls, affix rerolls.
+fn read_item(r: &mut Reader, item_version: u32) -> Result<SaveItem, SaveError> {
     let base_name = r.read_string()?;
     let prefix_name = r.read_string()?;
     let suffix_name = r.read_string()?;
@@ -563,10 +858,24 @@ fn read_item(r: &mut Reader) -> Result<SaveItem, SaveError> {
     let relic_bonus = r.read_string()?;
     let component_seed = r.read_int()?;
     let augment_name = r.read_string()?;
-    let _unknown = r.read_int()?;
+    let unknown1 = r.read_int()?;
     let augment_seed = r.read_int()?;
-    let _unknown1 = r.read_int()?;
+    let (ascended_name, unknown2) = if item_version >= 2 {
+        let ascended_name = r.read_string()?;
+        let unknown2 = r.read_string()?;
+        (ascended_name, unknown2)
+    } else {
+        (String::new(), String::new())
+    };
+    let completion = r.read_int()?;
     let stack_size = r.read_int()?;
+    let (seed_rerolls, affix_rerolls) = if item_version >= 2 {
+        let seed_rerolls = r.read_int()?;
+        let affix_rerolls = r.read_int()?;
+        (seed_rerolls, affix_rerolls)
+    } else {
+        (0, 0)
+    };
     Ok(SaveItem {
         base_name,
         prefix_name,
@@ -578,8 +887,14 @@ fn read_item(r: &mut Reader) -> Result<SaveItem, SaveError> {
         relic_bonus,
         component_seed,
         augment_name,
+        unknown1,
         augment_seed,
+        ascended_name,
+        unknown2,
+        completion,
         stack_size,
+        seed_rerolls,
+        affix_rerolls,
     })
 }
 
@@ -866,8 +1181,17 @@ mod tests {
     /// info, stats, inventory (one bag, 12 equipment slots, both weapon
     /// sets), stash, the three UID-list blocks, shrines, skills (v6 with one
     /// item skill), lore, factions, ui settings, tutorials, play stats,
-    /// tokens.
+    /// tokens. `inventory_version` selects the inventory/stash block
+    /// versions (4 or 11) and the corresponding item pseudo-version.
     fn encode(seed_override: u32) -> Vec<u8> {
+        encode_v(seed_override, 4)
+    }
+
+    fn encode_v11(seed_override: u32) -> Vec<u8> {
+        encode_v(seed_override, 11)
+    }
+
+    fn encode_v(seed_override: u32, inventory_version: u32) -> Vec<u8> {
         let mut w = Writer::new();
         w.int(0x5843_4447); // magic
         w.int(2); // file magic version
@@ -876,7 +1200,7 @@ mod tests {
         w.string("tagSkillClassName0205"); // Demolitionist + Arcanist
         w.int(100); // header level
         w.byte(0); // hardcore
-        w.byte(3); // played flag
+        w.byte(3); // expansion bitset (AoM + FG)
         w.int_no_update(0);
         w.int(8); // file version
         w.uid(0xAA);
@@ -918,9 +1242,24 @@ mod tests {
         w.float(6_000.0); // energy
         w.block_end(stats);
 
-        // Inventory block (ret 3, version 4).
+        // The item's tail depends on the inventory version: v11 items carry
+        // the ascended affix + unknown string and the reroll counters.
+        let item_tail = |w: &mut Writer, ascended: bool| {
+            if ascended {
+                w.string("records/affixes/ascended/test.dbr");
+                w.string("unknown-v2-string");
+            }
+            w.int(0); // completion
+            w.int(1); // amount / stack size
+            if ascended {
+                w.int(7); // seed rerolls
+                w.int(9); // affix rerolls
+            }
+        };
+
+        // Inventory block (ret 3).
         let inv = w.block_start(3);
-        w.int(4);
+        w.int(inventory_version);
         w.byte(1); // has inventory
         w.int(1); // one bag
         w.int(0); // focused
@@ -943,8 +1282,7 @@ mod tests {
             w.string(""); // augment
             w.int(0); // unknown
             w.int(0); // augment seed
-            w.int(0); // unknown1
-            w.int(1); // stack size
+            item_tail(&mut w, inventory_version >= 11);
             w.byte(1); // used
         }
         w.byte(0); // alternate 1
@@ -961,8 +1299,7 @@ mod tests {
             w.string("");
             w.int(0);
             w.int(0);
-            w.int(0);
-            w.int(1);
+            item_tail(&mut w, inventory_version >= 11);
             w.byte(1);
         }
         w.byte(0); // alternate 2
@@ -979,16 +1316,27 @@ mod tests {
             w.string("");
             w.int(0);
             w.int(0);
-            w.int(0);
-            w.int(0);
+            item_tail(&mut w, inventory_version >= 11);
             w.byte(0);
         }
         w.block_end(inv);
 
-        // Stash block (ret 4, version 6), empty.
+        // Stash block (ret 4), one empty tab.
         let stash = w.block_start(4);
-        w.int(6);
-        w.int(0); // no tabs
+        w.int(if inventory_version >= 11 { 11 } else { 6 });
+        w.int(1); // one tab
+        let tab = w.block_start(0);
+        w.int(10); // width
+        w.int(10); // height
+        w.int(0); // no items
+        if inventory_version >= 11 {
+            w.int(0); // border
+            w.int(1); // background color
+            w.int(0); // icon
+            w.int(3); // foreground color
+            w.wstring("Hoarding");
+        }
+        w.block_end(tab);
         w.block_end(stash);
 
         // Spawn / teleports / markers (ret 5/6/7, version 1).
@@ -1186,6 +1534,370 @@ mod tests {
         assert_eq!(c.skills[1].level, 26);
         assert_eq!(c.masteries_allowed, 2);
         assert_eq!(c.money, 1_000);
+        // The v4 encode stays free of the v11-only item fields.
+        assert_eq!(c.equipment[0].item.ascended_name, "");
+        assert_eq!(c.equipment[0].item.unknown2, "");
+        assert_eq!(c.equipment[0].item.seed_rerolls, 0);
+        assert_eq!(c.equipment[0].item.affix_rerolls, 0);
+    }
+
+    #[test]
+    fn save_v11_round_trip_parses_the_writer_output() {
+        let bytes = encode_v11(0xC0FF_EE00);
+        let c = parse_save(&bytes).expect("v11 writer output parses");
+        assert_eq!(c.name, "Fixture");
+        assert_eq!(c.level, 100);
+        assert_eq!(c.equipment.len(), 12);
+        let head = &c.equipment[0].item;
+        assert_eq!(head.base_name, "records/items/gear/slot0.dbr");
+        assert_eq!(head.seed, 0xC0FF_EE00);
+        assert_eq!(head.ascended_name, "records/affixes/ascended/test.dbr");
+        assert_eq!(head.unknown2, "unknown-v2-string");
+        assert_eq!(head.completion, 0);
+        assert_eq!(head.stack_size, 1);
+        assert_eq!(head.seed_rerolls, 7);
+        assert_eq!(head.affix_rerolls, 9);
+        assert_eq!(c.weapons1[0].item.seed, 0xC0FF_EE00 + 100);
+        assert_eq!(
+            c.weapons1[0].item.ascended_name,
+            "records/affixes/ascended/test.dbr"
+        );
+        assert_eq!(c.weapons1[0].item.affix_rerolls, 9);
+        // Unused weapon-set slots stay unattached but still carry the
+        // v11-shaped item record (the writer emits the v2 tail for every
+        // slot).
+        assert!(!c.weapons2[0].used);
+        assert_eq!(c.weapons2[0].item.base_name, "");
+        assert_eq!(
+            c.weapons2[0].item.ascended_name,
+            "records/affixes/ascended/test.dbr"
+        );
+        assert_eq!(c.weapons2[0].item.seed_rerolls, 7);
+        // The stash tab's v11 theme fields must not derail the stream.
+        assert_eq!(c.money, 1_000);
+        assert_eq!(c.skills[1].level, 26);
+    }
+
+    #[test]
+    fn dump_save_reports_block_versions_and_checksums() {
+        let bytes = encode_v11(7);
+        let dump = dump_save(&bytes);
+        assert!(dump.error.is_none(), "dump error: {:?}", dump.error);
+        assert_eq!(dump.header_version, 2);
+        assert_eq!(dump.expansion, 3);
+        assert_eq!(dump.archive_version, 8);
+        assert_eq!(dump.consumed, bytes.len());
+        // Regular blocks in archive order, per GDCX Archive v8.
+        let kinds: Vec<u32> = dump.blocks.iter().map(|b| b.kind).collect();
+        assert_eq!(kinds, [1, 2, 3, 4, 5, 6, 7, 17, 8, 12, 13, 14, 15, 16, 10]);
+        let versions: Vec<Option<u32>> = dump.blocks.iter().map(|b| b.version).collect();
+        assert_eq!(versions[0], Some(5)); // info
+        assert_eq!(versions[1], Some(8)); // stats
+        assert_eq!(versions[2], Some(11)); // inventory
+        assert_eq!(versions[3], Some(11)); // stash
+        assert_eq!(versions[4], Some(1)); // spawn
+        assert_eq!(versions[5], Some(1)); // teleports
+        assert_eq!(versions[6], Some(1)); // markers
+        assert_eq!(versions[7], Some(2)); // shrines
+        assert_eq!(versions[8], Some(6)); // skills (writer's v6)
+        assert_eq!(versions[9], Some(1)); // lore
+        assert_eq!(versions[10], Some(5)); // factions
+        assert_eq!(versions[11], Some(5)); // ui settings
+        assert_eq!(versions[12], Some(1)); // tutorials
+        assert_eq!(versions[13], Some(11)); // play stats
+        assert_eq!(versions[14], Some(2)); // tokens
+        // Every block's trailing state verifies against the stream state —
+        // except the nested-block kinds (inventory 3, stash 4), whose inner
+        // markers the schema-free walker cannot verify (the field-level
+        // parse does that).
+        for block in &dump.blocks {
+            if block.has_nested {
+                assert!(
+                    !block.checksum_ok,
+                    "nested-block kinds must fail the walker-level check"
+                );
+            } else {
+                assert!(
+                    block.checksum_ok,
+                    "block kind {} checksum failed: trailing {:08x} vs state {:08x}",
+                    block.kind, block.trailing, block.state_after
+                );
+            }
+        }
+        // The walk's per-block framing matches the parse's consumed bytes:
+        // the last block ends exactly at EOF.
+        let last = dump.blocks.last().unwrap();
+        assert_eq!(last.content_end + 4, bytes.len());
+    }
+
+    #[test]
+    fn dump_save_located_first_divergence() {
+        let bytes = encode(1);
+        // Truncation mid-block: the walk reports the declared-size overrun.
+        let cut = &bytes[..bytes.len() - 10];
+        let dump = dump_save(cut);
+        assert!(
+            dump.error.is_some(),
+            "truncated save must report an error, got {:?}",
+            dump.error
+        );
+        // A flipped byte in the block FRAMING (the kind field of the first
+        // block, offset 84 in the writer output) decrypts to a garbage kind
+        // and size, and the walker reports the framing break. Content bytes
+        // self-correct via the raw trailing markers, so the walker is
+        // deliberately blind to them (the field-level parse catches those).
+        let mut flipped = bytes.clone();
+        flipped[85] ^= 0x80;
+        let dump = dump_save(&flipped);
+        assert!(
+            dump.error.is_some(),
+            "flipped framing byte must break the walk, got {:?}",
+            dump.error
+        );
+    }
+
+    /// A straight-line decryption reference written strictly per the GDCX
+    /// format documentation (seed -> state -> translation table -> block
+    /// framing), deliberately not reusing [`Reader`]. It walks the archive
+    /// level of a save: seed, then every outer block as kind (transforms the
+    /// state) + size (does NOT transform the state) + content + raw trailing
+    /// state, and also produces the full plaintext byte stream.
+    struct ReferenceDecrypt {
+        /// (state after content, raw trailing marker) per outer block.
+        blocks: Vec<(u32, u32)>,
+        /// Plaintext of the whole file after the seed (marker bytes kept
+        /// raw, as the game wrote them).
+        plain: Vec<u8>,
+    }
+
+    fn reference_decrypt(data: &[u8]) -> ReferenceDecrypt {
+        let seed = u32::from_le_bytes(data[..4].try_into().unwrap());
+        let mut state = seed ^ 0x5555_5555;
+        let mut table = [0u32; 256];
+        let mut next = state;
+        for slot in &mut table {
+            next = next.rotate_right(1).wrapping_mul(39_916_801);
+            *slot = next;
+        }
+        let step_byte = |state: &mut u32, raw: u8| {
+            let plain = raw ^ (*state as u8);
+            *state ^= table[raw as usize];
+            plain
+        };
+        let step_int = |state: &mut u32, pos: &mut usize, data: &[u8]| -> u32 {
+            let raw = &data[*pos..*pos + 4];
+            // popUint32 XORs the whole int with the pre-transform state,
+            // then transforms by each raw byte in LE order.
+            let plain = u32::from_le_bytes(raw.try_into().unwrap()) ^ *state;
+            for &b in raw {
+                step_byte(state, b);
+            }
+            *pos += 4;
+            plain
+        };
+        let mut pos = 4;
+        let mut plain = Vec::new();
+        // Header: magic, header version, name, sex, class tag, level,
+        // hardcore, expansion byte, bare state, archive version, uuid.
+        let magic = step_int(&mut state, &mut pos, data);
+        plain.extend_from_slice(&magic.to_le_bytes());
+        let header_version = step_int(&mut state, &mut pos, data);
+        plain.extend_from_slice(&header_version.to_le_bytes());
+        let name = {
+            let n = step_int(&mut state, &mut pos, data) as usize;
+            plain.extend_from_slice(&n.to_le_bytes());
+            let mut s = Vec::new();
+            for _ in 0..n {
+                for _ in 0..2 {
+                    let p = step_byte(&mut state, data[pos]);
+                    pos += 1;
+                    s.push(p);
+                }
+            }
+            s
+        };
+        plain.extend_from_slice(&name);
+        let sex = step_byte(&mut state, data[pos]);
+        pos += 1;
+        plain.push(sex);
+        let class_tag = {
+            let n = step_int(&mut state, &mut pos, data) as usize;
+            plain.extend_from_slice(&n.to_le_bytes());
+            let mut s = Vec::new();
+            for _ in 0..n {
+                let p = step_byte(&mut state, data[pos]);
+                pos += 1;
+                s.push(p);
+            }
+            s
+        };
+        plain.extend_from_slice(&class_tag);
+        let level = step_int(&mut state, &mut pos, data);
+        plain.extend_from_slice(&level.to_le_bytes());
+        let hardcore = step_byte(&mut state, data[pos]);
+        pos += 1;
+        plain.push(hardcore);
+        let expansion = step_byte(&mut state, data[pos]);
+        pos += 1;
+        plain.push(expansion);
+        // The bare state after the header is written raw (does not
+        // transform; the archive continues from the same state).
+        pos += 4;
+        let archive_version = step_int(&mut state, &mut pos, data);
+        plain.extend_from_slice(&archive_version.to_le_bytes());
+        for _ in 0..16 {
+            let p = step_byte(&mut state, data[pos]);
+            pos += 1;
+            plain.push(p);
+        }
+        let mut blocks = Vec::new();
+        while pos + 8 <= data.len() {
+            let kind = step_int(&mut state, &mut pos, data);
+            plain.extend_from_slice(&kind.to_le_bytes());
+            // The size field is XOR-encrypted with the state but its bytes
+            // do not transform the state (GDCX pop.Block restores the state
+            // after reading it).
+            let size =
+                (u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap()) ^ state) as usize;
+            pos += 4;
+            if pos + size + 4 > data.len() {
+                break;
+            }
+            for &b in &data[pos..pos + size] {
+                plain.push(step_byte(&mut state, b));
+            }
+            let after_content = state;
+            pos += size;
+            let marker = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
+            pos += 4;
+            state = marker;
+            blocks.push((after_content, marker));
+        }
+        ReferenceDecrypt { blocks, plain }
+    }
+
+    /// gdmm's [`dump_save`] walk and the straight-line GDCX reference must
+    /// agree on the stream state after every outer block, and the reference
+    /// plaintext must show the file's real content ("GDCX" magic, header
+    /// name) on both the v4 and the v11 writer output.
+    #[test]
+    fn decryption_stream_matches_the_gdcx_reference() {
+        for bytes in [encode(1), encode_v11(2)] {
+            let dump = dump_save(&bytes);
+            assert!(dump.error.is_none());
+            let reference = reference_decrypt(&bytes);
+            assert_eq!(dump.blocks.len(), reference.blocks.len());
+            for (dump_block, (after, marker)) in dump.blocks.iter().zip(&reference.blocks) {
+                assert_eq!(dump_block.state_after, *after, "state after block content");
+                assert_eq!(dump_block.trailing, *marker, "raw trailing marker");
+                if !dump_block.has_nested {
+                    assert!(dump_block.checksum_ok);
+                }
+            }
+            assert_eq!(
+                &reference.plain[..4],
+                b"GDCX",
+                "reference plaintext starts with the magic"
+            );
+            assert!(
+                reference
+                    .plain
+                    .windows(14)
+                    .any(|w| w == b"F\0i\0x\0t\0u\0r\0e\0"),
+                "reference plaintext contains the header name"
+            );
+        }
+    }
+
+    /// The same decryption cross-check over the real bottle saves, when the
+    /// game is installed: every save must dump cleanly (all block checksums
+    /// verify), parse, and agree with the GDCX reference walk at every outer
+    /// block. This is the decryption-stream verification of the M21a brief
+    /// (seed -> state -> table -> byte-at-position equivalence on the same
+    /// file, per block).
+    #[test]
+    fn decryption_stream_matches_on_real_bottle_saves() {
+        let Some(home) = std::env::var_os("HOME") else {
+            eprintln!("SKIP: no HOME");
+            return;
+        };
+        let bottle = std::path::PathBuf::from(home).join(
+            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam",
+        );
+        if !bottle.join("userdata").is_dir() {
+            eprintln!("SKIP: no Steam bottle at {}", bottle.display());
+            return;
+        }
+        let mut saves = Vec::new();
+        let Ok(users) = std::fs::read_dir(bottle.join("userdata")) else {
+            return;
+        };
+        for user in users.flatten() {
+            let remote = user.path().join("219990/remote/save/main");
+            let Ok(characters) = std::fs::read_dir(&remote) else {
+                continue;
+            };
+            for character in characters.flatten() {
+                let save = character.path().join("player.gdc");
+                if save.is_file() {
+                    saves.push(save);
+                }
+            }
+        }
+        assert!(
+            !saves.is_empty(),
+            "expected bottle saves under {}",
+            bottle.display()
+        );
+        for save in saves {
+            let data = std::fs::read(&save).expect("save readable");
+            let dump = dump_save(&data);
+            let reference = reference_decrypt(&data);
+            assert!(
+                dump.error.is_none(),
+                "{}: dump error: {:?}",
+                save.display(),
+                dump.error
+            );
+            assert_eq!(
+                dump.blocks.len(),
+                reference.blocks.len(),
+                "{}: block count",
+                save.display()
+            );
+            for (dump_block, (after, marker)) in dump.blocks.iter().zip(&reference.blocks) {
+                assert_eq!(
+                    dump_block.state_after,
+                    *after,
+                    "{}: state after block kind {}",
+                    save.display(),
+                    dump_block.kind
+                );
+                assert_eq!(
+                    dump_block.trailing,
+                    *marker,
+                    "{}: marker of block kind {}",
+                    save.display(),
+                    dump_block.kind
+                );
+                if !dump_block.has_nested {
+                    assert!(
+                        dump_block.checksum_ok,
+                        "{}: kind {}",
+                        save.display(),
+                        dump_block.kind
+                    );
+                }
+            }
+            // The field-level parse is the authoritative stream check: its
+            // block-end zero markers must pass on every block of every save.
+            let character = parse_save(&data).expect("real save parses");
+            assert!(
+                !character.name.is_empty(),
+                "{}: name present",
+                save.display()
+            );
+        }
     }
 
     #[test]

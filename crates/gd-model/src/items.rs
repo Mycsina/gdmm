@@ -585,6 +585,17 @@ pub struct Item {
     pub armor: f32,
     pub block: f32,
     pub block_chance: f32,
+    /// Authored shield block recovery time in seconds (`blockRecoveryTime`).
+    pub block_recovery_seconds: f32,
+    /// Dual-wield grant of the item's own granted skill (`itemSkillName`,
+    /// resolved through the skill record's `dualWieldOnly` /
+    /// `dualRangedOnly` flags). Each Barrelsmith pistol's granted skill
+    /// carries `dualRangedOnly = 1` and the in-game tooltip reads "Also
+    /// enables the ability to dual wield ranged weapons" (2026-08-13
+    /// captures, OCR-verified), so mixed-tier pistol pairs are legal
+    /// in-game without the same-set 2-piece tier.
+    pub dual_wield_melee: bool,
+    pub dual_wield_ranged: bool,
     pub two_hand: bool,
 }
 
@@ -602,7 +613,6 @@ const NOISE: &[&str] = &[
     "shadowOffsetX",
     "shadowOffsetY",
     "outlineThickness",
-    "blockRecoveryTime",
     "blockAbsorption",
     "itemCost",
     "itemCostName",
@@ -1008,6 +1018,7 @@ pub fn parse_item(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<
     let armor = armor_slot_weight(slot)
         .map(|_| float_last(rec, "defensiveProtection"))
         .unwrap_or(0.0);
+    let block_recovery_seconds = float_last(rec, "blockRecoveryTime").max(0.0);
     // A protective item's `defensiveProtection` is local to its hit region,
     // except belt armor which applies to every region. Store the weighted
     // sheet-average contribution in the normal stat vector so both the full
@@ -1020,6 +1031,20 @@ pub fn parse_item(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<
             stats.push((armor_idx, armor * weight));
         }
     }
+    let block_recovery_idx = vocab.intern("blockRecoveryTime");
+    stats.retain(|(idx, _)| *idx != block_recovery_idx);
+    if block_recovery_seconds > 0.0 {
+        stats.push((block_recovery_idx, block_recovery_seconds));
+    }
+    let (dual_wield_melee, dual_wield_ranged) = str_first(rec, "itemSkillName")
+        .and_then(|path| store.get(path))
+        .map(|skill| {
+            (
+                float_last(skill, "dualWieldOnly") != 0.0,
+                float_last(skill, "dualRangedOnly") != 0.0,
+            )
+        })
+        .unwrap_or((false, false));
     Some(Item {
         id: 0, // assigned by the db
         path: rec.path.clone(),
@@ -1053,6 +1078,9 @@ pub fn parse_item(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<
         armor,
         block: float_last(rec, "defensiveBlock"),
         block_chance: float_last(rec, "defensiveBlockChance"),
+        block_recovery_seconds,
+        dual_wield_melee,
+        dual_wield_ranged,
         two_hand,
     })
 }
@@ -1213,8 +1241,13 @@ pub fn relic_bonus_matches_item(db: &ItemDb, bonus_path: &str, base: &Item) -> b
 
 /// Validate the relationship between main-hand and offhand base items. Shields
 /// and caster offhands need no grant. A second one-handed weapon requires a
-/// matching exact-tier set grant; this covers data-backed set enablers such as
-/// Barrelsmith's item_duelist skill without allowing arbitrary offhand guns.
+/// matching exact-tier set grant (data-backed set enablers such as
+/// Barrelsmith's item_duelist skill) OR a dual-wield grant on either
+/// weapon's own granted skill (`itemSkillName` with `dualWieldOnly` /
+/// `dualRangedOnly = 1` — the game's per-gun enabler: each Barrelsmith
+/// pistol's granted skill carries `dualRangedOnly = 1` and the tooltip reads
+/// "Also enables the ability to dual wield ranged weapons", so mixed-tier
+/// pairs are legal in-game without the same-set 2-piece tier).
 pub fn loadout_legal(db: &ItemDb, gear: &std::collections::HashMap<Slot, String>) -> bool {
     let Some(main) = gear
         .get(&Slot::MainHand)
@@ -1264,7 +1297,10 @@ pub fn loadout_legal(db: &ItemDb, gear: &std::collections::HashMap<Slot, String>
             OneHandWeaponKind::Melee => set.dual_wield_melee.get(tier).copied().unwrap_or(false),
             OneHandWeaponKind::Ranged => set.dual_wield_ranged.get(tier).copied().unwrap_or(false),
         }
-    })
+    }) || match off_kind {
+        OneHandWeaponKind::Melee => main.dual_wield_melee || off.dual_wield_melee,
+        OneHandWeaponKind::Ranged => main.dual_wield_ranged || off.dual_wield_ranged,
+    }
 }
 
 pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
@@ -1338,6 +1374,9 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 armor: 0.0,
                 block: 0.0,
                 block_chance: 0.0,
+                block_recovery_seconds: 0.0,
+                dual_wield_melee: false,
+                dual_wield_ranged: false,
                 two_hand: false,
             });
             db.augment_by_path
@@ -1401,6 +1440,9 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 armor: 0.0,
                 block: 0.0,
                 block_chance: 0.0,
+                block_recovery_seconds: 0.0,
+                dual_wield_melee: false,
+                dual_wield_ranged: false,
                 two_hand: false,
             });
             db.component_by_path
@@ -1450,6 +1492,9 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 armor: 0.0,
                 block: 0.0,
                 block_chance: 0.0,
+                block_recovery_seconds: 0.0,
+                dual_wield_melee: false,
+                dual_wield_ranged: false,
                 two_hand: false,
             };
             if rec.path.contains("/completionrelics/") {
@@ -1749,6 +1794,9 @@ mod tests {
             armor: 0.0,
             block: 0.0,
             block_chance: 0.0,
+            block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
             two_hand,
         }
     }
@@ -2071,6 +2119,38 @@ mod tests {
     }
 
     #[test]
+    fn shield_block_recovery_parses_seconds_and_preserves_reduction_as_a_stat() {
+        let path = "records/items/gearweapons/shields/test.dbr";
+        let store = store_with(vec![record(
+            path,
+            "WeaponArmor_Shield",
+            vec![
+                field("blockRecoveryTime", &[0.65]),
+                field("characterDefensiveBlockRecoveryReduction", &[15.0]),
+            ],
+        )]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let item = parse_item(store.get(path).unwrap(), &store, &mut vocab).unwrap();
+        let recovery = vocab.get("blockRecoveryTime").unwrap();
+        let reduction = vocab
+            .get("characterDefensiveBlockRecoveryReduction")
+            .unwrap();
+
+        assert_eq!(item.block_recovery_seconds, 0.65);
+        assert!(item.stats.contains(&(recovery, 0.65)));
+        assert!(item.stats.contains(&(reduction, 15.0)));
+
+        let invalid = record(
+            "records/items/gearweapons/shields/invalid.dbr",
+            "WeaponArmor_Shield",
+            vec![field("blockRecoveryTime", &[-0.5])],
+        );
+        let invalid = parse_item(&invalid, &store, &mut vocab).unwrap();
+        assert_eq!(invalid.block_recovery_seconds, 0.0);
+        assert!(invalid.stats.iter().all(|(idx, _)| *idx != recovery));
+    }
+
+    #[test]
     fn item_skill_modifier_resolves_target_and_modifier_stats() {
         let item_path = "records/items/upgraded/gearweapons/guns1h/d009_gun1h.dbr";
         let grenado = "records/skills/playerclass02/grenado1.dbr";
@@ -2315,6 +2395,81 @@ mod tests {
         assert!(set.granted_skills[2].is_empty());
         assert_eq!(set.dual_wield_ranged, vec![false, true, false]);
         assert_eq!(set.dual_wield_melee, vec![false, false, false]);
+    }
+
+    #[test]
+    fn per_weapon_granted_skill_enables_dual_wield_for_mixed_tiers() {
+        // Evidence for the per-gun grant: both Barrelsmith pistols' granted
+        // skills carry `dualRangedOnly = 1`
+        // (records/skills/itemskills/legendary/item_barrelsmithsalvo.dbr and
+        // item_barrelsmithcrossfire.dbr), and the 2026-08-13 tooltip captures
+        // (OCR-verified) read "Also enables the ability to dual wield ranged
+        // weapons" under each gun's own granted skill. A mixed-tier pair
+        // (one piece in each of the two set records) must therefore be legal
+        // without a same-set 2-piece tier.
+        let salvo = "records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr";
+        let crossfire = "records/items/gearweapons/guns1h/d009_gun1h.dbr";
+        let salvo_skill = "records/skills/itemskills/legendary/item_barrelsmithsalvo.dbr";
+        let crossfire_skill = "records/skills/itemskills/legendary/item_barrelsmithcrossfire.dbr";
+        let sets = "records/items/lootsets/itemset_d008b.dbr";
+        let sets65 = "records/items/lootsets/itemset_d008.dbr";
+        let store = store_with(vec![
+            record(
+                salvo,
+                "WeaponHunting_Ranged1h",
+                vec![
+                    string_field("itemSkillName", salvo_skill),
+                    string_field("itemSetName", sets),
+                ],
+            ),
+            record(
+                crossfire,
+                "WeaponHunting_Ranged1h",
+                vec![
+                    string_field("itemSkillName", crossfire_skill),
+                    string_field("itemSetName", sets65),
+                ],
+            ),
+            record(
+                salvo_skill,
+                "Skill_WPAttack_BasicAttack",
+                vec![field("dualRangedOnly", &[1.0])],
+            ),
+            record(
+                crossfire_skill,
+                "Skill_WPAttack_BasicAttack",
+                vec![field("dualRangedOnly", &[1.0])],
+            ),
+        ]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        let gear = std::collections::HashMap::from([
+            (Slot::MainHand, salvo.to_string()),
+            (Slot::OffHand, crossfire.to_string()),
+        ]);
+        assert!(
+            loadout_legal(&db, &gear),
+            "each pistol's own granted skill enables dual-ranged, so the \
+             mixed-tier pair is legal (no set records parsed at all)"
+        );
+
+        // The same pair without the per-gun grants is illegal: each gun sits
+        // in its own (unparsed) set, so no set tier exists either.
+        let store = store_with(vec![
+            record(
+                salvo,
+                "WeaponHunting_Ranged1h",
+                vec![string_field("itemSetName", sets)],
+            ),
+            record(
+                crossfire,
+                "WeaponHunting_Ranged1h",
+                vec![string_field("itemSetName", sets65)],
+            ),
+        ]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        assert!(!loadout_legal(&db, &gear));
     }
 
     #[test]

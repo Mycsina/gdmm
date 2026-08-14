@@ -368,6 +368,7 @@ impl<'a> BuildDelta<'a> {
             .iter()
             .map(|target| {
                 let mut dps = 0.0;
+                let mut sheet_dps = 0.0;
                 let mut rate = None;
                 let mut dmg_breakdown = [0.0; gd_model::damage::N_TYPES];
                 let mut dot_breakdown = [0.0; gd_model::damage::N_TYPES];
@@ -378,10 +379,13 @@ impl<'a> BuildDelta<'a> {
                 let mut energy_cost_per_sec = 0.0;
                 let mut energy_cost_per_use = 0.0;
                 let mut main_skill_cooldown = 0.0;
+                let mut charges = 0.0;
+                let mut sheet_per_hit = 0.0;
                 let mut reset_chance = 0.0;
                 let mut cast_time = 0.0;
                 let mut reset_chain_casts = 0.0;
                 let mut main_skill_clear = gd_model::clear::ClearScore::default();
+                let mut leech = gd_model::leech::LeechReport::default();
                 if let Some(skill) = skill {
                     let context = crate::build::DpsContext {
                         target,
@@ -396,7 +400,10 @@ impl<'a> BuildDelta<'a> {
                         context,
                     );
                     dps = result.dps;
+                    sheet_dps = result.sheet_dps;
                     rate = Some(result.rate);
+                    charges = result.charges;
+                    sheet_per_hit = result.sheet_per_hit;
                     dmg_breakdown = result.dmg_breakdown;
                     dot_breakdown = result.dot_breakdown;
                     dot_dps = result.dot_dps;
@@ -410,6 +417,7 @@ impl<'a> BuildDelta<'a> {
                     cast_time = result.cast_time;
                     reset_chain_casts = result.reset_chain_casts;
                     main_skill_clear = result.clear;
+                    leech = result.leech;
                 }
                 let pets = if self.ev.has_allocated_pets(&self.build) {
                     let rr = self
@@ -419,6 +427,18 @@ impl<'a> BuildDelta<'a> {
                 } else {
                     Vec::new()
                 };
+                for pet in &pets {
+                    leech.add_exclusion(
+                        &pet.path,
+                        gd_model::leech::LeechDamageKind::Pet,
+                        pet.dps,
+                        "pet damage heals the pet, not the player",
+                    );
+                }
+                self.ev
+                    .add_static_proc_leech_exclusions(&self.build, &mut leech);
+                self.ev
+                    .add_unmodeled_item_skill_leech_exclusions(&self.build, &mut leech);
                 // Mirror the static path's metrics block (M-A): the main
                 // button pair carries this target's rate.
                 let metrics = gd_model::skills::count_button_metrics(
@@ -429,7 +449,10 @@ impl<'a> BuildDelta<'a> {
                 BuildResult {
                     sheet: sheet.clone(),
                     dps,
+                    sheet_dps,
                     rate: rate.unwrap_or(1.5),
+                    charges,
+                    sheet_per_hit,
                     dmg_breakdown,
                     dot_breakdown,
                     dot_dps,
@@ -451,6 +474,7 @@ impl<'a> BuildDelta<'a> {
                     resists_ok,
                     clear: main_skill_clear,
                     rotation: None,
+                    leech,
                 }
             })
             .collect()
@@ -608,6 +632,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -620,6 +645,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 
@@ -650,6 +676,9 @@ mod tests {
             armor: 0.0,
             block: 0.0,
             block_chance: 0.0,
+            block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
             two_hand: false,
         }
     }
@@ -674,6 +703,7 @@ mod tests {
             refs: crate::build::StatRefs::default(),
             sheet_refs: charsheet::sheet_refs(vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: HashMap::new(),
             cache: crate::cache::EvalCache::default(),
         };

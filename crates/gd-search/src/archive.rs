@@ -43,10 +43,12 @@
 //!   `farm`, then lower hash).
 //! - `balanced`: the weighted selection maximizing
 //!   `Σ w_d · norm_d` over the archive, where `norm_d` is the min-max
-//!   normalization of dimension `d` across the archive (degenerate
-//!   dimensions normalize to 1.0); default weights are 1.0 per dimension.
-//!   This is the documented knee/weighted point the M17-deprecated scalar
-//!   `--objective balanced` now maps to.
+//!   normalization of dimension `d` across the archive. Maximized dimensions
+//!   use `(v - lo) / (hi - lo)`, minimized dimensions use
+//!   `(hi - v) / (hi - lo)`, and degenerate dimensions normalize to 1.0;
+//!   default weights are 1.0 per dimension. This is the documented
+//!   knee/weighted point the M17-deprecated scalar `--objective balanced` now
+//!   maps to.
 //! - `celestial-killer`: max `dps` among entries with `survival >= 30.0`
 //!   (the worst-scenario TTW floor; 30 s of celestial-class survivability).
 //! - `campaign-clear`: max `clear` among entries with `survival >= 60.0`.
@@ -138,6 +140,30 @@ impl Dimension {
         }
     }
 }
+
+/// Normalize a raw dimension value to selection desirability in `[0, 1]`.
+/// A larger result is always better, irrespective of the raw dimension's
+/// direction. An archive-wide constant dimension contributes its full weight.
+fn normalized_selection_value(dim: Dimension, value: f32, lo: f32, hi: f32) -> f32 {
+    if hi <= lo {
+        1.0
+    } else if dim.is_maximized() {
+        (value - lo) / (hi - lo)
+    } else {
+        (hi - value) / (hi - lo)
+    }
+}
+
+/// The balanced selection's smoothing floor (M22): the effective weight of a
+/// dimension is `w / (normalized value + KNEE_SMOOTHING)`, bounding how much
+/// any single dimension's weight can outvote the others. A dimension at the
+/// top of its range contributes at most `w / (1 + KNEE_SMOOTHING)`; a
+/// collapsed dimension's effective weight rises to `w / KNEE_SMOOTHING`, so
+/// the knee cannot ride one dimension while a baseline dimension collapses
+/// below its influence floor. 0.1 is one tenth of the normalized value
+/// range, calibrated on the Grenado showcase front (survival weight 3
+/// collapsed the knee's dps to the bottom decile of 1,752-102,380).
+pub const KNEE_SMOOTHING: f32 = 0.1;
 
 /// The values of one build along the eight dimensions.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -258,6 +284,24 @@ pub struct ArchiveEntry {
     pub point: ArchivePoint,
 }
 
+/// The exact mutation made by one accepted archive insertion.
+///
+/// Replacements and dominance removals are archive-semantic removals, not
+/// capacity evictions. Callers that maintain an eviction history can use the
+/// distinction without reconstructing the pre-insert archive.
+#[derive(Debug, Clone)]
+pub struct ArchiveDelta {
+    /// The epsilon cell occupied by the inserted entry.
+    pub inserted_cell: Vec<i64>,
+    /// The previous representative of `inserted_cell`, when replaced.
+    pub replaced: Option<ArchiveEntry>,
+    /// Entries in other cells removed because the inserted cell dominates
+    /// them.
+    pub removed_by_dominance: Vec<ArchiveEntry>,
+    /// `len_after - len_before`, before any external capacity policy.
+    pub net_len_change: isize,
+}
+
 /// The Pareto archive: the epsilon-nondominated set over the inserted
 /// points, at most one representative per grid cell, never two entries with
 /// the same canonical build hash. Insertion is order-independent (pinned by
@@ -268,6 +312,28 @@ pub struct Archive {
     entries: Vec<ArchiveEntry>,
     by_cell: HashMap<Vec<i64>, usize>,
     by_hash: HashMap<u64, usize>,
+}
+
+/// Why a point did not join an archive. The categories follow the insertion
+/// checks in evaluation order so callers can distinguish search starvation
+/// from archive filtering without changing archive semantics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveRejection {
+    NonFinite,
+    DuplicateHash,
+    CellRepresentative,
+    Dominated,
+}
+
+impl ArchiveRejection {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NonFinite => "non-finite",
+            Self::DuplicateHash => "duplicate-hash",
+            Self::CellRepresentative => "cell-representative",
+            Self::Dominated => "dominated",
+        }
+    }
 }
 
 impl Archive {
@@ -292,10 +358,9 @@ impl Archive {
         &self.entries
     }
 
-    /// Rebuild an archive from an already-filtered entry list (e.g. a
-    /// search outcome's archive), recomputing the cell and hash indexes.
-    /// The re-insertion is idempotent: the entries are already
-    /// epsilon-nondominated and hash-distinct, so no entry is dropped.
+    /// Rebuild an archive from an entry list (e.g. a search outcome or the
+    /// discovered-plus-capacity-history compaction pool), recomputing the
+    /// indexes and applying the archive semantics in insertion order.
     pub fn from_entries(config: ArchiveConfig, entries: Vec<ArchiveEntry>) -> Self {
         let mut a = Self::new(config);
         for e in entries {
@@ -313,9 +378,12 @@ impl Archive {
         }
     }
 
-    fn remove(&mut self, idx: usize) {
-        self.entries.remove(idx);
+    /// Remove the entry at `idx` and return it (the shared archive's
+    /// eviction path: the caller retains the entry in the evicted history).
+    pub fn remove_entry(&mut self, idx: usize) -> ArchiveEntry {
+        let entry = self.entries.remove(idx);
         self.rebuild_index();
+        entry
     }
 
     /// True iff `new` beats the current cell representative on the primary
@@ -334,19 +402,31 @@ impl Archive {
     /// dominated point, or a point that loses the cell-representative
     /// contest.
     pub fn insert(&mut self, hash: u64, build: Build, point: ArchivePoint) -> bool {
+        self.insert_diagnosed(hash, build, point).is_ok()
+    }
+
+    /// Insert a build transactionally and report its exact archive delta.
+    /// Every rejection leaves the entries and indexes unchanged, including
+    /// when a challenger wins its same-cell representative contest but is
+    /// subsequently found dominated by another cell.
+    pub fn insert_diagnosed(
+        &mut self,
+        hash: u64,
+        build: Build,
+        point: ArchivePoint,
+    ) -> Result<ArchiveDelta, ArchiveRejection> {
         if !point.is_finite() {
-            return false;
+            return Err(ArchiveRejection::NonFinite);
         }
         if self.by_hash.contains_key(&hash) {
-            return false;
+            return Err(ArchiveRejection::DuplicateHash);
         }
         let cell = self.config.cell(&point);
-        if let Some(&idx) = self.by_cell.get(&cell) {
+        let replaced_idx = self.by_cell.get(&cell).copied();
+        if let Some(idx) = replaced_idx {
             let cur = &self.entries[idx];
-            if Self::better_representative(&point, &cur.point, hash, cur.hash) {
-                self.remove(idx);
-            } else {
-                return false;
+            if !Self::better_representative(&point, &cur.point, hash, cur.hash) {
+                return Err(ArchiveRejection::CellRepresentative);
             }
         }
         if self
@@ -354,15 +434,47 @@ impl Archive {
             .iter()
             .any(|e| self.config.cell_dominates(&e.point, &point))
         {
-            return false;
+            return Err(ArchiveRejection::Dominated);
         }
-        self.entries
-            .retain(|e| !self.config.cell_dominates(&point, &e.point));
+
+        let dominated_indices: Vec<usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, entry)| {
+                (Some(idx) != replaced_idx && self.config.cell_dominates(&point, &entry.point))
+                    .then_some(idx)
+            })
+            .collect();
+        let before_len = self.entries.len();
+        let mut replaced = None;
+        let mut removed_by_dominance = Vec::with_capacity(dominated_indices.len());
+        let mut dominated = dominated_indices.into_iter().peekable();
+        let mut retained = Vec::with_capacity(before_len + 1);
+        for (idx, entry) in std::mem::take(&mut self.entries).into_iter().enumerate() {
+            if Some(idx) == replaced_idx {
+                replaced = Some(entry);
+            } else if dominated.peek().is_some_and(|removed| *removed == idx) {
+                dominated.next();
+                removed_by_dominance.push(entry);
+            } else {
+                retained.push(entry);
+            }
+        }
+        retained.push(ArchiveEntry { hash, build, point });
+        self.entries = retained;
         self.rebuild_index();
-        self.entries.push(ArchiveEntry { hash, build, point });
-        self.by_cell.insert(cell, self.entries.len() - 1);
-        self.by_hash.insert(hash, self.entries.len() - 1);
-        true
+        let net_len_change = self.entries.len() as isize - before_len as isize;
+        debug_assert_eq!(
+            net_len_change,
+            1 - isize::from(replaced.is_some()) - removed_by_dominance.len() as isize
+        );
+        Ok(ArchiveDelta {
+            inserted_cell: cell,
+            replaced,
+            removed_by_dominance,
+            net_len_change,
+        })
     }
 
     /// The extremum on a dimension: best raw value, tie: higher `dps`, then
@@ -393,11 +505,35 @@ impl Archive {
 
     /// The weighted selection (the M18 `balanced` rule): the entry
     /// maximizing `Σ w_d · norm_d` over the archive, where `norm_d` is the
-    /// min-max normalization of dimension `d` (degenerate dimensions —
-    /// identical across the archive — normalize to 1.0 for every entry).
+    /// direction-aware min-max normalization of dimension `d` (degenerate
+    /// dimensions — identical across the archive — normalize to 1.0 for every
+    /// entry).
     /// Default weights are 1.0 per dimension; `weights` must have 8 entries
     /// aligned with `DIMENSIONS`.
+    ///
+    /// M22: each dimension's contribution is bounded to
+    /// `w_d · norm_d / (norm_d + KNEE_SMOOTHING)` — the effective weight
+    /// `w_d / (norm_d + KNEE_SMOOTHING)` caps the relative weight
+    /// contribution. The unbounded sum lets one dimension's weight
+    /// overwhelm the others: with survival weight 3 on the Grenado showcase
+    /// front the knee collapsed dps to 4,424, the bottom decile of its
+    /// 1,752-102,380 range. The bound caps a dimension near its top at
+    /// `w_d / (1 + KNEE_SMOOTHING)` of its weight and raises a collapsed
+    /// dimension's effective weight to `w_d / KNEE_SMOOTHING`, so no single
+    /// dimension's effective weight can collapse another dimension's
+    /// influence below the smoothing floor.
     pub fn weighted_best(&self, weights: &[f32; 8]) -> Option<usize> {
+        let bounds = DIMENSIONS.map(|dim| {
+            if weights[dim as usize] == 0.0 {
+                return (0.0, 0.0);
+            }
+            self.entries
+                .iter()
+                .map(|entry| entry.point.value(dim))
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), value| {
+                    (lo.min(value), hi.max(value))
+                })
+        });
         let mut best: Option<(usize, f32)> = None;
         for (i, e) in self.entries.iter().enumerate() {
             let mut score = 0.0f32;
@@ -406,22 +542,9 @@ impl Archive {
                 if w == 0.0 {
                     continue;
                 }
-                let lo = self
-                    .entries
-                    .iter()
-                    .map(|x| x.point.value(dim))
-                    .fold(f32::INFINITY, f32::min);
-                let hi = self
-                    .entries
-                    .iter()
-                    .map(|x| x.point.value(dim))
-                    .fold(f32::NEG_INFINITY, f32::max);
-                let norm = if hi > lo {
-                    (e.point.value(dim) - lo) / (hi - lo)
-                } else {
-                    1.0
-                };
-                score += w * norm;
+                let (lo, hi) = bounds[dim as usize];
+                let norm = normalized_selection_value(dim, e.point.value(dim), lo, hi);
+                score += w * norm / (norm + KNEE_SMOOTHING);
             }
             if best.is_none_or(|(_, s)| score > s) {
                 best = Some((i, score));
@@ -981,6 +1104,93 @@ pub fn build_spec_json(build: &Build, target: &TargetProfile) -> serde_json::Val
     })
 }
 
+/// The inverse of [`build_spec_json`]: parse the opaque build-spec JSON back
+/// into a `Build` (the warm-start chain's seed). The spec's target fields
+/// (`enemy_*`) are evaluation-context metadata and ignored; `None` when the
+/// value is not a spec `build_spec_json` would produce.
+pub fn build_from_spec_json(value: &serde_json::Value) -> Option<Build> {
+    let obj = value.as_object()?;
+    let arr =
+        |key: &str| -> Option<Vec<serde_json::Value>> { Some(obj.get(key)?.as_array()?.clone()) };
+    let classes = arr("classes")?;
+    let mastery = arr("mastery")?;
+    let attributes = arr("attributes")?;
+    let mut skills = HashMap::new();
+    for (path, pts) in obj.get("skills")?.as_object()? {
+        skills.insert(path.clone(), pts.as_u64()? as u8);
+    }
+    let constellations = obj
+        .get("devotions")?
+        .as_array()?
+        .iter()
+        .map(|v| v.as_str().map(String::from))
+        .collect::<Option<Vec<_>>>()?;
+    let stars = obj
+        .get("devotion_stars")?
+        .as_array()?
+        .iter()
+        .map(|v| v.as_str().map(String::from))
+        .collect::<Option<Vec<_>>>()?;
+    let mut gear = gd_model::build_spec::GearChoice::default();
+    if let Some(gear_obj) = obj.get("gear").and_then(|v| v.as_object()) {
+        for (name, choice) in gear_obj {
+            let Some(slot) = items::SLOTS.iter().find(|s| s.name() == name) else {
+                continue;
+            };
+            let choice = choice.as_object()?;
+            if let Some(item) = choice.get("item").and_then(|v| v.as_str()) {
+                gear.items.insert(*slot, item.to_string());
+            }
+            for (key, map) in [
+                ("prefix", &mut gear.prefix),
+                ("suffix", &mut gear.suffix),
+                ("component", &mut gear.component),
+                ("augment", &mut gear.augment),
+            ] {
+                if let Some(path) = choice.get(key).and_then(|v| v.as_str()) {
+                    map.insert(*slot, path.to_string());
+                }
+            }
+            if *slot == items::Slot::Relic
+                && let Some(path) = choice.get("relic_bonus").and_then(|v| v.as_str())
+            {
+                gear.relic_bonus = Some(path.to_string());
+            }
+        }
+    }
+    Some(Build {
+        rolls: Default::default(),
+        level: obj.get("level").and_then(|v| v.as_u64()).unwrap_or(0) as u32,
+        classes: [
+            classes.first()?.as_u64()? as u8,
+            classes.get(1)?.as_u64()? as u8,
+        ],
+        mastery: [
+            mastery.first()?.as_u64()? as u16,
+            mastery.get(1)?.as_u64()? as u16,
+        ],
+        attributes: [
+            attributes.first()?.as_u64()? as u16,
+            attributes.get(1)?.as_u64()? as u16,
+            attributes.get(2)?.as_u64()? as u16,
+        ],
+        skills: gd_model::build_spec::SkillPoints { points: skills },
+        devotions: gd_model::build_spec::DevotionSet {
+            constellations,
+            stars,
+            points_spent: obj
+                .get("devotion_points_spent")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32,
+        },
+        gear,
+        main_skill: obj
+            .get("main_skill")
+            .and_then(|v| v.as_str())
+            .map(String::from),
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -1000,7 +1210,7 @@ mod tests {
     fn fixture_points() -> Vec<ArchivePoint> {
         vec![
             point([100.0, 0.1, 60.0, 1.2, 0.2, 2.0, 40.0, 0.5]), // A: high dps
-            point([90.0, 0.2, 90.0, 1.5, 0.1, 3.0, 60.0, 0.5]),  // B: balanced
+            point([90.0, 0.2, 90.0, 1.5, 0.1, 1.0, 20.0, 0.5]),  // B: balanced
             point([80.0, 0.3, 120.0, 2.0, 0.0, 4.0, 80.0, 0.5]), // C: survival
             point([110.0, 0.0, 10.0, 0.8, 0.3, 1.0, 20.0, 0.5]), // D: glass
             point([60.0, 0.5, 30.0, 1.0, 0.4, 1.0, 20.0, 0.5]),  // E: clear
@@ -1086,6 +1296,107 @@ mod tests {
     }
 
     #[test]
+    fn insertion_delta_reports_replacement_and_dominance_removals_exactly() {
+        let config = ArchiveConfig {
+            epsilons: [10.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        };
+        let mut replaced = Archive::new(config.clone());
+        replaced.insert(
+            1,
+            Build::default(),
+            point([101.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+        let replacement = point([109.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let delta = replaced
+            .insert_diagnosed(2, Build::default(), replacement)
+            .expect("replacement");
+        assert_eq!(delta.inserted_cell, config.cell(&replacement));
+        assert_eq!(delta.replaced.as_ref().map(|entry| entry.hash), Some(1));
+        assert!(delta.removed_by_dominance.is_empty());
+        assert_eq!(delta.net_len_change, 0);
+        assert_eq!(replaced.entries()[0].hash, 2);
+
+        let mut dominated = Archive::new(config.clone());
+        dominated.insert(
+            3,
+            Build::default(),
+            point([101.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+        dominated.insert(
+            4,
+            Build::default(),
+            point([91.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+        let winner = point([111.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let delta = dominated
+            .insert_diagnosed(5, Build::default(), winner)
+            .expect("dominating insertion");
+        assert_eq!(delta.inserted_cell, config.cell(&winner));
+        assert!(delta.replaced.is_none());
+        assert_eq!(
+            delta
+                .removed_by_dominance
+                .iter()
+                .map(|entry| entry.hash)
+                .collect::<Vec<_>>(),
+            vec![3, 4]
+        );
+        assert_eq!(delta.net_len_change, -1);
+        assert_eq!(dominated.entries()[0].hash, 5);
+    }
+
+    #[test]
+    fn dominated_same_cell_challenger_is_rejected_atomically() {
+        let config = ArchiveConfig {
+            epsilons: [10.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        };
+        let old = ArchiveEntry {
+            hash: 1,
+            build: Build::default(),
+            point: point([101.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        };
+        let dominating = ArchiveEntry {
+            hash: 2,
+            build: Build::default(),
+            point: point([111.0, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        };
+        // Construct the adversarial pre-state directly: insertion must still
+        // be atomic even if an imported/corrupt archive violates dominance.
+        let mut archive = Archive::new(config);
+        archive.entries = vec![old, dominating];
+        archive.rebuild_index();
+        let before = archive
+            .entries()
+            .iter()
+            .map(|entry| entry.hash)
+            .collect::<Vec<_>>();
+
+        let result = archive.insert_diagnosed(
+            3,
+            Build::default(),
+            point([109.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        );
+
+        assert_eq!(result.unwrap_err(), ArchiveRejection::Dominated);
+        assert_eq!(
+            archive
+                .entries()
+                .iter()
+                .map(|entry| entry.hash)
+                .collect::<Vec<_>>(),
+            before
+        );
+        assert!(archive.by_hash.contains_key(&1));
+        assert!(
+            archive.by_cell.contains_key(
+                &archive
+                    .config
+                    .cell(&point([101.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]))
+            )
+        );
+    }
+
+    #[test]
     fn insertion_is_order_independent() {
         let mut fwd = Archive::new(ArchiveConfig {
             epsilons: [5.0, 0.1, 10.0, 0.5, 0.1, 1.0, 10.0, 0.25],
@@ -1134,44 +1445,9 @@ mod tests {
     #[test]
     fn balanced_weighted_selection_is_the_documented_knee_point() {
         let a = fixture_archive();
-        let points = fixture_points();
-        // The rule: argmax over entries of sum_d w_d * norm_d with min-max
-        // normalization over the archive (degenerate dims -> 1.0). Compute
-        // the expected score independently here and pin the selection.
         let weights = default_weights();
         let idx = a.weighted_best(&weights).expect("front");
-        let expected_score = |p: &ArchivePoint, w: &[f32; 8]| -> f32 {
-            let mut s = 0.0f32;
-            for dim in DIMENSIONS {
-                if w[dim as usize] == 0.0 {
-                    continue;
-                }
-                let lo = points
-                    .iter()
-                    .map(|x| x.value(dim))
-                    .fold(f32::INFINITY, f32::min);
-                let hi = points
-                    .iter()
-                    .map(|x| x.value(dim))
-                    .fold(f32::NEG_INFINITY, f32::max);
-                let norm = if hi > lo {
-                    (p.value(dim) - lo) / (hi - lo)
-                } else {
-                    1.0
-                };
-                s += w[dim as usize] * norm;
-            }
-            s
-        };
-        let best_score = points
-            .iter()
-            .map(|p| expected_score(p, &weights))
-            .fold(f32::NEG_INFINITY, f32::max);
-        assert_eq!(
-            expected_score(&a.entries()[idx].point, &weights),
-            best_score,
-            "the selection maximizes the weighted normalized sum"
-        );
+        assert_eq!(a.entries()[idx].hash, 1, "B is the balanced tradeoff");
         // Zeroing a dimension's weight moves the selection: with only dps
         // weighted, the extremum wins.
         let mut dps_only = [0.0f32; 8];
@@ -1188,6 +1464,146 @@ mod tests {
         // outweigh its dps lead).
         let eq = a.weighted_best(&weights).expect("front");
         assert_ne!(a.entries()[eq].point.dps(), 110.0);
+    }
+
+    /// M22: the Grenado showcase overshoot — `--balanced-weight survival=3`
+    /// selected a knee with dps 4,424 against the archive's dps range
+    /// 1,752-102,380 (survival 8.1-31.9): the survival dimension's weight
+    /// collapsed dps to the bottom decile. The bounded contribution (see
+    /// `weighted_best` and `KNEE_SMOOTHING`) moves the knee to the
+    /// mid-front tradeoff: its dps stays above the bottom decile while the
+    /// survival weight is still honored.
+    #[test]
+    fn balanced_knee_bound_prevents_the_grenado_showcase_overshoot() {
+        let dps_lo = 1_752.2;
+        let dps_hi = 102_379.7;
+        let surv_lo = 8.1;
+        let surv_hi = 31.9;
+        // The showcase front's dps/survival tradeoff (the other dimensions
+        // constant across the front, as clear was in the showcase archive).
+        let front: [(f32, f32); 5] = [
+            (1_752.2, 31.93),
+            (4_424.2, 28.19),
+            (6_834.8, 23.0),
+            (68_046.3, 14.66),
+            (102_379.7, 8.14),
+        ];
+        let mut archive = Archive::new(ArchiveConfig {
+            epsilons: [500.0, 0.05, 3.0, 0.25, 0.1, 1.0, 10.0, 0.25],
+        });
+        for (i, (dps, survival)) in front.iter().enumerate() {
+            archive.insert(
+                i as u64,
+                Build::default(),
+                point([*dps, 0.321, *survival, 1.0, 0.5, 2.0, 90.0, 0.0]),
+            );
+        }
+        assert_eq!(archive.len(), front.len(), "one cell per front entry");
+        let mut weights = default_weights();
+        weights[Dimension::Survival as usize] = 3.0;
+        let winner = &archive.entries()[archive.weighted_best(&weights).expect("front")];
+        let dps_norm = (winner.point.dps() - dps_lo) / (dps_hi - dps_lo);
+        assert!(
+            dps_norm > 0.1,
+            "the knee's dps is not collapsed to the bottom decile (dps {:.0}, norm {:.3})",
+            winner.point.dps(),
+            dps_norm
+        );
+        let surv_norm = (winner.point.value(Dimension::Survival) - surv_lo) / (surv_hi - surv_lo);
+        assert!(
+            surv_norm > 0.25,
+            "the knee still honors the survival weight (survival {:.1}s, norm {:.3})",
+            winner.point.value(Dimension::Survival),
+            surv_norm
+        );
+    }
+
+    #[test]
+    fn balanced_normalization_respects_dimension_direction_and_degeneracy() {
+        assert_eq!(
+            normalized_selection_value(Dimension::Dps, 5.0, 1.0, 5.0),
+            1.0
+        );
+        assert_eq!(
+            normalized_selection_value(Dimension::Dps, 1.0, 1.0, 5.0),
+            0.0
+        );
+        assert_eq!(
+            normalized_selection_value(Dimension::Buttons, 1.0, 1.0, 5.0),
+            1.0
+        );
+        assert_eq!(
+            normalized_selection_value(Dimension::Buttons, 5.0, 1.0, 5.0),
+            0.0
+        );
+        assert_eq!(
+            normalized_selection_value(Dimension::Farm, 3.0, 3.0, 3.0),
+            1.0
+        );
+    }
+
+    #[test]
+    fn balanced_selection_penalizes_a_higher_button_build() {
+        let mut archive = Archive::new(ArchiveConfig { epsilons: [1.0; 8] });
+        archive.insert(
+            1,
+            Build::default(),
+            point([100.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0]),
+        );
+        archive.insert(
+            2,
+            Build::default(),
+            point([101.0, 0.0, 0.0, 0.0, 0.0, 5.0, 0.0, 0.0]),
+        );
+        let mut weights = [0.0; 8];
+        weights[Dimension::Dps as usize] = 1.0;
+        weights[Dimension::Buttons as usize] = 2.0;
+
+        let idx = archive.weighted_best(&weights).expect("front");
+        assert_eq!(archive.entries()[idx].hash, 1);
+    }
+
+    #[test]
+    #[ignore = "manual release-mode performance benchmark"]
+    fn weighted_best_large_archive_benchmark() {
+        const ENTRIES: usize = 4_096;
+        const SAMPLES: usize = 7;
+
+        let mut archive = Archive::new(ArchiveConfig { epsilons: [1.0; 8] });
+        for i in 0..ENTRIES {
+            let x = i as f32;
+            archive.insert(
+                i as u64,
+                Build::default(),
+                point([
+                    x,
+                    (ENTRIES - i) as f32,
+                    (i * 37 % ENTRIES) as f32,
+                    (i * 73 % ENTRIES) as f32,
+                    (i * 109 % ENTRIES) as f32,
+                    (i * 19 % 12) as f32,
+                    (i * 29 % 240) as f32,
+                    (i * 43 % 16) as f32,
+                ]),
+            );
+        }
+        assert_eq!(archive.len(), ENTRIES);
+
+        let weights = std::hint::black_box(default_weights());
+        let mut elapsed = Vec::with_capacity(SAMPLES);
+        let mut selected = None;
+        for _ in 0..SAMPLES {
+            let start = std::time::Instant::now();
+            selected = std::hint::black_box(archive.weighted_best(&weights));
+            elapsed.push(start.elapsed());
+        }
+        elapsed.sort_unstable();
+
+        assert!(selected.is_some());
+        eprintln!(
+            "weighted_best entries={ENTRIES} samples={SAMPLES} median_ns={}",
+            elapsed[SAMPLES / 2].as_nanos()
+        );
     }
 
     #[test]
@@ -1333,6 +1749,9 @@ mod tests {
                     armor: 0.0,
                     block: 0.0,
                     block_chance: 0.0,
+                    block_recovery_seconds: 0.0,
+                    dual_wield_melee: false,
+                    dual_wield_ranged: false,
                     two_hand: false,
                 }
             }
@@ -1386,6 +1805,7 @@ mod tests {
             refs: Default::default(),
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -1430,6 +1850,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -1442,6 +1863,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let mastery = gd_model::skills::Skill {
             path: "m0".to_string(),
@@ -1470,6 +1892,7 @@ mod tests {
             refs: Default::default(),
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -1518,5 +1941,48 @@ mod tests {
             100.0,
         );
         assert!((hungry.value(Dimension::Energy) - (-3.0 / 4.0)).abs() < 1e-6);
+    }
+
+    /// M21 warm-start: `build_from_spec_json` is the exact inverse of
+    /// `build_spec_json` — the opaque spec the run report carries round-trips
+    /// back into the build the next stage seeds from.
+    #[test]
+    fn build_spec_json_round_trips_through_the_inverse() {
+        let mut build = Build {
+            rolls: Default::default(),
+            level: 100,
+            classes: [1, 2],
+            mastery: [40, 25],
+            attributes: [50, 30, 20],
+            skills: gd_model::build_spec::SkillPoints {
+                points: HashMap::from([("skill/a".to_string(), 12), ("skill/b".to_string(), 4)]),
+            },
+            devotions: gd_model::build_spec::DevotionSet {
+                constellations: vec!["const/a".to_string()],
+                stars: Vec::new(),
+                points_spent: 10,
+            },
+            gear: gd_model::build_spec::GearChoice {
+                items: HashMap::from([
+                    (gd_model::items::Slot::Head, "items/head".to_string()),
+                    (gd_model::items::Slot::Relic, "items/relic".to_string()),
+                ]),
+                prefix: HashMap::from([(gd_model::items::Slot::Head, "affix/p".to_string())]),
+                suffix: HashMap::from([(gd_model::items::Slot::Head, "affix/s".to_string())]),
+                component: HashMap::from([(gd_model::items::Slot::Head, "comp/c".to_string())]),
+                augment: HashMap::new(),
+                relic_bonus: Some("loot/bonus".to_string()),
+            },
+            main_skill: Some("skill/a".to_string()),
+        };
+        let target = TargetProfile::default();
+        let json = build_spec_json(&build, &target);
+        let parsed = build_from_spec_json(&json).expect("round trip");
+        build.level = 0;
+        assert!(
+            crate::search::builds_equal(&parsed, &build),
+            "spec round trip must reproduce the build"
+        );
+        assert!(build_from_spec_json(&serde_json::json!({"nope": true})).is_none());
     }
 }

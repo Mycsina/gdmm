@@ -27,6 +27,25 @@ consistency invariants.
    one devotion; change one proc binding; toggle one buff; change one
    target profile. Output per mutation: predicted direction (ΔDPS, Δsurv),
    predicted magnitude, source attribution (ledger/provenance).
+   **Prediction categories** (many GD changes are NOT globally monotonic —
+   energy feasibility, overcap waste, set/requirement interactions,
+   conversion pools, rotation occupancy, proc/WPS behavior can all flip a
+   direction):
+   - `Strict`: must increase/decrease under stated preconditions. Every
+     strict invariant declares its preconditions explicitly (example:
+     "adding +100% fire damage must not reduce isolated fire-hit damage,
+     provided: skill damage mix unchanged; no energy/complexity constraint
+     change; no conversion change; no cap/penalty crossed; rotation
+     occupancy unchanged").
+   - `Conditional`: expected direction only when the listed interactions
+     are absent.
+   - `Numerical`: compare against a calculated expected delta within a
+     tolerance.
+   - `Unknown`: mutation exists for differential reporting but has no
+     asserted direction.
+   The report tags every mutation with its category; direction errors on
+   Strict mutations are hard failures, on Conditional they are flagged for
+   review, on Numerical they are reported with the delta.
 2. **Differential harness** (`gdmm mutate <spec> --mutations <n>`):
    generates the mutation list, computes predictions, writes a
    mutation-report JSON. Track B fills the in-game columns; the checker
@@ -49,6 +68,11 @@ consistency invariants.
    Use rand (already a dependency) + deterministic seeds; a fixed seed
    corpus runs in the test suite, an extended corpus via
    `GDMM_FUZZ_ITERS`-gated runs. No new heavyweight deps unless needed.
+   **Failure protocol**: on extended-fuzz failure — save the seed; save
+   the complete spec and mutation; MINIMIZE the reproducer; pin it as a
+   regression test; continue unless a configured failure ceiling is
+   reached. Stop hard on data corruption, panic loops, or repeated
+   invariant failures; tolerate single floating-point discrepancies.
 4. **Seed corpus**: store the failing seeds discovered (regression pins).
 
 ## Scope (Track B — owner provides)

@@ -53,6 +53,20 @@
    "dps": 1654.7
   }
  },
+ "expected_by_build": {
+  "steam-build-24619876": {
+   "aetherray": {
+    "per_hit": 401.5,
+    "rate": 3.333,
+    "dot_dps": 164.0,
+    "pet_dps": 0.0,
+    "retal_dps": 0.0,
+    "dps": 1654.7
+   }
+  }
+ },
+ "pinned_build": "steam-build-24619876",
+ "pinned_fingerprint": "d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d",
  "reference": {
   "basis": "data-driven expectation: channeled skills deal their hit once per `duration` tick (AAR 0.25s -> 4 ticks/s) and drain their mana cost per second.",
   "awaiting_capture": "in-game AAR tooltip: per-second damage and per-second energy cost"

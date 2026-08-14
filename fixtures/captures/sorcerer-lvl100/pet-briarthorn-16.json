@@ -1,0 +1,35 @@
+{
+  "schema": "gdmm-capture-set-v1",
+  "character": "sorcerer-lvl100",
+  "game_fingerprint": "d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d",
+  "game_version": "steam-build-24619876",
+  "difficulty": "ascendant",
+  "level": 100,
+  "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
+  "states": [
+    {
+      "name": "pet-tooltip-briarthorn-16",
+      "save_path": "../../import/sorcerer_v11_fixture.gdc",
+      "screenshots": ["2026-08-12/pet-tooltip-1.png", "2026-08-12/pet-tooltip-2.png"],
+      "toggles": {},
+      "form": null,
+      "notes": "2026-08-12: in-game Summon Briarthorn skill tooltip captured in the Crucible on the live character. Summon level 14 + 2 = 16. Values OCR-verified from two screenshots (identical).",
+      "game_derived": {
+        "summon_level": 16,
+        "energy_cost": 225,
+        "cooldown_seconds": 16.2,
+        "pet_health": 28861,
+        "pet_energy": 1701,
+        "all_damage_pct": 180,
+        "crit_damage_pct": 33,
+        "health_pct": 90,
+        "thorned_claws_physical_min": 310,
+        "thorned_claws_physical_max": 392,
+        "thorned_claws_bleed_total": 591,
+        "thorned_claws_bleed_seconds": 3,
+        "thorned_claws_retaliation": 445
+      }
+    }
+  ],
+  "rolls_observed": []
+}

@@ -90,6 +90,11 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "onHitActivationChance",
         "skillChargeLevel",
         "skillChargeDuration",
+        // M22 charge-cycle fields: the maximum stored charge count and the
+        // per-charge recharge time of cooldown-charge skills (Grenado,
+        // Canister Bomb, Stun Jacks; +charges passives like Ulzuin's Chosen).
+        "cooldownCharges",
+        "cooldownChargeRechargeTime",
         "retaliationDamagePct",
         "retaliationTotalDamageModifier",
         "retaliationDamageMultModifier",
@@ -168,6 +173,7 @@ pub fn eval_read_set() -> BTreeSet<String> {
         // damage, dodge, crowd-control resistance, shield block.
         "offensiveLifeLeechMin",
         "offensiveLifeLeechMax",
+        "offensiveLifeLeechChance",
         "damageAbsorption",
         "damageAbsorptionPercent",
         "characterDodgePercent",
@@ -175,6 +181,8 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "defensiveCrowdControlMaxResist",
         "defensiveBlock",
         "defensiveBlockChance",
+        "blockRecoveryTime",
+        "characterDefensiveBlockRecoveryReduction",
         // M17 circuit breakers: the life-threshold trigger fields of
         // `Skill_PassiveOnLifeBuffSelf` records (Blast Shield, Arcane Will)
         // and the attacker-CC payload of on-hit defensive procs.
@@ -567,6 +575,15 @@ mod tests {
         // (player CC resistance), so it is supported.
         assert_eq!(
             classify_field("defensiveCrowdControl", |n| read.contains(n)),
+            gd_data::coverage::FieldSupport::Supported
+        );
+        assert_eq!(
+            classify_field("blockRecoveryTime", |n| read.contains(n)),
+            gd_data::coverage::FieldSupport::Supported
+        );
+        assert_eq!(
+            classify_field("characterDefensiveBlockRecoveryReduction", |n| read
+                .contains(n)),
             gd_data::coverage::FieldSupport::Supported
         );
         assert_eq!(

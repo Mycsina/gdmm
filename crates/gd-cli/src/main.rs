@@ -3,11 +3,15 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use gd_cli::study;
 use gd_data::{arc, arz, tags};
 use gd_search::ablation::{DevotionAblation, MasteryAblation, SkillAblation, SlotAblation};
 
 mod archetypes;
+#[cfg(test)]
+mod fuzz;
+mod mutate;
 
 #[derive(Parser)]
 #[command(name = "gdmm", about = "Grim Dawn minmaxer")]
@@ -95,6 +99,11 @@ enum Command {
         /// Write the produced spec to this path (default: print it).
         #[arg(long)]
         output: Option<PathBuf>,
+        /// Main skill for the spec: a skill name fragment or record path,
+        /// resolved like the search --skill. Unset: the spec carries no main
+        /// skill and `gdmm build` evaluates its dps as 0 (a warning prints).
+        #[arg(long)]
+        main_skill: Option<String>,
     },
     /// The archetype evaluator matrix (M5): evaluate every fixture build,
     /// print the locked regression table, and verify each row against its
@@ -104,6 +113,19 @@ enum Command {
         /// Fixture directory (default: <repo>/fixtures/archetypes).
         #[arg(long)]
         fixtures: Option<PathBuf>,
+    },
+    /// The live-data fixture maintenance commands (update robustness).
+    ///
+    /// `gdmm fixtures repin` regenerates EVERY locked live-data row against
+    /// the installed game build — the archetype regression rows, the census
+    /// counts, and the capture-manifest fingerprint/version pins — writes
+    /// the old-pinned vs new-value diff to fixtures/repin-diff.md, and (with
+    /// `--yes`) applies the changes. The commit of the diff is the human
+    /// review step. Rows marked unresolved in the fixtures are refused and
+    /// abort the run.
+    Fixtures {
+        #[command(subcommand)]
+        cmd: FixturesCommand,
     },
     /// Collect the M20 roll corpus: every jittered stat on every equipped
     /// item of the given saves, each pinned by the M1 data fingerprint and
@@ -117,6 +139,73 @@ enum Command {
         /// Print the full per-triple listing in addition to the summary.
         #[arg(long)]
         report: bool,
+    },
+    /// M21a: compare a capture manifest's per-state model terms against the
+    /// owner-recorded game values (docs/capture-protocol.md). For each state
+    /// the save is imported, the ledger runs, and the per-term table renders
+    /// with `game-derived` filled ONLY from the manifest's recorded values —
+    /// unsupplied fields stay "pending", never inferred. The manifest must
+    /// be schema gdmm-capture-set-v1, the fingerprint must match the loaded
+    /// data, and every state must carry the state-discipline fields.
+    CompareCapture {
+        /// Path to the capture manifest (gdmm-capture-set-v1).
+        manifest: PathBuf,
+        /// Stat roll mode: nominal, min, max, conservative-<percent>, or
+        /// imported (M20 seed reconstruction from each state's save seeds).
+        #[arg(long, default_value = "nominal")]
+        roll_mode: String,
+    },
+    /// M21a: ingest a manifest's `rolls_observed` into the roll corpus:
+    /// every observation is attached to the matching corpus triple (same
+    /// canonical slot/stat, range within half a unit of the data range) as
+    /// `roll: Some(value)`, and the corpus stats report. Unmatched or
+    /// ambiguous observations fail the run — nothing is dropped silently.
+    /// With >= 100 observed rolls the four-question analysis (uniformity,
+    /// quantization, same-item cross-stat correlation, seed-dependence)
+    /// runs and writes the verdict document.
+    CaptureRolls {
+        /// Path to the capture manifest (gdmm-capture-set-v1).
+        manifest: PathBuf,
+        /// Verdict document path (written only when >= 100 observed rolls
+        /// exist; with fewer the run reports the shortfall instead).
+        #[arg(long, default_value = "docs/roll-analysis-verdict.md")]
+        verdict: PathBuf,
+    },
+    /// M21a: regenerate the mechanics/confidence matrix
+    /// (docs/mechanics-matrix.md): one row per mechanic, with the source of
+    /// truth per column (data rule / unit test / in-game capture). Data-rule
+    /// cells come from the M1 coverage audit, unit-test cells from the
+    /// repo's test names, and capture cells stay "pending capture" until the
+    /// M21a campaign fills them.
+    MechanicsMatrix {
+        /// Output path (default: docs/mechanics-matrix.md).
+        #[arg(long, default_value = "docs/mechanics-matrix.md")]
+        output: PathBuf,
+    },
+    /// Walk Grim Dawn save files block by block and print the version/block
+    /// dump (M21a): per save the header version, expansion bitset, archive
+    /// version, and per block its kind, version, declared size, content
+    /// offsets, and the decryption-state checksum verdict. With no save
+    /// paths, every save in the auto-discovered CrossOver bottle is dumped.
+    DumpSave {
+        /// Save files (player.gdc) to dump (default: the bottle's saves).
+        #[arg(value_name = "save")]
+        saves: Vec<PathBuf>,
+    },
+    /// M21a corpus preservation: copy the ORIGINAL current-format
+    /// (v11-layout) player.gdc files into <out>/v11-corpus/<character>/
+    /// and write one decoded summary JSON per save (per-slot items, seeds,
+    /// affixes, reroll counters, block versions — written from the parsed
+    /// character and the block dump, independent of any serializer) plus a
+    /// README. With no save paths, every save in the auto-discovered
+    /// CrossOver bottle is collected.
+    V11Corpus {
+        /// Output directory; the corpus lands in <out>/v11-corpus/.
+        out: PathBuf,
+        /// Save files (player.gdc) to collect (default: the bottle's
+        /// saves).
+        #[arg(value_name = "save")]
+        saves: Vec<PathBuf>,
     },
     /// Print a devotion construction/respec sequence for a build spec's
     /// final devotion layout: an ordered allocation order from zero points
@@ -144,6 +233,10 @@ enum Command {
         /// ledger line's delta printed and checked for attribution.
         #[arg(long)]
         diff: Option<PathBuf>,
+        /// Stat roll mode: nominal, min, max, conservative-<percent>, or
+        /// imported (M20 seed reconstruction for specs carrying roll seeds).
+        #[arg(long, default_value = "nominal")]
+        roll_mode: String,
         /// Run the 12 Grenado tooltip-audit experiments (naked rank sweep,
         /// % damage, conversions, item skill modifiers, % total damage, crit
         /// damage, Spirit/Cunning, cooldown/cast speed, direct vs DoT,
@@ -229,6 +322,22 @@ enum Command {
         #[arg(long, default_value = "20")]
         limit: usize,
     },
+    /// Map GrimTools name tags (or exact record paths) to local records.
+    /// Reads a JSON object {"tags": ["tagGDX2WeaponMelee2hD201", ...]} and
+    /// writes {"tag": [{"path", "class", "fields"}]} candidates per tag,
+    /// matching itemNameTag / affixNameTag / lootRandomizerName / skillName /
+    /// skillDisplayName / description fields exactly (description carries the
+    /// name tag of components, enchants and relics). An optional "queries"
+    /// array of {"fields": {name: [values]}} runs a stat-field search (all
+    /// listed fields must equal one of their values), for items whose name
+    /// tag is not indexed by GrimTools.
+    MapTags {
+        /// JSON file with the tag list (see the command docs above).
+        tags: PathBuf,
+        /// Write the candidate map to this file instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
     /// Run the minmax search for a class combination and main skill.
     Search {
         /// First mastery id (1-10) or name.
@@ -251,9 +360,9 @@ enum Command {
         /// absorption geometric mean).
         #[arg(long, default_value_t = 1.0)]
         survival_weight: f32,
-        /// Baseline DPS for the balanced objective (default: your Sorcerer,
-        /// model values).
-        #[arg(long, default_value_t = 107_931.0)]
+        /// Baseline DPS for the balanced objective (default: owner Sorcerer,
+        /// model, 2026-08-13 re-baseline).
+        #[arg(long, default_value_t = 207_908.0)]
         baseline_dps: f32,
         /// Baseline life for the balanced objective.
         #[arg(long, default_value_t = 12_006.0)]
@@ -439,8 +548,166 @@ enum Command {
         archive_eps: Vec<String>,
         /// M18: override one archive dimension's weight in the balanced
         /// selection, "dim=weight" (repeatable; default 1.0 per dimension).
+        /// M22: the selection bounds each dimension's contribution
+        /// (effective weight w / (normalized value + 0.1)), so no single
+        /// dimension's weight can collapse another dimension's influence
+        /// below the smoothing floor (the Grenado survival=3 overshoot:
+        /// the knee's dps had collapsed to the bottom decile).
         #[arg(long)]
         balanced_weight: Vec<String>,
+        /// M21c: the objective-diverse mode's chain count. The nine
+        /// canonical scalarizations run first (pure dps/clear/survival,
+        /// floored dps/clear, low-complexity, low-farm, Dirichlet, and
+        /// epsilon-constrained); extras are seeded Dirichlet draws.
+        #[arg(long, default_value_t = 9)]
+        chains: usize,
+        /// M21c: worker pool size for the chains (default
+        /// min(10, cores - 2)).
+        #[arg(long)]
+        workers: Option<usize>,
+        /// M21c: hard cap on shared-archive entries (the discovered view
+        /// evicts the weakest entry beyond the cap).
+        #[arg(long, default_value_t = 1024)]
+        archive_max_entries: usize,
+        /// M21c: cap on the retained evicted history (the offline
+        /// compaction's extra pool).
+        #[arg(long, default_value_t = 512)]
+        archive_evicted_cap: usize,
+        /// M21c: wall-clock interval between archive checkpoint writes
+        /// (never per-candidate).
+        #[arg(long, default_value_t = 30)]
+        archive_interval: u64,
+        /// M21c: optional compressed event journal (one line per archive
+        /// mutation).
+        #[arg(long)]
+        archive_journal: Option<PathBuf>,
+        /// M21c: override one dimension's hypervolume reference,
+        /// "dim=value" (repeatable; defaults: 0 for the maximized dims,
+        /// buttons 10, apm 300, farm 10). Fixed before the run — never
+        /// derived from the observed front.
+        #[arg(long)]
+        hv_reference: Vec<String>,
+        /// M21c: the exact hypervolume's unique dimension subset (default
+        /// dps,survival,clear; maximum 4 dimensions).
+        #[arg(long, default_value = "dps,survival,clear")]
+        hv_dims: String,
+        /// M21c: user-named target dimensions for the target-cell repair,
+        /// "dim=value" (repeatable; default picks the least-populated recent
+        /// epsilon cell automatically).
+        #[arg(long)]
+        bias_dims: Vec<String>,
+        /// M21c: the direction-bias strength (roulette multiplier
+        /// 1 + strength x overlap).
+        #[arg(long, default_value_t = 4.0)]
+        bias_strength: f32,
+        /// M21c: the target-cell repair cadence (ALNS iterations).
+        #[arg(long, default_value_t = 32)]
+        repair_interval: u64,
+        /// M21: per-chain coordinate warm-up budget cap in seconds (ALNS
+        /// only). When the cap expires mid-init, the chain proceeds to the
+        /// destroy/repair loop with the partial build as its starting
+        /// incumbent; unset keeps the whole budget available to init.
+        #[arg(long)]
+        init_budget: Option<f64>,
+        /// M21g: pin specific equipment. "fragment[:count]" (repeatable):
+        /// a candidate build must equip at least `count` base items whose
+        /// names contain the fragment (case-insensitive substring; count
+        /// defaults to 1). Locked slots are never mutated by the search.
+        #[arg(long)]
+        lock_item: Vec<String>,
+        /// M22: warm-start the search from a saved build spec (the JSON
+        /// written by `search --save`). ALNS restart 0 seeds from this build
+        /// instead of a coordinate warm-up; the build still passes
+        /// spend/legalize and the full constraint report on entry. A spec
+        /// that fails to parse is a hard error.
+        #[arg(long)]
+        init_build: Option<PathBuf>,
+        /// M22 loot pool: restrict gear candidates to the base records the
+        /// player owns (the JSON written by `scripts/gdia-export.py` from a
+        /// GDIA stash). Affix rolls, components, and augments stay
+        /// unrestricted (farmable/craftable). An empty or unparseable pool
+        /// is a hard error; a gear lock whose matches all lie outside the
+        /// pool fails closed.
+        #[arg(long)]
+        item_pool: Option<PathBuf>,
+    },
+    /// Print a shell completion script for the given shell to stdout, for
+    /// sourcing into the shell (see docs/user-guide.md "Shell completions").
+    Completions {
+        /// Shell to generate the completion script for.
+        shell: ShellKind,
+    },
+    /// Print a section of the player guide (docs/user-guide.md). With no
+    /// topic, print the topic list.
+    Guide {
+        /// Guide topic: optimize, stash, search, names, or results.
+        topic: Option<String>,
+    },
+    /// M22: optimize the changeable addon layer of an existing build spec —
+    /// components, augments, and the relic completion bonus. Gear, skills,
+    /// devotions, and attributes stay exactly as the spec defines them (the
+    /// user's build); the search space is the addon layer only, so a minute
+    /// of budget is far more than enough. The constraint report is unchanged:
+    /// feasibility (resists etc.) gates every candidate, so the build stays
+    /// legal.
+    Optimize {
+        /// Path to a JSON build spec (e.g. `import-save --output`).
+        spec: PathBuf,
+        /// Wall-clock budget in seconds (default 60).
+        #[arg(long, default_value = "60")]
+        seconds: u64,
+        /// Write the optimized spec to this path: the input spec with the
+        /// addon changes applied — skills, gear, and roll seeds preserved.
+        #[arg(long)]
+        save: Option<PathBuf>,
+        /// Stat roll mode: nominal, min, max, conservative-<percent>, or
+        /// imported. Default: imported when the spec carries roll seeds (the
+        /// user's real rolls), else nominal.
+        #[arg(long)]
+        roll_mode: Option<String>,
+        /// Difficulty used for player resistance penalties.
+        #[arg(long, default_value = "ultimate")]
+        difficulty: String,
+        /// Target defensive ability for outgoing crit/hit rolls (default 3000).
+        #[arg(long, default_value_t = 3000.0)]
+        enemy_da: f32,
+        /// Target armor value for physical mitigation (default 4000).
+        #[arg(long, default_value_t = 4000.0)]
+        enemy_armor: f32,
+        /// Target absorption percent (0-100) for physical mitigation (default 100).
+        #[arg(long, default_value_t = 100.0)]
+        enemy_absorption: f32,
+        /// Enemy resists in percent, 10 comma-separated values (default all 60).
+        #[arg(long)]
+        enemy_resists: Option<String>,
+        /// Minimum effective value for each non-physical primary resistance.
+        #[arg(long, default_value_t = 80.0)]
+        min_resist: f32,
+    },
+    /// M21f: the differential mutation harness. Parses the build spec, runs
+    /// the eight mutation classes (replace one item, remove one component,
+    /// change one augment, move one skill point, remove one devotion, change
+    /// one proc binding, toggle one buff, change one target profile), and
+    /// writes a mutation-report JSON: per mutation the predicted delta
+    /// (DPS, survival scalar), the predicted direction, the prediction
+    /// category (Strict / Conditional / Numerical / Unknown) with its
+    /// declared preconditions, and the source attribution (per-source folds
+    /// plus the damage-ledger diff). Every Strict claim is verified against
+    /// the model's own delta; a contradiction is a hard failure in the
+    /// report.
+    Mutate {
+        /// Path to a JSON build spec (see --help/README).
+        spec: PathBuf,
+        /// Number of mutations to generate (each applied to the base spec
+        /// independently).
+        #[arg(long, default_value_t = 50)]
+        mutations: usize,
+        /// Path of the mutation-report JSON.
+        #[arg(long)]
+        out: PathBuf,
+        /// Deterministic generation seed.
+        #[arg(long, default_value_t = 42)]
+        seed: u64,
     },
     /// M18: render a Pareto archive file (`search --archive`) as a table or
     /// CSV over a dimension subset. Reads the file only — no game data
@@ -507,6 +774,99 @@ enum Command {
         #[arg(long)]
         report_failures: bool,
     },
+    /// M21b: run the convergence study on one declared instance
+    /// (`data/instances/<name>.json`, definition hash verified fail-closed).
+    /// Warm-start chains follow the locked cumulative budget schedule
+    /// (1, 5, 15, 60, 300, 900 s); every step checkpoints atomically with
+    /// its lineage fingerprint and resumes only when every semantically
+    /// relevant field matches (--resume).
+    Study {
+        /// Instance name (data/instances/<name>.json).
+        instance: Option<String>,
+        /// Cumulative warm-start budgets: a nonempty prefix of
+        /// 1,5,15,60,300,900 (incremental stages of 1, 4, 10, 45, 240,
+        /// 600 s).
+        #[arg(long, default_value = "1,5,15,60,300,900")]
+        budgets: String,
+        /// Warm-start seeds to run (0..n).
+        #[arg(long, default_value_t = 20)]
+        seeds: usize,
+        /// Study output root (default: results/).
+        #[arg(long)]
+        out: Option<PathBuf>,
+        /// Global worker budget (1-10; default 8; up to 2 seeds run at a
+        /// time with the budget split between them).
+        #[arg(long)]
+        workers: Option<usize>,
+        /// Cold-start control seeds (single-step lineages): seeds 0..n at
+        /// 60 s and seeds n..2n at 900 s. A cold lineage is exactly one
+        /// checkpoint, so one seed cannot carry both controls.
+        #[arg(long, default_value_t = 0)]
+        cold_seeds: usize,
+        /// M21d: collect the oracle-usefulness telemetry block and print it
+        /// per seed and aggregated (carried in every run report).
+        #[arg(long)]
+        report_oracle: bool,
+        /// Continue an existing study: every lineage fingerprint is
+        /// validated before any checkpoint is resumed; invalidated lineages
+        /// move to superseded-<ts>/ directories.
+        #[arg(long)]
+        resume: bool,
+        #[command(subcommand)]
+        command: Option<StudyCommand>,
+    },
+}
+
+#[derive(Subcommand)]
+enum StudyCommand {
+    /// Parse and validate an instance file and print its recomputed
+    /// definition hash (pin it in the file's declared definition_hash
+    /// field).
+    Hash {
+        /// Path to the instance JSON file.
+        path: PathBuf,
+    },
+}
+
+#[derive(Subcommand)]
+enum FixturesCommand {
+    /// Regenerate every locked live-data fixture against the installed game
+    /// build: the archetype regression rows, the census counts, and the
+    /// capture-manifest fingerprint/version pins. Writes the old-pinned vs
+    /// new-value diff to fixtures/repin-diff.md, then applies the changes
+    /// with `--yes` (or an interactive confirm). Rows marked unresolved in
+    /// the fixtures abort the run loudly. The commit of the diff is the
+    /// human review step.
+    Repin {
+        /// Apply the re-pin after writing the diff (non-interactive).
+        #[arg(long)]
+        yes: bool,
+        /// Only write fixtures/repin-diff.md; change nothing.
+        #[arg(long)]
+        plan: bool,
+        /// Re-pin even when the installed build is already pinned (repairs
+        /// fixtures that drifted from the registry).
+        #[arg(long)]
+        force: bool,
+    },
+}
+
+/// The shells `gdmm completions` can generate a completion script for.
+#[derive(clap::ValueEnum, Clone, Copy)]
+enum ShellKind {
+    Zsh,
+    Bash,
+    Fish,
+}
+
+impl ShellKind {
+    fn complete(self) -> clap_complete::Shell {
+        match self {
+            Self::Zsh => clap_complete::Shell::Zsh,
+            Self::Bash => clap_complete::Shell::Bash,
+            Self::Fish => clap_complete::Shell::Fish,
+        }
+    }
 }
 
 /// Build a rotation configuration from the CLI flags plus the spec's
@@ -679,6 +1039,641 @@ fn warn_unknown_fields(store: &gd_model::store::Store) {
             warned - 100
         );
     }
+}
+
+/// The `gdmm fixtures repin` implementation: regenerate every locked
+/// live-data fixture against the installed game build and apply the changes
+/// only after a reviewed diff.
+///
+/// Flow (deliberate and reviewable by construction):
+/// 1. The installed build's provenance is loaded and must NOT already be
+///    pinned in the build registry (a pinned build is a no-op).
+/// 2. Every locked value is regenerated: the archetype regression rows
+///    (re-evaluated against the installed data), the ARZ census counts, and
+///    the capture manifests' fingerprint/version pins.
+/// 3. Rows marked `"status": "unresolved-on-<build>"` in the fixtures are a
+///    known model gap, not a value: the run REFUSES them loudly and touches
+///    nothing.
+/// 4. The old-pinned vs new-value diff is written to
+///    `fixtures/repin-diff.md` (committed by the human as the review step).
+///    `--plan` stops here; `--yes` (or an interactive confirm) applies the
+///    changes to the fixtures, the manifests, and the registry.
+fn fixtures_repin(game_dir: &Path, yes: bool, plan: bool, force: bool) -> Result<()> {
+    use std::io::{IsTerminal, Write};
+
+    use gd_data::registry::{ArzCounts, BuildEntry, Registry};
+
+    let fixtures_root = archetypes::fixtures_dir()?.parent().unwrap().to_path_buf();
+    let archetype_dir = fixtures_root.join("archetypes");
+    let registry_path = fixtures_root.join(gd_data::registry::REGISTRY_FILE);
+    let diff_path = fixtures_root.join(gd_data::registry::REPIN_DIFF_FILE);
+
+    // 1. Installed build + registry state.
+    let store = gd_model::store::load_store(game_dir)?;
+    let provenance = &store.provenance;
+    let installed_build = provenance.game_version.clone();
+    let fingerprint = provenance.fingerprint();
+    let mut registry = match Registry::load(&registry_path) {
+        Ok(r) => r,
+        Err(e)
+            if e.downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            eprintln!(
+                "no build registry at {}; starting an empty one",
+                registry_path.display()
+            );
+            Registry {
+                schema: gd_data::registry::REGISTRY_SCHEMA.to_string(),
+                builds: Default::default(),
+            }
+        }
+        Err(e) => return Err(e),
+    };
+    if let Some(entry) = registry.entry(&installed_build)
+        && entry.data_fingerprint == fingerprint
+        && !force
+    {
+        bail!(
+            "installed build {installed_build} is already pinned in {} (fingerprint \
+             {fingerprint}); nothing to re-pin (use --force to repair drifted fixtures)",
+            registry_path.display()
+        );
+    }
+    let old_pins: Vec<String> = registry.builds.keys().cloned().collect();
+    let mut diff: Vec<String> = vec![
+        "# gdmm fixtures repin diff (commit this file with the re-pin)".to_string(),
+        String::new(),
+        format!("installed build: {installed_build}"),
+        format!("data fingerprint: {fingerprint}"),
+        format!(
+            "pinned builds before: {}",
+            if old_pins.is_empty() {
+                "(none)".to_string()
+            } else {
+                old_pins.join(", ")
+            }
+        ),
+        String::new(),
+    ];
+    let mut archetype_diff_lines = 0usize;
+
+    // 2a. Census: parse the four ARZ databases directly.
+    let mut census: std::collections::BTreeMap<String, ArzCounts> = Default::default();
+    for rel in [
+        "database/database.arz",
+        "gdx1/database/GDX1.arz",
+        "gdx2/database/GDX2.arz",
+        "gdx3/database/GDX3.arz",
+    ] {
+        let raw = std::fs::read(game_dir.join(rel))
+            .with_context(|| format!("reading {}", game_dir.join(rel).display()))?;
+        let db = gd_data::arz::parse_arz(&raw).map_err(anyhow::Error::msg)?;
+        let counts = ArzCounts {
+            records: db.records.len(),
+            strings: db.stats.string_count,
+        };
+        census.insert(rel.to_string(), counts.clone());
+        let old = registry
+            .entry(&installed_build)
+            .and_then(|e| e.census.get(rel))
+            .or_else(|| {
+                registry
+                    .builds
+                    .values()
+                    .rfind(|e| e.census.contains_key(rel))
+                    .and_then(|e| e.census.get(rel))
+            });
+        match old {
+            Some(old) if old != &counts => {
+                diff.push(format!(
+                    "- census {rel}: records {} strings {}",
+                    old.records, old.strings
+                ));
+                diff.push(format!(
+                    "+ census {rel}: records {} strings {}",
+                    counts.records, counts.strings
+                ));
+            }
+            Some(_) => {}
+            None => diff.push(format!(
+                "+ census {rel} (new): records {} strings {}",
+                counts.records, counts.strings
+            )),
+        }
+    }
+
+    // 2b. Capture manifests: fingerprint/version pins.
+    let mut manifests: Vec<PathBuf> = Vec::new();
+    let captures_dir = fixtures_root.join("captures");
+    if captures_dir.is_dir() {
+        for entry in std::fs::read_dir(&captures_dir)? {
+            let entry = entry?;
+            if !entry.path().is_dir() {
+                continue;
+            }
+            for file in std::fs::read_dir(entry.path())? {
+                let file = file?;
+                let name = file.file_name().to_string_lossy().into_owned();
+                if name.starts_with("manifest") && name.ends_with(".json") {
+                    manifests.push(file.path());
+                }
+            }
+        }
+    }
+    manifests.sort();
+    for path in &manifests {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("reading manifest {}", path.display()))?;
+        let manifest: serde_json::Value = serde_json::from_str(&raw)
+            .with_context(|| format!("bad manifest {}", path.display()))?;
+        if manifest.get("schema").and_then(|s| s.as_str())
+            != Some(gd_model::capture::CAPTURE_SCHEMA)
+        {
+            bail!(
+                "manifest {} is not schema {}",
+                path.display(),
+                gd_model::capture::CAPTURE_SCHEMA
+            );
+        }
+        let old_fp = manifest
+            .get("game_fingerprint")
+            .and_then(|v| v.as_str())
+            .unwrap_or("<none>")
+            .to_string();
+        let old_ver = manifest
+            .get("game_version")
+            .and_then(|v| v.as_str())
+            .unwrap_or("<none>")
+            .to_string();
+        let short = path.file_name().unwrap().to_string_lossy().into_owned();
+        if old_fp != fingerprint {
+            diff.push(format!("- {short} game_fingerprint: {old_fp}"));
+            diff.push(format!("+ {short} game_fingerprint: {fingerprint}"));
+        }
+        if old_ver != installed_build {
+            diff.push(format!("- {short} game_version: {old_ver}"));
+            diff.push(format!("+ {short} game_version: {installed_build}"));
+        }
+    }
+
+    // 2c. Archetype rows: re-evaluate every fixture against the installed
+    //     data; refuse unresolved rows before writing anything.
+    let mut model = load_model(game_dir)?;
+    let mut fixtures_updated: Vec<(PathBuf, serde_json::Value, Option<Vec<String>>, String)> =
+        Vec::new();
+    let mut unresolved: Vec<String> = Vec::new();
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&archetype_dir)?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "json"))
+        .collect();
+    files.sort();
+    for file in &files {
+        let fixture = archetypes::load_fixture(file)?;
+        let mut new_rows = serde_json::Map::new();
+        let rows = archetypes::evaluate_fixture_with_model(&mut model, &fixture)?;
+        for row in &rows {
+            new_rows.insert(
+                row.label.clone(),
+                serde_json::json!({
+                    "per_hit": fixture_num(row.per_hit, 1),
+                    "rate": fixture_num(row.rate, 3),
+                    "dot_dps": fixture_num(row.dot_dps, 1),
+                    "pet_dps": fixture_num(row.pet_dps, 1),
+                    "retal_dps": fixture_num(row.retal_dps, 1),
+                    "dps": fixture_num(row.dps, 1),
+                }),
+            );
+        }
+        let new_expected = serde_json::Value::Object(new_rows);
+        let old_build = fixture
+            .pinned_build
+            .clone()
+            .unwrap_or_else(|| "<pre-registry>".to_string());
+        let old_expected = fixture
+            .expected_by_build
+            .get(&old_build)
+            .cloned()
+            .unwrap_or_else(|| fixture.expected.clone());
+        for (label, new_row) in new_expected.as_object().unwrap() {
+            let new_row = new_row.as_object().unwrap();
+            let old_row = old_expected.get(label).and_then(|r| r.as_object());
+            let name = &fixture.name;
+            let Some(old_row) = old_row else {
+                archetype_diff_lines += 1;
+                diff.push(format!(
+                    "+ {old_build} -> {installed_build} {name} [{label}]: new row"
+                ));
+                continue;
+            };
+            for (field, new_v) in new_row {
+                match old_row.get(field) {
+                    Some(old_v) if old_v != new_v => {
+                        diff.push(format!("- {old_build} {name} [{label}] {field}: {old_v}"));
+                        diff.push(format!(
+                            "+ {installed_build} {name} [{label}] {field}: {new_v}"
+                        ));
+                    }
+                    None => {
+                        archetype_diff_lines += 1;
+                        diff.push(format!(
+                            "+ {installed_build} {name} [{label}] {field}: {new_v} (new)"
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // Unresolved scan AFTER evaluation (the evaluation must still be
+        // seen to fail loudly if it is broken, but the re-pin refuses).
+        for (label, row) in &fixture.expected {
+            if archetypes::ArchetypeFixture::row_is_unresolved(row) {
+                unresolved.push(format!("{} [{}]", fixture.name, label));
+            }
+        }
+        let label_order: Vec<String> = fixture
+            .evaluations
+            .iter()
+            .map(|e| e.label.clone())
+            .collect();
+        fixtures_updated.push((
+            file.clone(),
+            new_expected,
+            Some(label_order),
+            installed_build.clone(),
+        ));
+    }
+    if !unresolved.is_empty() {
+        bail!(
+            "refusing to re-pin: the following rows are marked unresolved (a model gap, not a \
+             value) and cannot be silently re-pinned:\n  {}\nResolve them (or leave them \
+             marked) before re-pinning.",
+            unresolved.join("\n  ")
+        );
+    }
+
+    if archetype_diff_lines == 0 {
+        diff.push(String::new());
+        diff.push(
+            "archetype rows: re-evaluated against the installed build, no value changes"
+                .to_string(),
+        );
+    }
+
+    // 3. Write the diff file (always; the human commits it with the re-pin).
+    let diff_text = diff.join("\n");
+    std::fs::write(&diff_path, format!("{diff_text}\n"))
+        .with_context(|| format!("writing {}", diff_path.display()))?;
+    println!("diff written to {}", diff_path.display());
+    println!("{diff_text}");
+
+    if plan {
+        println!(
+            "plan mode: no files changed. Review {}, then run `gdmm fixtures repin --yes`.",
+            diff_path.display()
+        );
+        return Ok(());
+    }
+
+    // 4. Confirmation: explicit --yes, or an interactive prompt.
+    if !yes {
+        if std::io::stdin().is_terminal() {
+            print!(
+                "review {} and apply the re-pin? [y/N] ",
+                diff_path.display()
+            );
+            std::io::stdout().flush()?;
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            if !line.trim().eq_ignore_ascii_case("y") {
+                bail!("re-pin declined; nothing was changed");
+            }
+        } else {
+            bail!(
+                "refusing to apply without confirmation; review {} then run `gdmm fixtures \
+                 repin --yes`",
+                diff_path.display()
+            );
+        }
+    }
+
+    // 5. Apply.
+    let new_entry = BuildEntry {
+        game_version: installed_build.clone(),
+        data_fingerprint: fingerprint.clone(),
+        records_total: provenance.total_records,
+        census: census.clone(),
+    };
+    registry.builds.insert(installed_build.clone(), new_entry);
+    for (path, new_expected, label_order, build) in &fixtures_updated {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("reading fixture {}", path.display()))?;
+        let fixture = archetypes::load_fixture(path)?;
+        let expected_by_build: std::collections::BTreeMap<String, serde_json::Value> = fixture
+            .expected_by_build
+            .iter()
+            .map(|(b, rows)| {
+                (
+                    b.clone(),
+                    serde_json::Value::Object(serde_json::Map::from_iter(rows.clone())),
+                )
+            })
+            .chain(std::iter::once((
+                installed_build.clone(),
+                new_expected.clone(),
+            )))
+            .collect();
+        let patched = patch_fixture_json(
+            &raw,
+            &fixture,
+            new_expected,
+            &expected_by_build,
+            build,
+            &fingerprint,
+            label_order.as_deref(),
+        )?;
+        std::fs::write(path, patched)
+            .with_context(|| format!("writing fixture {}", path.display()))?;
+    }
+    for path in &manifests {
+        let raw = std::fs::read_to_string(path)
+            .with_context(|| format!("reading manifest {}", path.display()))?;
+        let before: serde_json::Value = serde_json::from_str(&raw)
+            .with_context(|| format!("bad manifest {}", path.display()))?;
+        if before.get("schema").and_then(|s| s.as_str()) != Some(gd_model::capture::CAPTURE_SCHEMA)
+        {
+            bail!(
+                "manifest {} is not schema {}",
+                path.display(),
+                gd_model::capture::CAPTURE_SCHEMA
+            );
+        }
+        // Surgical line patch: only the fingerprint/version lines change,
+        // leaving the capture content (screenshots, notes, form null vs
+        // "Null") byte-identical.
+        let mut lines: Vec<String> = raw.lines().map(str::to_string).collect();
+        let mut replaced_fp = false;
+        let mut replaced_ver = false;
+        for line in lines.iter_mut() {
+            let trimmed = line.trim();
+            if let Some(rest) = trimmed.strip_prefix("\"game_fingerprint\": ")
+                && rest.starts_with('"')
+            {
+                let indent = &line[..line.len() - line.trim_start().len()];
+                let comma = if trimmed.ends_with(',') { "," } else { "" };
+                *line = format!("{indent}\"game_fingerprint\": \"{fingerprint}\"{comma}");
+                replaced_fp = true;
+            } else if let Some(rest) = trimmed.strip_prefix("\"game_version\": ")
+                && rest.starts_with('"')
+            {
+                let indent = &line[..line.len() - line.trim_start().len()];
+                let comma = if trimmed.ends_with(',') { "," } else { "" };
+                *line = format!("{indent}\"game_version\": \"{installed_build}\"{comma}");
+                replaced_ver = true;
+            }
+        }
+        if !replaced_fp || !replaced_ver {
+            bail!(
+                "manifest {}: could not locate the fingerprint/version lines",
+                path.display()
+            );
+        }
+        let trailing = if raw.ends_with('\n') { "\n" } else { "" };
+        let patched = format!("{}{}", lines.join("\n"), trailing);
+        let after: serde_json::Value = serde_json::from_str(&patched)
+            .with_context(|| format!("manifest {}: patched JSON does not parse", path.display()))?;
+        if after.get("game_fingerprint").and_then(|s| s.as_str()) != Some(fingerprint.as_str())
+            || after.get("game_version").and_then(|s| s.as_str()) != Some(installed_build.as_str())
+        {
+            bail!(
+                "manifest {}: patched fingerprint/version are wrong",
+                path.display()
+            );
+        }
+        std::fs::write(path, patched)
+            .with_context(|| format!("writing manifest {}", path.display()))?;
+    }
+    registry.save(&registry_path)?;
+    println!(
+        "re-pinned {installed_build} (fingerprint {fingerprint}): {} fixture(s), {} manifest(s), \
+         registry updated. Commit {} with the changes.",
+        fixtures_updated.len(),
+        manifests.len(),
+        diff_path.display()
+    );
+    Ok(())
+}
+
+/// Round a computed fixture value to the fixture-file decimals (1 decimal,
+/// rates at 3) with ties-to-even — the same convention as the regression
+/// table's `{:10.1}` formatting — so re-pins match the displayed rows.
+fn fixture_num(v: f32, decimals: u32) -> f64 {
+    let scale = 10f64.powi(decimals as i32);
+    ((v as f64 * scale).round_ties_even()) / scale
+}
+
+/// The locked-row field order the fixtures use (semantic, matches the
+/// regression table columns).
+const ROW_FIELDS: [&str; 6] = ["per_hit", "rate", "dot_dps", "pet_dps", "retal_dps", "dps"];
+
+/// Render one locked row `"label": { per_hit, rate, ... }` in the fixtures'
+/// 1-space style with the canonical field order.
+fn render_row(
+    label: &str,
+    row: &serde_json::Map<String, serde_json::Value>,
+    indent: usize,
+    comma: bool,
+) -> Vec<String> {
+    let pad = " ".repeat(indent);
+    let mut out = vec![format!("{pad}\"{label}\": {{")];
+    for (i, f) in ROW_FIELDS.iter().enumerate() {
+        let v = row.get(*f).expect("locked row field");
+        out.push(format!(
+            "{pad} \"{f}\": {v}{}",
+            if i + 1 == ROW_FIELDS.len() { "" } else { "," }
+        ));
+    }
+    out.push(format!("{pad}}}{}", if comma { "," } else { "" }));
+    out
+}
+
+/// Render `"key": { ... }` (a value whose children are locked rows) in the
+/// fixtures' 1-space pretty style, one line per element. `comma` marks
+/// whether the key is followed by a sibling (its closing brace then gets a
+/// trailing comma). `order` optionally fixes the child key order (the
+/// fixture's evaluation order); without it the map's own order is used.
+fn render_keyed_object(
+    key: &str,
+    v: &serde_json::Value,
+    indent: usize,
+    comma: bool,
+    order: Option<&[String]>,
+) -> Vec<String> {
+    let pad = " ".repeat(indent);
+    let map = v.as_object().unwrap();
+    let keys: Vec<&String> = match order {
+        Some(order) => order.iter().filter(|k| map.contains_key(*k)).collect(),
+        None => map.keys().collect(),
+    };
+    let mut out = vec![format!("{pad}\"{key}\": {{")];
+    for (i, k) in keys.iter().enumerate() {
+        let Some(child) = map.get(*k) else {
+            continue;
+        };
+        let child_comma = i + 1 < keys.len();
+        match child {
+            serde_json::Value::Object(row)
+                if row.keys().all(|f| ROW_FIELDS.contains(&f.as_str())) =>
+            {
+                out.extend(render_row(k, row, indent + 1, child_comma));
+            }
+            serde_json::Value::Object(_) => {
+                out.extend(render_keyed_object(k, child, indent + 1, child_comma, None));
+            }
+            _ => unreachable!("expected blocks contain only row objects"),
+        }
+    }
+    out.push(format!("{pad}}}{}", if comma { "," } else { "" }));
+    out
+}
+
+/// Surgical JSON patch of an archetype fixture: replace the `expected`
+/// block with `new_expected` and the `expected_by_build`/`pinned_build`/
+/// `pinned_fingerprint` fields (inserting them when absent), leaving every
+/// other byte of the fixture untouched (minimal, reviewable diffs). The
+/// result is re-parsed and verified against the typed fixture before it is
+/// written.
+fn patch_fixture_json(
+    raw: &str,
+    fixture: &archetypes::ArchetypeFixture,
+    new_expected: &serde_json::Value,
+    expected_by_build: &std::collections::BTreeMap<String, serde_json::Value>,
+    build: &str,
+    fingerprint: &str,
+    label_order: Option<&[String]>,
+) -> Result<String> {
+    let lines: Vec<&str> = raw.lines().collect();
+
+    // Brace-match span of a top-level `"<key>": {` block (string contents
+    // are skipped).
+    let block_span = |start: usize| -> Result<usize> {
+        let mut depth = 0usize;
+        let mut end = start;
+        let mut in_string = false;
+        let mut string_escape = false;
+        for (i, line) in lines.iter().enumerate().skip(start) {
+            for ch in line.chars() {
+                if in_string {
+                    if string_escape {
+                        string_escape = false;
+                    } else if ch == '\\' {
+                        string_escape = true;
+                    } else if ch == '"' {
+                        in_string = false;
+                    }
+                } else if ch == '"' {
+                    in_string = true;
+                } else if ch == '{' {
+                    depth += 1;
+                } else if ch == '}' {
+                    depth -= 1;
+                }
+            }
+            if depth == 0 {
+                end = i;
+                break;
+            }
+        }
+        Ok(end)
+    };
+
+    let expected_idx = lines
+        .iter()
+        .position(|l| l.starts_with(" \"expected\": {"))
+        .ok_or_else(|| anyhow::anyhow!("fixture {}: no expected block", fixture.name))?;
+    let expected_end = block_span(expected_idx)?;
+    let ebb_idx = lines
+        .iter()
+        .position(|l| l.starts_with(" \"expected_by_build\": {"));
+    let ebb_end = match ebb_idx {
+        Some(i) => Some(block_span(i)?),
+        None => None,
+    };
+    let pinned_build_idx = lines
+        .iter()
+        .position(|l| l.starts_with(" \"pinned_build\":"));
+    let pinned_fingerprint_idx = lines
+        .iter()
+        .position(|l| l.starts_with(" \"pinned_fingerprint\":"));
+
+    // The replacement blocks in the fixture's 1-space style.
+    let mut block = Vec::new();
+    block.extend(render_keyed_object(
+        "expected",
+        new_expected,
+        1,
+        true,
+        label_order,
+    ));
+    let ebb = serde_json::Value::Object(
+        expected_by_build
+            .iter()
+            .map(|(b, rows)| (b.clone(), rows.clone()))
+            .collect(),
+    );
+    block.extend(render_keyed_object(
+        "expected_by_build",
+        &ebb,
+        1,
+        true,
+        None,
+    ));
+    block.push(format!(" \"pinned_build\": \"{build}\","));
+    block.push(format!(" \"pinned_fingerprint\": \"{fingerprint}\","));
+
+    // Splice: prefix, the fresh expected/ebb/pinned spans, then the suffix
+    // with the old ebb span and old pinned lines dropped.
+    let mut dropped: Vec<usize> = Vec::new();
+    if let (Some(s), Some(e)) = (ebb_idx, ebb_end) {
+        dropped.extend(s..=e);
+    }
+    for idx in [pinned_build_idx, pinned_fingerprint_idx]
+        .into_iter()
+        .flatten()
+    {
+        dropped.push(idx);
+    }
+    let mut out: Vec<&str> = Vec::with_capacity(lines.len() + block.len());
+    out.extend_from_slice(&lines[..expected_idx]);
+    out.extend(block.iter().map(String::as_str));
+    for (i, line) in lines.iter().enumerate().skip(expected_end + 1) {
+        if !dropped.contains(&i) {
+            out.push(line);
+        }
+    }
+    let trailing = if raw.ends_with('\n') { "\n" } else { "" };
+    let patched = format!("{}{}", out.join("\n"), trailing);
+
+    // Verify: the patch must parse and agree with the typed fixture.
+    let verified: serde_json::Value = serde_json::from_str(&patched)
+        .with_context(|| format!("fixture {}: patched JSON does not parse", fixture.name))?;
+    let check: archetypes::ArchetypeFixture = serde_json::from_value(verified)
+        .with_context(|| format!("fixture {}: patched JSON lost a field", fixture.name))?;
+    let verified_value =
+        serde_json::Value::Object(serde_json::Map::from_iter(check.expected.clone()));
+    if &verified_value != new_expected {
+        bail!(
+            "fixture {}: patched expected does not match the evaluated rows",
+            fixture.name
+        );
+    }
+    if check.pinned_build.as_deref() != Some(build)
+        || check.pinned_fingerprint.as_deref() != Some(fingerprint)
+    {
+        bail!("fixture {}: patched pinned fields are wrong", fixture.name);
+    }
+    Ok(patched)
 }
 
 /// Data provenance + schema coverage: skill-template support per template,
@@ -879,15 +1874,44 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
     // The archive render command reads a previously written file and never
     // touches the game data; skip the (potentially failing) discovery for
-    // it. Every other command resolves the install.
+    // it. Same for the study-hash helper, which only parses an instance
+    // file. Every other command resolves the install.
     let game_dir = match &cli.cmd {
         Command::Archive { .. } => cli.game_dir.clone().unwrap_or_default(),
+        Command::Study {
+            command: Some(StudyCommand::Hash { .. }),
+            ..
+        } => cli.game_dir.clone().unwrap_or_default(),
+        Command::Completions { .. } | Command::Guide { .. } => {
+            cli.game_dir.clone().unwrap_or_default()
+        }
         _ => resolve_game_dir(cli.game_dir)?,
     };
     if !game_dir.as_os_str().is_empty() {
         println!("game dir: {}", game_dir.display());
     }
     match cli.cmd {
+        Command::Completions { shell } => {
+            let mut cmd = Cli::command();
+            let mut buf: Vec<u8> = Vec::new();
+            clap_complete::generate(shell.complete(), &mut cmd, "gdmm", &mut buf);
+            use std::io::Write;
+            let mut out = std::io::stdout().lock();
+            let _ = out.write_all(&buf);
+            let _ = out.flush();
+        }
+        Command::Guide { topic } => match topic {
+            Some(topic) => match gd_cli::guide::section(&topic) {
+                Some(text) => print!("{text}"),
+                None => {
+                    bail!(
+                        "unknown guide topic {topic:?} (topics: {})",
+                        gd_cli::guide::topic_names().join(", ")
+                    );
+                }
+            },
+            None => print!("{}", gd_cli::guide::overview()),
+        },
         Command::Census => census(&game_dir)?,
         Command::Index => {
             let t = std::time::Instant::now();
@@ -959,11 +1983,23 @@ fn main() -> Result<()> {
                 bail!("archetype regression failed:\n  {}", problems.join("\n  "));
             }
         }
+        Command::Fixtures { cmd } => match cmd {
+            FixturesCommand::Repin { yes, plan, force } => {
+                fixtures_repin(&game_dir, yes, plan, force)?
+            }
+        },
         Command::Ledger {
             spec,
             diff,
+            roll_mode,
             experiments,
-        } => ledger(&game_dir, &spec, diff.as_deref(), experiments)?,
+        } => ledger(
+            &game_dir,
+            &spec,
+            diff.as_deref(),
+            parse_roll_mode(Some(&roll_mode))?,
+            experiments,
+        )?,
         Command::Why { spec, stat } => why_stat(&game_dir, &spec, &stat)?,
         Command::Explain {
             spec,
@@ -990,8 +2026,22 @@ fn main() -> Result<()> {
             None,
             None,
         )?,
-        Command::ImportSave { save, output } => import_save(&game_dir, &save, output.as_deref())?,
+        Command::ImportSave {
+            save,
+            output,
+            main_skill,
+        } => import_save(&game_dir, &save, output.as_deref(), main_skill.as_deref())?,
         Command::RollCorpus { saves, report } => roll_corpus(&game_dir, &saves, report)?,
+        Command::CompareCapture {
+            manifest,
+            roll_mode,
+        } => compare_capture(&game_dir, &manifest, parse_roll_mode(Some(&roll_mode))?)?,
+        Command::CaptureRolls { manifest, verdict } => {
+            capture_rolls_from_manifest(&game_dir, &manifest, &verdict)?
+        }
+        Command::MechanicsMatrix { output } => mechanics_matrix(&game_dir, &output)?,
+        Command::DumpSave { saves } => dump_saves(&game_dir, &saves)?,
+        Command::V11Corpus { saves, out } => v11_corpus(&game_dir, &saves, &out)?,
         Command::Path { spec, from_layout } => {
             devotion_path(&game_dir, &spec, from_layout.as_deref())?
         }
@@ -1021,6 +2071,7 @@ fn main() -> Result<()> {
             limit,
             show,
         } => resolve(&game_dir, &query, type_name.as_deref(), limit, show)?,
+        Command::MapTags { tags, out } => map_tags(&game_dir, &tags, out.as_deref())?,
         Command::Search {
             class1,
             class2,
@@ -1078,6 +2129,21 @@ fn main() -> Result<()> {
             preset,
             archive_eps,
             balanced_weight,
+            chains,
+            workers,
+            archive_max_entries,
+            archive_evicted_cap,
+            archive_interval,
+            archive_journal,
+            hv_reference,
+            hv_dims,
+            bias_dims,
+            bias_strength,
+            repair_interval,
+            init_budget,
+            lock_item,
+            init_build,
+            item_pool,
         } => {
             let mut er = [0.0; gd_model::damage::N_TYPES];
             if let Some(s) = enemy_resists.as_deref() {
@@ -1098,6 +2164,7 @@ fn main() -> Result<()> {
                 }
                 er.copy_from_slice(&vals);
             }
+            let initial_build = init_build.as_deref().map(load_init_build).transpose()?;
             search(
                 &game_dir,
                 &class1,
@@ -1161,7 +2228,84 @@ fn main() -> Result<()> {
                 preset.as_deref(),
                 &archive_eps,
                 &balanced_weight,
+                chains,
+                workers,
+                archive_max_entries,
+                archive_evicted_cap,
+                archive_interval,
+                archive_journal.as_deref(),
+                &hv_reference,
+                &hv_dims,
+                &bias_dims,
+                bias_strength,
+                repair_interval,
+                init_budget,
+                &lock_item,
+                initial_build,
+                item_pool.as_deref(),
             )?;
+        }
+        Command::Optimize {
+            spec,
+            seconds,
+            save,
+            roll_mode,
+            difficulty,
+            enemy_da,
+            enemy_armor,
+            enemy_absorption,
+            enemy_resists,
+            min_resist,
+        } => optimize(
+            &game_dir,
+            &spec,
+            seconds,
+            save.as_deref(),
+            roll_mode.as_deref(),
+            &difficulty,
+            enemy_da,
+            enemy_armor,
+            enemy_absorption,
+            enemy_resists.as_deref(),
+            min_resist,
+        )?,
+        Command::Mutate {
+            spec,
+            mutations,
+            out,
+            seed,
+        } => {
+            let spec_value: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&spec)?)
+                    .with_context(|| format!("bad build spec {}", spec.display()))?;
+            let LoadedModel {
+                store,
+                mut vocab,
+                mut trees,
+                items,
+                devotions,
+            } = load_model(&game_dir)?;
+            let report = mutate::run(
+                &spec,
+                &spec_value,
+                &store,
+                &mut vocab,
+                &mut trees,
+                &items,
+                &devotions,
+                mutations,
+                &out,
+                seed,
+            )?;
+            println!(
+                "mutations: {} (strict {} / conditional {} / numerical {} / unknown {}; strict violations {})",
+                report.summary.mutations,
+                report.summary.strict,
+                report.summary.conditional,
+                report.summary.numerical,
+                report.summary.unknown,
+                report.summary.strict_violations
+            );
         }
         Command::Archive {
             path,
@@ -1214,6 +2358,47 @@ fn main() -> Result<()> {
                 report_failures,
             )?;
         }
+        Command::Study {
+            instance,
+            budgets,
+            seeds,
+            out,
+            workers,
+            cold_seeds,
+            report_oracle,
+            resume,
+            command,
+        } => match command {
+            Some(StudyCommand::Hash { path }) => {
+                if instance.is_some() {
+                    bail!("gdmm study hash takes an instance file path, not an instance name");
+                }
+                study::print_instance_hash(&path).map_err(anyhow::Error::msg)?;
+            }
+            None => {
+                let name = instance.ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "gdmm study needs an instance name (data/instances/<name>.json) or the \
+                         hash subcommand"
+                    )
+                })?;
+                let exit = study::run_study(
+                    &game_dir,
+                    &name,
+                    &budgets,
+                    seeds,
+                    cold_seeds,
+                    &out.unwrap_or_else(|| PathBuf::from("results")),
+                    workers,
+                    report_oracle,
+                    resume,
+                )
+                .map_err(anyhow::Error::msg)?;
+                if exit == study::StudyExit::ShutdownRequested {
+                    std::process::exit(study::GRACEFUL_SHUTDOWN_EXIT_CODE);
+                }
+            }
+        },
     }
     Ok(())
 }
@@ -1511,6 +2696,46 @@ fn parse_name_value(spec: &str, flag: &str) -> Result<(String, f32)> {
     Ok((name.trim().to_string(), value))
 }
 
+/// M21g: parse one --lock-item "fragment[:count]" spec (count defaults to 1).
+fn parse_lock_item(spec: &str) -> Result<gd_search::search::LockSpec> {
+    let (fragment, count) = match spec.rsplit_once(':') {
+        Some((fragment, count)) => (fragment.trim(), count.trim()),
+        None => (spec.trim(), "1"),
+    };
+    if fragment.is_empty() {
+        bail!("--lock-item fragment must not be empty (got {spec:?})");
+    }
+    let count: u32 = count.parse().map_err(|_| {
+        anyhow::anyhow!("--lock-item count must be a positive integer (got {spec:?})")
+    })?;
+    if count == 0 {
+        bail!("--lock-item count must be at least 1 (got {spec:?})");
+    }
+    Ok(gd_search::search::LockSpec {
+        fragment: fragment.to_string(),
+        count,
+    })
+}
+
+/// M22 warm-start CLI: parse a saved build spec into the search's
+/// initial build. The study runner's inverse parser
+/// (`gd_search::archive::build_from_spec_json`) is reused verbatim; a
+/// spec it cannot turn into a build is a hard error, not a silent
+/// archetype fallback.
+fn load_init_build(path: &Path) -> Result<gd_evaluator::build::Build> {
+    let raw = std::fs::read_to_string(path)
+        .with_context(|| format!("cannot read --init-build spec {}", path.display()))?;
+    let value: serde_json::Value = serde_json::from_str(&raw)
+        .with_context(|| format!("bad --init-build JSON {}", path.display()))?;
+    gd_search::archive::build_from_spec_json(&value).ok_or_else(|| {
+        anyhow::anyhow!(
+            "{} is not a build spec (expected the JSON written by `search --save`): missing or \
+             malformed classes/mastery/attributes/skills/devotions/gear",
+            path.display()
+        )
+    })
+}
+
 /// Render one scenario's outcome table (shared by `build --scenarios` and
 /// the robust/survival search results).
 fn print_survival_scores(sv: &gd_survival::SurvivalScores) {
@@ -1701,7 +2926,7 @@ fn bench(
         eprintln!("note: {e}");
         gd_search::bench::OptimaTable {
             fingerprint: BENCH_FINGERPRINT.to_string(),
-            generated: "2026-08-05".to_string(),
+            generated: today_string(),
             instances: Vec::new(),
         }
     });
@@ -1714,7 +2939,7 @@ fn bench(
         );
         table_entries = gd_search::bench::OptimaTable {
             fingerprint: BENCH_FINGERPRINT.to_string(),
-            generated: "2026-08-05".to_string(),
+            generated: today_string(),
             instances: Vec::new(),
         };
     }
@@ -1857,6 +3082,7 @@ fn bench_full_scale(
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        imported_slot_rolls: Default::default(),
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -1968,7 +3194,285 @@ fn render_report(report: &gd_search::bench::BenchReport) -> String {
     out
 }
 
+/// M22 `optimize`: fix the spec's build (gear, skills, devotions,
+/// attributes) and search only the addon layer. The spec's roll seeds are
+/// honored under the imported roll mode; the report names the mode it used.
 #[allow(clippy::too_many_arguments)]
+fn optimize(
+    game_dir: &std::path::Path,
+    spec_path: &std::path::Path,
+    seconds: u64,
+    save: Option<&std::path::Path>,
+    roll_mode_flag: Option<&str>,
+    difficulty: &str,
+    enemy_da: f32,
+    enemy_armor: f32,
+    enemy_absorption: f32,
+    enemy_resists: Option<&str>,
+    min_resist: f32,
+) -> Result<()> {
+    use gd_search::search::{AddonKind, Objective, SearchConfig, SearchEngine};
+
+    if seconds == 0 {
+        bail!("optimize budget must be at least one second");
+    }
+    let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
+        .with_context(|| format!("bad build spec {}", spec_path.display()))?;
+    // Roll mode: the explicit flag wins; without it a seeded spec evaluates
+    // under `imported` (the user's real rolls), everything else nominal.
+    let roll_mode = match roll_mode_flag {
+        Some(m) => parse_roll_mode(Some(m))?,
+        None => {
+            if spec
+                .get("rolls")
+                .and_then(|v| v.as_object())
+                .is_some_and(|r| !r.is_empty())
+            {
+                gd_model::rolls::RollMode::Imported
+            } else {
+                gd_model::rolls::RollMode::Nominal
+            }
+        }
+    };
+    let mut er = [0.0; gd_model::damage::N_TYPES];
+    if let Some(s) = enemy_resists {
+        let vals: Vec<f32> = s
+            .split(',')
+            .map(|v| {
+                v.trim()
+                    .parse::<f32>()
+                    .with_context(|| format!("invalid enemy resist {v:?}"))
+            })
+            .collect::<Result<_>>()?;
+        if vals.len() != er.len() {
+            bail!(
+                "--enemy-resists requires exactly {} comma-separated values, got {}",
+                er.len(),
+                vals.len()
+            );
+        }
+        er.copy_from_slice(&vals);
+    }
+    let target = make_target(er, enemy_da, enemy_armor, enemy_absorption, false)?;
+    let difficulty = match difficulty.to_ascii_lowercase().as_str() {
+        "normal" => gd_evaluator::quality::Difficulty::Normal,
+        "elite" => gd_evaluator::quality::Difficulty::Elite,
+        "ultimate" => gd_evaluator::quality::Difficulty::Ultimate,
+        "ascendant" => gd_evaluator::quality::Difficulty::Ascendant,
+        _ => bail!("difficulty must be normal, elite, ultimate, or ascendant"),
+    };
+    let mut constraints = gd_evaluator::quality::BuildConstraints::ascendant();
+    constraints.difficulty = difficulty;
+    constraints.min_resists = [0.0; gd_model::damage::N_TYPES];
+    for &t in &gd_model::charsheet::CONSTRAINT_RESISTS {
+        constraints.min_resists[t as usize] = min_resist;
+    }
+    let LoadedModel {
+        store,
+        mut vocab,
+        mut trees,
+        items,
+        devotions,
+    } = load_model(game_dir)?;
+    let (build, spec_main, _spec_target, _char_cfg) =
+        parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
+    let main_skill = build.main_skill.clone().or(spec_main);
+    if main_skill.is_none() {
+        eprintln!(
+            "warning: the spec carries no main skill; dps evaluates to 0 (patch \"main_skill\" into the spec or re-import with --main-skill)"
+        );
+    }
+    let mut evaluator = new_evaluator(&trees, &items, &vocab, &devotions);
+    evaluator.roll_mode = roll_mode;
+    // Attach the spec's reconstructed slot rolls before the build moves into
+    // the config (the evaluator must see them for every evaluation).
+    attach_imported_rolls(&mut evaluator, &build, &items, &vocab)?;
+    let cfg = SearchConfig {
+        classes: build.classes,
+        main_skill,
+        objective: Objective::Dps,
+        baseline: gd_search::search::Baseline::default(),
+        constraints,
+        level: 100,
+        enemy_resist: target.resists,
+        enemy_da: target.da,
+        enemy_armor: target.armor,
+        enemy_absorption: target.absorption,
+        enemy_freeze_eligible: target.freeze_eligible,
+        enemy_pack_size: 1.0,
+        enemy_pack_radius: 6.0,
+        beam_width: 64,
+        timeout: std::time::Duration::from_secs(seconds),
+        top_n: 1,
+        seed: 42,
+        roll_mode,
+        skill_budget: None,
+        attribute_budget: None,
+        devotion_budget: None,
+        rotation: None,
+        search_mode: gd_search::alns::SearchMode::Optimize,
+        archive: None,
+        diverse: None,
+        initial_build: Some(build),
+        init_budget_seconds: None,
+        locked_items: Vec::new(),
+        item_pool: None,
+    };
+    let mut engine = SearchEngine::new(evaluator, cfg);
+    println!(
+        "optimize {} (gear/skills/devotions/attributes fixed; addon layer searched) budget {}s",
+        spec_path.display(),
+        seconds
+    );
+    println!(
+        "roll mode: {} ({} slot rolls reconstructed)",
+        roll_mode.label(),
+        engine.ev.imported_slot_rolls.len()
+    );
+    println!(
+        "target: resists {:?}, DA {}, armor {}, absorption {}",
+        target.resists, target.da, target.armor, target.absorption
+    );
+    println!(
+        "constraints: {:?}, effective resists >= {:.0}",
+        engine.cfg.constraints.difficulty, min_resist
+    );
+    let outcome = engine.run(&items);
+    let Some(report) = &outcome.optimize else {
+        bail!("optimize mode produced no report");
+    };
+    let (_, final_build, result) = &outcome.builds[0];
+    for (slot, path) in &report.unresolved_gear {
+        eprintln!(
+            "warning: spec gear {path:?} in slot {} does not resolve in the item db — left unequipped",
+            slot.name()
+        );
+    }
+    let out = gd_search::search::EvalOutcome {
+        result: result.clone(),
+        ensemble: None,
+        survival: None,
+        farm: None,
+        hash: None,
+        lock_violations: Vec::new(),
+    };
+    let cr = engine.constraint_report(&out);
+    println!(
+        "\n== before ==\ndps {:.0}  constraint violations {}  (spec as imported)",
+        report.baseline_dps, report.baseline_violations
+    );
+    println!(
+        "== after ==\ndps {:.0}  ({:+.0} vs before)",
+        report.final_dps,
+        report.final_dps - report.baseline_dps
+    );
+    println!(
+        "done in {:.1}s, {} evals",
+        outcome.elapsed.as_secs_f64(),
+        outcome.evals
+    );
+    println!(
+        "build_viable: {}  constraint_violations: {}  skills {}  devotions {}  gear slots {} (frozen from the spec)",
+        cr.feasible,
+        cr.violation_count,
+        final_build.skills.points.len(),
+        final_build.devotions.constellations.len() + final_build.devotions.stars.len(),
+        final_build.gear.items.len(),
+    );
+    let effective: Vec<String> = gd_model::charsheet::CONSTRAINT_RESISTS
+        .iter()
+        .map(|&t| {
+            format!(
+                "{} {:.0}%",
+                gd_model::damage::TYPE_NAMES[t as usize],
+                cr.effective_resists[t as usize]
+            )
+        })
+        .collect();
+    println!("effective_resists: {}", effective.join(", "));
+    if report.changes.is_empty() {
+        println!("== changes ==\nnone: the spec's addons are already optimal");
+    } else {
+        println!("== changes ==");
+        for change in &report.changes {
+            let before = change
+                .before
+                .as_deref()
+                .map(|p| addon_name(&items, p))
+                .unwrap_or_else(|| "(none)".to_string());
+            let after = change
+                .after
+                .as_deref()
+                .map(|p| addon_name(&items, p))
+                .unwrap_or_else(|| "(none)".to_string());
+            let delta = if change.restored_dps.is_finite() {
+                format!("{:+.0}", change.final_dps - change.restored_dps)
+            } else {
+                "n/a".to_string()
+            };
+            println!(
+                "  {:<10} {:<10} {} -> {}  (dps {})",
+                change.slot.name(),
+                match change.kind {
+                    AddonKind::Component => "component",
+                    AddonKind::Augment => "augment",
+                    AddonKind::RelicBonus => "relic bonus",
+                },
+                before,
+                after,
+                delta
+            );
+        }
+    }
+    if let Some(path) = save {
+        let mut out_spec = spec;
+        if let Some(gear_obj) = out_spec.get_mut("gear").and_then(|g| g.as_object_mut()) {
+            for change in &report.changes {
+                let key = change.slot.name().to_string();
+                let field = match change.kind {
+                    AddonKind::Component => "component",
+                    AddonKind::Augment => "augment",
+                    AddonKind::RelicBonus => "relic_bonus",
+                };
+                let entry = gear_obj
+                    .entry(key)
+                    .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+                match entry.as_object_mut() {
+                    Some(map) => match &change.after {
+                        Some(after) => {
+                            map.insert(field.to_string(), serde_json::Value::from(after.clone()));
+                        }
+                        None => {
+                            map.remove(field);
+                        }
+                    },
+                    None => {
+                        bail!(
+                            "cannot save: gear slot {} is not an object",
+                            change.slot.name()
+                        )
+                    }
+                }
+            }
+        }
+        std::fs::write(path, serde_json::to_string_pretty(&out_spec)?)?;
+        println!("saved optimized spec to {}", path.display());
+        println!("verify: gdmm build {}", path.display());
+    }
+    Ok(())
+}
+
+/// Display name of an addon path (component, augment, or relic bonus), or
+/// the raw path when the db does not know it.
+fn addon_name(items: &gd_model::items::ItemDb, path: &str) -> String {
+    for db in [&items.components, &items.augments, &items.relic_bonuses] {
+        if let Some(it) = db.iter().find(|it| it.path == path) {
+            return it.name.clone();
+        }
+    }
+    path.to_string()
+}
+
 fn search(
     game_dir: &std::path::Path,
     class1: &str,
@@ -2020,6 +3524,21 @@ fn search(
     preset: Option<&str>,
     archive_eps: &[String],
     balanced_weight: &[String],
+    chains: usize,
+    workers: Option<usize>,
+    archive_max_entries: usize,
+    archive_evicted_cap: usize,
+    archive_interval: u64,
+    archive_journal: Option<&std::path::Path>,
+    hv_reference: &[String],
+    hv_dims: &str,
+    bias_dims: &[String],
+    bias_strength: f32,
+    repair_interval: u64,
+    init_budget: Option<f64>,
+    lock_item: &[String],
+    initial_build: Option<gd_evaluator::build::Build>,
+    item_pool_path: Option<&std::path::Path>,
 ) -> Result<()> {
     use gd_search::archive::{ArchiveConfig, ArchiveFile, Preset, select_preset};
     use gd_search::search::{Objective, SearchConfig, SearchEngine};
@@ -2032,6 +3551,9 @@ fn search(
     }
     if beam == Some(0) {
         bail!("--beam must be at least 1");
+    }
+    if init_budget.is_some_and(|cap| !cap.is_finite() || cap < 0.0) {
+        bail!("--init-budget must be a finite non-negative number of seconds");
     }
     let search_mode = gd_search::alns::SearchMode::parse(search_mode).ok_or_else(|| {
         anyhow::anyhow!(
@@ -2053,6 +3575,57 @@ fn search(
         items,
         devotions,
     } = load_model(game_dir)?;
+    // M22 loot pool: the owned-base restriction (resolved against the item
+    // database; an empty or unparseable pool fails closed in the resolver).
+    let item_pool = match item_pool_path {
+        None => None,
+        Some(path) => {
+            let raw = std::fs::read_to_string(path)
+                .with_context(|| format!("cannot read --item-pool {}", path.display()))?;
+            let pool =
+                gd_search::item_pool::resolve_pool(&raw, &items).map_err(anyhow::Error::msg)?;
+            println!(
+                "item pool {}: {} entries, {} owned base records resolved ({} dropped)",
+                path.display(),
+                pool.entries,
+                pool.resolved,
+                pool.skipped.len()
+            );
+            for skipped in pool.skipped.iter().take(10) {
+                eprintln!("item pool: no game-database record for {skipped} (dropped)");
+            }
+            if pool.skipped.len() > 10 {
+                eprintln!(
+                    "item pool: ... and {} more dropped",
+                    pool.skipped.len() - 10
+                );
+            }
+            Some(pool.paths)
+        }
+    };
+    // M22: a warm-started build is a starting point, not a candidate source,
+    // so gear it carries that lies outside the pool is allowed to persist
+    // until the search replaces it — but say so loudly.
+    if let (Some(pool), Some(init)) = (&item_pool, &initial_build) {
+        let outside: Vec<String> = init
+            .gear
+            .items
+            .values()
+            .filter(|path| !pool.contains(*path))
+            .cloned()
+            .collect();
+        if !outside.is_empty() {
+            eprintln!(
+                "warning: --init-build carries {} equipped item(s) outside the --item-pool \
+                 (e.g. {}); they stay equipped until a gear mutation replaces them",
+                outside.len(),
+                outside
+                    .first()
+                    .map(|p| p.rsplit('/').next().unwrap_or(p))
+                    .unwrap_or("?")
+            );
+        }
+    }
     let c1 = parse_class(&store, class1)?;
     let c2 = parse_class(&store, class2)?;
     if c1 == c2 {
@@ -2076,7 +3649,18 @@ fn search(
                 .map(|sk| sk.path.clone());
             match hit {
                 Some(p) => Some(p),
-                None => bail!("no skill matches {s:?}"),
+                None => {
+                    let names: Vec<&str> = trees
+                        .iter()
+                        .flat_map(|t| t.skills.iter())
+                        .map(|sk| sk.name.as_str())
+                        .collect();
+                    bail!(
+                        "no skill matches {s:?}{} (use `gdmm resolve {}` to browse)",
+                        gd_cli::suggest::suffix(s, names, 5),
+                        s
+                    );
+                }
             }
         }
     };
@@ -2095,18 +3679,28 @@ fn search(
         None => None,
         Some(name) => Some(Preset::parse(name).ok_or_else(|| {
             anyhow::anyhow!(
-                "unknown --preset {name:?} (presets: {})",
+                "unknown preset {name:?}{} (presets: {})",
+                gd_cli::suggest::suffix(name, Preset::ALL, 5),
                 Preset::ALL.join(", ")
             )
         })?),
     };
     let mut objective_preset: Option<Preset> = None;
+    let mut diverse_requested = false;
     let objective_enum = match objective {
         "dps" => Objective::Dps,
+        "diverse" => {
+            // M21c: handled by the dedicated driver after the config is
+            // built (the chains replace the objective with their own
+            // scalarizations).
+            diverse_requested = true;
+            Objective::Dps
+        }
         "balanced" => {
             eprintln!(
                 "note: --objective balanced (M18) reports the archive's balanced selection: the \
-                 entry maximizing the sum of the min-max-normalized archive dimensions (equal \
+                 entry maximizing the sum of the min-max-normalized archive dimensions, each \
+                 dimension's contribution bounded (effective weight w / (norm + 0.1); equal \
                  weights, overridable via --balanced-weight). The M17-deprecated scalar \
                  life/DA/armor compat mode is removed; --dps-weight/--survival-weight/--baseline-* \
                  are accepted but ignored"
@@ -2137,8 +3731,13 @@ fn search(
             }
         }
         _ => {
+            const OBJECTIVES: [&str; 7] = [
+                "dps", "balanced", "diverse", "ensemble", "clear", "robust", "survival",
+            ];
             bail!(
-                "objective must be dps, balanced, ensemble, clear, robust, or survival (survivability belongs in build constraints)"
+                "unknown objective {objective:?}{} (objectives: {})",
+                gd_cli::suggest::suffix(objective, OBJECTIVES, 5),
+                OBJECTIVES.join(", ")
             )
         }
     };
@@ -2236,6 +3835,10 @@ fn search(
         bail!("--max-apm must be a finite positive number of presses per minute");
     }
     let archive_enabled = archive.is_some() || preset_enum.is_some() || objective_preset.is_some();
+    let locked_items: Vec<gd_search::search::LockSpec> = lock_item
+        .iter()
+        .map(|spec| parse_lock_item(spec))
+        .collect::<Result<_>>()?;
     let cfg = SearchConfig {
         classes: [c1, c2],
         main_skill: main_skill.clone(),
@@ -2261,6 +3864,11 @@ fn search(
         rotation,
         search_mode,
         archive: archive_enabled.then_some(archive_config.clone()),
+        diverse: None,
+        initial_build,
+        init_budget_seconds: init_budget,
+        locked_items,
+        item_pool,
     };
     let mut evaluator = gd_evaluator::build::Evaluator {
         trees: &trees,
@@ -2278,9 +3886,82 @@ fn search(
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode,
         hash_values: std::collections::HashMap::new(),
+        imported_slot_rolls: Default::default(),
         cache: Default::default(),
     };
     evaluator.build_index();
+    // M21g: fail-closed lock validation and the per-lock header lines (both
+    // the diverse driver and the single-engine search share this path; the
+    // M22 item pool restricts the match set to the owned base records). A
+    // lock that matches nothing fails with close-name suggestions.
+    if !cfg.locked_items.is_empty() {
+        let lock_matches =
+            gd_search::search::validate_locks(&cfg.locked_items, &items, cfg.item_pool.as_ref())
+                .map_err(|err| {
+                    let in_scope = |i: &gd_model::items::Item| {
+                        cfg.item_pool.as_ref().is_none_or(|p| p.contains(&i.path))
+                    };
+                    let failing = cfg.locked_items.iter().find(|lock| {
+                        let lower = lock.fragment.to_ascii_lowercase();
+                        !items
+                            .items
+                            .iter()
+                            .any(|i| in_scope(i) && i.name.to_ascii_lowercase().contains(&lower))
+                    });
+                    match failing {
+                        Some(lock) => {
+                            let names: Vec<&str> = items
+                                .items
+                                .iter()
+                                .filter(|i| in_scope(i))
+                                .map(|i| i.name.as_str())
+                                .collect();
+                            let hint = gd_cli::suggest::suffix(&lock.fragment, names, 5);
+                            anyhow::anyhow!("{err}{hint}")
+                        }
+                        None => anyhow::anyhow!("{err}"),
+                    }
+                })?;
+        for lock in &lock_matches {
+            let preview: Vec<String> = lock
+                .matched
+                .iter()
+                .take(3)
+                .map(|(name, level, slot)| format!("{name} (lvl {level}, {})", slot.name()))
+                .collect();
+            println!(
+                "lock {:?} (count {}): {} matching items, e.g. {}",
+                lock.fragment,
+                lock.count,
+                lock.matched.len(),
+                preview.join(", ")
+            );
+        }
+    }
+    if diverse_requested {
+        return search_diverse(
+            &cfg,
+            &evaluator,
+            &items,
+            &target,
+            chains,
+            workers,
+            archive_max_entries,
+            archive_evicted_cap,
+            archive_interval,
+            archive_journal,
+            hv_reference,
+            hv_dims,
+            bias_dims,
+            bias_strength,
+            repair_interval,
+            archive,
+            preset_enum,
+            &balanced_weights,
+            save,
+            init_budget,
+        );
+    }
     let mut engine = SearchEngine::new(evaluator, cfg);
     println!(
         "searching {}+{} main skill {:?} objective {} budget {}s beam {}",
@@ -2299,6 +3980,14 @@ fn search(
         seconds,
         beam.unwrap_or(64),
     );
+    if let Some(seed) = &engine.cfg.initial_build {
+        println!(
+            "warm start: seeded from the --init-build spec ({} skills, {} devotions, {} gear slots)",
+            seed.skills.points.len(),
+            seed.devotions.constellations.len() + seed.devotions.stars.len(),
+            seed.gear.items.len(),
+        );
+    }
     if let Some(rot) = &engine.cfg.rotation {
         println!(
             "rotation mode: window {:.1}s, max_actions_per_minute {}, movement_uptime_loss {:.2}",
@@ -2395,6 +4084,21 @@ fn search(
         // The search engine scored every candidate and evaluated each reported
         // build against the full target profile (resists + DA + armor +
         // absorption), so these results and their fitness are target-aware.
+        let lock_violations = if engine.cfg.locked_items.is_empty() {
+            Vec::new()
+        } else {
+            engine.lock_violations_for(&build.gear.items)
+        };
+        if !lock_violations.is_empty() {
+            println!(
+                "lock violations: {} (infeasible until every lock is equipped)",
+                lock_violations
+                    .iter()
+                    .map(|fragment| format!("{fragment:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
         match &engine.cfg.objective {
             Objective::Balanced {
                 dps_weight: _,
@@ -2436,6 +4140,9 @@ fn search(
                     rank + 1,
                     cfg.aggregation.name()
                 );
+            }
+            Objective::Diverse(_) => {
+                println!("\n===== build #{} scalarized score {f:.3} =====", rank + 1);
             }
         }
         if let Some(es) = ensemble {
@@ -2531,7 +4238,9 @@ fn search(
             result: result.clone(),
             ensemble: ensemble.clone(),
             survival: None,
+            farm: None,
             hash: None,
+            lock_violations: Vec::new(),
         };
         let report = engine.constraint_report(&out);
         let effective: Vec<String> = gd_model::charsheet::CONSTRAINT_RESISTS
@@ -2749,7 +4458,7 @@ fn search(
         let all_dims: Vec<gd_search::archive::Dimension> = gd_search::archive::DIMENSIONS.to_vec();
         print!("{}", file.render_table(&all_dims));
         if let Some(path) = archive {
-            std::fs::write(path, serde_json::to_string_pretty(&file)?)?;
+            gd_search::durable_io::write_json_pretty(path, &file).map_err(anyhow::Error::msg)?;
             println!("wrote Pareto archive to {}", path.display());
             println!("render with: gdmm archive {}", path.display());
         }
@@ -2757,8 +4466,354 @@ fn search(
     Ok(())
 }
 
-/// Today's date as an ISO string (the civil-from-days conversion of the
-/// current Unix time; no date crate in the workspace).
+/// M21c: the objective-diverse search driver — `--objective diverse` runs
+/// the parallel scalarized chains into one shared archive, then reports the
+/// three archive views (as-discovered, after offline epsilon-compaction,
+/// preset-selected-from-archive) and the hypervolume against the fixed
+/// reference, writes the compacted front to `--archive`, and writes the
+/// preset-selected headline build as a spec to `--save` (the same spec
+/// shape the scalar search saves).
+fn parse_hv_dimensions(raw: &str) -> Result<Vec<gd_search::archive::Dimension>> {
+    use gd_search::archive::Dimension;
+    let mut dims = Vec::new();
+    for token in raw.split(',') {
+        let token = token.trim();
+        if token.is_empty() {
+            bail!("--hv-dims must not contain an empty dimension");
+        }
+        dims.push(
+            Dimension::parse(token)
+                .ok_or_else(|| anyhow::anyhow!("unknown dimension {token:?} in --hv-dims"))?,
+        );
+    }
+    gd_search::diverse::validate_hv_dims(&dims).map_err(anyhow::Error::msg)?;
+    Ok(dims)
+}
+
+/// The `--save` spec JSON of one build — the same shape the scalar search
+/// writes: the build's allocated points and gear plus the target profile.
+fn search_spec_json(
+    build: &gd_evaluator::build::Build,
+    main_skill: Option<String>,
+    target: &gd_model::damage::TargetProfile,
+) -> serde_json::Value {
+    let mut skills = serde_json::Map::new();
+    for (p, pts) in &build.skills.points {
+        skills.insert(p.clone(), serde_json::Value::from(*pts));
+    }
+    let devos: Vec<serde_json::Value> = build
+        .devotions
+        .constellations
+        .iter()
+        .map(|p| serde_json::Value::from(p.clone()))
+        .collect();
+    let devotion_stars: Vec<serde_json::Value> = build
+        .devotions
+        .stars
+        .iter()
+        .map(|p| serde_json::Value::from(p.clone()))
+        .collect();
+    let mut gear = serde_json::Map::new();
+    for (slot, p) in &build.gear.items {
+        let mut choice = serde_json::Map::new();
+        choice.insert("item".to_string(), serde_json::Value::from(p.clone()));
+        for (kind, selections) in [
+            ("prefix", &build.gear.prefix),
+            ("suffix", &build.gear.suffix),
+            ("component", &build.gear.component),
+            ("augment", &build.gear.augment),
+        ] {
+            if let Some(path) = selections.get(slot).filter(|path| !path.is_empty()) {
+                choice.insert(kind.to_string(), serde_json::Value::from(path.clone()));
+            }
+        }
+        if *slot == gd_model::items::Slot::Relic
+            && let Some(path) = build.gear.relic_bonus.as_deref()
+        {
+            choice.insert("relic_bonus".to_string(), serde_json::Value::from(path));
+        }
+        gear.insert(slot.name().to_string(), serde_json::Value::Object(choice));
+    }
+    serde_json::json!({
+        "classes": build.classes,
+        "mastery": build.mastery,
+        "attributes": build.attributes,
+        "skills": skills,
+        "devotions": devos,
+        "devotion_stars": devotion_stars,
+        "devotion_points_spent": build.devotions.points_spent,
+        "gear": gear,
+        "main_skill": main_skill,
+        "weapon_swap": "single",
+        "enemy_resists": target.resists,
+        "enemy_da": target.da,
+        "enemy_armor": target.armor,
+        "enemy_absorption": target.absorption,
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn search_diverse(
+    base: &gd_search::search::SearchConfig,
+    ev: &gd_evaluator::build::Evaluator,
+    items: &gd_model::items::ItemDb,
+    target: &gd_model::damage::TargetProfile,
+    chains: usize,
+    workers: Option<usize>,
+    max_entries: usize,
+    evicted_cap: usize,
+    interval_secs: u64,
+    journal: Option<&std::path::Path>,
+    hv_reference: &[String],
+    hv_dims: &str,
+    bias_dims: &[String],
+    bias_strength: f32,
+    repair_interval: u64,
+    archive: Option<&std::path::Path>,
+    preset_enum: Option<gd_search::archive::Preset>,
+    balanced_weights: &[f32; 8],
+    save: Option<&std::path::Path>,
+    init_budget: Option<f64>,
+) -> Result<()> {
+    use gd_search::archive::{ArchiveFile, Dimension, Preset, select_preset};
+    use gd_search::diverse::DiverseConfig;
+    if chains == 0 {
+        bail!("--chains must be at least 1");
+    }
+    if max_entries == 0 {
+        bail!("--archive-max-entries must be at least 1");
+    }
+    if !bias_strength.is_finite() || bias_strength < 0.0 {
+        bail!("--bias-strength must be a finite non-negative number");
+    }
+    if repair_interval == 0 {
+        bail!("--repair-interval must be at least 1");
+    }
+    if interval_secs == 0 {
+        bail!("--archive-interval must be at least 1 second");
+    }
+    // The fixed hypervolume reference: per-dimension overrides onto the
+    // documented defaults, validated before the run.
+    let mut reference = gd_search::diverse::default_reference();
+    for item in hv_reference {
+        let (name, value) = item.split_once('=').ok_or_else(|| {
+            anyhow::anyhow!("--hv-reference entries must be \"dim=value\", got {item:?}")
+        })?;
+        let value: f32 = value.trim().parse().map_err(|_| {
+            anyhow::anyhow!("--hv-reference value for {name:?} must be a number, got {value:?}")
+        })?;
+        if !value.is_finite() {
+            bail!("--hv-reference for {name:?} must be finite");
+        }
+        let dim = Dimension::parse(name.trim())
+            .ok_or_else(|| anyhow::anyhow!("unknown dimension {name:?} in --hv-reference"))?;
+        reference[dim as usize] = value;
+    }
+    // The hypervolume's dimension subset.
+    let hv_dim_list = parse_hv_dimensions(hv_dims)?;
+    // The user-named target dimensions for the repair (raw weights).
+    let bias_raw = if bias_dims.is_empty() {
+        None
+    } else {
+        let mut raw = [0.0f32; 8];
+        for item in bias_dims {
+            let (name, value) = item.split_once('=').ok_or_else(|| {
+                anyhow::anyhow!("--bias-dims entries must be \"dim=value\", got {item:?}")
+            })?;
+            let value: f32 = value.trim().parse().map_err(|_| {
+                anyhow::anyhow!("--bias-dims value for {name:?} must be a number, got {value:?}")
+            })?;
+            if !value.is_finite() {
+                bail!("--bias-dims for {name:?} must be finite");
+            }
+            let dim = Dimension::parse(name.trim())
+                .ok_or_else(|| anyhow::anyhow!("unknown dimension {name:?} in --bias-dims"))?;
+            raw[dim as usize] = value;
+        }
+        Some(raw)
+    };
+    let archive_config = base.archive.as_ref().cloned().unwrap_or_default();
+    let cfg = DiverseConfig {
+        chain_count: chains,
+        workers: workers.unwrap_or_else(gd_search::diverse::default_workers),
+        seed: base.seed,
+        archive: archive_config,
+        max_entries,
+        evicted_cap,
+        checkpoint: archive.map(|path| gd_search::diverse::CheckpointConfig {
+            path: path.to_path_buf(),
+            every: std::time::Duration::from_secs(interval_secs),
+            target: *target,
+            generated: today_string(),
+        }),
+        journal: journal.map(|p| p.to_path_buf()),
+        reference,
+        hv_dims: hv_dim_list,
+        repair_interval,
+        recent_window: gd_search::diverse::DEFAULT_RECENT_WINDOW,
+        bias_strength,
+        bias_dims: bias_raw,
+        init_budget_seconds: init_budget,
+    };
+    let outcome = gd_search::diverse::run_diverse_search(base, ev, items, &cfg)
+        .map_err(anyhow::Error::msg)?;
+    let chains_report = outcome
+        .chains
+        .iter()
+        .map(|c| {
+            format!(
+                "  {:<22} init {}/{} infeasible {:>2} ({:>6.2}s) candidates {:>7} infeasible {:>7} iters {:>7} accepted {:>7} projection-skips {:>7} inserts {:>6} search {:>6.2}s bias {:>4} reseeds {:>4} best {:.1}",
+                c.name,
+                c.initializations_completed,
+                c.initializations_started,
+                c.infeasible_initializations,
+                c.initialization_runtime.as_secs_f64(),
+                c.candidates_generated,
+                c.infeasible_candidates,
+                c.iterations,
+                c.accepted,
+                c.projection_skips,
+                c.inserts,
+                c.search_runtime.as_secs_f64(),
+                c.bias_events,
+                c.reseeds,
+                c.best_fitness
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    println!("\n== objective-diverse search ==");
+    println!(
+        "chains: {} (workers {})",
+        outcome.chains.len(),
+        workers.unwrap_or_else(gd_search::diverse::default_workers)
+    );
+    println!("{chains_report}");
+    let per_chain = outcome
+        .shared_stats
+        .per_chain_inserts
+        .iter()
+        .enumerate()
+        .map(|(i, n)| format!("{}={n}", outcome.chains[i].name))
+        .collect::<Vec<_>>()
+        .join(" ");
+    println!(
+        "shared archive: {} attempts, {} successes, {} rejected, {} evictions, {} entries, {} cells ({per_chain})",
+        outcome.shared_stats.attempts,
+        outcome.shared_stats.inserts,
+        outcome.shared_stats.rejected,
+        outcome.shared_stats.evictions,
+        outcome.shared_stats.entries,
+        outcome.shared_stats.cells
+    );
+    println!(
+        "archive rejections: non-finite={} duplicate-hash={} cell-representative={} dominated={}",
+        outcome.shared_stats.rejected_non_finite,
+        outcome.shared_stats.rejected_duplicate_hash,
+        outcome.shared_stats.rejected_cell_representative,
+        outcome.shared_stats.rejected_dominated
+    );
+    println!(
+        "archive accepted deltas: replacements={} dominance-removals={} capacity-evictions={}",
+        outcome.shared_stats.replacements,
+        outcome.shared_stats.dominance_removals,
+        outcome.shared_stats.evictions
+    );
+    println!(
+        "evicted history retained: {} (cap {})",
+        outcome.shared_stats.evicted_retained, evicted_cap
+    );
+    // The three views.
+    println!("\n== view 1: archive-as-discovered ==");
+    print_archive_view(&outcome.discovered);
+    println!("\n== view 2: archive-after-offline-epsilon-compaction ==");
+    print_archive_view(&outcome.compacted);
+    // Hypervolume against the fixed reference.
+    println!(
+        "\n== hypervolume ({} vs fixed reference {}) ==",
+        outcome
+            .hv_dims
+            .iter()
+            .map(|d| d.name())
+            .collect::<Vec<_>>()
+            .join(","),
+        gd_search::archive::DIMENSIONS
+            .iter()
+            .map(|d| format!("{}={}", d.name(), outcome.hv_reference[*d as usize]))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    println!("  as-discovered: {:.4}", outcome.hv_discovered);
+    println!("  after compaction: {:.4}", outcome.hv_compacted);
+    // View 3: the preset selection from the compacted front.
+    let chosen_preset = preset_enum.unwrap_or(Preset::Balanced);
+    println!("\n== view 3: preset-selected-from-archive (compacted front) ==");
+    match select_preset(&outcome.compacted, chosen_preset, balanced_weights) {
+        Some(idx) => {
+            let e = &outcome.compacted.entries()[idx];
+            println!(
+                "selection ({}) = entry #{}  dps {:.0}  clear {:.3}  survival {:.1}s  burst {:.2}  energy {:.2}  buttons {:.0}  apm {:.0}  farm {:.2}  hash {:016x}",
+                chosen_preset.name(),
+                idx + 1,
+                e.point.dps(),
+                e.point.value(Dimension::Clear),
+                e.point.value(Dimension::Survival),
+                e.point.value(Dimension::Burst),
+                e.point.value(Dimension::Energy),
+                e.point.value(Dimension::Buttons),
+                e.point.value(Dimension::Apm),
+                e.point.value(Dimension::Farm),
+                e.hash,
+            );
+            if let Some(path) = save {
+                let spec = search_spec_json(
+                    &e.build,
+                    e.build
+                        .main_skill
+                        .clone()
+                        .or_else(|| base.main_skill.clone()),
+                    target,
+                );
+                std::fs::write(path, serde_json::to_string_pretty(&spec)?)?;
+                println!("saved spec to {}", path.display());
+            }
+        }
+        None => {
+            println!(
+                "selection ({}): no entry satisfies the rule (front empty or below its floor)",
+                chosen_preset.name()
+            );
+            if save.is_some() {
+                eprintln!(
+                    "note: --save requested but the {} selection found no entry; nothing written",
+                    chosen_preset.name()
+                );
+            }
+        }
+    }
+    let all_dims: Vec<Dimension> = gd_search::archive::DIMENSIONS.to_vec();
+    let compacted_file = ArchiveFile::from_archive(&outcome.compacted, target, today_string());
+    if let Some(path) = archive {
+        gd_search::durable_io::write_json_pretty(path, &compacted_file)
+            .map_err(anyhow::Error::msg)?;
+        println!("wrote compacted Pareto front to {}", path.display());
+        println!("render with: gdmm archive {}", path.display());
+    }
+    print!("{}", compacted_file.render_table(&all_dims));
+    Ok(())
+}
+
+/// Print one archive view's summary line (the shared print of the three
+/// views' entry counts and cells).
+fn print_archive_view(archive: &gd_search::archive::Archive) {
+    let cells: std::collections::HashSet<Vec<i64>> = archive
+        .entries()
+        .iter()
+        .map(|e| archive.config.cell(&e.point))
+        .collect();
+    println!("{} entries, {} cells", archive.len(), cells.len());
+}
+
 fn today_string() -> String {
     let days = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2791,6 +4846,8 @@ fn resolve(
     let store = gd_model::store::load_store(game_dir)?;
     print!("{}", store.provenance.render());
     let q = query.to_ascii_lowercase();
+    let mut hits = 0usize;
+    let mut exact = false;
     let mut by_field: std::collections::BTreeMap<String, Vec<(String, String)>> =
         Default::default();
     for rec in store.records.values() {
@@ -2800,6 +4857,7 @@ fn resolve(
             continue;
         }
         if rec.path.to_ascii_lowercase() == q {
+            exact = true;
             println!("== {} ==", rec.path);
             for f in &rec.fields {
                 let vals: Vec<String> = f
@@ -2816,6 +4874,7 @@ fn resolve(
             continue;
         }
         if rec.path.to_ascii_lowercase().contains(&q) {
+            hits += 1;
             if show {
                 println!("== {} ==", rec.path);
                 for f in &rec.fields {
@@ -2838,18 +4897,13 @@ fn resolve(
                 .push((rec.path.clone(), rec.type_name.clone()));
         }
         for f in &rec.fields {
-            if f.name != "itemNameTag"
-                && f.name != "skillName"
-                && f.name != "skillDisplayName"
-                && f.name != "affixNameTag"
-                && f.name != "constellationDisplayTag"
-                && f.name != "lootRandomizerName"
-            {
+            if !NAME_FIELDS.contains(&f.name.as_str()) {
                 continue;
             }
             for v in &f.values {
                 let FieldValue::Str(s) = v else { continue };
                 if s.to_ascii_lowercase().contains(&q) {
+                    hits += 1;
                     by_field.entry(f.name.clone()).or_default().push((
                         rec.path.clone(),
                         format!("{} [{}]", store.display_name(s).unwrap_or("?"), s),
@@ -2858,13 +4912,221 @@ fn resolve(
             }
         }
     }
-    for (field, hits) in by_field {
-        println!("== {field} ({}) ==", hits.len());
-        for (path, name) in hits.iter().take(limit) {
+    for (field, field_hits) in by_field {
+        println!("== {field} ({}) ==", field_hits.len());
+        for (path, name) in field_hits.iter().take(limit) {
             println!("  {path}  # {name}");
         }
     }
+    if hits == 0 && !exact {
+        let mut names: Vec<String> = Vec::new();
+        for rec in store.records.values() {
+            if let Some(t) = type_name
+                && t != rec.type_name
+            {
+                continue;
+            }
+            for f in &rec.fields {
+                if !NAME_FIELDS.contains(&f.name.as_str()) {
+                    continue;
+                }
+                for v in &f.values {
+                    let FieldValue::Str(s) = v else { continue };
+                    let Some(display) = store.display_name(s) else {
+                        continue;
+                    };
+                    if display != "?" && !display.is_empty() {
+                        names.push(format!("{display} ({})", rec.path));
+                    }
+                }
+            }
+        }
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        bail!(
+            "no matches for {query:?}{} (resolve searches record paths and raw name tags)",
+            gd_cli::suggest::suffix(query, names, 3)
+        );
+    }
     Ok(())
+}
+
+/// The record fields that carry names `resolve` searches and suggests from:
+/// the tag home of items, skills, affixes, and constellations.
+const NAME_FIELDS: [&str; 6] = [
+    "itemNameTag",
+    "skillName",
+    "skillDisplayName",
+    "affixNameTag",
+    "constellationDisplayTag",
+    "lootRandomizerName",
+];
+
+/// The record fields that carry GrimTools name tags; `description` is the
+/// name-tag home of components, enchants and relics (their DBRs have no
+/// itemNameTag).
+const TAG_FIELDS: [&str; 7] = [
+    "itemNameTag",
+    "affixNameTag",
+    "lootRandomizerName",
+    "skillName",
+    "skillDisplayName",
+    "description",
+    "itemNameOnly",
+];
+
+/// Map GrimTools name tags to candidate local records (see [`Command::MapTags`]).
+/// The output feeds the scripts/gt-builds-convert.py converter, which picks
+/// the candidate whose numeric fields match the GrimTools entry.
+fn map_tags(
+    game_dir: &std::path::Path,
+    tags_file: &std::path::Path,
+    out: Option<&std::path::Path>,
+) -> Result<()> {
+    let store = gd_model::store::load_store(game_dir)?;
+    eprint!("{}", store.provenance.render());
+    let request: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(tags_file)?)
+        .with_context(|| format!("bad tags file {}", tags_file.display()))?;
+    let tags: Vec<String> = request["tags"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("tags file must be {{\"tags\": [...]}}"))?
+        .iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .ok_or_else(|| anyhow::anyhow!("every tag must be a string"))
+        })
+        .collect::<Result<_>>()?;
+    let mut by_tag: std::collections::BTreeMap<String, Vec<serde_json::Value>> = Default::default();
+    let exact_paths: std::collections::HashSet<&str> = tags
+        .iter()
+        .filter(|t| t.contains('/') && t.ends_with(".dbr"))
+        .map(String::as_str)
+        .collect();
+    for rec in store.records.values() {
+        if exact_paths.contains(rec.path.as_str()) {
+            by_tag
+                .entry(rec.path.clone())
+                .or_default()
+                .push(record_candidate(rec));
+        }
+        for f in &rec.fields {
+            if !TAG_FIELDS.contains(&f.name.as_str()) {
+                continue;
+            }
+            for v in &f.values {
+                let gd_data::record::FieldValue::Str(s) = v else {
+                    continue;
+                };
+                if tags.iter().any(|t| t == s) {
+                    by_tag
+                        .entry(s.clone())
+                        .or_default()
+                        .push(record_candidate(rec));
+                }
+            }
+        }
+    }
+    let mut missing: Vec<&str> = tags
+        .iter()
+        .map(String::as_str)
+        .filter(|t| !by_tag.contains_key(*t))
+        .collect();
+    missing.sort_unstable();
+    let mut map = serde_json::Map::new();
+    for tag in &tags {
+        map.insert(
+            tag.clone(),
+            serde_json::Value::Array(by_tag.get(tag).cloned().unwrap_or_default()),
+        );
+    }
+    let queries = request["queries"].as_array().cloned().unwrap_or_default();
+    for (qi, query) in queries.iter().enumerate() {
+        let fields = query["fields"].as_object().ok_or_else(|| {
+            anyhow::anyhow!("every query must be {{\"fields\": {{name: [values]}}}}")
+        })?;
+        let mut hits: Vec<serde_json::Value> = Vec::new();
+        for rec in store.records.values() {
+            let mut ok = true;
+            for (name, values) in fields {
+                let wanted: Vec<&serde_json::Value> = values
+                    .as_array()
+                    .map(|v| v.iter().collect())
+                    .unwrap_or_default();
+                let Some(field) = rec.fields.iter().find(|f| &f.name == name) else {
+                    ok = false;
+                    break;
+                };
+                if !field.values.iter().any(|v| {
+                    wanted.iter().any(|w| match (v, w) {
+                        (gd_data::record::FieldValue::Float(x), serde_json::Value::Number(n)) => {
+                            (x - n.as_f64().unwrap_or(f64::NAN) as f32).abs() < 0.51
+                        }
+                        (gd_data::record::FieldValue::UInt(x), serde_json::Value::Number(n)) => {
+                            *x as f64 == n.as_f64().unwrap_or(f64::NAN)
+                        }
+                        (gd_data::record::FieldValue::Str(s), serde_json::Value::String(w)) => {
+                            s == w
+                        }
+                        _ => false,
+                    })
+                }) {
+                    ok = false;
+                    break;
+                }
+            }
+            if ok {
+                hits.push(record_candidate(rec));
+            }
+        }
+        map.insert(format!("_query{qi}"), serde_json::Value::Array(hits));
+    }
+    map.insert(
+        "_missing".to_string(),
+        serde_json::Value::Array(
+            missing
+                .iter()
+                .map(|s| serde_json::Value::String(s.to_string()))
+                .collect(),
+        ),
+    );
+    let json = serde_json::Value::Object(map);
+    match out {
+        Some(path) => {
+            std::fs::write(path, serde_json::to_string_pretty(&json)?)
+                .with_context(|| format!("writing {}", path.display()))?;
+        }
+        None => println!("{json}"),
+    }
+    Ok(())
+}
+
+fn record_candidate(rec: &gd_data::record::Record) -> serde_json::Value {
+    use gd_data::record::FieldValue;
+    let fields: serde_json::Value = serde_json::Value::Object(
+        rec.fields
+            .iter()
+            .map(|f| {
+                (
+                    f.name.clone(),
+                    serde_json::Value::Array(
+                        f.values
+                            .iter()
+                            .map(|v| match v {
+                                FieldValue::Float(x) => serde_json::json!(x),
+                                FieldValue::UInt(u) => serde_json::json!(u),
+                                FieldValue::Str(s) => serde_json::json!(s),
+                            })
+                            .collect(),
+                    ),
+                )
+            })
+            .collect(),
+    );
+    serde_json::json!({
+        "path": rec.path,
+        "class": rec.type_name,
+        "fields": fields,
+    })
 }
 
 /// Per-hit damage and DPS of a skill at every level, with no gear and no
@@ -2992,6 +5254,7 @@ fn tooltip(
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        imported_slot_rolls: Default::default(),
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -3173,9 +5436,11 @@ fn evaluate_spec_file(
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode,
         hash_values: std::collections::HashMap::new(),
+        imported_slot_rolls: Default::default(),
         cache: Default::default(),
     };
     ev.build_index();
+    attach_imported_rolls(&mut ev, &build, &items, &vocab)?;
     let res = match rotation {
         Some(rot) => gd_rotation::evaluate_rotation_targets(
             &ev,
@@ -3231,7 +5496,7 @@ fn evaluate_spec_file(
         );
         println!("== scenario survival (M17) ==");
         println!(
-            "defense: life {:.0}  DA {:.0}  armor {:.0} ({:.1}% absorption)  leech {:.1}%  block {:.0} ({:.0}%)  dodge {:.1}%  CC resist {:.0}/{:.0}  absorbed {:.0} + {:.1}%",
+            "defense: life {:.0}  DA {:.0}  armor {:.0} ({:.1}% absorption)  leech {:.1}%  block {:.0} ({:.0}%, {:.2}s effective from {:.2}s at {:+.0}%)  dodge {:.1}%  CC resist {:.0}/{:.0}  absorbed {:.0} + {:.1}%",
             report.defense.life,
             report.defense.da,
             report.defense.armor,
@@ -3239,6 +5504,9 @@ fn evaluate_spec_file(
             report.defense.life_leech_pct,
             report.defense.block,
             report.defense.block_chance,
+            report.defense.effective_block_recovery_seconds(),
+            report.defense.block_recovery_seconds,
+            report.defense.block_recovery_reduction_pct,
             report.defense.dodge_pct,
             report.defense.cc_resist,
             report.defense.cc_resist_max,
@@ -4080,6 +6348,31 @@ pub(crate) fn parse_build_spec(
     // them to the CharConfig here (as this code previously did) double-counted
     // them against the sheet.
     let char_cfg = CharConfig::from_allocations(100, attributes, mastery);
+    if let Some(rolls_value) = spec.get("rolls") {
+        let rolls = rolls_value
+            .as_object()
+            .ok_or_else(|| anyhow::anyhow!("build spec rolls must be an object"))?;
+        for (slot, value) in rolls {
+            let map = value
+                .as_object()
+                .ok_or_else(|| anyhow::anyhow!("rolls[{slot:?}] must be an object"))?;
+            let mut seeds = gd_model::build_spec::SlotRollSeeds::default();
+            for (field, dst) in [
+                ("item_seed", &mut seeds.item_seed),
+                ("component_seed", &mut seeds.component_seed),
+                ("augment_seed", &mut seeds.augment_seed),
+                ("seed_rerolls", &mut seeds.seed_rerolls),
+                ("affix_rerolls", &mut seeds.affix_rerolls),
+            ] {
+                if let Some(raw) = map.get(field) {
+                    *dst = raw.as_u64().ok_or_else(|| {
+                        anyhow::anyhow!("rolls[{slot:?}].{field} must be an integer")
+                    })? as u32;
+                }
+            }
+            build.rolls.insert(slot.clone(), seeds);
+        }
+    }
     let main_skill = build.main_skill.clone();
     Ok((build, main_skill, target, char_cfg))
 }
@@ -4151,6 +6444,12 @@ fn print_ledger(
         res.dps,
         ledger.dps - res.dps
     );
+    if res.sheet_dps > 0.0 {
+        println!(
+            "SHEET-MODE dps {:.0}  per-hit {:.0} x rate {:.3}/s  (no crit, no enemy mitigation — verification mode, not the combat product)",
+            res.sheet_dps, res.sheet_per_hit, res.rate
+        );
+    }
     Ok(())
 }
 
@@ -4232,6 +6531,9 @@ fn run_ledger_experiments(
             armor: 0.0,
             block: 0.0,
             block_chance: 0.0,
+            block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
             two_hand: false,
         }
     };
@@ -4371,7 +6673,7 @@ fn run_ledger_experiments(
             item(
                 "experiment-leech",
                 Slot::Head,
-                vec![("offensiveLifeLeech", 10.0)],
+                vec![("offensiveLifeLeechMin", 10.0)],
             ),
             &mut b,
         );
@@ -4379,7 +6681,7 @@ fn run_ledger_experiments(
             "11. life-leech +10%".to_string(),
             b,
             vec![p],
-            vec!["offensiveLifeLeech".into()],
+            vec!["offensiveLifeLeechMin".into()],
         ));
     }
     // 12. two item modifiers on the same skill
@@ -4427,6 +6729,7 @@ fn run_ledger_experiments(
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        imported_slot_rolls: Default::default(),
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -4582,6 +6885,46 @@ fn run_ledger_experiments(
 }
 
 /// Construct an evaluator over a loaded model (shared by the ledger paths).
+/// Attach the M20 reconstructed slot rolls to an evaluator running under
+/// `RollMode::Imported`: the spec's per-slot seeds are replayed over the
+/// slot records ([`gd_model::build_spec::imported_slot_rolls`]) and stored
+/// on the evaluator, where `fold_gear` substitutes the exact values. A slot
+/// the engine cannot model is refused (fail-closed, never silent nominal).
+fn attach_imported_rolls(
+    ev: &mut gd_evaluator::build::Evaluator<'_>,
+    build: &gd_model::build_spec::Build,
+    items: &gd_model::items::ItemDb,
+    vocab: &gd_model::vocab::StatVocab,
+) -> Result<()> {
+    if ev.roll_mode != gd_model::rolls::RollMode::Imported {
+        return Ok(());
+    }
+    if build.rolls.is_empty() {
+        eprintln!(
+            "warning: roll mode imported, but the spec carries no per-slot roll seeds; \
+             evaluating at nominal values"
+        );
+        return Ok(());
+    }
+    match gd_model::build_spec::imported_slot_rolls(items, vocab, build) {
+        Ok(maps) => {
+            ev.imported_slot_rolls = maps;
+            Ok(())
+        }
+        Err(problems) => {
+            let rendered: Vec<String> = problems
+                .iter()
+                .map(|(slot, msg)| format!("{:?}: {msg}", slot))
+                .collect();
+            bail!(
+                "imported roll reconstruction failed for {} slot(s):\n  {}",
+                rendered.len(),
+                rendered.join("\n  ")
+            )
+        }
+    }
+}
+
 pub(crate) fn new_evaluator<'a>(
     trees: &'a [gd_model::skills::ClassTree],
     items: &'a gd_model::items::ItemDb,
@@ -4603,6 +6946,7 @@ pub(crate) fn new_evaluator<'a>(
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        imported_slot_rolls: Default::default(),
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -4617,6 +6961,7 @@ fn ledger(
     game_dir: &std::path::Path,
     spec_path: &std::path::Path,
     diff_path: Option<&std::path::Path>,
+    roll_mode: gd_model::rolls::RollMode,
     experiments: bool,
 ) -> Result<()> {
     let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
@@ -4635,7 +6980,9 @@ fn ledger(
 
     // Phase 1: the spec's ledger, checked against the full evaluator.
     {
-        let ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        let mut ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        ev.roll_mode = roll_mode;
+        attach_imported_rolls(&mut ev, &build, &items, &vocab)?;
         print_ledger(&ev, &build, &main_skill, &target, &char_cfg)?;
     }
 
@@ -4650,7 +6997,9 @@ fn ledger(
         if main_b != main_skill {
             bail!("ledger --diff requires the same main skill in both specs");
         }
-        let ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        let mut ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        ev.roll_mode = roll_mode;
+        attach_imported_rolls(&mut ev, &build, &items, &vocab)?;
         let ledger_a = gd_evaluator::ledger::build_ledger(
             &ev,
             &build,
@@ -5093,26 +7442,68 @@ fn render_devotion_ablation(
 /// roll seeds, not the rolled values; seeds ride along so the M20 seed
 /// reconstruction can recover the exact rolls, and the spec evaluates at the
 /// nominal values (or under `--roll-mode min/max` envelopes) until then.
+/// The save does not record the main attack skill: `--main-skill` resolves
+/// one (name fragment or record path, like the search --skill); without it
+/// the spec leaves `main_skill` unset and dps evaluates to 0.
 fn import_save(
     game_dir: &std::path::Path,
     save_path: &std::path::Path,
     output: Option<&std::path::Path>,
+    main_skill: Option<&str>,
 ) -> Result<()> {
     let data = std::fs::read(save_path)
         .with_context(|| format!("reading save {}", save_path.display()))?;
     let character = gd_model::save::parse_save(&data)
         .with_context(|| format!("parsing save {}", save_path.display()))?;
 
-    let LoadedModel { store, items, .. } = load_model(game_dir)?;
+    let LoadedModel {
+        store,
+        trees,
+        items,
+        ..
+    } = load_model(game_dir)?;
     let fingerprint = store.provenance.fingerprint();
 
-    let spec = character_spec(
+    // Resolve the main skill like the search --skill: exact record path, or
+    // a case-insensitive skill-name fragment.
+    let main_skill = match main_skill {
+        None => None,
+        Some(s) => {
+            let hit = trees
+                .iter()
+                .flat_map(|t| t.skills.iter())
+                .find(|sk| {
+                    sk.path == s
+                        || sk
+                            .name
+                            .to_ascii_lowercase()
+                            .contains(&s.to_ascii_lowercase())
+                })
+                .map(|sk| sk.path.clone());
+            match hit {
+                Some(p) => Some(p),
+                None => bail!("--main-skill: no skill matches {s:?}"),
+            }
+        }
+    };
+
+    let mut spec = character_spec(
         &character,
         &items,
         save_path,
         &fingerprint,
         &store.provenance.game_version,
     )?;
+    if let Some(path) = main_skill {
+        spec.as_object_mut()
+            .expect("character_spec returns an object")
+            .insert("main_skill".to_string(), serde_json::Value::from(path));
+    } else {
+        eprintln!(
+            "WARNING: the imported spec has no main skill; `gdmm build` evaluates its dps as 0. \
+             Pass --main-skill <skill-name-or-record-path> (e.g. --main-skill grenado) to set it."
+        );
+    }
     let json = serde_json::to_string_pretty(&spec)?;
     match output {
         Some(path) => {
@@ -5255,84 +7646,21 @@ fn roll_corpus(game_dir: &std::path::Path, saves: &[PathBuf], report: bool) -> R
     let observed: Vec<&gd_model::rollcorpus::CorpusTriple> =
         all_triples.iter().filter(|t| t.roll.is_some()).collect();
 
-    println!("\n== roll corpus ==");
-    for (label, status) in &per_save {
-        println!("  {label}: {status}");
-    }
-    println!("  ---");
-    println!(
-        "  total triples: {} (observed rolls: {})",
-        all_triples.len(),
-        observed.len()
-    );
-
-    println!("\n== triples by stat family ==");
-    let mut by_family: std::collections::BTreeMap<gd_model::rollcorpus::StatFamily, usize> =
-        std::collections::BTreeMap::new();
-    for triple in &all_triples {
-        *by_family.entry(triple.family).or_default() += 1;
-    }
-    for (family, count) in &by_family {
-        println!("  {:<8} {count}", family.label());
-    }
-
-    println!("\n== triples by data version ==");
-    let mut by_version: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
-    for triple in &all_triples {
-        *by_version.entry(&triple.data_fingerprint).or_default() += 1;
-    }
-    for (fp, count) in &by_version {
-        println!(
-            "  {count} triples @ {} ({})",
-            &fp[..12.min(fp.len())],
-            game_version
-        );
-    }
-
-    println!("\n== jitter census (data-defined roll ranges) ==");
-    let census =
-        gd_model::rollcorpus::jitter_census(&items.prefixes, &items.suffixes, &items.relic_bonuses);
-    if census.is_empty() {
-        println!("  no nonzero-lootRandomizerJitter affix records in the loaded data");
-    } else {
-        for (jitter, records) in &census {
-            println!("  {jitter:>5.0}% jitter on {records} affix/relic-bonus records");
-        }
-    }
-
-    let fit = gd_model::rollcorpus::fit_positions(&all_triples);
-    println!("\n== distribution fit (KS vs uniform over [min, max]) ==");
-    if fit.n_observed == 0 {
-        println!("  no observed rolls: the fit cannot run. Saves store roll seeds");
-        println!("  (`item_seed`/`component_seed`/`augment_seed`), never rolled values, so every");
-        println!("  corpus triple's `roll` is unobserved. Observed per-item values need either");
-        println!("  in-game v1.3 tooltip captures of the acceptance character's items or a");
-        println!("  value-carrying save layout (the v11 inventory block is not yet cracked).");
-    } else {
-        let p = |x: Option<(f64, f64)>| match x {
-            Some((d, p)) => format!("D = {d:.4}, p = {p:.4}"),
-            None => "n/a".to_string(),
-        };
-        println!("  observed triples: {}", fit.n_observed);
-        println!(
-            "  mean position: {:.4} (std {:.4}; uniform mean 0.5, std 0.2887)",
-            fit.mean_position.unwrap_or(f64::NAN),
-            fit.std_position.unwrap_or(f64::NAN)
-        );
-        println!("  KS all:       {}", p(fit.ks_all));
-        println!("  KS fit half:  {}", p(fit.ks_fit));
-        println!("  KS held-out:  {}", p(fit.ks_held_out));
-    }
+    let fit = report_corpus(&all_triples, &per_save, &game_version, &items);
 
     println!("\n== seed reconstruction status ==");
     println!("  available seed fields per item: item_seed, component_seed, augment_seed");
     println!("  exact roll reproduction is not verifiable without observed values:");
-    println!("  - no per-item rolled values in any save layout read so far (v4: seeds only;");
-    println!("    v11: uncracked) and no in-game tooltip captures in this repo");
-    println!("  - the community seed-to-value formula (uniform draw over [min, max] from a");
-    println!("    seed-derived PRNG) cannot be validated against it (no observations)");
-    println!("  - missing for exact reproduction: observed values, the PRNG/hash constants,");
-    println!("    the per-stat draw order, and the value quantization (grid/rounding)");
+    println!("  - neither the v4 nor the v11 inventory layout stores per-item rolled");
+    println!("    values (v11 adds only the ascended affix record and reroll counters),");
+    println!("    and no in-game tooltip captures exist in this repo");
+    println!("  - the M20 roll engine (gd_model::rollengine) predicts per-item values by");
+    println!("    replaying the seeds through the game's MINSTD PRNG (constants ported from");
+    println!("    the GDIA engine) and the GDIA-derived per-store draw order; the port is");
+    println!("    pinned to GDIA reference outputs, but the Dmg/Def draw order is not yet");
+    println!("    validated against fresh in-game captures (the oracle test stays ignored)");
+    println!("  - still missing for exact reproduction: observed values and the value");
+    println!("    quantization (grid/rounding) vs the game");
 
     if observed.is_empty() {
         println!("\nverdict: (b) not enough evidence; staying on M11 modes");
@@ -5356,6 +7684,88 @@ fn roll_corpus(game_dir: &std::path::Path, saves: &[PathBuf], report: bool) -> R
     Ok(())
 }
 
+/// The shared corpus report (used by `roll-corpus` and `capture-rolls`):
+/// per-save status, totals, per-family, per-version, the jitter census, and
+/// the held-out distribution fit. Returns the fit so callers can render
+/// their own verdict.
+fn report_corpus(
+    all_triples: &[gd_model::rollcorpus::CorpusTriple],
+    per_save: &[(String, String)],
+    game_version: &str,
+    items: &gd_model::items::ItemDb,
+) -> gd_model::rollcorpus::FitReport {
+    println!("\n== roll corpus ==");
+    for (label, status) in per_save {
+        println!("  {label}: {status}");
+    }
+    println!("  ---");
+    println!(
+        "  total triples: {} (observed rolls: {})",
+        all_triples.len(),
+        all_triples.iter().filter(|t| t.roll.is_some()).count()
+    );
+
+    println!("\n== triples by stat family ==");
+    let mut by_family: std::collections::BTreeMap<gd_model::rollcorpus::StatFamily, usize> =
+        std::collections::BTreeMap::new();
+    for triple in all_triples {
+        *by_family.entry(triple.family).or_default() += 1;
+    }
+    for (family, count) in &by_family {
+        println!("  {:<8} {count}", family.label());
+    }
+
+    println!("\n== triples by data version ==");
+    let mut by_version: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+    for triple in all_triples {
+        *by_version.entry(&triple.data_fingerprint).or_default() += 1;
+    }
+    for (fp, count) in &by_version {
+        println!(
+            "  {count} triples @ {} ({})",
+            &fp[..12.min(fp.len())],
+            game_version
+        );
+    }
+
+    println!("\n== jitter census (data-defined roll ranges) ==");
+    let census =
+        gd_model::rollcorpus::jitter_census(&items.prefixes, &items.suffixes, &items.relic_bonuses);
+    if census.is_empty() {
+        println!("  no nonzero-lootRandomizerJitter affix records in the loaded data");
+    } else {
+        for (jitter, records) in &census {
+            println!("  {jitter:>5.0}% jitter on {records} affix/relic-bonus records");
+        }
+    }
+
+    let fit = gd_model::rollcorpus::fit_positions(all_triples);
+    println!("\n== distribution fit (KS vs uniform over [min, max]) ==");
+    if fit.n_observed == 0 {
+        println!("  no observed rolls: the fit cannot run. Every save layout read so far");
+        println!("  (inventory blocks v4 and v11, GDCX-documented) stores only the roll seeds");
+        println!("  (`item_seed`/`component_seed`/`augment_seed`) plus reroll counters, never");
+        println!("  rolled values, so every corpus triple's `roll` is unobserved. Observed");
+        println!("  per-item values need in-game v1.3 tooltip captures of the acceptance");
+        println!("  character's items (the M21a capture campaign).");
+    } else {
+        let p = |x: Option<(f64, f64)>| match x {
+            Some((d, p)) => format!("D = {d:.4}, p = {p:.4}"),
+            None => "n/a".to_string(),
+        };
+        println!("  observed triples: {}", fit.n_observed);
+        println!(
+            "  mean position: {:.4} (std {:.4}; uniform mean 0.5, std 0.2887)",
+            fit.mean_position.unwrap_or(f64::NAN),
+            fit.std_position.unwrap_or(f64::NAN)
+        );
+        println!("  KS all:       {}", p(fit.ks_all));
+        println!("  KS fit half:  {}", p(fit.ks_fit));
+        println!("  KS held-out:  {}", p(fit.ks_held_out));
+    }
+    fit
+}
+
 /// Number of distinct equipped items a triple set came from.
 fn triples_n_items(triples: &[gd_model::rollcorpus::CorpusTriple]) -> usize {
     let mut seen = std::collections::HashSet::new();
@@ -5363,6 +7773,1520 @@ fn triples_n_items(triples: &[gd_model::rollcorpus::CorpusTriple]) -> usize {
         seen.insert((t.slot.as_str(), t.base.as_str(), t.seed));
     }
     seen.len()
+}
+
+/// Resolve a manifest-relative path (absolute paths pass through).
+fn manifest_path_resolve(manifest_dir: &Path, p: &str) -> PathBuf {
+    let path = Path::new(p);
+    if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        manifest_dir.join(path)
+    }
+}
+
+/// M21a: `gdmm compare-capture <manifest.json>` — for every state, import
+/// the save, run the ledger, and render the per-term model-vs-game table
+/// exactly per docs/capture-protocol.md. `game-derived` is filled ONLY from
+/// the manifest's recorded values; unsupplied fields render "pending" and
+/// are never inferred. Exits nonzero on any validation failure.
+fn compare_capture(
+    game_dir: &Path,
+    manifest_path: &Path,
+    roll_mode: gd_model::rolls::RollMode,
+) -> Result<()> {
+    let manifest_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    let raw = std::fs::read_to_string(manifest_path)
+        .with_context(|| format!("reading manifest {}", manifest_path.display()))?;
+    let manifest = gd_model::capture::CaptureManifest::from_json(&raw).map_err(|problems| {
+        anyhow::anyhow!(
+            "manifest {} failed validation:\n  {}",
+            manifest_path.display(),
+            problems.join("\n  ")
+        )
+    })?;
+    let main_skill = manifest.main_skill.clone().ok_or_else(|| {
+        anyhow::anyhow!(
+            "manifest {} sets no main_skill; compare-capture needs it to run the ledger \
+             (add \"main_skill\": \"<record path or name fragment>\" to the manifest)",
+            manifest_path.display()
+        )
+    })?;
+
+    let LoadedModel {
+        store,
+        mut vocab,
+        mut trees,
+        items,
+        devotions,
+    } = load_model(game_dir)?;
+    let fingerprint = store.provenance.fingerprint();
+    if fingerprint != manifest.game_fingerprint {
+        bail!(
+            "manifest game_fingerprint {} does not match the loaded data fingerprint {}; \
+             the capture was taken against different data and its terms are not comparable \
+             (installed build {}, pinned build {} — run `gdmm fixtures repin` to re-pin the \
+             manifest and review the diff)",
+            manifest.game_fingerprint,
+            fingerprint,
+            store.provenance.game_version,
+            manifest.game_version,
+        );
+    }
+    let game_version = store.provenance.game_version.clone();
+
+    println!(
+        "== compare-capture: {} ({} states, level {}, {}) ==",
+        manifest.character,
+        manifest.states.len(),
+        manifest.level,
+        manifest.difficulty
+    );
+    let mut states_out: Vec<serde_json::Value> = Vec::new();
+    let mut problems: Vec<String> = Vec::new();
+
+    for state in &manifest.states {
+        let save_path = manifest_path_resolve(manifest_dir, &state.save_path);
+        let data = match std::fs::read(&save_path) {
+            Ok(d) => d,
+            Err(e) => {
+                problems.push(format!(
+                    "state {}: reading save {}: {e}",
+                    state.name,
+                    save_path.display()
+                ));
+                continue;
+            }
+        };
+        let character = match gd_model::save::parse_save(&data) {
+            Ok(c) => c,
+            Err(e) => {
+                problems.push(format!(
+                    "state {}: importing save {}: {e}",
+                    state.name,
+                    save_path.display()
+                ));
+                continue;
+            }
+        };
+        if character.level != manifest.level {
+            problems.push(format!(
+                "state {}: save {} holds level {}, but the manifest declares level {}",
+                state.name,
+                save_path.display(),
+                character.level,
+                manifest.level
+            ));
+            continue;
+        }
+        let mut spec =
+            match character_spec(&character, &items, &save_path, &fingerprint, &game_version) {
+                Ok(s) => s,
+                Err(e) => {
+                    problems.push(format!("state {}: building the spec: {e}", state.name));
+                    continue;
+                }
+            };
+        spec["main_skill"] = serde_json::Value::from(main_skill.clone());
+        let (build, resolved_main, target, char_cfg) =
+            match parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions) {
+                Ok(v) => v,
+                Err(e) => {
+                    problems.push(format!(
+                        "state {}: parsing the imported build (main_skill {main_skill:?}): {e}",
+                        state.name
+                    ));
+                    continue;
+                }
+            };
+        let Some(resolved_main) = resolved_main else {
+            problems.push(format!(
+                "state {}: main_skill {main_skill:?} did not resolve to a skill",
+                state.name
+            ));
+            continue;
+        };
+        let mut ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        ev.roll_mode = roll_mode;
+        if let Err(e) = attach_imported_rolls(&mut ev, &build, &items, &vocab) {
+            problems.push(format!("state {}: {e:#}", state.name));
+            continue;
+        }
+        let ct = match gd_evaluator::ledger::capture_terms(
+            &ev,
+            &build,
+            &resolved_main,
+            &target,
+            &char_cfg,
+        ) {
+            Ok(ct) => ct,
+            Err(e) => {
+                problems.push(format!("state {}: ledger failed: {e}", state.name));
+                continue;
+            }
+        };
+
+        // Merge the manifest's game-derived values: term keys first, then
+        // ledger-line keys; anything else is an unmatched (typo) key.
+        let mut key_set = std::collections::BTreeSet::new();
+        let mut game_by_key: std::collections::BTreeMap<&str, f32> =
+            std::collections::BTreeMap::new();
+        for (k, v) in &state.game_derived {
+            let Some(n) = v.as_f64() else {
+                problems.push(format!(
+                    "state {}: game_derived[{k:?}] must be a number",
+                    state.name
+                ));
+                continue;
+            };
+            game_by_key.insert(k.as_str(), n as f32);
+        }
+        let mut terms_json: Vec<serde_json::Value> = Vec::new();
+        for term in &ct.terms {
+            key_set.insert(term.key.as_str());
+            let game = game_by_key.get(term.key.as_str()).copied();
+            let difference = game.map(|g| g - term.model);
+            terms_json.push(serde_json::json!({
+                "key": term.key,
+                "label": term.label,
+                "model": term.model,
+                "game": game,
+                "difference": difference,
+            }));
+        }
+        let mut ledger_json: Vec<serde_json::Value> = Vec::new();
+        for line in &ct.ledger.lines {
+            key_set.insert(line.key.as_str());
+            let game = game_by_key.get(line.key.as_str()).copied();
+            let difference = game.map(|g| g - line.value);
+            ledger_json.push(serde_json::json!({
+                "key": line.key,
+                "stage": line.stage,
+                "type": if line.dmg_type < gd_model::damage::N_TYPES as u8 {
+                    gd_model::damage::type_name(line.dmg_type)
+                } else {
+                    "-"
+                },
+                "source": line.source,
+                "model": line.value,
+                "game": game,
+                "difference": difference,
+            }));
+        }
+        let mut unused: Vec<&str> = state
+            .game_derived
+            .keys()
+            .filter(|k| !key_set.contains(k.as_str()))
+            .map(|k| k.as_str())
+            .collect();
+        unused.sort();
+        for k in &unused {
+            problems.push(format!(
+                "state {}: game_derived[{k:?}] matches no term and no ledger line (typo, or the term does not exist for this skill)",
+                state.name
+            ));
+        }
+
+        println!("\n== state: {} ==", state.name);
+        println!(
+            "  save: {} (character {}, level {})",
+            save_path.display(),
+            character.name,
+            character.level
+        );
+        println!(
+            "  save base life/energy (BASE, pre-gear — the naked captures arbitrate the final sheet): {:.0} / {:.0}",
+            character.health, character.energy
+        );
+        println!("  main skill: {resolved_main}");
+        let form_label = match &state.form {
+            gd_model::capture::FormState::Null => "null".to_string(),
+            gd_model::capture::FormState::Value(v) => v.to_string(),
+        };
+        println!(
+            "  toggles: {:?}  form: {}  notes: {:?}",
+            state.toggles, form_label, state.notes
+        );
+        println!();
+        println!(
+            "{:<44} {:>12} {:>18} {:>12}",
+            "term", "model", "game-derived", "difference"
+        );
+        for t in &terms_json {
+            let game = match t["game"].as_f64() {
+                Some(v) => format!("{v:>14.1}"),
+                None => "          pending".to_string(),
+            };
+            let diff = match t["difference"].as_f64() {
+                Some(v) => format!("{v:>+12.1}"),
+                None => "           -".to_string(),
+            };
+            println!(
+                "{:<44} {:>12.1} {} {}",
+                t["label"].as_str().unwrap(),
+                t["model"].as_f64().unwrap(),
+                game,
+                diff
+            );
+        }
+        if !ledger_json.is_empty() {
+            println!("  -- ledger terms --");
+            for l in &ledger_json {
+                let game = match l["game"].as_f64() {
+                    Some(v) => format!("{v:>14.1}"),
+                    None => "          pending".to_string(),
+                };
+                let diff = match l["difference"].as_f64() {
+                    Some(v) => format!("{v:>+12.1}"),
+                    None => "           -".to_string(),
+                };
+                println!(
+                    "{:<44} {:>12.1} {} {}   {}",
+                    format!(
+                        "{} {}",
+                        l["type"].as_str().unwrap(),
+                        l["stage"].as_str().unwrap()
+                    ),
+                    l["model"].as_f64().unwrap(),
+                    game,
+                    diff,
+                    l["source"].as_str().unwrap()
+                );
+            }
+        }
+        println!(
+            "  ledger dps {:.1}  evaluator dps {:.1}  residual {:.6}",
+            ct.ledger.dps,
+            ct.ledger.dps - ct.dps_residual,
+            ct.dps_residual
+        );
+
+        states_out.push(serde_json::json!({
+            "state": state.name,
+            "save_path": save_path.display().to_string(),
+            "imported_character": character.name,
+            "imported_level": character.level,
+            "save_base_life": character.health,
+            "save_base_energy": character.energy,
+            "main_skill": resolved_main,
+            "toggles": state.toggles,
+            "form": match &state.form {
+                gd_model::capture::FormState::Null => serde_json::Value::Null,
+                gd_model::capture::FormState::Value(v) => v.clone(),
+            },
+            "notes": state.notes,
+            "terms": terms_json,
+            "ledger_lines": ledger_json,
+            "dps": ct.ledger.dps,
+            "dps_residual": ct.dps_residual,
+        }));
+    }
+
+    let output = serde_json::json!({
+        "schema": gd_model::capture::CAPTURE_SCHEMA,
+        "character": manifest.character,
+        "game_fingerprint": fingerprint,
+        "game_version": game_version,
+        "difficulty": manifest.difficulty,
+        "level": manifest.level,
+        "main_skill": main_skill,
+        "states": states_out,
+    });
+    println!("\n== capture JSON ==");
+    println!("{}", serde_json::to_string_pretty(&output)?);
+
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        bail!(
+            "compare-capture found {} problem(s):\n  {}",
+            problems.len(),
+            problems.join("\n  ")
+        );
+    }
+}
+
+/// M21a: `gdmm capture-rolls <manifest.json>` — ingest the manifest's
+/// `rolls_observed` into the roll corpus (each observation attaches to the
+/// corpus triple it uniquely describes, as `roll: Some(value)`), report the
+/// corpus stats, and run the four-question roll analysis when >= 100
+/// observed rolls exist. With fewer, the run reports the shortfall and
+/// makes no inference.
+fn capture_rolls_from_manifest(
+    game_dir: &Path,
+    manifest_path: &Path,
+    verdict_path: &Path,
+) -> Result<()> {
+    let manifest_dir = manifest_path.parent().unwrap_or_else(|| Path::new("."));
+    let raw = std::fs::read_to_string(manifest_path)
+        .with_context(|| format!("reading manifest {}", manifest_path.display()))?;
+    let manifest = gd_model::capture::CaptureManifest::from_json(&raw).map_err(|problems| {
+        anyhow::anyhow!(
+            "manifest {} failed validation:\n  {}",
+            manifest_path.display(),
+            problems.join("\n  ")
+        )
+    })?;
+
+    let LoadedModel {
+        store,
+        vocab,
+        items,
+        ..
+    } = load_model(game_dir)?;
+    let fingerprint = store.provenance.fingerprint();
+    if fingerprint != manifest.game_fingerprint {
+        bail!(
+            "manifest game_fingerprint {} does not match the loaded data fingerprint {}; \
+             the observed rolls were taken against different data and cannot be ingested \
+             (installed build {}, pinned build {} — run `gdmm fixtures repin` to re-pin the \
+             manifest and review the diff)",
+            manifest.game_fingerprint,
+            fingerprint,
+            store.provenance.game_version,
+            manifest.game_version,
+        );
+    }
+    let game_version = store.provenance.game_version.clone();
+
+    // Collect the corpus over every state save of the manifest.
+    let mut all_triples: Vec<gd_model::rollcorpus::CorpusTriple> = Vec::new();
+    let mut per_save: Vec<(String, String)> = Vec::new();
+    for state in &manifest.states {
+        let save_path = manifest_path_resolve(manifest_dir, &state.save_path);
+        let data = std::fs::read(&save_path).with_context(|| {
+            format!("state {}: reading save {}", state.name, save_path.display())
+        })?;
+        let character = gd_model::save::parse_save(&data).with_context(|| {
+            format!(
+                "state {}: importing save {}",
+                state.name,
+                save_path.display()
+            )
+        })?;
+        let save_label = format!("{} ({})", character.name, save_path.display());
+        let (triples, warnings) =
+            gd_model::rollcorpus::collect_corpus(gd_model::rollcorpus::CorpusInput {
+                save: &character,
+                save_label: save_label.clone(),
+                items: &items,
+                vocab: &vocab,
+                data_fingerprint: fingerprint.clone(),
+                game_version: game_version.clone(),
+            });
+        for warning in &warnings {
+            println!("  warn: {warning}");
+        }
+        let n = triples.len();
+        per_save.push((save_label, format!("{n} jittered stats")));
+        all_triples.extend(triples);
+    }
+
+    // Attach every observation; unmatched or ambiguous ones fail the run.
+    let mut matched: Vec<String> = Vec::new();
+    let mut unmatched: Vec<String> = Vec::new();
+    let mut ambiguous: Vec<String> = Vec::new();
+    for obs in &manifest.rolls_observed {
+        let outcome = gd_model::capture::match_observation(obs, &all_triples);
+        match outcome {
+            gd_model::capture::ObservedMatch::Matched { triple } => {
+                let idx = all_triples
+                    .iter()
+                    .position(|t| std::ptr::eq(t, triple))
+                    .expect("matched triple is in the corpus");
+                all_triples[idx].roll = Some(obs.observed);
+                let t = &all_triples[idx];
+                matched.push(format!(
+                    "  {} {} {} = {} (range [{}, {}], nominal {})",
+                    t.save_label, t.slot, t.stat, obs.observed, obs.min, obs.max, obs.nominal
+                ));
+            }
+            gd_model::capture::ObservedMatch::Unmatched { reason } => unmatched.push(format!(
+                "  {} ({} {}): {reason}",
+                obs.item, obs.slot, obs.stat
+            )),
+            gd_model::capture::ObservedMatch::Ambiguous { candidates } => {
+                let c: Vec<String> = candidates
+                    .iter()
+                    .map(|t| format!("{} {} {}", t.save_label, t.slot, t.stat))
+                    .collect();
+                ambiguous.push(format!(
+                    "  {} ({} {}): {} candidate triples — {}",
+                    obs.item,
+                    obs.slot,
+                    obs.stat,
+                    c.len(),
+                    c.join("; ")
+                ));
+            }
+        }
+    }
+    if !unmatched.is_empty() || !ambiguous.is_empty() {
+        bail!(
+            "capture-rolls: {} observations matched, {} unmatched, {} ambiguous — \
+             no observation is dropped silently:\n{}\n{}",
+            matched.len(),
+            unmatched.len(),
+            ambiguous.len(),
+            unmatched.join("\n"),
+            ambiguous.join("\n")
+        );
+    }
+
+    let fit = report_corpus(&all_triples, &per_save, &game_version, &items);
+    if matched.is_empty() {
+        println!(
+            "\nnote: the manifest has no rolls_observed; only the seed-carrying triples are reported."
+        );
+    } else {
+        println!("\n== observed rolls ingested ==");
+        for line in &matched {
+            println!("{line}");
+        }
+    }
+
+    // The four-question analysis. Below the threshold: insufficiency, no
+    // inference, no document.
+    let analysis = gd_model::rollcorpus::analyze_rolls(&all_triples);
+    if analysis.n < gd_model::rollcorpus::ROLL_ANALYSIS_MIN {
+        println!("\n== roll analysis (four questions) ==");
+        println!(
+            "  insufficient — need {} more observed rolls ({} < {})",
+            gd_model::rollcorpus::ROLL_ANALYSIS_MIN - analysis.n,
+            analysis.n,
+            gd_model::rollcorpus::ROLL_ANALYSIS_MIN
+        );
+        println!(
+            "  no inference until the corpus reaches at least {} observed values",
+            gd_model::rollcorpus::ROLL_ANALYSIS_MIN
+        );
+        println!("  (the verdict document is only written when the analysis can run)");
+    } else {
+        print_roll_analysis(&analysis);
+        write_roll_analysis_verdict(
+            verdict_path,
+            &manifest,
+            &fingerprint,
+            &game_version,
+            &analysis,
+            &all_triples,
+        )?;
+    }
+    let _ = fit;
+    Ok(())
+}
+
+/// Render the four-question analysis to stdout.
+fn print_roll_analysis(analysis: &gd_model::rollcorpus::RollAnalysis) {
+    println!("\n== roll analysis (four questions) ==");
+    println!("  observed rolls: {}", analysis.n);
+    let p = |x: Option<(f64, f64)>| match x {
+        Some((d, p)) => format!("D = {d:.4}, p = {p:.4}"),
+        None => "n/a".to_string(),
+    };
+    println!(
+        "  1. uniformity within the published range: {}",
+        p(analysis.ks_uniform)
+    );
+    println!(
+        "  2. quantization: {} distinct positions of {} observations{}",
+        analysis.distinct_positions,
+        analysis.n,
+        analysis
+            .quantized_step
+            .map(|s| format!(" (typical step {s:.4})"))
+            .unwrap_or_default()
+    );
+    if analysis.cross_stat_pairs > 0 {
+        println!(
+            "  3. same-item cross-stat correlation: {} stat pairs, mean r = {:.3}, mean |r| = {:.3}",
+            analysis.cross_stat_pairs,
+            analysis.cross_stat_mean_r.unwrap_or(f64::NAN),
+            analysis.cross_stat_mean_abs_r.unwrap_or(f64::NAN)
+        );
+    } else {
+        println!("  3. same-item cross-stat correlation: no stat pair co-occurs on >= 5 items");
+    }
+    let seed = analysis
+        .seed_spearman
+        .map(|r| format!("{r:.3}"))
+        .unwrap_or_else(|| "n/a (all seeds equal)".to_string());
+    println!("  4. seed-dependence: Spearman(seed, position) = {seed}");
+    for (family, r) in &analysis.seed_family_spearman {
+        println!("       {} family: {r:.3}", family.label());
+    }
+}
+
+/// Write the verdict document (only called with >= ROLL_ANALYSIS_MIN
+/// observed rolls — below that the run makes no inference and writes
+/// nothing).
+fn write_roll_analysis_verdict(
+    verdict_path: &Path,
+    manifest: &gd_model::capture::CaptureManifest,
+    fingerprint: &str,
+    game_version: &str,
+    analysis: &gd_model::rollcorpus::RollAnalysis,
+    triples: &[gd_model::rollcorpus::CorpusTriple],
+) -> Result<()> {
+    let p = |x: Option<(f64, f64)>| match x {
+        Some((d, p)) => format!("D = {d:.4}, p = {p:.4}"),
+        None => "n/a".to_string(),
+    };
+    let mut out = String::new();
+    out.push_str(&format!(
+        "# Roll analysis verdict — {} (M21a)\n\n",
+        manifest.character
+    ));
+    out.push_str("Generated by `gdmm capture-rolls`.\n");
+    out.push_str(&format!("- character: `{}`\n", manifest.character));
+    out.push_str(&format!(
+        "- observed rolls: {} (of {} corpus triples)\n",
+        analysis.n,
+        triples.len()
+    ));
+    out.push_str(&format!(
+        "- data fingerprint: `{fingerprint}` (game `{game_version}`)\n"
+    ));
+    out.push_str(&format!(
+        "- difficulty: {} (level {})\n\n",
+        manifest.difficulty, manifest.level
+    ));
+    out.push_str("## 1. Uniformity within the published range\n\n");
+    out.push_str(&format!(
+        "Two-sided Kolmogorov-Smirnov of the observed positions against uniform(0,1): {}.\n\n",
+        p(analysis.ks_uniform)
+    ));
+    if let Some((_, pv)) = analysis.ks_uniform {
+        if pv >= 0.05 {
+            out.push_str("Uniformity is not rejected at the 5% level.\n");
+        } else {
+            out.push_str("Uniformity is rejected at the 5% level.\n");
+        }
+    }
+    out.push_str("\n## 2. Quantization\n\n");
+    out.push_str(&format!(
+        "{} distinct positions over {} observations{}.\n\n",
+        analysis.distinct_positions,
+        analysis.n,
+        if analysis.quantized {
+            format!(
+                " — quantized (typical step {})",
+                analysis
+                    .quantized_step
+                    .map(|s| format!("{s:.4}"))
+                    .unwrap_or_else(|| "n/a".to_string())
+            )
+        } else {
+            " — no quantization detected".to_string()
+        }
+    ));
+    out.push_str("\n## 3. Same-item cross-stat correlation\n\n");
+    if analysis.cross_stat_pairs > 0 {
+        out.push_str(&format!(
+            "{} stat pairs co-occurring on >= 5 item instances: mean r = {:.3}, mean |r| = {:.3}.\n\n",
+            analysis.cross_stat_pairs,
+            analysis.cross_stat_mean_r.unwrap_or(f64::NAN),
+            analysis.cross_stat_mean_abs_r.unwrap_or(f64::NAN)
+        ));
+    } else {
+        out.push_str(
+            "No stat pair co-occurs on >= 5 item instances; this question stays open.\n\n",
+        );
+    }
+    out.push_str("\n## 4. Seed-dependence\n\n");
+    out.push_str(&format!(
+        "Spearman(seed, position): {}.\n\n",
+        analysis
+            .seed_spearman
+            .map(|r| format!("{r:.3}"))
+            .unwrap_or_else(|| "n/a (all seeds equal)".to_string())
+    ));
+    for (family, r) in &analysis.seed_family_spearman {
+        out.push_str(&format!("- {} family: {r:.3}\n", family.label()));
+    }
+    out.push_str("\n## Verdict\n\n");
+    out.push_str("The four questions are answered by the statistics above; the M21b interpretation step consumes them. Nothing here is fitted: every number is a direct statistic over the observed positions.\n");
+    if let Some(parent) = verdict_path.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+    std::fs::write(verdict_path, out)
+        .with_context(|| format!("writing verdict {}", verdict_path.display()))?;
+    println!("verdict document written to {}", verdict_path.display());
+    Ok(())
+}
+
+/// One row of the mechanics/confidence matrix: a mechanic, the data fields
+/// its rule reads (for the M1 coverage audit), the unit tests that lock its
+/// behavior, the capture state that arbitrates it in-game, and the M5
+/// archetype tags covering it.
+struct MechanicRow {
+    mechanic: &'static str,
+    description: &'static str,
+    fields: &'static [&'static str],
+    tests: &'static [&'static str],
+    /// The 11-state protocol state that arbitrates this mechanic in-game
+    /// (None = no capture state arbitrates it directly).
+    capture_state: Option<&'static str>,
+    /// M5 archetype fixture tags covering the mechanic.
+    tags: &'static [&'static str],
+}
+
+const MECHANICS: &[MechanicRow] = &[
+    MechanicRow {
+        mechanic: "raw skill damage per level",
+        description: "flat damage fields of the skill record at its effective level",
+        fields: &["offensivePhysicalMin", "offensiveLightningMax"],
+        tests: &["main_skill_damage_uses_gear_bonus_on_modifier_level"],
+        capture_state: Some("naked"),
+        tags: &["cooldown-caster", "cast-time-rate"],
+    },
+    MechanicRow {
+        mechanic: "skill-tree modifier flat",
+        description: "flat damage added by allocated tree modifiers",
+        fields: &["offensiveFireMin"],
+        tests: &["skill_pool_terms_add_the_tree_percent_modifiers"],
+        capture_state: Some("naked"),
+        tags: &["cooldown-caster"],
+    },
+    MechanicRow {
+        mechanic: "flat modifier pool (item skill modifiers)",
+        description: "item-granted flat damage local to the skill",
+        fields: &["offensiveFireMin"],
+        tests: &["item_skill_modifiers_are_local_and_cover_all_gear_sources"],
+        capture_state: Some("+flatmod"),
+        tags: &["cooldown-caster"],
+    },
+    MechanicRow {
+        mechanic: "global flat damage",
+        description: "flat damage from gear, affixes, components, augments, devotions",
+        fields: &["offensiveLightningMin"],
+        tests: &["roll_modes_scale_affix_stats_into_the_jitter_range"],
+        capture_state: Some("equipped"),
+        tags: &["cooldown-caster"],
+    },
+    MechanicRow {
+        mechanic: "weapon damage pool",
+        description: "weaponDamagePct x the weapon's flat, two-hand factor, weapon APS",
+        fields: &[
+            "weaponDamagePct",
+            "2hWeaponDamageFactor",
+            "characterBaseAttackSpeed",
+        ],
+        tests: &["displayed_speed_factor_handles_unarmed_single_and_dual_ranged"],
+        capture_state: Some("equipped"),
+        tags: &["weapon-pool-distribution", "default-attack-replacer"],
+    },
+    MechanicRow {
+        mechanic: "source-aware life leech",
+        description: "target-mitigated direct damage only; skill-local ADCTH applies to its skill, global ADCTH is WD-gated and capped at 100% WD, while DoT and pets return zero",
+        fields: &[
+            "offensiveLifeLeechMin",
+            "offensiveLifeLeechMax",
+            "offensiveLifeLeechChance",
+        ],
+        tests: &[
+            "source_aware_leech_separates_dot_local_and_global_weapon_rules",
+            "weapon_pool_rows_keep_their_own_local_leech_source",
+            "item_granted_skills_are_named_unknown_zero_leech_sources",
+            "single_skill_rotation_and_static_evaluation_share_the_leech_contract",
+        ],
+        capture_state: None,
+        tags: &[
+            "weapon-pool-distribution",
+            "default-attack-replacer",
+            "dot",
+            "pet",
+        ],
+    },
+    MechanicRow {
+        mechanic: "% damage pool per type",
+        description: "offensive{Type}Modifier folded from every source",
+        fields: &["offensiveLightningModifier"],
+        tests: &[
+            "item_modifier_percent_stats_are_not_double_counted_in_the_terms",
+            "skill_pool_terms_add_the_tree_percent_modifiers",
+        ],
+        capture_state: Some("+lightning"),
+        tags: &["cooldown-caster"],
+    },
+    MechanicRow {
+        mechanic: "elemental % pool",
+        description: "offensiveElementalModifier splits into fire/cold/lightning",
+        fields: &["offensiveElementalModifier"],
+        tests: &["flat_elemental_splits_into_three_types"],
+        capture_state: Some("+lightning"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "total-damage multiplier",
+        description: "offensiveDamageMultModifier + offensiveTotalDamageModifier",
+        fields: &[
+            "offensiveDamageMultModifier",
+            "offensiveTotalDamageModifier",
+        ],
+        tests: &["converted_damage_gets_only_the_new_types_percentage_bonuses"],
+        capture_state: Some("+alldmg"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "skill (local) conversions",
+        description: "transmuter/skill-record conversion percentages",
+        fields: &["conversionPercentage"],
+        tests: &["converted_damage_gets_only_the_new_types_percentage_bonuses"],
+        capture_state: Some("+conv-local"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "gear conversions",
+        description: "global + item-local conversion percentages from gear",
+        fields: &["conversionPercentage"],
+        tests: &[
+            "gear_conversions_include_components_and_augments",
+            "gear_conversions_include_set_conversion_once",
+        ],
+        capture_state: Some("+conv-global"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "armor piercing",
+        description: "pierceRatio converts the weapon-damage pool's physical",
+        fields: &["offensivePierceRatioMin"],
+        tests: &["converted_damage_gets_only_the_new_types_percentage_bonuses"],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "conversion order",
+        description: "skill conversions, then gear conversions, then armor piercing",
+        fields: &[],
+        tests: &["converted_damage_gets_only_the_new_types_percentage_bonuses"],
+        capture_state: Some("+conv-global"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "% bonuses apply post-conversion to the new type only",
+        description: "a % bonus does not follow damage into its converted type",
+        fields: &["offensiveFireModifier"],
+        tests: &["converted_damage_gets_only_the_new_types_percentage_bonuses"],
+        capture_state: Some("+conv-global"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "RR: -X% resistance (stacking)",
+        description: "the additive resistance-reduction family",
+        fields: &["offensivePhysicalReductionPercentMin"],
+        tests: &["resistance_reduction_can_drive_resistance_negative"],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "RR: % reduced (strongest)",
+        description: "strongest-only multiplicative reduction",
+        fields: &["offensivePhysicalResistanceReductionPercentMin"],
+        tests: &["resists_only_entry_points_delegate_to_zero_defense_target"],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "RR: flat reduced (strongest)",
+        description: "strongest-only absolute reduction",
+        fields: &["offensivePhysicalResistanceReductionAbsoluteMin"],
+        tests: &["resists_only_entry_points_delegate_to_zero_defense_target"],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "debuff RR from non-sheet skills",
+        description: "negative defensive{Type} on allocated actives applies as -X%",
+        fields: &["defensiveFire"],
+        tests: &["resists_only_entry_points_delegate_to_zero_defense_target"],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "pet debuff RR",
+        description: "pet-debuff stats overlaid as -X% resistance",
+        fields: &["defensiveFire"],
+        tests: &["pet_bonus_stats_never_leak_into_player_and_vice_versa"],
+        capture_state: Some("equipped"),
+        tags: &["pet-stats"],
+    },
+    MechanicRow {
+        mechanic: "DoT stacking per source",
+        description: "DoTs from different sources stack independently",
+        fields: &["offensiveSlowFireMin"],
+        tests: &["dot_sources_stack_independently_with_their_own_durations"],
+        capture_state: Some("equipped"),
+        tags: &["dot-stacking", "per-source-independence", "duration"],
+    },
+    MechanicRow {
+        mechanic: "crit chance and multiplier",
+        description: "OA-vs-DA crit chance, offensiveCritDamageModifier",
+        fields: &["offensiveCritDamageModifier"],
+        tests: &[
+            "crit_chance_uses_oa_against_target_da",
+            "crit_mult_scales_with_crit_damage",
+        ],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "cooldown and CDR stages",
+        description: "targeted and global cooldown reduction as separate stages",
+        fields: &["skillCooldownReduction"],
+        tests: &["cooldown_and_energy_cost_keep_global_and_targeted_modifiers_separate"],
+        capture_state: Some("equipped"),
+        tags: &["cooldown-caster"],
+    },
+    MechanicRow {
+        mechanic: "chance-for-100%-CDR reset chains",
+        description: "skillCooldownReductionChance with >= 100% reduction",
+        fields: &["skillCooldownReductionChance"],
+        tests: &[
+            "reset_passive_evaluates_to_isolated_sustained_rate",
+            "reset_rate_formula_matches_hand_computed_fixture_numbers",
+        ],
+        capture_state: None,
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "cast speed / channeled tick rate",
+        description: "cast-time-limited rate, channel tick interval",
+        fields: &["characterSpellCastSpeedMaxModifier"],
+        tests: &[
+            "cast_time_limited_spam_rate_uses_the_animation",
+            "channeled_skills_tick_and_drain_per_second",
+        ],
+        capture_state: Some("equipped"),
+        tags: &["cast-time-rate", "channeling", "per-tick-damage"],
+    },
+    MechanicRow {
+        mechanic: "energy cost and reserves",
+        description: "mana cost, targeted/global reduction, toggle reserves",
+        fields: &[
+            "characterManaCostModifier",
+            "characterManaLimitReserveModifier",
+        ],
+        tests: &[
+            "charge_skill_cost_is_normalized_by_base_cooldown",
+            "toggle_reserve_sums_allocated_skill_reserves_at_effective_level",
+            "burst_verdict_uses_available_energy_and_net_burn",
+        ],
+        capture_state: Some("toggle"),
+        tags: &["energy-per-use", "energy-per-second"],
+    },
+    MechanicRow {
+        mechanic: "toggle stats",
+        description: "toggled buff stats fold only while the toggle is on",
+        fields: &["offensiveFireModifier"],
+        tests: &["toggle_reserve_sums_allocated_skill_reserves_at_effective_level"],
+        capture_state: Some("toggle"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "form/shapeshift stats",
+        description: "form record stats replace/fold on the sheet",
+        fields: &["characterLife"],
+        tests: &["form_stats_fold_into_the_sheet_exactly"],
+        capture_state: Some("form"),
+        tags: &["shapeshift", "form-state", "granted-attack", "uptime"],
+    },
+    MechanicRow {
+        mechanic: "+skill from gear",
+        description: "augmentSkill fields raise the effective level",
+        fields: &["augmentSkillLevel1"],
+        tests: &[
+            "gear_skill_bonus_includes_affixes_augments_and_components",
+            "main_skill_damage_uses_gear_bonus_on_modifier_level",
+        ],
+        capture_state: Some("+skill"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "set bonuses",
+        description: "piece-count tiers apply once per set",
+        fields: &["itemSetName"],
+        tests: &[
+            "fold_sets_applies_once_per_set_by_piece_count",
+            "evaluate_folds_set_bonus_in_full_evaluation",
+        ],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "exclusive skills",
+        description: "only the highest-level exclusive contributes",
+        fields: &[],
+        tests: &["only_the_highest_level_exclusive_contributes_stats"],
+        capture_state: Some("toggle"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "life/energy sheet",
+        description: "characterLife/characterMana folding; save block-2 health/energy are BASE, not final sheet (naked captures arbitrate)",
+        fields: &["characterLife", "characterMana"],
+        tests: &[
+            "final_attributes_drive_life_energy_oa_and_da",
+            "character_resources_do_not_receive_bogus_level_flat_values",
+        ],
+        capture_state: Some("naked"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "resist cap and overcap",
+        description: "display caps with raw overcap preserved",
+        fields: &["defensiveAllMaxResist"],
+        tests: &["sheet_resistance_view_preserves_raw_overcap_and_caps_only_display"],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "OA/DA",
+        description: "characterOffensiveAbilityModifier and the defensive counterpart",
+        fields: &["characterOffensiveAbilityModifier"],
+        tests: &["final_attributes_drive_life_energy_oa_and_da"],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "armor and absorption",
+        description: "region-weighted armor, absorption percent",
+        fields: &["defensiveProtectionModifier", "defensiveAbsorptionModifier"],
+        tests: &[
+            "armor_absorption_applies_to_the_covered_part_of_the_hit",
+            "local_bonus_armor_is_region_weighted_and_belt_armor_is_global",
+        ],
+        capture_state: Some("equipped"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "shield block recovery",
+        description: "landed-hit renewal rate using shield seconds and additive recovery reduction",
+        fields: &[
+            "defensiveBlock",
+            "defensiveBlockChance",
+            "blockRecoveryTime",
+            "characterDefensiveBlockRecoveryReduction",
+        ],
+        tests: &[
+            "shield_block_recovery_parses_seconds_and_preserves_reduction_as_a_stat",
+            "gear_folding_carries_shield_recovery_and_additive_reductions_to_the_sheet",
+            "block_recovery_uses_the_landed_hit_renewal_rate",
+            "block_needs_amount_and_chance_and_zero_recovery_preserves_the_old_mean",
+        ],
+        capture_state: None,
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "weapon APS",
+        description: "attack-speed tags + record offsets on the 1.5 baseline",
+        fields: &["characterBaseAttackSpeed"],
+        tests: &["displayed_speed_factor_handles_unarmed_single_and_dual_ranged"],
+        capture_state: Some("equipped"),
+        tags: &["attack-speed-rate"],
+    },
+    MechanicRow {
+        mechanic: "attribute progression",
+        description: "level-derived attribute/stat progression (the model's level table, VALIDATED against live data)",
+        fields: &[],
+        tests: &["level_100_progression_matches_live_game_data"],
+        capture_state: Some("+spirit"),
+        tags: &[],
+    },
+    MechanicRow {
+        mechanic: "retaliation",
+        description: "on-hit retaliation attacks and RATA",
+        fields: &["retaliationGlobalChance"],
+        tests: &[],
+        capture_state: Some("equipped"),
+        tags: &["retaliation", "rata", "on-hit-retaliation"],
+    },
+    MechanicRow {
+        mechanic: "rotation multi-skill rate",
+        description: "priority rotation scheduling over multiple skills",
+        fields: &[],
+        tests: &["two_skill_rotation_matches_hand_computed_schedule"],
+        capture_state: None,
+        tags: &["multi-skill-rate"],
+    },
+];
+
+/// M21a: regenerate the mechanics/confidence matrix document — one row per
+/// mechanic, one column per source of truth (data rule / unit test /
+/// in-game capture). Data-rule cells come from the M1 coverage audit,
+/// unit-test cells from the repo's own test names, archetype cells from the
+/// M5 fixture tags, and capture cells are "pending capture" until the M21a
+/// campaign fills them.
+fn mechanics_matrix(game_dir: &Path, output: &Path) -> Result<()> {
+    let LoadedModel { store, .. } = load_model(game_dir)?;
+    let audit = gd_model::audit::audit_fields(&store);
+
+    // M5 archetype fixture tags: fixture name -> mechanics tags.
+    let mut fixture_tags: Vec<(String, Vec<String>)> = Vec::new();
+    if let Ok(dir) = archetypes::fixtures_dir()
+        && let Ok(entries) = std::fs::read_dir(&dir)
+    {
+        let mut files: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+        files.sort();
+        for path in files {
+            let Ok(raw) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            let Ok(value) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
+            };
+            if let Some(tags) = value["mechanics"].as_array() {
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                fixture_tags.push((
+                    name,
+                    tags.iter()
+                        .filter_map(|t| t.as_str().map(str::to_string))
+                        .collect(),
+                ));
+            }
+        }
+    }
+
+    // The 11-state protocol list, for the capture-state column legend.
+    let states = [
+        "naked",
+        "equipped",
+        "+lightning",
+        "+alldmg",
+        "+spirit",
+        "+skill",
+        "+flatmod",
+        "+conv-global",
+        "+conv-local",
+        "toggle",
+        "form",
+    ];
+
+    let mut lines: Vec<String> = Vec::new();
+    lines.push("# Mechanics / confidence matrix (M21a)\n".to_string());
+    lines.push(
+        "Generated by `gdmm mechanics-matrix` from the M1 coverage audit, the M5 archetype\nfixture tags, and the M21a 11-state capture protocol. A cell is a claim only when a\ncolumn source establishes it; capture cells read \"pending capture\" until the owner\nrecords game values in a capture manifest.\n".to_string(),
+    );
+    lines.push("## Capture states\n".to_string());
+    lines.push(format!("`{}`\n", states.join("`, `")));
+    lines.push("## Matrix\n".to_string());
+    lines.push(
+        "| mechanic | data rule (M1) | unit test | archetype fixture (M5) | in-game capture |"
+            .to_string(),
+    );
+    lines.push("|---|---|---|---|---|".to_string());
+
+    for row in MECHANICS {
+        // Data rule cell: the field support from the coverage audit.
+        let data_cell = if row.fields.is_empty() {
+            "— (rule only)".to_string()
+        } else {
+            let mut parts: Vec<String> = Vec::new();
+            for field in row.fields {
+                match audit.fields.get(*field) {
+                    Some((gd_data::coverage::FieldSupport::Supported, n, _)) => {
+                        parts.push(format!("`{field}` ✓ ({n} records)"));
+                    }
+                    Some((gd_data::coverage::FieldSupport::Ignored, n, _)) => {
+                        parts.push(format!("`{field}` ignored ({n})"));
+                    }
+                    Some((gd_data::coverage::FieldSupport::Unsupported, n, _)) => {
+                        parts.push(format!("`{field}` ✗ unsupported ({n})"));
+                    }
+                    None => parts.push(format!("`{field}` — not in data")),
+                }
+            }
+            parts.join("<br>")
+        };
+        // Unit test cell.
+        let test_cell = if row.tests.is_empty() {
+            "—".to_string()
+        } else {
+            row.tests
+                .iter()
+                .map(|t| format!("`{t}`"))
+                .collect::<Vec<_>>()
+                .join("<br>")
+        };
+        // Archetype fixture cell.
+        let fixtures: Vec<&str> = fixture_tags
+            .iter()
+            .filter(|(_, tags)| row.tags.iter().any(|t| tags.iter().any(|f| f == t)))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let fixture_cell = if fixtures.is_empty() {
+            "—".to_string()
+        } else {
+            fixtures
+                .iter()
+                .map(|f| format!("`{f}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        // Capture cell.
+        let capture_cell = match row.capture_state {
+            Some(state) => format!("`{state}` — pending capture"),
+            None => "— (no capture state arbitrates this directly)".to_string(),
+        };
+        lines.push(format!(
+            "| {} — {} | {} | {} | {} | {} |",
+            row.mechanic, row.description, data_cell, test_cell, fixture_cell, capture_cell
+        ));
+    }
+
+    lines.push("\n## Legend\n".to_string());
+    lines.push(
+        "- **data rule**: the fields the mechanic reads and their M1 coverage status (`✓` = supported, `ignored` = deliberately not consumed, `✗` = unsupported, `— not in data` = the field never appears).\n- **unit test**: the repository test that locks the mechanic's behavior.\n- **archetype fixture (M5)**: the fixture whose `mechanics` tags cover the mechanic.\n- **in-game capture**: the M21a protocol state that arbitrates the mechanic; every cell is `pending capture` until a manifest supplies game values.\n".to_string(),
+    );
+    lines.push(format!(
+        "Mechanics: {} rows; capture cells pending: {} of {}.",
+        MECHANICS.len(),
+        MECHANICS
+            .iter()
+            .filter(|r| r.capture_state.is_some())
+            .count(),
+        MECHANICS.len()
+    ));
+
+    let doc = lines.join("\n");
+    if let Some(parent) = output.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+    std::fs::write(output, &doc).with_context(|| format!("writing {}", output.display()))?;
+    println!("mechanics matrix written to {}", output.display());
+    Ok(())
+}
+
+/// M21a version/block dump: for every save (given paths, or the bottle's
+/// saves), walk the archive-level block stream and print the header and
+/// archive versions plus, per block, its kind, version, declared size,
+/// content offsets, and the decryption-state checksum verdict. The walk
+/// needs no per-version schema: it reads each block's kind + size + version
+/// and skips the content via the raw trailing markers, so unknown block
+/// layouts cannot derail it.
+fn dump_saves(game_dir: &std::path::Path, saves: &[PathBuf]) -> Result<()> {
+    let saves = if saves.is_empty() {
+        let found = discovered_saves(game_dir);
+        if found.is_empty() {
+            println!(
+                "dump-save: no save paths given and no player.gdc found under the bottle; pass save paths"
+            );
+        }
+        found
+    } else {
+        saves.to_vec()
+    };
+    for save in &saves {
+        let data =
+            std::fs::read(save).with_context(|| format!("reading save {}", save.display()))?;
+        let label = save.display().to_string();
+        let character_dir = save
+            .parent()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let dump = gd_model::save::dump_save(&data);
+        println!("== {label} ({} bytes)", data.len());
+        println!(
+            "  header v{} expansion {} archive v{} uuid {}",
+            dump.header_version,
+            dump.expansion,
+            dump.archive_version,
+            dump.uuid
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        );
+        println!(
+            "  {:<5} {:<8} {:<7} {:<8} {:<8} {:<8} {:<8} {:<8}",
+            "kind", "version", "size", "start", "cstart", "cend", "state", "checksum"
+        );
+        for b in &dump.blocks {
+            let version = b
+                .version
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "-".to_string());
+            let checksum = if b.has_nested {
+                "nested".to_string()
+            } else if b.checksum_ok {
+                "ok".to_string()
+            } else {
+                "FAIL".to_string()
+            };
+            println!(
+                "  {:<5} {:<8} {:<7} {:<8} {:<8} {:<8} {:<8} {:<8}",
+                b.kind,
+                version,
+                b.declared_size,
+                b.start,
+                b.content_start,
+                b.content_end,
+                format!("{:08x}", b.state_after),
+                checksum
+            );
+        }
+        if let Some(err) = &dump.error {
+            println!("  walk stopped at byte {}: {err}", dump.consumed);
+        }
+        if dump.consumed != data.len() {
+            println!("  consumed {} of {} bytes", dump.consumed, data.len());
+        }
+        // The parse verdict for the report table (never fails the command).
+        match gd_model::save::parse_save(&data) {
+            Ok(c) => {
+                println!(
+                    "  parse: {} ({}), lvl {}, class {}, expansion {}, blocks {}",
+                    c.name,
+                    character_dir,
+                    c.level,
+                    c.class_info,
+                    dump.expansion,
+                    dump.blocks.len()
+                );
+            }
+            Err(e) => println!("  parse: FAILED ({e})"),
+        }
+    }
+    Ok(())
+}
+
+/// M21a corpus preservation: copy the ORIGINAL save files into
+/// `<out>/v11-corpus/<character>/player.gdc` and write one decoded summary
+/// JSON per save (per-slot items, affixes, seeds, reroll counters, block
+/// versions) plus a README. The summaries are produced from the parsed
+/// character and the block dump — an independent decoder path from any
+/// writer — so a plausible-but-wrong parser cannot silently pass against
+/// its own serializer later.
+fn v11_corpus(game_dir: &std::path::Path, saves: &[PathBuf], out: &std::path::Path) -> Result<()> {
+    let saves = if saves.is_empty() {
+        let found = discovered_saves(game_dir);
+        if found.is_empty() {
+            println!(
+                "v11-corpus: no save paths given and no player.gdc found under the bottle; pass save paths"
+            );
+        }
+        found
+    } else {
+        saves.to_vec()
+    };
+    let root = out.join("v11-corpus");
+    std::fs::create_dir_all(&root)
+        .with_context(|| format!("creating corpus dir {}", root.display()))?;
+    let mut collected: Vec<(String, serde_json::Value, String)> = Vec::new();
+    for save in &saves {
+        let data =
+            std::fs::read(save).with_context(|| format!("reading save {}", save.display()))?;
+        let dump = gd_model::save::dump_save(&data);
+        let parsed = gd_model::save::parse_save(&data);
+        let (mut summary, parse_status) = match &parsed {
+            Ok(c) => (save_summary(c, &dump), "ok".to_string()),
+            Err(e) => (
+                serde_json::json!({ "parse_error": e.to_string() }),
+                format!("FAILED: {e}"),
+            ),
+        };
+        summary["source_path"] = serde_json::Value::from(save.display().to_string());
+        // The corpus directory is the character name (falls back to the
+        // save's directory name when the save does not parse); path
+        // separators are flattened to keep the name filesystem-safe.
+        let character_dir = summary
+            .get("character")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.replace('/', "_"))
+            .unwrap_or_else(|| {
+                save.parent()
+                    .and_then(|p| p.file_name())
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "unknown".to_string())
+            });
+        // Two characters can share a name (the bottle has `_asd` and
+        // `__asd`); never overwrite a different source save — disambiguate
+        // with the save's directory name.
+        let dir_name = if root.join(&character_dir).join("player.gdc").exists() {
+            let parent = save
+                .parent()
+                .and_then(|p| p.file_name())
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "duplicate".to_string());
+            format!("{character_dir} ({parent})")
+        } else {
+            character_dir.clone()
+        };
+        let dir = root.join(&dir_name);
+        std::fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+        std::fs::copy(save, dir.join("player.gdc")).with_context(|| {
+            format!(
+                "copying {} -> {}",
+                save.display(),
+                dir.join("player.gdc").display()
+            )
+        })?;
+        let json = serde_json::to_string_pretty(&summary)?;
+        std::fs::write(dir.join("summary.json"), &json)
+            .with_context(|| format!("writing {}", dir.join("summary.json").display()))?;
+        println!(
+            "  {} ({}) -> {}: {}",
+            character_dir,
+            save.display(),
+            dir.display(),
+            parse_status
+        );
+        collected.push((dir_name, summary, parse_status));
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| format!("unix-{}", d.as_secs()))
+        .unwrap_or_else(|_| "unknown".to_string());
+    let readme = format!(
+        "# v11-corpus — current-format (v11-layout) Grim Dawn saves\n\
+         \n\
+         Generated {stamp} by `gdmm v11-corpus` (M21a save-format delta work).\n\
+         Every `player.gdc` here is a byte-exact COPY of the original save from the\n\
+         CrossOver bottle (Steam build 24512838, Grim Dawn v1.3.x with Fangs of\n\
+         Asterkarn). The decoded `summary.json` per character is written from the\n\
+         parsed character and the block dump (gd_model::save::parse_save +\n\
+         dump_save) — an independent decoder path from any writer/serializer — so a\n\
+         plausible-but-wrong parser cannot silently pass against its own serializer.\n\
+         The item layout cross-validates against the GDCX reference implementation\n\
+         (codeberg.org/alex-ilchukov/gdcx v2.0.0, MIT): inventory block kind 3\n\
+         version 11, stash kind 4 version 11, skills kind 8 versions 5/6/8, play\n\
+         summary kind 16 versions 11/12, archive version 8, header version 2.\n\
+         \n\
+         Format key: the save stores record paths and roll *seeds*\n\
+         (`item_seed`/`component_seed`/`augment_seed`), never resolved rolled stat\n\
+         values. v11 items additionally carry an ascended affix record, an unknown\n\
+         string, and the seed/affix reroll counters (the game's re-roll feature).\n\
+         \n\
+         Corpus contents:\n",
+    );
+    let mut body = String::new();
+    for (dir, summary, status) in &collected {
+        let name = summary
+            .get("character")
+            .and_then(|v| v.as_str())
+            .unwrap_or(dir);
+        let level = summary.get("level").and_then(|v| v.as_i64()).unwrap_or(0);
+        let blocks = summary
+            .get("blocks")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        body.push_str(&format!(
+            "- `{dir}/player.gdc` + `{dir}/summary.json` — {name}, lvl {level}, {blocks} blocks, parse {status}\n"
+        ));
+    }
+    let footer = "\n\
+         Regenerate: `cargo run --release -- v11-corpus <outdir>` (defaults to the\n\
+         bottle's saves).\n";
+    std::fs::write(root.join("README.md"), format!("{readme}{body}{footer}"))?;
+    Ok(())
+}
+
+/// One decoded summary per save for the corpus: character identity, block
+/// versions, and every equipped item with its affixes, seeds, and reroll
+/// counters, plus the weapon sets. Mirrors the parsed `SaveCharacter`
+/// structure without any writer involved.
+fn save_summary(
+    character: &gd_model::save::SaveCharacter,
+    dump: &gd_model::save::SaveDump,
+) -> serde_json::Value {
+    let item = |entry: &gd_model::save::SaveEquipmentSlot| {
+        let it = &entry.item;
+        serde_json::json!({
+            "used": entry.used,
+            "base": it.base_name,
+            "prefix": it.prefix_name,
+            "suffix": it.suffix_name,
+            "modifier": it.modifier_name,
+            "transmute": it.transmute_name,
+            "ascended": it.ascended_name,
+            "component": it.component_name,
+            "relic_bonus": it.relic_bonus,
+            "augment": it.augment_name,
+            "item_seed": it.seed,
+            "component_seed": it.component_seed,
+            "augment_seed": it.augment_seed,
+            "unknown1": it.unknown1,
+            "unknown2": it.unknown2,
+            "completion": it.completion,
+            "stack_size": it.stack_size,
+            "seed_rerolls": it.seed_rerolls,
+            "affix_rerolls": it.affix_rerolls,
+        })
+    };
+    let equipment: Vec<serde_json::Value> = character
+        .equipment
+        .iter()
+        .zip(gd_model::save::SAVE_SLOT_ORDER.iter())
+        .map(|(entry, slot)| {
+            let mut v = item(entry);
+            v["slot"] = serde_json::Value::from(*slot);
+            v
+        })
+        .collect();
+    let weapons = |slots: &[gd_model::save::SaveEquipmentSlot]| -> Vec<serde_json::Value> {
+        slots.iter().map(item).collect()
+    };
+    let blocks: Vec<serde_json::Value> = dump
+        .blocks
+        .iter()
+        .map(|b| {
+            serde_json::json!({
+                "kind": b.kind,
+                "version": b.version,
+                "size": b.declared_size,
+                "start": b.start,
+                "content_start": b.content_start,
+                "content_end": b.content_end,
+                "checksum": if b.has_nested { "nested" } else if b.checksum_ok { "ok" } else { "FAIL" },
+            })
+        })
+        .collect();
+    let skills: Vec<serde_json::Value> = character
+        .skills
+        .iter()
+        .map(|s| {
+            serde_json::json!({
+                "name": s.name,
+                "level": s.level,
+                "enabled": s.enabled,
+                "locked": s.locked,
+                "active": s.active,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "character": character.name,
+        "sex": character.sex,
+        "class_info": character.class_info,
+        "level": character.level,
+        "hardcore": character.hardcore,
+        "file_version": character.file_version,
+        "header_version": dump.header_version,
+        "expansion": dump.expansion,
+        "archive_version": dump.archive_version,
+        "bio_level": character.bio_level,
+        "experience": character.experience,
+        "attribute_points_unspent": character.attribute_points_unspent,
+        "skill_points_unspent": character.skill_points_unspent,
+        "devotion_points_unspent": character.devotion_points_unspent,
+        "devotion_points_unlocked": character.devotion_points_unlocked,
+        "physique": character.physique,
+        "cunning": character.cunning,
+        "spirit": character.spirit,
+        "health": character.health,
+        "energy": character.energy,
+        "money": character.money,
+        "blocks": blocks,
+        "equipment": equipment,
+        "weapons_primary": weapons(&character.weapons1),
+        "weapons_alternate": weapons(&character.weapons2),
+        "skills": skills,
+    })
 }
 
 /// Build the spec JSON for a parsed character. Class ids come from the
@@ -5407,6 +9331,11 @@ fn character_spec(
         if skill.level == 0 {
             continue;
         }
+        // Locked skills (skills block v8, e.g. potion modifiers) are not
+        // shown to the player and have no place in the build spec.
+        if skill.locked {
+            continue;
+        }
         // Mastery points live on the class training records
         // (`records/skills/playerclassNN/_classtraining_classNN.dbr`); the
         // positional slot is the position of that class in the build.
@@ -5430,7 +9359,13 @@ fn character_spec(
         }
         if skill.name.contains("/devotion/") {
             devotion_stars.push(serde_json::Value::from(skill.name.clone()));
-        } else if !skill.name.is_empty() && !skill.name.starts_with("records/skills/default/") {
+        } else if !skill.name.is_empty()
+            && !skill.name.starts_with("records/skills/default/")
+            // Item-granted skills (v8 potion modifiers and the like) are
+            // never player-allocated; the evaluator sources item skills
+            // from the gear.
+            && !skill.name.starts_with("records/skills/itemskills")
+        {
             skills.insert(skill.name.clone(), serde_json::Value::from(skill.level));
         }
     }
@@ -5465,8 +9400,9 @@ fn character_spec(
     }
 
     // The save does not record which skill is the main attack, so the
-    // imported spec leaves `main_skill` unset; the user pins it (or the
-    // sheet comparison runs without a DPS number).
+    // imported spec leaves `main_skill` unset unless `--main-skill`
+    // resolves one; the user pins it (or the sheet comparison runs without
+    // a DPS number).
     Ok(serde_json::json!({
         "source": {
             "import_save": save_path.display().to_string(),
@@ -5494,26 +9430,49 @@ fn gear_choice(
 ) -> Result<serde_json::Value> {
     let item = &entry.item;
     let mut choice = serde_json::Map::new();
-    let mut put = |key: &str, path: &str, db: &[gd_model::items::Item]| {
-        if path.is_empty() {
-            return;
-        }
-        if db.iter().any(|it| it.path == path) {
-            choice.insert(key.to_string(), serde_json::Value::from(path));
-        } else {
-            choice.insert(
-                key.to_string(),
-                serde_json::Value::from(format!("UNRESOLVED:{path}")),
-            );
-        }
-    };
-    put("item", &item.base_name, &items.items);
-    put("prefix", &item.prefix_name, &items.prefixes);
-    put("suffix", &item.suffix_name, &items.suffixes);
-    put("component", &item.component_name, &items.components);
-    put("augment", &item.augment_name, &items.augments);
+    macro_rules! put {
+        ($key:expr, $path:expr, $dbs:expr) => {{
+            let path: &str = $path;
+            if !path.is_empty() {
+                if $dbs.iter().any(|db| db.iter().any(|it| it.path == path)) {
+                    choice.insert($key.to_string(), serde_json::Value::from(path));
+                } else {
+                    choice.insert(
+                        $key.to_string(),
+                        serde_json::Value::from(format!("UNRESOLVED:{path}")),
+                    );
+                }
+            }
+        }};
+    }
+    put!("item", item.base_name.as_str(), &[&items.items]);
+    put!("prefix", item.prefix_name.as_str(), &[&items.prefixes]);
+    put!("suffix", item.suffix_name.as_str(), &[&items.suffixes]);
+    // Ascended affix leaves live in the prefix/suffix pools (their tables
+    // under `records/items/lootaffixes/ascended/` classify them).
+    put!(
+        "ascended",
+        item.ascended_name.as_str(),
+        &[&items.prefixes, &items.suffixes]
+    );
+    put!(
+        "component",
+        item.component_name.as_str(),
+        &[&items.components]
+    );
+    put!("augment", item.augment_name.as_str(), &[&items.augments]);
     if !item.relic_bonus.is_empty() {
-        put("relic_bonus", &item.relic_bonus, &items.relic_bonuses);
+        put!(
+            "relic_bonus",
+            item.relic_bonus.as_str(),
+            &[&items.relic_bonuses]
+        );
+    }
+    if !item.unknown2.is_empty() {
+        choice.insert(
+            "unknown2".to_string(),
+            serde_json::Value::from(item.unknown2.clone()),
+        );
     }
     Ok(serde_json::Value::Object(choice))
 }
@@ -5533,6 +9492,8 @@ fn gear_rolls(character: &gd_model::save::SaveCharacter) -> serde_json::Value {
                 "item_seed": entry.item.seed,
                 "component_seed": entry.item.component_seed,
                 "augment_seed": entry.item.augment_seed,
+                "seed_rerolls": entry.item.seed_rerolls,
+                "affix_rerolls": entry.item.affix_rerolls,
             }),
         );
     };
@@ -5586,6 +9547,7 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        imported_slot_rolls: Default::default(),
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -5663,6 +9625,7 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
         refs: Default::default(),
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
+        imported_slot_rolls: Default::default(),
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -5723,6 +9686,285 @@ mod tests {
             };
             assert_eq!(difficulty, "ascendant");
         }
+    }
+
+    #[test]
+    fn lock_item_flag_is_repeatable_and_parses_counts() {
+        let cli = Cli::try_parse_from([
+            "gdmm",
+            "search",
+            "demo",
+            "arcanist",
+            "--lock-item",
+            "salvo",
+            "--lock-item",
+            "barrelsmith:2",
+        ])
+        .unwrap();
+        let Command::Search { lock_item, .. } = cli.cmd else {
+            panic!("expected search command");
+        };
+        assert_eq!(
+            lock_item,
+            vec!["salvo".to_string(), "barrelsmith:2".to_string()]
+        );
+
+        let parsed: Vec<gd_search::search::LockSpec> = lock_item
+            .iter()
+            .map(|spec| parse_lock_item(spec).unwrap())
+            .collect();
+        assert_eq!(parsed[0].fragment, "salvo");
+        assert_eq!(parsed[0].count, 1);
+        assert_eq!(parsed[1].fragment, "barrelsmith");
+        assert_eq!(parsed[1].count, 2);
+    }
+
+    #[test]
+    fn lock_item_rejects_bad_specs() {
+        for spec in ["", ":", ":x", "salvo:0", "salvo:two", "salvo:-1"] {
+            assert!(
+                parse_lock_item(spec).is_err(),
+                "lock spec {spec:?} must be rejected"
+            );
+        }
+        let empty = parse_lock_item("  ").unwrap_err().to_string();
+        assert!(empty.contains("fragment must not be empty"), "{empty}");
+        let zero = parse_lock_item("salvo:0").unwrap_err().to_string();
+        assert!(zero.contains("at least 1"), "{zero}");
+        let bad = parse_lock_item("salvo:two").unwrap_err().to_string();
+        assert!(bad.contains("positive integer"), "{bad}");
+    }
+
+    #[test]
+    fn init_build_flag_parses_to_a_path() {
+        let cli = Cli::try_parse_from([
+            "gdmm",
+            "search",
+            "demo",
+            "arcanist",
+            "--init-build",
+            "/tmp/seed.json",
+        ])
+        .unwrap();
+        let Command::Search { init_build, .. } = cli.cmd else {
+            panic!("expected search command");
+        };
+        assert_eq!(init_build, Some(PathBuf::from("/tmp/seed.json")));
+    }
+
+    #[test]
+    fn init_build_rejects_unparsable_specs() {
+        let dir = std::env::temp_dir().join(format!("gdmm-init-build-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let garbage = dir.join("garbage.json");
+        std::fs::write(&garbage, "not json").unwrap();
+        let err = load_init_build(&garbage).unwrap_err().to_string();
+        assert!(err.contains("bad --init-build JSON"), "{err}");
+        assert!(err.contains("garbage.json"), "{err}");
+
+        let wrong_shape = dir.join("wrong-shape.json");
+        std::fs::write(&wrong_shape, r#"{"nope": true}"#).unwrap();
+        let err = load_init_build(&wrong_shape).unwrap_err().to_string();
+        assert!(err.contains("not a build spec"), "{err}");
+
+        let missing = dir.join("missing.json");
+        let err = load_init_build(&missing).unwrap_err().to_string();
+        assert!(err.contains("cannot read"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn init_build_accepts_a_saved_spec_shape() {
+        let dir = std::env::temp_dir().join(format!("gdmm-init-build-ok-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let spec = serde_json::json!({
+            "classes": [2, 5],
+            "mastery": [50, 50],
+            "attributes": [10, 10, 10],
+            "skills": {},
+            "devotions": [],
+            "devotion_stars": [],
+            "gear": {},
+            "main_skill": "records/skills/demolitionist/grenado1.dbr",
+        });
+        let path = dir.join("seed.json");
+        std::fs::write(&path, serde_json::to_string(&spec).unwrap()).unwrap();
+        let build = load_init_build(&path).unwrap();
+        assert_eq!(build.classes, [2, 5]);
+        assert_eq!(build.mastery, [50, 50]);
+        assert_eq!(
+            build.main_skill.as_deref(),
+            Some("records/skills/demolitionist/grenado1.dbr")
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cli_help_smoke() {
+        use clap::CommandFactory;
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn optimize_flag_defaults_and_parses() {
+        let cli = Cli::try_parse_from(["gdmm", "optimize", "/tmp/owner.json"]).unwrap();
+        let Command::Optimize {
+            spec,
+            seconds,
+            save,
+            roll_mode,
+            difficulty,
+            enemy_da,
+            enemy_armor,
+            enemy_absorption,
+            enemy_resists,
+            min_resist,
+        } = cli.cmd
+        else {
+            panic!("expected optimize command");
+        };
+        assert_eq!(spec, PathBuf::from("/tmp/owner.json"));
+        assert_eq!(seconds, 60);
+        assert_eq!(save, None);
+        assert_eq!(roll_mode, None);
+        assert_eq!(difficulty, "ultimate");
+        assert_eq!(enemy_da, 3000.0);
+        assert_eq!(enemy_armor, 4000.0);
+        assert_eq!(enemy_absorption, 100.0);
+        assert_eq!(enemy_resists, None);
+        assert_eq!(min_resist, 80.0);
+
+        let cli = Cli::try_parse_from([
+            "gdmm",
+            "optimize",
+            "/tmp/owner.json",
+            "--seconds",
+            "5",
+            "--save",
+            "/tmp/out.json",
+            "--roll-mode",
+            "imported",
+            "--enemy-resists",
+            "60,60,60,60,60,60,60,60,60,60",
+            "--min-resist",
+            "75",
+        ])
+        .unwrap();
+        let Command::Optimize {
+            seconds,
+            save,
+            roll_mode,
+            enemy_resists,
+            min_resist,
+            ..
+        } = cli.cmd
+        else {
+            panic!("expected optimize command");
+        };
+        assert_eq!(seconds, 5);
+        assert_eq!(save, Some(PathBuf::from("/tmp/out.json")));
+        assert_eq!(roll_mode.as_deref(), Some("imported"));
+        assert_eq!(
+            enemy_resists.as_deref(),
+            Some("60,60,60,60,60,60,60,60,60,60")
+        );
+        assert_eq!(min_resist, 75.0);
+    }
+
+    /// Real-data test (skipped when the game is not installed): optimize the
+    /// imported owner save under the showcase target. The gear paths must not
+    /// change (the addon layer is the only searchable dimension), the report
+    /// must exist, and the saved spec must parse as a build spec.
+    #[test]
+    fn optimize_owner_spec_freezes_gear_and_saves_a_parsing_spec_live_data() {
+        let Some(game_dir) = default_game_dir() else {
+            return;
+        };
+        if !game_dir.join("database/database.arz").is_file() {
+            return;
+        }
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/import/sorcerer_v11_fixture.gdc");
+        let tmp = std::env::temp_dir().join(format!("gdmm-optimize-live-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let spec_path = tmp.join("owner.json");
+        let save_path = tmp.join("optimized.json");
+        import_save(
+            &game_dir,
+            &fixture,
+            Some(&spec_path),
+            Some("records/skills/playerclass02/grenado1.dbr"),
+        )
+        .unwrap();
+        let before: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&spec_path).unwrap()).unwrap();
+        let before_gear = before
+            .get("gear")
+            .and_then(|g| g.as_object())
+            .expect("spec carries gear")
+            .clone();
+
+        let seconds = 5;
+        let save = Some(save_path.as_path());
+        optimize(
+            &game_dir,
+            &spec_path,
+            seconds,
+            save,
+            None,
+            "ultimate",
+            3000.0,
+            4000.0,
+            100.0,
+            Some("60,60,60,60,60,60,60,60,60,60"),
+            80.0,
+        )
+        .unwrap();
+
+        let after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&save_path).unwrap()).unwrap();
+        let after_gear = after
+            .get("gear")
+            .and_then(|g| g.as_object())
+            .expect("saved spec carries gear");
+        for (slot, choice) in &before_gear {
+            let before_item = choice
+                .as_object()
+                .and_then(|c| c.get("item"))
+                .cloned()
+                .or_else(|| Some(choice.clone()).filter(|v| v.is_string()));
+            let after_item = after_gear.get(slot).and_then(|c| {
+                c.as_object()
+                    .and_then(|m| m.get("item").cloned())
+                    .or_else(|| c.as_str().map(serde_json::Value::from))
+            });
+            assert_eq!(
+                before_item, after_item,
+                "gear path of slot {slot} must not change in optimize mode"
+            );
+        }
+        // The saved spec still parses as a build spec (the full spec parser
+        // — `load_init_build` only accepts `search --save` shapes, which
+        // carry a `devotions` key the imported specs do not).
+        let LoadedModel {
+            store,
+            mut vocab,
+            mut trees,
+            items,
+            devotions,
+        } = load_model(&game_dir).unwrap();
+        let saved_raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&save_path).unwrap()).unwrap();
+        let (saved_build, saved_main, _, _) = parse_build_spec(
+            &saved_raw, &store, &mut vocab, &mut trees, &items, &devotions,
+        )
+        .unwrap();
+        assert_eq!(saved_build.classes, [2, 5]);
+        assert_eq!(
+            saved_main.as_deref(),
+            Some("records/skills/playerclass02/grenado1.dbr")
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
@@ -5902,6 +10144,7 @@ mod tests {
             refs: Default::default(),
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -5961,18 +10204,128 @@ mod tests {
             report.feasible || report.violation_count <= 1,
             "the allocated build must not regress constraints: {report:?}"
         );
+        // M22 dps calibration moved the landscape (charge-cycle rate, sheet
+        // mode): the fixture's own allocation is no longer the raw-dps
+        // optimum, so the lock is the allocator's OBJECTIVE improvement —
+        // the found allocation must rank above the fixture's own (the rank
+        // folds the complexity waste) without collapsing the dps.
+        // The allocator's objective: dps x (1 - 0.5 x (overcap + complexity
+        // waste)) — the same formula the search ranks by.
+        let objective = |r: &gd_evaluator::build::BuildResult| {
+            let report = constraints.evaluate(r);
+            r.dps_total() * (1.0 - 0.5 * (report.overcap_waste + report.complexity_waste)).max(0.05)
+        };
         assert!(
-            allocated_result.dps >= fixture_result.dps,
-            "allocator DPS {:.0} must not regress the fixture's {:.0}",
+            objective(&allocated_result) > objective(&fixture_result),
+            "allocator objective {:.0} must beat the fixture's {:.0}",
+            objective(&allocated_result),
+            objective(&fixture_result)
+        );
+        assert!(
+            allocated_result.dps >= fixture_result.dps * 0.8,
+            "allocator DPS {:.0} must not collapse against the fixture's {:.0}",
             allocated_result.dps,
             fixture_result.dps
         );
+    }
+
+    /// The shared-term acceptance of the M22 dps calibration, on the owner's
+    /// imported build (`import-save` of the checked-in fixture, Grenado main,
+    /// `--roll-mode imported`). Pins, against the game's captured anchors
+    /// (tooltip mean 121,646.5; sheet DPS 160,642 = 121,646.5 x 3/(3 x
+    /// 0.357 + 1.2); "3 Charges"): the charge count, the structural
+    /// charge-cycle identity, and the sheet-mode formula (per-hit x rate, no
+    /// crit, no mitigation). The per-hit residual vs the tooltip mean is the
+    /// documented gap of the missing `|base|·bonus/100` pool term and the
+    /// Ultos pool question — pinned as a band, not silently tuned.
+    #[test]
+    fn imported_sorc_fixture_shared_terms_match_the_game_anchors_live_data() {
+        let Some(game_dir) = default_game_dir() else {
+            return;
+        };
+        let save = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/import/sorcerer_v11_fixture.gdc");
+        let tmp = std::env::temp_dir().join("gdmm-m22-dps-calibration-spec.json");
+        import_save(&game_dir, &save, Some(&tmp), Some("grenado")).unwrap();
+        let spec: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&tmp).unwrap()).unwrap();
+        let _ = std::fs::remove_file(&tmp);
+
+        let LoadedModel {
+            store,
+            mut vocab,
+            mut trees,
+            items,
+            devotions,
+        } = load_model(&game_dir).unwrap();
+        let (build, main_skill, target, cfg) =
+            parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions).unwrap();
+        let main_skill = main_skill.expect("import_save set the grenado main skill");
+        let mut evaluator = gd_evaluator::build::Evaluator {
+            trees: &trees,
+            items: &items,
+            vocab: &vocab,
+            constellations: &devotions.constellations,
+            star_stats: &devotions.star_stats,
+            affinity: &devotions.affinity,
+            devotion_names: &devotions.names,
+            procs: &devotions.procs,
+            sets: &items.sets,
+            skill_index: Default::default(),
+            item_sets: Default::default(),
+            refs: Default::default(),
+            sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+            roll_mode: gd_model::rolls::RollMode::Imported,
+            imported_slot_rolls: Default::default(),
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
+        };
+        evaluator.build_index();
+        attach_imported_rolls(&mut evaluator, &build, &items, &vocab).unwrap();
+        let result = evaluator.evaluate_target(&build, Some(&main_skill), &target, &cfg);
+
+        // The game tooltip: "3 Charges", recharge displayed 1.2 s.
         assert!(
-            allocated_result.dps > fixture_result.dps * 1.1,
-            "allocator DPS {:.0} should clearly beat the fixture's {:.0}",
-            allocated_result.dps,
-            fixture_result.dps
+            (result.charges - 3.0).abs() < 0.01,
+            "charge count {} must match the tooltip's 3",
+            result.charges
         );
+        // Structural charge-cycle identity: rate = 3/(3 x a + 1.2) with a =
+        // the default cast animation (19/30 s) scaled by cast speed — the
+        // engine's cast-rate math, no fitted constants.
+        let a = 19.0 / 30.0 * 100.0 / result.sheet.cast_speed_pct.max(1.0);
+        let expected_rate =
+            gd_evaluator::build::charge_cycle_rate(3.0, a, result.main_skill_cooldown);
+        assert!(
+            (result.rate - expected_rate).abs() < 1e-5,
+            "rate {:.5} must equal the charge-cycle identity {:.5}",
+            result.rate,
+            expected_rate
+        );
+        // Sheet mode: per-hit x rate, no crit, no enemy mitigation.
+        assert!(
+            (result.sheet_dps - result.sheet_per_hit * result.rate).abs() < 1.0,
+            "sheet dps {} must be per-hit {} x rate {}",
+            result.sheet_dps,
+            result.sheet_per_hit,
+            result.rate
+        );
+        // The shared-term anchor: the sheet per-hit against the game's
+        // tooltip mean 121,646.5. The residual band is the documented gap
+        // (missing `|base|·bonus/100` pool term, knowledge/04 open item; the
+        // Ultos pool question) — the anchor must be consulted before and
+        // after any dps-semantics change.
+        let ratio = result.sheet_per_hit / 121_646.5;
+        assert!(
+            (0.8..=1.2).contains(&ratio),
+            "sheet per-hit {:.0} is {:.1}% off the tooltip mean 121646.5; \
+             the residual must stay attributable to the named open items",
+            result.sheet_per_hit,
+            (ratio - 1.0) * 100.0
+        );
+        // The energy identity survives the data-driven charge classification:
+        // 40 = 100 / 2.5 per use.
+        assert!((result.energy_cost_per_use - 40.0).abs() < 0.01);
     }
 
     /// The spec shape `search --save` writes (build-independent fields), so
@@ -6390,6 +10743,29 @@ mod tests {
             gd_search::archive::ArchiveConfig::default()
                 .with_overrides(&[("bogus".to_string(), 2.0)])
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn hypervolume_dimensions_are_custom_ordered_and_fail_closed() {
+        use gd_search::archive::Dimension;
+
+        assert_eq!(
+            parse_hv_dimensions("farm,dps,buttons").expect("custom dimensions"),
+            vec![Dimension::Farm, Dimension::Dps, Dimension::Buttons]
+        );
+        assert!(parse_hv_dimensions("").is_err(), "empty list rejected");
+        assert!(
+            parse_hv_dimensions("dps,,clear").is_err(),
+            "empty member rejected"
+        );
+        assert!(
+            parse_hv_dimensions("dps,dps").is_err(),
+            "duplicates rejected"
+        );
+        assert!(
+            parse_hv_dimensions("dps,clear,survival,burst,energy").is_err(),
+            "the exact-HV dimension cap is enforced"
         );
     }
 

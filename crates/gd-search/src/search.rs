@@ -38,9 +38,10 @@ pub struct Baseline {
 
 impl Default for Baseline {
     fn default() -> Self {
-        // Model-side values of the acceptance build (the user's Sorcerer).
+        // Model-side values of the acceptance build (the owner's Sorcerer);
+        // dps re-baselined 2026-08-13 (the Grenado showcase re-model).
         Self {
-            dps: 107_931.0,
+            dps: 207_908.0,
             life: 12_006.0,
             da: 2_446.0,
             armor: 1_779.0,
@@ -75,6 +76,127 @@ pub enum Objective {
     /// TTW-with-sustain scores (M15 aggregation machinery reused). The
     /// per-scenario floors are hard constraints.
     Survival(gd_survival::SurvivalConfig),
+    /// M21c: the scalarized objective of one diverse chain — a weight vector
+    /// over the eight archive dimensions plus optional hard floors. The
+    /// per-dimension score is the same fixed transform the hypervolume uses
+    /// (`(v − reference) / epsilon` for maximized dimensions, the negated
+    /// form for minimized ones), so the chain's fitness is expressed in
+    /// epsilon cells above the reference. Weights on maximized dimensions
+    /// add; weights on minimized dimensions subtract (fewer buttons is
+    /// better). The floors fold into the constraint report as hard
+    /// violations, so a chain never trades them away.
+    Diverse(DiverseScalar),
+}
+
+/// M21c: one diverse chain's scalarization (see `Objective::Diverse`). The
+/// driver constructs one per chain from the canonical chain list (see
+/// `crate::diverse::canonical_chains`); `epsilons` and `reference` are the
+/// archive's grid and the fixed per-dimension hypervolume reference,
+/// declared before the run.
+#[derive(Debug, Clone)]
+pub struct DiverseScalar {
+    /// Per-archive-dimension weights (aligned with
+    /// `crate::archive::DIMENSIONS`).
+    pub weights: [f32; 8],
+    /// The archive epsilons of the run (the scalarization's grid).
+    pub epsilons: [f32; 8],
+    /// The fixed per-dimension reference of the run.
+    pub reference: [f32; 8],
+    /// Hard worst-scenario TTW-with-sustain floor (seconds) when set.
+    pub survival_floor: Option<f32>,
+    /// Hard aggregated-clear floor when set.
+    pub clear_floor: Option<f32>,
+    /// Hard rotation-button ceiling when set.
+    pub max_buttons: Option<f32>,
+    /// Hard APM ceiling when set.
+    pub max_apm: Option<f32>,
+    /// Hard farmability-cost ceiling when set.
+    pub max_farm: Option<f32>,
+}
+
+impl DiverseScalar {
+    /// Whether the scalarization reads the clear dimension (a nonzero clear
+    /// weight or a clear floor): the eval must produce the default ensemble.
+    pub fn uses_clear(&self) -> bool {
+        self.weights[crate::archive::Dimension::Clear as usize] > 0.0 || self.clear_floor.is_some()
+    }
+
+    /// Whether the scalarization reads the survival/burst dimensions (a
+    /// nonzero weight or a survival floor): the eval must produce the
+    /// default scenario ensemble.
+    pub fn uses_survival(&self) -> bool {
+        self.weights[crate::archive::Dimension::Survival as usize] > 0.0
+            || self.weights[crate::archive::Dimension::Burst as usize] > 0.0
+            || self.survival_floor.is_some()
+    }
+
+    /// The scalarized score of a build's eight archive-dimension values: the
+    /// weight-weighted sum of the fixed normalized transforms.
+    pub fn score(&self, values: &[f32; 8]) -> f32 {
+        let mut score = 0.0f32;
+        for dim in crate::archive::DIMENSIONS {
+            let w = self.weights[dim as usize];
+            if w == 0.0 {
+                continue;
+            }
+            let v = values[dim as usize];
+            let t = crate::diverse::oriented_value(
+                v,
+                dim,
+                self.epsilons[dim as usize],
+                self.reference[dim as usize],
+            );
+            score += w * t;
+        }
+        score
+    }
+
+    /// Epsilon-scaled shortfall from a floor or ceiling. `target` is the
+    /// acceptable boundary; a positive result means `value` is worse than
+    /// that boundary, irrespective of the dimension's raw direction.
+    pub fn deficit(&self, value: f32, target: f32, dim: crate::archive::Dimension) -> f32 {
+        let epsilon = self.epsilons[dim as usize];
+        let reference = self.reference[dim as usize];
+        (crate::diverse::oriented_value(target, dim, epsilon, reference)
+            - crate::diverse::oriented_value(value, dim, epsilon, reference))
+        .max(0.0)
+    }
+
+    /// The normalized dimension values of an outcome (the eval-computed
+    /// ensemble/survival feed the clear/survival/burst slots; `None` reads
+    /// zero, so a fast path that did not evaluate them contributes nothing).
+    pub fn values(&self, out: &EvalOutcome) -> [f32; 8] {
+        let result = &out.result;
+        let life = result.sheet.life;
+        let burst = out
+            .survival
+            .as_ref()
+            .map(|s| {
+                s.outcomes
+                    .iter()
+                    .map(|o| life / o.burst_damage_percentile.max(1.0))
+                    .fold(f32::INFINITY, f32::min)
+            })
+            .unwrap_or(0.0);
+        [
+            result.dps_total(),
+            out.ensemble
+                .as_ref()
+                .map(|e| e.clear_aggregate)
+                .unwrap_or(0.0),
+            out.survival.as_ref().map(|s| s.aggregate).unwrap_or(0.0),
+            burst,
+            (result.sheet.energy_regen - result.energy_cost_per_sec)
+                / result
+                    .sheet
+                    .energy_regen
+                    .max(result.energy_cost_per_sec)
+                    .max(1.0),
+            f32::from(result.metrics.rotation_buttons),
+            result.metrics.estimated_apm,
+            out.farm.unwrap_or(0.0),
+        ]
+    }
 }
 
 pub struct SearchConfig {
@@ -139,6 +261,90 @@ pub struct SearchConfig {
     /// `crate::archive`). `None` keeps the search free of the archive
     /// evaluation cost.
     pub archive: Option<crate::archive::ArchiveConfig>,
+    /// M21c: the diverse-chain sink — the shared epsilon-dominance archive
+    /// plus the target-cell repair parameters (see `crate::diverse`). When
+    /// set, the chain archives every accepted incumbent and every candidate
+    /// whose cheap signature lands in a new epsilon cell into the shared
+    /// archive, and re-weights its operator roulette toward the
+    /// underrepresented region at a fixed interval.
+    pub diverse: Option<DiverseSink>,
+    /// M21 warm-start: an injected starting incumbent (the study's
+    /// parent-stage best build). When set, ALNS restart 0 skips its own
+    /// coordinate warm-up and enters the destroy/repair loop from this build
+    /// directly. The injected build still passes spend/legalize and the full
+    /// constraint report on entry, so injection cannot bypass the chain's
+    /// constraints. `None` keeps the chain's own random-init warm-up
+    /// (unchanged behavior).
+    pub initial_build: Option<Build>,
+    /// M21 init budget cap: the per-restart wall-clock bound of the
+    /// coordinate warm-up (ALNS only). When the cap expires mid-init, the
+    /// chain proceeds to the destroy/repair loop with the partial build as
+    /// its starting incumbent instead of aborting. `None` keeps the whole
+    /// budget available to init (unchanged behavior).
+    pub init_budget_seconds: Option<f64>,
+    /// M21g gear locks: hard requirements on equipped base items. A
+    /// candidate build satisfies a lock when at least `count` equipped
+    /// items' base names contain `fragment` (case-insensitive substring).
+    /// The lock is enforced three ways: the init force-equips matching
+    /// items (highest tier first), base-item removals and replacements are
+    /// lock-checked (a locked item can be replaced only by another item
+    /// matching the same fragments), and the constraint report marks builds
+    /// that lose a locked piece infeasible.
+    /// Empty (the default) keeps the search exactly as before.
+    pub locked_items: Vec<LockSpec>,
+    /// M22 loot pool: when set, the per-slot gear candidate pools contain
+    /// only base records owned by the player (record paths from a pool JSON
+    /// written by `scripts/gdia-export.py`; see `crate::item_pool`). Affix
+    /// rolls, components, and augments stay unrestricted (farmable /
+    /// craftable). Lock validation becomes pool-aware and fails closed when
+    /// a lock matches no owned item. `None` keeps the full game database.
+    pub item_pool: Option<std::collections::HashSet<String>>,
+}
+
+/// M21g: one gear-lock requirement (see `SearchConfig::locked_items`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LockSpec {
+    pub fragment: String,
+    pub count: u32,
+}
+
+/// One lock's resolved match report against the gear pool (the search
+/// header's per-lock line).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LockMatch {
+    pub fragment: String,
+    pub count: u32,
+    /// Every base item whose name contains the fragment: (name, level, slot).
+    pub matched: Vec<(String, u8, Slot)>,
+}
+
+/// M21c: a diverse chain's hook into the shared archive (see
+/// `crate::diverse::SharedArchive`). One per chain; the archive is shared
+/// across chains behind a mutex (the simplest correct design; the archive's
+/// own invariants are insertion-order independent, the cap/eviction policy
+/// is not — documented there).
+pub struct DiverseSink {
+    /// The chain's index (0-based), used for the per-chain insert counters.
+    pub chain: usize,
+    /// The shared archive all chains write into.
+    pub shared: std::sync::Arc<std::sync::Mutex<crate::diverse::SharedArchive>>,
+    /// Fail-closed run signal. A checkpoint failure sets this immediately;
+    /// every chain checks it at its search-loop boundary.
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Target-cell repair cadence: every N ALNS iterations the chain picks
+    /// an absent, one-step improvement neighbor of the current/recent cells,
+    /// re-seeds from the nearest hard-floor-compatible archive build, and
+    /// biases its roulette toward the stepped axis. 0 disables the repair.
+    pub repair_interval: u64,
+    /// Exact suffix length of recent accepted inserts used for local-density
+    /// ranking. 0 fails closed and selects no target.
+    pub recent_window: usize,
+    /// The direction-bias strength (the operator roulette multiplier is
+    /// `1 + strength × overlap`).
+    pub bias_strength: f32,
+    /// User-named target dimensions (positive per-dimension weights select
+    /// eligible oriented axes; `None` permits every active grid axis).
+    pub bias_dims: Option<[f32; 8]>,
 }
 
 impl Default for SearchConfig {
@@ -168,6 +374,11 @@ impl Default for SearchConfig {
             rotation: None,
             search_mode: SearchMode::Coordinate,
             archive: None,
+            diverse: None,
+            initial_build: None,
+            init_budget_seconds: None,
+            locked_items: Vec::new(),
+            item_pool: None,
         }
     }
 }
@@ -218,6 +429,11 @@ pub struct SearchEngine<'a> {
     /// captured per reported build by `run` (purely additive bookkeeping —
     /// the beam's decisions never read this field).
     runner_ups: Vec<SlotRunnerUps>,
+    /// M21d: record oracle-usefulness telemetry during ALNS runs (the
+    /// exact trap classification and the leftover-placement agree-rate
+    /// measurement). Off by default: the search trajectory, `evals`, and
+    /// outputs are unchanged while false.
+    pub oracle_telemetry: bool,
 }
 
 /// Approximate per-point weight of a vocab-named stat in the cheap gear
@@ -362,6 +578,49 @@ pub struct SearchOutcome {
     /// canonical build hash and epsilon-nondominated over the archive
     /// dimensions (see `crate::archive`).
     pub archive: Vec<crate::archive::ArchiveEntry>,
+    /// M22: the optimize-mode report (baseline vs final plus the per-slot
+    /// addon changes with marginal score deltas). `None` outside optimize
+    /// mode.
+    pub optimize: Option<OptimizeReport>,
+}
+
+/// M22 optimize-mode report: the spec build's baseline evaluation, the final
+/// build's evaluation, and the per-slot addon changes with their marginal
+/// score deltas (each measured in the final context — the final build with
+/// that one change reverted).
+#[derive(Debug, Clone)]
+pub struct OptimizeReport {
+    pub baseline_dps: f32,
+    /// The spec build's constraint violations (before any change).
+    pub baseline_violations: u32,
+    pub final_dps: f32,
+    pub changes: Vec<AddonChange>,
+    /// Spec gear paths that do not resolve in the item db (the slot is left
+    /// unequipped; the report must name them).
+    pub unresolved_gear: Vec<(Slot, String)>,
+}
+
+/// One addon-layer change of the optimize mode: the slot, the changeable
+/// kind, the spec's choice, the optimized choice, and the marginal score.
+#[derive(Debug, Clone)]
+pub struct AddonChange {
+    pub slot: Slot,
+    pub kind: AddonKind,
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// The final build's DPS with this change reverted (the marginal before).
+    /// NaN when the deadline expired before the marginal was measured.
+    pub restored_dps: f32,
+    /// The final build's DPS (the marginal after).
+    pub final_dps: f32,
+}
+
+/// The changeable addon layer of the optimize mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddonKind {
+    Component,
+    Augment,
+    RelicBonus,
 }
 
 /// One entry of the search's reported-top list: the rank, the build, its
@@ -381,11 +640,20 @@ pub struct EvalOutcome {
     pub ensemble: Option<gd_evaluator::ensemble::EnsembleScores>,
     /// M17 survival scores when the objective is `Objective::Survival`.
     pub survival: Option<gd_survival::SurvivalScores>,
+    /// M21c: the build's M11 farmability cost when the outcome came from a
+    /// whole-build evaluation (the cheap per-build affix scan; `None` on the
+    /// gear beam's fast-path outcomes).
+    pub farm: Option<f32>,
     /// Canonical full build hash when the outcome came from a whole-build
     /// evaluation ([`SearchEngine::eval`]); `None` for the gear beam's
     /// fast-path outcomes, whose pre-folded base is not a function of the
     /// build. The constraint-report cache is keyed on it.
     pub hash: Option<u64>,
+    /// M21g: the gear-lock fragments this build violates (empty when all
+    /// locks are satisfied or no locks are configured). Computed from the
+    /// build's gear at evaluation time and folded into the constraint
+    /// report as hard violations.
+    pub lock_violations: Vec<String>,
 }
 
 /// Equipped set piece counts per set record path, tracked by each partial
@@ -565,11 +833,232 @@ impl<'a> SearchEngine<'a> {
             devotion_stats,
             constraint_cache: Default::default(),
             runner_ups: Vec::new(),
+            oracle_telemetry: false,
         }
     }
 
     pub fn build_pools(&self, items: &ItemDb) -> Pools {
-        build_pools(items)
+        build_pools(items, self.cfg.item_pool.as_ref())
+    }
+
+    /// Whether the equipped base item `path` satisfies any lock fragment
+    /// (case-insensitive substring of the item's base name).
+    pub(crate) fn item_matches_lock(&self, path: &str) -> bool {
+        if self.cfg.locked_items.is_empty() {
+            return false;
+        }
+        let Some(name) = self
+            .ev
+            .items
+            .by_path
+            .get(path)
+            .and_then(|&id| self.ev.items.items.get(id as usize))
+            .map(|i| i.name.as_str())
+        else {
+            return false;
+        };
+        let lower = name.to_ascii_lowercase();
+        self.cfg
+            .locked_items
+            .iter()
+            .any(|lock| lower.contains(&lock.fragment.to_ascii_lowercase()))
+    }
+
+    /// The fragments of the locks an equipped base item's name satisfies
+    /// (case-insensitive substring, one lowercase entry per fragment).
+    /// Empty when the item matches nothing.
+    fn lock_fragments_for(&self, path: &str) -> Vec<String> {
+        let Some(name) = self
+            .ev
+            .items
+            .by_path
+            .get(path)
+            .and_then(|&id| self.ev.items.items.get(id as usize))
+            .map(|i| i.name.as_str())
+        else {
+            return Vec::new();
+        };
+        let lower = name.to_ascii_lowercase();
+        self.cfg
+            .locked_items
+            .iter()
+            .filter(|lock| lower.contains(&lock.fragment.to_ascii_lowercase()))
+            .map(|lock| lock.fragment.to_ascii_lowercase())
+            .collect()
+    }
+
+    /// Whether `slot` currently holds an item matching a lock fragment. A
+    /// locked slot is protected from operators with no lock-checkable
+    /// replacement (destroys, set repair, the oracle): the lock is a name
+    /// constraint, not a slot pin, so the gear beam re-decides such slots
+    /// from a fragment-filtered pool instead of freezing them.
+    fn slot_is_locked(&self, build: &Build, slot: Slot) -> bool {
+        build
+            .gear
+            .items
+            .get(&slot)
+            .is_some_and(|path| self.item_matches_lock(path))
+    }
+
+    /// The number of equipped base items whose names contain `fragment`
+    /// (case-insensitive).
+    fn locked_count(&self, build: &Build, fragment: &str) -> u32 {
+        let lower = fragment.to_ascii_lowercase();
+        build
+            .gear
+            .items
+            .values()
+            .filter(|path| {
+                self.ev
+                    .items
+                    .by_path
+                    .get(*path)
+                    .and_then(|&id| self.ev.items.items.get(id as usize))
+                    .is_some_and(|i| i.name.to_ascii_lowercase().contains(&lower))
+            })
+            .count() as u32
+    }
+
+    /// The fragments of the locks this gear loadout violates (each missing
+    /// piece is one violation). Empty when every lock is satisfied.
+    pub fn lock_violations_for(
+        &self,
+        gear: &std::collections::HashMap<Slot, String>,
+    ) -> Vec<String> {
+        let mut build = Build {
+            level: self.cfg.level,
+            classes: self.cfg.classes,
+            ..Default::default()
+        };
+        build.gear.items = gear.clone();
+        self.cfg
+            .locked_items
+            .iter()
+            .filter(|lock| self.locked_count(&build, &lock.fragment) < lock.count)
+            .map(|lock| lock.fragment.clone())
+            .collect()
+    }
+
+    /// Resolve every lock fragment against the gear pool (fail-closed): a
+    /// fragment matching zero base items is an error. Under an item pool
+    /// restriction the match set is intersected with the owned base records,
+    /// so a lock the stash cannot satisfy fails here. The returned per-lock
+    /// match lists back the search header's lock lines.
+    pub fn lock_report(&self, items: &ItemDb) -> Result<Vec<LockMatch>, String> {
+        validate_locks(&self.cfg.locked_items, items, self.cfg.item_pool.as_ref())
+    }
+
+    /// M21g init force-equip: for each unsatisfied lock, equip a matching
+    /// pool item into a legal slot of the current loadout. The legality is
+    /// the same the repair phase applies (`loadout_legal` plus per-item
+    /// requirements against the character fold). A lock that cannot be
+    /// placed stays unsatisfied; the constraint report then keeps the build
+    /// infeasible.
+    ///
+    /// M22: the pool iterates highest `itemLevel` first (path ascending on
+    /// ties) instead of path order, so a locked search starts on the best
+    /// tier of each match. The 2026-08-13 tier audit showed the path sort
+    /// (`records/items/gearweapons/...` before `records/items/upgraded/...`)
+    /// pinned the lvl 65 Barrelsmith pistols over the lvl 94s.
+    fn force_equip_locks(&mut self, build: &mut Build, items: &ItemDb) {
+        if self.cfg.locked_items.is_empty() {
+            return;
+        }
+        let debug = gd_evaluator::build::dbg_enabled();
+        for lock in self.cfg.locked_items.clone() {
+            let lower = lock.fragment.to_ascii_lowercase();
+            let mut pool: Vec<u32> = items
+                .items
+                .iter()
+                .enumerate()
+                .filter(|(_, i)| i.name.to_ascii_lowercase().contains(&lower))
+                .map(|(id, _)| id as u32)
+                .collect();
+            pool.sort_by(|a, b| {
+                items.items[*b as usize]
+                    .level
+                    .cmp(&items.items[*a as usize].level)
+                    .then_with(|| {
+                        items.items[*a as usize]
+                            .path
+                            .cmp(&items.items[*b as usize].path)
+                    })
+            });
+            let mut satisfied = self.locked_count(build, &lock.fragment);
+            while satisfied < lock.count {
+                let Some(&item_id) = pool.first() else {
+                    break;
+                };
+                if self.equip_lock_item(build, items, item_id) {
+                    satisfied += 1;
+                    if debug {
+                        eprintln!(
+                            "[search] lock {:?}: force-equipped {} (lvl {}) in {:?} ({} matching pool items)",
+                            lock.fragment,
+                            items.items[item_id as usize].name,
+                            items.items[item_id as usize].level,
+                            items.items[item_id as usize].slot,
+                            pool.len()
+                        );
+                    }
+                }
+                // Remove the item from the pool either way so a failed
+                // placement cannot stall the loop on the same item.
+                pool.remove(0);
+            }
+        }
+    }
+
+    /// Try to equip one matching pool item into a legal slot: the item's
+    /// native slot first (one-hand weapons may use the offhand, rings the
+    /// second ring), never clobbering another locked slot, and never
+    /// creating an illegal loadout (a two-handed main hand additionally
+    /// clears a free offhand). Requirements must be met against the current
+    /// character fold.
+    fn equip_lock_item(&self, build: &mut Build, items: &ItemDb, item_id: u32) -> bool {
+        let item = &items.items[item_id as usize];
+        let mut slots: Vec<Slot> = vec![item.slot];
+        if item.slot == Slot::MainHand && !item.two_hand {
+            slots.push(Slot::OffHand);
+        }
+        if item.slot == Slot::Ring1 {
+            slots.push(Slot::Ring2);
+        }
+        let base = {
+            let cfg = self.char_config(build);
+            let mut base = vec![0.0; self.ev.vocab.len()];
+            charsheet::fold_character(&mut base, self.ev.vocab, &cfg);
+            self.ev.fold_skills(&mut base, build);
+            self.ev.fold_devotions(&mut base, build);
+            base
+        };
+        if !item_requirements_met(item, &base, self.ev.vocab, self.cfg.level) {
+            return false;
+        }
+        for slot in slots {
+            if self.slot_is_locked(build, slot) {
+                continue;
+            }
+            let mut cand = build.gear.items.clone();
+            cand.insert(slot, item.path.clone());
+            if loadout_legal(items, &cand) {
+                build.gear.items = cand;
+                return true;
+            }
+            if slot == Slot::MainHand
+                && item.two_hand
+                && let Some(off) = build.gear.items.get(&Slot::OffHand)
+                && !self.item_matches_lock(off)
+            {
+                let mut cand = cand.clone();
+                cand.remove(&Slot::OffHand);
+                if loadout_legal(items, &cand) {
+                    build.gear.items = cand;
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn target(&self) -> TargetProfile {
@@ -589,16 +1078,32 @@ impl<'a> SearchEngine<'a> {
     fn ensemble_config(&self) -> Option<&gd_evaluator::ensemble::EnsembleConfig> {
         match &self.cfg.objective {
             Objective::Ensemble(cfg) | Objective::Clear(cfg) => Some(cfg),
-            Objective::Dps | Objective::Balanced { .. } | Objective::Survival(_) => None,
+            Objective::Dps
+            | Objective::Balanced { .. }
+            | Objective::Survival(_)
+            | Objective::Diverse(_) => None,
         }
     }
 
     /// The ensemble profiles' target list (the single-profile case keeps the
-    /// configured target).
+    /// configured target). Under the M21c diverse objective the fast paths
+    /// score the configured target plus the default ensemble's profiles when
+    /// the chain's scalarization reads the clear dimension (the beam's
+    /// candidate ranking then sees the clear signal; the survival signal
+    /// reaches the beam only through the whole-build evaluation, exactly
+    /// like the M17 survival objective's beam).
     fn ensemble_targets(&self) -> Vec<TargetProfile> {
         match self.ensemble_config() {
             Some(cfg) => cfg.profiles.iter().map(|p| p.target).collect(),
-            None => vec![self.target()],
+            None => match &self.cfg.objective {
+                Objective::Diverse(sc) if sc.uses_clear() => {
+                    let mut out = vec![self.target()];
+                    let ecfg = gd_evaluator::ensemble::EnsembleConfig::default();
+                    out.extend(ecfg.profiles.iter().map(|p| p.target));
+                    out
+                }
+                _ => vec![self.target()],
+            },
         }
     }
 
@@ -640,7 +1145,60 @@ impl<'a> SearchEngine<'a> {
                 result: primary,
                 ensemble: None,
                 survival: Some(report.scores),
+                farm: Some(crate::archive::farmability_score(&self.ev, build)),
                 hash: Some(self.ev.build_hash(build)),
+                lock_violations: self.lock_violations_for(&build.gear.items),
+            };
+        }
+        // M21c: the scalarized chain's whole-build evaluation. The primary
+        // result is the configured target's (the archive's dps dimension);
+        // the default ensemble and the default scenario ensemble are
+        // evaluated exactly when the scalarization reads them, so the
+        // outcome's pieces are exactly the archive's clear/survival/burst
+        // dimensions (the archive insert reuses them).
+        if let Objective::Diverse(sc) = &self.cfg.objective {
+            let primary = match &self.cfg.rotation {
+                Some(rot) => gd_rotation::evaluate_rotation_targets(
+                    &self.ev,
+                    build,
+                    main_skill,
+                    &[self.target()],
+                    &cfg,
+                    rot,
+                )
+                .into_iter()
+                .next()
+                .unwrap(),
+                None => self
+                    .ev
+                    .evaluate_target(build, main_skill, &self.target(), &cfg),
+            };
+            let ensemble = if sc.uses_clear() {
+                Some(self.diverse_ensemble_scores(build, main_skill, &cfg))
+            } else {
+                None
+            };
+            let survival = if sc.uses_survival() {
+                let scfg = gd_survival::SurvivalConfig::default();
+                let report = gd_survival::evaluate_survival(
+                    &self.ev,
+                    build,
+                    main_skill,
+                    &cfg,
+                    &scfg,
+                    self.cfg.rotation.as_ref(),
+                );
+                Some(report.scores)
+            } else {
+                None
+            };
+            return EvalOutcome {
+                result: primary,
+                ensemble,
+                survival,
+                farm: Some(crate::archive::farmability_score(&self.ev, build)),
+                hash: Some(self.ev.build_hash(build)),
+                lock_violations: self.lock_violations_for(&build.gear.items),
             };
         }
         let targets = self.ensemble_targets();
@@ -650,7 +1208,7 @@ impl<'a> SearchEngine<'a> {
             ),
             None => self.ev.evaluate_targets(build, main_skill, &targets, &cfg),
         };
-        self.bundle_results(results, Some(self.ev.build_hash(build)))
+        self.bundle_results(results, Some(self.ev.build_hash(build)), &build.gear.items)
     }
 
     /// Assemble the ensemble scores and the primary result from per-profile
@@ -659,13 +1217,51 @@ impl<'a> SearchEngine<'a> {
     /// from a whole-build evaluation (the gear beam's fast path passes
     /// `None`: its pre-folded base is not a function of the build, so its
     /// constraint reports must not be cached under the build hash).
-    fn bundle_results(&self, results: Vec<BuildResult>, hash: Option<u64>) -> EvalOutcome {
+    fn bundle_results(
+        &self,
+        results: Vec<BuildResult>,
+        hash: Option<u64>,
+        gear: &std::collections::HashMap<Slot, String>,
+    ) -> EvalOutcome {
         let Some(ecfg) = self.ensemble_config() else {
+            // M21c: the diverse fast path (the gear beam) scores the
+            // configured target plus the default ensemble's profiles (the
+            // split is the scalarization's clear need; the beam is
+            // survival-blind exactly like the M17 survival beam). The
+            // survival/farm slots stay `None` on the fast path (zero in the
+            // scalarization); the whole-build evaluation carries them.
+            if let Objective::Diverse(sc) = &self.cfg.objective {
+                let mut it = results.into_iter();
+                let primary = it.next().unwrap();
+                let ensemble = if sc.uses_clear() {
+                    let rest: Vec<BuildResult> = it.collect();
+                    let profile_dps: Vec<f32> = rest.iter().map(|r| r.dps_total()).collect();
+                    let profile_clear: Vec<f32> = rest.iter().map(|r| r.clear.score).collect();
+                    let ecfg = gd_evaluator::ensemble::EnsembleConfig::default();
+                    Some(gd_evaluator::ensemble::EnsembleScores::compute(
+                        &ecfg,
+                        &profile_dps,
+                        &profile_clear,
+                    ))
+                } else {
+                    None
+                };
+                return EvalOutcome {
+                    result: primary,
+                    ensemble,
+                    survival: None,
+                    farm: None,
+                    hash,
+                    lock_violations: self.lock_violations_for(gear),
+                };
+            }
             return EvalOutcome {
                 result: results.into_iter().next().unwrap(),
                 ensemble: None,
                 survival: None,
+                farm: None,
                 hash,
+                lock_violations: self.lock_violations_for(gear),
             };
         };
         let primary = ecfg
@@ -680,8 +1276,32 @@ impl<'a> SearchEngine<'a> {
             result: primary.clone(),
             ensemble: Some(scores),
             survival: None,
+            farm: None,
             hash,
+            lock_violations: self.lock_violations_for(gear),
         }
+    }
+
+    /// The default ensemble's aggregated clear score of a build (the M21c
+    /// chains' clear dimension; the same evaluation the M18 archive point
+    /// performs).
+    fn diverse_ensemble_scores(
+        &self,
+        build: &Build,
+        main_skill: Option<&str>,
+        cfg: &CharConfig,
+    ) -> gd_evaluator::ensemble::EnsembleScores {
+        let ecfg = gd_evaluator::ensemble::EnsembleConfig::default();
+        let targets: Vec<TargetProfile> = ecfg.profiles.iter().map(|p| p.target).collect();
+        let results = match &self.cfg.rotation {
+            Some(rot) => gd_rotation::evaluate_rotation_targets(
+                &self.ev, build, main_skill, &targets, cfg, rot,
+            ),
+            None => self.ev.evaluate_targets(build, main_skill, &targets, cfg),
+        };
+        let profile_dps: Vec<f32> = results.iter().map(|r| r.dps_total()).collect();
+        let profile_clear: Vec<f32> = results.iter().map(|r| r.clear.score).collect();
+        gd_evaluator::ensemble::EnsembleScores::compute(&ecfg, &profile_dps, &profile_clear)
     }
 
     /// Survivability ratio vs the baseline: geometric mean of the life,
@@ -721,6 +1341,7 @@ impl<'a> SearchEngine<'a> {
                 .map(|e| e.clear_aggregate)
                 .unwrap_or(0.0),
             Objective::Survival(_) => out.survival.as_ref().map(|s| s.aggregate).unwrap_or(0.0),
+            Objective::Diverse(sc) => sc.score(&sc.values(out)),
         }
     }
 
@@ -741,7 +1362,9 @@ impl<'a> SearchEngine<'a> {
     /// survival objective).
     fn archive_dps(&self, out: &EvalOutcome) -> f32 {
         match &self.cfg.objective {
-            Objective::Dps | Objective::Balanced { .. } => out.result.dps_total(),
+            Objective::Dps | Objective::Balanced { .. } | Objective::Diverse(_) => {
+                out.result.dps_total()
+            }
             Objective::Ensemble(_) | Objective::Clear(_) => out
                 .ensemble
                 .as_ref()
@@ -778,6 +1401,105 @@ impl<'a> SearchEngine<'a> {
         )
     }
 
+    /// M21c: the archive point derivable from a chain's own `EvalOutcome`
+    /// alone (dps, energy, buttons, apm, farm). The clear/survival/burst
+    /// slots read zero — this point is only ever used for the cheap
+    /// signature gate: a candidate whose cheap signature lands in an
+    /// epsilon-cell no current archive entry occupies is *guaranteed* to
+    /// land in a new full cell (a full-cell match would imply a matching
+    /// projection), so the gate never misses a genuine new-cell candidate.
+    fn archive_point_cheap(
+        &self,
+        build: &Build,
+        out: &EvalOutcome,
+    ) -> crate::archive::ArchivePoint {
+        let energy = (out.result.sheet.energy_regen - out.result.energy_cost_per_sec)
+            / out
+                .result
+                .sheet
+                .energy_regen
+                .max(out.result.energy_cost_per_sec)
+                .max(1.0);
+        crate::archive::ArchivePoint::new([
+            out.result.dps_total(),
+            0.0,
+            0.0,
+            0.0,
+            energy,
+            f32::from(out.result.metrics.rotation_buttons),
+            out.result.metrics.estimated_apm,
+            out.farm
+                .unwrap_or_else(|| crate::archive::farmability_score(&self.ev, build)),
+        ])
+    }
+
+    /// M21c: the full archive point of a build, reusing the outcome's own
+    /// default-ensemble and default-scenario scores when the chain computed
+    /// them (`Objective::Diverse` chains compute exactly the default configs,
+    /// so the outcome's pieces are the archive's dimensions); the M18
+    /// evaluation fills any missing piece.
+    fn archive_point_for(&self, build: &Build, out: &EvalOutcome) -> crate::archive::ArchivePoint {
+        let main_skill = build
+            .main_skill
+            .as_deref()
+            .or(self.cfg.main_skill.as_deref());
+        let cfg = self.char_config(build);
+        let clear = match &out.ensemble {
+            Some(e) => e.clear_aggregate,
+            None => {
+                self.diverse_ensemble_scores(build, main_skill, &cfg)
+                    .clear_aggregate
+            }
+        };
+        let life = out.result.sheet.life;
+        let (survival, burst) = match &out.survival {
+            Some(s) => {
+                let burst = s
+                    .outcomes
+                    .iter()
+                    .map(|o| life / o.burst_damage_percentile.max(1.0))
+                    .fold(f32::INFINITY, f32::min);
+                (s.aggregate, burst)
+            }
+            None => {
+                let scfg = gd_survival::SurvivalConfig::default();
+                let surv = gd_survival::evaluate_survival(
+                    &self.ev,
+                    build,
+                    main_skill,
+                    &cfg,
+                    &scfg,
+                    self.cfg.rotation.as_ref(),
+                );
+                let burst = surv
+                    .scores
+                    .outcomes
+                    .iter()
+                    .map(|o| life / o.burst_damage_percentile.max(1.0))
+                    .fold(f32::INFINITY, f32::min);
+                (surv.scores.aggregate, burst)
+            }
+        };
+        let energy = (out.result.sheet.energy_regen - out.result.energy_cost_per_sec)
+            / out
+                .result
+                .sheet
+                .energy_regen
+                .max(out.result.energy_cost_per_sec)
+                .max(1.0);
+        crate::archive::ArchivePoint::new([
+            self.archive_dps(out),
+            clear,
+            survival,
+            burst,
+            energy,
+            f32::from(out.result.metrics.rotation_buttons),
+            out.result.metrics.estimated_apm,
+            out.farm
+                .unwrap_or_else(|| crate::archive::farmability_score(&self.ev, build)),
+        ])
+    }
+
     /// The constraint report of an evaluated build: the base feasibility
     /// report plus the ensemble robustness deficits (floor, per-profile
     /// minimums, clear floor) folded in as hard violations. Whole-build
@@ -802,8 +1524,22 @@ impl<'a> SearchEngine<'a> {
     /// The uncached body of [`constraint_report`](Self::constraint_report).
     fn constraint_report_uncached(&self, out: &EvalOutcome) -> ConstraintReport {
         let mut report = self.cfg.constraints.evaluate(&out.result);
+        // M21g: gear locks fold in as hard violations (one per violated
+        // fragment, deficit 1 each — the build simply lacks the piece).
+        if !out.lock_violations.is_empty() {
+            let target = report.total_normalized_deficit.max(1.0);
+            for _ in &out.lock_violations {
+                report.violation_count += 1;
+                report.total_normalized_deficit += 1.0 / target;
+                report.minimum_normalized_margin =
+                    report.minimum_normalized_margin.min(-1.0 / target);
+            }
+            report.feasible = report.violation_count == 0;
+            report.lock_violations = out.lock_violations.clone();
+        }
         let Some(es) = &out.ensemble else {
-            return self.survival_constraint_report(out, report);
+            let report = self.survival_constraint_report(out, report);
+            return self.diverse_constraint_report(out, report);
         };
         let mut deficits: Vec<(f32, &str)> = Vec::new();
         if es.floor_deficit > 0.0 {
@@ -816,7 +1552,8 @@ impl<'a> SearchEngine<'a> {
             deficits.push((es.clear_deficit, "clear"));
         }
         if deficits.is_empty() {
-            return report;
+            let report = self.survival_constraint_report(out, report);
+            return self.diverse_constraint_report(out, report);
         }
         let target = report.total_normalized_deficit.max(1.0);
         for (deficit, _) in &deficits {
@@ -828,6 +1565,78 @@ impl<'a> SearchEngine<'a> {
         report.ensemble_floor_deficit = es.floor_deficit;
         report.ensemble_min_dps_deficit = es.min_dps_deficit;
         report.clear_deficit = es.clear_deficit;
+        report.feasible = report.violation_count == 0;
+        let report = self.survival_constraint_report(out, report);
+        self.diverse_constraint_report(out, report)
+    }
+
+    /// M21c: the diverse chains' hard scalar floors — worst-scenario
+    /// survival, aggregated clear, rotation buttons, APM, and farm cost.
+    /// Each folds in like the ensemble floors: the deficit adds a violation
+    /// and a normalized deficit term, so a chain never trades a floor away
+    /// for its weighted score.
+    fn diverse_constraint_report(
+        &self,
+        out: &EvalOutcome,
+        mut report: ConstraintReport,
+    ) -> ConstraintReport {
+        let Objective::Diverse(sc) = &self.cfg.objective else {
+            return report;
+        };
+        let mut deficits: Vec<(f32, &str)> = Vec::new();
+        if let Some(floor) = sc.survival_floor {
+            let agg = out.survival.as_ref().map(|s| s.aggregate).unwrap_or(0.0);
+            if agg < floor {
+                deficits.push((
+                    sc.deficit(agg, floor, crate::archive::Dimension::Survival),
+                    "survival-floor",
+                ));
+            }
+        }
+        if let Some(floor) = sc.clear_floor {
+            let clear = out
+                .ensemble
+                .as_ref()
+                .map(|e| e.clear_aggregate)
+                .unwrap_or(0.0);
+            if clear < floor {
+                deficits.push((
+                    sc.deficit(clear, floor, crate::archive::Dimension::Clear),
+                    "clear-floor",
+                ));
+            }
+        }
+        if let Some(cap) = sc.max_buttons {
+            let v = f32::from(out.result.metrics.rotation_buttons);
+            if v > cap {
+                deficits.push((
+                    sc.deficit(v, cap, crate::archive::Dimension::Buttons),
+                    "buttons",
+                ));
+            }
+        }
+        if let Some(cap) = sc.max_apm {
+            let v = out.result.metrics.estimated_apm;
+            if v > cap {
+                deficits.push((sc.deficit(v, cap, crate::archive::Dimension::Apm), "apm"));
+            }
+        }
+        if let Some(cap) = sc.max_farm {
+            let v = out.farm.unwrap_or(0.0);
+            if v > cap {
+                deficits.push((sc.deficit(v, cap, crate::archive::Dimension::Farm), "farm"));
+            }
+        }
+        if deficits.is_empty() {
+            return report;
+        }
+        let target = report.total_normalized_deficit.max(1.0);
+        for (deficit, _) in &deficits {
+            report.violation_count += 1;
+            report.total_normalized_deficit += deficit / target;
+            report.minimum_normalized_margin =
+                report.minimum_normalized_margin.min(-deficit / target);
+        }
         report.feasible = report.violation_count == 0;
         report
     }
@@ -888,13 +1697,314 @@ impl<'a> SearchEngine<'a> {
     }
 
     /// The top-level search entry. Dispatches to the coordinate phase
-    /// pipeline (the pre-M13 architecture, default) or the M13 ALNS loop
-    /// according to `cfg.search_mode`.
+    /// pipeline (the pre-M13 architecture, default), the M13 ALNS loop, or
+    /// the M22 optimize mode according to `cfg.search_mode`.
     pub fn run(&mut self, items: &ItemDb) -> SearchOutcome {
         match self.cfg.search_mode {
             SearchMode::Coordinate => self.run_coordinate(items),
             SearchMode::Alns => self.run_alns(items),
+            SearchMode::Optimize => self.run_optimize(items),
         }
+    }
+
+    /// M22 optimize mode: fix the spec's build (gear, skills, devotions,
+    /// attributes — the user's build) and search ONLY the addon layer:
+    /// per-slot components and augments plus the relic completion-bonus
+    /// leaf. The search is a coordinate descent: each round scans every
+    /// slot in parallel, then applies the picks sequentially in slot order
+    /// and only on a strict rank improvement, so the build stays at least
+    /// as feasible as the spec at every step (feasibility outranks dps in
+    /// the rank). `spend_remaining` never runs: leftover skill points are
+    /// the user's.
+    fn run_optimize(&mut self, items: &ItemDb) -> SearchOutcome {
+        let pools = self.build_pools(items);
+        let start = Instant::now();
+        let deadline = start + self.cfg.timeout;
+        let mut evals = 0u64;
+        let debug = gd_evaluator::build::dbg_enabled();
+        let spec = self
+            .cfg
+            .initial_build
+            .clone()
+            .expect("optimize mode requires SearchConfig::initial_build (the spec build)");
+        let mut build = Build {
+            level: self.cfg.level,
+            classes: self.cfg.classes,
+            mastery: spec.mastery,
+            attributes: spec.attributes,
+            skills: spec.skills.clone(),
+            devotions: spec.devotions.clone(),
+            main_skill: spec
+                .main_skill
+                .clone()
+                .or_else(|| self.cfg.main_skill.clone()),
+            ..Default::default()
+        };
+        let unresolved = self.exact_equip_init(&mut build, items);
+        if debug {
+            for (slot, path) in &unresolved {
+                eprintln!(
+                    "[search] optimize: spec gear {path:?} in slot {slot:?} does not resolve in the item db — left unequipped"
+                );
+            }
+        }
+        // The spec build as imported: the delta report's before-column.
+        evals += 1;
+        let baseline = self.eval(&build);
+        let baseline_dps = baseline.result.dps_total();
+        let baseline_violations = u32::from(self.constraint_report(&baseline).violation_count);
+        // Coordinate descent over the addon layer. Each round scans every
+        // slot in parallel against the current build, then applies the
+        // picks sequentially in slot order — but only on a strict rank
+        // improvement (feasibility outranks dps, so a pick that would break
+        // the build's legality in the drifted context is rejected). The
+        // rank therefore rises monotonically and the loop terminates; a
+        // round with no accepted pick is a true fixpoint (its scans were
+        // against the final build). The scans themselves evaluate the exact
+        // candidate builds, so the acceptance checks hit the M12 cache.
+        let addon_evals = std::sync::atomic::AtomicU64::new(0);
+        let mut current_rank = self.rank(&baseline);
+        let descent_deadline = deadline
+            .checked_sub(std::time::Duration::from_secs(5))
+            .unwrap_or(deadline);
+        let mut rounds = 0u32;
+        loop {
+            if Instant::now() >= descent_deadline {
+                break;
+            }
+            let picks: Vec<(Slot, Option<String>, Option<String>)> = {
+                use rayon::prelude::*;
+                SLOTS
+                    .par_iter()
+                    .enumerate()
+                    .filter_map(|(slot_idx, slot)| {
+                        if Instant::now() >= descent_deadline {
+                            return None;
+                        }
+                        let best = self.pick_addon_best(
+                            *slot,
+                            &pools.augments[slot_idx],
+                            &pools.components[slot_idx],
+                            &build,
+                            &addon_evals,
+                            descent_deadline,
+                        );
+                        Some((*slot, best.0, best.1))
+                    })
+                    .collect()
+            };
+            let mut changed = false;
+            for (slot, aug, comp) in picks {
+                if Instant::now() >= descent_deadline {
+                    break;
+                }
+                let mut cand = build.clone();
+                match aug {
+                    Some(path) => cand.gear.augment.insert(slot, path),
+                    None => cand.gear.augment.remove(&slot),
+                };
+                match comp {
+                    Some(path) => cand.gear.component.insert(slot, path),
+                    None => cand.gear.component.remove(&slot),
+                };
+                if cand.gear.augment.get(&slot) == build.gear.augment.get(&slot)
+                    && cand.gear.component.get(&slot) == build.gear.component.get(&slot)
+                {
+                    continue;
+                }
+                evals += 1;
+                let cand_out = self.eval(&cand);
+                let cand_rank = self.rank(&cand_out);
+                if cand_rank > current_rank {
+                    build = cand;
+                    current_rank = cand_rank;
+                    changed = true;
+                }
+            }
+            // The relic completion-bonus leaf joins the descent: pick the
+            // best reachable leaf and accept it only on a strict rank gain
+            // (the current bonus, if any, is a leaf the scan may keep).
+            if Instant::now() < descent_deadline {
+                let old_bonus = build.gear.relic_bonus.clone();
+                let best = self.pick_relic_bonus(&build, &addon_evals, descent_deadline);
+                if best != old_bonus {
+                    let mut cand = build.clone();
+                    cand.gear.relic_bonus = best;
+                    evals += 1;
+                    let cand_out = self.eval(&cand);
+                    let cand_rank = self.rank(&cand_out);
+                    if cand_rank > current_rank {
+                        build = cand;
+                        current_rank = cand_rank;
+                        changed = true;
+                    }
+                }
+            }
+            rounds += 1;
+            if !changed {
+                break;
+            }
+        }
+        evals += addon_evals.load(std::sync::atomic::Ordering::Relaxed);
+        // Net changes vs the spec (across all descent rounds).
+        let mut changes: Vec<AddonChange> = Vec::new();
+        for slot in SLOTS.iter().copied() {
+            if spec.gear.augment.get(&slot).cloned() != build.gear.augment.get(&slot).cloned() {
+                changes.push(AddonChange {
+                    slot,
+                    kind: AddonKind::Augment,
+                    before: spec.gear.augment.get(&slot).cloned(),
+                    after: build.gear.augment.get(&slot).cloned(),
+                    restored_dps: f32::NAN,
+                    final_dps: f32::NAN,
+                });
+            }
+            if spec.gear.component.get(&slot).cloned() != build.gear.component.get(&slot).cloned() {
+                changes.push(AddonChange {
+                    slot,
+                    kind: AddonKind::Component,
+                    before: spec.gear.component.get(&slot).cloned(),
+                    after: build.gear.component.get(&slot).cloned(),
+                    restored_dps: f32::NAN,
+                    final_dps: f32::NAN,
+                });
+            }
+        }
+        if spec.gear.relic_bonus != build.gear.relic_bonus {
+            changes.push(AddonChange {
+                slot: Slot::Relic,
+                kind: AddonKind::RelicBonus,
+                before: spec.gear.relic_bonus.clone(),
+                after: build.gear.relic_bonus.clone(),
+                restored_dps: f32::NAN,
+                final_dps: f32::NAN,
+            });
+        }
+        evals += 1;
+        let final_out = self.eval(&build);
+        let final_dps = final_out.result.dps_total();
+        if debug {
+            eprintln!(
+                "[search] optimize: {} descent rounds, {} changes, dps {:.0} -> {:.0}",
+                rounds,
+                changes.len(),
+                baseline_dps,
+                final_dps
+            );
+        }
+        // Marginal score of every change: the final build with that one
+        // change reverted (one eval per change, skipped past the deadline).
+        let mut marginal = build.clone();
+        for change in &mut changes {
+            if Instant::now() >= deadline {
+                break;
+            }
+            match change.kind {
+                AddonKind::Augment => {
+                    marginal.gear.augment.remove(&change.slot);
+                    if let Some(before) = &change.before {
+                        marginal.gear.augment.insert(change.slot, before.clone());
+                    }
+                }
+                AddonKind::Component => {
+                    marginal.gear.component.remove(&change.slot);
+                    if let Some(before) = &change.before {
+                        marginal.gear.component.insert(change.slot, before.clone());
+                    }
+                }
+                AddonKind::RelicBonus => marginal.gear.relic_bonus = change.before.clone(),
+            }
+            evals += 1;
+            change.restored_dps = self.eval(&marginal).result.dps_total();
+            change.final_dps = final_dps;
+            match change.kind {
+                AddonKind::Augment => {
+                    marginal.gear.augment.remove(&change.slot);
+                    if let Some(after) = &change.after {
+                        marginal.gear.augment.insert(change.slot, after.clone());
+                    }
+                }
+                AddonKind::Component => {
+                    marginal.gear.component.remove(&change.slot);
+                    if let Some(after) = &change.after {
+                        marginal.gear.component.insert(change.slot, after.clone());
+                    }
+                }
+                AddonKind::RelicBonus => marginal.gear.relic_bonus = change.after.clone(),
+            }
+        }
+        let hash = final_out.hash;
+        let out = EvalOutcome {
+            result: final_out.result.clone(),
+            ensemble: final_out.ensemble,
+            survival: final_out.survival,
+            farm: final_out.farm,
+            hash,
+            lock_violations: Vec::new(),
+        };
+        let score = self.objective(&out);
+        let report = self.constraint_report(&out);
+        let feasible = report.feasible;
+        let cache_stats = self.ev.cache.stats();
+        SearchOutcome {
+            builds: vec![(score, build, out.result)],
+            ensemble_scores: Vec::new(),
+            survival_scores: Vec::new(),
+            evals,
+            elapsed: start.elapsed(),
+            first_feasible: feasible.then(|| start.elapsed()),
+            feasible_restarts: u32::from(feasible),
+            cache_hits: cache_stats.total_hits(),
+            cache_stats,
+            slot_runner_ups: Vec::new(),
+            alns_stats: None,
+            archive: Vec::new(),
+            optimize: Some(OptimizeReport {
+                baseline_dps,
+                baseline_violations,
+                final_dps,
+                changes,
+                unresolved_gear: unresolved,
+            }),
+        }
+    }
+
+    /// M22 optimize-mode exact-equip init: plant the spec's exact gear (base
+    /// items, affixes, addons, relic bonus) into the working build and
+    /// verify every equipped base path resolves in the item db. A slot whose
+    /// path does not resolve is reported and left unequipped (fail-closed at
+    /// the report, never a silent guess). Skills, devotions, attributes, and
+    /// mastery are planted by the caller from the spec.
+    fn exact_equip_init(&mut self, build: &mut Build, items: &ItemDb) -> Vec<(Slot, String)> {
+        let spec = self
+            .cfg
+            .initial_build
+            .clone()
+            .expect("optimize mode requires SearchConfig::initial_build (the spec build)");
+        build.gear = spec.gear.clone();
+        let mut unresolved = Vec::new();
+        for (slot, path) in build.gear.items.clone() {
+            if self.ev.items.by_path.contains_key(&path) || items.by_path.contains_key(&path) {
+                continue;
+            }
+            unresolved.push((slot, path));
+            build.gear.items.remove(&slot);
+            build.gear.augment.remove(&slot);
+            build.gear.component.remove(&slot);
+            build.gear.prefix.remove(&slot);
+            build.gear.suffix.remove(&slot);
+        }
+        unresolved
+    }
+
+    /// Whether a slot's base item may not be mutated by the search: the
+    /// optimize mode's exact-gear fix (every equipped slot of the spec
+    /// build). Lock-bound slots are NOT fixed here — the M22 tier fix
+    /// re-decides them from their fragment-filtered pools so a pinned tier
+    /// can climb. The optimize mode still re-decides the addon layer, so
+    /// the addon scans keep their own narrower guard.
+    fn slot_gear_fixed(&self, build: &Build, slot: Slot) -> bool {
+        self.cfg.search_mode == SearchMode::Optimize && build.gear.items.contains_key(&slot)
     }
 
     /// The pre-M13 coordinate pipeline: restarts of three passes of
@@ -926,6 +2036,9 @@ impl<'a> SearchEngine<'a> {
         let debug = gd_evaluator::build::dbg_enabled();
         while Instant::now() < deadline {
             let mut build = self.random_init(restart);
+            // M21g: equip the gear locks into the fresh init (the beam's
+            // locked-slot guards preserve them through every pass).
+            self.force_equip_locks(&mut build, items);
             let pass_start = Instant::now();
             // Iterated coordinate descent with restarts. Global phases
             // (skills, devotions, attributes) are cheap while the build has
@@ -1024,7 +2137,9 @@ impl<'a> SearchEngine<'a> {
                     result: res,
                     ensemble: ensemble.clone(),
                     survival: survival.clone(),
+                    farm: None,
                     hash: Some(self.ev.build_hash(&b)),
+                    lock_violations: self.lock_violations_for(&b.gear.items),
                 };
                 ensemble_scores.push(ensemble);
                 survival_scores.push(survival);
@@ -1045,6 +2160,7 @@ impl<'a> SearchEngine<'a> {
             slot_runner_ups,
             alns_stats: None,
             archive: archive_entries,
+            optimize: None,
         }
     }
 
@@ -1069,9 +2185,11 @@ impl<'a> SearchEngine<'a> {
     /// (M10), the gear beam, set completion, the attribute allocator,
     /// constraint-first resistance completion, the DPS-biased reconstruction
     /// (the review's repair list), the M6 energy / M-A button-burden
-    /// repairs, and M14's joint attrs+gear oracle repair (the demonstrated
-    /// requirements-class bottleneck: R8's joint move).
-    pub const REPAIR_OPERATORS: [&'static str; 10] = [
+    /// repairs, M14's joint attrs+gear oracle repair (the demonstrated
+    /// requirements-class bottleneck: R8's joint move), and M21c's
+    /// farmability-biased affix repair (the review's list; the M21c
+    /// target-cell bias menu for poor attainability).
+    pub const REPAIR_OPERATORS: [&'static str; 11] = [
         "constraint_first",
         "set_completion",
         "skills_exact",
@@ -1082,6 +2200,7 @@ impl<'a> SearchEngine<'a> {
         "energy",
         "button_burden",
         "attrs_gear_joint",
+        "farmability_repair",
     ];
 
     /// Safety cap on ALNS iterations per restart (the wall-clock deadline
@@ -1113,6 +2232,9 @@ impl<'a> SearchEngine<'a> {
         let debug = gd_evaluator::build::dbg_enabled();
         let mut global: AlnsStats =
             AlnsStats::new(&Self::DESTROY_OPERATORS, &Self::REPAIR_OPERATORS);
+        // M21d: the oracle-usefulness block, accumulated across restarts and
+        // installed into `global` before the outcome is returned.
+        let mut oracle_block = crate::oracle::OracleTelemetry::default();
         // M18: the epsilon-dominance archive over the restart-final feasible
         // builds (the same insertion hook the coordinate pipeline uses, so
         // the ALNS chain's finals are archived identically).
@@ -1121,25 +2243,120 @@ impl<'a> SearchEngine<'a> {
             .archive
             .as_ref()
             .map(|config| crate::archive::Archive::new(config.clone()));
+        // M21c: the shared diverse archive (the chains' insertion hook; the
+        // per-chain sink carries the repair parameters).
+        let diverse: Option<std::sync::Arc<std::sync::Mutex<crate::diverse::SharedArchive>>> =
+            self.cfg.diverse.as_ref().map(|d| d.shared.clone());
+        let chain = self.cfg.diverse.as_ref().map(|d| d.chain).unwrap_or(0);
+        let diverse_stop = self.cfg.diverse.as_ref().map(|d| d.stop.clone());
+        let repair_interval = self
+            .cfg
+            .diverse
+            .as_ref()
+            .map(|d| d.repair_interval)
+            .unwrap_or(0);
 
         let mut restart = 0u32;
-        while Instant::now() < deadline {
+        'restarts: while Instant::now() < deadline
+            && !diverse_stop
+                .as_ref()
+                .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
+        {
             let pass_start = Instant::now();
-            let mut build = self.random_init(restart);
+            // M21 warm-start: restart 0 may seed from an injected build (the
+            // study's parent-stage best) instead of a coordinate warm-up.
+            // The injected build still passes spend/legalize and the full
+            // constraint report on entry, so injection cannot bypass the
+            // chain's constraints.
+            let injected = restart == 0 && self.cfg.initial_build.is_some();
+            if injected {
+                global.seeded_restarts += 1;
+            }
+            let mut build = if let Some(seed) = self.cfg.initial_build.as_ref().filter(|_| injected)
+            {
+                let mut b = seed.clone();
+                // The spec JSON carries no level; the engine's own level is
+                // the source of truth (the validator's budgets derive from
+                // it, so an unpinned injected build would read as
+                // over-budget).
+                b.level = self.cfg.level;
+                self.spend_remaining(&mut b);
+                self.legalize_skills(&mut b);
+                self.legalize_devotions(&mut b);
+                b
+            } else {
+                global.initializations_started += 1;
+                self.random_init(restart)
+            };
+            // M21g: equip the gear locks into the starting build (the
+            // injected warm-start build too — the locks are the chain's own
+            // constraint, not the parent stage's).
+            self.force_equip_locks(&mut build, items);
             // Warm-up: the full coordinate restart (three passes). ALNS
             // refines from here; the incumbent tracking guarantees the chain
-            // never reports worse than this pass.
-            let gear_done = self.coordinate_passes(
-                &mut build, &pools, items, &mut evals, deadline, debug, restart, pass_start, start,
-            );
-            if !gear_done {
-                break;
+            // never reports worse than this pass. The init budget cap bounds
+            // the warm-up: when it expires mid-pass, the partial build (its
+            // leftover points spent) becomes the chain's starting incumbent
+            // and the destroy/repair loop gets the remaining budget.
+            if !injected {
+                let init_deadline = self
+                    .cfg
+                    .init_budget_seconds
+                    .map(|cap| start + Duration::from_secs_f64(cap))
+                    .unwrap_or(deadline);
+                let gear_done = self.coordinate_passes(
+                    &mut build,
+                    &pools,
+                    items,
+                    &mut evals,
+                    init_deadline,
+                    debug,
+                    restart,
+                    pass_start,
+                    start,
+                );
+                global.initialization_runtime += pass_start.elapsed();
+                if !gear_done && self.cfg.init_budget_seconds.is_none() {
+                    break;
+                }
+                if gear_done {
+                    global.initializations_completed += 1;
+                } else {
+                    self.spend_remaining(&mut build);
+                }
             }
             let warm = self.eval(&build);
+            let warm_feasible = self.constraint_report(&warm).feasible;
+            if !warm_feasible {
+                global.infeasible_initializations += 1;
+            }
             let mut incumbent = build;
             let mut incumbent_f = self.fitness(&warm);
             let mut best = incumbent.clone();
             let mut best_f = incumbent_f;
+            // M21c: the warm-up final is the chain's first incumbent —
+            // archive it like every accepted state.
+            if let Some(shared) = &diverse
+                && warm_feasible
+            {
+                let hash = warm.hash.unwrap_or_else(|| self.ev.build_hash(&incumbent));
+                let point = self.archive_point_for(&incumbent, &warm);
+                if crate::diverse::SharedArchive::submit(
+                    shared,
+                    chain,
+                    hash,
+                    incumbent.clone(),
+                    point,
+                )
+                .is_err()
+                {
+                    diverse_stop
+                        .as_ref()
+                        .expect("diverse archive has stop signal")
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    break 'restarts;
+                }
+            }
             let mut ctl = AlnsController::new(
                 self.cfg.seed ^ (restart as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
                 incumbent_f,
@@ -1149,11 +2366,20 @@ impl<'a> SearchEngine<'a> {
             );
             if debug {
                 eprintln!(
-                    "[alns] restart {restart} warm-up fitness {incumbent_f:.2}, evals {evals}"
+                    "[alns] restart {restart} {} fitness {incumbent_f:.2}, evals {evals}",
+                    if injected {
+                        "warm-start seeded incumbent"
+                    } else {
+                        "warm-up"
+                    }
                 );
             }
+            let search_start = Instant::now();
             while Instant::now() < deadline
                 && ctl.stats().iterations < Self::MAX_ALNS_ITERATIONS_PER_RESTART
+                && !diverse_stop
+                    .as_ref()
+                    .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
             {
                 let di = ctl.choose_destroy();
                 let ri = ctl.choose_repair();
@@ -1174,17 +2400,111 @@ impl<'a> SearchEngine<'a> {
                 self.legalize_devotions(&mut cand);
                 let d_evals = evals - d_evals0;
                 let d_runtime = d_start.elapsed();
+                // M21d: classify the trap the oracle is about to see with
+                // the exact check (sets/skills/devotions folded), so a cheap
+                // trigger caused only by skill-/devotion-granted attributes
+                // counts as a false positive. Telemetry-only; the oracle
+                // never sees the classification.
+                let oracle_repair = Self::REPAIR_OPERATORS[ri] == "attrs_gear_joint";
+                let exact_trap = self.oracle_telemetry && oracle_repair && {
+                    let budget = self
+                        .cfg
+                        .attribute_budget
+                        .unwrap_or_else(|| charsheet::attribute_points_total(self.cfg.level));
+                    !crate::oracle::exact_requirement_trap_items(
+                        &self.ev,
+                        self.cfg.level,
+                        budget,
+                        &cand,
+                        &pools,
+                    )
+                    .is_empty()
+                };
                 let r_start = Instant::now();
                 let r_evals0 = evals;
-                self.apply_repair(&mut cand, ri, &pools, items, &mut evals, deadline);
+                let oracle_result =
+                    self.apply_repair(&mut cand, ri, &pools, items, &mut evals, deadline);
                 let r_evals = evals - r_evals0;
                 let r_runtime = r_start.elapsed();
                 let still = self.requirements_trap(&cand, &pools);
+                // M21d: the leftover-placement agree-rate measurement — the
+                // exact attribute allocator's refinement on the oracle's own
+                // state vs the frontier's 3-variant sample. Runs on the
+                // pre-spend candidate (the state the coordinate pipeline's
+                // refinement would see); its evaluations are tallied
+                // separately so the run's `evals` stays trajectory-faithful.
+                let mut oracle_agree = None;
+                if self.oracle_telemetry
+                    && let Some(result) = oracle_result
+                    && result.used_leftover_sample
+                {
+                    let m_start = Instant::now();
+                    let mut m_evals = 0u64;
+                    let refined = self.attribute_allocator().allocate(&cand, &mut m_evals);
+                    oracle_block.measurement_runtime += m_start.elapsed();
+                    oracle_agree = Some(refined.attributes == cand.attributes);
+                }
                 self.spend_remaining(&mut cand);
                 let out = self.eval(&cand);
+                global.candidates_generated += 1;
+                let candidate_feasible = self.constraint_report(&out).feasible;
+                if !candidate_feasible {
+                    global.infeasible_candidates += 1;
+                }
                 let f = self.fitness(&out);
                 let delta = f - incumbent_f;
                 let accepted = ctl.accept(delta);
+                if self.oracle_telemetry
+                    && let Some(result) = oracle_result
+                {
+                    oracle_block.record(crate::oracle::OracleObservation {
+                        triggered: result.triggered,
+                        true_trap: exact_trap,
+                        trap_closed: result.triggered && !still,
+                        accepted,
+                        gain: delta,
+                        runtime: r_runtime,
+                        used_leftover_sample: result.used_leftover_sample,
+                        leftover_agreed: oracle_agree,
+                    });
+                }
+                // M21c: archive more states — every accepted incumbent and
+                // every operator-produced candidate whose cheap signature
+                // lands in an epsilon-cell no archive entry occupies (the
+                // gate is exact for "new full cell": a full-cell match
+                // implies a matching cheap projection). The archive itself
+                // enforces the bounds and the epsilon-dominance filter, so
+                // dominated inserts are rejected here.
+                if let Some(shared) = &diverse
+                    && candidate_feasible
+                {
+                    let cheap = self.archive_point_cheap(&cand, &out);
+                    let projection_occupied = {
+                        let s = shared.lock().unwrap();
+                        !accepted && s.contains_projection(&cheap)
+                    };
+                    if projection_occupied {
+                        global.projection_skips += 1;
+                    } else {
+                        let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
+                        let point = self.archive_point_for(&cand, &out);
+                        if crate::diverse::SharedArchive::submit(
+                            shared,
+                            chain,
+                            hash,
+                            cand.clone(),
+                            point,
+                        )
+                        .is_err()
+                        {
+                            diverse_stop
+                                .as_ref()
+                                .expect("diverse archive has stop signal")
+                                .store(true, std::sync::atomic::Ordering::Release);
+                            break 'restarts;
+                        }
+                    }
+                }
                 let unchanged = builds_equal(&cand, &incumbent);
                 let outcome = if unchanged || !accepted {
                     crate::alns::Outcome::Rejected
@@ -1199,15 +2519,35 @@ impl<'a> SearchEngine<'a> {
                     di, ri, outcome, d_evals, r_evals, d_runtime, r_runtime, trapped, still,
                 );
                 ctl.iteration();
-                if accepted {
-                    incumbent = cand;
-                    incumbent_f = f;
-                    if f > best_f {
-                        best = incumbent.clone();
-                        best_f = f;
-                    }
-                }
+                // Install the accepted candidate (including the chain best)
+                // before a scheduled target repair. The repair is the final
+                // incumbent transition of this iteration, so a successful
+                // re-seed cannot be overwritten by the candidate it follows.
+                let repair_due =
+                    repair_interval > 0 && ctl.stats().iterations.is_multiple_of(repair_interval);
+                Self::complete_alns_iteration(
+                    accepted,
+                    cand,
+                    f,
+                    &mut incumbent,
+                    &mut incumbent_f,
+                    &mut best,
+                    &mut best_f,
+                    |incumbent, incumbent_f| {
+                        if repair_due {
+                            self.diverse_repair(
+                                &mut ctl,
+                                incumbent,
+                                incumbent_f,
+                                diverse.as_ref().expect("repair requires a sink"),
+                                &mut evals,
+                                deadline,
+                            );
+                        }
+                    },
+                );
             }
+            global.search_runtime += search_start.elapsed();
             ctl.finish_chain();
             if debug {
                 eprintln!(
@@ -1233,8 +2573,28 @@ impl<'a> SearchEngine<'a> {
                 }
                 // M18: archive insertion hook — every restart-final feasible
                 // build is a candidate for the front (same hook as the
-                // coordinate pipeline's).
-                if let Some(a) = archive.as_mut() {
+                // coordinate pipeline's). M21c: the diverse chains archive
+                // their finals into the shared sink (the hash dedup makes
+                // the already-inserted accepted states a no-op).
+                if let Some(shared) = &diverse {
+                    let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&best));
+                    let point = self.archive_point_for(&best, &out);
+                    if crate::diverse::SharedArchive::submit(
+                        shared,
+                        chain,
+                        hash,
+                        best.clone(),
+                        point,
+                    )
+                    .is_err()
+                    {
+                        diverse_stop
+                            .as_ref()
+                            .expect("diverse archive has stop signal")
+                            .store(true, std::sync::atomic::Ordering::Release);
+                        break 'restarts;
+                    }
+                } else if let Some(a) = archive.as_mut() {
                     let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&best));
                     let point = self.archive_point(&best, &out);
                     a.insert(hash, best.clone(), point);
@@ -1261,6 +2621,11 @@ impl<'a> SearchEngine<'a> {
             restart += 1;
         }
 
+        if self.oracle_telemetry {
+            oracle_block.total_runtime = start.elapsed();
+            global.oracle = Some(oracle_block);
+        }
+
         let mut ensemble_scores = Vec::new();
         let mut survival_scores = Vec::new();
         let mut slot_runner_ups: Vec<Vec<SlotRunnerUps>> = Vec::new();
@@ -1281,7 +2646,9 @@ impl<'a> SearchEngine<'a> {
                     result: res,
                     ensemble: ensemble.clone(),
                     survival: survival.clone(),
+                    farm: None,
                     hash: Some(self.ev.build_hash(&b)),
+                    lock_violations: self.lock_violations_for(&b.gear.items),
                 };
                 ensemble_scores.push(ensemble);
                 survival_scores.push(survival);
@@ -1302,7 +2669,125 @@ impl<'a> SearchEngine<'a> {
             slot_runner_ups,
             alns_stats: Some(global),
             archive: archive_entries,
+            optimize: None,
         }
+    }
+
+    /// Complete one ALNS iteration in semantic state-transition order:
+    /// accepted candidate first, scheduled repair second, then account for a
+    /// re-seed that itself establishes a new chain best.
+    #[allow(clippy::too_many_arguments)]
+    fn complete_alns_iteration<F>(
+        accepted: bool,
+        candidate: Build,
+        candidate_f: f32,
+        incumbent: &mut Build,
+        incumbent_f: &mut f32,
+        best: &mut Build,
+        best_f: &mut f32,
+        scheduled_repair: F,
+    ) where
+        F: FnOnce(&mut Build, &mut f32),
+    {
+        if accepted {
+            *incumbent = candidate;
+            *incumbent_f = candidate_f;
+            if candidate_f > *best_f {
+                *best = incumbent.clone();
+                *best_f = candidate_f;
+            }
+        }
+        scheduled_repair(incumbent, incumbent_f);
+        if *incumbent_f > *best_f {
+            *best = incumbent.clone();
+            *best_f = *incumbent_f;
+        }
+    }
+
+    /// Replace an incumbent only when the searchable build semantics differ.
+    /// The bool is the sole source of truth for the re-seed counter.
+    fn replace_incumbent_if_changed(
+        incumbent: &mut Build,
+        incumbent_f: &mut f32,
+        reseed: Build,
+        reseed_f: f32,
+    ) -> bool {
+        if builds_equal(incumbent, &reseed) {
+            return false;
+        }
+        *incumbent = reseed;
+        *incumbent_f = reseed_f;
+        true
+    }
+
+    /// M21c: one target-cell repair step. Selects an absent one-step frontier
+    /// target plus its nearest archive-visible-floor-compatible seed, then
+    /// re-seeds only after the chain's full constraint report passes. The
+    /// selected oriented axis shifts operator selection; hard floors remain
+    /// unchanged.
+    #[allow(clippy::too_many_arguments)]
+    fn diverse_repair(
+        &mut self,
+        ctl: &mut AlnsController,
+        incumbent: &mut Build,
+        incumbent_f: &mut f32,
+        shared: &std::sync::Mutex<crate::diverse::SharedArchive>,
+        evals: &mut u64,
+        deadline: Instant,
+    ) {
+        if Instant::now() >= deadline {
+            return;
+        }
+        let sink = self
+            .cfg
+            .diverse
+            .as_ref()
+            .expect("diverse repair requires a sink");
+        let (recent_window, bias_dims, bias_strength) =
+            (sink.recent_window, sink.bias_dims, sink.bias_strength);
+        let compatibility = match &self.cfg.objective {
+            Objective::Diverse(sc) => crate::diverse::RepairCompatibility {
+                min_survival: sc.survival_floor,
+                min_clear: sc.clear_floor,
+                max_buttons: sc.max_buttons,
+                max_apm: sc.max_apm,
+                max_farm: sc.max_farm,
+            },
+            _ => unreachable!("diverse repair requires a diverse objective"),
+        };
+        let selected = {
+            let s = shared.lock().unwrap();
+            let target = s.repair_target(crate::diverse::RepairTargetRequest {
+                recent_window,
+                bias_dims,
+                compatibility,
+            });
+            let entry = target.as_ref().and_then(|target| {
+                s.archive
+                    .entries()
+                    .iter()
+                    .find(|entry| entry.hash == target.seed_hash)
+                    .cloned()
+            });
+            target.zip(entry)
+        };
+        let Some((target, entry)) = selected else {
+            return;
+        };
+        // The archived build may predate the chain's own legalization;
+        // restore the search invariants before the re-seed evaluation.
+        let mut b = entry.build;
+        self.spend_remaining(&mut b);
+        self.legalize_skills(&mut b);
+        self.legalize_devotions(&mut b);
+        let out = self.eval(&b);
+        *evals += 1;
+        if self.constraint_report(&out).feasible
+            && Self::replace_incumbent_if_changed(incumbent, incumbent_f, b, self.fitness(&out))
+        {
+            ctl.record_reseed();
+        }
+        ctl.set_bias(target.direction, bias_strength);
     }
 
     /// The class index (into `Build::mastery`) of a skill's tree.
@@ -1391,7 +2876,8 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
-    /// Dispatch to the named repair operator.
+    /// Dispatch to the named repair operator. Returns the structured oracle
+    /// result when the joint attrs+gear oracle ran (`None` otherwise).
     fn apply_repair(
         &mut self,
         build: &mut Build,
@@ -1400,36 +2886,78 @@ impl<'a> SearchEngine<'a> {
         items: &ItemDb,
         evals: &mut u64,
         deadline: Instant,
-    ) {
+    ) -> Option<crate::oracle::OracleProposalResult> {
         match idx {
-            0 => self.repair_constraint_first(build, pools, evals, deadline),
-            1 => self.set_repair(build, pools, items, evals, deadline),
-            2 => self.repair_skills_exact(build, evals, deadline),
-            3 => self.repair_skills_greedy(build, evals, deadline),
-            4 => self.devotions_beam(build, evals, deadline),
-            5 => self.gear_beam(build, pools, evals, deadline),
-            6 => self.attributes_exact(build, evals, deadline),
-            7 => self.repair_energy(build, evals, deadline),
-            8 => self.repair_button_burden(build, evals, deadline),
-            _ => self.repair_attrs_gear_joint(build, pools, evals, deadline),
+            0 => {
+                self.repair_constraint_first(build, pools, evals, deadline);
+                None
+            }
+            1 => {
+                self.set_repair(build, pools, items, evals, deadline);
+                None
+            }
+            2 => {
+                self.repair_skills_exact(build, evals, deadline);
+                None
+            }
+            3 => {
+                self.repair_skills_greedy(build, evals, deadline);
+                None
+            }
+            4 => {
+                self.devotions_beam(build, evals, deadline);
+                None
+            }
+            5 => {
+                self.gear_beam(build, pools, evals, deadline);
+                None
+            }
+            6 => {
+                self.attributes_exact(build, evals, deadline);
+                None
+            }
+            7 => {
+                self.repair_energy(build, evals, deadline);
+                None
+            }
+            8 => {
+                self.repair_button_burden(build, evals, deadline);
+                None
+            }
+            9 => Some(self.repair_attrs_gear_joint(build, pools, evals, deadline)),
+            _ => {
+                self.repair_farmability(build, evals, deadline);
+                None
+            }
         }
     }
 
-    /// Remove one equipped slot's item, affixes, and addons.
-    fn clear_slot(build: &mut Build, slot: Slot) {
+    /// Remove one equipped slot's item, affixes, and addons. A slot whose
+    /// item matches a lock fragment is protected: a destroy has no
+    /// replacement item to check against the lock, so the clear is skipped
+    /// and `false` returned (the destroy counts only actual clears). The
+    /// lock's own mutation channel is the gear beam's fragment-filtered
+    /// pool, which replaces a locked item only with another item matching
+    /// the same fragments.
+    fn clear_slot(&self, build: &mut Build, slot: Slot) -> bool {
+        if self.slot_is_locked(build, slot) {
+            return false;
+        }
         build.gear.items.remove(&slot);
         build.gear.prefix.remove(&slot);
         build.gear.suffix.remove(&slot);
         build.gear.augment.remove(&slot);
         build.gear.component.remove(&slot);
+        true
     }
 
-    /// Random 2-4 gear slots (with their affixes and addons).
+    /// Random 2-4 gear slots (with their affixes and addons). Locked slots
+    /// are excluded from the draw.
     fn destroy_random_slots(&mut self, build: &mut Build) -> u32 {
         let mut slots: Vec<Slot> = SLOTS
             .iter()
             .copied()
-            .filter(|s| build.gear.items.contains_key(s))
+            .filter(|s| build.gear.items.contains_key(s) && !self.slot_is_locked(build, *s))
             .collect();
         if slots.is_empty() {
             return 0;
@@ -1439,10 +2967,13 @@ impl<'a> SearchEngine<'a> {
             let j = self.rng.gen_range(i..slots.len());
             slots.swap(i, j);
         }
+        let mut cleared = 0u32;
         for s in &slots[..n] {
-            Self::clear_slot(build, *s);
+            if self.clear_slot(build, *s) {
+                cleared += 1;
+            }
         }
-        n as u32
+        cleared
     }
 
     /// The equipped slots contributing least to the current resistance
@@ -1459,6 +2990,7 @@ impl<'a> SearchEngine<'a> {
             .gear
             .items
             .keys()
+            .filter(|s| !self.slot_is_locked(build, **s))
             .map(|s| {
                 let item = self
                     .ev
@@ -1486,14 +3018,19 @@ impl<'a> SearchEngine<'a> {
             .collect();
         scored.sort_by(|a, b| a.0.total_cmp(&b.0));
         let n = (2 + self.rng.gen_range(0..2)).min(scored.len());
+        let mut cleared = 0u32;
         for (_, s) in &scored[..n] {
-            Self::clear_slot(build, *s);
+            if self.clear_slot(build, *s) {
+                cleared += 1;
+            }
         }
-        n as u32
+        cleared
     }
 
     /// A complete set package: every equipped piece of one randomly chosen
     /// set. Falls back to `destroy_random_slots` when nothing is equipped.
+    /// Locked slots inside the package stay put (the lock wins over the
+    /// package).
     fn destroy_set_package(&mut self, build: &mut Build) -> u32 {
         let equipped_sets: Vec<&String> = self
             .ev
@@ -1511,8 +3048,8 @@ impl<'a> SearchEngine<'a> {
         for s in SLOTS.iter().copied() {
             if let Some(path) = build.gear.items.get(&s)
                 && members.contains(path)
+                && self.clear_slot(build, s)
             {
-                Self::clear_slot(build, s);
                 changed += 1;
             }
         }
@@ -1583,7 +3120,8 @@ impl<'a> SearchEngine<'a> {
     }
 
     /// Components and augments: either every addon-bearing slot or a random
-    /// 2-4 slot subset.
+    /// 2-4 slot subset. Addons are not part of the gear lock (the lock
+    /// constrains base-item names only), so locked slots are included.
     fn destroy_components_augments(&mut self, build: &mut Build) -> u32 {
         let mut slots: Vec<Slot> = SLOTS
             .iter()
@@ -1904,16 +3442,17 @@ impl<'a> SearchEngine<'a> {
     /// (the gear beam's prefiltered pool plus every requirement-bearing item
     /// the prefilter dropped) and applies the exact-rank winner. The oracle
     /// result is a candidate — the loop's exact evaluation and SA acceptance
-    /// decide; the oracle itself never ranks against the incumbent.
+    /// decide; the oracle itself never ranks against the incumbent. Returns
+    /// the structured proposal result the M21d telemetry consumes.
     fn repair_attrs_gear_joint(
         &mut self,
         build: &mut Build,
         pools: &Pools,
         evals: &mut u64,
         deadline: Instant,
-    ) {
+    ) -> crate::oracle::OracleProposalResult {
         if Instant::now() >= deadline {
-            return;
+            return crate::oracle::OracleProposalResult::not_triggered();
         }
         let prefiltered: Vec<Vec<u32>> = pools
             .items
@@ -1929,7 +3468,213 @@ impl<'a> SearchEngine<'a> {
             self.cfg.level,
             self.cfg.attribute_budget,
         );
-        oracle.repair(build, pools, &prefiltered, evals, deadline);
+        // M21g: the oracle proposes slot replacements without knowing the
+        // locks; snapshot the locked slots and restore any it touches (the
+        // attribute proposal stands — attributes cannot violate a gear lock).
+        let locked_snapshot: Vec<(Slot, String)> = SLOTS
+            .iter()
+            .filter(|s| self.slot_is_locked(build, **s))
+            .map(|s| (*s, build.gear.items[s].clone()))
+            .collect();
+        let result = oracle.propose(build, pools, &prefiltered, evals, deadline);
+        for (slot, path) in locked_snapshot {
+            if build.gear.items.get(&slot) != Some(&path) {
+                build.gear.items.insert(slot, path);
+                if gd_evaluator::build::dbg_enabled() {
+                    eprintln!("[search] oracle replaced locked slot {slot:?}; lock restored");
+                }
+            }
+        }
+        result
+    }
+
+    /// M21c: the farmability-biased affix repair (the review's repair list).
+    /// On the two equipped slots with the highest M11 farm burden (ascended
+    /// affixes first, then high-jitter affixes), re-pick the prefix/suffix
+    /// pair minimizing the farm cost among the pairs that do not regress the
+    /// slot's rank (the empty pair included — a slot can shed its affixes
+    /// entirely). The chain's own evaluation and acceptance decide whether
+    /// the candidate sticks.
+    fn repair_farmability(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        if Instant::now() >= deadline {
+            return;
+        }
+        let farm = |affix_path: &str, pool: &[gd_model::items::Item]| -> f32 {
+            let Some(affix) = pool.iter().find(|a| a.path == affix_path) else {
+                return 0.0;
+            };
+            if gd_model::items::affix_ascended_tier(self.ev.items, affix_path).is_some() {
+                1.0
+            } else {
+                0.25 + affix.jitter.abs() / 100.0
+            }
+        };
+        let mut scored: Vec<(f32, Slot)> = build
+            .gear
+            .items
+            .keys()
+            .filter_map(|s| {
+                let mut cost = 0.0f32;
+                if let Some(path) = build.gear.prefix.get(s) {
+                    cost += farm(path, &self.ev.items.prefixes);
+                }
+                if let Some(path) = build.gear.suffix.get(s) {
+                    cost += farm(path, &self.ev.items.suffixes);
+                }
+                (cost > 0.0).then_some((cost, *s))
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let n = 2.min(scored.len());
+        let eval_count = std::sync::atomic::AtomicU64::new(0);
+        for (_, s) in &scored[..n] {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let (prefix, suffix) = self.pick_affix_farm_best(*s, build, &eval_count, deadline);
+            match prefix {
+                Some(path) => build.gear.prefix.insert(*s, path),
+                None => build.gear.prefix.remove(s),
+            };
+            match suffix {
+                Some(path) => build.gear.suffix.insert(*s, path),
+                None => build.gear.suffix.remove(s),
+            };
+        }
+        *evals += eval_count.load(std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The farm-cost-minimizing prefix/suffix pair of one equipped slot:
+    /// among the pairs whose rank is at least the slot's current pair's rank
+    /// (feasibility-lexicographic, so a pair that closes deficits always
+    /// qualifies), the one with the lowest farm cost; ties go to the better
+    /// rank. Falls back to the current affixes when nothing qualifies.
+    fn pick_affix_farm_best(
+        &self,
+        slot: Slot,
+        build: &Build,
+        evals: &std::sync::atomic::AtomicU64,
+        deadline: Instant,
+    ) -> (Option<String>, Option<String>) {
+        let Some(equipped) = build
+            .gear
+            .items
+            .get(&slot)
+            .and_then(|path| self.ev.items.by_path.get(path))
+            .and_then(|&id| self.ev.items.items.get(id as usize))
+        else {
+            return (None, None);
+        };
+        let families = items::affix_families_for_item(equipped);
+        if families.is_empty() {
+            return (None, None);
+        }
+        if !matches!(
+            equipped.classification,
+            items::Classification::Common
+                | items::Classification::Magical
+                | items::Classification::Rare
+        ) {
+            return (None, None);
+        }
+        let mut prefix_pool: Vec<u32> = Vec::new();
+        let mut suffix_pool: Vec<u32> = Vec::new();
+        for family in &families {
+            prefix_pool.extend(self.affix_prefix_pools[family.index()].iter().copied());
+            suffix_pool.extend(self.affix_suffix_pools[family.index()].iter().copied());
+        }
+        prefix_pool.sort_unstable();
+        prefix_pool.dedup();
+        suffix_pool.sort_unstable();
+        suffix_pool.dedup();
+        prefix_pool.retain(|&id| self.ev.items.prefixes[id as usize].reqs[0] <= self.cfg.level);
+        suffix_pool.retain(|&id| self.ev.items.suffixes[id as usize].reqs[0] <= self.cfg.level);
+        let k = (self.cfg.beam_width * 4).max(64);
+        let prefix_pool = top_affixes(self, &self.ev.items.prefixes, prefix_pool, k);
+        let suffix_pool = top_affixes(self, &self.ev.items.suffixes, suffix_pool, k);
+        let mut cand = build.clone();
+        let current_prefix = build.gear.prefix.get(&slot).cloned();
+        let current_suffix = build.gear.suffix.get(&slot).cloned();
+        cand.gear.prefix.remove(&slot);
+        cand.gear.suffix.remove(&slot);
+        // The slot's current pair's rank (the bar the farm re-pick must not
+        // regress).
+        let current_rank = {
+            if let Some(p) = &current_prefix {
+                cand.gear.prefix.insert(slot, p.clone());
+            }
+            if let Some(s) = &current_suffix {
+                cand.gear.suffix.insert(slot, s.clone());
+            }
+            evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let r = self.rank(&self.eval(&cand));
+            cand.gear.prefix.remove(&slot);
+            cand.gear.suffix.remove(&slot);
+            r
+        };
+        let farm_cost = |is_prefix: bool, id: u32| -> f32 {
+            let path = if is_prefix {
+                &self.ev.items.prefixes[id as usize].path
+            } else {
+                &self.ev.items.suffixes[id as usize].path
+            };
+            if items::affix_ascended_tier(self.ev.items, path).is_some() {
+                1.0
+            } else {
+                let affix = if is_prefix {
+                    &self.ev.items.prefixes[id as usize]
+                } else {
+                    &self.ev.items.suffixes[id as usize]
+                };
+                0.25 + affix.jitter.abs() / 100.0
+            }
+        };
+        let mut best: Option<(f32, RankKey, Option<u32>, Option<u32>)> = None;
+        for (prefix, suffix) in affix_pairs(&prefix_pool, &suffix_pool) {
+            if Instant::now() >= deadline {
+                break;
+            }
+            if let Some(id) = prefix {
+                cand.gear
+                    .prefix
+                    .insert(slot, self.ev.items.prefixes[id as usize].path.clone());
+            }
+            if let Some(id) = suffix {
+                cand.gear
+                    .suffix
+                    .insert(slot, self.ev.items.suffixes[id as usize].path.clone());
+            }
+            evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let rank = self.rank(&self.eval(&cand));
+            let cost = prefix.map_or(0.0, |id| farm_cost(true, id))
+                + suffix.map_or(0.0, |id| farm_cost(false, id));
+            if rank >= current_rank
+                && best.is_none_or(|(bc, br, _, _)| cost < bc || (cost == bc && rank > br))
+            {
+                best = Some((cost, rank, prefix, suffix));
+            }
+            cand.gear.prefix.remove(&slot);
+            cand.gear.suffix.remove(&slot);
+        }
+        match best {
+            Some((_, _, prefix, suffix)) => (
+                prefix.and_then(|id| {
+                    self.ev
+                        .items
+                        .prefixes
+                        .get(id as usize)
+                        .map(|a| a.path.clone())
+                }),
+                suffix.and_then(|id| {
+                    self.ev
+                        .items
+                        .suffixes
+                        .get(id as usize)
+                        .map(|a| a.path.clone())
+                }),
+            ),
+            None => (current_prefix, current_suffix),
+        }
     }
 
     /// M14: whether a requirements trap holds: some candidate-pool item
@@ -2179,19 +3924,42 @@ impl<'a> SearchEngine<'a> {
         // after the beam completes.
         let mut retained: Vec<(Slot, HashMap<u32, RankKey>)> = Vec::new();
         let cfg = self.char_config(build);
-        // Base dense stats without any gear.
+        // M22: lock-bound slots are re-decided each pass instead of frozen.
+        // Their pools are restricted to items matching the same lock
+        // fragments, so a pinned tier can climb to a better tier without
+        // ever dropping the lock (the tier audit's 65→94 transition).
+        // Snapshot the fragments before the slots are cleared.
+        let lock_fragments: HashMap<Slot, Vec<String>> = SLOTS
+            .iter()
+            .copied()
+            .filter_map(|s| {
+                let frags = self.lock_fragments_for(build.gear.items.get(&s)?);
+                (!frags.is_empty()).then_some((s, frags))
+            })
+            .collect();
+        for slot in SLOTS {
+            // M22 optimize mode: an exact-gear slot is never re-decided (its
+            // item survives; the addon layer stays re-decidable below).
+            if self.slot_gear_fixed(build, *slot) {
+                continue;
+            }
+            build.gear.items.remove(slot);
+            build.gear.augment.remove(slot);
+            build.gear.component.remove(slot);
+            build.gear.prefix.remove(slot);
+            build.gear.suffix.remove(slot);
+        }
+        if !self.slot_gear_fixed(build, Slot::Relic) {
+            build.gear.relic_bonus = None;
+        }
+        // Base dense stats without any re-decidable gear: every slot is
+        // re-decided by the beam below (lock-bound slots from their
+        // fragment-filtered pools; optimize-mode exact-gear slots are
+        // skipped above and fold in below like kept candidates).
         let mut base0 = vec![0.0; self.ev.vocab.len()];
         charsheet::fold_character(&mut base0, self.ev.vocab, &cfg);
         let skill_fold = self.ev.fold_skills_scoped(&mut base0, build);
         self.ev.fold_devotions(&mut base0, build);
-        // Clear gear and fold nothing. Affixes are cleared too: they are
-        // re-picked per pass from the final item loadout (see pick_affixes).
-        build.gear.items.clear();
-        build.gear.augment.clear();
-        build.gear.component.clear();
-        build.gear.prefix.clear();
-        build.gear.suffix.clear();
-        build.gear.relic_bonus = None;
 
         // item path -> the set(s) it belongs to, in deterministic order, so a
         // beam state can update its set piece counts when a slot is filled.
@@ -2210,7 +3978,9 @@ impl<'a> SearchEngine<'a> {
         // Beam of (build, base WITHOUT set bonuses, set piece counts, folded
         // skill bonuses, external skill damage-%). Set tiers are folded per
         // candidate from the exact counts (see fold_set_tiers), so the stored
-        // base never accumulates set bonuses across slots.
+        // base never accumulates set bonuses across slots. All slots start
+        // empty: lock-bound slots are refilled from their fragment-filtered
+        // pools below.
         let mut beam: Vec<BeamState> = vec![(
             build.clone(),
             base0,
@@ -2223,14 +3993,32 @@ impl<'a> SearchEngine<'a> {
             if Instant::now() >= deadline {
                 break;
             }
-            let pool = &pools.items[slot_idx];
-            if pool.is_empty() {
+            let raw_pool = &pools.items[slot_idx];
+            // M22 optimize mode: an exact-gear slot is never re-scanned (its
+            // item survives in every beam state).
+            if self.slot_gear_fixed(build, *slot) {
                 continue;
             }
-            // Eager pre-filter: keep the top-K cheap-scored items plus
-            // set/conversion/+skill exempts. Cuts pool size before the
-            // expensive exact evaluations.
-            let pool = slot_candidates(self, self.ev.items, pool);
+            if raw_pool.is_empty() {
+                continue;
+            }
+            // M22: a lock-bound slot scans only the items matching the same
+            // lock fragments (every tier of the match), so the beam can climb
+            // a pinned tier. The fragment pool is small; skip the pre-filter.
+            let pool: Vec<u32> = match lock_fragments.get(slot) {
+                Some(frags) => raw_pool
+                    .iter()
+                    .copied()
+                    .filter(|&id| {
+                        let name = self.ev.items.items[id as usize].name.to_ascii_lowercase();
+                        frags.iter().all(|f| name.contains(f))
+                    })
+                    .collect(),
+                // Eager pre-filter: keep the top-K cheap-scored items plus
+                // set/conversion/+skill exempts. Cuts pool size before the
+                // expensive exact evaluations.
+                None => slot_candidates(self, self.ev.items, raw_pool),
+            };
             if gd_evaluator::build::dbg_enabled() {
                 let exempts = pool
                     .iter()
@@ -2245,10 +4033,15 @@ impl<'a> SearchEngine<'a> {
                     })
                     .count();
                 eprintln!(
-                    "[search] slot {slot:?}: raw {} prefiltered {} ({} exempt)",
-                    pools.items[slot_idx].len(),
+                    "[search] slot {slot:?}: raw {} prefiltered {} ({} exempt){}",
+                    raw_pool.len(),
                     pool.len(),
-                    exempts
+                    exempts,
+                    if lock_fragments.contains_key(slot) {
+                        " lock-fragment pool"
+                    } else {
+                        ""
+                    }
                 );
             }
             let mut next: Vec<BeamState> = Vec::new();
@@ -2282,7 +4075,10 @@ impl<'a> SearchEngine<'a> {
                     // A legal two-handed loadout has no offhand. Keep that
                     // state as an explicit candidate instead of dropping the
                     // entire beam prefix when every offhand item is illegal.
-                    if *slot == Slot::OffHand {
+                    // A lock-bound offhand offers no empty state: leaving it
+                    // empty violates the lock, and its fragment pool always
+                    // contains the incumbent.
+                    if *slot == Slot::OffHand && !lock_fragments.contains_key(slot) {
                         eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         base_work.copy_from_slice(base);
                         scratch.copy_from_slice(&base_work);
@@ -2294,7 +4090,7 @@ impl<'a> SearchEngine<'a> {
                             ext,
                             &mut eval_scratch,
                         );
-                        let out = self.bundle_results(results, None);
+                        let out = self.bundle_results(results, None, &b.gear.items);
                         scored.push((self.rank(&out), u32::MAX, counts.clone(), folded.clone()));
                     }
                     for (item_idx, &item_id) in pool.iter().enumerate() {
@@ -2324,7 +4120,7 @@ impl<'a> SearchEngine<'a> {
                         // loop performs no per-item allocations; kept
                         // candidates clone the scratch when pushed.
                         base_work.copy_from_slice(base);
-                        ev.fold_slot_stats(&mut base_work, &item.stats, *slot, item.jitter);
+                        ev.fold_slot_stats(&mut base_work, &item.stats, *slot, item.jitter, None);
                         // Update the equipped piece counts for the set(s) this
                         // item belongs to (`item_sets` is built from the db's
                         // set records, so every listed set path is valid).
@@ -2380,7 +4176,7 @@ impl<'a> SearchEngine<'a> {
                             ext,
                             &mut eval_scratch,
                         );
-                        let out = self.bundle_results(results, None);
+                        let out = self.bundle_results(results, None, &cand.gear.items);
                         scored.push((self.rank(&out), item_id, counts_c, folded_c));
                         cand.gear.items.remove(slot);
                     }
@@ -2413,7 +4209,7 @@ impl<'a> SearchEngine<'a> {
                             let mut cand = b.clone();
                             cand.gear.items.insert(*slot, item.path.clone());
                             let mut base_c = base.clone();
-                            ev.fold_slot_stats(&mut base_c, &item.stats, *slot, item.jitter);
+                            ev.fold_slot_stats(&mut base_c, &item.stats, *slot, item.jitter, None);
                             (cand, base_c, counts_c, folded_c, ext.clone())
                         })
                         .collect();
@@ -2462,7 +4258,7 @@ impl<'a> SearchEngine<'a> {
                         &st.4,
                         &mut trim_scratch,
                     );
-                    let rank = self.rank(&self.bundle_results(results, None));
+                    let rank = self.rank(&self.bundle_results(results, None, &st.0.gear.items));
                     (rank, st)
                 })
                 .collect();
@@ -2480,6 +4276,12 @@ impl<'a> SearchEngine<'a> {
         if let Some((b, _, _, _, _)) = beam.first() {
             *build = b.clone();
         }
+        // M22: a deadline-cut scan can end with a lock-bound slot still
+        // empty (its scan never ran). Re-equip the locks so a cut pass
+        // cannot leak them; the next pass's fragment snapshot then keeps
+        // the slot lock-bound.
+        let items = self.ev.items;
+        self.force_equip_locks(build, items);
         // Milestone B: commit the retained runner-ups with each slot's
         // chosen item resolved against the pass-final build (the item the
         // beam ended with; `None` when the slot is empty or a later repair
@@ -2676,6 +4478,9 @@ impl<'a> SearchEngine<'a> {
                 if Instant::now() >= deadline {
                     return None;
                 }
+                if self.slot_gear_fixed(build, *slot) {
+                    return None;
+                }
                 let (prefix, suffix) = self.pick_affix_best(*slot, build, &eval_count, deadline);
                 Some((*slot, prefix, suffix))
             })
@@ -2758,6 +4563,7 @@ impl<'a> SearchEngine<'a> {
                 equipped,
             )
         });
+
         suffix_pool.retain(|&id| {
             items::ascended_affix_allowed_on(
                 self.ev.items,
@@ -2765,6 +4571,7 @@ impl<'a> SearchEngine<'a> {
                 equipped,
             )
         });
+
         let k = (self.cfg.beam_width * 4).max(64);
         let prefix_pool = top_affixes(self, &self.ev.items.prefixes, prefix_pool, k);
         let suffix_pool = top_affixes(self, &self.ev.items.suffixes, suffix_pool, k);
@@ -2900,6 +4707,24 @@ impl<'a> SearchEngine<'a> {
         *build = result;
     }
 
+    /// The exact attribute allocator with the run's configured budget (the
+    /// refinement M21d's leftover-placement measurement compares the
+    /// oracle's frontier sample against; identical construction to
+    /// `attributes_exact`).
+    fn attribute_allocator(&self) -> AttributeAllocator<'_> {
+        let mut allocator = AttributeAllocator::new(
+            &self.ev,
+            &self.cfg.constraints,
+            self.cfg.objective.clone(),
+            self.cfg.baseline,
+            self.target(),
+            self.cfg.main_skill.as_deref(),
+            self.cfg.level,
+        );
+        allocator.budget = self.cfg.attribute_budget;
+        allocator
+    }
+
     /// Exact attribute allocation (M8): exhaustive enumeration of every
     /// legal distribution of the attribute budget, each evaluated exactly
     /// with gear requirements enforced (see
@@ -2909,20 +4734,7 @@ impl<'a> SearchEngine<'a> {
         if Instant::now() >= deadline {
             return;
         }
-        let allocator = AttributeAllocator::new(
-            &self.ev,
-            &self.cfg.constraints,
-            self.cfg.objective.clone(),
-            self.cfg.baseline,
-            self.target(),
-            self.cfg.main_skill.as_deref(),
-            self.cfg.level,
-        );
-        let allocator = AttributeAllocator {
-            budget: self.cfg.attribute_budget,
-            ..allocator
-        };
-        *build = allocator.allocate(build, evals);
+        *build = self.attribute_allocator().allocate(build, evals);
     }
 
     /// Devotion layout search: the growing beam (add-only) followed by an
@@ -3359,6 +5171,17 @@ impl<'a> SearchEngine<'a> {
                 if members.contains(member) {
                     continue;
                 }
+                // M22: under an item-pool restriction only owned set members
+                // may be equipped (owned pieces still count toward the set
+                // tiers through the normal fold).
+                if self
+                    .cfg
+                    .item_pool
+                    .as_ref()
+                    .is_some_and(|pool| !pool.contains(member))
+                {
+                    continue;
+                }
                 // Which slot does this member fit?
                 let Some(mut slot) = items
                     .by_path
@@ -3379,6 +5202,19 @@ impl<'a> SearchEngine<'a> {
                     } else {
                         Slot::Ring2
                     };
+                }
+                // M21g: never overwrite a locked slot; rings may fall back to
+                // the other ring.
+                if self.slot_is_locked(&cand, slot) {
+                    let alternate = match slot {
+                        Slot::Ring1 => Some(Slot::Ring2),
+                        Slot::Ring2 => Some(Slot::Ring1),
+                        _ => None,
+                    };
+                    match alternate {
+                        Some(alt) if !self.slot_is_locked(&cand, alt) => slot = alt,
+                        _ => continue,
+                    }
                 }
                 cand.gear.items.insert(slot, member.clone());
                 changed = true;
@@ -3619,19 +5455,70 @@ pub(crate) fn slot_candidates(engine: &SearchEngine, items: &ItemDb, pool: &[u32
     scored.into_iter().map(|(_, id)| id).chain(exempt).collect()
 }
 
+/// M21g fail-closed lock validation: resolve every lock fragment against
+/// the gear pool. A fragment matching zero base items is an error (the
+/// search could never satisfy the lock). Under an M22 item-pool restriction
+/// the match set is the pool's intersection with the owned base records; a
+/// lock whose matches all lie outside the stash fails closed here. The
+/// per-lock match lists back the search header's lock lines.
+pub fn validate_locks(
+    locked: &[LockSpec],
+    items: &ItemDb,
+    item_pool: Option<&std::collections::HashSet<String>>,
+) -> Result<Vec<LockMatch>, String> {
+    let mut out = Vec::new();
+    for lock in locked {
+        let lower = lock.fragment.to_ascii_lowercase();
+        let mut matched: Vec<(String, u8, Slot)> = items
+            .items
+            .iter()
+            .filter(|i| item_pool.is_none_or(|p| p.contains(&i.path)))
+            .filter(|i| i.name.to_ascii_lowercase().contains(&lower))
+            .map(|i| (i.name.clone(), i.level, i.slot))
+            .collect();
+        matched.sort();
+        if matched.is_empty() {
+            let pool_note = if item_pool.is_some() {
+                " (all matching base items lie outside the --item-pool restriction)"
+            } else {
+                ""
+            };
+            return Err(format!(
+                "lock fragment {:?} matches no base items in the gear pool ({} items){}; \
+                 refusing to run a search whose lock can never be satisfied",
+                lock.fragment,
+                items.items.len(),
+                pool_note
+            ));
+        }
+        out.push(LockMatch {
+            fragment: lock.fragment.clone(),
+            count: lock.count,
+            matched,
+        });
+    }
+    Ok(out)
+}
+
 /// Build the per-slot candidate pools from the item db.
 ///
 /// `augments`/`components` hold indices into the db's own `augments` and
 /// `components` collections (separate from `items`), filtered by each
-/// slot's applicability flags.
-fn build_pools(items: &ItemDb) -> Pools {
+/// slot's applicability flags. The M22 loot-pool restriction (`item_pool`)
+/// filters only the base-gear pools to the owned base records; components
+/// and augments are craftable and stay unrestricted.
+fn build_pools(items: &ItemDb, item_pool: Option<&std::collections::HashSet<String>>) -> Pools {
     let mut pools = Pools {
         items: std::array::from_fn(|_| Vec::new()),
         augments: std::array::from_fn(|_| Vec::new()),
         components: std::array::from_fn(|_| Vec::new()),
     };
     for (slot_idx, slot) in SLOTS.iter().enumerate() {
-        pools.items[slot_idx] = items.by_slot[slot_idx].clone();
+        pools.items[slot_idx] = items.by_slot[slot_idx]
+            .iter()
+            .copied()
+            .filter(|&id| item_pool.is_none_or(|p| p.contains(&items.items[id as usize].path)))
+            .collect();
         for (id, aug) in items.augments.iter().enumerate() {
             if aug
                 .augment_slots
@@ -3907,6 +5794,9 @@ mod tests {
             armor: 0.0,
             block: 0.0,
             block_chance: 0.0,
+            block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
             two_hand,
         }
     }
@@ -3934,6 +5824,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -3946,6 +5837,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 
@@ -3969,6 +5861,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -3981,6 +5874,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 
@@ -4005,6 +5899,7 @@ mod tests {
             refs: gd_evaluator::build::StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -4049,12 +5944,15 @@ mod tests {
 
     fn result_with(dps: f32, resists: [f32; N_TYPES]) -> BuildResult {
         BuildResult {
+            sheet_dps: 0.0,
             sheet: gd_model::charsheet::Sheet {
                 resists,
                 max_resists: [80.0; N_TYPES],
                 ..Default::default()
             },
             dps,
+            charges: 0.0,
+            sheet_per_hit: 0.0,
             rate: 1.0,
             dmg_breakdown: [0.0; N_TYPES],
             dot_breakdown: [0.0; N_TYPES],
@@ -4077,6 +5975,7 @@ mod tests {
             metrics: gd_model::skills::ButtonMetrics::default(),
             clear: Default::default(),
             rotation: None,
+            leech: Default::default(),
         }
     }
 
@@ -4087,7 +5986,9 @@ mod tests {
             result,
             ensemble: None,
             survival: None,
+            farm: None,
             hash: None,
+            lock_violations: Vec::new(),
         }
     }
 
@@ -4142,7 +6043,7 @@ mod tests {
         db.by_slot[slot_index(Slot::Ring2)].push(0);
         db.by_slot[slot_index(Slot::Head)].push(1);
 
-        let pools = build_pools(&db);
+        let pools = build_pools(&db, None);
         assert_eq!(pools.items[slot_index(Slot::Ring1)], vec![0]);
         assert_eq!(pools.items[slot_index(Slot::Ring2)], vec![0]);
         assert_eq!(pools.items[slot_index(Slot::Head)], vec![1]);
@@ -4160,7 +6061,7 @@ mod tests {
         ];
         db.components = vec![addon("comp-shield", vec![("shield", true)])];
 
-        let pools = build_pools(&db);
+        let pools = build_pools(&db, None);
         assert_eq!(pools.augments[slot_index(Slot::Head)], vec![0]);
         assert_eq!(pools.augments[slot_index(Slot::Ring1)], vec![1]);
         assert_eq!(pools.augments[slot_index(Slot::Ring2)], vec![1]);
@@ -4169,6 +6070,204 @@ mod tests {
         assert!(pools.components[slot_index(Slot::Head)].is_empty());
         // Augments and components live in separate pools/collections.
         assert!(pools.components[slot_index(Slot::Ring1)].is_empty());
+    }
+
+    #[test]
+    fn item_pool_restricts_slot_candidates_to_owned_base_records() {
+        let mut db = empty_db();
+        db.items = vec![
+            gear_item("owned-head", Slot::Head, false),
+            gear_item("unowned-head", Slot::Head, false),
+            gear_item("owned-ring", Slot::Ring1, false),
+            gear_item("unowned-ring", Slot::Ring1, false),
+        ];
+        for (i, it) in db.items.iter_mut().enumerate() {
+            it.id = i as u32;
+        }
+        for (i, it) in db.items.iter().enumerate() {
+            db.by_path.insert(it.path.clone(), i as u32);
+            for &s in fill_slots(it.slot) {
+                db.by_slot[slot_index(s)].push(i as u32);
+            }
+        }
+        let pool: std::collections::HashSet<String> =
+            ["owned-head".to_string(), "owned-ring".to_string()]
+                .into_iter()
+                .collect();
+        let pools = build_pools(&db, Some(&pool));
+        let paths = |ids: &[u32]| -> Vec<&str> {
+            ids.iter()
+                .map(|&id| db.items[id as usize].path.as_str())
+                .collect()
+        };
+        assert_eq!(
+            paths(&pools.items[slot_index(Slot::Head)]),
+            vec!["owned-head"]
+        );
+        assert_eq!(
+            paths(&pools.items[slot_index(Slot::Ring1)]),
+            vec!["owned-ring"]
+        );
+        // Rings fill both ring slots from the same filtered pool.
+        assert_eq!(
+            paths(&pools.items[slot_index(Slot::Ring2)]),
+            vec!["owned-ring"]
+        );
+        assert!(pools.items[slot_index(Slot::MainHand)].is_empty());
+        // Without the restriction every item returns.
+        let open = build_pools(&db, None);
+        assert_eq!(
+            open.items[slot_index(Slot::Head)].len(),
+            2,
+            "unrestricted pools keep both head items"
+        );
+    }
+
+    #[test]
+    fn item_pool_leaves_components_and_augments_unrestricted() {
+        let mut db = empty_db();
+        db.augments = vec![addon("aug-head", vec![("head", true)])];
+        db.components = vec![addon("comp-ring", vec![("ring", true)])];
+        let pool: std::collections::HashSet<String> = ["records/items/not-this.dbr".to_string()]
+            .into_iter()
+            .collect();
+        let restricted = build_pools(&db, Some(&pool));
+        let open = build_pools(&db, None);
+        assert_eq!(
+            restricted.augments[slot_index(Slot::Head)],
+            open.augments[slot_index(Slot::Head)],
+            "craftable augments are not restricted by the loot pool"
+        );
+        assert_eq!(
+            restricted.components[slot_index(Slot::Ring1)],
+            open.components[slot_index(Slot::Ring1)],
+            "craftable components are not restricted by the loot pool"
+        );
+    }
+
+    #[test]
+    fn item_pool_preserves_prefilter_exemptions_for_owned_items() {
+        let mut vocab = StatVocab::new();
+        let mut conv = gear_item("conv-head", Slot::Head, false);
+        conv.conversions = vec![(1, 2, 1.0)];
+        let mut skill = gear_item("skill-head", Slot::Head, false);
+        skill.skill_bonuses = vec![("main".to_string(), 1)];
+        let mut set_piece = gear_item("set-head", Slot::Head, false);
+        set_piece.set = Some("set-a".to_string());
+        let mut db = empty_db();
+        db.items = vec![conv, skill, set_piece];
+        for i in 3..103 {
+            db.items
+                .push(gear_item(&format!("plain-head-{i}"), Slot::Head, false));
+        }
+        for (i, it) in db.items.iter_mut().enumerate() {
+            it.id = i as u32;
+        }
+        for (i, it) in db.items.iter().enumerate() {
+            db.by_path.insert(it.path.clone(), i as u32);
+            for &s in fill_slots(it.slot) {
+                db.by_slot[slot_index(s)].push(i as u32);
+            }
+        }
+        let stat = vocab.intern("offensivePhysicalMin");
+        db.sets.insert(
+            "set-a".to_string(),
+            SetRecord {
+                path: "set-a".to_string(),
+                name: "Set A".to_string(),
+                members: vec!["set-head".to_string()],
+                stats: vec![vec![], vec![(stat, 1.0)]],
+                conversions: vec![],
+                skill_bonuses: vec![],
+                mastery_bonuses: vec![],
+                skill_modifiers: vec![],
+                granted_skills: vec![],
+                dual_wield_melee: vec![],
+                dual_wield_ranged: vec![],
+            },
+        );
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![Skill {
+                path: "main".to_string(),
+                ..empty_skill()
+            }],
+        }];
+        let cfg = SearchConfig {
+            main_skill: Some("main".to_string()),
+            beam_width: 1,
+            item_pool: Some(
+                db.items
+                    .iter()
+                    .map(|it| it.path.clone())
+                    .collect::<std::collections::HashSet<_>>(),
+            ),
+            ..Default::default()
+        };
+        let engine = SearchEngine::new(evaluator(&trees, &vocab, &db.sets, &db), cfg);
+        let pool = build_pools(&db, engine.cfg.item_pool.as_ref());
+        let kept = slot_candidates(&engine, &db, &pool.items[slot_index(Slot::Head)]);
+        // k = max(8, 64): 64 scored plain items survive truncation, and the
+        // three exempt classes (conversion, main-skill +skill, set member)
+        // all survive among the owned items.
+        assert_eq!(kept.len(), 67);
+        let kept_paths: std::collections::HashSet<&str> = kept
+            .iter()
+            .map(|&id| db.items[id as usize].path.as_str())
+            .collect();
+        assert!(kept_paths.contains("conv-head"));
+        assert!(kept_paths.contains("skill-head"));
+        assert!(kept_paths.contains("set-head"));
+        for p in kept_paths {
+            assert!(
+                engine.cfg.item_pool.as_ref().unwrap().contains(p),
+                "kept candidate {p} is outside the item pool"
+            );
+        }
+    }
+
+    #[test]
+    fn item_pool_lock_validation_fails_closed_outside_the_pool() {
+        let mut db = empty_db();
+        db.items = vec![
+            gear_item("wanted-head", Slot::Head, false),
+            gear_item("owned-ring", Slot::Ring1, false),
+        ];
+        for (i, it) in db.items.iter_mut().enumerate() {
+            it.id = i as u32;
+            it.name = it.path.clone();
+        }
+        for (i, it) in db.items.iter().enumerate() {
+            db.by_path.insert(it.path.clone(), i as u32);
+            for &s in fill_slots(it.slot) {
+                db.by_slot[slot_index(s)].push(i as u32);
+            }
+        }
+        let locks = [LockSpec {
+            fragment: "wanted".to_string(),
+            count: 1,
+        }];
+        // No pool: the lock resolves against the full database.
+        assert_eq!(validate_locks(&locks, &db, None).unwrap().len(), 1);
+        // Pool without the matching item: fail closed with a clear error.
+        let pool: std::collections::HashSet<String> =
+            ["owned-ring".to_string()].into_iter().collect();
+        let err = validate_locks(&locks, &db, Some(&pool)).unwrap_err();
+        assert!(
+            err.contains("outside the --item-pool restriction"),
+            "unexpected error: {err}"
+        );
+        // Pool containing the matching item: the lock resolves to it only.
+        let pool: std::collections::HashSet<String> =
+            ["wanted-head".to_string()].into_iter().collect();
+        let matched = validate_locks(&locks, &db, Some(&pool)).unwrap();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(
+            matched[0].matched,
+            vec![("wanted-head".to_string(), 0, Slot::Head)]
+        );
     }
 
     #[test]
@@ -4227,6 +6326,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -4239,6 +6339,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         };
         let trees = [
             ClassTree {
@@ -4448,6 +6549,72 @@ mod tests {
         };
         assert!(builds_equal(&a, &b));
         assert!(!builds_equal(&a, &c));
+    }
+
+    #[test]
+    fn accepted_candidate_precedes_reseed_and_reseed_hash_survives_iteration() {
+        let original = Build {
+            classes: [1, 2],
+            mastery: [10, 10],
+            ..Default::default()
+        };
+        let accepted = Build {
+            classes: [1, 2],
+            mastery: [20, 20],
+            ..Default::default()
+        };
+        let semantically_same_reseed = accepted.clone();
+        let reseed = Build {
+            classes: [1, 2],
+            mastery: [30, 30],
+            ..Default::default()
+        };
+        let accepted_hash = gd_evaluator::hashes::full_hash(&accepted);
+        let reseed_hash = gd_evaluator::hashes::full_hash(&reseed);
+        assert_ne!(accepted_hash, reseed_hash);
+        assert_eq!(
+            accepted_hash,
+            gd_evaluator::hashes::full_hash(&semantically_same_reseed)
+        );
+
+        let mut incumbent = original.clone();
+        let mut incumbent_f = 1.0;
+        let mut best = original;
+        let mut best_f = 1.0;
+        let mut ctl = AlnsController::new(42, 1.0, &["destroy"], &["repair"], false);
+        SearchEngine::<'static>::complete_alns_iteration(
+            true,
+            accepted,
+            3.0,
+            &mut incumbent,
+            &mut incumbent_f,
+            &mut best,
+            &mut best_f,
+            |incumbent, incumbent_f| {
+                if SearchEngine::<'static>::replace_incumbent_if_changed(
+                    incumbent,
+                    incumbent_f,
+                    semantically_same_reseed,
+                    3.0,
+                ) {
+                    ctl.record_reseed();
+                }
+                if SearchEngine::<'static>::replace_incumbent_if_changed(
+                    incumbent,
+                    incumbent_f,
+                    reseed,
+                    2.0,
+                ) {
+                    ctl.record_reseed();
+                }
+            },
+        );
+
+        assert_eq!(ctl.stats().reseeds, 1);
+        assert_eq!(gd_evaluator::hashes::full_hash(&incumbent), reseed_hash);
+        assert_eq!(gd_evaluator::hashes::full_hash(&best), accepted_hash);
+        assert_eq!(incumbent_f, 2.0);
+        assert_eq!(best_f, 3.0);
     }
 
     #[test]
@@ -4752,6 +6919,7 @@ mod tests {
             refs: gd_evaluator::build::StatRefs::default(),
             sheet_refs: charsheet::SheetRefs::default(),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -4984,6 +7152,9 @@ mod tests {
         BuildResult {
             sheet,
             dps,
+            sheet_dps: 0.0,
+            charges: 0.0,
+            sheet_per_hit: 0.0,
             rate: 0.0,
             dmg_breakdown: [0.0; N_TYPES],
             dot_breakdown: [0.0; N_TYPES],
@@ -5006,6 +7177,7 @@ mod tests {
             metrics: gd_model::skills::ButtonMetrics::default(),
             clear: Default::default(),
             rotation: None,
+            leech: Default::default(),
         }
     }
 
@@ -5060,6 +7232,7 @@ mod tests {
             "characterManaLimitReserve",
             "offensiveLifeLeechMin",
             "offensiveLifeLeechMax",
+            "offensiveLifeLeechChance",
             "damageAbsorption",
             "damageAbsorptionPercent",
             "characterDodgePercent",
@@ -5078,11 +7251,13 @@ mod tests {
             vocab.intern(&format!("offensive{tn}Min"));
             vocab.intern(&format!("offensive{tn}Max"));
         }
+        let mut main = main_skill(&mut vocab);
+        main.level_stats[0].push((vocab.get("offensiveLifeLeechMin").unwrap(), 25.0));
         let tree = ClassTree {
             id: 0,
             name: "Test".to_string(),
             mastery: empty_skill(),
-            skills: vec![main_skill(&mut vocab)],
+            skills: vec![main],
         };
         let trees = [tree];
         let (items, sets, _) = deadline_fixture_setup();
@@ -5147,6 +7322,58 @@ mod tests {
             "survival prefers the tank: {tanky_score:.2} vs {glass_score:.2}"
         );
         assert!(engine.rank(&tanky_out) > engine.rank(&glass_out));
+
+        // The allocator's static fast rank and whole-build survival path
+        // consume the same per-target evaluator leech report. This build has
+        // 25% skill-local ADCTH, so the equality is non-vacuous.
+        let char_cfg = engine.char_config(&tanky);
+        let survival_cfg = match &engine.cfg.objective {
+            Objective::Survival(cfg) => cfg,
+            _ => unreachable!(),
+        };
+        let targets: Vec<TargetProfile> = survival_cfg
+            .scenarios
+            .iter()
+            .filter_map(|spec| gd_survival::Scenario::preset(spec.name))
+            .map(|scenario| scenario.outgoing)
+            .collect();
+        let results = engine
+            .ev
+            .evaluate_targets(&tanky, Some("main"), &targets, &char_cfg);
+        assert!(
+            results
+                .iter()
+                .any(|result| result.leech.health_per_second > 0.0)
+        );
+        let (base, _) = gd_evaluator::build::fold_build_base(&engine.ev, &tanky, &char_cfg);
+        let fast = crate::allocator::survival_scores_from_results(
+            survival_cfg,
+            results,
+            &base,
+            &tanky,
+            &engine.ev,
+        );
+        let full = gd_survival::evaluate_survival(
+            &engine.ev,
+            &tanky,
+            Some("main"),
+            &char_cfg,
+            survival_cfg,
+            None,
+        );
+        assert!((fast.aggregate - full.scores.aggregate).abs() < 1e-6);
+        assert_eq!(fast.outcomes.len(), full.scores.outcomes.len());
+        for (fast_outcome, full_outcome) in fast.outcomes.iter().zip(&full.scores.outcomes) {
+            assert_eq!(fast_outcome.scenario, full_outcome.scenario);
+            assert!(
+                (fast_outcome.leech_per_sec - full_outcome.leech_per_sec).abs() < 1e-6,
+                "{} fast leech {} vs full {}",
+                fast_outcome.scenario,
+                fast_outcome.leech_per_sec,
+                full_outcome.leech_per_sec
+            );
+            assert!((fast_outcome.score - full_outcome.score).abs() < 1e-6);
+        }
 
         // Plain DPS (the default zero-DA target) prefers the glass cannon.
         let dps_engine = SearchEngine::new(
@@ -5828,6 +8055,7 @@ mod tests {
             refs: Default::default(),
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -5879,6 +8107,103 @@ mod tests {
         eprintln!("real-data layout DPS {}", result.dps);
     }
 
+    /// Real-data integration test: run a short loot-pool-restricted search
+    /// and verify the best build's gear uses only owned base records.
+    /// Skipped unless GDMM_REAL_TEST=1 and the game is present. The pool is
+    /// a deterministic ~1/7 sample of the installed item database (a strict
+    /// subset, so the restriction has room to bite); the builds `run`
+    /// returns are exactly what `search --save` serializes, so the gear
+    /// assertion covers the saved-spec gear.
+    #[test]
+    fn item_pool_search_keeps_saved_gear_owned_live_data() {
+        if std::env::var("GDMM_REAL_TEST").is_err() {
+            return;
+        }
+        let home = std::env::var_os("HOME").expect("HOME set");
+        let game_dir = std::path::PathBuf::from(home).join(
+            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+        );
+        if !game_dir.join("database/database.arz").is_file() {
+            eprintln!("SKIP: Grim Dawn not found under CrossOver");
+            return;
+        }
+        let store = gd_model::store::load_model_store(&game_dir).unwrap();
+        let mut vocab = StatVocab::new();
+        let trees = gd_model::skills::class_trees(&store, &mut vocab);
+        let items = gd_model::items::build_item_db(&store, &mut vocab);
+        let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
+        let pool: std::collections::HashSet<String> = items
+            .items
+            .iter()
+            .filter(|it| {
+                it.path
+                    .bytes()
+                    .fold(0u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32))
+                    % 7
+                    == 0
+            })
+            .map(|it| it.path.clone())
+            .collect();
+        assert!(pool.len() > 50, "the sampled pool must not be degenerate");
+        assert!(
+            pool.len() < items.items.len() / 2,
+            "the pool must be a strict subset of the item database"
+        );
+        let mut ev = Evaluator {
+            trees: &trees,
+            items: &items,
+            vocab: &vocab,
+            constellations: &devotions.constellations,
+            star_stats: &devotions.star_stats,
+            affinity: &devotions.affinity,
+            devotion_names: &devotions.names,
+            procs: &devotions.procs,
+            sets: &items.sets,
+            skill_index: Default::default(),
+            item_sets: Default::default(),
+            refs: Default::default(),
+            sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+            roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
+        };
+        ev.build_index();
+        let cfg = SearchConfig {
+            classes: [2, 5],
+            main_skill: Some("records/skills/playerclass02/grenado1.dbr".to_string()),
+            beam_width: 32,
+            timeout: std::time::Duration::from_secs(45),
+            search_mode: SearchMode::Coordinate,
+            item_pool: Some(pool.clone()),
+            ..Default::default()
+        };
+        let mut engine = SearchEngine::new(ev, cfg);
+        let t = std::time::Instant::now();
+        let outcome = engine.run(&items);
+        eprintln!(
+            "real-data pooled search: {} evals in {:.1}s, first feasible {:?}, pool {} of {} bases",
+            outcome.evals,
+            t.elapsed().as_secs_f64(),
+            outcome.first_feasible,
+            pool.len(),
+            items.items.len()
+        );
+        assert!(
+            outcome.first_feasible.is_some(),
+            "the pooled search must find a feasible build"
+        );
+        let best = &outcome.builds[0].1;
+        let equipped: Vec<&String> = best.gear.items.values().collect();
+        assert!(!equipped.is_empty(), "the pooled search must equip gear");
+        for path in &equipped {
+            assert!(
+                pool.contains(*path),
+                "saved gear {path} is outside the owned item pool"
+            );
+        }
+    }
+
     /// A synthetic one-level skill dealing flat per-type damage.
     fn flat_skill(vocab: &mut StatVocab, path: &str, name: &str, flat: &[(u8, f32)]) -> Skill {
         let vocab_flat: Vec<(String, f32)> = flat
@@ -5909,6 +8234,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -5921,6 +8247,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 
@@ -6568,6 +8895,488 @@ mod tests {
         assert!(
             !report.feasible && report.movement_deficit == 1.0,
             "without a movement-classed skill the requirement cannot be met"
+        );
+    }
+
+    // ---------------------------------------------------------------------
+    // M21g: gear locks (feasibility, mutation guards, init force-equip).
+    // ---------------------------------------------------------------------
+
+    /// A db with a named one-hand pistol (main hand), a helmet, and a chest.
+    fn lock_fixture() -> (StatVocab, ItemDb) {
+        let vocab = StatVocab::new();
+        let mut pistol = gear_item("salvo_pistol", Slot::MainHand, false);
+        pistol.name = "Barrelsmith's Salvo".to_string();
+        pistol.level = 94;
+        let mut helm = gear_item("helm", Slot::Head, false);
+        helm.name = "Some Helm".to_string();
+        let mut chest = gear_item("chest", Slot::Chest, false);
+        chest.name = "Some Chest".to_string();
+        let db = db_with(vec![pistol, helm, chest], HashMap::new());
+        (vocab, db)
+    }
+
+    fn lock_engine<'a>(
+        vocab: &'a StatVocab,
+        db: &'a ItemDb,
+        locks: Vec<LockSpec>,
+    ) -> SearchEngine<'a> {
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![],
+        }];
+        let trees: &'static [ClassTree] = Box::leak(Box::new(trees));
+        let sets: &'static HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
+        let evaluator = evaluator(trees, vocab, sets, db);
+        SearchEngine::new(
+            evaluator,
+            SearchConfig {
+                classes: [0, 0],
+                main_skill: None,
+                constraints: noop_constraints(),
+                locked_items: locks,
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn lock_report_fails_closed_and_names_matches() {
+        let (vocab, db) = lock_fixture();
+        let engine = lock_engine(
+            &vocab,
+            &db,
+            vec![LockSpec {
+                fragment: "barrelsmith".to_string(),
+                count: 1,
+            }],
+        );
+        let matches = engine.lock_report(&db).unwrap();
+        assert_eq!(matches.len(), 1);
+        assert_eq!(matches[0].matched.len(), 1);
+        assert_eq!(matches[0].matched[0].0, "Barrelsmith's Salvo");
+        assert_eq!(matches[0].matched[0].1, 94);
+        assert_eq!(matches[0].matched[0].2, Slot::MainHand);
+
+        let missing = lock_engine(
+            &vocab,
+            &db,
+            vec![LockSpec {
+                fragment: "nosuchitemxyz".to_string(),
+                count: 1,
+            }],
+        );
+        let err = missing.lock_report(&db).unwrap_err();
+        assert!(
+            err.contains("nosuchitemxyz") && err.contains("3 items"),
+            "fail-closed error must name the fragment and the pool size: {err}"
+        );
+    }
+
+    #[test]
+    fn lock_violations_gate_feasibility_and_name_the_fragment() {
+        let (vocab, db) = lock_fixture();
+        let engine = lock_engine(
+            &vocab,
+            &db,
+            vec![LockSpec {
+                fragment: "salvo".to_string(),
+                count: 1,
+            }],
+        );
+
+        // Without the locked item the build violates the lock.
+        let mut gear: HashMap<Slot, String> = HashMap::new();
+        gear.insert(Slot::Head, "helm".to_string());
+        assert_eq!(engine.lock_violations_for(&gear), vec!["salvo".to_string()]);
+
+        let mut out = bundle(result_with(0.0, [0.0; N_TYPES]));
+        out.lock_violations = engine.lock_violations_for(&gear);
+        let report = engine.constraint_report(&out);
+        assert!(!report.feasible);
+        assert_eq!(report.lock_violations, vec!["salvo".to_string()]);
+        assert!(report.violation_count >= 1);
+
+        // With the locked item equipped the build satisfies the lock.
+        let mut gear: HashMap<Slot, String> = HashMap::new();
+        gear.insert(Slot::Head, "helm".to_string());
+        gear.insert(Slot::MainHand, "salvo_pistol".to_string());
+        assert!(engine.lock_violations_for(&gear).is_empty());
+        let mut out = bundle(result_with(0.0, [0.0; N_TYPES]));
+        out.lock_violations = engine.lock_violations_for(&gear);
+        assert!(engine.constraint_report(&out).feasible);
+    }
+
+    #[test]
+    fn destroy_operators_keep_locked_base_items() {
+        let (vocab, db) = lock_fixture();
+        let mut engine = lock_engine(
+            &vocab,
+            &db,
+            vec![LockSpec {
+                fragment: "salvo".to_string(),
+                count: 1,
+            }],
+        );
+        let mut build = Build {
+            level: 100,
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        build
+            .gear
+            .items
+            .insert(Slot::MainHand, "salvo_pistol".to_string());
+        build.gear.items.insert(Slot::Head, "helm".to_string());
+        build.gear.items.insert(Slot::Chest, "chest".to_string());
+
+        // The locked main hand survives every draw; the two free slots are
+        // cleared (2..4 eligible -> exactly the two eligible).
+        let cleared = engine.destroy_random_slots(&mut build);
+        assert_eq!(cleared, 2);
+        assert!(build.gear.items.contains_key(&Slot::MainHand));
+        assert!(!build.gear.items.contains_key(&Slot::Head));
+        assert!(!build.gear.items.contains_key(&Slot::Chest));
+
+        // With only the locked slot equipped the destroy is a counted no-op.
+        let mut only_locked = Build {
+            level: 100,
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        only_locked
+            .gear
+            .items
+            .insert(Slot::MainHand, "salvo_pistol".to_string());
+        let cleared = engine.destroy_random_slots(&mut only_locked);
+        assert_eq!(cleared, 0);
+        assert!(only_locked.gear.items.contains_key(&Slot::MainHand));
+
+        // Addons are not part of the gear lock (it constrains base-item
+        // names only), so component/augment destruction includes the locked
+        // slot's addons.
+        only_locked
+            .gear
+            .augment
+            .insert(Slot::MainHand, "aug".to_string());
+        only_locked
+            .gear
+            .augment
+            .insert(Slot::Head, "aug".to_string());
+        let cleared = engine.destroy_components_augments(&mut only_locked);
+        assert_eq!(cleared, 2);
+        assert!(only_locked.gear.augment.is_empty());
+    }
+
+    #[test]
+    fn init_force_equip_satisfies_the_lock() {
+        let (vocab, db) = lock_fixture();
+        let mut engine = lock_engine(
+            &vocab,
+            &db,
+            vec![LockSpec {
+                fragment: "salvo".to_string(),
+                count: 1,
+            }],
+        );
+        let mut build = engine.random_init(0);
+        engine.force_equip_locks(&mut build, &db);
+        assert_eq!(
+            build.gear.items.get(&Slot::MainHand).map(String::as_str),
+            Some("salvo_pistol")
+        );
+        assert!(engine.lock_violations_for(&build.gear.items).is_empty());
+        // The lock survives a gear beam pass: the beam re-decides the locked
+        // slot from a fragment-filtered pool, which here contains only the
+        // incumbent.
+        let pools = engine.build_pools(&db);
+        let mut evals = 0u64;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        engine.gear_beam(&mut build, &pools, &mut evals, deadline);
+        assert_eq!(
+            build.gear.items.get(&Slot::MainHand).map(String::as_str),
+            Some("salvo_pistol"),
+            "the beam must keep the lock satisfied"
+        );
+    }
+
+    /// Two tiers of one locked item: the base record path sorts before the
+    /// upgraded path (`records/items/gearweapons/...` <
+    /// `records/items/upgraded/...`), which pinned the lvl 65 tier before
+    /// the M22 tier pick (2026-08-13 tier audit). Init must equip the
+    /// highest itemLevel.
+    #[test]
+    fn force_equip_locks_picks_the_highest_tier() {
+        let (vocab, _) = lock_fixture();
+        let mut base = gear_item(
+            "records/items/gearweapons/guns1h/d008_gun1h.dbr",
+            Slot::MainHand,
+            false,
+        );
+        base.name = "Barrelsmith's Salvo".to_string();
+        base.level = 65;
+        let mut upgraded = gear_item(
+            "records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr",
+            Slot::MainHand,
+            false,
+        );
+        upgraded.name = "Barrelsmith's Salvo".to_string();
+        upgraded.level = 94;
+        let db = db_with(vec![base, upgraded], HashMap::new());
+        let mut engine = lock_engine(
+            &vocab,
+            &db,
+            vec![LockSpec {
+                fragment: "salvo".to_string(),
+                count: 1,
+            }],
+        );
+        let mut build = engine.random_init(0);
+        engine.force_equip_locks(&mut build, &db);
+        assert_eq!(
+            build.gear.items.get(&Slot::MainHand).map(String::as_str),
+            Some("records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr"),
+            "the lock init must equip the highest itemLevel, not the first \
+             record path"
+        );
+    }
+
+    /// A locked slot holding a lower tier may be replaced by a higher tier
+    /// of the same lock match: the gear beam re-decides lock-bound slots
+    /// from a fragment-filtered pool instead of freezing them.
+    #[test]
+    fn beam_replaces_a_locked_tier_with_a_better_matching_tier() {
+        let mut vocab = StatVocab::new();
+        let flat_min = vocab.intern("offensivePhysicalMin");
+        let flat_max = vocab.intern("offensivePhysicalMax");
+        let damage_pct = vocab.intern("offensiveTotalDamageModifier");
+        let mut low = gear_item(
+            "records/items/gearweapons/guns1h/d008_gun1h.dbr",
+            Slot::MainHand,
+            false,
+        );
+        low.name = "Barrelsmith's Salvo".to_string();
+        low.level = 65;
+        low.stats = vec![(damage_pct, 10.0)];
+        let mut high = gear_item(
+            "records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr",
+            Slot::MainHand,
+            false,
+        );
+        high.name = "Barrelsmith's Salvo".to_string();
+        high.level = 94;
+        high.stats = vec![(damage_pct, 100.0)];
+        let db = db_with(vec![low, high], HashMap::new());
+
+        let mut main = empty_skill();
+        main.path = "main".to_string();
+        main.type_name = "Skill_Targeted".to_string();
+        main.max_level = 2;
+        main.ultimate = 2;
+        main.level_stats = vec![vec![(flat_min, 50.0), (flat_max, 50.0)]; 2];
+        let trees: Vec<ClassTree> = vec![
+            ClassTree {
+                id: 0,
+                name: "Damage".to_string(),
+                mastery: empty_skill(),
+                skills: vec![main],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: vec![],
+            },
+        ];
+        let trees: &'static [ClassTree] = Box::leak(Box::new(trees));
+        let sets: &'static HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
+        let evaluator = evaluator(trees, &vocab, sets, &db);
+        let mut engine = SearchEngine::new(
+            evaluator,
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                locked_items: vec![LockSpec {
+                    fragment: "salvo".to_string(),
+                    count: 1,
+                }],
+                beam_width: 4,
+                seed: 7,
+                skill_budget: Some(8),
+                ..Default::default()
+            },
+        );
+
+        // Pin the lvl 65 tier (as the pre-fix init did), then let the beam
+        // re-decide the lock-bound slot.
+        let mut build = engine.random_init(0);
+        build.gear.items.insert(
+            Slot::MainHand,
+            "records/items/gearweapons/guns1h/d008_gun1h.dbr".to_string(),
+        );
+        let pools = engine.build_pools(&db);
+        let mut evals = 0u64;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        engine.gear_beam(&mut build, &pools, &mut evals, deadline);
+        assert_eq!(
+            build.gear.items.get(&Slot::MainHand).map(String::as_str),
+            Some("records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr"),
+            "the beam must climb a pinned lock tier to the higher-level match"
+        );
+        assert!(engine.lock_violations_for(&build.gear.items).is_empty());
+    }
+
+    // ---------------------------------------------------------------------
+    // M22: optimize mode (exact-gear init, frozen build, addon-only scan).
+    // ---------------------------------------------------------------------
+
+    /// An optimize-mode engine over a fixture: one main-hand gun, one helm,
+    /// and a damage component matching the gun.
+    fn optimize_fixture() -> (StatVocab, &'static [ClassTree], ItemDb, Build) {
+        let mut vocab = StatVocab::new();
+        let flat_min = vocab.intern("offensivePhysicalMin");
+        let flat_max = vocab.intern("offensivePhysicalMax");
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main_skill(&mut vocab)],
+        }];
+        let trees: &'static [ClassTree] = Box::leak(Box::new(trees));
+        let mut gun = gear_item("gun", Slot::MainHand, false);
+        gun.type_name = "WeaponHunting_Ranged1h".to_string();
+        let mut helm = gear_item("helm", Slot::Head, false);
+        helm.name = "Some Helm".to_string();
+        let mut db = db_with(vec![gun, helm], HashMap::new());
+        let mut comp = addon("comp_dmg", vec![("ranged1h", true)]);
+        comp.stats = vec![(flat_min, 50.0), (flat_max, 50.0)];
+        db.components = vec![comp];
+        db.component_by_path.insert("comp_dmg".to_string(), 0u32);
+        let mut spec = Build {
+            level: 100,
+            classes: [0, 0],
+            mastery: [0, 0],
+            attributes: [0, 0, 0],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        spec.gear.items.insert(Slot::MainHand, "gun".to_string());
+        spec.gear.items.insert(Slot::Head, "helm".to_string());
+        (vocab, trees, db, spec)
+    }
+
+    fn optimize_engine<'a>(
+        vocab: &'a StatVocab,
+        trees: &'a [ClassTree],
+        db: &'a ItemDb,
+        spec: Build,
+    ) -> SearchEngine<'a> {
+        let sets: &'static HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
+        let evaluator = evaluator(trees, vocab, sets, db);
+        SearchEngine::new(
+            evaluator,
+            SearchConfig {
+                classes: [0, 0],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                search_mode: SearchMode::Optimize,
+                initial_build: Some(spec),
+                timeout: Duration::from_secs(30),
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn optimize_exact_equip_init_fixes_every_spec_slot_and_mutations_skip() {
+        let (vocab, trees, db, spec) = optimize_fixture();
+        let mut engine = optimize_engine(&vocab, trees, &db, spec.clone());
+        let mut build = Build {
+            level: 100,
+            classes: [0, 0],
+            ..Default::default()
+        };
+        let unresolved = engine.exact_equip_init(&mut build, &db);
+        assert!(
+            unresolved.is_empty(),
+            "every spec path resolves: {unresolved:?}"
+        );
+        assert_eq!(build.gear.items, spec.gear.items, "the spec's exact gear");
+        for slot in SLOTS {
+            assert_eq!(
+                engine.slot_gear_fixed(&build, *slot),
+                spec.gear.items.contains_key(slot),
+                "slot {slot:?}: fixed iff the spec equips it"
+            );
+        }
+        // The gear beam must not move a single fixed slot (and the addon scan
+        // on the empty pools changes nothing either).
+        let pools = engine.build_pools(&db);
+        let mut evals = 0u64;
+        engine.gear_beam(
+            &mut build,
+            &pools,
+            &mut evals,
+            Instant::now() + Duration::from_secs(10),
+        );
+        assert_eq!(
+            build.gear.items, spec.gear.items,
+            "gear mutations skip every exact-equip slot"
+        );
+        assert!(
+            !build.gear.prefix.contains_key(&Slot::MainHand)
+                && !build.gear.suffix.contains_key(&Slot::MainHand),
+            "affixes are never invented for the fixed slots"
+        );
+    }
+
+    #[test]
+    fn optimize_run_upgrades_addons_and_freezes_the_build() {
+        let (vocab, trees, db, spec) = optimize_fixture();
+        let mut engine = optimize_engine(&vocab, trees, &db, spec.clone());
+        let outcome = engine.run(&db);
+        let report = outcome.optimize.as_ref().expect("optimize report");
+        assert!(report.unresolved_gear.is_empty());
+        // The damage component is equipped where the spec had none.
+        let comp_change = report
+            .changes
+            .iter()
+            .find(|c| c.kind == AddonKind::Component && c.slot == Slot::MainHand)
+            .expect("main-hand component change");
+        assert_eq!(comp_change.before, None);
+        assert_eq!(comp_change.after.as_deref(), Some("comp_dmg"));
+        assert!(
+            report.final_dps > report.baseline_dps,
+            "the component raises dps"
+        );
+        assert!(comp_change.final_dps > comp_change.restored_dps);
+        let (_, build, _) = &outcome.builds[0];
+        assert_eq!(build.gear.items, spec.gear.items, "gear is frozen");
+        assert!(build.skills.points.is_empty(), "skills are frozen");
+        assert_eq!(build.attributes, [0, 0, 0], "attributes are frozen");
+        assert_eq!(build.devotions.stars, Vec::<String>::new());
+    }
+
+    #[test]
+    fn optimize_run_reports_unresolved_spec_gear() {
+        let (vocab, trees, db, mut spec) = optimize_fixture();
+        spec.gear
+            .items
+            .insert(Slot::Chest, "no_such_item".to_string());
+        let mut engine = optimize_engine(&vocab, trees, &db, spec);
+        let outcome = engine.run(&db);
+        let report = outcome.optimize.as_ref().expect("optimize report");
+        assert_eq!(report.unresolved_gear.len(), 1);
+        assert_eq!(report.unresolved_gear[0].0, Slot::Chest);
+        let (_, build, _) = &outcome.builds[0];
+        assert!(
+            !build.gear.items.contains_key(&Slot::Chest),
+            "an unresolvable slot is left unequipped"
         );
     }
 }

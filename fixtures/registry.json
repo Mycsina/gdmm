@@ -1,0 +1,51 @@
+{
+  "schema": "gdmm-build-registry-v1",
+  "builds": {
+    "steam-build-24512838": {
+      "game_version": "steam-build-24512838",
+      "data_fingerprint": "1e81a1e4ec18809dde00e90a06ba7b1852f9da34e60fac2b3615af60dfc4aaf1",
+      "records_total": 82222,
+      "census": {
+        "database/database.arz": {
+          "records": 34117,
+          "strings": 82700
+        },
+        "gdx1/database/GDX1.arz": {
+          "records": 18449,
+          "strings": 57206
+        },
+        "gdx2/database/GDX2.arz": {
+          "records": 16454,
+          "strings": 56690
+        },
+        "gdx3/database/GDX3.arz": {
+          "records": 24283,
+          "strings": 70543
+        }
+      }
+    },
+    "steam-build-24619876": {
+      "game_version": "steam-build-24619876",
+      "data_fingerprint": "d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d",
+      "records_total": 82297,
+      "census": {
+        "database/database.arz": {
+          "records": 34171,
+          "strings": 82816
+        },
+        "gdx1/database/GDX1.arz": {
+          "records": 18453,
+          "strings": 57248
+        },
+        "gdx2/database/GDX2.arz": {
+          "records": 16454,
+          "strings": 56690
+        },
+        "gdx3/database/GDX3.arz": {
+          "records": 24307,
+          "strings": 70589
+        }
+      }
+    }
+  }
+}

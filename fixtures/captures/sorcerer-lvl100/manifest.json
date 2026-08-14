@@ -1,0 +1,21 @@
+{
+  "schema": "gdmm-capture-set-v1",
+  "character": "sorcerer-lvl100",
+  "game_fingerprint": "d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d",
+  "game_version": "steam-build-24619876",
+  "difficulty": "ascendant",
+  "level": 100,
+  "main_skill": "records/skills/playerclass02/grenado1.dbr",
+  "states": [
+    {
+      "name": "equipped",
+      "save_path": "../../import/sorcerer_v11_fixture.gdc",
+      "screenshots": [],
+      "toggles": {"vindictive_flame": false},
+      "form": null,
+      "notes": "fixture: the REAL v11 Sorcerer save (fully equipped); tooling baseline. game_derived stays empty: the owner fills it from screenshots.",
+      "game_derived": {}
+    }
+  ],
+  "rolls_observed": []
+}

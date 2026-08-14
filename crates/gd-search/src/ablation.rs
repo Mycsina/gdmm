@@ -893,7 +893,9 @@ fn best_alternative_for_slot(
         result: base.clone(),
         ensemble: None,
         survival: None,
+        farm: None,
         hash: None,
+        lock_violations: Vec::new(),
     };
     let chosen_score = engine.objective(&chosen_out);
     let scored: Vec<(RankKey, u32, f32, usize)> = candidates
@@ -914,7 +916,9 @@ fn best_alternative_for_slot(
                 result: inc,
                 ensemble: None,
                 survival: None,
+                farm: None,
                 hash: None,
+                lock_violations: Vec::new(),
             };
             let rank = engine.rank(&out);
             let score = engine.objective(&out);
@@ -1631,6 +1635,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -1643,6 +1648,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 
@@ -1673,6 +1679,9 @@ mod tests {
             armor: 0.0,
             block: 0.0,
             block_chance: 0.0,
+            block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
             two_hand: false,
         }
     }
@@ -1697,6 +1706,7 @@ mod tests {
             refs: gd_evaluator::build::StatRefs::default(),
             sheet_refs: charsheet::sheet_refs(vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: HashMap::new(),
             cache: gd_evaluator::cache::EvalCache::default(),
         };

@@ -60,6 +60,20 @@
    "dps": 729.1
   }
  },
+ "expected_by_build": {
+  "steam-build-24619876": {
+   "claw-attack": {
+    "per_hit": 344.2,
+    "rate": 1.47,
+    "dot_dps": 155.0,
+    "pet_dps": 0.0,
+    "retal_dps": 0.0,
+    "dps": 729.1
+   }
+  }
+ },
+ "pinned_build": "steam-build-24619876",
+ "pinned_fingerprint": "d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d",
  "reference": {
   "basis": "data-driven expectation: while the form is active its granted claw attack replaces the basic attack (levels with the form, modified by werewolf2 and transmuted 100% pierce->chaos by werewolf1b); the form's own stats fold into the sheet exactly per the form record. The werewolf form is a toggle held indefinitely (no duration data), so uptime is 100%.",
   "awaiting_capture": "in-game werewolf form: claw per-hit tooltip and form duration behavior"

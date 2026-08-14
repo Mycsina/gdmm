@@ -10,10 +10,17 @@
 //! components, augments, and sets are fixed, and the Ascended affixes
 //! (GDX3) carry jitter 0.
 //!
-//! The exact seed-to-value mapping is not reconstructed here (M20); the
-//! [`RollMode`]s cover the sheet/DPS envelopes the optimizer can reason about
-//! without it, and imported builds carry their item seeds so M20 can recover
-//! the exact rolled values.
+//! The exact seed-to-value mapping is reconstructed by the M20 seed engine
+//! ([`crate::rollengine`]): an imported item's `roll` seed is replayed
+//! through the game's MINSTD stream over its base/prefix/suffix records in
+//! the game's per-store draw order. The engine's per-item output is a
+//! merged field map or an explicit [`crate::rollengine::Unmodeled`] refusal
+//! — it is never a silent nominal. The `imported` slot on
+//! [`RolledStat`] carries that engine value into this module; the
+//! `Imported` modes below consume it. Callers that fold stats without an
+//! engine context (the evaluator's jitter-range folding) pass `None` and
+//! fall back to the nominal value, which is exact for fixed stats and the
+//! documented engine-less approximation for rollable ones.
 
 /// How stat values are read out of an item's roll range during evaluation.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,9 +35,12 @@ pub enum RollMode {
     /// `[min, max]` (0.0 = min, 1.0 = max, 0.5 = nominal). Values below
     /// 0.5 are the conservative (pessimistic) end of the roll range.
     ConservativePercentile(f32),
-    /// The exact value read off an imported build. Until the seed-to-roll
-    /// reconstruction lands (M20) no import source produces exact values, so
-    /// this falls back to the nominal value.
+    /// The exact value read off an imported build: the M20 seed engine's
+    /// reconstruction from the item's roll seed (see
+    /// [`crate::rollengine::roll_item`]). The engine refuses unmodeled
+    /// items with an explicit error instead of a value, so a stat under
+    /// this mode never silently gets a nominal substitute from a source
+    /// that ran the engine.
     Imported,
 }
 
@@ -94,8 +104,11 @@ impl RollMode {
     }
 
     /// The value a stat folded under this mode takes: `nominal` scaled into
-    /// the jitter range when the item rolls, the exact imported value when one
-    /// is attached, or the nominal value itself.
+    /// the jitter range when the item rolls, the engine-attached exact
+    /// value when `imported` is `Some`, or the nominal value itself when
+    /// no engine value is attached (fixed stats are exact; rollable stats
+    /// are the documented engine-less approximation — the evaluator's
+    /// jitter-range folding).
     pub fn apply(&self, nominal: f32, jitter_pct: f32, imported: Option<f32>) -> f32 {
         if let Some(exact) = imported {
             return exact;
@@ -112,15 +125,17 @@ impl RollMode {
 }
 
 /// One stat's roll model: the record value, the tooltip roll range it
-/// displays, and the exact imported value when a save import or seed
-/// reconstruction attached one.
+/// displays, and the exact value from the M20 seed engine when an imported
+/// item's seed was replayed over its records.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RolledStat {
     pub nominal: f32,
     pub min: f32,
     pub max: f32,
-    /// Exact value from an imported item (seed reconstruction, M20); `None`
-    /// until a source can produce it.
+    /// Exact value from an imported item (M20 seed reconstruction via
+    /// [`crate::rollengine::roll_item`]); `None` until the item's records
+    /// and seed are available. The engine refuses unmodeled items with an
+    /// explicit error instead of a value.
     pub imported: Option<f32>,
 }
 
@@ -156,8 +171,19 @@ impl RolledStat {
             RollMode::ConservativePercentile(p) => {
                 self.min + (self.max - self.min) * p.clamp(0.0, 1.0)
             }
+            // The engine-attached value; without one, the nominal fallback
+            // (exact for fixed stats, the engine-less approximation for
+            // rollable ones — the evaluator's jitter-range folding).
             RollMode::Imported => self.imported.unwrap_or(self.nominal),
         }
+    }
+
+    /// A stat with the engine's exact rolled value attached (M20): the
+    /// value `roll_item` produced for this stat on an imported item.
+    pub fn engine_rolled(nominal: f32, jitter_pct: f32, engine_value: f64) -> Self {
+        let mut stat = Self::from_jitter(nominal, jitter_pct);
+        stat.imported = Some(engine_value as f32);
+        stat
     }
 
     /// The jitter percent implied by the stored range, for reporting.

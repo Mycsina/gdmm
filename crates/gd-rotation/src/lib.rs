@@ -69,11 +69,12 @@
 //!   `*_skill.dbr` stars exactly for this reason). Every binding decision
 //!   carries its ledger: all candidate skills and their trigger rates.
 
-use gd_evaluator::build::{BuildResult, DpsContext, Evaluator, SkillInputs};
+use gd_evaluator::build::{BuildResult, DpsContext, Evaluator, LeechRateSource, SkillInputs};
 use gd_model::build_spec::Build;
 use gd_model::charsheet::CharConfig;
 use gd_model::damage::{self, N_TYPES, TargetProfile};
 use gd_model::devotions::{ProcTrigger, StarProc};
+use gd_model::leech::{LeechDamageKind, LeechReport};
 use gd_model::rotation_report::{
     Action, ActionKind, EnergySample, ProcBinding, RotationReport, SkillDpsTerm,
 };
@@ -147,10 +148,14 @@ struct OwnedInputs {
     stats: Vec<SparseStat>,
     terms: [f32; N_TYPES],
     skill_conversions: Vec<(u8, u8, f32)>,
+    leech_sources: Vec<LeechRateSource>,
     dot_sources: Vec<(String, Vec<SparseStat>)>,
     itemmod_flat_min: [f32; N_TYPES],
     itemmod_flat_max: [f32; N_TYPES],
     itemmod_flat_single: [f32; N_TYPES],
+    mod_flat_min: [f32; N_TYPES],
+    mod_flat_max: [f32; N_TYPES],
+    mod_flat_single: [f32; N_TYPES],
     flat_min: [f32; N_TYPES],
     flat_max: [f32; N_TYPES],
     flat_single: [f32; N_TYPES],
@@ -164,10 +169,14 @@ impl OwnedInputs {
             stats: inputs.stats.clone(),
             terms: inputs.terms,
             skill_conversions: inputs.skill_conversions.clone(),
+            leech_sources: inputs.leech_sources.clone(),
             dot_sources: inputs.dot_sources.clone(),
             itemmod_flat_min: inputs.itemmod_flat_min,
             itemmod_flat_max: inputs.itemmod_flat_max,
             itemmod_flat_single: inputs.itemmod_flat_single,
+            mod_flat_min: inputs.mod_flat_min,
+            mod_flat_max: inputs.mod_flat_max,
+            mod_flat_single: inputs.mod_flat_single,
             flat_min: inputs.flat_min,
             flat_max: inputs.flat_max,
             flat_single: inputs.flat_single,
@@ -182,10 +191,14 @@ impl OwnedInputs {
             terms: self.terms,
             skill_conversions: self.skill_conversions.clone(),
             item_modifiers: Vec::new(),
+            leech_sources: self.leech_sources.clone(),
             dot_sources: self.dot_sources.clone(),
             itemmod_flat_min: self.itemmod_flat_min,
             itemmod_flat_max: self.itemmod_flat_max,
             itemmod_flat_single: self.itemmod_flat_single,
+            mod_flat_min: self.mod_flat_min,
+            mod_flat_max: self.mod_flat_max,
+            mod_flat_single: self.mod_flat_single,
             flat_min: self.flat_min,
             flat_max: self.flat_max,
             flat_single: self.flat_single,
@@ -595,6 +608,7 @@ fn dummy_skill(path: String, type_name: String) -> Skill {
         exclusive: false,
         rr_freezebound: false,
         cast_time_seconds: 0.0,
+        cast_time_default: 0.0,
         charge_level: 0,
         pet_spawn: None,
         granted_attack: None,
@@ -607,6 +621,7 @@ fn dummy_skill(path: String, type_name: String) -> Skill {
         targeting_mode_point: false,
         has_debuff_fields: false,
         has_defensive_fields: false,
+        is_charge_skill: false,
     }
 }
 
@@ -1004,14 +1019,14 @@ fn skill_energy_cost(
     if channeled {
         return reduced_cost(base_skill_cost) as f64;
     }
-    if gd_evaluator::build::charge_skill(&skill.path) {
+    if skill.is_charge_skill {
         let base_cooldown: f32 = stats
             .iter()
             .filter(|(i, _)| *i == r.cooldown)
             .map(|(_, v)| *v)
             .sum::<f32>()
             .max(0.001);
-        return (base_skill_cost / base_cooldown) as f64;
+        return gd_evaluator::build::charge_skill_cost(base_skill_cost, base_cooldown) as f64;
     }
     reduced_cost(base_skill_cost) as f64
 }
@@ -1055,6 +1070,7 @@ fn rotation_target_dps(
     let mut dmg = [0.0f32; N_TYPES];
     let mut dot = [0.0f32; N_TYPES];
     let mut dps = 0.0f32;
+    let mut leech = LeechReport::default();
     let mut skills_ledger = Vec::with_capacity(sim_skills.len());
     let mut scratch = Vec::new();
     for (si, ss) in sim_skills.iter().enumerate() {
@@ -1072,45 +1088,65 @@ fn rotation_target_dps(
             &mut scratch,
         );
         let crit = damage::crit_mult(sheet.oa, target.da, sheet.crit_damage_pct) as f64;
-        let (rate, per_second) = if ss.channel {
-            let hold = state.hold_seconds / stream.window;
-            (
-                hold,
-                m.dmg_breakdown.iter().sum::<f32>() * m.ticks_per_sec.max(0.0),
-            )
+        let stream_rate = if ss.channel {
+            state.hold_seconds / stream.window
         } else {
-            (
-                state.casts as f64 / stream.window,
-                m.dmg_breakdown.iter().sum::<f32>(),
-            )
+            state.casts as f64 / stream.window
         };
-        let hit_dps = rate * per_second as f64 * crit;
+        let ticks_per_sec = m.ticks_per_sec.max(0.0) as f64;
+        let application_rate = if ss.channel {
+            stream_rate * ticks_per_sec
+        } else {
+            stream_rate
+        };
+        let per_application = m.dmg_breakdown.iter().sum::<f32>() as f64;
+        let hit_dps = application_rate * per_application * crit;
         let inputs = ss.inputs.borrow();
-        let dot_rate = if ss.channel {
-            per_second * m.ticks_per_sec.max(0.0)
-        } else {
-            rate as f32
-        };
-        let dot_per_type = ev.compute_dot(base, &inputs, dot_rate, target, &rr);
+        let dot_per_type = ev.compute_dot(base, &inputs, application_rate as f32, target, &rr);
         let dot_total: f32 = dot_per_type.iter().sum();
-        let contribution = (hit_dps + dot_total as f64) as f32;
+        let dot_dps = dot_total as f64 * crit;
+        let contribution = (hit_dps + dot_dps) as f32;
+        let direct_factor = if m.leech.direct_damage_per_second > 0.0 {
+            hit_dps as f32 / m.leech.direct_damage_per_second
+        } else {
+            0.0
+        };
+        let mut skill_leech = m.leech.direct_scaled(direct_factor);
+        if dot_dps > 0.0 {
+            skill_leech.add_exclusion(
+                &ss.path,
+                LeechDamageKind::DamageOverTime,
+                dot_dps as f32,
+                "damage over time cannot trigger ADCTH",
+            );
+        }
+        let skill_leech_per_sec = skill_leech.health_per_second;
+        leech.merge(skill_leech);
         for t in 0..N_TYPES {
-            dmg[t] += m.dmg_breakdown[t] * rate as f32;
+            dmg[t] += m.dmg_breakdown[t] * application_rate as f32;
             dot[t] += dot_per_type[t];
         }
         dps += contribution;
         skills_ledger.push(SkillDpsTerm {
             path: ss.path.clone(),
-            rate,
-            per_cast: per_second as f64 * crit,
-            dot: dot_total as f64,
+            rate: stream_rate,
+            per_cast: if ss.channel {
+                per_application * ticks_per_sec * crit
+            } else {
+                per_application * crit
+            },
+            dot: dot_dps,
             dps: contribution as f64,
+            leech_per_sec: skill_leech_per_sec as f64,
         });
     }
 
     // Rotation-aware proc binding on this target's stream (7C).
     let bindings = bind_procs(ev, build, target, stream, sim_skills, base, sheet);
     let proc_dps: f64 = bindings.iter().map(|b| b.damage_dps).sum();
+    for binding in &bindings {
+        leech.merge(binding.leech.clone());
+    }
     if proc_dps > 0.0 {
         dps += proc_dps as f32;
         skills_ledger.push(SkillDpsTerm {
@@ -1119,6 +1155,10 @@ fn rotation_target_dps(
             per_cast: 0.0,
             dot: 0.0,
             dps: proc_dps,
+            leech_per_sec: bindings
+                .iter()
+                .map(|b| b.leech.health_per_second as f64)
+                .sum(),
         });
     }
 
@@ -1139,8 +1179,18 @@ fn rotation_target_dps(
             per_cast: 0.0,
             dot: 0.0,
             dps: pet_dps as f64,
+            leech_per_sec: 0.0,
         });
+        for pet in &pets {
+            leech.add_exclusion(
+                &pet.path,
+                LeechDamageKind::Pet,
+                pet.dps,
+                "pet damage heals the pet, not the player",
+            );
+        }
     }
+    ev.add_unmodeled_item_skill_leech_exclusions(build, &mut leech);
 
     // The main skill's static terms for the result's informational
     // fields (rate is the achieved rotation rate).
@@ -1186,7 +1236,10 @@ fn rotation_target_dps(
     let result = BuildResult {
         sheet: sheet.clone(),
         dps,
+        sheet_dps: 0.0,
         rate: main_rate,
+        charges: 0.0,
+        sheet_per_hit: 0.0,
         dmg_breakdown: dmg,
         dot_breakdown: dot,
         dot_dps: dot.iter().sum(),
@@ -1208,6 +1261,7 @@ fn rotation_target_dps(
         resists_ok,
         clear,
         rotation: None,
+        leech,
     };
     TargetDpsResult {
         result,
@@ -1325,10 +1379,30 @@ fn bind_proc(
                     1.0 - (-p * lambda * d).exp(),
                 )
             };
+            let mut leech = LeechReport::default();
             let damage_dps = if proc.has_damage {
-                let per_trigger = proc_per_trigger(ev, build, target, base, sheet, proc);
-                let dot = proc_dot(ev, build, target, base, proc, trigger_rate);
-                trigger_rate * per_trigger + dot
+                let (per_trigger, weapon_effect_scale, local_sources) =
+                    proc_per_trigger(ev, build, target, base, sheet, proc);
+                let direct_dps = (trigger_rate * per_trigger) as f32;
+                leech = ev.leech_report_for_direct(
+                    base,
+                    build,
+                    &proc.star,
+                    LeechDamageKind::DevotionProc,
+                    direct_dps,
+                    weapon_effect_scale,
+                    &local_sources,
+                );
+                let dot = proc_dot(ev, build, target, base, proc, trigger_rate) as f32;
+                if dot > 0.0 {
+                    leech.add_exclusion(
+                        &proc.star,
+                        LeechDamageKind::DamageOverTime,
+                        dot,
+                        "damage over time cannot trigger ADCTH",
+                    );
+                }
+                direct_dps as f64 + dot as f64
             } else {
                 0.0
             };
@@ -1344,23 +1418,36 @@ fn bind_proc(
                 uptime,
                 uptime_formula,
                 damage_dps,
+                leech,
                 ledger,
             }
         }
-        None => ProcBinding {
-            star: proc.star.clone(),
-            trigger: proc.trigger,
-            chance: proc.chance as f64,
-            icd: c,
-            duration: d,
-            bound_to: None,
-            lambda: 0.0,
-            trigger_rate: 0.0,
-            uptime: 0.0,
-            uptime_formula: "no bindable stream (defensive trigger or no candidate)",
-            damage_dps: 0.0,
-            ledger,
-        },
+        None => {
+            let mut leech = LeechReport::default();
+            if proc.has_damage {
+                leech.add_exclusion(
+                    &proc.star,
+                    LeechDamageKind::Unknown,
+                    0.0,
+                    "defensive or unbound proc trigger rate is not modeled",
+                );
+            }
+            ProcBinding {
+                star: proc.star.clone(),
+                trigger: proc.trigger,
+                chance: proc.chance as f64,
+                icd: c,
+                duration: d,
+                bound_to: None,
+                lambda: 0.0,
+                trigger_rate: 0.0,
+                uptime: 0.0,
+                uptime_formula: "no bindable stream (defensive trigger or no candidate)",
+                damage_dps: 0.0,
+                leech,
+                ledger,
+            }
+        }
     }
 }
 
@@ -1383,7 +1470,7 @@ fn proc_per_trigger(
     base: &[f32],
     sheet: &gd_model::charsheet::Sheet,
     proc: &StarProc,
-) -> f64 {
+) -> (f64, f32, Vec<LeechRateSource>) {
     let (inputs, dummy) = proc_inputs(ev, proc);
     let gear_convs = ev.gear_conversions(build, true);
     let hit = ev.compute_hit(base, &inputs, &gear_convs, build, 1, &dummy);
@@ -1392,14 +1479,23 @@ fn proc_per_trigger(
     for t in 0..N_TYPES {
         let resist =
             damage::effective_resist(target.resists[t], rr.stack[t], rr.reduced[t], rr.flat[t]);
-        let mut d = hit.hit[t] * (1.0 - resist);
+        let post_resist = hit.hit[t] * (1.0 - resist);
+        let mut d = post_resist;
         if t as u8 == damage::PHYS {
-            d *= damage::armor_factor(target.armor, target.absorption / 100.0, hit.hit[t]);
+            d *= damage::armor_factor_post_resist(
+                target.armor,
+                target.absorption / 100.0,
+                post_resist,
+            );
         }
         per_trigger += d as f64;
     }
     let crit = damage::crit_mult(sheet.oa, target.da, sheet.crit_damage_pct) as f64;
-    per_trigger * crit
+    (
+        per_trigger * crit,
+        hit.weapon_effect_scale,
+        inputs.leech_sources,
+    )
 }
 
 /// The proc star's DoT per second at its achieved trigger rate
@@ -1490,10 +1586,25 @@ fn proc_inputs<'a>(ev: &'a Evaluator<'_>, proc: &'a StarProc) -> (SkillInputs<'a
         terms,
         skill_conversions: Vec::new(),
         item_modifiers: Vec::new(),
+        leech_sources: {
+            let (pct, chance_pct) = ev.leech_rate_from_stats(&proc.damage_stats, 0.0);
+            if pct > 0.0 {
+                vec![LeechRateSource {
+                    source: proc.star.clone(),
+                    pct,
+                    chance_pct,
+                }]
+            } else {
+                Vec::new()
+            }
+        },
         dot_sources: vec![(proc.star.clone(), proc.damage_stats.clone())],
         itemmod_flat_min: [0.0; N_TYPES],
         itemmod_flat_max: [0.0; N_TYPES],
         itemmod_flat_single: [0.0; N_TYPES],
+        mod_flat_min: [0.0; N_TYPES],
+        mod_flat_max: [0.0; N_TYPES],
+        mod_flat_single: [0.0; N_TYPES],
         flat_min,
         flat_max,
         flat_single,
@@ -1584,6 +1695,9 @@ mod tests {
             "characterSpellCastSpeedMaxModifier",
             "characterRunSpeedMaxModifier",
             "offensiveCritDamageModifier",
+            "offensiveLifeLeechMin",
+            "offensiveLifeLeechMax",
+            "offensiveLifeLeechChance",
             "offensiveFire",
             "offensiveFireMin",
             "offensiveFireMax",
@@ -1640,6 +1754,7 @@ mod tests {
             exclusive: false,
             rr_freezebound: false,
             cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
             charge_level: 0,
             pet_spawn: None,
             granted_attack: None,
@@ -1652,6 +1767,7 @@ mod tests {
             targeting_mode_point: false,
             has_debuff_fields: false,
             has_defensive_fields: false,
+            is_charge_skill: false,
         }
     }
 
@@ -1682,6 +1798,27 @@ mod tests {
             (cost, mana_cost),
         ]];
         s
+    }
+
+    fn channel_dot_skill(
+        path: &str,
+        direct: f32,
+        dot: f32,
+        tick: f32,
+        dot_duration: f32,
+        vocab: &StatVocab,
+    ) -> Skill {
+        let mut skill = dmg_skill(path, "Skill_AttackSpellBeam", direct, 0.0, 0.0, 0.0, vocab);
+        skill.level_stats[0].extend([
+            (vocab.get("duration").unwrap(), tick),
+            (vocab.get("offensiveSlowFireMin").unwrap(), dot),
+            (vocab.get("offensiveSlowFireMax").unwrap(), dot),
+            (
+                vocab.get("offensiveSlowFireDurationMin").unwrap(),
+                dot_duration,
+            ),
+        ]);
+        skill
     }
 
     /// A castable pet-scaling summon: the spawn skill casts (cooldown 3 s,
@@ -1739,6 +1876,7 @@ mod tests {
             refs: gd_evaluator::build::StatRefs::default(),
             sheet_refs: charsheet::sheet_refs(vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
             hash_values: HashMap::new(),
             cache: gd_evaluator::cache::EvalCache::default(),
         };
@@ -1774,6 +1912,157 @@ mod tests {
             rot,
         );
         results.pop().unwrap().rotation.expect("rotation report")
+    }
+
+    fn run_rotation_result(
+        ev: &Evaluator<'_>,
+        build: &Build,
+        main: &str,
+        rot: &RotationConfig,
+    ) -> BuildResult {
+        let cfg = CharConfig::default();
+        let mut results = evaluate_rotation_targets(
+            ev,
+            build,
+            Some(main),
+            &[TargetProfile::default()],
+            &cfg,
+            rot,
+        );
+        results.pop().unwrap()
+    }
+
+    #[test]
+    fn channel_dot_application_rate_is_independent_of_direct_damage() {
+        fn dot_dps(direct: f32) -> f32 {
+            let vocab = test_vocab();
+            let path = "skills/channel.dbr";
+            let channel = channel_dot_skill(path, direct, 100.0, 0.25, 0.1, &vocab);
+            let procs = HashMap::new();
+            let ev = test_evaluator(&vocab, vec![channel], &procs);
+            let build = build_with(&[path]);
+            run_rotation_result(
+                &ev,
+                &build,
+                path,
+                &RotationConfig {
+                    duration_seconds: 10.0,
+                    ..RotationConfig::default()
+                },
+            )
+            .dot_dps
+        }
+
+        let no_direct = dot_dps(0.0);
+        let large_direct = dot_dps(10_000.0);
+        assert!((no_direct - 40.0).abs() < 1e-3, "got {no_direct}");
+        assert!(
+            (large_direct - no_direct).abs() < 1e-3,
+            "DoT changed from {no_direct} to {large_direct} with direct magnitude"
+        );
+    }
+
+    #[test]
+    fn channel_dot_uses_hold_fraction_times_ticks_per_second() {
+        let vocab = test_vocab();
+        let path = "skills/channel.dbr";
+        let channel = channel_dot_skill(path, 25.0, 100.0, 0.25, 0.25, &vocab);
+        let interrupter = dmg_skill(
+            "skills/interrupter.dbr",
+            "Skill_AttackProjectile",
+            0.0,
+            2.0,
+            1.0,
+            0.0,
+            &vocab,
+        );
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![channel, interrupter], &procs);
+        let build = build_with(&[path, "skills/interrupter.dbr"]);
+        let result = run_rotation_result(
+            &ev,
+            &build,
+            path,
+            &RotationConfig {
+                duration_seconds: 10.0,
+                priority: vec!["skills/interrupter.dbr".to_string(), path.to_string()],
+                ..RotationConfig::default()
+            },
+        );
+
+        // Five held seconds in a ten-second window at four ticks per second
+        // gives two applications per second. A 0.25-second DoT therefore
+        // reaches 50% saturation, independent of the 25 direct damage/tick.
+        assert!(
+            (result.dot_dps - 50.0).abs() < 1e-3,
+            "got {}",
+            result.dot_dps
+        );
+        assert!(
+            (result.dmg_breakdown[damage::FIRE as usize] - 50.0).abs() < 1e-3,
+            "direct per-type rate must be hold fraction x tick rate"
+        );
+    }
+
+    #[test]
+    fn fully_held_single_channel_matches_static_dps() {
+        let vocab = test_vocab();
+        let path = "skills/channel.dbr";
+        let channel = channel_dot_skill(path, 25.0, 100.0, 0.25, 0.25, &vocab);
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![channel], &procs);
+        let build = build_with(&[path]);
+        let target = TargetProfile::default();
+        let cfg = CharConfig::default();
+        let static_result = ev.evaluate_target(&build, Some(path), &target, &cfg);
+        let rotation_result = run_rotation_result(
+            &ev,
+            &build,
+            path,
+            &RotationConfig {
+                duration_seconds: 10.0,
+                ..RotationConfig::default()
+            },
+        );
+
+        assert!((rotation_result.dot_dps - static_result.dot_dps).abs() < 1e-3);
+        assert!((rotation_result.dps - static_result.dps).abs() < 1e-3);
+        assert!(
+            (rotation_result.dmg_breakdown[damage::FIRE as usize]
+                - static_result.dmg_breakdown[damage::FIRE as usize] * static_result.ticks_per_sec)
+                .abs()
+                < 1e-3
+        );
+    }
+
+    #[test]
+    fn single_non_channel_dot_rotation_matches_static_dps() {
+        let vocab = test_vocab();
+        let path = "skills/projectile.dbr";
+        let mut skill = dmg_skill(path, "Skill_AttackProjectile", 25.0, 1.0, 0.1, 0.0, &vocab);
+        skill.level_stats[0].extend([
+            (vocab.get("offensiveSlowFireMin").unwrap(), 100.0),
+            (vocab.get("offensiveSlowFireMax").unwrap(), 100.0),
+            (vocab.get("offensiveSlowFireDurationMin").unwrap(), 1.0),
+        ]);
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![skill], &procs);
+        let build = build_with(&[path]);
+        let target = TargetProfile::default();
+        let cfg = CharConfig::default();
+        let static_result = ev.evaluate_target(&build, Some(path), &target, &cfg);
+        let rotation_result = run_rotation_result(
+            &ev,
+            &build,
+            path,
+            &RotationConfig {
+                duration_seconds: 10.0,
+                ..RotationConfig::default()
+            },
+        );
+
+        assert!((rotation_result.dot_dps - static_result.dot_dps).abs() < 1e-3);
+        assert!((rotation_result.dps - static_result.dps).abs() < 1e-3);
     }
 
     /// The two-skill hand-computed fixture:
@@ -2015,6 +2304,59 @@ mod tests {
         );
     }
 
+    #[test]
+    fn single_skill_rotation_and_static_evaluation_share_the_leech_contract() {
+        let vocab = test_vocab();
+        let path = "skills/leech_main.dbr";
+        let mut main = dmg_skill(path, "Skill_AttackProjectile", 100.0, 1.0, 0.1, 0.0, &vocab);
+        main.level_stats[0].extend([
+            (vocab.get("weaponDamagePct").unwrap(), 100.0),
+            (vocab.get("offensiveLifeLeechMin").unwrap(), 20.0),
+        ]);
+        let mut passive = empty_skill("skills/global_leech.dbr");
+        passive.type_name = "Skill_Passive".to_string();
+        passive.max_level = 1;
+        passive.ultimate = 1;
+        passive.level_stats = vec![vec![(vocab.get("offensiveLifeLeechMin").unwrap(), 10.0)]];
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![main, passive], &procs);
+        let mut build = build_with(&[path, "skills/global_leech.dbr"]);
+        build.main_skill = Some(path.to_string());
+        let cfg = CharConfig::default();
+        let target = TargetProfile::default();
+        let static_result = ev.evaluate_target(&build, Some(path), &target, &cfg);
+        let rotation_result = evaluate_rotation_targets(
+            &ev,
+            &build,
+            Some(path),
+            &[target],
+            &cfg,
+            &RotationConfig {
+                duration_seconds: 100.0,
+                priority: vec![path.to_string()],
+                ..RotationConfig::default()
+            },
+        )
+        .pop()
+        .unwrap();
+
+        assert!((static_result.dps - rotation_result.dps).abs() < 1e-3);
+        assert!(
+            (static_result.leech.health_per_second - rotation_result.leech.health_per_second).abs()
+                < 1e-3,
+            "static leech {} vs rotation {}",
+            static_result.leech.health_per_second,
+            rotation_result.leech.health_per_second
+        );
+        assert!((static_result.leech.health_per_second - 0.30 * static_result.dps).abs() < 1e-3);
+        let report = rotation_result.rotation.expect("rotation report");
+        assert_eq!(report.skills.len(), 1);
+        assert!(
+            (report.skills[0].leech_per_sec - rotation_result.leech.health_per_second as f64).abs()
+                < 1e-3
+        );
+    }
+
     /// The energy trace's dry-out time equals the M6 burst verdict on the
     /// same build, computed from the stream's own cost/sec.
     #[test]
@@ -2118,6 +2460,9 @@ mod tests {
             &vocab,
         );
         let mut procs = HashMap::new();
+        let fire_min = vocab.get("offensiveFireMin").unwrap();
+        let fire_max = vocab.get("offensiveFireMax").unwrap();
+        let leech = vocab.get("offensiveLifeLeechMin").unwrap();
         procs.insert(
             "devotion/proc1_skill.dbr".to_string(),
             StarProc {
@@ -2127,9 +2472,9 @@ mod tests {
                 icd: 0.6,
                 duration: 3.0,
                 buff_stats: Vec::new(),
-                damage_stats: Vec::new(),
-                type_name: "Skill_BuffSelfDuration".to_string(),
-                has_damage: false,
+                damage_stats: vec![(fire_min, 100.0), (fire_max, 100.0), (leech, 15.0)],
+                type_name: "Skill_AttackProjectile".to_string(),
+                has_damage: true,
             },
         );
         procs.insert(
@@ -2158,6 +2503,17 @@ mod tests {
             priority: vec!["skills/fast.dbr".to_string(), "skills/slow.dbr".to_string()],
             ..RotationConfig::default()
         };
+        let static_result = ev.evaluate_target(
+            &build,
+            Some("skills/fast.dbr"),
+            &TargetProfile::default(),
+            &CharConfig::default(),
+        );
+        assert!(static_result.leech.terms.iter().any(|term| {
+            term.damage_source == "devotion/proc1_skill.dbr"
+                && term.damage_kind == LeechDamageKind::Unknown
+                && term.health_per_second == 0.0
+        }));
         let report = run_rotation(&ev, &build, "skills/fast.dbr", &rot);
         let table = &report.procs[0];
         assert_eq!(table.len(), 2);
@@ -2185,6 +2541,17 @@ mod tests {
         // uptime = d/(c + 1/(p·lambda)) = 3/(0.6 + 5) = 0.535714.
         assert!((c1.uptime - 3.0 / 5.6).abs() < 1e-6, "uptime {}", c1.uptime);
         assert_eq!(c1.uptime_formula, "cooldown min(1, d/(c + 1/(p*lambda)))");
+        assert!(c1.damage_dps > 0.0);
+        assert!(
+            (c1.leech.health_per_second as f64 - 0.15 * c1.damage_dps).abs() < 1e-4,
+            "modeled devotion proc leech {} vs proc DPS {}",
+            c1.leech.health_per_second,
+            c1.damage_dps
+        );
+        assert!(c1.leech.terms.iter().any(|term| {
+            term.damage_kind == LeechDamageKind::DevotionProc
+                && term.leech_source == "devotion/proc1_skill.dbr"
+        }));
         // The ledger records both candidates and the winner's rate.
         assert_eq!(c1.ledger.len(), 2);
         assert!(
@@ -2206,6 +2573,40 @@ mod tests {
             c2.uptime
         );
         assert_eq!(c2.uptime_formula, "refreshable 1 - e^(-p*lambda*d)");
+    }
+
+    #[test]
+    fn proc_physical_armor_uses_the_post_resistance_hit() {
+        let vocab = test_vocab();
+        let phys_min = vocab.get("offensivePhysicalMin").unwrap();
+        let phys_max = vocab.get("offensivePhysicalMax").unwrap();
+        let proc = StarProc {
+            star: "devotion/physical_proc_skill.dbr".to_string(),
+            trigger: ProcTrigger::OnAttack,
+            chance: 100.0,
+            icd: 0.0,
+            duration: 0.0,
+            buff_stats: Vec::new(),
+            damage_stats: vec![(phys_min, 1_000.0), (phys_max, 1_000.0)],
+            type_name: "Skill_AttackProjectile".to_string(),
+            has_damage: true,
+        };
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, Vec::new(), &procs);
+        let build = build_with(&[]);
+        let sheet = gd_model::charsheet::Sheet::default();
+        let mut target = TargetProfile::default();
+        target.resists[damage::PHYS as usize] = 50.0;
+        target.armor = 400.0;
+        target.absorption = 100.0;
+
+        let actual =
+            proc_per_trigger(&ev, &build, &target, &vec![0.0; vocab.len()], &sheet, &proc).0;
+        let expected = 100.0 * damage::crit_mult(sheet.oa, target.da, sheet.crit_damage_pct) as f64;
+        assert!(
+            (actual - expected).abs() < 1e-3,
+            "proc dealt {actual} instead of {expected}"
+        );
     }
 
     /// On-crit procs use the bound skill's crit rate on the target: the

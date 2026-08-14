@@ -5,6 +5,744 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-13 — M22: locked searches see the real tiers (lock init tier pick + name-constrained locked-slot mutations + per-gun dual-wield grants)
+
+The 2026-08-13 tier audit (`evidence/m22/tier-audit.md`) proved that locked
+searches never evaluated the lvl 94 Barrelsmith pistols: the lock init sorted
+its pool by record path (`records/items/gearweapons/...` before
+`records/items/upgraded/...`) and force-equipped the lvl 65s, the locked slots
+were then frozen against every gear mutation, and the model's dual-wield
+legality additionally made any mixed-tier pair illegal (the same-set 2-piece
+tier was the only accepted grant). The full evaluator scores the same owner
+build 207,908 DPS with the 94s vs 129,632 with the 65s (+60%), so the pinned
+tier was a search-architecture artifact. Three changes land together.
+
+**1. Lock init tier pick (`force_equip_locks`).** The force-equip pool now
+iterates highest `itemLevel` first (path ascending on ties) instead of path
+order, so a locked search starts on the best tier of each match. Unit-pinned:
+two tiers of one locked item equip the higher level.
+
+**2. Name-constrained locked-slot mutations.** The gear lock is a name
+constraint, not a slot pin. The gear beam re-decides lock-bound slots each
+pass from a pool restricted to items matching the same lock fragments, so a
+pinned tier can climb (65→94) without ever dropping the lock; the incumbent
+is always in the pool and the empty-offhand candidate is suppressed for
+lock-bound offhands. A deadline-cut scan can leave a lock-bound slot empty,
+so the beam re-equips unsatisfied locks at pass end (a cut pass cannot leak
+the lock into the next destroy/repair cycle). Destroys and other
+replacement-less operators still protect locked base items (a removal has no
+replacement to check against the lock), while affix/addon/relic-bonus scans
+now include locked slots — addons never violate a base-item-name lock. The
+constraint layer is unchanged: the beam's rank already caps lock-violating
+candidates through `lock_violations_for`.
+
+**3. Per-gun dual-wield grants.** `loadout_legal` now accepts a
+main-hand/offhand one-hander pair when either weapon's own granted skill
+(`itemSkillName` resolved through the skill record's `dualWieldOnly` /
+`dualRangedOnly`) grants the pair's family, in addition to the existing
+same-set exact-tier grant. Evidence: both Barrelsmith pistols' granted skills
+(`item_barrelsmithsalvo.dbr`, `item_barrelsmithcrossfire.dbr`) carry
+`dualRangedOnly = 1`, and the 2026-08-13 tooltip captures (OCR-verified)
+read "Also enables the ability to dual wield ranged weapons" under each gun's
+own granted skill. Mixed-tier pairs are therefore legal in-game, and the
+audit's two mixed-tier probe specs now validate (previously
+`TwoHandWithOffhand`). Pinned by a model test with the record evidence cited.
+
+**Semantics change (locked searches only).** With no locks (the default) the
+search trajectory is unchanged: the fragment snapshot and pool filter are
+skipped, the pass-start clear now covers every slot exactly as before (all
+slots were already cleared on lock-free builds), and the addon guards only
+ever differed on lock-bound slots. Locked searches now see the real tiers.
+
+Smoke: `search demolitionist arcanist --skill grenado --objective dps
+--seconds 20 --init-budget 5 --search-mode alns --lock-item salvo
+--lock-item crossfire --seed 1308` (enemy DA 3000, armor 4000, absorption
+100, resists 60) saves a build equipping the upgraded tier — Main Hand
+`records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr`, Off Hand
+`records/items/upgraded/gearweapons/guns1h/d009_gun1h.dbr` (the 65s are the
+`records/items/gearweapons/...` paths). Follow-ups (out of scope here):
+granted-skill damage/trigger modeling and weapon attribute-requirement
+modeling (the audit's items 4-5).
+## 2026-08-13 — M22: dps calibration — charge-cycle rate, sheet-mode diagnostic, tooltip per-hit terms
+
+The three supported causes of the headline-DPS overshoot (evidence/m22
+full-build-verify-supplement §3) are implemented under the calibration-layer
+framing (knowledge/11): the game's sheet DPS anchors the SHARED terms only;
+the combat dps (crit vs target DA, mitigation) stays the product.
+
+- **Charge cycle (rate semantics change).** `cooldownCharges` /
+  `cooldownChargeRechargeTime` are now parsed (read-set + coverage; the
+  ~66-record unknown-field warnings for these names are gone), and a
+  cooldown-charge skill's sustained rate is the game's identity
+  `charges / (charges·a + C)` with the DISPLAYED recharge and `a` = the
+  default cast animation (19/30 s) scaled by cast speed (the engine's
+  `GetSpellCastSpeed x fps/frames` math, decompiled). Charges = the skill's
+  own value (absent = 1) plus every allocated skill declaring it via
+  `skillDependancy` (Ulzuin's Chosen [1..1, 2..2]: Grenado = 1 + 2 = 3).
+  The reset-chain approximation is gone for charge pools (it stays for
+  single-charge skills); the hardcoded charge-skill table is replaced by
+  the data-driven `Skill::is_charge_skill` (energy identity 40 = 100/2.5
+  intact). Owner's build: rate 1.160 → 1.323/s (imported).
+- **Tooltip per-hit terms (sheet-mode only).** The damage math keeps the
+  fixture-verified per-type rule (skill-side % terms do NOT follow
+  conversions); the game's `GetTotalSkillAttribute(0=Damage)` cross-type
+  multiplier is reproduced in a new SHEET-MODE diagnostic line
+  (`gdmm build`/`ledger`): per-hit x rate, no crit, no enemy mitigation,
+  no RATA, and no tree-modifier flat in types no conversion covers (the
+  game's transmuted tooltip is a single line). It is a verification mode;
+  never ranked.
+- **Shared-term anchors.** Imported build: sheet-mode per-hit 109,567 vs
+  the game's tooltip mean 121,646.5 (−9.9%), sheet-mode dps 144,967 vs
+  the game's 160,642 (−9.8%). The residual is the documented net of the
+  missing `|base|·bonus/100` pool term (knowledge/04 open item; the game's
+  multiplier 44.8 needs bonus ≈ 3.1x on the 428% skill base), the Ultos
+  pool question, and the imported-roll pool inflation vs the game's
+  base-record tooltip pools — all named, none tuned away. Combat headline
+  (imported): 248,773 → 283,531.
+- **Search/bench impact.** The bench instance (restricted-r1-skills,
+  alns) has no charge skills and ranks only the combat dps, which keeps
+  the pre-change per-type/RATA semantics — the pinned optimum holds
+  (430.86, gap 0.00%), `fixtures/bench/optima.json` and the bench
+  fingerprint are unchanged. The acceptance-fixture allocator test's
+  landscape moved (the fixture's own allocation is no longer the raw-dps
+  optimum under the charge cycle); its lock is now the allocator's
+  objective rank plus an 0.8x dps floor.
+
+## 2026-08-13 — M22: imported builds evaluate at their exact in-game stat rolls
+
+The evaluator now folds an imported build's gear at the game's exact rolled
+values instead of the record-nominal values, under `RollMode::Imported`
+(`build`/`ledger`/`compare-capture --roll-mode imported`). The M20 seed
+engine replays each slot's item seed over its base/prefix/suffix records
+(`gd_model::build_spec::imported_slot_rolls`, fed by the spec's `rolls`
+object) and `Evaluator::fold_gear` substitutes the merged per-field values;
+unmodeled slots are refused fail-closed. Two supporting fixes ride along:
+the engine now classifies `defensive*MaxResist` caps as fixed (zero draws),
+and the weapon-pool extraction reads the same reconstructed values so the
+global-flat subtraction stays consistent.
+
+Capture-proven (2026-08-13 full-build session, see
+`evidence/m22/full-build-verify.md`): the engine output equals the game's
+tooltips exactly (34 pinned values), and the imported sheet lands within one
+display unit of the captured sheet (HP 12120 vs 12119, energy/armor exact,
+regen 1454.4 vs 1454.44). The owner's build DPS moves from 207,908
+(nominal) to 248,773 (imported).
+
+This is an **evaluation-semantics change for imported builds only**: search
+evaluates at `RollMode::Nominal` and never carries roll seeds, so its
+feasible set and ranking are untouched. The bench regression
+(`bench restricted-r1-skills --seconds 10 --search-mode alns`) still reaches
+the pinned optimum (430.86, gap 0.00%); the bench fingerprint
+`gdmm-m21-block-recovery-source-leech-v1` and `fixtures/bench/optima.json`
+are unchanged.
+
+## 2026-08-13 — M21g: gear locks (search-side hard equipment requirements)
+
+`gdmm search` gains `--lock-item <FRAGMENT[:COUNT]>` (repeatable): a candidate
+build is feasible only while it equips at least `count` base items whose names
+contain the fragment (case-insensitive substring; count defaults to 1).
+Everything else about the build stays free. This is a **search-semantics
+change**: a lock shrinks the feasible set to builds carrying the pinned gear.
+With no locks (the default), the search is bit-identical to before — the
+guards all test `locked_items.is_empty()` first, and the bench instances carry
+no locks (bench fingerprint `gdmm-m21-block-recovery-source-leech-v1` unchanged,
+`fixtures/bench/optima.json` untouched).
+
+Enforcement layers:
+
+- **Startup (fail-closed):** every fragment is resolved against the gear pool
+  (`ItemDb::items`, 7949 base items on the installed data). A fragment matching
+  zero items refuses the run with the fragment name and the pool size; each
+  lock's matched items (name/level/slot) print in the search header.
+- **Init force-equip:** after the starting build is constructed (both the
+  random-init warm-up and the M21 warm-start injection), unsatisfied locks
+  equip matching pool items into legal slots — native slot preferred, one-hand
+  weapons may use the offhand, rings the second ring, never clobbering another
+  locked slot, with the same legality the repair phase applies
+  (`loadout_legal`, data-backed dual-wield grants included, plus item
+  requirements against the character fold). Unplaceable locks stay
+  unsatisfied; the constraint report keeps the build infeasible.
+- **Mutation guards:** locked slots are untouchable. Every gear destroy skips
+  them (and reports the skip through its existing removed-count no-op), the
+  gear beam preserves them (their stats/set counts fold into the beam base),
+  affix/addon/relic-bonus scans, set repair, constraint-first and farmability
+  repairs skip them, and the M14 joint attrs+gear oracle's replacements on
+  locked slots are restored (its attribute proposal stands).
+- **Feasibility:** the constraint report folds one hard violation per violated
+  fragment and names the fragment (`ConstraintReport::lock_violations`).
+
+`gdmm build` and the study instance schema are untouched semantically; the
+instance `search` block gained an optional `locked_items` field (default
+empty) so the search-configuration hash covers it. Study/bench instances
+declare no locks today.
+
+Smoke: `search demolitionist arcanist --skill grenado --objective dps
+--seconds 15 --init-budget 5 --search-mode alns --lock-item barrelsmith:2`
+reported a viable Grenado build at 175,157 DPS equipping Barrelsmith's Salvo
+(main hand) + Barrelsmith's Crossfire (off hand), the Barrelsmith's Twins
+2-piece tier active, 0 constraint violations.
+
+## 2026-08-12 — M22: ledger provenance fix (allocated modifiers fold at their full-build level)
+
+Fix for the pinned M21f finding 1 (seed 20260811):
+`gd_evaluator::ledger::fold_sources` folded each skill in isolation, so an
+allocated modifier (e.g. blastshield2 of the blastshield1 toggle) folded at
+level 0 inside its parent's source instead of its full-build level — the
+documented provenance contract ("the per-source values sum exactly to the
+full-build fold") was violated on every build with an allocated modifier
+chain. `fold_sources` now mirrors the full-build modifier allocations of
+permanent sheet skills into the isolated fold (the same level resolution
+`fold_skills_scoped` uses in the main fold path: points + gear bonus, capped
+at the modifier's ultimate), so the modifier folds at its full-build level
+inside its parent's source.
+
+On the pinned build, `characterDefensiveAbility` folded to 1651 but the
+per-source sum was 1551 (deficit 100 = blastshield2's DA at its full-build
+level 6, 120, minus its level-0 fold, 20); the per-source sum now equals the
+full fold exactly (1651). The pinned xfail test is un-ignored as the
+regression pin, a synthetic unit test pins the modifier-level fold directly
+(`ledger::tests::fold_sources_folds_allocated_modifiers_at_their_full_level`),
+and the M21f corpus gates on the allocated-modifier precondition are lifted:
+invariant 8's provenance-sum arm and the explain-ablations provenance sums
+now run on every corpus build (2506-build extended run clean, previously the
+gate skipped 2435 builds of that scale).
+
+This is a **provenance/attribution semantic change only**: `fold_sources` and
+`stat_provenance` feed `why`/`explain` and mutation attribution, not the
+optimizer objective (`fold_build_base` and the DPS pipeline are untouched, so
+scores, ranking, and feasible sets are bit-identical). The bench suite
+re-verified the optima table unchanged: 15/15 `gd-search` bench tests pass
+against `fixtures/bench/optima.json` (fingerprint `gdmm-m21-block-recovery-source-leech-v1`
+kept — no regeneration needed).
+
+## 2026-08-12 — M21 warm-start injection + init budget cap (search-coverage change; decision D1)
+
+**The two verified M21b/M21d problems, fixed.** (1) The study runner recorded
+each stage's parent best build but the next stage's search started from
+scratch — no seeding API existed. (2) On real instances the per-chain init
+(coordinate-pipeline beam/gear search before the ALNS loop) consumed the whole
+budget: the D acceptance runs showed `candidates 0 iters 0 search 0.00s` at
+300 s (evidence/grenado-300.stdout.log), so the study's long rows were
+init-only.
+
+**Warm-start seeding API.** `SearchConfig.initial_build: Option<Build>` —
+when set, ALNS restart 0 skips its own coordinate warm-up and enters the
+destroy/repair loop from the injected build. The injected build still passes
+spend/legalize and the full constraint report on entry (its `level` is pinned
+to the engine's: the spec JSON carries none and the validator's
+skill/attribute budgets derive from `build.level`), so injection cannot
+bypass constraints. The study runner parses the parent stage's run report
+(`read_run_report` + the new `build_from_spec_json` inverse of
+`build_spec_json`) and injects the parent's best build; `AlnsStats` gains
+`seeded_restarts` so the seeded path is observable.
+
+**Init budget cap.** `SearchConfig.init_budget_seconds: Option<f64>` — the
+per-restart coordinate warm-up bound. When the cap expires mid-init, the
+partial build (leftover points spent) becomes the chain's starting incumbent
+and the ALNS loop gets the remaining budget, instead of aborting the chain.
+Applied in `run_alns`, the single place shared by the single-objective ALNS
+path and every diverse chain (`DiverseConfig.init_budget_seconds` plus the
+CLI `--init-budget <secs>` flag on `search`). The study runner caps init at
+`min(60 s, 20% of the incremental budget)` per the review's starting point.
+
+**Measurement surface.** `RunMetrics.init_seconds` / `search_seconds` and
+`RunReport.seeded_from_budget_seconds` (all `#[serde(default)]` — the
+`gdmm-run-report-v1` schema stays readable both ways); the per-step console
+line prints `seeded from <budget>s best`.
+
+**Smoke (branch m21/study-warmstart; evidence/warmstart-smoke.md).**
+`study grenado-real --budgets 1,5 --seeds 1`: stage 1 init 0.2 s -> search
+0.8 s, 10 iterations (was 0); stage 2 `seeded from 1s best`, 15 iterations,
+best 910.80 -> 1457.39 (was 0 iterations). Diverse D smoke at 20 s with
+`--init-budget 5`: every chain `iters > 0`, `search ~15 s` (was 0/0.00s at
+300 s). Unit tests: the injected incumbent is restart 0's seed (inject the
+exhaustive optimum of restricted-r1-skills; the chain holds it); a zero init
+cap still reaches the search loop with `initializations_completed == 0` and
+search-phase archive inserts; the spec JSON round-trips.
+
+**Bench regression.** `bench restricted-r1-skills --seconds 10 --search-mode
+alns`: best 430.86 = exhaustive optimum at 1 s and 10 s (0.00% gap) — the
+ALNS floors hold; the suite's ALNS floor tests stay green. The new options
+default to `None`, so the unset path is the unchanged search trajectory.
+`fixtures/bench/optima.json` (fingerprint `gdmm-m21-block-recovery-source-leech-v1`)
+is untouched — no feasible-set/ranking semantics moved; the bench re-measures
+the same values.
+
+**Known boundary.** A short stage whose capped warm-up is cut mid-skills may
+report a partial-allocation build (structurally valid, constraint-report
+infeasible) as its best — pre-existing reporting behavior (infeasible finals
+rank below feasible ones); the warm-start chain seeds from it and the ALNS
+repairs climb out, exactly as they did for random-init incumbents.
+
+## 2026-08-12 — M21 pet-base-damage: pet basic attack = innate record, not the weapon-pool skill
+
+The 2026-08-12 in-game capture (fixtures/captures/sorcerer-lvl100/
+pet-briarthorn-16.json, build 24619876, Crucible/Ascendant, summon level 16)
+records the Summon Briarthorn tooltip's "Thorned Claws" as 310-392 physical,
+591 bleeding over 3 s, 445 physical retaliation. The model's locked pet row
+computed 253-299 physical / 183 bleed/s from the weapon-pool
+`petskill_thornedhorror_slash01.dbr` — a different record than the tooltip's.
+
+Root cause (confirmed): the tooltip's attack section is the pet's INNATE
+attack `petskill_thornedhorror_innate1.dbr` (display tag tagClass06SkillName06E
+= "Thorned Claws"; the slash record shows in-game as "Ground Slam",
+tagClass06SkillName06C). At summon level 16 the innate reads 176-223 physical,
+123 bleed/s (3 s), 445 retaliation — the tooltip's retaliation matches this
+base EXACTLY, and its physical/bleed are the same base scaled by the
+Crucible+ascendant-difficulty modifiers (+76% / +60%; the +538% health scaling
+also seen on the pet HP). GrimTools' petdb independently confirms: pet sheet
+damage = innate attack x pet bonuses only (493-624 = 176-223 x 2.8 at level
+16), with the slash record listed separately as the special attack. A
+full-data scan of all 762 Pet records shows the pattern is universal: 486
+pets carry the innate-attack passive + stat passive (the briarthorn shape),
+104 have only the stat passive (raven family: basic attack 0), 21 item pets
+have only the innate, 4 item pets only a weapon-pool skill, 147 have none.
+
+Change: `pet_spawn_chain` now resolves the pet's basic attack as the
+`Skill_Passive` with `isPetDisplayable` that carries flat offensive stats
+(`offensive*Min/Max`, `retaliation*Min/Max`), falling back to the
+`Skill_AttackWeapon` only when no innate attack exists. The innate growth
+passive is the displayable passive without flats (this also corrects the
+devotion hounds, whose attack passive precedes the stat passive in field
+order). Pet evaluation semantics change: the pet fixture's locked pet_dps
+moves 1862.6 → 1317.4 (innate 199.5 avg x 3.12 x 1.5 + 123 x 3.12 bleed =
+622.44 x 1.5 + 383.76). The bench optima (fixtures/bench/optima.json,
+fingerprint `gdmm-m21-block-recovery-source-leech-v1`) are unaffected: every
+bench instance uses a synthetic model with manually constructed PetSpawn
+records, so no instance's objective or optimum changes. The capture's
+remaining +76% physical / +60% bleeding / +538% health multipliers are a
+bounded unknown (Crucible challenge-mode + ascendant-difficulty +
+champion-classification adjustments; the pet's own tooltip lines — +180% all
+damage, +33% crit, +90% health — match the data exactly).
+
+## 2026-08-12 — M21b+M21d: study CLI wiring + predeclared instance files (measurement surface only)
+
+The M21b convergence-study contracts (budgets, checkpoints, lineage
+fingerprints, durable writes, concurrency, reports) and the M21d oracle
+telemetry are now wired into `gdmm study <instance> --budgets 1,5,15,60,300,900
+--seeds <n> --out <dir> [--workers <n>] [--cold-seeds <n>] [--report-oracle]
+[--resume]`, plus `gdmm study hash <file>` (pins a definition hash) and the
+eight predeclared instances in `data/instances/*.json` (grenado-real, aar-real,
+dar-real, dot-real, pet-real, retal-real, shapeshift-real, rotation-real) with
+confidence manifests and pinned definition hashes verified at load time.
+
+No evaluator, search, survival, or archive semantics changed: the runner maps
+each instance's declared target/search block onto the existing `SearchEngine`
+call, executes the locked cumulative budget schedule with atomic checkpoints +
+run reports + study summary (`gdmm-run-report-v1`, `gdmm-study-summary-v1`),
+validates every lineage fingerprint on `--resume` (fail-closed supersession
+verified: a rebuilt binary invalidates the old lineage), publishes the 30 s
+heartbeat status file, and runs the ALNS search with the M21d oracle telemetry
+enabled under `--report-oracle` (per-seed + aggregate blocks, carried in each
+report's `metrics.oracle` slot). The v1 runner's known boundary: the search
+engine has no seeding API, so warm-start chains re-run each stage from scratch
+under the same seed — per-chain init consumes the whole incremental budget on
+real data (0 ALNS iterations), which is surfaced per step and reported
+normally. The feasible set, ranking, and search coverage of every fixture the
+suite evaluates are unchanged (smoke run on grenado-real reproduced the
+fixture's per-hit scale; no search-path code was touched).
+
+## 2026-08-12 — M21-g: pet extraction on 24619876 + build-pinned live-data fixtures
+
+The installed game updated from steam-build-24512838 (data fingerprint
+`1e81a1e4…`, records 82222) to steam-build-24619876 (fingerprint `d53bac85…`,
+records 82297). Two changes land with it.
+
+**1. Pet extraction fix (evaluator-relevant, evaluation semantics of pet
+builds on the new data).** The update converted the player summons
+(Briarthorn, Raven, Manticore, totems) from `Skill_SpawnPet` to
+`Skill_TargetedSpawnPet` (the summon records' `Class` field changed; the
+per-level `spawnObjects` pet records and every linked pet skill record are
+byte-identical to the old build, verified against the old build's store
+cache). `pet_spawn_chain` only accepted `Skill_SpawnPet`, so the converted
+summons lost their pet contribution entirely (pet_dps 0.0 — a model gap, not
+a value). The extractor now accepts both spawn types; all Pet-type targeted
+spawns have link-identical per-level records in the current data, so the
+level-1 canonical chain resolves exactly as before. The pet fixture's locked
+pet_dps stays 1862.6 — the pet data itself did not change, only the record
+type that gates its extraction.
+
+**2. Build-pinned live-data fixtures (update robustness).** Every locked
+live-data row (archetype regression rows, ARZ census counts, capture-manifest
+fingerprint/version pins) is now governed by a machine-readable build registry
+(`fixtures/registry.json`, build id → data fingerprint + census). A live-data
+test against an unpinned build fails with the actionable
+`gdmm fixtures repin` message instead of an assertion diff, and re-pinning is
+deliberate: `gdmm fixtures repin --plan` writes the old-pinned vs new-value
+diff to `fixtures/repin-diff.md`, `--yes` applies it, and the commit of the
+diff is the human review step. Rows marked
+`"status": "unresolved-on-<build>"` are a known model gap, not a value: the
+harness reports them distinctly and the re-pin refuses them loudly.
+Archetype fixtures keep their per-build locked rows in `expected_by_build`.
+
+**Re-pin diff (24512838 → 24619876).** Census: root 34117/82700 →
+34171/82816 records/strings, gdx1 18449/57206 → 18453/57248, gdx2 unchanged
+16454/56690, gdx3 24283/70543 → 24307/70589; total records 82222 → 82297.
+Capture manifests re-pinned to `d53bac85…` / steam-build-24619876. All ten
+archetype rows re-evaluated and unchanged (pet 1862.6 included). The
+optimizer's feasible set, ranking, and search coverage are unchanged on the
+new data for every fixture the suite evaluates.
+
+## 2026-08-11 — M21f: differential mutation harness + build-level fuzz corpus
+
+Two measurement surfaces, no optimizer semantics changed.
+
+`gdmm mutate <spec> --mutations <n> --out <json>` runs the eight mutation
+classes from the M21f review (replace item, remove component, change augment,
+move skill point, remove devotion, change proc binding, toggle buff, change
+target profile) and writes a prediction report: per mutation the predicted
+DPS/survival deltas, the direction, the prediction category (Strict /
+Conditional / Numerical / Unknown) with its declared preconditions, and the
+source attribution (per-source folds + damage-ledger diff). Strict claims are
+verified against the model's own delta; a contradiction is a hard failure in
+the report.
+
+The fuzz corpus (fixed seeds in the suite, `GDMM_FUZZ_ITERS`-gated extended
+run) asserts the nine review invariants plus the M21c metamorphic checks. It
+pinned three pre-existing findings (each an ignored regression test with its
+seed):
+
+1. `gd_evaluator::ledger::fold_sources` folds each skill in isolation, so an
+   allocated modifier folds at level 0 inside its parent's source instead of
+   its full-build level — the documented provenance-sum contract is violated
+   on builds with allocated modifiers (seed 20260811, spec in the pinned
+   test).
+2. The rotation simulator consumes the attack-speed-display-adjusted sheet
+   while the static pipeline deliberately consumes the unadjusted value, so
+   weapon-APS-driven mains diverge between the arms (seed
+   18172140278299338069).
+3. The static plain rate is 1/cooldown and ignores the cast/animation gate
+   when cooldown > 0, while the simulator gates by max(C, cast time) (seed
+   5464936303824224913).
+
+Invariant 9 (static vs one-skill rotation) is asserted under the documented
+preconditions excluding these classes plus buff-window mains, offensive
+procs, channeled mains, and cooldown-reset passives.
+
+## 2026-08-11 — M21-D D8: durable fail-closed archive checkpoints
+
+Periodic diverse-search checkpoints and final M18/M21 archive outputs now use
+one durable atomic replacement path. It serializes before touching the
+destination, creates a unique same-directory temporary file with `create_new`,
+writes and flushes it, syncs the file, atomically renames it over the prior
+archive, and syncs the parent directory on Unix. Every error is returned. A
+failed serialization never produces a valid-looking error JSON, and failures
+through rename preserve the exact previous archive. Parent-sync failure is
+post-commit: it returns an error while the destination remains the complete new
+file. Stable Rust cannot portably sync a Windows directory, so Windows performs
+the same file sync and same-directory rename but does not claim power-loss
+durability for the directory entry.
+
+`SharedArchive` now clones a consistent discovered-archive snapshot under its
+mutex, then builds JSON and performs all durable I/O after releasing the lock.
+Checkpoint failures are sticky, set a shared stop flag, and make the diverse
+run return an error at the current archive boundary. On a deterministic
+1,024-entry, 954,829-byte checkpoint, two pre-change release runs blocked a
+competing archive lock for 43.041-44.667 ms; two post-change runs held it for
+40.739-40.817 ms (the deep snapshot clone), a 5.2-8.8% reduction. JSON
+construction and the now-stronger flush/fsync/rename/parent-sync sequence no
+longer extend that mutex hold.
+
+This changes persistence and failure behavior only. The feasible set, ranking,
+archive membership rules, and search coverage are unchanged on successful
+runs. A run that cannot persist a due checkpoint now stops instead of silently
+continuing.
+
+## 2026-08-11 — M21-D D2+D7a+D7b: target-frontier reseed repair
+
+An accepted ALNS candidate now updates the incumbent and chain best before a
+scheduled target-cell repair. A successful archive reseed is therefore the
+iteration's final incumbent transition and cannot be overwritten by the
+candidate it followed. The reseed counter increments only when the searchable
+build semantics actually change; deterministic tests pin the final incumbent
+and best with canonical build hashes.
+
+Automatic target repair now uses exactly the last `recent_window` accepted
+cells (`0` selects no target). It considers only absent, nondominated frontier
+neighbors reached by adding one on one sign-folded epsilon-grid axis; it does
+not enumerate multi-axis combinations. Candidates rank by low local density,
+then Manhattan distance to the nearest viable archive seed, then deterministic
+user-weight, cell, axis, and hash tie breaks. Positive user weights select
+eligible oriented axes. The selected step becomes a one-hot direction bias;
+on buttons, APM, and farm, an oriented `+1` means one raw epsilon lower.
+
+The target request carries typed archive-visible hard floors: minimum survival
+and clear, and maximum buttons, APM, and farm cost. Shared base constraints are
+already required for insertion; incompatible target cells and seeds are
+excluded, and the chain rechecks the complete constraint report before
+installing a seed. Feasible-set and evaluator semantics are unchanged. Search
+coverage changes because scheduled repairs now persist and steer only toward
+absent, compatible one-step frontier cells.
+
+## 2026-08-11 — WS-1d: source-aware life leech (evaluation and survival-ranking semantics change)
+
+Life leech is now one target-specific evaluator contract shared by static
+skills, WPS rows, rotation skills, modeled devotion damage procs, scenario
+survival, and the allocator/diverse fast ranks. Skill-local ADCTH applies to
+that skill's eligible direct damage. Equipment/global ADCTH applies only
+through the skill's weapon-damage effect and caps at 100% WD. The damage basis
+is the damage actually dealt after target resistance, physical armor, and
+crit. DoT and player-owned pet damage return zero player health. Static or
+unbound damage procs remain explicit zero-healing terms until a trigger rate is
+modeled; no path estimates healing from aggregate DPS.
+
+The installed Steam build 24512838 / data fingerprint
+`1e81a1e4ec18809dde00e90a06ba7b1852f9da34e60fac2b3615af60dfc4aaf1`
+establishes the field units: 514 nonzero production records author fixed ADCTH
+in `offensiveLifeLeechMin`; the sole nonzero `offensiveLifeLeechMax` record is
+`records/sandbox/jakub/test_sword.dbr`; and chance-gated sources pair
+`offensiveLifeLeechChance` with the authored Min value (for example,
+`records/items/lootaffixes/completion/b34_weapon_chanceleech.dbr` is 33%
+ADCTH at 5% chance). The previous
+Min/Max sheet average therefore halved ordinary fixed values, and the survival
+path then applied that scalar to all DPS, including DoT and pets.
+
+**Ranking impact**: survival objectives, survival floors, diverse ranks that
+consume survival, and their selected builds can change. The structural
+feasible set is unchanged except where a survival floor is enabled. The
+final combined shield-block-recovery and source-leech semantic benchmark
+fingerprint is `gdmm-m21-block-recovery-source-leech-v1`.
+Adversarial tests pin pure WD healing, the >100% WD cap, skill-local versus
+global eligibility, chance/source pairing, DoT and pet exclusion, target
+mitigation, WPS attribution, proc eligibility/exclusion, static/rotation
+parity, and allocator/full survival parity.
+
+## 2026-08-11 — WS-1e: shield block recovery renewal model (evaluation-semantics change)
+
+Shield items now retain `blockRecoveryTime` as seconds, while additive
+`characterDefensiveBlockRecoveryReduction` sources from gear, devotions, and
+skills remain a raw percentage total until the final 0-100% clamp. The
+installed Steam build 24512838 data (fingerprint
+`1e81a1e4ec18809dde00e90a06ba7b1852f9da34e60fac2b3615af60dfc4aaf1`)
+contains 361 nonzero shield recovery records with representative values
+0.50-1.20 and 44 nonzero recovery-reduction records with values up to 100.
+The English data tags render the latter as a percent reduction to shield
+recovery time, which establishes the field units and multiplicative
+combination used here.
+
+For base block probability `p`, the scenario's landed-hit rate `lambda`, and
+post-reduction recovery time `c`, successful blocks now occur at
+`p*lambda/(1+p*lambda*c)`. Mean incoming damage therefore uses the effective
+per-landed-hit probability `p/(1+p*lambda*c)`. Zero recovery preserves the
+previous expected-block result; missing block amount or chance disables the
+effect. Temporary defensive-buff reductions are subtracted from the baseline
+and reapplied only in their scheduled windows. The deterministic burst second
+moment still squares expected post-block damage, so block-event variance is a
+documented approximation rather than a Monte Carlo simulation.
+
+This lowers survival and burst scores for shield builds when landed hits can
+arrive during recovery. Structural legality is unchanged, but scenario floors,
+balanced/Pareto ranking, and shield-build optima can change. Non-shield builds
+and zero-recovery synthetic fixtures are unchanged. The block-only branch's
+exhaustive synthetic table was regenerated with identical optimum values.
+After source-aware leech integration, the combined table uses
+`gdmm-m21-block-recovery-source-leech-v1`.
+## 2026-08-11 — M21-D D1+D5+D6: diverse scalarization and reporting repair
+
+Objective-diverse runs now carry the configured unique `--hv-dims` subset into
+both discovered-front and compacted-front exact hypervolume calculations and
+the run report. The default remains `dps,survival,clear`. Exact hypervolume
+fails closed above four dimensions; a 64-point recursion baseline measured
+about 0.77 ms at 3D, 11.34 ms at 4D, 165.22 ms at 5D, and 2.75 s at 6D, so the
+CLI no longer accepts dimensional growth that the current recursive algorithm
+cannot safely support.
+
+Random scalarization chains now sample Dirichlet(1) weights from normalized
+exponential variates `-ln(U)` for `U` in `(0,1]`. The old `-ln(1+U)` transform
+was not a Dirichlet draw and compressed the sampled chain directions.
+
+Diverse scalar scoring, hard-target deficits, exact-HV coordinates, and
+target-cell user bias now share one epsilon-scaled, direction-aware transform. Lower
+buttons, APM, and farm burden therefore steer toward lower raw values, and raw
+DPS units no longer swamp equally weighted small-unit targets. The feasible
+set and archive dominance semantics are unchanged. Search coverage can change
+because random-chain weights, infeasible-state ordering, and target-cell
+reseeding now follow their declared distributions and directions.
+
+## 2026-08-11 — M21-D D3+D4: transactional archive insertion and cap handling
+
+Archive insertion now validates a candidate without mutation, then returns an
+exact accepted delta: inserted cell, replaced same-cell representative,
+dominance removals, and net length change. A rejected same-cell challenger can
+no longer delete the old representative before a later dominance check.
+
+The shared archive applies this transaction before enforcing its hard cap. It
+capacity-evicts the weakest resulting entry only when the accepted delta leaves
+the archive over capacity. Same-cell replacements and new cells that remove
+dominated entries therefore do not evict unrelated cells. Only capacity
+evictions enter the bounded history used by the offline-compacted view;
+replacement and dominance removals are semantic archive decisions. A zero
+history cap retains nothing without panicking. Rejection counters and the
+compressed journal now report rejection reasons and accepted deltas separately
+from capacity eviction.
+
+Feasible-set and evaluator semantics are unchanged. Uncapped archive membership
+is unchanged for valid inputs; capped diverse-search coverage changes because
+spurious evictions no longer discard unrelated nondominated cells.
+
+## 2026-08-11 — WS-1c: channeled DoT application rate (rotation-evaluation semantics change)
+
+Rotation mode now applies a channeled skill's DoT at `hold_fraction ×
+ticks_per_second`. The application frequency no longer depends on the skill's
+direct-damage magnitude or multiplies the tick rate twice. The same application
+rate now scales the rotation result's direct per-type breakdown. Rotation DoT
+also receives the same outgoing crit multiplier as the static evaluator. A
+fully held single channel and a single non-channel DoT skill therefore
+reproduce static DPS.
+
+**Ranking impact**: rotation-mode builds with DoT can move in rank; for
+channeled sources, same-source saturation now follows actual channel occupancy
+and authored tick frequency. Static evaluation, legality, and the feasible set
+are unchanged. `fixtures/bench/optima.json` and `gdmm-ma-eval-v1` are
+unchanged by WS-1c: the stored exhaustive table is static-only, and its
+documented two rotation floor fixtures are non-channeled single-skill
+instances. The later fingerprint/table regeneration recorded under WS-1b is
+solely attributable to the physical armor correction. Adversarial tests pin
+direct-damage magnitude independence, a 50%-hold × 4-ticks/s saturation case,
+per-type direct-rate units, and static/single-skill equivalence.
+
+## 2026-08-11 — WS-1b: physical resistance before armor (evaluation-semantics change)
+
+Physical damage now applies effective target resistance before armor at every
+outgoing evaluator path (ordinary main skill, weapon-pool attack mix, pets,
+damage ledger, and rotation procs) and at the survival model's incoming-hit
+mixtures. The armor helper is named `armor_factor_post_resist` and requires a
+post-resistance physical hit, making the call contract explicit. The damage
+ledger attribution now reports the post-resistance hit before its armor factor.
+
+This removes an optimistic physical-damage bias whenever resistance and armor
+are both nonzero. The adversarial fixture is 1,000 pre-resistance physical
+damage, 50% resistance, 400 armor, and 100% absorption: 500 reaches armor,
+which absorbs 400, leaving 100 (the old order left 300). Structural legality
+is unchanged, but DPS, survival scores, survival-floor feasibility, rankings,
+and real-data optima can change. The known-optimum synthetic library uses
+zero-resistance, zero-armor targets, so its optimum values remain unchanged
+after regeneration; its evaluator fingerprint is advanced to identify the
+corrected semantics.
+
+## 2026-08-11 — WS-1a: direction-aware balanced archive selection
+
+The `balanced` archive preset now converts every dimension to desirability
+before applying weights: maximized dimensions use `(v - lo) / (hi - lo)`,
+minimized dimensions (`buttons`, `apm`, and `farm`) use
+`(hi - v) / (hi - lo)`, and degenerate dimensions remain 1.0. Previously the
+minimized dimensions used the maximize formula, so a build with more buttons,
+more actions per minute, or higher farming burden gained balanced score.
+
+This changes only balanced archive ranking; archive membership and the feasible
+set are unchanged. An adversarial test pins that a higher-DPS build with higher
+button burden loses when the configured button weight outweighs its DPS gain.
+The selector benchmark and performance result are recorded in
+`docs/OPTIMIZATION_LOG.md`; the selected build is identical before and after
+the bounds-scan optimization.
+
+## 2026-08-06 — M21a (Track A): capture-ingestion tooling — compare-capture, capture-rolls, mechanics matrix (no evaluation semantics changed)
+
+**Tooling shipped** (all fail-closed, no values ever inferred):
+- `gdmm compare-capture <manifest.json>`: validates the `gdmm-capture-set-v1`
+  manifest (schema version, fingerprint match vs the loaded data, level
+  match, state-discipline fields `toggles`/`form`/`notes`/`screenshots`
+  present, roll-observation integrity), imports each state's save (v11
+  capable), runs the ledger, and renders the protocol's per-term table —
+  raw skill damage, flat modifier pool, converted-in, % pool,
+  total-damage multiplier, final tooltip min/max (the pipeline's min/max
+  sides carried through conversions and the % pool, averaging to the ledger
+  hit exactly) — plus every ledger line. `game-derived` fills ONLY from the
+  manifest's recorded `game_derived` map; unsupplied fields render
+  "pending". JSON + rendered table; nonzero exit on any validation failure.
+- `gdmm capture-rolls <manifest.json>`: attaches `rolls_observed` to the
+  matching corpus triple (canonical slot/stat, range within half a unit of
+  the data range) as `roll: Some(v)`; unmatched or ambiguous observations
+  fail the run. At >= 100 observed rolls the four-question analysis
+  (KS uniformity via the M20 machinery, quantization, same-item cross-stat
+  correlation, seed-dependence via Spearman) runs and writes
+  `docs/roll-analysis-verdict.md`; below that: "insufficient — need N more",
+  no inference.
+- `gdmm mechanics-matrix`: regenerates `docs/mechanics-matrix.md` from the
+  M1 coverage audit (data-rule cells), the repo's unit-test names, the M5
+  archetype fixture tags, and the 11 capture states (all cells "pending
+  capture").
+
+**Model surface added** (no evaluation semantics moved): `compute_hit` now
+carries `hit_min`/`hit_max` (per-type tooltip-range sides; in the unclamped
+case they average to `hit` exactly); `ledger::capture_terms` extracts the
+protocol terms and verifies the ledger reconciles before emitting anything.
+Feasible set / ranking / DPS numbers unchanged. **First live numbers from
+the REAL v11 Sorcerer save** (Grenado, 12 pts + 14 gear): model lightning
+% pool 2374, converted phys→lightning 2827 + fire→lightning 466, final
+tooltip lightning range 82426.7–95563.6 — the comparison the campaign's
+screenshots will resolve; the review's 354-pt gap and ~44.8× multiplier
+remain open until the owner records game values.
+
+**Open items**: no observed rolls yet (0 < 100 → verdict document not yet
+written, correctly); block-2 health formula still open (energy solved);
+the debug-only `dev_mode_rejects_unknown_fields_on_installed_data` test
+fails against the installed data (NPC-gear fields `armorClassification`,
+`characterEnergyAbsorptionPercent` unconsumed — pre-existing, excluded from
+release gates).
+
+## 2026-08-06 — M21a: save-format delta ("v11 crack") — current-format saves import (importer-coverage change)
+
+The level-100 Sorcerer's save and every other current-format bottle save now
+import (previously: "inventory block version 11, only 4 is supported"). The
+"v11" was never an archive version: **all saves, old and new, are archive
+version 8 with header version 2**. The current-format saves carry inventory
+block (kind 3) version **11**, stash (kind 4) version 11, skills (kind 8)
+version **8**, and play summary (kind 16) version **12**; the v4-era saves
+carry kind-3 v4 / kind-4 v6 / kind-8 v5-6 / kind-16 v11. Both generations
+coexist in the same bottle (the game does not upgrade old saves). Every block
+version found is documented by the public GDCX reference
+(codeberg.org/alex-ilchukov/gdcx v2.0.0): the format delta was porting the
+documented layouts, not reverse engineering.
+
+**What changed for the importer** (`gd_model::save`): the item record comes in
+two pseudo-versions; v2 (inventory/stash block 11) adds the ascended affix
+record, an unknown string, and the seed/affix reroll counters after the amount
+— and still stores **no resolved stat values** (see the verdict below). Skills
+block v8 adds a per-skill "locked" flag; the import drops locked skills and
+item-granted skills (`records/skills/itemskills*`, e.g. the v8 potion
+modifiers) from the spec, since the evaluator sources item skills from gear.
+Play summary v12 adds ascendant champion kills + hidden chests opened. The
+per-item seeds, the reroll counters, and the ascended affix ride along in the
+imported spec (`rolls.*_rerolls`, `gear.*.ascended`). New commands:
+`gdmm dump-save` (version/block dump: header/archive version, per-block
+kind/version/size/offsets/decryption-state checksum) and `gdmm v11-corpus`
+(preserve original current-format saves + decoded per-save summaries +
+README under `results/v11-corpus/`).
+
+**Prioritized verdict — saves store ONLY seeds, never resolved rolls.** Both
+item pseudo-versions (documented by GDCX `Item`, cross-checked by Odie's
+gd-edit for the v4 layout) contain record paths, the three roll seeds
+(`item_seed`/`component_seed`/`augment_seed`), and counters only. The v11
+delta adds the ascended affix + reroll counters (the game's re-roll feature),
+not values. The M20 verdict stands with stronger grounding: the roll corpus
+grows from 166 to 301 triples (all 8 saves parse) with 0 observed rolls.
+
+**Character-sheet data in the save**: block 2 stores final physique/cunning/
+spirit plus health/energy, but the stored health/energy are **base (naked,
+pre-gear) quantities, not the final sheet**: energy = 250 + 2×(spirit−50)
+exactly on all 8 real saves, and the stored values are ~2.5-6× below the
+model's full-gear life/energy. The checked-in `sorcerer_fixture.gdc` stores
+12119/6118 — matching the model's computed 12006/6108 — which makes that
+fixture an EDITED/synthetic save, not a raw game output (flagged: the M11-era
+block-2 "health/energy are final values" assumption only ever held against the
+fixture). The save has no resists/OA/DA at all; the M21a naked-state tooltip
+captures are the arbiter for the base-vs-final question.
+
+**Decryption verification**: a straight-line GDCX-faithful reference
+implementation (seed → state → translation table → block framing, written
+independently of the Reader) agrees with gdmm's stream at every outer block of
+every real save; the block-end zero markers (the game's raw end-of-block
+state) verify on all 15 blocks of all 8 saves.
+
+Feasible set / ranking / DPS numbers are unchanged by this milestone: the
+importer gains coverage (all bottle saves import) but no evaluation semantics
+moved. **Open items**: the block-2 health formula (energy is solved, health is
+not linear in the stored attributes alone); the corpus summaries have no
+independent GDCX decode to cross-check against (Go unavailable on this host —
+the GDCX source was read as executable documentation); save writing/byte-exact
+round-trip (levels 3-4 of the brief's criteria) remains out of scope.
+
 ## 2026-08-06 — M14: joint attrs+gear repair oracle (search-coverage change; the brief's "(b) built" path)
 
 **Measurement first (the M14 progression rule).** The failure table
