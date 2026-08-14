@@ -23,6 +23,15 @@ and not test(/long_budget/)
 and not test(/live_data/)
 """
 
+# Alias so the M23 gate command `--profile fast` works verbatim.
+[profile.fast]
+default-filter = """
+not test(/bench_floors_at_60s/)
+and not test(/full_scale/)
+and not test(/long_budget/)
+and not test(/live_data/)
+"""
+
 # The full suite (the pre-merge gate): every test, heavy ones included.
 [profile.full]
 default-filter = "all()"
