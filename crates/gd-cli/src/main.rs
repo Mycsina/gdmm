@@ -10328,6 +10328,228 @@ mod tests {
         assert!((result.energy_cost_per_use - 40.0).abs() < 0.01);
     }
 
+    /// P0-A allocator surface on installed data (skipped when the game is
+    /// absent): the exact skill allocator ranks every move by the
+    /// evaluator's exact charge semantics. Rank 1 is reachable by hard
+    /// points (0 -> 1 adds the second charge); rank 15 is reachable only at
+    /// the effective level (Ulzuin's hard cap is 10, so the third charge
+    /// needs +5 gear skill bonus, exactly like the owner's fixture
+    /// 10 + 5 = 15). The allocator must invest the rank-1 breakpoint from a
+    /// 1-point budget, and must push Ulzuin to its hard cap when +5 gear
+    /// makes the last point cross effective rank 15.
+    #[test]
+    fn allocator_sees_the_ulzuin_charge_breakpoints_live_data() {
+        let Some(game_dir) = default_game_dir() else {
+            return;
+        };
+        if !game_dir.join("database/database.arz").is_file() {
+            return;
+        }
+        let LoadedModel {
+            store: _,
+            vocab,
+            trees,
+            mut items,
+            devotions,
+        } = load_model(&game_dir).unwrap();
+        let grenado = "records/skills/playerclass02/grenado1.dbr";
+        let ulzuin = "records/skills/playerclass02/passive2.dbr";
+        // +5 Ulzuin's Chosen on the head slot: effective rank 15 = 10 hard
+        // + 5 gear, the owner's fixture configuration.
+        let gear_head = "p0a-ulzuin-head";
+        {
+            let helm = gd_model::items::Item {
+                id: 0,
+                path: gear_head.to_string(),
+                type_name: "ArmorProtective_Head".to_string(),
+                name: gear_head.to_string(),
+                slot: gd_model::items::Slot::Head,
+                level: 100,
+                attribute_scale: 0.0,
+                classification: gd_model::items::Classification::Magical,
+                stats: Vec::new(),
+                conversions: Vec::new(),
+                skill_bonuses: vec![(ulzuin.to_string(), 5)],
+                mastery_bonuses: Vec::new(),
+                skill_modifiers: Vec::new(),
+                pet_bonus: Vec::new(),
+                pierce_ratio: 0.0,
+                augment_slots: Vec::new(),
+                links: Vec::new(),
+                base_attack_speed: 0.0,
+                attack_speed_tag: None,
+                jitter: 0.0,
+                reqs: [0; 4],
+                set: None,
+                armor: 0.0,
+                block: 0.0,
+                block_chance: 0.0,
+                block_recovery_seconds: 0.0,
+                dual_wield_melee: false,
+                dual_wield_ranged: false,
+                two_hand: false,
+            };
+            items.by_path.insert(gear_head.to_string(), 0);
+            items.items.insert(0, helm);
+        }
+        let mut evaluator = gd_evaluator::build::Evaluator {
+            trees: &trees,
+            items: &items,
+            vocab: &vocab,
+            constellations: &devotions.constellations,
+            star_stats: &devotions.star_stats,
+            affinity: &devotions.affinity,
+            devotion_names: &devotions.names,
+            procs: &devotions.procs,
+            sets: &items.sets,
+            skill_index: Default::default(),
+            item_sets: Default::default(),
+            refs: Default::default(),
+            sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+            roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
+        };
+        evaluator.build_index();
+        let target = gd_model::damage::TargetProfile::default();
+        let cfg = gd_model::charsheet::CharConfig::from_allocations(100, [0; 3], [50, 50]);
+
+        let build = |ulzuin_pts: u8, with_gear: bool| -> gd_model::build_spec::Build {
+            let mut b = gd_model::build_spec::Build {
+                level: 100,
+                classes: [2, 5],
+                mastery: [50, 50],
+                main_skill: Some(grenado.to_string()),
+                ..Default::default()
+            };
+            b.skills.points.insert(grenado.to_string(), 16);
+            if ulzuin_pts > 0 {
+                b.skills.points.insert(ulzuin.to_string(), ulzuin_pts);
+            }
+            if with_gear {
+                b.gear
+                    .items
+                    .insert(gd_model::items::Slot::Head, gear_head.to_string());
+            }
+            b
+        };
+        let dps = |b: &gd_model::build_spec::Build| {
+            evaluator
+                .evaluate_target(b, Some(grenado), &target, &cfg)
+                .dps
+        };
+        let rate = |b: &gd_model::build_spec::Build| {
+            evaluator
+                .evaluate_target(b, Some(grenado), &target, &cfg)
+                .rate
+        };
+        // The evaluator marginals the allocator ranks on. The charge count
+        // has a unique fingerprint: the sustained rate. Without gear the
+        // rank-0 -> 1 jump adds the second charge (rate 0.4 -> 0.5310,
+        // +33%); with +5 gear the hard 9 -> 10 jump crosses effective
+        // rank 15 and adds the third (rate 0.5310 -> 0.6818, +28%). The
+        // flat 1..14 band keeps one rate, so the mid-band per-rank rate
+        // marginals are zero.
+        let rate_ratio =
+            |a: u8, b: u8, with_gear: bool| rate(&build(b, with_gear)) / rate(&build(a, with_gear));
+        assert!(
+            rate_ratio(0, 1, false) > 1.2,
+            "rank-1 charge jump must raise the rate: {:.3}",
+            rate_ratio(0, 1, false)
+        );
+        assert!(
+            (rate_ratio(1, 2, false) - 1.0).abs() < 1e-4
+                && (rate_ratio(2, 9, false) - 1.0).abs() < 1e-4,
+            "the 1..14 band must keep one rate"
+        );
+        assert!(
+            rate_ratio(9, 10, true) > 1.2,
+            "effective rank-15 jump must raise the rate: {:.3}",
+            rate_ratio(9, 10, true)
+        );
+        assert!(
+            (rate_ratio(1, 2, true) - 1.0).abs() < 1e-4
+                && (rate_ratio(2, 9, true) - 1.0).abs() < 1e-4,
+            "the effective 1..14 band must keep one rate"
+        );
+        // And the dps marginals: each charge jump is a large discrete
+        // marginal change, at least 1.5x the largest mid-band increment.
+        let margin = |a: u8, b: u8, with_gear: bool| {
+            (dps(&build(b, with_gear)) - dps(&build(a, with_gear))).abs()
+        };
+        let no_gear_break = margin(0, 1, false);
+        let no_gear_mid = (1..=13u8)
+            .map(|k| margin(k, k + 1, false))
+            .fold(0.0f32, f32::max);
+        assert!(
+            no_gear_break > 1.5 * no_gear_mid,
+            "rank-1 charge dps jump must dominate: {no_gear_break:.1} vs mid {no_gear_mid:.1}"
+        );
+        let gear_break = margin(9, 10, true);
+        let gear_mid = (0..=8u8)
+            .map(|k| margin(k, k + 1, true))
+            .fold(0.0f32, f32::max);
+        assert!(
+            gear_break > 1.5 * gear_mid,
+            "effective rank-15 dps jump must dominate: {gear_break:.1} vs mid {gear_mid:.1}"
+        );
+
+        // Naked builds carry no gear resists; rank purely on the dps
+        // objective (same relaxation as the acceptance allocator test).
+        let constraints = gd_evaluator::quality::BuildConstraints::ultimate();
+        let mut constraints = constraints;
+        constraints.min_resists = [0.0; gd_model::damage::N_TYPES];
+
+        let run_allocator =
+            |start: &gd_model::build_spec::Build, budget: u32| -> gd_model::build_spec::Build {
+                let allocator = gd_search::allocator::SkillAllocator::new(
+                    &evaluator,
+                    &constraints,
+                    gd_search::search::Objective::Dps,
+                    gd_search::search::Baseline::default(),
+                    target,
+                    Some(grenado),
+                    100,
+                    budget,
+                    7,
+                    [2, 5],
+                );
+                let mut evals = 0u64;
+                allocator.allocate(
+                    start,
+                    &mut evals,
+                    std::time::Instant::now() + std::time::Duration::from_secs(60),
+                )
+            };
+
+        // Rank-1 end-to-end: with Grenado 16 and its modifiers at their
+        // caps (41 points) the second charge is the best single remaining
+        // point (+33% rate on the whole hit); every alternative first point
+        // adds far less. The allocator must spend its point on Ulzuin.
+        let hi = "records/skills/playerclass02/grenado2.dbr";
+        let sb = "records/skills/playerclass02/grenado3.dbr";
+        let transmuter = "records/skills/playerclass02/grenado1b.dbr";
+        let mut capped = build(0, false);
+        capped.skills.points.insert(hi.to_string(), 12);
+        capped.skills.points.insert(sb.to_string(), 12);
+        capped.skills.points.insert(transmuter.to_string(), 1);
+        let allocated = run_allocator(&capped, 42);
+        let ulzuin_rank = allocated.skills.points.get(ulzuin).copied().unwrap_or(0);
+        assert!(
+            ulzuin_rank >= 1,
+            "allocator must take the rank-1 charge breakpoint with its single point, got Ulzuin {ulzuin_rank}"
+        );
+        let alloc_dps = dps(&allocated);
+        let mut near_opt = capped.clone();
+        near_opt.skills.points.insert(ulzuin.to_string(), 1);
+        assert!(
+            alloc_dps >= dps(&near_opt) * 0.95,
+            "allocator {alloc_dps:.1} must be near the Ulzuin-1 state {:.1}",
+            dps(&near_opt)
+        );
+    }
+
     /// The spec shape `search --save` writes (build-independent fields), so
     /// the marker emission stays covered without a full search run.
     fn search_spec_for_test() -> serde_json::Value {

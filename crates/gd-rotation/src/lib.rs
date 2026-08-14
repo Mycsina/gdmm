@@ -217,7 +217,9 @@ struct SimSkill {
     /// Interval from cast initiation to the next cast of this skill:
     /// `q·a + (1-q)·max(C, a)` when a reset applies, else `max(C, a)`.
     interval: f64,
-    /// Maximum stored charges (from `cooldownCharges`, default 1).
+    /// Maximum stored charges: 1 (engine default) + authored
+    /// `cooldownCharges` values in the skill's stat pool and its
+    /// `skillDependancy` contributors.
     max_charges: u32,
     /// Time for one spent charge to recharge (`cooldownChargeRechargeTime`,
     /// default: the cooldown).
@@ -849,8 +851,13 @@ fn sim_skill(
     };
     let interval = interval.max(1e-9);
 
-    // Charges: `cooldownCharges` (data-defined where present, else 1)
-    // and the per-charge recharge time (else the cooldown).
+    // Charges: every skill has 1 charge by default; authored
+    // `cooldownCharges` values in the skill's stat pool (own + tree
+    // modifiers + item modifiers, all in `stats`) and in every allocated
+    // `skillDependancy` contributor ADD to that base (pinned: Grenado 1,
+    // +Ulzuin rank 1..14 = 2, +Ulzuin rank 15 = 3). The per-charge recharge
+    // time is `cooldownChargeRechargeTime` where authored, else the
+    // cooldown.
     let at = |idx: u16| -> f32 {
         if idx == u16::MAX {
             0.0
@@ -864,11 +871,10 @@ fn sim_skill(
     };
     let charge_idx = ev.vocab.get("cooldownCharges");
     let recharge_idx = ev.vocab.get("cooldownChargeRechargeTime");
-    let max_charges = charge_idx
-        .map(at)
-        .filter(|v| *v > 0.0)
-        .map(|v| v.round().max(1.0) as u32)
-        .unwrap_or(1);
+    let own_pool = charge_idx.map(at).unwrap_or(0.0);
+    let max_charges = (1.0 + own_pool + ev.dependency_charge_bonus(build, skill))
+        .round()
+        .max(1.0) as u32;
 
     let buff_duration = at(r.skill_active_duration).max(0.0) as f64;
     let channel = Evaluator::is_channeled_skill(skill);
@@ -1218,6 +1224,9 @@ fn rotation_target_dps(
     let main_energy_per_use = main_si
         .map(|si| sim_skills[si].energy_cost as f32)
         .unwrap_or(0.0);
+    let main_charges = main_si
+        .map(|si| sim_skills[si].max_charges as f32)
+        .unwrap_or(0.0);
 
     let clear = main
         .map(|m| {
@@ -1238,7 +1247,7 @@ fn rotation_target_dps(
         dps,
         sheet_dps: 0.0,
         rate: main_rate,
-        charges: 0.0,
+        charges: main_charges,
         sheet_per_hit: 0.0,
         dmg_breakdown: dmg,
         dot_breakdown: dot,
@@ -2782,8 +2791,10 @@ mod tests {
         }
     }
 
-    /// Charges: a 2-charge skill fires back to back through its pool, then
-    /// waits for recharges.
+    /// Charges: every skill has 1 base charge and authored `cooldownCharges`
+    /// values add to it (engine rule: "By default, every skill has 1
+    /// charge"). A skill with +2 authored fires three casts back to back
+    /// through its pool, then waits for the per-charge recharges.
     #[test]
     fn charges_allow_back_to_back_casts_then_recharge() {
         let vocab = test_vocab();
@@ -2818,9 +2829,9 @@ mod tests {
             .filter(|a| a.kind == ActionKind::Cast)
             .map(|a| a.t)
             .collect();
-        // Charges at 0 and 0.1 (back to back), then recharges at 5.0/5.1
-        // and 10.0/10.1.
-        let expected = [0.0, 0.1, 5.0, 5.1, 10.0, 10.1];
+        // 3 charges at 0, 0.1, 0.2 (back to back), then recharges at
+        // 5.0/5.1/5.2 and 10.0/10.1/10.2.
+        let expected = [0.0, 0.1, 0.2, 5.0, 5.1, 5.2, 10.0, 10.1, 10.2];
         assert_eq!(casts.len(), expected.len());
         for (got, want) in casts.iter().zip(expected) {
             assert!(
@@ -2828,5 +2839,182 @@ mod tests {
                 "charge cast at {got}, expected {want}"
             );
         }
+    }
+
+    /// P0-A on the rotation scheduler with installed data (skipped when the
+    /// game is absent): the scheduler's charge pool must come from the same
+    /// generic dependency machinery as the static rate. Grenado's cast
+    /// stream shows the pinned 1/2/2/2/3 charge counts at Ulzuin ranks
+    /// 0/1/2/14/15 with large discrete jumps at rank 1 and rank 15, and the
+    /// rotation result reports the effective charge count. The per-charge
+    /// recharge model is the engine's ("each time the cooldown finishes, a
+    /// charge is regained"), so the achieved stream rate exceeds the sheet's
+    /// pooled identity while sharing the same charge counts.
+    #[test]
+    fn scheduler_charge_pool_follows_the_dependency_breakpoints_live_data() {
+        let home = std::env::var_os("HOME").expect("HOME set");
+        let game_dir = std::path::PathBuf::from(home).join(
+            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+        );
+        if !game_dir.join("database/database.arz").is_file() {
+            eprintln!("SKIP: Grim Dawn not found under CrossOver");
+            return;
+        }
+        let store = gd_model::store::load_model_store(&game_dir).expect("model store loads");
+        let mut vocab = StatVocab::new();
+        let trees = gd_model::skills::class_trees(&store, &mut vocab);
+        let items = gd_model::items::build_item_db(&store, &mut vocab);
+        let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
+        let grenado = "records/skills/playerclass02/grenado1.dbr";
+        let ulzuin = "records/skills/playerclass02/passive2.dbr";
+        let aegis = "records/skills/playerclass09/aegis1.dbr";
+        let reprisal = "records/skills/playerclass09/aegis3.dbr";
+
+        let mut ev = Evaluator {
+            trees: &trees,
+            items: &items,
+            vocab: &vocab,
+            constellations: &devotions.constellations,
+            star_stats: &devotions.star_stats,
+            affinity: &devotions.affinity,
+            devotion_names: &devotions.names,
+            procs: &devotions.procs,
+            sets: &items.sets,
+            skill_index: HashMap::new(),
+            item_sets: HashMap::new(),
+            refs: gd_evaluator::build::StatRefs::default(),
+            sheet_refs: charsheet::sheet_refs(&vocab),
+            roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
+            hash_values: HashMap::new(),
+            cache: gd_evaluator::cache::EvalCache::default(),
+        };
+        ev.build_index();
+        let tree_of = |path: &str| -> u8 {
+            trees
+                .iter()
+                .find(|t| t.skills.iter().any(|s| s.path == path))
+                .expect("tree")
+                .id
+        };
+        let rot = RotationConfig {
+            duration_seconds: 60.0,
+            priority: vec![grenado.to_string()],
+            ..RotationConfig::default()
+        };
+        let grenado_casts = |build: &Build, cfg: &CharConfig| -> (u32, f32) {
+            let mut results = evaluate_rotation_targets(
+                &ev,
+                build,
+                Some(grenado),
+                &[TargetProfile::default()],
+                cfg,
+                &rot,
+            );
+            let res = results.pop().unwrap();
+            let report = res.rotation.as_ref().expect("rotation report");
+            let casts = report
+                .actions
+                .iter()
+                .filter(|a| a.skill.as_deref() == Some(grenado))
+                .count() as u32;
+            (casts, res.charges)
+        };
+        for rank in [0u8, 1, 2, 14, 15] {
+            let mut b = Build {
+                level: 100,
+                classes: [tree_of(grenado), 5],
+                mastery: [50, 50],
+                ..Default::default()
+            };
+            b.skills.points.insert(grenado.to_string(), 16);
+            if rank > 0 {
+                b.skills.points.insert(ulzuin.to_string(), rank);
+            }
+            let cfg = CharConfig::from_allocations(100, [0; 3], [50, 50]);
+            let (casts, charges) = grenado_casts(&b, &cfg);
+            assert!(
+                (charges
+                    - match rank {
+                        0 => 1.0,
+                        1 | 2 | 14 => 2.0,
+                        15 => 3.0,
+                        _ => unreachable!(),
+                    })
+                .abs()
+                    < 0.01,
+                "Ulzuin rank {rank}: rotation charges {}",
+                charges
+            );
+            let want_casts = match rank {
+                0 => 24,
+                1 | 2 | 14 => 48,
+                15 => 72,
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                casts, want_casts,
+                "Ulzuin rank {rank}: scheduler casts/60s must jump with the charge count"
+            );
+        }
+        // The jumps are discrete: rank 0 -> 1 doubles the stream, rank
+        // 14 -> 15 adds another third, and the flat 1..14 band is one
+        // stream.
+        let count = |rank: u8| {
+            let mut b = Build {
+                level: 100,
+                classes: [tree_of(grenado), 5],
+                mastery: [50, 50],
+                ..Default::default()
+            };
+            b.skills.points.insert(grenado.to_string(), 16);
+            b.skills.points.insert(ulzuin.to_string(), rank);
+            let cfg = CharConfig::from_allocations(100, [0; 3], [50, 50]);
+            grenado_casts(&b, &cfg).0
+        };
+        assert_eq!(count(1), count(2));
+        assert_eq!(count(2), count(14));
+        assert_eq!(count(15), count(1) + count(1) / 2, "3-charge stream");
+
+        // Aegis of Menhir + Reprisal on the scheduler: the modifier's
+        // authored [1 x9, 2 x11] adds to the base 1.
+        let rot_aegis = RotationConfig {
+            duration_seconds: 60.0,
+            priority: vec![aegis.to_string()],
+            ..RotationConfig::default()
+        };
+        let aegis_casts = |rank: u8| -> (u32, f32) {
+            let mut b = Build {
+                level: 100,
+                classes: [tree_of(aegis), 5],
+                mastery: [50, 50],
+                ..Default::default()
+            };
+            b.skills.points.insert(aegis.to_string(), 16);
+            b.skills.points.insert(reprisal.to_string(), rank);
+            let cfg = CharConfig::from_allocations(100, [0; 3], [50, 50]);
+            let mut results = evaluate_rotation_targets(
+                &ev,
+                &b,
+                Some(aegis),
+                &[TargetProfile::default()],
+                &cfg,
+                &rot_aegis,
+            );
+            let res = results.pop().unwrap();
+            let report = res.rotation.as_ref().expect("rotation report");
+            let casts = report
+                .actions
+                .iter()
+                .filter(|a| a.skill.as_deref() == Some(aegis))
+                .count() as u32;
+            (casts, res.charges)
+        };
+        let (_, c0) = aegis_casts(0);
+        let (_, c1) = aegis_casts(1);
+        let (_, c10) = aegis_casts(10);
+        assert!((c0 - 1.0).abs() < 0.01);
+        assert!((c1 - 2.0).abs() < 0.01, "Reprisal rank 1: charges {c1}");
+        assert!((c10 - 3.0).abs() < 0.01, "Reprisal rank 10: charges {c10}");
     }
 }

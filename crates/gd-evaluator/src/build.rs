@@ -3088,6 +3088,56 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// The cooldown-charge contribution of every skill that declares
+    /// `skill` in its `skillDependancy` links (Ulzuin's Chosen declares
+    /// Grenado/Canister Bomb/Stun Jacks), allocated or gear-granted. Each
+    /// contributor is read at its effective level (hard points + gear skill
+    /// bonus, clamped to the ultimate cap) through the generic per-level
+    /// selection (`skill_at`), so authored breakpoints (Ulzuin's Chosen
+    /// `cooldownCharges` [1 x14, 2 x6] flips at rank 15) emerge from the
+    /// data. A contributor with effective level 0 (no points, no gear)
+    /// contributes nothing. Shared by the static rate path and the rotation
+    /// scheduler.
+    pub fn dependency_charge_bonus(&self, build: &Build, skill: &Skill) -> f32 {
+        let r = &self.refs;
+        if r.cooldown_charges == u16::MAX {
+            return 0.0;
+        }
+        let mut bonus = 0.0;
+        for tree in self.trees {
+            for contributor in &tree.skills {
+                if contributor.exclusive {
+                    continue;
+                }
+                let declares = contributor
+                    .links
+                    .iter()
+                    .any(|(field, target)| field == "skillDependancy" && target == &skill.path);
+                if !declares {
+                    continue;
+                }
+                let level = (build
+                    .skills
+                    .points
+                    .get(&contributor.path)
+                    .copied()
+                    .unwrap_or(0)
+                    + self.gear_skill_bonus(build, &contributor.path))
+                .min(contributor.ultimate);
+                if level == 0 {
+                    continue;
+                }
+                bonus += self
+                    .skill_at(contributor, level)
+                    .iter()
+                    .filter(|(i, _)| *i == r.cooldown_charges)
+                    .map(|(_, v)| *v)
+                    .sum::<f32>();
+            }
+        }
+        bonus
+    }
+
     /// Cooldown, sustained rate, and cooldown-reset terms of the main
     /// skill, shared by the DPS hot path and the damage ledger.
     #[allow(clippy::needless_range_loop, clippy::too_many_arguments)]
@@ -3119,48 +3169,28 @@ impl<'a> Evaluator<'a> {
         let cooldown = raw_cooldown
             * (1.0 - local_cooldown_reduction.clamp(0.0, 100.0) / 100.0)
             * (1.0 - global_cooldown_reduction.clamp(0.0, 100.0) / 100.0);
-        // Cooldown-charge pool: the skill's stored charge count is its own
-        // `cooldownCharges` (the engine default is one use in a row when the
-        // field is absent) plus every allocated non-exclusive skill that
-        // declares the main skill in its `skillDependancy` links at its own
-        // level value (Ulzuin's Chosen carries [1..1, 2..2]: Grenado = 1 + 2
-        // = 3 charges, matching the game tooltip).
-        let mut charges = 0.0f32;
-        if r.cooldown_charges != u16::MAX {
-            charges += stats
+        // Cooldown-charge pool: every skill has 1 charge by default (pinned:
+        // Grenado without Ulzuin's Chosen = 1). Authored `cooldownCharges`
+        // values ADD to that base: the skill's own level stats (incl. its
+        // tree modifiers and equipped item skill modifiers, all already in
+        // `stats`) plus every allocated non-exclusive skill that declares
+        // the main skill in its `skillDependancy` links at its own level
+        // value. The engine rule (Crate forum, FoA: "Charges are additional
+        // uses of the ability. By default, every skill has 1 charge...");
+        // Ulzuin's Chosen carries [1..1 x14, 2..2 x6] (rank 15 -> 2):
+        // Grenado = 1 + 2 = 3 charges at Ulzuin rank 15, matching the game
+        // tooltip. The per-level selection is `skill_at` (rank -> array
+        // index rank-1), the same generic machinery every stat uses.
+        let own_pool: f32 = if r.cooldown_charges != u16::MAX {
+            stats
                 .iter()
                 .filter(|(i, _)| *i == r.cooldown_charges)
                 .map(|(_, v)| *v)
-                .sum::<f32>();
-        }
-        charges = charges.max(1.0);
-        for (path, &pts) in &build.skills.points {
-            if pts == 0 {
-                continue;
-            }
-            let Some(contributor) = self.find_skill(path) else {
-                continue;
-            };
-            if contributor.exclusive {
-                continue;
-            }
-            let targets_main = contributor
-                .links
-                .iter()
-                .any(|(field, target)| field == "skillDependancy" && target == &skill.path);
-            if !targets_main {
-                continue;
-            }
-            let level =
-                (pts + self.gear_skill_bonus(build, &contributor.path)).min(contributor.ultimate);
-            charges += self
-                .skill_at(contributor, level)
-                .iter()
-                .filter(|(i, _)| *i == r.cooldown_charges)
-                .map(|(_, v)| *v)
-                .sum::<f32>();
-        }
-        let charges = charges.max(1.0);
+                .sum::<f32>()
+        } else {
+            0.0
+        };
+        let charges = (1.0 + own_pool + self.dependency_charge_bonus(build, skill)).max(1.0);
         // The charge-cycle cast gate `a`: the engine's default-cast-animation
         // timing scaled by cast speed (decompiled: GetSpellCastSpeed x
         // anim_fps/anim_frames on the DEFAULT cast animation), not the
@@ -8279,5 +8309,248 @@ mod tests {
                 && term.application == LeechApplication::Ineligible
                 && term.health_per_second == 0.0
         }));
+    }
+
+    /// P0-A charge semantics on the installed data (skipped when the game is
+    /// absent). Every skill has 1 base charge; authored `cooldownCharges`
+    /// values ADD (own pool incl. tree modifiers and item modifiers, plus
+    /// `skillDependancy` contributors at their own levels). The pinned
+    /// Grenado/Ulzuin points, the energy identity, the Aegis-of-Menhir
+    /// Reprisal breakpoint, and the +1-charge item-modifier grant.
+    #[test]
+    fn charge_pool_pinned_points_and_authored_breakpoints_live_data() {
+        let home = std::env::var_os("HOME").expect("HOME set");
+        let game_dir = std::path::PathBuf::from(home).join(
+            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+        );
+        if !game_dir.join("database/database.arz").is_file() {
+            eprintln!("SKIP: Grim Dawn not found under CrossOver");
+            return;
+        }
+        let store = gd_model::store::load_model_store(&game_dir).expect("model store loads");
+        let mut vocab = StatVocab::new();
+        let trees = gd_model::skills::class_trees(&store, &mut vocab);
+        let mut items = gd_model::items::build_item_db(&store, &mut vocab);
+        let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
+        let grenado = "records/skills/playerclass02/grenado1.dbr";
+        let ulzuin = "records/skills/playerclass02/passive2.dbr";
+        let aegis = "records/skills/playerclass09/aegis1.dbr";
+        let reprisal = "records/skills/playerclass09/aegis3.dbr";
+        let cfg = CharConfig::from_allocations(100, [0; 3], [50, 50]);
+        let target = TargetProfile::default();
+
+        // A +1-charge item skill modifier adds to the base 1 (engine rule:
+        // "modifiers that give +X charges"). The data's authored Grenado
+        // grant value (gun2h_b203_grenado) is used via a synthetic item;
+        // the item db is mutated before the evaluator borrows it.
+        let charge_helm_path = "p0a-charge-helm";
+        {
+            let helm = Item {
+                id: 0,
+                path: charge_helm_path.to_string(),
+                type_name: "ArmorProtective_Head".to_string(),
+                name: charge_helm_path.to_string(),
+                slot: Slot::Head,
+                level: 1,
+                attribute_scale: 0.0,
+                classification: Classification::Magical,
+                stats: Vec::new(),
+                conversions: Vec::new(),
+                skill_bonuses: Vec::new(),
+                mastery_bonuses: Vec::new(),
+                skill_modifiers: vec![gd_model::items::ItemSkillModifier {
+                    modified_skill: grenado.to_string(),
+                    modifier_skill: "p0a-charge-mod.dbr".to_string(),
+                    stats: vec![(vocab.intern("cooldownCharges"), 1.0)],
+                    conversions: Vec::new(),
+                }],
+                pet_bonus: Vec::new(),
+                pierce_ratio: 0.0,
+                augment_slots: Vec::new(),
+                links: Vec::new(),
+                base_attack_speed: 0.0,
+                attack_speed_tag: None,
+                jitter: 0.0,
+                reqs: [0; 4],
+                set: None,
+                armor: 0.0,
+                block: 0.0,
+                block_chance: 0.0,
+                block_recovery_seconds: 0.0,
+                dual_wield_melee: false,
+                dual_wield_ranged: false,
+                two_hand: false,
+            };
+            items.by_path.insert(charge_helm_path.to_string(), 0);
+            items.items.insert(0, helm);
+        }
+
+        let mut ev = Evaluator {
+            trees: &trees,
+            items: &items,
+            vocab: &vocab,
+            constellations: &devotions.constellations,
+            star_stats: &devotions.star_stats,
+            affinity: &devotions.affinity,
+            devotion_names: &devotions.names,
+            procs: &devotions.procs,
+            sets: &items.sets,
+            skill_index: Default::default(),
+            item_sets: Default::default(),
+            refs: Default::default(),
+            sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+            roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
+            hash_values: Default::default(),
+            cache: Default::default(),
+        };
+        ev.build_index();
+        let tree_of = |path: &str| -> u8 {
+            trees
+                .iter()
+                .find(|t| t.skills.iter().any(|s| s.path == path))
+                .expect("tree")
+                .id
+        };
+
+        let naked = |main: &str, main_pts: u8, extra: &[(&str, u8)]| -> Build {
+            let mut b = Build {
+                level: 100,
+                classes: [tree_of(main), 5],
+                mastery: [50, 50],
+                ..Default::default()
+            };
+            b.skills.points.insert(main.to_string(), main_pts);
+            for (path, pts) in extra {
+                if *pts > 0 {
+                    b.skills.points.insert(path.to_string(), *pts);
+                }
+            }
+            b
+        };
+
+        // Pinned observation: Grenado charges = 1 + Ulzuin's per-rank value
+        // ([1 x14, 2 x6]: +1 at ranks 1..14, +2 at rank 15).
+        let pinned = [
+            (0u8, 1.0f32, 0.4f32),
+            (1, 2.0, 0.5310),
+            (2, 2.0, 0.5310),
+            (13, 2.0, 0.5310),
+            (14, 2.0, 0.5310),
+            (15, 3.0, 0.6818),
+        ];
+        for (rank, want_charges, want_rate) in pinned {
+            let b = naked(grenado, 16, &[(ulzuin, rank)]);
+            let res = ev.evaluate_target(&b, Some(grenado), &target, &cfg);
+            assert!(
+                (res.charges - want_charges).abs() < 0.01,
+                "Ulzuin rank {rank}: charges {} != {}",
+                res.charges,
+                want_charges
+            );
+            assert!(
+                (res.rate - want_rate).abs() < 1e-4,
+                "Ulzuin rank {rank}: rate {} != {}",
+                res.rate,
+                want_rate
+            );
+        }
+        // The rate is the generic charge-cycle identity charges/(charges*a+C)
+        // with a = default cast animation scaled by cast speed.
+        for rank in [1u8, 14, 15] {
+            let b = naked(grenado, 16, &[(ulzuin, rank)]);
+            let res = ev.evaluate_target(&b, Some(grenado), &target, &cfg);
+            let a = 19.0 / 30.0 * 100.0 / res.sheet.cast_speed_pct.max(1.0);
+            let expect = charge_cycle_rate(res.charges, a, res.main_skill_cooldown);
+            assert!(
+                (res.rate - expect).abs() < 1e-5,
+                "charge-cycle identity at rank {rank}: {:.5} != {:.5}",
+                res.rate,
+                expect
+            );
+        }
+        // Energy: charge-skill per-use cost = base cost / base cooldown,
+        // independent of the charge count (the game's profile-load
+        // normalization); per-second usage = per-use x rate.
+        let energy_per_use = {
+            let b = naked(grenado, 16, &[]);
+            ev.evaluate_target(&b, Some(grenado), &target, &cfg)
+                .energy_cost_per_use
+        };
+        for rank in [0u8, 1, 15] {
+            let b = naked(grenado, 16, &[(ulzuin, rank)]);
+            let res = ev.evaluate_target(&b, Some(grenado), &target, &cfg);
+            assert!(
+                (res.energy_cost_per_use - energy_per_use).abs() < 1e-4,
+                "energy per use must not depend on charges at rank {rank}"
+            );
+            assert!(
+                (res.energy_cost_per_sec - res.energy_cost_per_use * res.rate).abs() < 1e-3,
+                "energy per sec = per use x rate at rank {rank}"
+            );
+        }
+        // Marginal: the charge-count breakpoints (rank 0 -> 1 and 14 -> 15)
+        // must dominate the within-band marginals by a wide factor.
+        let mut dps = Vec::new();
+        for rank in [0u8, 1, 2, 13, 14, 15] {
+            let b = naked(grenado, 16, &[(ulzuin, rank)]);
+            dps.push(ev.evaluate_target(&b, Some(grenado), &target, &cfg).dps);
+        }
+        let margin = |i: usize| (dps[i + 1] - dps[i]).abs();
+        let breakpoints = margin(0).max(margin(4));
+        let mid = margin(1).max(margin(2)).max(margin(3));
+        assert!(
+            breakpoints > 5.0 * mid,
+            "charge breakpoints must dominate: break {breakpoints:.1} vs mid {mid:.1}"
+        );
+
+        // Aegis of Menhir + Reprisal: the tree modifier's per-rank array
+        // [1 x9, 2 x11] adds to the base 1: 2 charges at ranks 1..9, 3 at
+        // rank 10+.
+        for (rank, want) in [(0u8, 1.0f32), (1, 2.0), (9, 2.0), (10, 3.0), (20, 3.0)] {
+            let b = naked(aegis, 16, &[(reprisal, rank)]);
+            let res = ev.evaluate_target(&b, Some(aegis), &target, &cfg);
+            assert!(
+                (res.charges - want).abs() < 0.01,
+                "Reprisal rank {rank}: charges {} != {}",
+                res.charges,
+                want
+            );
+        }
+        // Reprisal makes Aegis a charge skill: energy = base cost / base
+        // cooldown (generic classification, no hardcode).
+        let aegis_skill = trees
+            .iter()
+            .flat_map(|t| &t.skills)
+            .find(|s| s.path == aegis)
+            .expect("aegis in trees");
+        assert!(
+            aegis_skill.is_charge_skill,
+            "Aegis of Menhir must classify as a charge skill via Reprisal"
+        );
+
+        // A +1-charge item skill modifier adds to the base 1 (engine rule:
+        // "modifiers that give +X charges").
+        let mut b = naked(grenado, 16, &[]);
+        b.gear
+            .items
+            .insert(Slot::Head, charge_helm_path.to_string());
+        let res = ev.evaluate_target(&b, Some(grenado), &target, &cfg);
+        assert!(
+            (res.charges - 2.0).abs() < 0.01,
+            "+1 charge item modifier: charges {} != 2",
+            res.charges
+        );
+        // With Ulzuin rank 15 it stacks additively: 1 + 1 + 2 = 4.
+        let mut b = naked(grenado, 16, &[(ulzuin, 15)]);
+        b.gear
+            .items
+            .insert(Slot::Head, charge_helm_path.to_string());
+        let res = ev.evaluate_target(&b, Some(grenado), &target, &cfg);
+        assert!(
+            (res.charges - 4.0).abs() < 0.01,
+            "item + Ulzuin 15: charges {} != 4",
+            res.charges
+        );
     }
 }
