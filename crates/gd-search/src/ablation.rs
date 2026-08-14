@@ -887,7 +887,7 @@ fn best_alternative_for_slot(
     if slot == Slot::Relic {
         rest.gear.relic_bonus = None;
     }
-    let (rest_base, _) = gd_evaluator::build::fold_build_base(ev, &rest, cfg);
+    let (rest_base, _, _) = gd_evaluator::build::fold_build_base(ev, &rest, cfg);
     let chosen_path = build.gear.items.get(&slot).cloned().unwrap_or_default();
     let chosen_out = EvalOutcome {
         result: base.clone(),
@@ -1219,18 +1219,13 @@ fn proc_info(
         let Some(proc) = ev.procs.get(star) else {
             continue;
         };
-        let trigger = match proc.trigger {
-            gd_model::devotions::ProcTrigger::OnAttack => "on-attack".to_string(),
-            gd_model::devotions::ProcTrigger::OnCrit => "on-crit".to_string(),
-            gd_model::devotions::ProcTrigger::OnAnyHit => "on-any-hit".to_string(),
-            gd_model::devotions::ProcTrigger::Defensive => "defensive".to_string(),
-        };
+        let trigger = proc.trigger.label().to_string();
         // Stream-derived binding: find this star in the rotation report.
         if let Some(rot) = bindings {
             let mut found_binding: Option<&gd_model::rotation_report::ProcBinding> = None;
             for per_target in rot {
                 for b in per_target {
-                    if b.star == *star {
+                    if b.skill == *star {
                         found_binding = Some(b);
                         break;
                     }
@@ -1258,17 +1253,16 @@ fn proc_info(
             continue;
         }
         // Static estimate: the main skill's isolated rate as the trigger
-        // rate source (on-attack and on-any-hit per cast; on-crit per crit).
+        // rate source (on-attack per cast; on-crit per crit).
         let (lambda, skill_label): (f64, String) = match main_skill {
             Some(ms) => {
                 let res = ev.evaluate_target(build, Some(ms), target, cfg);
                 let crit = res.sheet.crit_chance as f64;
                 let rate = res.rate as f64;
                 match proc.trigger {
-                    gd_model::devotions::ProcTrigger::OnAttack
-                    | gd_model::devotions::ProcTrigger::OnAnyHit => (rate, skill_name(ev, ms)),
-                    gd_model::devotions::ProcTrigger::OnCrit => (rate * crit, skill_name(ev, ms)),
-                    gd_model::devotions::ProcTrigger::Defensive => (0.0, String::new()),
+                    gd_model::procs::ProcTrigger::OnAttack => (rate, skill_name(ev, ms)),
+                    gd_model::procs::ProcTrigger::OnCrit => (rate * crit, skill_name(ev, ms)),
+                    _ => (0.0, String::new()),
                 }
             }
             None => (0.0, String::new()),
@@ -1288,10 +1282,13 @@ fn proc_info(
         } else {
             0.0
         };
-        let bound_to = if matches!(proc.trigger, gd_model::devotions::ProcTrigger::Defensive) {
-            None
-        } else {
+        let bound_to = if matches!(
+            proc.trigger,
+            gd_model::procs::ProcTrigger::OnAttack | gd_model::procs::ProcTrigger::OnCrit
+        ) {
             Some(skill_label.clone())
+        } else {
+            None
         };
         found = Some(ProcInfo {
             star: star.to_string(),
@@ -1671,6 +1668,7 @@ mod tests {
             pierce_ratio: 0.0,
             augment_slots: Vec::new(),
             links: Vec::new(),
+            granted_skills: Vec::new(),
             base_attack_speed: 0.0,
             attack_speed_tag: None,
             jitter: 0.0,
@@ -1777,6 +1775,7 @@ mod tests {
             augment_by_path: HashMap::new(),
             component_by_path: HashMap::new(),
             affix_by_path: HashMap::new(),
+            grants: gd_model::procs::GrantDb::default(),
         };
         for (i, p) in [
             "items/boots-a.dbr",

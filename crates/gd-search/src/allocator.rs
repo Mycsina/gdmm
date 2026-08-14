@@ -500,9 +500,9 @@ impl<'a> SkillAllocator<'a> {
         let cfg =
             charsheet::CharConfig::from_allocations(self.level, start.attributes, start.mastery);
         charsheet::fold_character(&mut base, self.ev.vocab, &cfg);
-        self.ev.fold_gear(&mut base, start);
-        self.ev.fold_sets(&mut base, start);
-        self.ev.fold_devotions(&mut base, start);
+        self.ev.fold_gear(&mut base, &mut [], start);
+        self.ev.fold_sets(&mut base, &mut [], start);
+        self.ev.fold_devotions(&mut base, &mut [], start);
         base
     }
 
@@ -1013,12 +1013,13 @@ impl<'a> SkillAllocator<'a> {
         evals: &mut u64,
     ) -> Vec<BuildResult> {
         scratch.work.copy_from_slice(base_const);
-        let fold = self.ev.fold_skills_scoped(&mut scratch.work, cand);
+        let fold = self.ev.fold_skills_scoped(&mut scratch.work, &mut [], cand);
         scratch.fold = fold;
         *evals += 1;
         match survival_targets(&self.objective) {
             Some(targets) => self.ev.score_targets_with_sets(
                 &scratch.work,
+                &[],
                 cand,
                 &targets,
                 &scratch.fold.combat_stats,
@@ -1027,6 +1028,7 @@ impl<'a> SkillAllocator<'a> {
             None => match ensemble_targets(&self.objective) {
                 Some(targets) => self.ev.score_targets_with_sets(
                     &scratch.work,
+                    &[],
                     cand,
                     &targets,
                     &scratch.fold.combat_stats,
@@ -1056,6 +1058,7 @@ impl<'a> SkillAllocator<'a> {
                         }
                         self.ev.score_targets_with_sets(
                             &scratch.work,
+                            &[],
                             cand,
                             &targets,
                             &scratch.fold.combat_stats,
@@ -1064,6 +1067,7 @@ impl<'a> SkillAllocator<'a> {
                     }
                     _ => vec![self.ev.score_target_with_sets(
                         &scratch.work,
+                        &[],
                         cand,
                         &self.target,
                         &scratch.fold.combat_stats,
@@ -1239,10 +1243,10 @@ impl<'a> AttributeAllocator<'a> {
             .budget
             .unwrap_or_else(|| charsheet::attribute_points_total(self.level));
         let mut base_const = vec![0.0; self.ev.vocab.len()];
-        self.ev.fold_gear(&mut base_const, start);
-        self.ev.fold_sets(&mut base_const, start);
-        let fold = self.ev.fold_skills_scoped(&mut base_const, start);
-        self.ev.fold_devotions(&mut base_const, start);
+        self.ev.fold_gear(&mut base_const, &mut [], start);
+        self.ev.fold_sets(&mut base_const, &mut [], start);
+        let fold = self.ev.fold_skills_scoped(&mut base_const, &mut [], start);
+        self.ev.fold_devotions(&mut base_const, &mut [], start);
         let mut scratch = EvalScratch::new(self.ev.vocab.len());
         let mut best = start.clone();
         let mut best_rank: Option<RankKey> = None;
@@ -1303,6 +1307,7 @@ pub(crate) fn rank_candidate(
         Some(targets) => {
             let results = ev.score_targets_with_sets(
                 &scratch.work,
+                &[],
                 cand,
                 &targets,
                 &fold.combat_stats,
@@ -1314,6 +1319,7 @@ pub(crate) fn rank_candidate(
             Some(targets) => {
                 let results = ev.score_targets_with_sets(
                     &scratch.work,
+                    &[],
                     cand,
                     &targets,
                     &fold.combat_stats,
@@ -1339,6 +1345,7 @@ pub(crate) fn rank_candidate(
                     }
                     let results = ev.score_targets_with_sets(
                         &scratch.work,
+                        &[],
                         cand,
                         &targets,
                         &fold.combat_stats,
@@ -1349,6 +1356,7 @@ pub(crate) fn rank_candidate(
                 _ => {
                     let result = ev.score_target_with_sets(
                         &scratch.work,
+                        &[],
                         cand,
                         target,
                         &fold.combat_stats,
@@ -1841,6 +1849,7 @@ mod tests {
             augment_by_path: HashMap::new(),
             component_by_path: HashMap::new(),
             affix_by_path: HashMap::new(),
+            grants: gd_model::procs::GrantDb::default(),
         }
     }
 
@@ -2673,9 +2682,9 @@ mod tests {
             let mut base = vec![0.0; ev.vocab.len()];
             let c = cfg(&cand);
             charsheet::fold_character(&mut base, ev.vocab, &c);
-            ev.fold_gear(&mut base, &cand);
-            ev.fold_sets(&mut base, &cand);
-            ev.fold_skills_scoped(&mut base, &cand);
+            ev.fold_gear(&mut base, &mut [], &cand);
+            ev.fold_sets(&mut base, &mut [], &cand);
+            ev.fold_skills_scoped(&mut base, &mut [], &cand);
             if !gear_requirements_met(ev, &cand, &base, 100) {
                 continue;
             }
@@ -2717,6 +2726,7 @@ mod tests {
             pierce_ratio: 0.0,
             augment_slots: vec![],
             links: vec![],
+            granted_skills: Vec::new(),
             base_attack_speed: 0.0,
             attack_speed_tag: None,
             jitter: 0.0,
@@ -2772,9 +2782,9 @@ mod tests {
             let mut base = vec![0.0; ev.vocab.len()];
             let c = CharConfig::from_allocations(100, b.attributes, b.mastery);
             charsheet::fold_character(&mut base, ev.vocab, &c);
-            ev.fold_gear(&mut base, b);
-            ev.fold_sets(&mut base, b);
-            ev.fold_skills_scoped(&mut base, b);
+            ev.fold_gear(&mut base, &mut [], b);
+            ev.fold_sets(&mut base, &mut [], b);
+            ev.fold_skills_scoped(&mut base, &mut [], b);
             base
         };
         assert!(

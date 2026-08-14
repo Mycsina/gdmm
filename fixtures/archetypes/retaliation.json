@@ -53,23 +53,23 @@
  },
  "expected": {
   "cadence": {
-   "per_hit": 424.7,
+   "per_hit": 734.7,
    "rate": 1.5,
    "dot_dps": 0.0,
    "pet_dps": 0.0,
-   "retal_dps": 1148.1,
-   "dps": 1850.1
+   "retal_dps": 1250.4,
+   "dps": 2465.1
   }
  },
  "expected_by_build": {
   "steam-build-24619876": {
    "cadence": {
-    "per_hit": 424.7,
+    "per_hit": 734.7,
     "rate": 1.5,
     "dot_dps": 0.0,
     "pet_dps": 0.0,
-    "retal_dps": 1148.1,
-    "dps": 1850.1
+    "retal_dps": 1250.4,
+    "dps": 2465.1
    }
   }
  },

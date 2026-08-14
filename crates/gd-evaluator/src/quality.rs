@@ -624,6 +624,7 @@ mod tests {
             active_skills: 0,
             metrics: ButtonMetrics::default(),
             clear: Default::default(),
+            grants: Vec::new(),
             rotation: None,
             leech: Default::default(),
         }

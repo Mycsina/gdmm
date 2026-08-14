@@ -120,7 +120,7 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
         };
         let mut b = Build::default();
         b.gear.items.insert(*slot, item_path.clone());
-        ev.fold_gear(&mut sink, &b);
+        ev.fold_gear(&mut sink, &mut [], &b);
         let name = format!("gear {} {}", slot.name(), item_path);
         push(&mut out, &mut sink, name);
         sink.fill(0.0);
@@ -142,9 +142,9 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
                     with.gear.suffix.insert(*slot, affix_path.clone());
                 }
             }
-            ev.fold_gear(&mut sink, &with);
+            ev.fold_gear(&mut sink, &mut [], &with);
             let mut item_only = vec![0.0; ev.vocab.len()];
-            ev.fold_gear(&mut item_only, &b);
+            ev.fold_gear(&mut item_only, &mut [], &b);
             for (i, v) in sink.iter_mut().enumerate() {
                 *v -= item_only[i];
             }
@@ -153,20 +153,33 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
             sink.fill(0.0);
         }
         // `fold_gear` skips slots without a base item, so addons are folded
-        // through `fold_slot_stats` directly (the same call `fold_gear`
-        // performs for them).
-        if let Some(path) = build.gear.augment.get(slot).cloned()
-            && let Some(aug) = ev.items.augments.iter().find(|a| a.path == path)
-        {
-            ev.fold_slot_stats(&mut sink, &aug.stats, *slot, 0.0, None);
+        // through a mini-build with the base item present (the same calls
+        // `fold_gear` performs, including the addon's granted skills, which
+        // resolve their levels against the base item's level).
+        if let Some(path) = build.gear.augment.get(slot).cloned() {
+            let mut with = Build::default();
+            with.gear.items.insert(*slot, item_path.clone());
+            with.gear.augment.insert(*slot, path.clone());
+            ev.fold_gear(&mut sink, &mut [], &with);
+            let mut item_only = vec![0.0; ev.vocab.len()];
+            ev.fold_gear(&mut item_only, &mut [], &b);
+            for (i, v) in sink.iter_mut().enumerate() {
+                *v -= item_only[i];
+            }
             let name = format!("gear {} augment {}", slot.name(), path);
             push(&mut out, &mut sink, name);
             sink.fill(0.0);
         }
-        if let Some(path) = build.gear.component.get(slot).cloned()
-            && let Some(comp) = ev.items.components.iter().find(|c| c.path == path)
-        {
-            ev.fold_slot_stats(&mut sink, &comp.stats, *slot, 0.0, None);
+        if let Some(path) = build.gear.component.get(slot).cloned() {
+            let mut with = Build::default();
+            with.gear.items.insert(*slot, item_path.clone());
+            with.gear.component.insert(*slot, path.clone());
+            ev.fold_gear(&mut sink, &mut [], &with);
+            let mut item_only = vec![0.0; ev.vocab.len()];
+            ev.fold_gear(&mut item_only, &mut [], &b);
+            for (i, v) in sink.iter_mut().enumerate() {
+                *v -= item_only[i];
+            }
             let name = format!("gear {} component {}", slot.name(), path);
             push(&mut out, &mut sink, name);
             sink.fill(0.0);
@@ -175,7 +188,24 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
     if let Some(path) = build.gear.relic_bonus.clone() {
         let mut b = Build::default();
         b.gear.relic_bonus = Some(path.clone());
-        ev.fold_gear(&mut sink, &b);
+        // The relic base item is present so formula grants resolve against
+        // its level exactly like the full fold; the base item's own stats
+        // and grants are subtracted so this source stays bonus-only.
+        if let Some(relic) = build.gear.items.get(&Slot::Relic) {
+            b.gear.items.insert(Slot::Relic, relic.clone());
+        }
+        ev.fold_gear(&mut sink, &mut [], &b);
+        let mut relic_only = vec![0.0; ev.vocab.len()];
+        if b.gear.items.contains_key(&Slot::Relic) {
+            let mut r = Build::default();
+            r.gear
+                .items
+                .insert(Slot::Relic, b.gear.items[&Slot::Relic].clone());
+            ev.fold_gear(&mut relic_only, &mut [], &r);
+            for (i, v) in sink.iter_mut().enumerate() {
+                *v -= relic_only[i];
+            }
+        }
         let name = format!("gear relic_bonus {}", path);
         push(&mut out, &mut sink, name);
         sink.fill(0.0);
@@ -210,7 +240,7 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
             if count == 0 {
                 continue;
             }
-            ev.fold_sets(&mut sink, &b);
+            ev.fold_sets(&mut sink, &mut [], &b);
             let name = format!("set {} ({} piece tier)", set_path, count);
             push(&mut out, &mut sink, name);
             sink.fill(0.0);
@@ -253,7 +283,7 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
                 }
             }
         }
-        ev.fold_skills_scoped(&mut sink, &b);
+        ev.fold_skills_scoped(&mut sink, &mut [], &b);
         let gear_bonus = ev.gear_skill_bonus(build, path);
         let name = format!(
             "skill {} @{} ({pts} pts + {gear_bonus} gear)",
@@ -276,7 +306,7 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
             ..Default::default()
         };
         b.mastery[ci] = m;
-        ev.fold_skills_scoped(&mut sink, &b);
+        ev.fold_skills_scoped(&mut sink, &mut [], &b);
         let tree = ev.tree(*class);
         let name = format!("mastery {} @{}", tree.name, m);
         push(&mut out, &mut sink, name);
@@ -287,7 +317,7 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
     for star in &build.devotions.stars {
         let mut b = Build::default();
         b.devotions.stars.push(star.clone());
-        ev.fold_devotions(&mut sink, &b);
+        ev.fold_devotions(&mut sink, &mut [], &b);
         let name = format!("devotion star {}", star);
         push(&mut out, &mut sink, name);
         sink.fill(0.0);
@@ -301,7 +331,7 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
         for star in stars {
             let mut b = Build::default();
             b.devotions.stars.push(star.clone());
-            ev.fold_devotions(&mut sink, &b);
+            ev.fold_devotions(&mut sink, &mut [], &b);
             let name = format!("devotion star {}", star);
             push(&mut out, &mut sink, name);
             sink.fill(0.0);
@@ -546,7 +576,7 @@ pub fn build_ledger(
         .ok_or_else(|| format!("main skill {skill_path} not indexed"))?;
     let mut lines: Vec<LedgerLine> = Vec::new();
     let mut scratch = Vec::new();
-    let (folded, folded_combat) = crate::build::fold_build_base(ev, build, cfg);
+    let (folded, folded_pool, folded_combat) = crate::build::fold_build_base(ev, build, cfg);
     let combat_stats = if combat_stats.is_empty() {
         &folded_combat
     } else {
@@ -570,7 +600,15 @@ pub fn build_ledger(
         return Err("ledger gear-conversion mirror diverges from the pipeline".to_string());
     }
     let sheet = gd_model::charsheet::compute_sheet_refs(base, &ev.sheet_refs);
-    let hr = ev.compute_hit(base, &inputs, &gear_convs_plain, build, inputs.level, skill);
+    let hr = ev.compute_hit(
+        base,
+        &folded_pool,
+        &inputs,
+        &gear_convs_plain,
+        build,
+        inputs.level,
+        skill,
+    );
     let rr = ev.compute_rr(base, build, target.freeze_eligible);
     let r = &ev.refs;
 
@@ -1355,6 +1393,7 @@ pub fn build_ledger(
     let attack_mix = if is_weapon_pool_main {
         ev.compute_attack_mix(
             &folded,
+            &folded_pool,
             build,
             skill,
             combat_stats,
@@ -1557,10 +1596,21 @@ pub fn build_ledger(
             + weapon_pool[t];
         if (line_flat - pipe_flat).abs() > 0.05 * pipe_flat.abs().max(1.0) {
             problems.push(format!(
-                "{}: ledger base terms sum {:.1}, pipeline flat pool {:.1}",
+                "{}: ledger base terms sum {:.1}, pipeline flat pool {:.1} (s{} g{} w{} | hr f{} gf{} w{} | base {} {} {} | itemmod {} {} {} | lg {} {})",
                 damage::type_name(t as u8),
                 line_flat,
-                pipe_flat
+                pipe_flat,
+                skill_single[t] + flat_avg(skill_min[t], skill_max[t]),
+                global_single[t] + flat_avg(global_min[t], global_max[t]),
+                weapon_pool[t],
+                hr.flat[t],
+                hr.global_flat[t],
+                hr.weapon[t] * hr.wpct_factor,
+                if r.flat_min[t] == u16::MAX { f32::NAN } else { base[r.flat_min[t] as usize] },
+                if r.flat_max[t] == u16::MAX { f32::NAN } else { base[r.flat_max[t] as usize] },
+                if r.flat[t] == u16::MAX { f32::NAN } else { base[r.flat[t] as usize] },
+                inputs.itemmod_flat_min[t], inputs.itemmod_flat_max[t], inputs.itemmod_flat_single[t],
+                global_min[t], global_max[t],
             ));
         }
         if (pre_pct[t] - hr.pre_pct[t]).abs() > 0.05 * hr.pre_pct[t].abs().max(1.0) {
@@ -1717,11 +1767,19 @@ pub fn capture_terms(
         .find_skill(skill_path)
         .ok_or_else(|| format!("main skill {skill_path} not indexed"))?;
     let mut scratch = Vec::new();
-    let (folded, folded_combat) = crate::build::fold_build_base(ev, build, cfg);
+    let (folded, folded_pool, folded_combat) = crate::build::fold_build_base(ev, build, cfg);
     let inputs = ev.collect_skill_inputs(&folded, build, skill, &folded_combat, &mut scratch);
     let base = scratch.as_slice();
     let gear_convs = ev.gear_conversions(build, true);
-    let hr = ev.compute_hit(base, &inputs, &gear_convs, build, inputs.level, skill);
+    let hr = ev.compute_hit(
+        base,
+        &folded_pool,
+        &inputs,
+        &gear_convs,
+        build,
+        inputs.level,
+        skill,
+    );
 
     let type_key = |t: u8| gd_model::capture::type_key(t);
     let type_name = |t: u8| damage::type_name(t);
@@ -2045,6 +2103,7 @@ mod tests {
             pierce_ratio: 0.0,
             augment_slots: Vec::new(),
             links: Vec::new(),
+            granted_skills: Vec::new(),
             base_attack_speed: 0.0,
             attack_speed_tag: None,
             jitter: 0.0,
@@ -2169,6 +2228,7 @@ mod tests {
             augment_by_path: std::collections::HashMap::new(),
             component_by_path: std::collections::HashMap::new(),
             affix_by_path: std::collections::HashMap::new(),
+            grants: gd_model::procs::GrantDb::default(),
         };
         let mut helm = item("helm", Slot::Head);
         helm.classification = Classification::Magical;
@@ -2212,6 +2272,7 @@ mod tests {
             augment_by_path: HashMap::new(),
             component_by_path: HashMap::new(),
             affix_by_path: HashMap::new(),
+            grants: gd_model::procs::GrantDb::default(),
         };
         let mut build = Build::default();
         build.skills.points.insert(path.to_string(), 1);
@@ -2371,7 +2432,7 @@ mod tests {
         assert_eq!(p.sources.len(), 1, "{:?}", p.sources);
         assert_eq!(p.sources[0].1, 50.0);
         assert_eq!(p.total, 50.0);
-        let (base, _) = crate::build::fold_build_base(&ev, &build, &cfg);
+        let (base, _, _) = crate::build::fold_build_base(&ev, &build, &cfg);
         let idx = vocab.get("offensiveFireMin").unwrap();
         assert_eq!(base[idx as usize], p.total);
         // A stat with a skill source: add a permanent passive that grants
@@ -2413,7 +2474,7 @@ mod tests {
             "{:?}",
             p.sources
         );
-        let (base, _) = crate::build::fold_build_base(&ev, &b, &cfg);
+        let (base, _, _) = crate::build::fold_build_base(&ev, &b, &cfg);
         assert_eq!(base[life as usize], p.total);
         // The rendered answer shows the source list and the sum.
         let rendered = render_stat_provenance(&p);
@@ -2474,6 +2535,7 @@ mod tests {
             augment_by_path: std::collections::HashMap::new(),
             component_by_path: std::collections::HashMap::new(),
             affix_by_path: std::collections::HashMap::new(),
+            grants: gd_model::procs::GrantDb::default(),
         };
         let ev = evaluator(&trees, &vocab, &items);
         let mut build = Build {
@@ -2483,7 +2545,7 @@ mod tests {
         build.skills.points.insert(parent_path.to_string(), 1);
         build.skills.points.insert(mod_path.to_string(), 3);
         let cfg = CharConfig::default();
-        let (base, _) = crate::build::fold_build_base(&ev, &build, &cfg);
+        let (base, _, _) = crate::build::fold_build_base(&ev, &build, &cfg);
         let full_da = base[da as usize];
         let sources = fold_sources(&ev, &build, &cfg);
         let parent_fold = sources

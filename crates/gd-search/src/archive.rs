@@ -1741,6 +1741,7 @@ mod tests {
                     pierce_ratio: 0.0,
                     augment_slots: vec![],
                     links: vec![],
+                    granted_skills: Vec::new(),
                     base_attack_speed: 0.0,
                     attack_speed_tag: None,
                     jitter: 0.0,
@@ -1776,6 +1777,7 @@ mod tests {
             augment_by_path: HashMap::new(),
             component_by_path: HashMap::new(),
             affix_by_path: HashMap::new(),
+            grants: gd_model::procs::GrantDb::default(),
         };
         // The ascended affix's table tier: a fake ascending table whose leaf
         // list reaches the affix, registered in both the leaf table and the

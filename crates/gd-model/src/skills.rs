@@ -435,6 +435,23 @@ impl ButtonMetrics {
             ..Self::default()
         }
     }
+
+    /// Combine this build's tree metrics with a second block (granted
+    /// skills): counts and APM add, the buff-uptime floor is the minimum.
+    pub fn merged_with(&self, other: &ButtonMetrics) -> ButtonMetrics {
+        ButtonMetrics {
+            rotation_buttons: self.rotation_buttons + other.rotation_buttons,
+            setup_toggles: self.setup_toggles + other.setup_toggles,
+            reactive_count: self.reactive_count + other.reactive_count,
+            movement_count: self.movement_count + other.movement_count,
+            transformation_count: self.transformation_count + other.transformation_count,
+            debuff_count: self.debuff_count + other.debuff_count,
+            ground_targeted_count: self.ground_targeted_count + other.ground_targeted_count,
+            estimated_apm: self.estimated_apm + other.estimated_apm,
+            buff_uptime_min: self.buff_uptime_min.min(other.buff_uptime_min),
+            legacy_active_count: self.legacy_active_count + other.legacy_active_count,
+        }
+    }
 }
 
 /// Press interval in seconds for one button-classed skill, from its record
@@ -468,6 +485,17 @@ pub fn count_button_metrics(
     trees: &[ClassTree],
     main: Option<(&Skill, f32)>,
 ) -> ButtonMetrics {
+    let allocated: Vec<&Skill> = trees
+        .iter()
+        .flat_map(|t| &t.skills)
+        .filter(|s| build.skills.points.get(&s.path).copied().unwrap_or(0) > 0)
+        .collect();
+    count_button_metrics_for(&allocated, main)
+}
+
+/// The button-burden block of a fixed skill list (allocated tree skills or
+/// item-granted skills, which have no allocatable points).
+pub fn count_button_metrics_for(skills: &[&Skill], main: Option<(&Skill, f32)>) -> ButtonMetrics {
     let mut rotation_buttons = 0u16;
     let mut setup_toggles = 0u16;
     let mut reactive_count = 0u16;
@@ -478,10 +506,7 @@ pub fn count_button_metrics(
     let mut legacy_active_count = 0u16;
     let mut apm = 0.0f32;
     let mut buff_uptime_min = 1.0f32;
-    for skill in trees.iter().flat_map(|t| &t.skills) {
-        if build.skills.points.get(&skill.path).copied().unwrap_or(0) == 0 {
-            continue;
-        }
+    for skill in skills.iter().copied() {
         let class = button_class(skill);
         let ground = skill.clear_meta.ground_targeted || skill.targeting_mode_point;
         match class {
@@ -578,7 +603,7 @@ fn record_has_offensive_flats(rec: &Record) -> bool {
     })
 }
 
-fn string_values<'a>(rec: &'a Record, name: &'a str) -> Vec<&'a str> {
+pub fn string_values<'a>(rec: &'a Record, name: &'a str) -> Vec<&'a str> {
     rec.fields
         .iter()
         .find(|f| f.name == name)

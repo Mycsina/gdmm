@@ -572,7 +572,7 @@ pub fn check_incremental_full(
             format!("base build: {field}"),
         ));
     }
-    let (full_base, _) = gd_evaluator::build::fold_build_base(&ctx.ev, build, cfg);
+    let (full_base, _, _) = gd_evaluator::build::fold_build_base(&ctx.ev, build, cfg);
     let inc_base = delta.fold();
     for (i, (a, b)) in inc_base.iter().zip(full_base.iter()).enumerate() {
         if !close(*a, *b) {
@@ -1157,7 +1157,7 @@ pub fn check_search_output_validates(
 /// builds without offensive procs.
 pub fn has_offensive_procs(ctx: &FuzzCtx, build: &Build) -> bool {
     ctx.model.devotions.procs.iter().any(|(path, proc)| {
-        proc.trigger != gd_model::devotions::ProcTrigger::Defensive
+        proc.trigger.is_bindable()
             && (build.devotions.stars.contains(path)
                 || build.devotions.constellations.iter().any(|c| {
                     ctx.model
@@ -1225,8 +1225,7 @@ pub fn check_static_rotation(
     // treats it as cast-speed spam — the single-skill equivalence claim is
     // asserted for cooldown/cast-time skills only.
     let has_buff_window = {
-        let base = gd_evaluator::build::fold_build_base(&ctx.ev, build, cfg).0;
-        let combat = gd_evaluator::build::fold_build_base(&ctx.ev, build, cfg).1;
+        let (base, _, combat) = gd_evaluator::build::fold_build_base(&ctx.ev, build, cfg);
         let mut scratch = Vec::new();
         let inputs = ctx
             .ev
@@ -1771,6 +1770,7 @@ fn synthetic_items() -> ItemDb {
         augment_by_path: HashMap::new(),
         component_by_path: HashMap::new(),
         affix_by_path: HashMap::new(),
+        grants: gd_model::procs::GrantDb::default(),
     }
 }
 
