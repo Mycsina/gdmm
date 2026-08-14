@@ -8544,6 +8544,9 @@ mod tests {
         assert_eq!(
             stats.score_hits, 1,
             "the second nominal score must hit the first nominal entry"
+        );
+    }
+
     /// P0-A charge semantics on the installed data (skipped when the game is
     /// absent). Every skill has 1 base charge; authored `cooldownCharges`
     /// values ADD (own pool incl. tree modifiers and item modifiers, plus
@@ -8634,6 +8637,7 @@ mod tests {
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
             imported_slot_rolls: Default::default(),
+            data_fingerprint: 0,
             hash_values: Default::default(),
             cache: Default::default(),
         };
