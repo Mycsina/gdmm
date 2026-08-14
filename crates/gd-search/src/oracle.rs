@@ -530,10 +530,10 @@ impl<'a> JointAttrGearOracle<'a> {
             charsheet::CharConfig::from_allocations(self.level, cand.attributes, cand.mastery);
         scratch.work.fill(0.0);
         charsheet::fold_character(&mut scratch.work, self.ev.vocab, &cfg);
-        self.ev.fold_gear(&mut scratch.work, cand);
-        self.ev.fold_sets(&mut scratch.work, cand);
-        let fold = self.ev.fold_skills_scoped(&mut scratch.work, cand);
-        self.ev.fold_devotions(&mut scratch.work, cand);
+        self.ev.fold_gear(&mut scratch.work, &mut [], cand);
+        self.ev.fold_sets(&mut scratch.work, &mut [], cand);
+        let fold = self.ev.fold_skills_scoped(&mut scratch.work, &mut [], cand);
+        self.ev.fold_devotions(&mut scratch.work, &mut [], cand);
         if !gear_requirements_met(self.ev, cand, &scratch.work, self.level) {
             return (0, 0.0, 0.0, 0.0);
         }
@@ -568,7 +568,7 @@ pub(crate) fn requirement_trap_items(
     let mut base = vec![0.0; ev.vocab.len()];
     let cfg = charsheet::CharConfig::from_allocations(level, build.attributes, build.mastery);
     charsheet::fold_character(&mut base, ev.vocab, &cfg);
-    ev.fold_gear(&mut base, build);
+    ev.fold_gear(&mut base, &mut [], &build);
     let mut out: Vec<(Slot, u32)> = Vec::new();
     for (slot_idx, slot) in SLOTS.iter().enumerate() {
         for &item_id in &pools.items[slot_idx] {
@@ -605,10 +605,10 @@ pub(crate) fn exact_requirement_trap_items(
     let mut base = vec![0.0; ev.vocab.len()];
     let cfg = charsheet::CharConfig::from_allocations(level, build.attributes, build.mastery);
     charsheet::fold_character(&mut base, ev.vocab, &cfg);
-    ev.fold_gear(&mut base, build);
-    ev.fold_sets(&mut base, build);
-    ev.fold_skills_scoped(&mut base, build);
-    ev.fold_devotions(&mut base, build);
+    ev.fold_gear(&mut base, &mut [], &build);
+    ev.fold_sets(&mut base, &mut [], &build);
+    ev.fold_skills_scoped(&mut base, &mut [], &build);
+    ev.fold_devotions(&mut base, &mut [], &build);
     trap_items_from_base(ev, level, budget, pools, &base)
 }
 
@@ -875,10 +875,10 @@ mod tests {
             charsheet::CharConfig::from_allocations(r8.level, build.attributes, build.mastery);
         let mut base = vec![0.0; engine.ev.vocab.len()];
         charsheet::fold_character(&mut base, engine.ev.vocab, &cfg);
-        engine.ev.fold_gear(&mut base, &build);
-        engine.ev.fold_sets(&mut base, &build);
-        engine.ev.fold_skills_scoped(&mut base, &build);
-        engine.ev.fold_devotions(&mut base, &build);
+        engine.ev.fold_gear(&mut base, &mut [], &build);
+        engine.ev.fold_sets(&mut base, &mut [], &build);
+        engine.ev.fold_skills_scoped(&mut base, &mut [], &build);
+        engine.ev.fold_devotions(&mut base, &mut [], &build);
         assert!(
             gear_requirements_met(&engine.ev, &build, &base, r8.level),
             "the frontier repair must end gear-legal"

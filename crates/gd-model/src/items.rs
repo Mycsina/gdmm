@@ -571,6 +571,12 @@ pub struct Item {
     pub augment_slots: Vec<(String, bool)>,
     /// Skills granted/modified: (link field, target path).
     pub links: Vec<(String, String)>,
+    /// Skills granted by this record (`itemSkillName` + `itemSkillLevelEq` +
+    /// `itemSkillAutoController`): the granted skill record path, its level
+    /// (numeric or the equip's item-level formula), and the auto-cast
+    /// controller when the grant is a proc. Set tiers carry their own
+    /// per-tier grants (see `SetRecord::granted_skills`).
+    pub granted_skills: Vec<ItemGrant>,
     /// Base attack speed offset + speed-class tag (weapons).
     pub base_attack_speed: f32,
     pub attack_speed_tag: Option<String>,
@@ -959,7 +965,7 @@ fn extract_set_tier_modifiers(
     out
 }
 
-fn extract_set_tier_granted_skills(rec: &Record, tier_count: usize) -> Vec<Vec<String>> {
+fn extract_set_tier_granted_skills(rec: &Record, tier_count: usize) -> Vec<Vec<ItemGrant>> {
     let mut out = vec![Vec::new(); tier_count];
     for field in &rec.fields {
         let Some(suffix) = field.name.strip_prefix("itemSkillName") else {
@@ -974,11 +980,31 @@ fn extract_set_tier_granted_skills(rec: &Record, tier_count: usize) -> Vec<Vec<S
         let Some(path) = str_first(rec, &field.name) else {
             continue;
         };
-        let level_field = format!("itemSkillLevel{suffix}");
+        // The tier-level control array (`itemSkillLevel[tier]` > 0 enables
+        // the tier) plus the grant's level expression (`itemSkillLevelEq`,
+        // e.g. "2" for the mythic Barrelsmith set's Duelist grant). When the
+        // control itself exceeds 1 it is the literal level.
+        let control_field = format!("itemSkillLevel{suffix}");
+        let level_expr = str_first(rec, &format!("itemSkillLevelEq{suffix}"))
+            .and_then(GrantLevel::parse)
+            .unwrap_or(GrantLevel::Fixed(1));
+        let controller_field = format!("itemSkillAutoController{suffix}");
+        let auto_controller = str_first(rec, &controller_field).map(|s| s.to_string());
         for (tier, skills) in out.iter_mut().enumerate() {
-            if number_at(rec, &level_field, tier).unwrap_or(0.0) > 0.0 {
-                skills.push(path.to_string());
+            let control = number_at(rec, &control_field, tier).unwrap_or(0.0);
+            if control <= 0.0 {
+                continue;
             }
+            let level = if control > 1.0 {
+                GrantLevel::Fixed(control.round() as u8)
+            } else {
+                level_expr
+            };
+            skills.push(ItemGrant {
+                skill: path.to_string(),
+                level,
+                auto_controller: auto_controller.clone(),
+            });
         }
     }
     out
@@ -1062,6 +1088,7 @@ pub fn parse_item(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<
         pet_bonus: pet_bonus_stats(rec, store, vocab),
         augment_slots: vec![],
         links,
+        granted_skills: ItemGrant::from_record(rec),
         base_attack_speed: float_last(rec, "characterBaseAttackSpeed"),
         attack_speed_tag: str_first(rec, "characterBaseAttackSpeedTag").map(|s| s.to_string()),
         reqs: [
@@ -1085,6 +1112,101 @@ pub fn parse_item(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<
     })
 }
 
+/// The level of an item-granted skill (`itemSkillLevelEq`): either a fixed
+/// number or the equip's item-level formula the game uses for randomizer
+/// grants (`itemLevel/4+1` etc.).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GrantLevel {
+    /// A fixed level literal (`"1"`, `"2"`, ...).
+    Fixed(u8),
+    /// `itemLevel/4+k` (equivalently `(itemLevel*.25)+k`): the grant's level
+    /// scales with the equipped base item's level, integer division.
+    ItemLevelQuarterPlus(u8),
+}
+
+impl GrantLevel {
+    /// Parse the `itemSkillLevelEq` string. All authored forms in the
+    /// installed data are the fixed literals and the quarter-level formulas.
+    pub fn parse(raw: &str) -> Option<GrantLevel> {
+        let t = raw.trim();
+        if let Ok(n) = t.parse::<u8>() {
+            return Some(GrantLevel::Fixed(n));
+        }
+        let t = t.to_ascii_lowercase().replace(' ', "");
+        t.strip_prefix("itemlevel/4+")
+            .or_else(|| t.strip_prefix("(itemlevel/4)+"))
+            .or_else(|| t.strip_prefix("(itemlevel*.25)+"))
+            .and_then(|k| k.parse::<u8>().ok())
+            .map(GrantLevel::ItemLevelQuarterPlus)
+    }
+
+    /// The effective level against an equip's base item level. Fixed grants
+    /// resolve to their literal; formula grants use integer division
+    /// (floor), matching the game's tooltip convention.
+    pub fn resolve(&self, item_level: u8) -> u8 {
+        match self {
+            GrantLevel::Fixed(n) => *n,
+            GrantLevel::ItemLevelQuarterPlus(k) => (item_level / 4).saturating_add(*k),
+        }
+    }
+}
+
+/// One item-granted skill (`itemSkillName`): the skill record path, its
+/// level expression, and the auto-cast controller when the grant is a proc.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemGrant {
+    pub skill: String,
+    pub level: GrantLevel,
+    pub auto_controller: Option<String>,
+}
+
+impl ItemGrant {
+    /// Extract every grant from an item-like record: the `itemSkillName`
+    /// field (unnumbered and numbered variants), its parallel
+    /// `itemSkillLevelEq` (or `itemSkillLevelN`), and the parallel
+    /// `itemSkillAutoController` (or `itemSkillAutoControllerN`).
+    pub fn from_record(rec: &Record) -> Vec<ItemGrant> {
+        let mut out = Vec::new();
+        let controller_of = |name: &str| -> Option<String> {
+            rec.fields.iter().find(|f| f.name == name).and_then(|f| {
+                f.values.iter().find_map(|v| match v {
+                    FieldValue::Str(s) if s.ends_with(".dbr") => Some(s.clone()),
+                    _ => None,
+                })
+            })
+        };
+        for field in &rec.fields {
+            let Some(suffix) = field.name.strip_prefix("itemSkillName") else {
+                continue;
+            };
+            if !suffix.is_empty() && suffix.parse::<u32>().is_err() {
+                continue;
+            }
+            let level = str_first(rec, &format!("itemSkillLevelEq{suffix}"))
+                .and_then(GrantLevel::parse)
+                .or_else(|| {
+                    // Numbered per-level literals (itemSkillLevelN) fall back
+                    // to the level-1 value.
+                    let lvl = float_last(rec, &format!("itemSkillLevel{suffix}"));
+                    (lvl > 0.0).then_some(GrantLevel::Fixed(lvl.round() as u8))
+                })
+                .unwrap_or(GrantLevel::Fixed(1));
+            for value in &field.values {
+                if let FieldValue::Str(s) = value
+                    && s.ends_with(".dbr")
+                {
+                    out.push(ItemGrant {
+                        skill: s.clone(),
+                        level,
+                        auto_controller: controller_of(&format!("itemSkillAutoController{suffix}")),
+                    });
+                }
+            }
+        }
+        out
+    }
+}
+
 /// A set: member item paths + per-piece-count bonus vectors.
 #[derive(Debug, Clone)]
 pub struct SetRecord {
@@ -1100,8 +1222,8 @@ pub struct SetRecord {
     pub mastery_bonuses: Vec<Vec<(String, u8)>>,
     /// Targeted skill modifiers indexed by active piece-count tier.
     pub skill_modifiers: Vec<Vec<ItemSkillModifier>>,
-    /// Item-granted skill record paths indexed by active piece-count tier.
-    pub granted_skills: Vec<Vec<String>>,
+    /// Item-granted skills indexed by active piece-count tier.
+    pub granted_skills: Vec<Vec<ItemGrant>>,
     /// Exact-tier grants of the engine's melee/ranged dual-wield capability.
     pub dual_wield_melee: Vec<bool>,
     pub dual_wield_ranged: Vec<bool>,
@@ -1222,6 +1344,10 @@ pub struct ItemDb {
     pub ascended_tables: std::collections::HashMap<String, AscendedTier>,
     /// Set records by path.
     pub sets: std::collections::HashMap<String, SetRecord>,
+    /// The parsed granted-skill database (M23-A1): every skill record
+    /// reachable through an item/set grant and every auto-cast controller
+    /// the grants reference. Built once by `build_item_db`.
+    pub grants: crate::procs::GrantDb,
 }
 
 /// Whether `bonus_path` is a legal completion bonus for this exact relic.
@@ -1319,6 +1445,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
         augment_by_path: std::collections::HashMap::new(),
         component_by_path: std::collections::HashMap::new(),
         affix_by_path: std::collections::HashMap::new(),
+        grants: crate::procs::GrantDb::default(),
     };
 
     for rec in store.records.values() {
@@ -1363,6 +1490,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 conversions,
                 augment_slots: flags,
                 links,
+                granted_skills: ItemGrant::from_record(rec),
                 base_attack_speed: 0.0,
                 attack_speed_tag: None,
                 jitter: 0.0,
@@ -1431,6 +1559,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 conversions,
                 augment_slots: flags,
                 links,
+                granted_skills: ItemGrant::from_record(rec),
                 base_attack_speed: 0.0,
                 attack_speed_tag: None,
                 jitter: 0.0,
@@ -1484,6 +1613,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 conversions,
                 augment_slots: vec![],
                 links,
+                granted_skills: ItemGrant::from_record(rec),
                 base_attack_speed: 0.0,
                 attack_speed_tag: None,
                 jitter: float_last(rec, "lootRandomizerJitter"),
@@ -1669,8 +1799,8 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
         let mut dual_wield_melee = vec![false; counts];
         let mut dual_wield_ranged = vec![false; counts];
         for (tier, grants) in granted_skills.iter().enumerate() {
-            for path in grants {
-                let Some(skill) = store.get(path) else {
+            for grant in grants {
+                let Some(skill) = store.get(&grant.skill) else {
                     continue;
                 };
                 dual_wield_ranged[tier] |= float_last(skill, "dualRangedOnly") != 0.0;
@@ -1694,7 +1824,92 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
             },
         );
     }
+    db.grants = build_grant_db(store, vocab, &db);
     db
+}
+
+/// Parse every skill record reachable through an item/set grant (plus the
+/// linked buff records of granted attack-buffs) and every auto-cast
+/// controller the grants reference. One shared database: the rotation
+/// scheduler binds item-granted procs through the same machinery as
+/// devotion stars, and the evaluator classifies/folds the rest.
+pub fn build_grant_db(store: &Store, vocab: &mut StatVocab, db: &ItemDb) -> crate::procs::GrantDb {
+    let mut grants = crate::procs::GrantDb::default();
+    let mut pending: Vec<&ItemGrant> = Vec::new();
+    for item in db
+        .items
+        .iter()
+        .chain(db.prefixes.iter())
+        .chain(db.suffixes.iter())
+        .chain(db.augments.iter())
+        .chain(db.components.iter())
+        .chain(db.relic_bonuses.iter())
+    {
+        pending.extend(item.granted_skills.iter());
+    }
+    for set in db.sets.values() {
+        pending.extend(set.granted_skills.iter().flatten());
+    }
+    // Controllers: every auto-cast controller the grants reference.
+    let mut controller_paths: Vec<&str> = pending
+        .iter()
+        .filter_map(|g| g.auto_controller.as_deref())
+        .collect();
+    controller_paths.sort_unstable();
+    controller_paths.dedup();
+    for path in controller_paths {
+        if let Some(parsed) = crate::procs::parse_controller(store, path) {
+            grants.controllers.insert(path.to_string(), parsed);
+        }
+    }
+    // Skill records: each unique granted path plus its `buffSkillName`
+    // target (the buff payload of attack-buff grants), parsed once.
+    let mut skill_paths: Vec<String> = pending
+        .iter()
+        .map(|g| g.skill.clone())
+        .flat_map(|p| {
+            let mut out = vec![p.clone()];
+            if let Some(rec) = store.get(&p)
+                && let Some(buff) = str_first(rec, "buffSkillName")
+            {
+                out.push(buff.to_string());
+            }
+            out
+        })
+        .collect();
+    skill_paths.sort();
+    skill_paths.dedup();
+    for path in &skill_paths {
+        let Some(rec) = store.get(path) else {
+            continue;
+        };
+        if !rec.type_name.starts_with("Skill") {
+            continue;
+        }
+        let skill = crate::skills::parse_skill(rec, store, vocab);
+        grants.skills.insert(path.clone(), skill);
+        if let Some(buff) = crate::skills::string_values(rec, "buffSkillName")
+            .into_iter()
+            .next()
+        {
+            grants.buff_paths.insert(path.clone(), buff.to_string());
+        }
+        // The attack-payload flag follows the proc parser's rule: the
+        // skill's own damage fields, or the linked buff record's template.
+        let mut type_name = rec.type_name.clone();
+        if let Some(buff) = crate::skills::string_values(rec, "buffSkillName")
+            .into_iter()
+            .next()
+            .and_then(|p| store.get(p))
+        {
+            type_name = buff.type_name.clone();
+        }
+        let has_damage = crate::procs::has_damage_payload(rec)
+            || type_name.starts_with("Skill_Attack")
+            || type_name.starts_with("Skill_Targeted");
+        grants.damage_flags.insert(path.clone(), has_damage);
+    }
+    grants
 }
 
 fn string_values_of<'a>(rec: &'a Record, name: &'a str) -> Option<Vec<&'a str>> {
@@ -1786,6 +2001,7 @@ mod tests {
             pierce_ratio: 0.0,
             augment_slots: Vec::new(),
             links: Vec::new(),
+            granted_skills: Vec::new(),
             base_attack_speed: 0.0,
             attack_speed_tag: None,
             jitter: 0.0,
@@ -2389,12 +2605,115 @@ mod tests {
         assert!(set.skill_modifiers[2].is_empty());
         assert_eq!(
             set.granted_skills[1],
-            vec!["records/skills/itemskills/item_duelist.dbr".to_string()]
+            vec![ItemGrant {
+                skill: "records/skills/itemskills/item_duelist.dbr".to_string(),
+                level: GrantLevel::Fixed(1),
+                auto_controller: None,
+            }]
         );
         assert!(set.granted_skills[0].is_empty());
         assert!(set.granted_skills[2].is_empty());
         assert_eq!(set.dual_wield_ranged, vec![false, true, false]);
         assert_eq!(set.dual_wield_melee, vec![false, false, false]);
+    }
+
+    #[test]
+    fn item_grants_parse_levels_controllers_and_formulas() {
+        // M23-A1: `ItemGrant::from_record` reads the parallel
+        // `itemSkillName` / `itemSkillLevelEq` / `itemSkillAutoController`
+        // fields (unnumbered and numbered variants), with the numbered
+        // per-level literals (`itemSkillLevelN`) as the fallback.
+        let rec = record(
+            "items/granting.dbr",
+            "",
+            vec![
+                string_field("itemSkillName", "skills/item_proc.dbr"),
+                string_field("itemSkillLevelEq", "itemLevel/4+1"),
+                string_field(
+                    "itemSkillAutoController",
+                    "controllers/cast_@enemyonattack_20%.dbr",
+                ),
+                string_field("itemSkillName1", "skills/item_buff.dbr"),
+                string_field("itemSkillLevelEq1", "2"),
+                string_field("itemSkillName2", "skills/item_flat.dbr"),
+                field("itemSkillLevel2", &[3.0]),
+            ],
+        );
+        let grants = ItemGrant::from_record(&rec);
+        assert_eq!(grants.len(), 3);
+        assert_eq!(
+            grants[0].level,
+            GrantLevel::ItemLevelQuarterPlus(1),
+            "the formula grant parses"
+        );
+        assert_eq!(
+            grants[0].auto_controller.as_deref(),
+            Some("controllers/cast_@enemyonattack_20%.dbr")
+        );
+        assert_eq!(grants[1].level, GrantLevel::Fixed(2));
+        assert_eq!(grants[1].auto_controller, None);
+        assert_eq!(
+            grants[2].level,
+            GrantLevel::Fixed(3),
+            "the numbered per-level literal falls back to the level-1 value"
+        );
+        // Fixed grants resolve to their literal; formula grants use integer
+        // division against the equip's base item level (floor), matching the
+        // game's tooltip convention.
+        assert_eq!(GrantLevel::Fixed(2).resolve(75), 2);
+        assert_eq!(GrantLevel::ItemLevelQuarterPlus(1).resolve(100), 26);
+        assert_eq!(GrantLevel::ItemLevelQuarterPlus(1).resolve(75), 19);
+        assert!(GrantLevel::parse("1").is_some_and(|l| l == GrantLevel::Fixed(1)));
+        assert!(GrantLevel::parse("(itemLevel/4)+2").is_some());
+        assert!(GrantLevel::parse("(itemLevel*.25)+2").is_some());
+        assert!(GrantLevel::parse("scaling nonsense").is_none());
+    }
+
+    #[test]
+    fn set_tier_grants_carry_control_levels_and_controllers() {
+        // M23-A1: a tier-level control above 1 is the literal grant level;
+        // a 1-level control defers to `itemSkillLevelEq` (the mythic
+        // Barrelsmith set's Duelist grant is the pinned `"1"` case).
+        let set_path = "records/items/lootsets/itemset_tiered.dbr";
+        let store = store_with(vec![
+            record(
+                set_path,
+                "",
+                vec![
+                    string_array_field("setMembers", &["gun-a"]),
+                    string_field("itemSkillName", "skills/item_tiered.dbr"),
+                    field("itemSkillLevel", &[0.0, 1.0, 2.0]),
+                    string_field(
+                        "itemSkillAutoController",
+                        "controllers/cast_@enemyonattackcrit_50%.dbr",
+                    ),
+                ],
+            ),
+            record(
+                "skills/item_tiered.dbr",
+                "Skill_AttackProjectile",
+                vec![field("offensiveFireMin", &[10.0])],
+            ),
+        ]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        let set = db.sets.get(set_path).unwrap();
+        assert!(set.granted_skills[0].is_empty());
+        assert_eq!(set.granted_skills[1].len(), 1);
+        assert_eq!(
+            set.granted_skills[1][0].level,
+            GrantLevel::Fixed(1),
+            "control 1 defers to the level expression"
+        );
+        assert_eq!(
+            set.granted_skills[2][0].level,
+            GrantLevel::Fixed(2),
+            "control 2 is the literal level"
+        );
+        assert_eq!(
+            set.granted_skills[2][0].auto_controller.as_deref(),
+            Some("controllers/cast_@enemyonattackcrit_50%.dbr")
+        );
     }
 
     #[test]

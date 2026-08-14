@@ -39,7 +39,7 @@ use gd_evaluator::ledger;
 use gd_model::build_spec::Build;
 use gd_model::charsheet::CharConfig;
 use gd_model::damage::{N_TYPES, TargetProfile};
-use gd_model::devotions::{DevotionRules, ProcTrigger};
+use gd_model::devotions::DevotionRules;
 use gd_model::items::{Item, ItemDb, SLOTS, Slot};
 use gd_model::skills::{self, ClassTree};
 use gd_model::validation::BuildValidator;
@@ -899,13 +899,13 @@ impl<'a> MutationEngine<'a> {
                 })
             }
             MutationClass::ChangeProcBinding => {
-                let mut allocated_procs: Vec<(&String, &gd_model::devotions::StarProc)> = self
+                let mut allocated_procs: Vec<(&String, &gd_model::procs::ProcSkill)> = self
                     .ctx
                     .ev
                     .procs
                     .iter()
                     .filter(|(path, proc)| {
-                        proc.trigger != ProcTrigger::Defensive
+                        proc.trigger.is_bindable()
                             && (build.devotions.stars.contains(path)
                                 || build.devotions.constellations.iter().any(|c| {
                                     self.ctx

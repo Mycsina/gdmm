@@ -170,7 +170,7 @@ fn evaluate_row(
     let mut skills: Vec<&String> = vec![&eval.main_skill];
     skills.extend(eval.rotation.iter());
 
-    let (folded, _) = gd_evaluator::build::fold_build_base(ev, build, cfg);
+    let (folded, _, _) = gd_evaluator::build::fold_build_base(ev, build, cfg);
 
     // Ledger-attributable terms (M4 method): the damage ledger of every
     // evaluation must reconcile with the full evaluator exactly; a nonzero
@@ -220,7 +220,7 @@ fn evaluate_row(
         target,
         include_set_bonuses: true,
     };
-    for attack in ev.retaliation_attacks(&folded, build, &[], &context, &mut scratch) {
+    for attack in ev.retaliation_attacks(&folded, &[], build, &[], &context, &mut scratch) {
         let mut hit = 0.0;
         for t in 0..N_TYPES {
             let resist = gd_model::damage::effective_resist(
@@ -247,7 +247,7 @@ fn verify_form_sheet(
     cfg: &CharConfig,
     fixture: &ArchetypeFixture,
 ) -> Result<()> {
-    let (base_off, _) = gd_evaluator::build::fold_build_base(ev, build, cfg);
+    let (base_off, _, _) = gd_evaluator::build::fold_build_base(ev, build, cfg);
     let mut base_on = base_off.clone();
     let form_level = ev.fold_form_stats(&mut base_on, build).ok_or_else(|| {
         anyhow::anyhow!("fixture {} has no allocated shapeshift form", fixture.name)
