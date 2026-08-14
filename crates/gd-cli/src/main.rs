@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{Context, Result, bail};
@@ -3054,12 +3055,14 @@ fn bench_full_scale(
     search_mode: gd_search::alns::SearchMode,
 ) -> Result<()> {
     let LoadedModel {
+        store,
         vocab,
         trees,
         items,
         devotions,
         ..
     } = load_model(game_dir)?;
+    let data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
     let inst = gd_search::bench::full_scale_grenado_definition();
     if !trees
         .iter()
@@ -3083,6 +3086,7 @@ fn bench_full_scale(
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
         imported_slot_rolls: Default::default(),
+        data_fingerprint,
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -3283,6 +3287,7 @@ fn optimize(
         );
     }
     let mut evaluator = new_evaluator(&trees, &items, &vocab, &devotions);
+    evaluator.data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
     evaluator.roll_mode = roll_mode;
     // Attach the spec's reconstructed slot rolls before the build moves into
     // the config (the evaluator must see them for every evaluation).
@@ -3575,6 +3580,7 @@ fn search(
         items,
         devotions,
     } = load_model(game_dir)?;
+    let data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
     // M22 loot pool: the owned-base restriction (resolved against the item
     // database; an empty or unparseable pool fails closed in the resolver).
     let item_pool = match item_pool_path {
@@ -3887,6 +3893,7 @@ fn search(
         roll_mode,
         hash_values: std::collections::HashMap::new(),
         imported_slot_rolls: Default::default(),
+        data_fingerprint,
         cache: Default::default(),
     };
     evaluator.build_index();
@@ -5164,6 +5171,7 @@ fn tooltip(
         items,
         devotions,
     } = load_model(game_dir)?;
+    let data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
     let c1 = parse_class(&store, class1)?;
     let c2 = parse_class(&store, class2)?;
     if c1 == c2 {
@@ -5255,6 +5263,7 @@ fn tooltip(
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
         imported_slot_rolls: Default::default(),
+        data_fingerprint,
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -5356,6 +5365,7 @@ fn evaluate_spec_file(
         items,
         devotions,
     } = load_model(game_dir)?;
+    let data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
 
     // Version provenance: roll ranges and record values are only meaningful
     // against the data version that produced them. A spec whose fingerprint
@@ -5437,6 +5447,7 @@ fn evaluate_spec_file(
         roll_mode,
         hash_values: std::collections::HashMap::new(),
         imported_slot_rolls: Default::default(),
+        data_fingerprint,
         cache: Default::default(),
     };
     ev.build_index();
@@ -6730,6 +6741,7 @@ fn run_ledger_experiments(
         sheet_refs: gd_model::charsheet::sheet_refs(vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
         imported_slot_rolls: Default::default(),
+        data_fingerprint: 0,
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -6908,7 +6920,7 @@ fn attach_imported_rolls(
     }
     match gd_model::build_spec::imported_slot_rolls(items, vocab, build) {
         Ok(maps) => {
-            ev.imported_slot_rolls = maps;
+            ev.imported_slot_rolls = Arc::new(maps);
             Ok(())
         }
         Err(problems) => {
@@ -6947,6 +6959,7 @@ pub(crate) fn new_evaluator<'a>(
         sheet_refs: gd_model::charsheet::sheet_refs(vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
         imported_slot_rolls: Default::default(),
+        data_fingerprint: 0,
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -6981,6 +6994,7 @@ fn ledger(
     // Phase 1: the spec's ledger, checked against the full evaluator.
     {
         let mut ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        ev.data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
         ev.roll_mode = roll_mode;
         attach_imported_rolls(&mut ev, &build, &items, &vocab)?;
         print_ledger(&ev, &build, &main_skill, &target, &char_cfg)?;
@@ -6998,6 +7012,7 @@ fn ledger(
             bail!("ledger --diff requires the same main skill in both specs");
         }
         let mut ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        ev.data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
         ev.roll_mode = roll_mode;
         attach_imported_rolls(&mut ev, &build, &items, &vocab)?;
         let ledger_a = gd_evaluator::ledger::build_ledger(
@@ -7065,7 +7080,8 @@ fn why_stat(game_dir: &std::path::Path, spec_path: &std::path::Path, stat: &str)
     } = load_model(game_dir)?;
     let (build, _main_skill, _target, char_cfg) =
         parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
-    let ev = new_evaluator(&trees, &items, &vocab, &devotions);
+    let mut ev = new_evaluator(&trees, &items, &vocab, &devotions);
+    ev.data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
     let provenance = gd_evaluator::ledger::stat_provenance(&ev, &build, &char_cfg, stat);
     print!(
         "{}",
@@ -7098,6 +7114,7 @@ fn explain(
         parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
     let main_skill = gd_search::ablation::resolve_main_skill(&build, spec_main.as_deref());
     let mut ev = new_evaluator(&trees, &items, &vocab, &devotions);
+    ev.data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
     // The engine provides the slot candidate pools (the search's own
     // prefiltered pools), the search's feasibility-first rank, and the
     // default constraint surface for the "constraints repaired" analysis.
@@ -7907,6 +7924,7 @@ fn compare_capture(
             continue;
         };
         let mut ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        ev.data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
         ev.roll_mode = roll_mode;
         if let Err(e) = attach_imported_rolls(&mut ev, &build, &items, &vocab) {
             problems.push(format!("state {}: {e:#}", state.name));
@@ -9515,12 +9533,13 @@ fn gear_rolls(character: &gd_model::save::SaveCharacter) -> serde_json::Value {
 fn validate(game_dir: &std::path::Path) -> Result<()> {
     let t = std::time::Instant::now();
     let LoadedModel {
-        store: _,
+        store,
         vocab,
         trees,
         items,
         devotions,
     } = load_model(game_dir)?;
+    let data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
     println!("model loaded in {:.1}s", t.elapsed().as_secs_f64());
 
     let build = gd_model::build_spec::Build {
@@ -9548,6 +9567,7 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
         imported_slot_rolls: Default::default(),
+        data_fingerprint,
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -9562,12 +9582,13 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
 fn check(game_dir: &std::path::Path) -> Result<()> {
     let t = std::time::Instant::now();
     let LoadedModel {
-        store: _,
+        store,
         vocab,
         trees,
         items,
         devotions,
     } = load_model(game_dir)?;
+    let data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
     println!(
         "model loaded in {:.1}s (vocab {})",
         t.elapsed().as_secs_f64(),
@@ -9626,6 +9647,7 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
         sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
         roll_mode: gd_model::rolls::RollMode::Nominal,
         imported_slot_rolls: Default::default(),
+        data_fingerprint,
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
     };
@@ -10125,6 +10147,7 @@ mod tests {
             items,
             devotions,
         } = load_model(&game_dir).unwrap();
+        let data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
         let (fixture_build, main_skill, target, _cfg) =
             parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions).unwrap();
         let main_skill =
@@ -10145,6 +10168,7 @@ mod tests {
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
             imported_slot_rolls: Default::default(),
+            data_fingerprint,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -10258,6 +10282,7 @@ mod tests {
             items,
             devotions,
         } = load_model(&game_dir).unwrap();
+        let data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
         let (build, main_skill, target, cfg) =
             parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions).unwrap();
         let main_skill = main_skill.expect("import_save set the grenado main skill");
@@ -10277,6 +10302,7 @@ mod tests {
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
             roll_mode: gd_model::rolls::RollMode::Imported,
             imported_slot_rolls: Default::default(),
+            data_fingerprint,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -10624,7 +10650,9 @@ mod tests {
                 &model.devotions,
             )
             .expect("acceptance fixture parses");
-            let ev = new_evaluator(&model.trees, &model.items, &model.vocab, &model.devotions);
+            let mut ev = new_evaluator(&model.trees, &model.items, &model.vocab, &model.devotions);
+            ev.data_fingerprint =
+                gd_evaluator::hashes::hash_str(0, &model.store.provenance.fingerprint());
             let acceptance = ev.evaluate_target(&build, main_skill.as_deref(), &target, &char_cfg);
             let audit = gd_model::audit::audit_fields(&model.store);
             let archetypes = archetype_rows(&mut model).expect("archetype rows evaluate");
@@ -10668,7 +10696,9 @@ mod tests {
             &model.devotions,
         )
         .expect("acceptance fixture parses");
-        let ev = new_evaluator(&model.trees, &model.items, &model.vocab, &model.devotions);
+        let mut ev = new_evaluator(&model.trees, &model.items, &model.vocab, &model.devotions);
+        ev.data_fingerprint =
+            gd_evaluator::hashes::hash_str(0, &model.store.provenance.fingerprint());
         let acceptance = ev.evaluate_target(&build, main_skill.as_deref(), &target, &char_cfg);
         assert_eq!(
             format!("{acceptance:?}"),

@@ -375,9 +375,10 @@ pub fn render_stat_provenance(p: &StatProvenance) -> String {
 }
 
 /// Build the full damage ledger through the M12 ledger cache: identical
-/// (build, main skill, target, set-conversion flag) requests are served
-/// from the evaluator's cache instead of re-folding and re-deriving every
-/// line. Exactness is the cache's usual signature + combat verification.
+/// (build, main skill, target, set-conversion flag, evaluation identity)
+/// requests are served from the evaluator's cache instead of re-folding and
+/// re-deriving every line. Exactness is the cache's usual signature + combat
+/// + identity verification.
 pub fn build_ledger_cached(
     ev: &Evaluator,
     build: &Build,
@@ -388,25 +389,30 @@ pub fn build_ledger_cached(
     cfg: &CharConfig,
 ) -> Result<DamageLedger, String> {
     let (sig, build_hash) = ev.build_sig_and_hash(build);
+    let identity = ev.eval_identity();
     let key = crate::cache::LedgerKey {
         build: build_hash,
         skill: ev.main_skill_hash(Some(skill_path)),
         target: crate::hashes::hash_target(target),
         flag: include_set_bonuses,
         cfg: ev.cfg_hash(cfg),
+        roll: identity.roll_key(),
+        semantics: identity.semantics_key(),
     };
-    let ledger = ev.cache.ledger_get_or(&key, &sig, combat_stats, || {
-        build_ledger(
-            ev,
-            build,
-            skill_path,
-            target,
-            combat_stats,
-            include_set_bonuses,
-            cfg,
-        )
-        .map(Arc::new)
-    })?;
+    let ledger = ev
+        .cache
+        .ledger_get_or(&key, &identity, &sig, combat_stats, || {
+            build_ledger(
+                ev,
+                build,
+                skill_path,
+                target,
+                combat_stats,
+                include_set_bonuses,
+                cfg,
+            )
+            .map(Arc::new)
+        })?;
     Ok((*ledger).clone())
 }
 
@@ -2075,6 +2081,7 @@ mod tests {
             sheet_refs: gd_model::charsheet::sheet_refs(vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
             imported_slot_rolls: Default::default(),
+            data_fingerprint: 0,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };
@@ -2566,6 +2573,56 @@ mod tests {
         assert_eq!(after_skill_switch.ledger_hits, 1);
     }
 
+    /// P0-C: the ledger cache must not serve a nominal ledger for an
+    /// imported-roll request (or vice versa), and nominal -> imported ->
+    /// nominal must reproduce the same nominal ledger.
+    #[test]
+    fn ledger_cache_nominal_imported_nominal_reproduces_the_same_ledger() {
+        let (vocab, trees, mut items, build) = fixture();
+        // Give the helm a roll range so the roll identity changes the ledger.
+        items
+            .items
+            .iter_mut()
+            .find(|i| i.path == "helm")
+            .expect("fixture helm")
+            .jitter = 25.0;
+        let cfg = CharConfig::default();
+        let skill = "records/skills/main.dbr";
+        let mut ev = evaluator(&trees, &vocab, &items);
+        let dps_of = |ev: &Evaluator| {
+            build_ledger_cached(ev, &build, skill, &target0(), &[], true, &cfg)
+                .expect("ledger builds")
+                .dps
+        };
+        let nominal = dps_of(&ev);
+        ev.roll_mode = gd_model::rolls::RollMode::Imported;
+        ev.imported_slot_rolls = Arc::new(HashMap::from([(
+            Slot::Head,
+            HashMap::from([
+                (vocab.get("offensiveFireMin").unwrap(), 60.0),
+                (vocab.get("offensiveFireMax").unwrap(), 60.0),
+            ]),
+        )]));
+        let imported = dps_of(&ev);
+        assert_ne!(
+            imported, nominal,
+            "the imported rolls must change the ledger, not reuse the nominal one"
+        );
+        ev.roll_mode = gd_model::rolls::RollMode::Nominal;
+        ev.imported_slot_rolls = Arc::new(HashMap::new());
+        let nominal_again = dps_of(&ev);
+        assert_eq!(
+            nominal_again, nominal,
+            "nominal -> imported -> nominal must reproduce the same nominal ledger"
+        );
+        let stats = ev.cache.stats();
+        assert_eq!(stats.ledger_requests, 3);
+        assert_eq!(
+            stats.ledger_hits, 1,
+            "the second nominal ledger must hit the first nominal entry"
+        );
+    }
+
     #[test]
     fn controlled_diff_attributes_every_term_delta_to_the_changed_input() {
         let (vocab, trees, mut items, build) = fixture();
@@ -2871,6 +2928,7 @@ mod tests {
             sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
             roll_mode: gd_model::rolls::RollMode::Nominal,
             imported_slot_rolls: Default::default(),
+            data_fingerprint: 0,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
         };

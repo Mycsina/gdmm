@@ -21,7 +21,8 @@
 use gd_model::build_spec::{Build, DevotionSet, GearChoice, SkillPoints};
 use gd_model::damage::TargetProfile;
 use gd_model::devotions::SplitMix64;
-use gd_model::items::SLOTS;
+use gd_model::items::{SLOTS, Slot};
+use gd_model::rolls::RollMode;
 use gd_model::vocab::SparseStat;
 
 /// Mix a single value into a running hash (SplitMix64 finalizer).
@@ -72,6 +73,78 @@ pub fn hash_sparse(seed: u64, sparse: &[SparseStat]) -> u64 {
     }
     h ^= (sparse.len() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
     h
+}
+
+/// Hash of a roll mode: the discriminant plus the parameter bits (only the
+/// conservative-percentile mode carries one). Two modes that fold the same
+/// record values differently always hash differently.
+#[inline]
+pub fn hash_roll_mode(mode: RollMode) -> u64 {
+    let (tag, bits) = match mode {
+        RollMode::Nominal => (0u64, 0.0f32),
+        RollMode::Min => (1, 0.0),
+        RollMode::Max => (2, 0.0),
+        RollMode::ConservativePercentile(p) => (3, p),
+        RollMode::Imported => (4, 0.0),
+    };
+    combine(tag, bits.to_bits() as u64)
+}
+
+/// Hash of the actual imported slot rolls: the merged per-slot stat maps
+/// (vocab index -> exact rolled value) in canonical order (slot index, then
+/// stat index), so map iteration order never changes the value.
+pub fn hash_imported_rolls(
+    rolls: &std::collections::HashMap<Slot, std::collections::HashMap<u16, f32>>,
+) -> u64 {
+    let mut slots: Vec<&Slot> = rolls.keys().collect();
+    slots.sort_unstable();
+    let mut h = 0x51E7_3A44_7E2C_1D39u64;
+    for slot in slots {
+        h = combine(h, gd_model::items::slot_index(*slot) as u64);
+        let mut stats: Vec<(&u16, &f32)> = rolls[slot].iter().collect();
+        stats.sort_unstable_by_key(|(idx, _)| **idx);
+        for (idx, v) in stats {
+            h = combine(h, (u64::from(*idx) << 32) | v.to_bits() as u64);
+        }
+        h = combine(h, rolls[slot].len() as u64);
+    }
+    combine(h, rolls.len() as u64)
+}
+
+/// The roll identity of an evaluation: the roll mode plus the actual
+/// imported slot rolls. Two evaluations that differ in either must never
+/// share a cached result: the fold applies both, and the DPS pipeline
+/// additionally reads the weapon pool and the jittered leech terms outside
+/// the pre-folded base.
+pub fn roll_identity_hash(
+    mode: RollMode,
+    rolls: &std::collections::HashMap<Slot, std::collections::HashMap<u16, f32>>,
+) -> u64 {
+    combine(hash_roll_mode(mode), hash_imported_rolls(rolls))
+}
+
+/// Evaluator semantic version: the compile-time identity of the evaluator's
+/// evaluation semantics. Bump this string (and only this string) whenever a
+/// rule change makes the evaluator produce a different result for the same
+/// inputs: every evaluation-cache key mixes
+/// [`evaluator_semantics_fingerprint`] in, so a bump invalidates every
+/// in-process entry instead of serving results computed under the old
+/// semantics.
+pub const EVALUATOR_SEMANTIC_VERSION: &str = "gd-evaluator-semantics-2026-08-14-v1";
+
+/// The semantic fingerprint of the evaluator code in this binary.
+pub fn evaluator_semantics_fingerprint() -> u64 {
+    hash_str(0x51E7_3A44_7E2C_1D39, EVALUATOR_SEMANTIC_VERSION)
+}
+
+/// The semantics identity of one evaluation context: the evaluator semantic
+/// fingerprint mixed with the M1 game-data provenance fingerprint of the
+/// data the evaluator was built over (0 = unknown/synthetic data; in-process
+/// caches are per-evaluator, so a constant is sound — real-data callers set
+/// the provenance fingerprint hash, see
+/// [`crate::build::Evaluator::data_fingerprint`]).
+pub fn semantics_identity_hash(data_fingerprint: u64) -> u64 {
+    combine(evaluator_semantics_fingerprint(), data_fingerprint)
 }
 
 /// Hash of one target profile (resists, DA, armor, absorption, eligibility,
@@ -556,5 +629,102 @@ mod tests {
         assert_ne!(hash_base(1, &base), hash_base(2, &base));
         let sparse = [(0u16, 1.0f32)];
         assert_ne!(hash_sparse(1, &sparse), hash_sparse(2, &sparse));
+    }
+
+    #[test]
+    fn roll_identity_distinguishes_modes_and_imported_rolls() {
+        let empty: std::collections::HashMap<Slot, std::collections::HashMap<u16, f32>> =
+            Default::default();
+        assert_eq!(
+            roll_identity_hash(RollMode::Nominal, &empty),
+            roll_identity_hash(RollMode::Nominal, &empty),
+            "the roll identity is deterministic"
+        );
+        let modes = [
+            RollMode::Nominal,
+            RollMode::Min,
+            RollMode::Max,
+            RollMode::ConservativePercentile(0.25),
+            RollMode::Imported,
+        ];
+        for (i, a) in modes.iter().enumerate() {
+            for (j, b) in modes.iter().enumerate() {
+                if i != j {
+                    assert_ne!(
+                        roll_identity_hash(*a, &empty),
+                        roll_identity_hash(*b, &empty),
+                        "modes {a:?} and {b:?} must not share a roll identity"
+                    );
+                }
+            }
+        }
+        assert_ne!(
+            roll_identity_hash(RollMode::ConservativePercentile(0.25), &empty),
+            roll_identity_hash(RollMode::ConservativePercentile(0.75), &empty),
+            "the percentile parameter is part of the identity"
+        );
+        let mut rolls = std::collections::HashMap::new();
+        rolls.insert(Slot::Ring1, {
+            let mut m = std::collections::HashMap::new();
+            m.insert(7u16, 450.0f32);
+            m.insert(3u16, 12.5f32);
+            m
+        });
+        let mut reordered = std::collections::HashMap::new();
+        reordered.insert(Slot::Ring1, {
+            let mut m = std::collections::HashMap::new();
+            m.insert(3u16, 12.5f32);
+            m.insert(7u16, 450.0f32);
+            m
+        });
+        assert_eq!(
+            roll_identity_hash(RollMode::Imported, &rolls),
+            roll_identity_hash(RollMode::Imported, &reordered),
+            "imported rolls hash canonically regardless of map order"
+        );
+        assert_ne!(
+            roll_identity_hash(RollMode::Imported, &rolls),
+            roll_identity_hash(RollMode::Imported, &empty),
+            "attached imported rolls change the identity"
+        );
+        let mut different = rolls.clone();
+        different
+            .get_mut(&Slot::Ring1)
+            .unwrap()
+            .insert(7u16, 300.0f32);
+        assert_ne!(
+            roll_identity_hash(RollMode::Imported, &rolls),
+            roll_identity_hash(RollMode::Imported, &different),
+            "a different imported roll value changes the identity"
+        );
+        // The same rolls must not transfer identity across modes: an
+        // imported map evaluated under Nominal is not the same evaluation as
+        // the same map under Imported (the mode decides whether the map is
+        // read at all).
+        assert_ne!(
+            roll_identity_hash(RollMode::Imported, &rolls),
+            roll_identity_hash(RollMode::Nominal, &rolls)
+        );
+    }
+
+    #[test]
+    fn semantics_identity_is_stable_and_sensitive() {
+        assert!(!EVALUATOR_SEMANTIC_VERSION.is_empty());
+        assert_ne!(evaluator_semantics_fingerprint(), 0);
+        assert_eq!(
+            evaluator_semantics_fingerprint(),
+            evaluator_semantics_fingerprint(),
+            "the semantic fingerprint is a stable per-binary constant"
+        );
+        assert_eq!(
+            semantics_identity_hash(7),
+            semantics_identity_hash(7),
+            "the semantics identity is deterministic"
+        );
+        assert_ne!(
+            semantics_identity_hash(7),
+            semantics_identity_hash(8),
+            "a different game-data fingerprint changes the semantics identity"
+        );
     }
 }

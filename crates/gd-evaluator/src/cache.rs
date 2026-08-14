@@ -8,19 +8,33 @@
 //! result):
 //!
 //! - **fold cache**: whole-build evaluations (`Evaluator::evaluate_targets`)
-//!   keyed by the canonical full build hash + main skill + target list. On
-//!   hit, the entire stat fold and per-target DPS pipeline are skipped.
-//!   Collisions are resolved by comparing the canonical build signatures.
+//!   keyed by the canonical full build hash + main skill + target list +
+//!   character config + roll identity + semantics identity. On hit, the
+//!   entire stat fold and per-target DPS pipeline are skipped. Collisions
+//!   are resolved by comparing the canonical build signatures and the
+//!   evaluation identity ([`EvalIdentity`]).
 //! - **score cache**: fast-path scores (`score_target*` over a
-//!   caller-pre-folded base) keyed by the build hash. The caller's base is
-//!   stored in the entry and compared exactly on match, so callers whose
-//!   base is *not* a function of the build (the gear beam's per-slot
-//!   scratch, whose skill-rank adjustments differ between the scan and the
-//!   trim) are handled correctly: a same-build/different-base request
-//!   verifies against the stored base and misses.
+//!   caller-pre-folded base) keyed by the build hash + roll + semantics
+//!   identity. The caller's base is stored in the entry and compared exactly
+//!   on match, so callers whose base is *not* a function of the build (the
+//!   gear beam's per-slot scratch, whose skill-rank adjustments differ
+//!   between the scan and the trim) are handled correctly: a
+//!   same-build/different-base request verifies against the stored base and
+//!   misses. The roll identity is verified separately because the DPS
+//!   pipeline reads roll-dependent terms (the weapon pool, jittered leech)
+//!   outside the pre-folded base.
 //! - **ledger cache**: full damage ledgers (M4) keyed by the build hash +
-//!   main skill + target + set-conversion flag, exact-verified by the build
-//!   signature and the combat stats.
+//!   main skill + target + set-conversion flag + cfg + roll + semantics
+//!   identity, exact-verified by the build signature, the combat stats, and
+//!   the identity.
+//!
+//! The **evaluation identity** is what distinguishes two evaluations of the
+//! *same structural build*: the roll mode, the actual imported slot rolls,
+//! and the game-data fingerprint. Every key mixes it in and every match is
+//! verified against it exactly, so a session that switches roll mode or
+//! imported rolls (or a future persistent cache facing other data or other
+//! evaluator semantics) can never be served a result computed under a
+//! different identity.
 //!
 //! Each cache is bounded (`cap` entries) with FIFO eviction: the search's
 //! repeat evaluations happen within a few thousand requests of each other
@@ -39,7 +53,57 @@ use std::sync::{Arc, RwLock};
 use crate::build::BuildResult;
 use crate::hashes::BuildSig;
 use crate::ledger::DamageLedger;
+use gd_model::items::Slot;
+use gd_model::rolls::RollMode;
 use gd_model::vocab::SparseStat;
+
+/// The evaluation identity of a cached computation beyond the build
+/// structure: the roll mode, the actual imported slot rolls, and the
+/// game-data fingerprint. Two requests that differ in any of these must
+/// never share a result: the key mixes `roll_key` and `semantics_key` in,
+/// and a key match is exact-verified by [`EvalIdentity::matches`].
+#[derive(Clone, PartialEq)]
+pub struct EvalIdentity {
+    pub roll_mode: RollMode,
+    /// The actual imported slot rolls (merged per-slot stat maps), empty
+    /// outside `RollMode::Imported`.
+    pub imported_rolls: Arc<HashMap<Slot, HashMap<u16, f32>>>,
+    /// M1 game-data provenance fingerprint hash (0 = unknown/synthetic
+    /// data; in-process caches are per-evaluator, so a constant is sound).
+    pub data_fingerprint: u64,
+}
+
+impl Default for EvalIdentity {
+    fn default() -> Self {
+        Self {
+            roll_mode: RollMode::Nominal,
+            imported_rolls: Arc::new(HashMap::new()),
+            data_fingerprint: 0,
+        }
+    }
+}
+
+impl EvalIdentity {
+    /// Key component: roll mode + actual imported rolls.
+    pub fn roll_key(&self) -> u64 {
+        crate::hashes::roll_identity_hash(self.roll_mode, &self.imported_rolls)
+    }
+
+    /// Key component: evaluator semantic fingerprint + game-data fingerprint.
+    pub fn semantics_key(&self) -> u64 {
+        crate::hashes::semantics_identity_hash(self.data_fingerprint)
+    }
+
+    /// Exact identity verification. The evaluator semantic fingerprint is
+    /// the same compile-time constant for every request in one binary and is
+    /// mixed into `semantics_key`, so bumping it changes every key and can
+    /// only cause a miss, never a wrong hit.
+    pub fn matches(&self, other: &Self) -> bool {
+        self.roll_mode == other.roll_mode
+            && self.imported_rolls.as_ref() == other.imported_rolls.as_ref()
+            && self.data_fingerprint == other.data_fingerprint
+    }
+}
 
 /// Atomic hit/request counters of one cache tier, plus the total eviction
 /// counter (the search's per-eval lookup cost is a couple of relaxed atomic
@@ -130,13 +194,19 @@ pub struct FoldKey {
     pub target: u64,
     /// Character config fingerprint (level + attribute values + mastery).
     pub cfg: u64,
+    /// Roll identity: roll mode + actual imported rolls.
+    pub roll: u64,
+    /// Semantics identity: evaluator semantic fingerprint + game-data
+    /// fingerprint.
+    pub semantics: u64,
 }
 
 /// The whole-build cache stores the results plus the exact build signature
-/// they were computed from (collision resolution).
+/// and evaluation identity they were computed from (collision resolution).
 struct FoldEntry {
     results: Arc<Vec<BuildResult>>,
     sig: Arc<BuildSig>,
+    identity: EvalIdentity,
 }
 
 /// Key of the fast-path score cache.
@@ -150,6 +220,11 @@ pub struct ScoreKey {
     pub target: u64,
     /// `include_set_conversions` flag of the DpsContext.
     pub flag: bool,
+    /// Roll identity: roll mode + actual imported rolls.
+    pub roll: u64,
+    /// Semantics identity: evaluator semantic fingerprint + game-data
+    /// fingerprint.
+    pub semantics: u64,
 }
 
 /// Key of the damage-ledger cache.
@@ -165,16 +240,22 @@ pub struct LedgerKey {
     pub flag: bool,
     /// Character config fingerprint.
     pub cfg: u64,
+    /// Roll identity: roll mode + actual imported rolls.
+    pub roll: u64,
+    /// Semantics identity: evaluator semantic fingerprint + game-data
+    /// fingerprint.
+    pub semantics: u64,
 }
 
 /// A fast-path score entry: the results plus the exact inputs they were
-/// computed from. On a key match the caller's base/signature/combat are
-/// compared against these before the hit is served.
+/// computed from. On a key match the caller's base/signature/combat/identity
+/// are compared against these before the hit is served.
 struct ScoreEntry {
     results: Arc<Vec<BuildResult>>,
     base: Arc<Vec<f32>>,
     sig: Arc<BuildSig>,
     combat: Arc<Vec<SparseStat>>,
+    identity: EvalIdentity,
 }
 
 /// A ledger entry: the ledger plus the exact inputs it was built with.
@@ -182,6 +263,7 @@ struct LedgerEntry {
     ledger: Arc<DamageLedger>,
     sig: Arc<BuildSig>,
     combat: Arc<Vec<SparseStat>>,
+    identity: EvalIdentity,
 }
 
 /// The evaluation cache of one [`crate::build::Evaluator`]. Defaults to
@@ -254,11 +336,13 @@ impl EvalCache {
     }
 
     /// Whole-build evaluation memo: return the cached results when the same
-    /// (build, main skill, target list, character config) was evaluated
-    /// before (exact signature verified), else compute and store.
+    /// (build, main skill, target list, character config, evaluation
+    /// identity) was evaluated before (exact signature and identity
+    /// verified), else compute and store.
     pub fn fold_get_or(
         &self,
         key: &FoldKey,
+        identity: &EvalIdentity,
         sig: &BuildSig,
         compute: impl FnOnce() -> Arc<Vec<BuildResult>>,
     ) -> Arc<Vec<BuildResult>> {
@@ -266,7 +350,7 @@ impl EvalCache {
             return compute();
         }
         self.counters.fold_requests.fetch_add(1, Ordering::Relaxed);
-        if let Some(hit) = self.fold_lookup(key, sig) {
+        if let Some(hit) = self.fold_lookup(key, identity, sig) {
             self.counters.fold_hits.fetch_add(1, Ordering::Relaxed);
             return hit;
         }
@@ -274,7 +358,7 @@ impl EvalCache {
         let mut fold = self.fold.write().unwrap();
         // Re-check under the write lock: another worker may have inserted
         // the same key between the read and the write.
-        if let Some(hit) = self.fold_hit_locked(&fold, key, sig) {
+        if let Some(hit) = self.fold_hit_locked(&fold, key, identity, sig) {
             drop(fold);
             self.counters.fold_hits.fetch_add(1, Ordering::Relaxed);
             return hit;
@@ -284,6 +368,7 @@ impl EvalCache {
             FoldEntry {
                 results: results.clone(),
                 sig: Arc::new(clone_sig(sig)),
+                identity: identity.clone(),
             },
         ) {
             self.counters.evictions.fetch_add(1, Ordering::Relaxed);
@@ -292,13 +377,16 @@ impl EvalCache {
     }
 
     /// Fast-path score memo over a caller-pre-folded base. The key hashes
-    /// the build only; the exact base, signature, and combat stats are
-    /// compared before a hit is served, so requests whose base is not a
-    /// function of the build (the gear beam's per-slot scratch) still miss
+    /// the build + roll + semantics identity; the exact base, signature,
+    /// combat stats, and evaluation identity are compared before a hit is
+    /// served, so requests whose base is not a function of the build (the
+    /// gear beam's per-slot scratch) or whose roll-dependent reads sit
+    /// outside the base (the weapon pool, jittered leech) still miss
     /// correctly.
     pub fn score_get_or(
         &self,
         key: &ScoreKey,
+        identity: &EvalIdentity,
         base: &[f32],
         sig: &BuildSig,
         combat: &[SparseStat],
@@ -308,13 +396,13 @@ impl EvalCache {
             return compute();
         }
         self.counters.score_requests.fetch_add(1, Ordering::Relaxed);
-        if let Some(hit) = self.score_lookup(key, base, sig, combat) {
+        if let Some(hit) = self.score_lookup(key, identity, base, sig, combat) {
             self.counters.score_hits.fetch_add(1, Ordering::Relaxed);
             return hit;
         }
         let results = compute();
         let mut score = self.score.write().unwrap();
-        if let Some(hit) = self.score_hit_locked(&score, key, base, sig, combat) {
+        if let Some(hit) = self.score_hit_locked(&score, key, identity, base, sig, combat) {
             drop(score);
             self.counters.score_hits.fetch_add(1, Ordering::Relaxed);
             return hit;
@@ -324,6 +412,7 @@ impl EvalCache {
             base: Arc::new(base.to_vec()),
             sig: Arc::new(clone_sig(sig)),
             combat: Arc::new(combat.to_vec()),
+            identity: identity.clone(),
         };
         if score.insert(key.clone(), entry) {
             self.counters.evictions.fetch_add(1, Ordering::Relaxed);
@@ -331,13 +420,14 @@ impl EvalCache {
         results
     }
 
-    /// Damage-ledger memo, exact-verified by the build signature and the
-    /// combat stats (the ledger consumes them when the caller passes them).
-    /// The compute closure returns a `Result`: a failing ledger build is
-    /// never stored.
+    /// Damage-ledger memo, exact-verified by the build signature, the
+    /// combat stats, and the evaluation identity (the ledger consumes them
+    /// when the caller passes them). The compute closure returns a `Result`:
+    /// a failing ledger build is never stored.
     pub fn ledger_get_or(
         &self,
         key: &LedgerKey,
+        identity: &EvalIdentity,
         sig: &BuildSig,
         combat: &[SparseStat],
         compute: impl FnOnce() -> Result<Arc<DamageLedger>, String>,
@@ -348,13 +438,13 @@ impl EvalCache {
         self.counters
             .ledger_requests
             .fetch_add(1, Ordering::Relaxed);
-        if let Some(hit) = self.ledger_lookup(key, sig, combat) {
+        if let Some(hit) = self.ledger_lookup(key, identity, sig, combat) {
             self.counters.ledger_hits.fetch_add(1, Ordering::Relaxed);
             return Ok(hit);
         }
         let results = compute()?;
         let mut ledger = self.ledger.write().unwrap();
-        if let Some(hit) = self.ledger_hit_locked(&ledger, key, sig, combat) {
+        if let Some(hit) = self.ledger_hit_locked(&ledger, key, identity, sig, combat) {
             drop(ledger);
             self.counters.ledger_hits.fetch_add(1, Ordering::Relaxed);
             return Ok(hit);
@@ -363,6 +453,7 @@ impl EvalCache {
             ledger: results.clone(),
             sig: Arc::new(clone_sig(sig)),
             combat: Arc::new(combat.to_vec()),
+            identity: identity.clone(),
         };
         if ledger.insert(key.clone(), entry) {
             self.counters.evictions.fetch_add(1, Ordering::Relaxed);
@@ -370,10 +461,17 @@ impl EvalCache {
         Ok(results)
     }
 
-    fn fold_lookup(&self, key: &FoldKey, sig: &BuildSig) -> Option<Arc<Vec<BuildResult>>> {
+    fn fold_lookup(
+        &self,
+        key: &FoldKey,
+        identity: &EvalIdentity,
+        sig: &BuildSig,
+    ) -> Option<Arc<Vec<BuildResult>>> {
         let fold = self.fold.read().unwrap();
         fold.get(key)
-            .filter(|e| crate::hashes::signatures_equal(&e.sig, sig))
+            .filter(|e| {
+                identity.matches(&e.identity) && crate::hashes::signatures_equal(&e.sig, sig)
+            })
             .map(|e| e.results.clone())
     }
 
@@ -381,16 +479,20 @@ impl EvalCache {
         &self,
         fold: &FifoMap<FoldKey, FoldEntry>,
         key: &FoldKey,
+        identity: &EvalIdentity,
         sig: &BuildSig,
     ) -> Option<Arc<Vec<BuildResult>>> {
         fold.get(key)
-            .filter(|e| crate::hashes::signatures_equal(&e.sig, sig))
+            .filter(|e| {
+                identity.matches(&e.identity) && crate::hashes::signatures_equal(&e.sig, sig)
+            })
             .map(|e| e.results.clone())
     }
 
     fn score_lookup(
         &self,
         key: &ScoreKey,
+        identity: &EvalIdentity,
         base: &[f32],
         sig: &BuildSig,
         combat: &[SparseStat],
@@ -399,7 +501,8 @@ impl EvalCache {
         score
             .get(key)
             .filter(|e| {
-                e.base.as_slice() == base
+                identity.matches(&e.identity)
+                    && e.base.as_slice() == base
                     && crate::hashes::signatures_equal(&e.sig, sig)
                     && e.combat.as_slice() == combat
             })
@@ -410,6 +513,7 @@ impl EvalCache {
         &self,
         score: &FifoMap<ScoreKey, ScoreEntry>,
         key: &ScoreKey,
+        identity: &EvalIdentity,
         base: &[f32],
         sig: &BuildSig,
         combat: &[SparseStat],
@@ -417,7 +521,8 @@ impl EvalCache {
         score
             .get(key)
             .filter(|e| {
-                e.base.as_slice() == base
+                identity.matches(&e.identity)
+                    && e.base.as_slice() == base
                     && crate::hashes::signatures_equal(&e.sig, sig)
                     && e.combat.as_slice() == combat
             })
@@ -427,6 +532,7 @@ impl EvalCache {
     fn ledger_lookup(
         &self,
         key: &LedgerKey,
+        identity: &EvalIdentity,
         sig: &BuildSig,
         combat: &[SparseStat],
     ) -> Option<Arc<DamageLedger>> {
@@ -434,7 +540,9 @@ impl EvalCache {
         ledger
             .get(key)
             .filter(|e| {
-                crate::hashes::signatures_equal(&e.sig, sig) && e.combat.as_slice() == combat
+                identity.matches(&e.identity)
+                    && crate::hashes::signatures_equal(&e.sig, sig)
+                    && e.combat.as_slice() == combat
             })
             .map(|e| e.ledger.clone())
     }
@@ -443,13 +551,16 @@ impl EvalCache {
         &self,
         ledger: &FifoMap<LedgerKey, LedgerEntry>,
         key: &LedgerKey,
+        identity: &EvalIdentity,
         sig: &BuildSig,
         combat: &[SparseStat],
     ) -> Option<Arc<DamageLedger>> {
         ledger
             .get(key)
             .filter(|e| {
-                crate::hashes::signatures_equal(&e.sig, sig) && e.combat.as_slice() == combat
+                identity.matches(&e.identity)
+                    && crate::hashes::signatures_equal(&e.sig, sig)
+                    && e.combat.as_slice() == combat
             })
             .map(|e| e.ledger.clone())
     }
@@ -477,11 +588,14 @@ mod tests {
         let cache = EvalCache::new(16, 16, 16);
         let computed = std::cell::Cell::new(0u64);
         let target = 7u64;
+        let identity = EvalIdentity::default();
         let mk = |build: u64| FoldKey {
             build,
             main_skill: 0,
             target,
             cfg: 1,
+            roll: identity.roll_key(),
+            semantics: identity.semantics_key(),
         };
         let compute = || {
             computed.set(computed.get() + 1);
@@ -489,17 +603,17 @@ mod tests {
         };
         let k1 = mk(1);
         let s1 = sig_of(&[1, 2]);
-        cache.fold_get_or(&k1, &s1, compute);
-        cache.fold_get_or(&k1, &s1, compute);
-        cache.fold_get_or(&k1, &s1, compute);
+        cache.fold_get_or(&k1, &identity, &s1, compute);
+        cache.fold_get_or(&k1, &identity, &s1, compute);
+        cache.fold_get_or(&k1, &identity, &s1, compute);
         assert_eq!(computed.get(), 1, "repeat requests hit");
         let k2 = mk(2);
-        cache.fold_get_or(&k2, &s1, compute);
+        cache.fold_get_or(&k2, &identity, &s1, compute);
         assert_eq!(computed.get(), 2, "a different build misses");
         // A build hashing to the same key but with a different signature
         // must not be served the cached result.
         let s3 = sig_of(&[9, 9]);
-        cache.fold_get_or(&k1, &s3, compute);
+        cache.fold_get_or(&k1, &identity, &s3, compute);
         assert_eq!(
             computed.get(),
             3,
@@ -511,39 +625,166 @@ mod tests {
     }
 
     #[test]
+    fn fold_cache_does_not_share_results_across_roll_identities() {
+        let cache = EvalCache::new(16, 16, 16);
+        let computed = std::cell::Cell::new(0u64);
+        let nominal = EvalIdentity::default();
+        let imported = EvalIdentity {
+            roll_mode: RollMode::Imported,
+            imported_rolls: Arc::new(HashMap::from([(
+                Slot::Ring1,
+                HashMap::from([(7u16, 450.0f32)]),
+            )])),
+            data_fingerprint: 0,
+        };
+        let other_data = EvalIdentity {
+            data_fingerprint: 9,
+            ..EvalIdentity::default()
+        };
+        // Identical build hash + identical signature: only the identity
+        // differs. Every request must recompute.
+        let k = |identity: &EvalIdentity| FoldKey {
+            build: 1,
+            main_skill: 0,
+            target: 0,
+            cfg: 0,
+            roll: identity.roll_key(),
+            semantics: identity.semantics_key(),
+        };
+        let s = sig_of(&[1, 2, 3]);
+        let compute = || {
+            computed.set(computed.get() + 1);
+            Arc::new(Vec::new())
+        };
+        cache.fold_get_or(&k(&nominal), &nominal, &s, compute);
+        cache.fold_get_or(&k(&nominal), &nominal, &s, compute);
+        assert_eq!(computed.get(), 1, "the identical request hits");
+        // The same structural build under a different roll mode must not be
+        // served the nominal result.
+        cache.fold_get_or(&k(&imported), &imported, &s, compute);
+        assert_eq!(
+            computed.get(),
+            2,
+            "a different roll mode must not share the nominal result"
+        );
+        // The same roll mode with different imported rolls must miss too.
+        let mut other_rolls = imported.clone();
+        other_rolls.imported_rolls = Arc::new(HashMap::from([(
+            Slot::Ring1,
+            HashMap::from([(7u16, 300.0f32)]),
+        )]));
+        cache.fold_get_or(&k(&other_rolls), &other_rolls, &s, compute);
+        assert_eq!(
+            computed.get(),
+            3,
+            "different imported rolls must not share the result"
+        );
+        // A different game-data fingerprint must miss (future persistent
+        // caches must never serve results computed over other data).
+        cache.fold_get_or(&k(&other_data), &other_data, &s, compute);
+        assert_eq!(
+            computed.get(),
+            4,
+            "a different data fingerprint must not share the result"
+        );
+        let stats = cache.stats();
+        assert_eq!(stats.fold_requests, 5);
+        assert_eq!(stats.fold_hits, 1);
+    }
+
+    #[test]
     fn score_cache_verifies_the_base_exactly() {
         let cache = EvalCache::new(16, 16, 16);
         let computed = std::cell::Cell::new(0u64);
         let base_a = vec![1.0f32, 2.0, 3.0];
         let base_b = vec![1.0f32, 2.0, 4.0];
         let sig = sig_of(&[1, 2, 3]);
+        let identity = EvalIdentity::default();
         let key = |build: u64| ScoreKey {
             build,
             combat: 0,
             target: 0,
             flag: true,
+            roll: identity.roll_key(),
+            semantics: identity.semantics_key(),
         };
         let compute = || {
             computed.set(computed.get() + 1);
             Arc::new(Vec::new())
         };
-        cache.score_get_or(&key(1), &base_a, &sig, &[], compute);
+        cache.score_get_or(&key(1), &identity, &base_a, &sig, &[], compute);
         // Same build + same base: hit.
-        cache.score_get_or(&key(1), &base_a, &sig, &[], compute);
+        cache.score_get_or(&key(1), &identity, &base_a, &sig, &[], compute);
         assert_eq!(computed.get(), 1);
         // Same build + different base (the gear-beam trim case): the exact
         // base comparison must force a miss, not serve a stale result.
-        cache.score_get_or(&key(1), &base_b, &sig, &[], compute);
+        cache.score_get_or(&key(1), &identity, &base_b, &sig, &[], compute);
         assert_eq!(
             computed.get(),
             2,
             "a different base for the same build misses"
         );
         // Same build + base but different combat stats: miss.
-        cache.score_get_or(&key(1), &base_a, &sig, &[(0u16, 5.0f32)], compute);
+        cache.score_get_or(
+            &key(1),
+            &identity,
+            &base_a,
+            &sig,
+            &[(0u16, 5.0f32)],
+            compute,
+        );
         assert_eq!(computed.get(), 3, "different combat stats miss");
         let stats = cache.stats();
         assert_eq!(stats.score_requests, 4);
+        assert_eq!(stats.score_hits, 1);
+    }
+
+    #[test]
+    fn score_cache_does_not_share_results_across_roll_identities() {
+        // The score cache verifies the pre-folded base, but roll-dependent
+        // reads live outside the base (the weapon pool, the jittered leech
+        // terms). Identical base + build + combat with a different roll
+        // identity must miss.
+        let cache = EvalCache::new(16, 16, 16);
+        let computed = std::cell::Cell::new(0u64);
+        let base = vec![1.0f32, 2.0, 3.0];
+        let sig = sig_of(&[1, 2, 3]);
+        let nominal = EvalIdentity::default();
+        let imported = EvalIdentity {
+            roll_mode: RollMode::Imported,
+            imported_rolls: Arc::new(HashMap::from([(
+                Slot::MainHand,
+                HashMap::from([(3u16, 50.0f32)]),
+            )])),
+            data_fingerprint: 0,
+        };
+        let k = |identity: &EvalIdentity| ScoreKey {
+            build: 1,
+            combat: 0,
+            target: 0,
+            flag: true,
+            roll: identity.roll_key(),
+            semantics: identity.semantics_key(),
+        };
+        let compute = || {
+            computed.set(computed.get() + 1);
+            Arc::new(Vec::new())
+        };
+        cache.score_get_or(&k(&nominal), &nominal, &base, &sig, &[], compute);
+        cache.score_get_or(&k(&imported), &imported, &base, &sig, &[], compute);
+        assert_eq!(
+            computed.get(),
+            2,
+            "the imported-roll request must not reuse the nominal result"
+        );
+        cache.score_get_or(&k(&nominal), &nominal, &base, &sig, &[], compute);
+        assert_eq!(
+            computed.get(),
+            2,
+            "the nominal request must still hit its own entry"
+        );
+        let stats = cache.stats();
+        assert_eq!(stats.score_requests, 3);
         assert_eq!(stats.score_hits, 1);
     }
 
@@ -552,15 +793,18 @@ mod tests {
         let mut cache = EvalCache::default();
         cache.disable();
         let computed = std::cell::Cell::new(0u64);
+        let identity = EvalIdentity::default();
         let k = FoldKey {
             build: 1,
             main_skill: 0,
             target: 0,
             cfg: 0,
+            roll: identity.roll_key(),
+            semantics: identity.semantics_key(),
         };
         let s = sig_of(&[]);
         for _ in 0..3 {
-            cache.fold_get_or(&k, &s, || {
+            cache.fold_get_or(&k, &identity, &s, || {
                 computed.set(computed.get() + 1);
                 Arc::new(Vec::new())
             });
@@ -574,15 +818,18 @@ mod tests {
     #[test]
     fn fifo_eviction_bounds_memory() {
         let cache = EvalCache::new(4, 4, 4);
+        let identity = EvalIdentity::default();
         for i in 0..10u64 {
             let k = FoldKey {
                 build: i,
                 main_skill: 0,
                 target: 0,
                 cfg: 0,
+                roll: identity.roll_key(),
+                semantics: identity.semantics_key(),
             };
             let s = sig_of(&[i]);
-            cache.fold_get_or(&k, &s, || Arc::new(Vec::new()));
+            cache.fold_get_or(&k, &identity, &s, || Arc::new(Vec::new()));
         }
         let stats = cache.stats();
         assert!(stats.evictions > 0, "capacity must evict");
@@ -593,10 +840,12 @@ mod tests {
             main_skill: 0,
             target: 0,
             cfg: 0,
+            roll: identity.roll_key(),
+            semantics: identity.semantics_key(),
         };
         let s_old = sig_of(&[0]);
         let computed = std::cell::Cell::new(0u64);
-        cache.fold_get_or(&old, &s_old, || {
+        cache.fold_get_or(&old, &identity, &s_old, || {
             computed.set(computed.get() + 1);
             Arc::new(Vec::new())
         });
@@ -607,12 +856,15 @@ mod tests {
     fn ledger_cache_round_trips() {
         let cache = EvalCache::new(16, 16, 16);
         let computed = std::cell::Cell::new(0u64);
+        let identity = EvalIdentity::default();
         let key = |build: u64| LedgerKey {
             build,
             skill: 3,
             target: 4,
             flag: true,
             cfg: 1,
+            roll: identity.roll_key(),
+            semantics: identity.semantics_key(),
         };
         let ledger = DamageLedger {
             lines: Vec::new(),
@@ -627,18 +879,31 @@ mod tests {
             computed.set(computed.get() + 1);
             Ok(Arc::new(ledger.clone()))
         };
-        let a = cache.ledger_get_or(&key(1), &s, &[], compute);
-        let b = cache.ledger_get_or(&key(1), &s, &[], compute);
+        let a = cache.ledger_get_or(&key(1), &identity, &s, &[], compute);
+        let b = cache.ledger_get_or(&key(1), &identity, &s, &[], compute);
         assert_eq!(computed.get(), 1);
         assert_eq!(a.unwrap().dps, b.unwrap().dps);
-        let _ = cache.ledger_get_or(&key(2), &s, &[], compute);
+        let _ = cache.ledger_get_or(&key(2), &identity, &s, &[], compute);
         assert_eq!(computed.get(), 2, "a different build misses");
         // Same build but different combat stats: miss (the ledger consumes
         // them when the caller passes them).
-        let _ = cache.ledger_get_or(&key(1), &s, &[(0u16, 1.0f32)], compute);
+        let _ = cache.ledger_get_or(&key(1), &identity, &s, &[(0u16, 1.0f32)], compute);
         assert_eq!(computed.get(), 3);
+        // Same build + combat but a different roll identity: miss.
+        let mut imported = identity.clone();
+        imported.roll_mode = RollMode::Imported;
+        let key_imported = LedgerKey {
+            roll: imported.roll_key(),
+            ..key(1)
+        };
+        let _ = cache.ledger_get_or(&key_imported, &imported, &s, &[], compute);
+        assert_eq!(
+            computed.get(),
+            4,
+            "the imported-roll request must not reuse the nominal ledger"
+        );
         let stats = cache.stats();
         assert_eq!(stats.ledger_hits, 1);
-        assert_eq!(stats.ledger_requests, 4);
+        assert_eq!(stats.ledger_requests, 5);
     }
 }
