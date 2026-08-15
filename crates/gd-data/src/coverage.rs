@@ -1,14 +1,17 @@
 //! Field-usage coverage: classify every field on model-visited records as
-//! consumed (supported), deliberately ignored (listed), or unconsumed
-//! (unsupported), and enumerate the unknown fields so development builds can
-//! reject them and the `coverage` command can report them.
+//! consumed (supported), deliberately ignored (listed), explicitly
+//! unsupported (listed debt), or unclassified (no disposition), and enumerate
+//! the unclassified fields so development builds can reject them and the
+//! `coverage` command can report them.
 //!
 //! The review principle this enforces: a parser that silently ignores a new
-//! stat field produces plausible but wrong builds. Unknown fields are
+//! stat field produces plausible but wrong builds. Unclassified fields are
 //! therefore a warning in release mode and a test failure in development
-//! builds. The "read set" (which fields the typed model's evaluation actually
-//! consumes) is supplied by the model crate; this module owns the
-//! classification machinery and the deliberately-ignored list.
+//! builds. Explicitly-unsupported fields are known debt: reported by name and
+//! count, but not a development failure. The "read set" (which fields the
+//! typed model's evaluation actually consumes) is supplied by the model
+//! crate; this module owns the classification machinery and the disposition
+//! lists.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -564,6 +567,22 @@ pub const KNOWN_IRRELEVANT: &[&str] = &[
     "devotionLinks8",
 ];
 
+/// Fields with an explicit unsupported disposition: inspected, meaningful,
+/// and NOT consumed by the model. Disposing them as deliberately ignored
+/// would silently accept an unconsumed mechanic, so they stay reported: the
+/// audit prints them as known debt (names + record counts) instead of failing
+/// the development tree. A field NOT listed anywhere (consumed, ignored, or
+/// unsupported) stays unclassified — unseen semantics — and fails the
+/// development audit until it is disposed by inspection.
+pub const KNOWN_UNSUPPORTED: &[&str] = &[
+    // Defensive mechanic on playerclass skills, player gear, affixes,
+    // components, and item skills (P0-D evidence,
+    // evidence/m23/p0d-dev-audit.md): the model does not consume it, and a
+    // defensive stat must not be silently accepted. Explicit unsupported
+    // disposition — tracked debt, not a development failure.
+    "characterEnergyAbsorptionPercent",
+];
+
 /// Cosmetic/editor field-name patterns shared by the model's item extractor.
 /// Matching is case-insensitive; the known stats never contain these tokens.
 pub fn irrelevant_by_pattern(name: &str) -> bool {
@@ -605,8 +624,13 @@ pub enum FieldSupport {
     Supported,
     /// Deliberately ignored; listed in [`KNOWN_IRRELEVANT`].
     Ignored,
-    /// Present on a model-visited record but not consumed anywhere.
+    /// Explicitly unsupported; listed in [`KNOWN_UNSUPPORTED`]. Known debt:
+    /// reported by the audit, not a failure.
     Unsupported,
+    /// No disposition: not consumed, not listed as deliberately ignored, not
+    /// listed as explicitly unsupported. Unseen semantics — the development
+    /// audit fails on this state.
+    Unclassified,
 }
 
 impl FieldSupport {
@@ -615,6 +639,7 @@ impl FieldSupport {
             FieldSupport::Supported => "supported",
             FieldSupport::Ignored => "ignored",
             FieldSupport::Unsupported => "unsupported",
+            FieldSupport::Unclassified => "unclassified",
         }
     }
 }
@@ -644,8 +669,10 @@ pub fn classify_field(name: &str, is_read: impl Fn(&str) -> bool) -> FieldSuppor
         || irrelevant_by_pattern(name)
     {
         FieldSupport::Ignored
-    } else {
+    } else if KNOWN_UNSUPPORTED.contains(&name) {
         FieldSupport::Unsupported
+    } else {
+        FieldSupport::Unclassified
     }
 }
 
@@ -655,6 +682,7 @@ pub struct TemplateSummary {
     pub supported: usize,
     pub ignored: usize,
     pub unsupported: usize,
+    pub unclassified: usize,
 }
 
 /// Result of auditing a set of records.
@@ -663,9 +691,12 @@ pub struct FieldAudit {
     /// Field name -> (support, number of records carrying it, one example
     /// template). Sorted by field name.
     pub fields: BTreeMap<String, (FieldSupport, usize, String)>,
-    /// Unknown fields as (record path, field name), sorted, for the
-    /// development-mode rejection and per-record warnings.
+    /// Unclassified fields as (record path, field name), sorted: the
+    /// development-mode rejection set.
     pub unknown_records: Vec<(String, String)>,
+    /// Explicitly-unsupported fields as (record path, field name), sorted:
+    /// the known-debt report set.
+    pub debt_records: Vec<(String, String)>,
     /// Template (type_name) -> per-support counts, sorted by template.
     pub templates: BTreeMap<String, TemplateSummary>,
 }
@@ -674,7 +705,7 @@ impl FieldAudit {
     pub fn unknown_fields(&self) -> impl Iterator<Item = &str> {
         self.fields
             .iter()
-            .filter(|(_, (s, _, _))| *s == FieldSupport::Unsupported)
+            .filter(|(_, (s, _, _))| *s == FieldSupport::Unclassified)
             .map(|(name, _)| name.as_str())
     }
 
@@ -722,6 +753,10 @@ pub fn audit<'a>(
                 FieldSupport::Ignored => summary.ignored += 1,
                 FieldSupport::Unsupported => {
                     summary.unsupported += 1;
+                    audit.debt_records.push((rec.path.clone(), f.name.clone()));
+                }
+                FieldSupport::Unclassified => {
+                    summary.unclassified += 1;
                     audit
                         .unknown_records
                         .push((rec.path.clone(), f.name.clone()));
