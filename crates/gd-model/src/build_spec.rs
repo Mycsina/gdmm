@@ -93,7 +93,7 @@ pub fn imported_slot_rolls(
         let Some(item) = build
             .gear
             .items
-            .get(&slot)
+            .get(slot)
             .and_then(|p| find_item(&items.items, p))
         else {
             continue;
@@ -101,12 +101,12 @@ pub fn imported_slot_rolls(
         let prefix = build
             .gear
             .prefix
-            .get(&slot)
+            .get(slot)
             .and_then(|p| find_item(&items.prefixes, p));
         let suffix = build
             .gear
             .suffix
-            .get(&slot)
+            .get(slot)
             .and_then(|p| find_item(&items.suffixes, p));
         let base = record_inputs(item, vocab, true);
         let prefix = prefix.map(|p| record_inputs(p, vocab, false));

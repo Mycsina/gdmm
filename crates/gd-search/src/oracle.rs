@@ -568,7 +568,7 @@ pub(crate) fn requirement_trap_items(
     let mut base = vec![0.0; ev.vocab.len()];
     let cfg = charsheet::CharConfig::from_allocations(level, build.attributes, build.mastery);
     charsheet::fold_character(&mut base, ev.vocab, &cfg);
-    ev.fold_gear(&mut base, &mut [], &build);
+    ev.fold_gear(&mut base, &mut [], build);
     let mut out: Vec<(Slot, u32)> = Vec::new();
     for (slot_idx, slot) in SLOTS.iter().enumerate() {
         for &item_id in &pools.items[slot_idx] {
@@ -605,10 +605,10 @@ pub(crate) fn exact_requirement_trap_items(
     let mut base = vec![0.0; ev.vocab.len()];
     let cfg = charsheet::CharConfig::from_allocations(level, build.attributes, build.mastery);
     charsheet::fold_character(&mut base, ev.vocab, &cfg);
-    ev.fold_gear(&mut base, &mut [], &build);
-    ev.fold_sets(&mut base, &mut [], &build);
-    ev.fold_skills_scoped(&mut base, &mut [], &build);
-    ev.fold_devotions(&mut base, &mut [], &build);
+    ev.fold_gear(&mut base, &mut [], build);
+    ev.fold_sets(&mut base, &mut [], build);
+    ev.fold_skills_scoped(&mut base, &mut [], build);
+    ev.fold_devotions(&mut base, &mut [], build);
     trap_items_from_base(ev, level, budget, pools, &base)
 }
 

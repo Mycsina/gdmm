@@ -1831,7 +1831,6 @@ mod tests {
 
 #[cfg(test)]
 mod m22_experiment {
-    use super::*;
 
     /// M22 (2026-08-13): the full-build capture oracle — the seed engine
     /// reproduces the in-game tooltip values of the equipped legendary

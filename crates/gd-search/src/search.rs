@@ -1028,8 +1028,8 @@ impl<'a> SearchEngine<'a> {
             let cfg = self.char_config(build);
             let mut base = vec![0.0; self.ev.vocab.len()];
             charsheet::fold_character(&mut base, self.ev.vocab, &cfg);
-            self.ev.fold_skills(&mut base, &mut [], &build);
-            self.ev.fold_devotions(&mut base, &mut [], &build);
+            self.ev.fold_skills(&mut base, &mut [], build);
+            self.ev.fold_devotions(&mut base, &mut [], build);
             base
         };
         if !item_requirements_met(item, &base, self.ev.vocab, self.cfg.level) {
@@ -3958,8 +3958,8 @@ impl<'a> SearchEngine<'a> {
         // skipped above and fold in below like kept candidates).
         let mut base0 = vec![0.0; self.ev.vocab.len()];
         charsheet::fold_character(&mut base0, self.ev.vocab, &cfg);
-        let skill_fold = self.ev.fold_skills_scoped(&mut base0, &mut [], &build);
-        self.ev.fold_devotions(&mut base0, &mut [], &build);
+        let skill_fold = self.ev.fold_skills_scoped(&mut base0, &mut [], build);
+        self.ev.fold_devotions(&mut base0, &mut [], build);
 
         // item path -> the set(s) it belongs to, in deterministic order, so a
         // beam state can update its set piece counts when a slot is filled.
@@ -5260,8 +5260,8 @@ impl<'a> SearchEngine<'a> {
         let cfg = self.char_config(build);
         let mut base = vec![0.0; self.ev.vocab.len()];
         charsheet::fold_character(&mut base, self.ev.vocab, &cfg);
-        self.ev.fold_skills(&mut base, &mut [], &build);
-        self.ev.fold_devotions(&mut base, &mut [], &build);
+        self.ev.fold_skills(&mut base, &mut [], build);
+        self.ev.fold_devotions(&mut base, &mut [], build);
         build.gear.items.values().all(|path| {
             self.ev
                 .items

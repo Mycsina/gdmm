@@ -2991,10 +2991,10 @@ fn evaluate_candidate(
     let cfg = CharConfig::from_allocations(inst.level, attrs, build.mastery);
     let mut base = vec![0.0; ev.vocab.len()];
     charsheet::fold_character(&mut base, ev.vocab, &cfg);
-    ev.fold_gear(&mut base, &mut [], &build);
-    ev.fold_sets(&mut base, &mut [], &build);
-    ev.fold_skills_scoped(&mut base, &mut [], &build);
-    ev.fold_devotions(&mut base, &mut [], &build);
+    ev.fold_gear(&mut base, &mut [], build);
+    ev.fold_sets(&mut base, &mut [], build);
+    ev.fold_skills_scoped(&mut base, &mut [], build);
+    ev.fold_devotions(&mut base, &mut [], build);
     if !gear_requirements_met(ev, build, &base, inst.level) {
         return None;
     }

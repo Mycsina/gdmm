@@ -1306,7 +1306,7 @@ fn seed_engine_reproduces_ocr_tooltips_live_data() {
             // Fixed fields the harness drops (resistance caps) display at
             // their authored value.
             None => {
-                let rec = store.get(&item).expect("base record");
+                let rec = store.get(item).expect("base record");
                 f64::from(float_last(rec, obs.field))
             }
         };
