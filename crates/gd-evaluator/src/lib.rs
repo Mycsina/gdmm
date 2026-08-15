@@ -3,6 +3,7 @@
 
 pub mod build;
 pub mod cache;
+pub mod confidence;
 pub mod delta;
 pub mod ensemble;
 pub mod hashes;
