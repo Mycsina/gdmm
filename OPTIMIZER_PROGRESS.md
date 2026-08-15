@@ -2205,3 +2205,32 @@ requested search budget 5 seconds, top 1, installed base + GDX1-3 data.
   but this short run is a runtime smoke test rather than a build-quality
   baseline. Repeat after deadline enforcement and after acceptance-fixture
   import before treating evaluations/second as comparable.
+
+## 2026-08-15 — M23 P0-D: dev-audit investigation and disposition (no evaluation semantics changed)
+
+P0-D (m23/p0d-dev-audit) investigated the dev-mode strict-audit failure.
+No feasible-set, evaluator-output, ranking, or archive semantics changed:
+no fingerprint bump.
+
+Findings (evidence/m23/p0d-dev-audit.md):
+- The 2026-08-11 update (24512838 -> 24619876) added only 29 audit pairs:
+  27x armorClassification on regular player gear + 2x selfTarget on two
+  playerclass summons. Zero npcgear pairs. The 32,865-pair failure
+  predates the update (32,839 pairs on the previous build) and spans 337
+  distinct fields across the whole player surface; npcgear is 67 pairs
+  (0.2%). The wave-1 diagnosis was misled by the sorted first-50-pair
+  listing.
+- npcgear records ARE structurally reachable in player builds: 203 enter
+  the item db (type-based parse, no path exclusion), pass gear
+  validation, and sit in the search slot pools. The model has no
+  NPC-only exclusion.
+- armorClassification: display metadata (armor appearance class) —
+  classified deliberately ignored (KNOWN_IRRELEVANT).
+- characterEnergyAbsorptionPercent: player-relevant unknown (playerclass
+  skills, gear, affixes, components) — stays unsupported, audit keeps
+  reporting it.
+- reject_unknown now summarizes by field (counts + examples), so a
+  failure self-diagnoses.
+
+The strict dev audit remains red (30,164 pairs, 336 distinct fields)
+until the owner decides the disposition campaign scope.

@@ -313,6 +313,11 @@ pub const KNOWN_IRRELEVANT: &[&str] = &[
     // Display/visual fields.
     "leftHandWeaponDisplay",
     "medalVisible",
+    // Armor weight class ("Light"/"Heavy"/"Caster"): the visual armor
+    // appearance set, not a mechanical stat. It sits on armor records among
+    // the mesh fields, and no armor-class mechanic is documented in the game
+    // data the model consumes.
+    "armorClassification",
     "hideFeet",
     "hideHands",
     "hideLegs",
