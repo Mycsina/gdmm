@@ -503,6 +503,74 @@ pub fn is_dev_record(path: &str) -> bool {
         || path.starts_with("records/dummy")
 }
 
+/// The record-path roots the game reserves for player inventory items: any
+/// gear record under these roots is player-usable unconditionally. Evidence
+/// (steam-build-24619876): 414 gear records under `records/items/` alone have
+/// zero references from any other record yet are legitimately obtainable
+/// (white drops, faction vendor stock, quest rewards), so eligibility cannot
+/// be reference-based for the item namespace.
+const ITEM_NAMESPACE_ROOTS: [&str; 3] = [
+    "records/items/",
+    "records/endlessdungeon/items/",
+    "records/storyelements/rewards/",
+];
+
+/// The record-path roots that hold actor equipment (NPC appearance pieces,
+/// player default body meshes, enemy-worn gear). Gear under these roots is
+/// NOT player inventory by construction; a piece becomes player-usable only
+/// when a loot-bearing record references it (e.g. the Black Legion /
+/// Zealot / Necromancer shoulder drops, Kymon's nemesis shield).
+const ACTOR_EQUIPMENT_ROOTS: [&str; 2] =
+    ["records/creatures/", "records/endlessdungeon/creatures/"];
+
+/// Whether the record path is a player inventory item namespace root.
+fn is_item_namespace(path: &str) -> bool {
+    ITEM_NAMESPACE_ROOTS
+        .iter()
+        .any(|root| path.starts_with(root))
+}
+
+/// The gear records the player can never legitimately obtain: gear-typed
+/// records outside the item namespace with no loot-bearing reference. A
+/// reference is loot-bearing when any non-dev record names the path in a
+/// field that is not an actor-appearance field (`default*Piece` on a
+/// creature record equips the actor; it never makes the piece obtainable).
+///
+/// This is a direct-reference predicate, not a recursive loot-table
+/// resolution: the installed data contains no item reachable only through a
+/// reference chain (every obtainable piece is named directly by a loot
+/// table, chest table, creature loot field, ruleset, or reward record), and
+/// the scan runs once per store at `build_item_db` time.
+fn not_player_usable_paths(store: &Store) -> std::collections::HashSet<String> {
+    let mut loot_referenced: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for rec in store.records.values() {
+        if is_dev_record(&rec.path) {
+            continue;
+        }
+        let actor = ACTOR_EQUIPMENT_ROOTS
+            .iter()
+            .any(|root| rec.path.starts_with(root));
+        for field in &rec.fields {
+            if actor && field.name.starts_with("default") && field.name.ends_with("Piece") {
+                continue;
+            }
+            for value in &field.values {
+                if let FieldValue::Str(path) = value {
+                    loot_referenced.insert(path.clone());
+                }
+            }
+        }
+    }
+    store
+        .records
+        .values()
+        .filter(|rec| is_gear_type(&rec.type_name))
+        .filter(|rec| !is_item_namespace(&rec.path))
+        .filter(|rec| !loot_referenced.contains(&rec.path))
+        .map(|rec| rec.path.clone())
+        .collect()
+}
+
 /// Where a weapon can be equipped (main hand only, or also offhand).
 pub enum WeaponHand {
     OneHand,
@@ -1348,6 +1416,23 @@ pub struct ItemDb {
     /// reachable through an item/set grant and every auto-cast controller
     /// the grants reference. Built once by `build_item_db`.
     pub grants: crate::procs::GrantDb,
+    /// Paths of gear records the player can never legitimately obtain
+    /// (actor equipment with no loot-bearing reference, per
+    /// [`not_player_usable_paths`]). These stay in `by_path` so imported
+    /// saves resolve and validation can diagnose them, but they never enter
+    /// `by_slot` (the search candidate pools). Synthetic test fixtures leave
+    /// the set empty, so every fixture item stays eligible.
+    pub not_player_usable: std::collections::HashSet<String>,
+}
+
+impl ItemDb {
+    /// Whether a gear record is player-usable: `false` only for records the
+    /// player can never legitimately obtain (see
+    /// [`not_player_usable_paths`]). BuildPolicy (B1) item resolution must
+    /// call this predicate before admitting an item.
+    pub fn is_player_usable(&self, path: &str) -> bool {
+        !self.not_player_usable.contains(path)
+    }
 }
 
 /// Whether `bonus_path` is a legal completion bonus for this exact relic.
@@ -1446,6 +1531,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
         component_by_path: std::collections::HashMap::new(),
         affix_by_path: std::collections::HashMap::new(),
         grants: crate::procs::GrantDb::default(),
+        not_player_usable: not_player_usable_paths(store),
     };
 
     for rec in store.records.values() {
@@ -1655,9 +1741,14 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
             }
             item.id = db.items.len() as u32;
             db.by_path.insert(item.path.clone(), item.id);
-            for &s in SLOTS {
-                if item_fills_slot(&item, s) {
-                    db.by_slot[slot_index(s)].push(item.id);
+            // P0-E: non-player-usable records (actor equipment with no
+            // loot-bearing reference) resolve through `by_path` for imports
+            // and diagnostics but never enter the search slot pools.
+            if !db.not_player_usable.contains(&item.path) {
+                for &s in SLOTS {
+                    if item_fills_slot(&item, s) {
+                        db.by_slot[slot_index(s)].push(item.id);
+                    }
                 }
             }
             db.items.push(item);
@@ -2896,6 +2987,158 @@ mod tests {
             .unwrap();
         assert_eq!(comp40.level, 50);
         assert_eq!(comp40.reqs[0], 40);
+    }
+
+    #[test]
+    fn player_eligibility_excludes_unreferenced_actor_gear_and_keeps_referenced_drops() {
+        // The npcgear family: one record referenced only by a creature's
+        // appearance field (never obtainable), one referenced by an enemy
+        // loot table (drops), one referenced by a creature loot field
+        // (drops), plus the pc default body mesh (never obtainable).
+        let store = store_with(vec![
+            record(
+                "records/creatures/npcs/npcgear/npc_head_blacklegion01.dbr",
+                "ArmorProtective_Head",
+                vec![
+                    string_field("itemNameTag", "tagX"),
+                    field("itemLevel", &[50.0]),
+                    field("defensiveProtection", &[153.0]),
+                ],
+            ),
+            record(
+                "records/creatures/npcs/npcgear/npc_shoulder_blacklegion01.dbr",
+                "ArmorProtective_Shoulders",
+                vec![
+                    string_field("itemNameTag", "tagY"),
+                    field("itemLevel", &[1.0]),
+                ],
+            ),
+            record(
+                "records/creatures/npcs/npcgear/npc_child_stuffedbear01a.dbr",
+                "WeaponMelee_Mace",
+                vec![string_field("itemNameTag", "tagZ")],
+            ),
+            record(
+                "records/creatures/pc/defaultgear/a00_hands01.dbr",
+                "ArmorProtective_Hands",
+                vec![field("itemLevel", &[1.0])],
+            ),
+            record(
+                "records/creatures/npcs/questnpcs/gdareah/npc_blacklodge_boy_01.dbr",
+                "Creature",
+                vec![string_field(
+                    "lootRightHandItem1",
+                    "records/creatures/npcs/npcgear/npc_child_stuffedbear01a.dbr",
+                )],
+            ),
+            record(
+                "records/creatures/enemies/faction/blacklegion_melee_a01.dbr",
+                "Creature",
+                vec![string_field(
+                    "defaultShouldersPiece",
+                    "records/creatures/npcs/npcgear/npc_shoulder_blacklegion01.dbr",
+                )],
+            ),
+            record(
+                "records/items/loottables/enemyspecific/tdyn_npcshoulders_blacklegiona01.dbr",
+                "LootRandomizerTable",
+                vec![string_field(
+                    "randomizerName1",
+                    "records/creatures/npcs/npcgear/npc_shoulder_blacklegion01.dbr",
+                )],
+            ),
+        ]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        // All four gear records resolve through by_path (imports + diagnostics).
+        assert!(
+            db.by_path
+                .contains_key("records/creatures/npcs/npcgear/npc_head_blacklegion01.dbr")
+        );
+        assert!(
+            db.by_path
+                .contains_key("records/creatures/npcs/npcgear/npc_shoulder_blacklegion01.dbr")
+        );
+        assert!(
+            db.by_path
+                .contains_key("records/creatures/npcs/npcgear/npc_child_stuffedbear01a.dbr")
+        );
+        assert!(
+            db.by_path
+                .contains_key("records/creatures/pc/defaultgear/a00_hands01.dbr")
+        );
+        // Appearance-only npcgear and the pc default mesh are not player-usable.
+        assert!(!db.is_player_usable("records/creatures/npcs/npcgear/npc_head_blacklegion01.dbr"));
+        assert!(!db.is_player_usable("records/creatures/pc/defaultgear/a00_hands01.dbr"));
+        // Loot-table and creature-loot-field references make a piece usable.
+        assert!(
+            db.is_player_usable("records/creatures/npcs/npcgear/npc_shoulder_blacklegion01.dbr")
+        );
+        assert!(db.is_player_usable("records/creatures/npcs/npcgear/npc_child_stuffedbear01a.dbr"));
+        // The search slot pools contain only the usable pieces.
+        let head: Vec<&str> = db.by_slot[slot_index(Slot::Head)]
+            .iter()
+            .map(|&id| db.items[id as usize].path.as_str())
+            .collect();
+        assert_eq!(
+            head,
+            Vec::<&str>::new(),
+            "appearance-only npcgear is not in any pool"
+        );
+        let shoulders: Vec<&str> = db.by_slot[slot_index(Slot::Shoulders)]
+            .iter()
+            .map(|&id| db.items[id as usize].path.as_str())
+            .collect();
+        assert_eq!(
+            shoulders,
+            vec!["records/creatures/npcs/npcgear/npc_shoulder_blacklegion01.dbr"]
+        );
+        let main: Vec<&str> = db.by_slot[slot_index(Slot::MainHand)]
+            .iter()
+            .map(|&id| db.items[id as usize].path.as_str())
+            .collect();
+        assert_eq!(
+            main,
+            vec!["records/creatures/npcs/npcgear/npc_child_stuffedbear01a.dbr"]
+        );
+    }
+
+    #[test]
+    fn player_eligibility_keeps_the_item_namespace_and_sandbox_references_do_not_count() {
+        // A records/items/* piece with no references at all stays usable
+        // (white-drop base items are legitimately obtainable without direct
+        // references), and a dev-record reference must not make an
+        // unreferenced npcgear piece usable.
+        let store = store_with(vec![
+            record(
+                "records/items/gearweapons/axe1h/b100_axe.dbr",
+                "WeaponMelee_Axe",
+                vec![field("itemLevel", &[1.0])],
+            ),
+            record(
+                "records/creatures/npcs/npcgear/npc_torso002.dbr",
+                "ArmorProtective_Chest",
+                vec![
+                    string_field("itemNameTag", "tagT"),
+                    field("itemLevel", &[1.0]),
+                ],
+            ),
+            record(
+                "records/sandbox/ben/femalepc_testpose01.dbr",
+                "Creature",
+                vec![string_field(
+                    "lootChestItem1",
+                    "records/creatures/npcs/npcgear/npc_torso002.dbr",
+                )],
+            ),
+        ]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let db = build_item_db(&store, &mut vocab);
+        assert!(db.is_player_usable("records/items/gearweapons/axe1h/b100_axe.dbr"));
+        assert!(
+            !db.is_player_usable("records/creatures/npcs/npcgear/npc_torso002.dbr"),
+            "dev-record references never make actor gear obtainable"
+        );
     }
 
     #[test]

@@ -204,7 +204,9 @@ locked slot (`crates/gd-search/src/search.rs:5206`).
 A lock fragment that matches no base item is an error before the search
 starts (`validate_locks`, `crates/gd-search/src/search.rs:5464`). Under an
 item pool, the match set is the owned records only. A lock the stash cannot
-satisfy fails closed.
+satisfy fails closed. Since P0-E, non-player-usable records never count as
+lock matches (a lock that only matches NPC gear fails closed too), and
+force-equip never places one.
 
 ### What it does NOT do
 
@@ -226,6 +228,61 @@ attributes, skills, and devotions stay free.
 
 `locked_items`, `LockSpec`, `lock_violations`, and the CLI flag
 `--lock-item` are the same concept.
+
+### Mark
+
+READY.
+
+## 4b. Player-item eligibility (P0-E)
+
+### What it is
+
+The rule that decides which gear records are player-usable. It lives in
+`gd-model` (`ItemDb::is_player_usable`, built by `build_item_db` in
+`crates/gd-model/src/items.rs`), and the search consumes it through
+`ItemDb::by_slot`: non-player-usable records stay in `by_path` (imports
+resolve, validation diagnoses with `ViolationCode::NonPlayerItem`) but
+never enter `by_slot`, so every consumer of the slot pools — the gear beam,
+the ALNS gear repairs, the attrs+gear oracle, set repair, force-equip, and
+lock resolution — inherits the boundary from one place.
+
+### Semantics
+
+A gear record is player-usable iff it lives in the game's item namespace
+(`records/items/`, `records/endlessdungeon/items/`,
+`records/storyelements/rewards/`) or some non-dev record references it
+outside the actor-appearance fields (`default*Piece` on creature records).
+This is evidence-backed: 16 of the 203 `records/creatures/npcs/npcgear/*`
+records are legitimate enemy drops (faction shoulders, Kymon's nemesis
+shield, the Black Legion captain's focus, joke weapons), and 414
+`records/items/*` white bases have zero references yet drop legitimately —
+so neither a path prefix nor a pure reference rule works; the boundary is
+namespace plus loot-bearing reference. It is a direct-reference scan, not a
+recursive loot-table resolution (the installed data contains no item
+reachable only through a reference chain). Full evidence:
+`evidence/m23/p0e-item-eligibility.md`.
+
+### What it does NOT do
+
+It does not resolve loot sources recursively, vendors, quest rewards, or
+crafting graphs; it does not change evaluation semantics (a legal build
+evaluates exactly as before).
+
+### Existing tests
+
+- `items::tests::player_eligibility_excludes_unreferenced_actor_gear_and_keeps_referenced_drops`
+- `items::tests::player_eligibility_keeps_the_item_namespace_and_sandbox_references_do_not_count`
+- `validation::tests::non_player_item_is_flagged_with_the_specific_code`
+- `search::tests::locks_ignore_non_player_usable_items_and_fail_closed_when_only_npc_gear_matches`
+- `search::tests::set_repair_never_equips_non_player_set_members`
+- Live-data gates: `player_eligibility_pools_exclude_npc_only_records_live_data`
+  (gd-search) and `spec_with_npc_only_item_fails_validation_with_the_specific_diagnostic_live_data`
+  (gd-cli).
+
+### Aliases
+
+None. `is_player_usable` is the one predicate; the M22 `item_pool`
+restriction is an orthogonal per-search owned-gear filter.
 
 ### Mark
 

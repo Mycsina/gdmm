@@ -815,6 +815,7 @@ mod tests {
             component_by_path: HashMap::new(),
             affix_by_path: HashMap::new(),
             grants: gd_model::procs::GrantDb::default(),
+            not_player_usable: std::collections::HashSet::new(),
         };
         for (i, p) in ["items/boots-a.dbr", "items/boots-b.dbr"]
             .iter()
@@ -1400,6 +1401,7 @@ mod tests {
             component_by_path: HashMap::new(),
             affix_by_path: HashMap::new(),
             grants: gd_model::procs::GrantDb::default(),
+            not_player_usable: std::collections::HashSet::new(),
         };
         let mut gear = item("items/flat_gear.dbr", Slot::Head);
         gear.stats = vec![(l_min, 100.0), (l_max, 200.0)];

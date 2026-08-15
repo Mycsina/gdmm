@@ -3925,7 +3925,8 @@ fn search(
             gd_search::search::validate_locks(&cfg.locked_items, &items, cfg.item_pool.as_ref())
                 .map_err(|err| {
                     let in_scope = |i: &gd_model::items::Item| {
-                        cfg.item_pool.as_ref().is_none_or(|p| p.contains(&i.path))
+                        items.is_player_usable(&i.path)
+                            && cfg.item_pool.as_ref().is_none_or(|p| p.contains(&i.path))
                     };
                     let failing = cfg.locked_items.iter().find(|lock| {
                         let lower = lock.fragment.to_ascii_lowercase();
@@ -6525,6 +6526,7 @@ fn run_ledger_experiments(
         component_by_path: items.component_by_path.clone(),
         affix_by_path: items.affix_by_path.clone(),
         grants: gd_model::procs::GrantDb::default(),
+        not_player_usable: std::collections::HashSet::new(),
     };
     let mut add = |name: &str, mut it: Item| -> String {
         it.path = name.to_string();
@@ -7550,6 +7552,27 @@ fn import_save(
             "WARNING: the imported spec has no main skill; `gdmm build` evaluates its dps as 0. \
              Pass --main-skill <skill-name-or-record-path> (e.g. --main-skill grenado) to set it."
         );
+    }
+    // P0-E: non-player-usable gear stays in the imported spec (preserved for
+    // diagnosis), but the import says so; `gdmm build`/`gdmm validate` then
+    // reject it with the NonPlayerItem diagnostic.
+    if let Some(gear) = spec.get("gear").and_then(|g| g.as_object()) {
+        for (slot, entry) in gear {
+            let path = match entry {
+                serde_json::Value::String(p) => Some(p.as_str()),
+                serde_json::Value::Object(map) => map.get("item").and_then(|v| v.as_str()),
+                _ => None,
+            };
+            if let Some(path) = path
+                && !items.is_player_usable(path)
+            {
+                eprintln!(
+                    "WARNING: {slot} uses {path:?}, which is not player-usable (actor/internal \
+                     equipment). The imported spec keeps it for diagnosis, but validation \
+                     rejects it and search never proposes it."
+                );
+            }
+        }
     }
     let json = serde_json::to_string_pretty(&spec)?;
     match output {
@@ -10020,6 +10043,60 @@ mod tests {
             Some("records/skills/playerclass02/grenado1.dbr")
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// P0-E real-data gate: a direct spec wearing a proven NPC-only item
+    /// resolves (imports preserve the path) but the player-build validator
+    /// rejects it with the NonPlayerItem diagnostic. Skipped when the game
+    /// is not installed.
+    #[test]
+    fn spec_with_npc_only_item_fails_validation_with_the_specific_diagnostic_live_data() {
+        let Some(game_dir) = default_game_dir() else {
+            return;
+        };
+        if !game_dir.join("database/database.arz").is_file() {
+            return;
+        }
+        let LoadedModel {
+            store,
+            mut vocab,
+            mut trees,
+            items,
+            devotions,
+        } = load_model(&game_dir).unwrap();
+        let npc_head = "records/creatures/npcs/npcgear/npc_head_blacklegion01.dbr";
+        assert!(
+            !items.is_player_usable(npc_head),
+            "npc_head_blacklegion01 is a proven NPC-only record (referenced only by \
+             creature appearance fields)"
+        );
+        let spec = serde_json::json!({
+            "classes": [2, 5],
+            "mastery": [40, 32],
+            "attributes": [0, 0, 0],
+            "gear": {
+                "Head": npc_head,
+            },
+        });
+        let (build, _, _, _) =
+            parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)
+                .expect("the NPC item resolves through by_path (imports diagnose)");
+        let rules = gd_model::devotions::DevotionRules::new(
+            &devotions.constellations,
+            &devotions.affinity,
+            &devotions.names,
+        );
+        let validator = gd_model::validation::BuildValidator::new(&trees, &items, rules);
+        let codes: Vec<gd_model::validation::ViolationCode> =
+            validator.validate(&build).iter().map(|v| v.code).collect();
+        assert!(
+            codes.contains(&gd_model::validation::ViolationCode::NonPlayerItem),
+            "the specific NonPlayerItem diagnostic must fire: {codes:?}"
+        );
+        assert!(
+            !validator.is_valid(&build),
+            "the build must fail validation"
+        );
     }
 
     #[test]

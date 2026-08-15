@@ -1764,6 +1764,7 @@ mod tests {
             component_by_path: HashMap::new(),
             affix_by_path: HashMap::new(),
             grants: gd_model::procs::GrantDb::default(),
+            not_player_usable: std::collections::HashSet::new(),
         }
     }
 
