@@ -224,81 +224,15 @@ pub struct DevotionDb {
     /// and its `skillCooldownTime` (the proc internal cooldown) and linked
     /// buff record's `skillActiveDuration` (the buff window). Only stars
     /// reachable through a constellation's button list are included.
-    pub procs: HashMap<String, StarProc>,
-}
-
-/// Trigger class of a devotion proc, parsed from the star's `templateAutoCast`
-/// controller name (e.g. `cast_@enemyonattack_20%.dbr` -> on attack, 20%).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProcTrigger {
-    /// Fires per attack of the bound skill (`onattack`; the `selfonattack`
-    /// self-buff variant is the same trigger with a self-targeted effect).
-    OnAttack,
-    /// Fires per critical attack of the bound skill (`onattackcrit`).
-    OnCrit,
-    /// Fires per hit of the bound skill (`onanyhit`; includes the
-    /// `enemylocationonanyhit` ground-target variant).
-    OnAnyHit,
-    /// Incoming/defensive triggers (on block, on melee hit, on hit taken,
-    /// health thresholds): they fire on damage taken, not on the rotation's
-    /// casts, so the rotation reports them as unbound rather than binding
-    /// them to a skill.
-    Defensive,
-}
-
-impl ProcTrigger {
-    /// Parse a `cast_@<target><trigger>_<chance>%.dbr` controller path.
-    pub fn parse(controller: &str) -> Option<(ProcTrigger, f32)> {
-        // The controller file name carries the trigger: `cast_@enemyonattack_20%`.
-        let base = controller.rsplit('/').next()?.trim_end_matches(".dbr");
-        let body = base.strip_prefix("cast_@")?;
-        let chance = body
-            .rsplit('_')
-            .next()?
-            .trim_end_matches('%')
-            .parse::<f32>()
-            .ok()?;
-        let trigger = if body.contains("onattackcrit") {
-            ProcTrigger::OnCrit
-        } else if body.contains("onanyhit") {
-            ProcTrigger::OnAnyHit
-        } else if body.contains("onattack") {
-            ProcTrigger::OnAttack
-        } else {
-            ProcTrigger::Defensive
-        };
-        Some((trigger, chance))
-    }
+    pub procs: HashMap<String, crate::procs::ProcSkill>,
 }
 
 /// The rotation model of one devotion proc: its trigger, activation chance,
 /// internal cooldown, and buff window, plus the star's level-1 damage stats
-/// (the per-trigger payload the M16 scheduler evaluates on the action stream).
-#[derive(Debug, Clone)]
-pub struct StarProc {
-    /// The allocated star record path (the `*_skill.dbr` node).
-    pub star: String,
-    pub trigger: ProcTrigger,
-    /// Per-trigger activation chance in percent (from `templateAutoCast`).
-    pub chance: f32,
-    /// Proc internal cooldown in seconds (`skillCooldownTime`), 0 when none.
-    pub icd: f32,
-    /// Duration in seconds of the proc's buff/debuff window
-    /// (`skillActiveDuration` on the star or its linked buff record at
-    /// level 1), 0 for instantaneous damage procs.
-    pub duration: f32,
-    /// The linked buff record's level-1 stats (buff procs), reported by the
-    /// rotation ledger but never folded into the character base.
-    pub buff_stats: Vec<SparseStat>,
-    /// The star's own level-1 stats: the per-trigger damage payload.
-    pub damage_stats: Vec<SparseStat>,
-    /// The star skill record's template name.
-    pub type_name: String,
-    /// Whether the star carries an attack payload (damage/weapon-damage
-    /// fields), distinguishing damage procs from pure stat/buff procs.
-    pub has_damage: bool,
-}
-
+/// (the per-trigger payload the M16 scheduler evaluates on the action
+/// stream). Shared with item-granted skills: the type is
+/// [`crate::procs::ProcSkill`], parsed here for stars and by the item model
+/// for `itemSkillName` grants.
 fn string_values<'a>(rec: &'a Record, name: &'a str) -> Vec<&'a str> {
     rec.fields
         .iter()
@@ -442,7 +376,7 @@ pub fn build_devotion_db(store: &Store, vocab: &mut StatVocab) -> DevotionDb {
     // through `buffSkillName` to a `*_skill_buff.dbr` record that carries the
     // controller and the buff's level-1 stats and duration. Only reachable
     // stars are parsed, so dead records (`*_skill_old.dbr`) never bind.
-    let mut procs: HashMap<String, StarProc> = HashMap::new();
+    let mut procs: HashMap<String, crate::procs::ProcSkill> = HashMap::new();
     for stars in db.constellations.values() {
         for star in stars {
             let Some(rec) = store.get(star) else {
@@ -451,140 +385,32 @@ pub fn build_devotion_db(store: &Store, vocab: &mut StatVocab) -> DevotionDb {
             if !rec.path.ends_with("_skill.dbr") {
                 continue;
             }
-            let star_stats = level1_stats(rec, vocab);
+            // The controller: the star's `templateAutoCast`, else the linked
+            // buff record's. The controller record's own `triggerType` and
+            // `chanceToRun` fields are authoritative (the filename is the
+            // fallback); `onanyhit` is the player-hit trigger (HitByEnemy),
+            // matching the controller records and the tooltip convention.
             let mut controller = string_values(rec, "templateAutoCast").into_iter().next();
-            let mut buff_stats = Vec::new();
-            let mut duration = float_level1(rec, "skillActiveDuration");
-            let mut icd = float_level1(rec, "skillCooldownTime");
-            let mut type_name = rec.type_name.clone();
-            // Buff procs: the payload record reached through `buffSkillName`.
+            let mut buff_rec: Option<&Record> = None;
             if let Some(buff_path) = string_values(rec, "buffSkillName").into_iter().next()
                 && let Some(buff) = store.get(buff_path.as_ref())
             {
-                buff_stats = level1_stats(buff, vocab);
+                buff_rec = Some(buff);
                 controller = controller
                     .or_else(|| string_values(buff, "templateAutoCast").into_iter().next());
-                type_name = buff.type_name.clone();
-                let bdur = float_level1(buff, "skillActiveDuration");
-                if bdur > 0.0 {
-                    duration = bdur;
-                }
-                let bicd = float_level1(buff, "skillCooldownTime");
-                if bicd > 0.0 {
-                    icd = bicd;
-                }
             }
             let Some(controller) = controller else {
                 continue;
             };
-            let Some((trigger, chance)) = ProcTrigger::parse(controller) else {
+            let Some((trigger, chance)) = crate::procs::parse_controller(store, controller) else {
                 continue;
             };
-            let has_damage = has_damage_payload(rec)
-                || type_name.starts_with("Skill_Attack")
-                || type_name.starts_with("Skill_Targeted");
-            procs.insert(
-                star.clone(),
-                StarProc {
-                    star: star.clone(),
-                    trigger,
-                    chance,
-                    icd,
-                    duration,
-                    buff_stats,
-                    damage_stats: star_stats,
-                    type_name,
-                    has_damage,
-                },
-            );
+            let proc = crate::procs::skill_to_proc(rec, vocab, 1, trigger, chance, buff_rec);
+            procs.insert(star.clone(), proc);
         }
     }
     db.procs = procs;
     db
-}
-
-/// Whether a star record carries an attack payload: flat damage
-/// (`offensive{Type}Min/Max`, `offensiveElemental{Min/Max}`, single-value
-/// `offensive{Type}`), weapon-damage percent, or a DoT
-/// (`offensiveSlow{Type}Min/Max`).
-fn has_damage_payload(rec: &Record) -> bool {
-    rec.fields.iter().any(|f| {
-        let n = f.name.as_str();
-        let has_min_max = n.starts_with("offensive") && (n.ends_with("Min") || n.ends_with("Max"));
-        if n == "weaponDamagePct" || n == "offensiveElemental" || has_min_max {
-            return f.values.iter().any(|v| match v {
-                FieldValue::Float(x) => *x != 0.0,
-                FieldValue::UInt(u) => *u != 0,
-                FieldValue::Str(_) => false,
-            });
-        }
-        false
-    })
-}
-
-/// Level-1 sparse stats of a record, following the class-skill parser's
-/// convention: multi-entry arrays are indexed by level (level 1 = first
-/// entry), single-entry arrays are constants. Deliberately NOT
-/// `star_stats`'s last-value convention — that table predates the rotation
-/// scheduler and keeps its own semantics for the passive fold.
-fn level1_stats(rec: &Record, vocab: &mut StatVocab) -> Vec<SparseStat> {
-    let mut buckets: Vec<HashMap<u16, f32>> = Vec::new();
-    for f in &rec.fields {
-        let values: Vec<f32> = f
-            .values
-            .iter()
-            .filter_map(|v| match v {
-                FieldValue::Float(x) => Some(*x),
-                FieldValue::UInt(u) => Some(*u as f32),
-                FieldValue::Str(_) => None,
-            })
-            .collect();
-        if values.is_empty() {
-            continue;
-        }
-        if ["templateName", "skillDisplayName", "skillBaseDescription"].contains(&f.name.as_str()) {
-            continue;
-        }
-        let idx = vocab.intern(&f.name);
-        let constant = values.len() == 1;
-        while buckets.len() < values.len() {
-            buckets.push(HashMap::new());
-        }
-        for (i, v) in values.iter().enumerate() {
-            if *v == 0.0 {
-                continue;
-            }
-            if constant {
-                for bucket in buckets.iter_mut() {
-                    *bucket.entry(idx).or_default() += v;
-                }
-            } else {
-                *buckets[i].entry(idx).or_default() += v;
-            }
-        }
-    }
-    let mut out: Vec<SparseStat> = buckets
-        .first()
-        .map(|m| m.iter().map(|(&i, &v)| (i, v)).collect())
-        .unwrap_or_default();
-    out.sort_unstable_by_key(|&(i, _)| i);
-    out
-}
-
-/// The first value of a numeric field on a record (the level-1 value of a
-/// level array; single-entry arrays are constants).
-fn float_level1(rec: &Record, name: &str) -> f32 {
-    rec.fields
-        .iter()
-        .find(|f| f.name == name)
-        .and_then(|f| {
-            f.values.iter().find_map(|v| match v {
-                FieldValue::Float(x) => Some(*x),
-                FieldValue::UInt(u) => Some(*u as f32),
-                FieldValue::Str(_) => None,
-            })
-        })
-        .unwrap_or(0.0)
 }
 
 #[cfg(test)]

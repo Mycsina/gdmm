@@ -20,8 +20,9 @@ pub fn dbg_enabled() -> bool {
 use gd_model::charsheet::{self, CharConfig, Sheet};
 use gd_model::clear::{self as clear_model, ClearMeta, ClearScore};
 use gd_model::damage::{self, N_TYPES, TargetProfile};
-use gd_model::items::{self, Item, ItemDb, ItemSkillModifier, SLOTS, Slot};
+use gd_model::items::{self, Item, ItemDb, ItemGrant, ItemSkillModifier, SLOTS, Slot};
 use gd_model::leech::{LeechApplication, LeechDamageKind, LeechReport};
+use gd_model::procs::{self, GrantClass, GrantReport, ProcSkill, ResolvedGrant};
 use gd_model::skills::{ClassTree, Skill};
 use gd_model::vocab::{SparseStat, StatVocab};
 
@@ -159,7 +160,7 @@ pub struct Evaluator<'a> {
     pub devotion_names: &'a HashMap<String, String>,
     /// star skill path -> proc metadata (M16 rotation-aware binding),
     /// parsed by `devotions::build_devotion_db`.
-    pub procs: &'a HashMap<String, gd_model::devotions::StarProc>,
+    pub procs: &'a HashMap<String, gd_model::procs::ProcSkill>,
     /// set path -> set record
     pub sets: &'a std::collections::HashMap<String, gd_model::items::SetRecord>,
     /// skill path -> &Skill (built lazily by `build_index`).
@@ -231,6 +232,81 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Accumulate the fixed/min-only flat contributions of one source into
+    /// `min_only`: a value at a flat-min (or elemental-min) vocab index whose
+    /// source carries NO corresponding max entry is a FIXED value in the
+    /// engine (min = max). The fold writes it into the pooled min side only;
+    /// the parallel pool records it so the DPS pipeline can add it back into
+    /// the pooled max side — the pooled result then equals the source-aware
+    /// ledger exactly. `roll` carries the slot's roll-mode terms when the
+    /// source rolls (the pool tracks the same value written into `base`).
+    #[allow(clippy::needless_range_loop)]
+    fn accumulate_min_only(
+        &self,
+        min_only: &mut [f32],
+        stats: &[SparseStat],
+        roll: Option<(f32, Option<&HashMap<u16, f32>>)>,
+    ) {
+        if min_only.is_empty() {
+            return;
+        }
+        let r = &self.refs;
+        let apply = |i: u16, v: f32| match roll {
+            Some((jitter, imported)) => {
+                self.roll_mode
+                    .apply(v, jitter, imported.and_then(|m| m.get(&i)).copied())
+            }
+            None => v,
+        };
+        for t in 0..N_TYPES {
+            let mn = r.flat_min[t];
+            if mn == u16::MAX {
+                continue;
+            }
+            let mx = r.flat_max[t];
+            let mn_sum: f32 = stats
+                .iter()
+                .filter(|(i, _)| *i == mn)
+                .map(|(_, v)| *v)
+                .sum();
+            let mx_sum: f32 = if mx == u16::MAX {
+                0.0
+            } else {
+                stats
+                    .iter()
+                    .filter(|(i, _)| *i == mx)
+                    .map(|(_, v)| *v)
+                    .sum()
+            };
+            // VALUE-based fixed detection (matches the ledger's per-source
+            // rule `mx > 0 ? mx : mn`): a source whose max sum is absent or
+            // non-positive is FIXED (min = max). Records authored with
+            // `offensive{Type}Max = [0]` (Ulzuin's Presence) count here.
+            if mn_sum != 0.0 && mx_sum <= 0.0 {
+                min_only[mn as usize] += apply(mn, mn_sum);
+            }
+        }
+        if r.ele_flat_min != u16::MAX {
+            let mn_sum: f32 = stats
+                .iter()
+                .filter(|(i, _)| *i == r.ele_flat_min)
+                .map(|(_, v)| *v)
+                .sum();
+            let mx_sum: f32 = if r.ele_flat_max == u16::MAX {
+                0.0
+            } else {
+                stats
+                    .iter()
+                    .filter(|(i, _)| *i == r.ele_flat_max)
+                    .map(|(_, v)| *v)
+                    .sum()
+            };
+            if mn_sum != 0.0 && mx_sum <= 0.0 {
+                min_only[r.ele_flat_min as usize] += apply(r.ele_flat_min, mn_sum);
+            }
+        }
+    }
+
     /// Fold stats attached to one equipped slot. `defensiveBonusProtection`
     /// is local armor and therefore uses the same region weighting as the
     /// base armor piece (belt applies to every region); all other stats retain
@@ -238,9 +314,12 @@ impl<'a> Evaluator<'a> {
     /// `lootRandomizerJitter` percent; the evaluator's roll mode maps each
     /// value into the source's roll range. `imported` carries the M20
     /// reconstructed exact values for the folded source when present.
+    /// `min_only` receives the source's fixed/min-only flat contributions
+    /// (pass an empty slice to skip tracking).
     pub fn fold_slot_stats(
         &self,
         base: &mut [f32],
+        min_only: &mut [f32],
         stats: &[SparseStat],
         slot: Slot,
         jitter: f32,
@@ -285,6 +364,9 @@ impl<'a> Evaluator<'a> {
             } else {
                 base[idx as usize] += value;
             }
+        }
+        if !min_only.is_empty() {
+            self.accumulate_min_only(min_only, stats, Some((jitter, imported)));
         }
     }
 
@@ -822,79 +904,63 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Item-granted skills are retained as record links by the item model,
-    /// but their trigger and damage streams are not scheduled yet. Report
-    /// them explicitly and credit zero player healing instead of treating an
-    /// unknown item proc as part of aggregate DPS.
+    /// Item-granted skills that carry direct damage but are NOT evaluated on
+    /// this path get explicit zero-healing leech terms (M23-A1): the game
+    /// sheet excludes granted skills, so static mode excludes every auto-cast
+    /// proc; rotation mode excludes only the procs the binder could not bind
+    /// (defensive triggers) and the WPS grants with no default-attack
+    /// stream. `rotation` selects the mode; `bound` carries the proc skill
+    /// paths the rotation binder evaluated (empty in static mode).
+    #[allow(clippy::too_many_arguments)]
     pub fn add_unmodeled_item_skill_leech_exclusions(
         &self,
         build: &Build,
         report: &mut LeechReport,
+        rotation: bool,
+        bound: &std::collections::HashSet<String>,
     ) {
-        let mut granted = std::collections::BTreeSet::new();
-        let mut collect = |item: &Item| {
-            granted.extend(
-                item.links
-                    .iter()
-                    .filter(|(field, _)| field.starts_with("itemSkillName"))
-                    .map(|(_, path)| path.clone()),
-            );
-        };
-        for slot in SLOTS {
-            let Some(path) = build.gear.items.get(slot) else {
-                continue;
-            };
-            if let Some(item) = self
+        for grant in self.resolved_grants(build) {
+            let has_damage = self
                 .items
-                .by_path
-                .get(path)
-                .and_then(|&id| self.items.items.get(id as usize))
-            {
-                collect(item);
-            }
-            for affix_map in [&build.gear.prefix, &build.gear.suffix] {
-                if let Some(path) = affix_map.get(slot)
-                    && let Some(item) = self.find_affix(path)
-                {
-                    collect(item);
+                .grants
+                .damage_flags
+                .get(&grant.skill)
+                .copied()
+                .unwrap_or(false);
+            match grant.class {
+                GrantClass::AutoProc if has_damage => {
+                    if rotation && bound.contains(&grant.skill) {
+                        continue;
+                    }
+                    let reason = if rotation {
+                        format!(
+                            "{} trigger: no modeled stream — the rotation simulates the \
+                             player's casts only; no player ADCTH credited",
+                            grant.trigger.map(|t| t.label()).unwrap_or("unparsed")
+                        )
+                    } else {
+                        "auto-cast proc: static evaluation does not schedule proc triggers \
+                         (the game sheet excludes granted skills); use rotation evaluation"
+                            .to_string()
+                    };
+                    report.add_exclusion(&grant.skill, LeechDamageKind::Unknown, 0.0, reason);
                 }
+                GrantClass::Wps => {
+                    let reason = "weapon-pool attack: fires on default weapon attacks; the \
+                                  model has no default-attack filler stream for non-WPS mains \
+                                  (Wave-4 scheduler work); no player ADCTH credited"
+                        .to_string();
+                    report.add_exclusion(&grant.skill, LeechDamageKind::Unknown, 0.0, reason);
+                }
+                GrantClass::LowHealthBuff => {
+                    let reason = "low-health trigger buff: inactive at full health (native \
+                                  Skill_PassiveOnLifeBuffSelf equivalence); no player ADCTH \
+                                  credited"
+                        .to_string();
+                    report.add_exclusion(&grant.skill, LeechDamageKind::Unknown, 0.0, reason);
+                }
+                _ => {}
             }
-            if let Some(path) = build.gear.augment.get(slot)
-                && let Some(item) = self.find_augment(path)
-            {
-                collect(item);
-            }
-            if let Some(path) = build.gear.component.get(slot)
-                && let Some(item) = self.find_component(path)
-            {
-                collect(item);
-            }
-        }
-        if let Some(path) = build.gear.relic_bonus.as_deref()
-            && let Some(item) = self
-                .items
-                .relic_bonuses
-                .iter()
-                .find(|item| item.path == path)
-        {
-            collect(item);
-        }
-        for (set_path, count) in self.set_piece_counts(build) {
-            if let Some(skills) = self
-                .sets
-                .get(set_path)
-                .and_then(|set| set.granted_skills.get((count as usize).saturating_sub(1)))
-            {
-                granted.extend(skills.iter().cloned());
-            }
-        }
-        for path in granted {
-            report.add_exclusion(
-                path,
-                LeechDamageKind::Unknown,
-                0.0,
-                "item-granted skill trigger and damage are not modeled; no player ADCTH credited",
-            );
         }
     }
 
@@ -926,6 +992,28 @@ impl<'a> Evaluator<'a> {
                 .max(1);
             total += self
                 .skill_at(skill, level)
+                .iter()
+                .filter(|(i, _)| *i == self.refs.mana_limit_reserve)
+                .map(|(_, v)| *v)
+                .sum::<f32>();
+        }
+        // M23-A1: granted toggles reserve energy exactly like native toggles
+        // (e.g. Seal of Resonance reserves 300 while toggled on).
+        for grant in self.resolved_grants(build) {
+            if !matches!(grant.class, GrantClass::Toggle) {
+                continue;
+            }
+            let Some(skill) = self.items.grants.skill(&grant.skill) else {
+                continue;
+            };
+            let idx = (grant.level as usize)
+                .saturating_sub(1)
+                .min(skill.level_stats.len().saturating_sub(1));
+            total += skill
+                .level_stats
+                .get(idx)
+                .map(Vec::as_slice)
+                .unwrap_or(&[])
                 .iter()
                 .filter(|(i, _)| *i == self.refs.mana_limit_reserve)
                 .map(|(_, v)| *v)
@@ -1051,8 +1139,8 @@ impl<'a> Evaluator<'a> {
             .fold(0u8, u8::saturating_add)
     }
 
-    pub fn fold_skills(&self, base: &mut [f32], build: &Build) -> u32 {
-        self.fold_skills_scoped(base, build).points_spent
+    pub fn fold_skills(&self, base: &mut [f32], min_only: &mut [f32], build: &Build) -> u32 {
+        self.fold_skills_scoped(base, min_only, build).points_spent
     }
 
     /// Whether an allocated skill contributes to the full-health, no-procs
@@ -1078,7 +1166,12 @@ impl<'a> Evaluator<'a> {
     /// [`main_skill_dps`](Self::main_skill_dps). Triggered passives and active
     /// skills therefore cannot leak attack/cast speed, OA, defenses, or other
     /// local fields into the idle character sheet.
-    pub fn fold_skills_scoped(&self, base: &mut [f32], build: &Build) -> SkillFold {
+    pub fn fold_skills_scoped(
+        &self,
+        base: &mut [f32],
+        min_only: &mut [f32],
+        build: &Build,
+    ) -> SkillFold {
         let mut combat = Vec::new();
         let mut spent = 0u32;
         // Exclusive skills are mutually exclusive in-game: only one may be
@@ -1112,6 +1205,7 @@ impl<'a> Evaluator<'a> {
                 for &(i, v) in &tree.mastery.level_stats[idx] {
                     base[i as usize] += v;
                 }
+                self.accumulate_min_only(min_only, &tree.mastery.level_stats[idx], None);
                 if crate::build::dbg_enabled() {
                     let life: f32 = tree.mastery.level_stats[idx]
                         .iter()
@@ -1246,6 +1340,9 @@ impl<'a> Evaluator<'a> {
                     }
                     base[i as usize] += v;
                 }
+                if sheet_skill {
+                    self.accumulate_min_only(min_only, stats, None);
+                }
                 // Pet-spawn debuffs (e.g. Thermite Mines) affect an engaged
                 // target, not the player's idle sheet. Keep them explicitly
                 // combat-scoped so DPS can consume them without sheet leakage.
@@ -1275,6 +1372,7 @@ impl<'a> Evaluator<'a> {
                             }
                             base[i as usize] += v;
                         }
+                        self.accumulate_min_only(min_only, bstats, None);
                     }
                 }
                 // Modifiers of a permanent sheet skill (e.g. Temper on Flame
@@ -1318,7 +1416,7 @@ impl<'a> Evaluator<'a> {
         Some(&self.trees[key / 10_000].skills[key % 10_000])
     }
 
-    pub fn fold_devotions(&self, base: &mut [f32], build: &Build) -> u32 {
+    pub fn fold_devotions(&self, base: &mut [f32], min_only: &mut [f32], build: &Build) -> u32 {
         if !build.devotions.stars.is_empty() {
             for star in &build.devotions.stars {
                 // Devotion UI records use an `_skill` suffix for the proc
@@ -1370,6 +1468,7 @@ impl<'a> Evaluator<'a> {
                         }
                         base[i as usize] += v;
                     }
+                    self.accumulate_min_only(min_only, stats, None);
                 }
             }
             // Every selected devotion star costs exactly one point. An
@@ -1433,13 +1532,14 @@ impl<'a> Evaluator<'a> {
                         }
                         base[i as usize] += v;
                     }
+                    self.accumulate_min_only(min_only, stats, None);
                 }
             }
         }
         points
     }
 
-    pub fn fold_gear(&self, base: &mut [f32], build: &Build) {
+    pub fn fold_gear(&self, base: &mut [f32], min_only: &mut [f32], build: &Build) {
         for slot in SLOTS {
             let Some(path) = build.gear.items.get(slot) else {
                 continue;
@@ -1461,9 +1561,9 @@ impl<'a> Evaluator<'a> {
                 // the fixed addons (augment/component) on top.
                 let mut stats: Vec<SparseStat> = map.iter().map(|(&idx, &v)| (idx, v)).collect();
                 stats.sort_unstable_by_key(|&(idx, _)| idx);
-                self.fold_slot_stats(base, &stats, *slot, 0.0, Some(map));
+                self.fold_slot_stats(base, min_only, &stats, *slot, 0.0, Some(map));
             } else {
-                self.fold_slot_stats(base, &item.stats, *slot, item.jitter, None);
+                self.fold_slot_stats(base, min_only, &item.stats, *slot, item.jitter, None);
                 if crate::build::dbg_enabled() {
                     let life: f32 = item
                         .stats
@@ -1491,19 +1591,26 @@ impl<'a> Evaluator<'a> {
                         // Affix stats roll: LootRandomizer records carry the
                         // `lootRandomizerJitter` percent that defines the
                         // tooltip roll range.
-                        self.fold_slot_stats(base, &affix.stats, *slot, affix.jitter, None);
+                        self.fold_slot_stats(
+                            base,
+                            min_only,
+                            &affix.stats,
+                            *slot,
+                            affix.jitter,
+                            None,
+                        );
                     }
                 }
             }
             if let Some(apath) = build.gear.augment.get(slot)
                 && let Some(aug) = self.find_augment(apath)
             {
-                self.fold_slot_stats(base, &aug.stats, *slot, 0.0, None);
+                self.fold_slot_stats(base, min_only, &aug.stats, *slot, 0.0, None);
             }
             if let Some(cpath) = build.gear.component.get(slot)
                 && let Some(comp) = self.find_component(cpath)
             {
-                self.fold_slot_stats(base, &comp.stats, *slot, 0.0, None);
+                self.fold_slot_stats(base, min_only, &comp.stats, *slot, 0.0, None);
             }
         }
         if let Some(path) = build.gear.relic_bonus.as_deref()
@@ -1513,7 +1620,49 @@ impl<'a> Evaluator<'a> {
                 .iter()
                 .find(|candidate| candidate.path == path)
         {
-            self.fold_slot_stats(base, &bonus.stats, Slot::Relic, bonus.jitter, None);
+            self.fold_slot_stats(
+                base,
+                min_only,
+                &bonus.stats,
+                Slot::Relic,
+                bonus.jitter,
+                None,
+            );
+        }
+        // M23-A1: granted toggle/passive skills fold like the equivalent
+        // native skills (a granted toggle is on when toggled, exactly like a
+        // class-tree toggle). Set-tier grants fold in `fold_sets` (its own
+        // slice of the same resolution).
+        self.fold_granted_stats(base, min_only, build, false);
+    }
+
+    /// Fold the level stats of granted toggle/passive skills into the base,
+    /// mirroring how the native equivalents fold in `fold_skills_scoped`.
+    /// `from_sets` selects the set-tier grants (folded by `fold_sets`); the
+    /// gear-source grants fold here. The split keeps the two fold sites
+    /// additive exactly like their item/set stat sources.
+    fn fold_granted_stats(
+        &self,
+        base: &mut [f32],
+        min_only: &mut [f32],
+        build: &Build,
+        from_sets: bool,
+    ) {
+        for grant in self.resolved_grants(build) {
+            if grant.from_set != from_sets || !grant.class.folds_into_base() {
+                continue;
+            }
+            let Some(skill) = self.items.grants.skill(&grant.skill) else {
+                continue;
+            };
+            let idx = (grant.level as usize)
+                .saturating_sub(1)
+                .min(skill.level_stats.len().saturating_sub(1));
+            let stats = skill.level_stats.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+            for &(i, v) in stats {
+                base[i as usize] += v;
+            }
+            self.accumulate_min_only(min_only, stats, None);
         }
     }
 
@@ -1555,6 +1704,399 @@ impl<'a> Evaluator<'a> {
             .component_by_path
             .get(path)
             .and_then(|&i| self.items.components.get(i as usize))
+    }
+
+    /// The item-granted skills of an equipped build (M23-A1): every
+    /// `itemSkillName` grant of the base items, affixes, augments,
+    /// components, the relic bonus, and the active set tiers, resolved to
+    /// its effective level. Multiple grants of the same skill resolve to the
+    /// highest level (the game shows one grant per skill).
+    pub fn resolved_grants(&self, build: &Build) -> Vec<ResolvedGrant> {
+        let mut out: Vec<ResolvedGrant> = Vec::new();
+        let push = |out: &mut Vec<ResolvedGrant>,
+                    grants: &[ItemGrant],
+                    source: &str,
+                    item_level: u8,
+                    from_set: bool| {
+            for grant in grants {
+                let Some(skill) = self.items.grants.skill(&grant.skill) else {
+                    continue;
+                };
+                // The grant level's cap: the ultimate when authored (tree
+                // skills), else the skill's max level (item skills carry
+                // `skillMaxLevel` and no `skillUltimateLevel`).
+                let cap = skill.ultimate.max(skill.max_level).max(1);
+                let level = grant.level.resolve(item_level).min(cap).max(1);
+                let (trigger, chance) = grant
+                    .auto_controller
+                    .as_deref()
+                    .and_then(|c| self.items.grants.controllers.get(c).copied())
+                    .map(|(t, c)| (Some(t), c))
+                    .unwrap_or((None, 0.0));
+                let class = if grant.auto_controller.is_some() {
+                    GrantClass::AutoProc
+                } else {
+                    procs::grant_class(skill)
+                };
+                out.push(ResolvedGrant {
+                    skill: grant.skill.clone(),
+                    level,
+                    source: source.to_string(),
+                    from_set,
+                    class,
+                    trigger,
+                    chance,
+                });
+            }
+        };
+        for slot in SLOTS {
+            let Some(path) = build.gear.items.get(slot) else {
+                continue;
+            };
+            let Some(item) = self
+                .items
+                .by_path
+                .get(path)
+                .and_then(|&id| self.items.items.get(id as usize))
+            else {
+                continue;
+            };
+            let item_level = item.level;
+            push(
+                &mut out,
+                &item.granted_skills,
+                &item.path,
+                item_level,
+                false,
+            );
+            for affix_map in [&build.gear.prefix, &build.gear.suffix] {
+                if let Some(apath) = affix_map.get(slot)
+                    && let Some(affix) = self.find_affix(apath)
+                    && matches!(
+                        item.classification,
+                        gd_model::items::Classification::Common
+                            | gd_model::items::Classification::Magical
+                            | gd_model::items::Classification::Rare
+                    )
+                {
+                    push(
+                        &mut out,
+                        &affix.granted_skills,
+                        &affix.path,
+                        item_level,
+                        false,
+                    );
+                }
+            }
+            if let Some(apath) = build.gear.augment.get(slot)
+                && let Some(aug) = self.find_augment(apath)
+            {
+                push(&mut out, &aug.granted_skills, &aug.path, item_level, false);
+            }
+            if let Some(cpath) = build.gear.component.get(slot)
+                && let Some(comp) = self.find_component(cpath)
+            {
+                push(
+                    &mut out,
+                    &comp.granted_skills,
+                    &comp.path,
+                    item_level,
+                    false,
+                );
+            }
+        }
+        if let Some(path) = build.gear.relic_bonus.as_deref()
+            && let Some(bonus) = self
+                .items
+                .relic_bonuses
+                .iter()
+                .find(|candidate| candidate.path == path)
+        {
+            // The relic bonus's formula grants resolve against the relic's
+            // level (the equip's item level, mirroring affix grants).
+            let relic_level = build
+                .gear
+                .items
+                .get(&Slot::Relic)
+                .and_then(|p| self.items.by_path.get(p))
+                .and_then(|&id| self.items.items.get(id as usize))
+                .map(|item| item.level)
+                .unwrap_or(0);
+            push(
+                &mut out,
+                &bonus.granted_skills,
+                &bonus.path,
+                relic_level,
+                false,
+            );
+        }
+        for (set_path, count) in self.set_piece_counts(build) {
+            let Some(set) = self.sets.get(set_path) else {
+                continue;
+            };
+            let Some(grants) = set.granted_skills.get((count as usize).saturating_sub(1)) else {
+                continue;
+            };
+            if grants.is_empty() {
+                continue;
+            }
+            // Set grants use fixed levels in the installed data; a formula
+            // grant would resolve against the set's highest-level member.
+            let member_level = set
+                .members
+                .iter()
+                .filter_map(|m| self.items.by_path.get(m))
+                .filter_map(|&id| self.items.items.get(id as usize))
+                .map(|item| item.level)
+                .max()
+                .unwrap_or(0);
+            push(&mut out, grants, set_path, member_level, true);
+        }
+        out.sort_by(|a, b| b.level.cmp(&a.level).then_with(|| a.skill.cmp(&b.skill)));
+        let mut dedup: Vec<ResolvedGrant> = Vec::with_capacity(out.len());
+        for grant in out {
+            if dedup.iter().any(|g| g.skill == grant.skill) {
+                continue;
+            }
+            dedup.push(grant);
+        }
+        dedup
+    }
+
+    /// The `ProcSkill` of a resolved auto-cast grant (M23-A1): the shared
+    /// proc representation the rotation binder consumes, built from the
+    /// parsed granted skill at its effective level.
+    pub fn grant_proc(&self, grant: &ResolvedGrant) -> Option<ProcSkill> {
+        let skill = self.items.grants.skill(&grant.skill)?;
+        let (trigger, chance) = (grant.trigger?, grant.chance);
+        let level = grant.level;
+        let stats_at = |s: &Skill| {
+            s.level_stats
+                .get(
+                    (level as usize)
+                        .saturating_sub(1)
+                        .min(s.level_stats.len().saturating_sub(1)),
+                )
+                .cloned()
+                .unwrap_or_default()
+        };
+        let at = |s: &Skill, idx: u16| -> f32 {
+            if idx == u16::MAX {
+                0.0
+            } else {
+                s.level_stats
+                    .get(
+                        (level as usize)
+                            .saturating_sub(1)
+                            .min(s.level_stats.len().saturating_sub(1)),
+                    )
+                    .map(|stats| {
+                        // Fold from an explicit +0.0: `Iterator::sum` over an
+                        // empty slice yields -0.0 on this toolchain.
+                        stats
+                            .iter()
+                            .filter(|(i, _)| *i == idx)
+                            .fold(0.0, |a, (_, v)| a + *v)
+                    })
+                    .unwrap_or(0.0)
+            }
+        };
+        let damage_stats = stats_at(skill);
+        let mut type_name = skill.type_name.clone();
+        let mut duration = at(skill, self.refs.skill_active_duration);
+        let mut icd = at(skill, self.refs.cooldown);
+        let mut buff_stats = Vec::new();
+        // `parse_skill` strips the `buffSkillName` link, so the payload
+        // record resolves through the grant db's buff table.
+        if let Some(buff) = self
+            .items
+            .grants
+            .buff_paths
+            .get(&grant.skill)
+            .and_then(|p| self.items.grants.skill(p))
+        {
+            buff_stats = stats_at(buff);
+            type_name = buff.type_name.clone();
+            let bdur = at(buff, self.refs.skill_active_duration);
+            if bdur > 0.0 {
+                duration = bdur;
+            }
+            let bicd = at(buff, self.refs.cooldown);
+            if bicd > 0.0 {
+                icd = bicd;
+            }
+        }
+        let has_damage = self
+            .items
+            .grants
+            .damage_flags
+            .get(&grant.skill)
+            .copied()
+            .unwrap_or_else(|| {
+                type_name.starts_with("Skill_Attack") || type_name.starts_with("Skill_Targeted")
+            });
+        Some(ProcSkill {
+            skill: grant.skill.clone(),
+            trigger,
+            chance,
+            icd,
+            duration,
+            buff_stats,
+            damage_stats,
+            type_name,
+            has_damage,
+            level,
+        })
+    }
+
+    /// The per-grant user report (M23-A1 acceptance): record, mechanic,
+    /// expected relevance, and either the evaluated state or the explicit
+    /// unsupported reason. `bound_dps` maps proc skill paths to their
+    /// rotation-bound DPS in rotation mode; empty in static mode.
+    pub fn grant_reports(
+        &self,
+        build: &Build,
+        rotation: bool,
+        bound_dps: &HashMap<String, f32>,
+    ) -> Vec<GrantReport> {
+        let main_is_wps = build
+            .main_skill
+            .as_deref()
+            .and_then(|p| self.find_skill(p))
+            .map(|s| {
+                s.type_name.starts_with("Skill_WeaponPool")
+                    || s.type_name.starts_with("Skill_WPAttack")
+            })
+            .unwrap_or(false);
+        self.resolved_grants(build)
+            .into_iter()
+            .map(|grant| {
+                let skill = self.items.grants.skill(&grant.skill);
+                let mechanic = match grant.class {
+                    GrantClass::AutoProc => format!(
+                        "auto-cast proc ({})",
+                        grant
+                            .trigger
+                            .map(|t| t.label())
+                            .unwrap_or("unparsed trigger")
+                    ),
+                    GrantClass::Wps => {
+                        "weapon-pool attack (fires on default weapon attacks)".to_string()
+                    }
+                    GrantClass::Toggle => "toggled buff (reserves energy while on)".to_string(),
+                    GrantClass::Pressable => "pressable active skill".to_string(),
+                    GrantClass::LowHealthBuff => {
+                        "low-health trigger buff (inactive at full health)".to_string()
+                    }
+                    GrantClass::Passive => "permanent passive/buff".to_string(),
+                    GrantClass::Other => gd_model::procs::family_label(
+                        skill.map(|s| s.type_name.as_str()).unwrap_or(""),
+                    )
+                    .to_string(),
+                };
+                let relevance = skill
+                    .map(|s| gd_model::procs::grant_relevance(s, grant.level, self.vocab))
+                    .unwrap_or_else(|| "unknown".to_string());
+                // A granted duration buff (`Skill_BuffSelfDuration`) is
+                // native-equivalent twice: folded as always-on like the
+                // permanent-sheet treatment AND rotation-scheduled like the
+                // native castables list (the native filter carries the same
+                // special case).
+                let duration_buff = skill
+                    .map(|s| s.type_name == "Skill_BuffSelfDuration")
+                    .unwrap_or(false);
+                let mechanic = if duration_buff {
+                    "duration buff (folded like the native permanent-sheet \
+                     treatment; rotation-scheduled)"
+                        .to_string()
+                } else {
+                    mechanic
+                };
+                let reason = match grant.class {
+                    GrantClass::AutoProc => {
+                        if rotation {
+                            if bound_dps.contains_key(&grant.skill) {
+                                None
+                            } else {
+                                Some(format!(
+                                    "{} trigger: no modeled stream — the rotation simulates \
+                                     the player's casts only (incoming-hit/block/kill/threshold \
+                                     events are not scheduled)",
+                                    grant.trigger.map(|t| t.label()).unwrap_or("unparsed")
+                                ))
+                            }
+                        } else {
+                            Some(
+                                "static evaluation does not schedule proc triggers (the game \
+                                 sheet excludes granted skills); rotation evaluation binds \
+                                 attack/crit triggers"
+                                    .to_string(),
+                            )
+                        }
+                    }
+                    GrantClass::Wps => {
+                        if main_is_wps {
+                            None
+                        } else {
+                            Some(
+                                "fires on default weapon attacks; the model has no \
+                                 default-attack filler stream for non-WPS mains (Wave-4 \
+                                 scheduler work)"
+                                    .to_string(),
+                            )
+                        }
+                    }
+                    GrantClass::Toggle | GrantClass::Passive => None,
+                    GrantClass::Pressable => None,
+                    GrantClass::LowHealthBuff => None,
+                    GrantClass::Other => {
+                        Some("no native-equivalent class; stats not folded".to_string())
+                    }
+                };
+                // The duration-buff schedule parity has no unsupported state:
+                // the fold already counts the buff always-on and the rotation
+                // schedules it like the native castables list.
+                let reason = if duration_buff { None } else { reason };
+                GrantReport {
+                    record: grant.skill.clone(),
+                    source: grant.source.clone(),
+                    level: grant.level,
+                    mechanic,
+                    relevance,
+                    reason,
+                    proc_dps: bound_dps.get(&grant.skill).copied(),
+                }
+            })
+            .collect()
+    }
+
+    /// Granted pressables and toggles under the deprecated `--actives`
+    /// semantics (the game puts them on the button bar exactly like native
+    /// actives).
+    pub fn grant_active_count(&self, build: &Build) -> u16 {
+        self.grant_button_metrics(build).legacy_active_count
+    }
+
+    /// The button-burden block of the build's granted pressables and toggles
+    /// (M23-A1): item-granted actives are buttons in-game, so they enter the
+    /// same metrics as native actives. Granted duration buffs
+    /// (`Skill_BuffSelfDuration`) count like the native castables list counts
+    /// them (a Rotation-class button).
+    pub fn grant_button_metrics(&self, build: &Build) -> gd_model::skills::ButtonMetrics {
+        let skills: Vec<&Skill> = self
+            .resolved_grants(build)
+            .iter()
+            .filter(|g| {
+                matches!(g.class, GrantClass::Pressable | GrantClass::Toggle)
+                    || self
+                        .items
+                        .grants
+                        .skill(&g.skill)
+                        .is_some_and(|s| s.type_name == "Skill_BuffSelfDuration")
+            })
+            .filter_map(|g| self.items.grants.skill(&g.skill))
+            .collect();
+        gd_model::skills::count_button_metrics_for(&skills, None)
     }
 
     /// Item skill modifiers equipped anywhere in the build whose target is
@@ -1648,7 +2190,7 @@ impl<'a> Evaluator<'a> {
 
     /// Fold each equipped set's per-piece-count bonus into `base`, exactly
     /// once per set (not per piece). `stats[i]` is the bonus at `i + 1` pieces.
-    pub fn fold_sets(&self, base: &mut [f32], build: &Build) {
+    pub fn fold_sets(&self, base: &mut [f32], min_only: &mut [f32], build: &Build) {
         for (set_path, count) in self.set_piece_counts(build) {
             let Some(rec) = self.sets.get(set_path) else {
                 continue;
@@ -1657,6 +2199,7 @@ impl<'a> Evaluator<'a> {
                 for &(i, v) in stats {
                     base[i as usize] += v;
                 }
+                self.accumulate_min_only(min_only, stats, None);
                 if crate::build::dbg_enabled() {
                     let mut line = format!("DEBUG set {set_path} count {count} [");
                     for (i, v) in stats {
@@ -1677,6 +2220,9 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
+        // Set-tier granted toggle/passive skills fold with their set bonus
+        // (the gear-source grants fold inside `fold_gear`).
+        self.fold_granted_stats(base, min_only, build, true);
     }
 
     /// Evaluate the build: sheet + main-skill DPS (sheet-grade).
@@ -1685,12 +2231,14 @@ impl<'a> Evaluator<'a> {
     pub fn score(
         &self,
         base: &[f32],
+        min_only: &[f32],
         build: &Build,
         enemy_resist: &[f32; N_TYPES],
         combat_stats: &[SparseStat],
     ) -> BuildResult {
         self.score_target(
             base,
+            min_only,
             build,
             &TargetProfile::from_resists(enemy_resist),
             combat_stats,
@@ -1709,13 +2257,22 @@ impl<'a> Evaluator<'a> {
     pub fn score_target(
         &self,
         base: &[f32],
+        min_only: &[f32],
         build: &Build,
         target: &TargetProfile,
         combat_stats: &[SparseStat],
     ) -> BuildResult {
         if !self.cache.is_enabled() {
             let mut scratch = Vec::new();
-            return self.score_target_inner(base, build, target, combat_stats, false, &mut scratch);
+            return self.score_target_inner(
+                base,
+                min_only,
+                build,
+                target,
+                combat_stats,
+                false,
+                &mut scratch,
+            );
         }
         let (sig, build_hash) = self.build_sig_and_hash(build);
         let identity = self.eval_identity();
@@ -1733,6 +2290,7 @@ impl<'a> Evaluator<'a> {
                 let mut scratch = Vec::new();
                 Arc::new(vec![self.score_target_inner(
                     base,
+                    min_only,
                     build,
                     target,
                     combat_stats,
@@ -1750,13 +2308,22 @@ impl<'a> Evaluator<'a> {
     pub fn score_target_with_sets(
         &self,
         base: &[f32],
+        min_only: &[f32],
         build: &Build,
         target: &TargetProfile,
         combat_stats: &[SparseStat],
         skill_scratch: &mut Vec<f32>,
     ) -> BuildResult {
         if !self.cache.is_enabled() {
-            return self.score_target_inner(base, build, target, combat_stats, true, skill_scratch);
+            return self.score_target_inner(
+                base,
+                min_only,
+                build,
+                target,
+                combat_stats,
+                true,
+                skill_scratch,
+            );
         }
         let (sig, build_hash) = self.build_sig_and_hash(build);
         let identity = self.eval_identity();
@@ -1773,6 +2340,7 @@ impl<'a> Evaluator<'a> {
             .score_get_or(&key, &identity, base, &sig, combat_stats, || {
                 Arc::new(vec![self.score_target_inner(
                     base,
+                    min_only,
                     build,
                     target,
                     combat_stats,
@@ -1791,6 +2359,7 @@ impl<'a> Evaluator<'a> {
     pub fn score_targets_with_sets(
         &self,
         base: &[f32],
+        min_only: &[f32],
         build: &Build,
         targets: &[TargetProfile],
         combat_stats: &[SparseStat],
@@ -1799,7 +2368,17 @@ impl<'a> Evaluator<'a> {
         if !self.cache.is_enabled() {
             return targets
                 .iter()
-                .map(|t| self.score_target_inner(base, build, t, combat_stats, true, skill_scratch))
+                .map(|t| {
+                    self.score_target_inner(
+                        base,
+                        min_only,
+                        build,
+                        t,
+                        combat_stats,
+                        true,
+                        skill_scratch,
+                    )
+                })
                 .collect();
         }
         let (sig, build_hash) = self.build_sig_and_hash(build);
@@ -1821,6 +2400,7 @@ impl<'a> Evaluator<'a> {
                         .map(|t| {
                             self.score_target_inner(
                                 base,
+                                min_only,
                                 build,
                                 t,
                                 combat_stats,
@@ -1860,9 +2440,11 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn score_target_inner(
         &self,
         base: &[f32],
+        min_only: &[f32],
         build: &Build,
         target: &TargetProfile,
         combat_stats: &[SparseStat],
@@ -1908,6 +2490,7 @@ impl<'a> Evaluator<'a> {
             };
             let result = self.main_skill_dps_inner(
                 base,
+                min_only,
                 &sheet,
                 build,
                 skill,
@@ -1953,12 +2536,14 @@ impl<'a> Evaluator<'a> {
 
         let mut sheet = sheet;
         self.apply_attack_speed_display(&mut sheet, build);
-        let metrics = gd_model::skills::count_button_metrics(build, self.trees, main_button);
+        let metrics = gd_model::skills::count_button_metrics(build, self.trees, main_button)
+            .merged_with(&self.grant_button_metrics(build));
         BuildResult {
             sheet,
             dps,
             sheet_dps,
             rate: rate.unwrap_or(1.5),
+            sheet_rate: rate.unwrap_or(1.5),
             charges,
             sheet_per_hit,
             dmg_breakdown,
@@ -1983,6 +2568,7 @@ impl<'a> Evaluator<'a> {
             clear: main_skill_clear,
             rotation: None,
             leech,
+            grants: Vec::new(),
         }
     }
 
@@ -2063,15 +2649,16 @@ impl<'a> Evaluator<'a> {
         cfg: &CharConfig,
     ) -> Vec<BuildResult> {
         let mut base = vec![0.0; self.vocab.len()];
+        let mut min_only = vec![0.0; self.vocab.len()];
         charsheet::fold_character(&mut base, self.vocab, cfg);
         // Gear first so its +skill bonuses apply when folding the skills.
-        self.fold_gear(&mut base, build);
+        self.fold_gear(&mut base, &mut min_only, build);
         // Set bonuses (by equipped piece count) fold once per set; their
         // conversions are applied in the DPS pipeline below.
-        self.fold_sets(&mut base, build);
-        let skill_fold = self.fold_skills_scoped(&mut base, build);
+        self.fold_sets(&mut base, &mut min_only, build);
+        let skill_fold = self.fold_skills_scoped(&mut base, &mut min_only, build);
         let skill_points = skill_fold.points_spent;
-        let devotion_points = self.fold_devotions(&mut base, build);
+        let devotion_points = self.fold_devotions(&mut base, &mut min_only, build);
         if crate::build::dbg_enabled() {
             for name in [
                 "characterLifeRegen",
@@ -2107,9 +2694,11 @@ impl<'a> Evaluator<'a> {
             .iter()
             .all(|&t| sheet.resists[t as usize] >= 80.0);
         let energy_reserved = self.toggle_reserved(build, &base);
-        let active_skills = gd_model::skills::count_active_skills(build, self.trees);
+        let active_skills = gd_model::skills::count_active_skills(build, self.trees)
+            + self.grant_active_count(build);
         let mut sheet = sheet;
         self.apply_attack_speed_display(&mut sheet, build);
+        let grant_reports = self.grant_reports(build, false, &HashMap::new());
 
         let skill = main_skill.and_then(|p| self.find_skill(p));
         targets
@@ -2141,6 +2730,7 @@ impl<'a> Evaluator<'a> {
                     };
                     let result = self.main_skill_dps(
                         &base,
+                        &min_only,
                         &sheet,
                         build,
                         skill,
@@ -2183,12 +2773,18 @@ impl<'a> Evaluator<'a> {
                     );
                 }
                 self.add_static_proc_leech_exclusions(build, &mut leech);
-                self.add_unmodeled_item_skill_leech_exclusions(build, &mut leech);
+                self.add_unmodeled_item_skill_leech_exclusions(
+                    build,
+                    &mut leech,
+                    false,
+                    &std::collections::HashSet::new(),
+                );
                 BuildResult {
                     sheet: sheet.clone(),
                     dps,
                     sheet_dps,
                     rate: rate.unwrap_or(1.5),
+                    sheet_rate: rate.unwrap_or(1.5),
                     charges,
                     sheet_per_hit,
                     dmg_breakdown,
@@ -2212,11 +2808,13 @@ impl<'a> Evaluator<'a> {
                         build,
                         self.trees,
                         skill.map(|s| (s, rate.unwrap_or(0.0))),
-                    ),
+                    )
+                    .merged_with(&self.grant_button_metrics(build)),
                     resists_ok,
                     clear: main_skill_clear,
                     rotation: None,
                     leech,
+                    grants: grant_reports.clone(),
                 }
             })
             .collect()
@@ -2227,10 +2825,11 @@ impl<'a> Evaluator<'a> {
     /// Outgoing hits use the character's OA against the target's DA for the
     /// crit roll, and the target's armor/absorption (never the player's sheet
     /// armor) for physical mitigation.
-    #[allow(clippy::needless_range_loop)]
+    #[allow(clippy::needless_range_loop, clippy::too_many_arguments)]
     pub fn main_skill_dps(
         &self,
         base: &[f32],
+        min_only: &[f32],
         _sheet: &Sheet,
         build: &Build,
         skill: &Skill,
@@ -2240,6 +2839,7 @@ impl<'a> Evaluator<'a> {
         let mut scratch = Vec::new();
         self.main_skill_dps_inner(
             base,
+            min_only,
             _sheet,
             build,
             skill,
@@ -2258,6 +2858,7 @@ impl<'a> Evaluator<'a> {
     pub fn main_skill_dps_inner(
         &self,
         base: &[f32],
+        min_only: &[f32],
         _sheet: &Sheet,
         build: &Build,
         skill: &Skill,
@@ -2293,7 +2894,8 @@ impl<'a> Evaluator<'a> {
         let sheet = charsheet::compute_sheet_refs(base, &self.sheet_refs);
         let r = &self.refs;
 
-        let hit_result = self.compute_hit(base, &inputs, &gear_convs, build, level, skill);
+        let hit_result =
+            self.compute_hit(base, min_only, &inputs, &gear_convs, build, level, skill);
         let stats = &inputs.stats;
         let hit = hit_result.hit;
         let rr = self.compute_rr(base, build, context.target.freeze_eligible);
@@ -2308,7 +2910,15 @@ impl<'a> Evaluator<'a> {
                 | "Skill_WeaponPool_Default"
         ) || skill.type_name.starts_with("Skill_WPAttack");
         let attack_mix = if is_weapon_pool_main {
-            self.compute_attack_mix(base, build, skill, combat_stats, &gear_convs, level)
+            self.compute_attack_mix(
+                base,
+                min_only,
+                build,
+                skill,
+                combat_stats,
+                &gear_convs,
+                level,
+            )
         } else {
             Vec::new()
         };
@@ -2562,10 +3172,11 @@ impl<'a> Evaluator<'a> {
     /// conversions, and the post-conversion percentage bonuses. `terms`
     /// are the skill-side per-type % terms (skill + tree modifiers only;
     /// item-modifier % stats sit in the character pool and are excluded).
-    #[allow(clippy::needless_range_loop)]
+    #[allow(clippy::needless_range_loop, clippy::too_many_arguments)]
     pub fn compute_hit(
         &self,
         base: &[f32],
+        min_only: &[f32],
         inputs: &SkillInputs<'_>,
         gear_convs: &[(u8, u8, f32)],
         build: &Build,
@@ -2634,6 +3245,11 @@ impl<'a> Evaluator<'a> {
         let mut weapon_min = [0.0; N_TYPES];
         let mut weapon_max = [0.0; N_TYPES];
         let mut weapon_single = [0.0; N_TYPES];
+        // The weapon's fixed/min-only flat (a Min entry with no Max in the
+        // record): the fold's side channel counts it in the global pool, so
+        // the weapon subtraction must remove it from there too.
+        let mut weapon_minonly = [0.0; N_TYPES];
+        let mut weapon_ele_minonly = 0.0;
         // Min/max sides of the weapon pool (with the single-value flat
         // filled in and the item's own conversions applied), consumed by the
         // hit loop below.
@@ -2700,12 +3316,18 @@ impl<'a> Evaluator<'a> {
                 }
             }
             for t in 0..N_TYPES {
+                if weapon_max[t] <= 0.0 && weapon_min[t] != 0.0 {
+                    weapon_minonly[t] = weapon_min[t];
+                }
                 let mx = if weapon_max[t] > 0.0 {
                     weapon_max[t]
                 } else {
                     weapon_min[t]
                 };
                 weapon[t] = (weapon_min[t] + weapon_single[t] + mx + weapon_single[t]) * 0.5;
+            }
+            if weapon_ele_max <= 0.0 && weapon_ele_min != 0.0 {
+                weapon_ele_minonly = weapon_ele_min;
             }
             // Min/max sides of the weapon pool (single-value flat fills both
             // sides); the item's own conversions apply to the sides exactly
@@ -2732,6 +3354,8 @@ impl<'a> Evaluator<'a> {
         let mut offhand_min = [0.0; N_TYPES];
         let mut offhand_max = [0.0; N_TYPES];
         let mut offhand_single = [0.0; N_TYPES];
+        let mut offhand_minonly = [0.0; N_TYPES];
+        let mut offhand_ele_minonly = 0.0;
         if let Some(oh) = build.gear.items.get(&Slot::OffHand)
             && let Some(item) = self
                 .items
@@ -2758,6 +3382,14 @@ impl<'a> Evaluator<'a> {
                 } else if r.ele_flat != u16::MAX && i == r.ele_flat {
                     offhand_ele_single += v;
                 }
+            }
+            for t in 0..N_TYPES {
+                if offhand_max[t] <= 0.0 && offhand_min[t] != 0.0 {
+                    offhand_minonly[t] = offhand_min[t];
+                }
+            }
+            if offhand_ele_max <= 0.0 && offhand_ele_min != 0.0 {
+                offhand_ele_minonly = offhand_ele_min;
             }
         }
 
@@ -2797,7 +3429,25 @@ impl<'a> Evaluator<'a> {
                     - weapon_single[t]
                     - offhand_single[t];
             }
-            let mx = if gmax > 0.0 { gmax } else { gmin };
+            // Fixed/min-only sources (a Min entry with no Max in its source)
+            // are FIXED values (min = max): the fold's side channel tracked
+            // them, and this side adds them back into the pooled max side
+            // (minus the weapon/offhand/item-modifier portions, which are
+            // pooled skill-side or weapon-side exactly). The result equals
+            // the source-aware ledger reference. A max side that stays
+            // absent or non-positive falls back to the min side (the engine
+            // min = max convention).
+            let m_pool = if min_only.is_empty() || r.flat_min[t] == u16::MAX {
+                0.0
+            } else {
+                min_only[r.flat_min[t] as usize]
+            };
+            // The item-modifier portion is subtracted from the min side
+            // above and pooled skill-side with the per-source min-fill;
+            // the fold pool never included it, so nothing is subtracted
+            // here.
+            let gmax_eff = gmax + m_pool - weapon_minonly[t] - offhand_minonly[t];
+            let mx = if gmax_eff > 0.0 { gmax_eff } else { gmin };
             global_flat[t] = single + (gmin + mx).max(0.0) * 0.5;
             global_flat_min[t] = single + gmin;
             global_flat_max[t] = single + mx;
@@ -2825,7 +3475,13 @@ impl<'a> Evaluator<'a> {
                 - weapon_ele_single
                 - offhand_ele_single
                 - inputs.itemmod_flat_single[damage::FIRE as usize] * 3.0;
-            let mx = if emx > 0.0 { emx } else { emn };
+            let em_pool = if min_only.is_empty() || r.ele_flat_min == u16::MAX {
+                0.0
+            } else {
+                min_only[r.ele_flat_min as usize]
+            };
+            let emx_eff = emx + em_pool - weapon_ele_minonly - offhand_ele_minonly;
+            let mx = if emx_eff > 0.0 { emx_eff } else { emn };
             let elem = esg + (emn + mx).max(0.0) * 0.5;
             let elem_min_side = esg + emn;
             let elem_max_side = esg + mx;
@@ -3628,6 +4284,7 @@ impl<'a> Evaluator<'a> {
     pub(crate) fn compute_attack_mix(
         &self,
         base: &[f32],
+        min_only: &[f32],
         build: &Build,
         skill: &Skill,
         combat_stats: &[SparseStat],
@@ -3660,11 +4317,39 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
+        // M23-A1: item-granted weapon-pool attacks (e.g. Barrelsmith's
+        // Crossfire/Salvo/Duelist) join the pool exactly like allocated
+        // class-tree WPS; their level is the grant's resolved level.
+        for grant in self.resolved_grants(build) {
+            if !matches!(grant.class, GrantClass::Wps) {
+                continue;
+            }
+            let Some(w) = self.items.grants.skill(&grant.skill) else {
+                continue;
+            };
+            let stats = w
+                .level_stats
+                .get(
+                    (grant.level as usize)
+                        .saturating_sub(1)
+                        .min(w.level_stats.len().saturating_sub(1)),
+                )
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let chance: f32 = stats
+                .iter()
+                .filter(|(i, _)| self.refs.wps_chance != u16::MAX && *i == self.refs.wps_chance)
+                .map(|(_, v)| *v)
+                .sum();
+            if chance > 0.0 {
+                wps.push((w, grant.level, chance));
+            }
+        }
         let chances: Vec<f32> = wps.iter().map(|(_, _, c)| *c).collect();
         let effective = Self::wps_renormalize(&chances);
         for ((w, wlevel, _), chance) in wps.iter().zip(effective.iter()) {
             let inputs = self.collect_skill_inputs(base, build, w, combat_stats, &mut scratch);
-            let hr = self.compute_hit(base, &inputs, gear_convs, build, *wlevel, w);
+            let hr = self.compute_hit(base, min_only, &inputs, gear_convs, build, *wlevel, w);
             rows.push(AttackMixRow {
                 path: w.path.clone(),
                 weight: *chance / 100.0,
@@ -3695,6 +4380,7 @@ impl<'a> Evaluator<'a> {
             self.collect_skill_inputs(base, build, &basic_skill, combat_stats, &mut scratch);
         let basic_hit = self.compute_hit(
             base,
+            min_only,
             &basic_inputs,
             gear_convs,
             build,
@@ -3719,7 +4405,7 @@ impl<'a> Evaluator<'a> {
                 row.weight *= (cycle - 1.0) / cycle;
             }
             let inputs = self.collect_skill_inputs(base, build, skill, combat_stats, &mut scratch);
-            let hr = self.compute_hit(base, &inputs, gear_convs, build, level, skill);
+            let hr = self.compute_hit(base, min_only, &inputs, gear_convs, build, level, skill);
             rows.push(AttackMixRow {
                 path: skill.path.clone(),
                 weight: 1.0 / cycle,
@@ -3739,6 +4425,7 @@ impl<'a> Evaluator<'a> {
     pub fn retaliation_attacks(
         &self,
         base: &[f32],
+        min_only: &[f32],
         build: &Build,
         combat_stats: &[SparseStat],
         context: &DpsContext<'_>,
@@ -3766,7 +4453,7 @@ impl<'a> Evaluator<'a> {
                 continue;
             }
             let inputs = self.collect_skill_inputs(base, build, skill, combat_stats, skill_scratch);
-            let hr = self.compute_hit(base, &inputs, &gear_convs, build, level, skill);
+            let hr = self.compute_hit(base, min_only, &inputs, &gear_convs, build, level, skill);
             let rata = self.rata_pct(&inputs.stats);
             let mut hit = hr.hit;
             if rata > 0.0 {
@@ -4061,6 +4748,27 @@ impl<'a> Evaluator<'a> {
             + self.gear_skill_bonus(build, &skill.path))
         .min(skill.ultimate)
         .max(1);
+        // M23-A1: item-granted skills have no allocatable points; their
+        // level is the grant's resolved level (`itemSkillLevelEq`, incl.
+        // the item-level formulas) plus any gear +skill bonus, capped at
+        // the skill's max level. Tree skills skip the resolution (cheap
+        // index check only).
+        let level = if build.skills.points.get(&skill.path).copied().unwrap_or(0) == 0
+            && !self.skill_index.contains_key(&skill.path)
+        {
+            self.resolved_grants(build)
+                .iter()
+                .find(|g| g.skill == skill.path)
+                .map(|g| {
+                    let cap = skill.ultimate.max(skill.max_level).max(1);
+                    (g.level + self.gear_skill_bonus(build, &skill.path))
+                        .min(cap)
+                        .max(1)
+                })
+                .unwrap_or(level)
+        } else {
+            level
+        };
         // A granted attack of a shapeshift form (e.g. the werewolf claw)
         // levels with the form itself, not with its own (zero) hard points.
         let level = if build.skills.points.get(&skill.path).copied().unwrap_or(0) == 0 {
@@ -4413,6 +5121,7 @@ pub struct SkillInputs<'a> {
     pub itemmod_flat_min: [f32; N_TYPES],
     pub itemmod_flat_max: [f32; N_TYPES],
     pub itemmod_flat_single: [f32; N_TYPES],
+
     /// Tree-modifier flat damage per type (min/max/single). When the skill
     /// chain carries a conversion, modifier flat in types no conversion
     /// covers is excluded from the main hit: the game's transmuted tooltip
@@ -4579,14 +5288,15 @@ pub fn fold_build_base(
     ev: &Evaluator,
     build: &Build,
     cfg: &CharConfig,
-) -> (Vec<f32>, Vec<SparseStat>) {
+) -> (Vec<f32>, Vec<f32>, Vec<SparseStat>) {
     let mut base = vec![0.0; ev.vocab.len()];
+    let mut min_only = vec![0.0; ev.vocab.len()];
     charsheet::fold_character(&mut base, ev.vocab, cfg);
-    ev.fold_gear(&mut base, build);
-    ev.fold_sets(&mut base, build);
-    let fold = ev.fold_skills_scoped(&mut base, build);
-    ev.fold_devotions(&mut base, build);
-    (base, fold.combat_stats)
+    ev.fold_gear(&mut base, &mut min_only, build);
+    ev.fold_sets(&mut base, &mut min_only, build);
+    let fold = ev.fold_skills_scoped(&mut base, &mut min_only, build);
+    ev.fold_devotions(&mut base, &mut min_only, build);
+    (base, min_only, fold.combat_stats)
 }
 
 fn skill_bonus_from_pairs(bonuses: &[(String, u8)], skill_path: &str) -> u8 {
@@ -4726,6 +5436,11 @@ pub struct BuildResult {
     /// Attacks per second used for the main skill (weapon base or unarmed).
     /// With a cooldown-reset passive this is the sustained reset rate.
     pub rate: f32,
+    /// The sheet-mode rate of the main skill (isolated): the rate the game's
+    /// in-game sheet line uses. Equals `rate` in static mode; rotation mode
+    /// reports the isolated rate separately because `rate` then carries the
+    /// achieved rotation rate. Diagnostic only, never ranked.
+    pub sheet_rate: f32,
     /// Stored charge count of the main skill's charge pool (>= 1; 1 means
     /// no charge pool).
     pub charges: f32,
@@ -4784,6 +5499,10 @@ pub struct BuildResult {
     /// Target-specific source-aware ADCTH result. Survival and every search
     /// path consume this value directly; they never derive healing from DPS.
     pub leech: LeechReport,
+    /// M23-A1 item-granted skill report: every granted skill with its
+    /// mechanic, expected relevance, and evaluated/unsupported state. Empty
+    /// on the search hot path (the fast score path does not resolve grants).
+    pub grants: Vec<gd_model::procs::GrantReport>,
 }
 
 impl BuildResult {
@@ -4808,12 +5527,14 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
         s.life, s.energy, s.life_regen, s.energy_regen
     );
     println!(
-        "OA {:.0}  DA {:.0}  PTH {:.1}  crit {:.1}%  crit_mult {:.2}",
+        "OA {:.0}  DA {:.0}  PTH {:.1}  crit {:.1}%  crit_damage +{:.0}%  crit_mult {:.2}  life_leech {:.1}%",
         s.oa,
         s.da,
         s.pth,
         s.crit_chance * 100.0,
-        s.crit_mult
+        s.crit_damage_pct,
+        s.crit_mult,
+        s.life_leech_pct
     );
     println!(
         "armor {:.0}  absorption {:.1}%  atk_speed {:.1}%  cast_speed {:.1}%  run_speed {:.1}%",
@@ -4894,7 +5615,7 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
     if result.sheet_dps > 0.0 {
         println!(
             "SHEET-MODE dps {:.0}  per-hit {:.0} x rate {:.3}/s  (no crit, no enemy mitigation — verification mode, not the combat product)",
-            result.sheet_dps, result.sheet_per_hit, result.rate
+            result.sheet_dps, result.sheet_per_hit, result.sheet_rate
         );
     }
     // M-A button-burden metrics block: per-class button counts, estimated
@@ -4978,6 +5699,21 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
                 term.health_per_second,
             );
         }
+    }
+    println!("== granted skills (M23-A1) ==");
+    if result.grants.is_empty() {
+        println!("  none (no item-granted skills equipped)");
+    }
+    for g in &result.grants {
+        let state = match (&g.reason, g.proc_dps) {
+            (Some(reason), _) => format!("unsupported: {reason}"),
+            (None, Some(dps)) => format!("evaluated: bound proc DPS {dps:.1}"),
+            (None, None) => "evaluated".to_string(),
+        };
+        println!(
+            "  record {}  level {}  source {}\n    mechanic: {}  relevance: {}\n    state: {state}",
+            g.record, g.level, g.source, g.mechanic, g.relevance
+        );
     }
     // Energy budget: toggles reserve part of the pool; the rotation can burn
     // the rest (burst) before regen refills it (recovery). The verdicts here
@@ -5076,6 +5812,7 @@ mod tests {
             augment_by_path: HashMap::new(),
             component_by_path: HashMap::new(),
             affix_by_path: HashMap::new(),
+            grants: gd_model::procs::GrantDb::default(),
         }
     }
 
@@ -5098,6 +5835,7 @@ mod tests {
             pierce_ratio: 0.0,
             augment_slots: Vec::new(),
             links: Vec::new(),
+            granted_skills: Vec::new(),
             base_attack_speed: 0.0,
             attack_speed_tag: None,
             jitter: 0.0,
@@ -5183,7 +5921,7 @@ mod tests {
                 .insert(Slot::Ring1, "magic-ring".to_string());
             build.gear.prefix.insert(Slot::Ring1, "pref".to_string());
             let mut base = vec![0.0; vocab.len()];
-            ev.fold_gear(&mut base, &build);
+            ev.fold_gear(&mut base, &mut [], &build);
             base[life as usize]
         };
 
@@ -5220,7 +5958,7 @@ mod tests {
                 .items
                 .insert(Slot::Ring1, "plain-ring".to_string());
             let mut base = vec![0.0; vocab.len()];
-            ev.fold_gear(&mut base, &build);
+            ev.fold_gear(&mut base, &mut [], &build);
             assert_eq!(base[life as usize], 0.0, "{mode:?}");
         }
     }
@@ -5258,7 +5996,7 @@ mod tests {
             .component
             .insert(Slot::OffHand, "reinforced-shell".to_string());
         let mut base = vec![0.0; vocab.len()];
-        ev.fold_gear(&mut base, &build);
+        ev.fold_gear(&mut base, &mut [], &build);
         let sheet = charsheet::compute_sheet(&base, &vocab);
 
         assert_eq!(sheet.block_recovery_seconds, 0.8);
@@ -5300,7 +6038,7 @@ mod tests {
         build.gear.items.insert(Slot::Ring2, "item2".to_string());
 
         let mut base = vec![0.0; vocab.len()];
-        ev.fold_sets(&mut base, &build);
+        ev.fold_sets(&mut base, &mut [], &build);
         assert_eq!(
             base[life as usize], 25.0,
             "2 pieces fold the 2-piece tier exactly once"
@@ -5308,7 +6046,7 @@ mod tests {
 
         build.gear.items.insert(Slot::Amulet, "item3".to_string());
         let mut base = vec![0.0; vocab.len()];
-        ev.fold_sets(&mut base, &build);
+        ev.fold_sets(&mut base, &mut [], &build);
         assert_eq!(
             base[life as usize], 50.0,
             "3 pieces fold the 3-piece tier exactly once, not 3x"
@@ -5317,7 +6055,7 @@ mod tests {
         build.gear.items.clear();
         build.gear.items.insert(Slot::Ring1, "item1".to_string());
         let mut base = vec![0.0; vocab.len()];
-        ev.fold_sets(&mut base, &build);
+        ev.fold_sets(&mut base, &mut [], &build);
         assert_eq!(base[life as usize], 10.0, "1 piece folds the 1-piece tier");
     }
 
@@ -5422,15 +6160,15 @@ mod tests {
         let stats = vec![(bonus, 100.0)];
 
         let mut head = vec![0.0; vocab.len()];
-        ev.fold_slot_stats(&mut head, &stats, Slot::Head, 0.0, None);
+        ev.fold_slot_stats(&mut head, &mut [], &stats, Slot::Head, 0.0, None);
         assert!((head[armor as usize] - 15.0).abs() < 1e-5);
 
         let mut belt = vec![0.0; vocab.len()];
-        ev.fold_slot_stats(&mut belt, &stats, Slot::Waist, 0.0, None);
+        ev.fold_slot_stats(&mut belt, &mut [], &stats, Slot::Waist, 0.0, None);
         assert_eq!(belt[armor as usize], 100.0);
 
         let mut amulet = vec![0.0; vocab.len()];
-        ev.fold_slot_stats(&mut amulet, &stats, Slot::Amulet, 0.0, None);
+        ev.fold_slot_stats(&mut amulet, &mut [], &stats, Slot::Amulet, 0.0, None);
         assert_eq!(amulet[armor as usize], 0.0);
     }
 
@@ -5649,7 +6387,7 @@ mod tests {
         build.skills.points.insert(toggled_path.to_string(), 1);
 
         let mut base = vec![0.0; vocab.len()];
-        assert_eq!(ev.fold_skills(&mut base, &build), 3);
+        assert_eq!(ev.fold_skills(&mut base, &mut [], &build), 3);
         assert_eq!(
             base[life as usize], 50.0,
             "full-health baseline keeps permanent/toggled stats but excludes both the life trigger and its linked buff"
@@ -5724,7 +6462,11 @@ mod tests {
             .insert("skills/excl_b.dbr".to_string(), 5);
 
         let mut base = vec![0.0; vocab.len()];
-        assert_eq!(ev.fold_skills(&mut base, &build), 15, "points still spent");
+        assert_eq!(
+            ev.fold_skills(&mut base, &mut [], &build),
+            15,
+            "points still spent"
+        );
         assert_eq!(
             base[life as usize], 100.0,
             "only the exclusive with the most points contributes"
@@ -5736,13 +6478,13 @@ mod tests {
             .points
             .insert("skills/excl_b.dbr".to_string(), 10);
         let mut base = vec![0.0; vocab.len()];
-        ev.fold_skills(&mut base, &build);
+        ev.fold_skills(&mut base, &mut [], &build);
         assert_eq!(base[life as usize], 100.0, "tie goes to the first tree");
 
         // With only one exclusive learned, its stats always fold.
         build.skills.points.remove("skills/excl_b.dbr");
         let mut base = vec![0.0; vocab.len()];
-        ev.fold_skills(&mut base, &build);
+        ev.fold_skills(&mut base, &mut [], &build);
         assert_eq!(base[life as usize], 100.0);
 
         // Fix the unused tree to keep the borrow simple.
@@ -5919,6 +6661,7 @@ mod tests {
         let score = |build: &Build| {
             ev.main_skill_dps(
                 &base,
+                &[],
                 &sheet,
                 build,
                 main,
@@ -6038,6 +6781,7 @@ mod tests {
         build.skills.points.insert(modifier_path.to_string(), 1);
         let result = ev.main_skill_dps(
             &base,
+            &[],
             &sheet,
             &build,
             main,
@@ -6116,6 +6860,7 @@ mod tests {
         build.skills.points.insert(main_path.to_string(), 1);
         let result = ev.main_skill_dps(
             &base,
+            &[],
             &sheet,
             &build,
             main,
@@ -6198,6 +6943,7 @@ mod tests {
         build.skills.points.insert(main_path.to_string(), 1);
         let result = ev.main_skill_dps(
             &base,
+            &[],
             &sheet,
             &build,
             main,
@@ -6283,6 +7029,7 @@ mod tests {
         build.gear.items.insert(Slot::Head, "pct-helm".to_string());
         let result = ev.main_skill_dps(
             &base,
+            &[],
             &sheet,
             &build,
             main,
@@ -6374,7 +7121,7 @@ mod tests {
         build.gear.relic_bonus = Some("relic-bonus".to_string());
 
         let mut global = vec![0.0; vocab.len()];
-        ev.fold_gear(&mut global, &build);
+        ev.fold_gear(&mut global, &mut [], &build);
         assert_eq!(global[lightning_min as usize], 0.0);
 
         let target = TargetProfile::from_resists(&[0.0; N_TYPES]);
@@ -6382,6 +7129,7 @@ mod tests {
         let score = |path: &str| {
             ev.main_skill_dps(
                 &global,
+                &[],
                 &sheet,
                 &build,
                 ev.find_skill(path).unwrap(),
@@ -7242,6 +7990,30 @@ mod tests {
         assert!((result.rate - 1.0 / 1.5).abs() < 1e-4);
     }
 
+    /// M23-A2: a devotion star's crit damage folds into the sheet's crit
+    /// damage pool exactly like its other stats (the game sheet shows +7%
+    /// for the acceptance build: elemental infusion 2 + the Ultos 14d
+    /// star's 5).
+    #[test]
+    fn devotion_star_crit_damage_folds_into_the_sheet() {
+        let mut vocab = StatVocab::new();
+        let crit = vocab.intern("offensiveCritDamageModifier");
+        let star = "records/skills/devotion/tier3_14d.dbr".to_string();
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let items = empty_items();
+        let mut ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut stars = HashMap::new();
+        stars.insert(star.clone(), vec![(crit, 5.0)]);
+        ev.star_stats = Box::leak(Box::new(stars));
+        let mut build = Build::default();
+        build.devotions.stars.push(star);
+        let mut base = vec![0.0; vocab.len()];
+        ev.fold_devotions(&mut base, &mut [], &build);
+        let sheet = charsheet::compute_sheet(&base, &vocab);
+        assert_eq!(sheet.crit_damage_pct, 5.0);
+    }
+
     #[test]
     fn sheet_mode_is_per_hit_times_rate_without_crit_or_mitigation() {
         let mut vocab = StatVocab::new();
@@ -7560,7 +8332,7 @@ mod tests {
         ];
         build.devotions.points_spent = 55;
         let mut base = vec![0.0; vocab.len()];
-        assert_eq!(ev.fold_devotions(&mut base, &build), 2);
+        assert_eq!(ev.fold_devotions(&mut base, &mut [], &build), 2);
         assert_eq!(base[life as usize], 100.0);
 
         build.devotions.stars.clear();
@@ -7569,7 +8341,7 @@ mod tests {
             .constellations
             .push("constellation".to_string());
         let mut base = vec![0.0; vocab.len()];
-        assert_eq!(ev.fold_devotions(&mut base, &build), 2);
+        assert_eq!(ev.fold_devotions(&mut base, &mut [], &build), 2);
         assert_eq!(base[life as usize], 100.0);
     }
 
@@ -7642,9 +8414,10 @@ mod tests {
         assert_eq!(a.dps, b.dps);
 
         let base = vec![0.0; vocab.len()];
-        let s1 = ev.score(&base, &build, &enemy_resist, &[]);
+        let s1 = ev.score(&base, &[], &build, &enemy_resist, &[]);
         let s2 = ev.score_target(
             &base,
+            &[],
             &build,
             &TargetProfile::from_resists(&enemy_resist),
             &[],
@@ -7939,7 +8712,7 @@ mod tests {
         );
         // The finale row must carry one third of the attacks.
         let base = vec![0.0; vocab.len()];
-        let rows = ev.compute_attack_mix(&base, &build, &ev.trees[0].skills[0], &[], &[], 1);
+        let rows = ev.compute_attack_mix(&base, &[], &build, &ev.trees[0].skills[0], &[], &[], 1);
         assert_eq!(rows.len(), 2);
         assert!(
             (rows[1].weight - 1.0 / 3.0).abs() < 1e-4,
@@ -8060,7 +8833,7 @@ mod tests {
         // The player's sheet must not carry the pet bonus (no % fire on the
         // sheet from the pet record).
         let fire_pct_base = {
-            let (base, _) = fold_build_base(&ev, &build, &cfg);
+            let (base, _, _) = fold_build_base(&ev, &build, &cfg);
             base[fire_pct as usize]
         };
         assert!(
@@ -8182,7 +8955,7 @@ mod tests {
         let mut build = Build::default();
         build.skills.points.insert(path.to_string(), 1);
         let cfg = CharConfig::from_allocations(100, [0; 3], [0, 0]);
-        let (base_off, _) = fold_build_base(&ev, &build, &cfg);
+        let (base_off, _, _) = fold_build_base(&ev, &build, &cfg);
         let mut base_on = base_off.clone();
         let level = ev.fold_form_stats(&mut base_on, &build).unwrap();
         assert_eq!(level, 1);
@@ -8247,6 +9020,7 @@ mod tests {
         target.resists[damage::FIRE as usize] = target_resist;
         ev.main_skill_dps(
             &base,
+            &[],
             &Sheet::default(),
             &build,
             &trees[0].skills[0],
@@ -8313,7 +9087,7 @@ mod tests {
             .items
             .insert(Slot::Head, "chance-leech".to_string());
         let mut base = vec![0.0; vocab.len()];
-        ev.fold_gear(&mut base, &build);
+        ev.fold_gear(&mut base, &mut [], &build);
         assert!((ev.global_life_leech_pct(&base, &build) - 1.65).abs() < 1e-4);
     }
 
@@ -8332,12 +9106,30 @@ mod tests {
         let sets = HashMap::new();
         let mut items = empty_items();
         let mut helm = item("items/proc_helm.dbr", Slot::Head, Vec::new());
-        helm.links.push((
-            "itemSkillName".to_string(),
-            "skills/item_proc.dbr".to_string(),
-        ));
+        helm.granted_skills.push(gd_model::items::ItemGrant {
+            skill: "skills/item_proc.dbr".to_string(),
+            level: gd_model::items::GrantLevel::Fixed(1),
+            auto_controller: Some("controllers/cast_@enemyonattack_20%.dbr".to_string()),
+        });
         items.by_path.insert(helm.path.clone(), 0);
         items.items.push(helm);
+        items.grants.controllers.insert(
+            "controllers/cast_@enemyonattack_20%.dbr".to_string(),
+            (gd_model::procs::ProcTrigger::OnAttack, 20.0),
+        );
+        let proc_skill = skill_with(
+            "skills/item_proc.dbr",
+            "Skill_AttackProjectile",
+            vec![(fire, 50.0)],
+        );
+        items
+            .grants
+            .skills
+            .insert(proc_skill.path.clone(), proc_skill);
+        items
+            .grants
+            .damage_flags
+            .insert("skills/item_proc.dbr".to_string(), true);
         let ev = evaluator(&trees, &vocab, &sets, &items);
         let mut build = Build {
             main_skill: Some(path.to_string()),
@@ -8359,6 +9151,14 @@ mod tests {
                 && term.damage_kind == LeechDamageKind::Unknown
                 && term.application == LeechApplication::Ineligible
                 && term.health_per_second == 0.0
+                && term.reason.as_deref().is_some_and(|r| {
+                    r.contains("static evaluation does not schedule proc triggers")
+                })
+        }));
+        assert!(result.grants.iter().any(|g| {
+            g.record == "skills/item_proc.dbr"
+                && g.mechanic.contains("auto-cast proc")
+                && g.reason.is_some()
         }));
     }
 
@@ -8514,8 +9314,8 @@ mod tests {
         // the DPS pipeline reads the weapon pool out of band (build.rs
         // `slot_flat_stats`), outside the pre-folded base.
         let mut base = vec![0.0; vocab.len()];
-        ev.fold_gear(&mut base, &build);
-        let nominal = ev.score_target(&base, &build, &target, &[]);
+        ev.fold_gear(&mut base, &mut [], &build);
+        let nominal = ev.score_target(&base, &[], &build, &target, &[]);
         assert!(
             nominal.dps > 0.0,
             "the basic attack must deal weapon damage"
@@ -8526,7 +9326,7 @@ mod tests {
             Slot::MainHand,
             HashMap::from([(phys_min, 140.0), (phys_max, 140.0)]),
         )]));
-        let imported = ev.score_target(&base, &build, &target, &[]);
+        let imported = ev.score_target(&base, &[], &build, &target, &[]);
         assert_ne!(
             imported.dps, nominal.dps,
             "the imported weapon pool must recompute, not reuse the nominal score"
@@ -8534,7 +9334,7 @@ mod tests {
 
         ev.roll_mode = gd_model::rolls::RollMode::Nominal;
         ev.imported_slot_rolls = Arc::new(HashMap::new());
-        let nominal_again = ev.score_target(&base, &build, &target, &[]);
+        let nominal_again = ev.score_target(&base, &[], &build, &target, &[]);
         assert_eq!(
             nominal_again.dps, nominal.dps,
             "nominal -> imported -> nominal must reproduce the same nominal score"
@@ -8604,6 +9404,7 @@ mod tests {
                 pierce_ratio: 0.0,
                 augment_slots: Vec::new(),
                 links: Vec::new(),
+                granted_skills: Vec::new(),
                 base_attack_speed: 0.0,
                 attack_speed_tag: None,
                 jitter: 0.0,
@@ -8789,5 +9590,721 @@ mod tests {
             "item + Ulzuin 15: charges {} != 4",
             res.charges
         );
+    }
+
+    // ---- M23-A1: item-granted skills ----
+
+    fn grant_item(
+        items: &mut ItemDb,
+        path: &str,
+        slot: Slot,
+        grants: Vec<(String, u8, Option<String>)>,
+    ) -> String {
+        // Register an equipped base item carrying the given grants
+        // (skill path, fixed level, auto-cast controller) and fill the
+        // grant db's parallel tables.
+        let mut it = item(path, slot, Vec::new());
+        it.granted_skills = grants
+            .iter()
+            .map(|(skill, level, controller)| gd_model::items::ItemGrant {
+                skill: skill.clone(),
+                level: gd_model::items::GrantLevel::Fixed(*level),
+                auto_controller: controller.clone(),
+            })
+            .collect();
+        items
+            .by_path
+            .insert(path.to_string(), items.items.len() as u32);
+        items.items.push(it);
+        for (_skill, _level, controller) in grants {
+            if let Some(c) = controller
+                && !items.grants.controllers.contains_key(&c)
+            {
+                items
+                    .grants
+                    .controllers
+                    .insert(c, (gd_model::procs::ProcTrigger::OnAttack, 20.0));
+            }
+        }
+        path.to_string()
+    }
+
+    #[test]
+    fn granted_toggle_folds_into_base_and_reserves_energy() {
+        let mut vocab = StatVocab::new();
+        let reserve = vocab.intern("characterManaLimitReserve");
+        let fire_pct = vocab.intern("offensiveFireModifier");
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let mut items = empty_items();
+        let toggle_path = "skills/item_toggle.dbr";
+        let mut toggle = skill_with(toggle_path, "Skill_BuffSelfToggled", Vec::new());
+        toggle.level_stats = vec![vec![(reserve, 300.0), (fire_pct, 50.0)]];
+        items.grants.skills.insert(toggle_path.to_string(), toggle);
+        let item_path = grant_item(
+            &mut items,
+            "items/toggle_gear.dbr",
+            Slot::Chest,
+            vec![(toggle_path.to_string(), 1, None)],
+        );
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Chest, item_path);
+        let mut base = vec![0.0; vocab.len()];
+        ev.fold_gear(&mut base, &mut [], &build);
+        assert_eq!(
+            base[reserve as usize], 300.0,
+            "granted toggle folds its reserve"
+        );
+        assert_eq!(
+            base[fire_pct as usize], 50.0,
+            "granted toggle folds its % damage"
+        );
+        assert_eq!(ev.toggle_reserved(&build, &base), 300.0);
+        let report = ev.grant_reports(&build, false, &HashMap::new());
+        assert_eq!(report.len(), 1);
+        assert!(
+            report[0].reason.is_none(),
+            "toggles are evaluated: {:?}",
+            report[0].reason
+        );
+        assert!(report[0].mechanic.contains("toggled buff"));
+    }
+
+    #[test]
+    fn granted_wps_join_the_attack_mix_of_a_wps_main() {
+        let mut vocab = StatVocab::new();
+        let fire_min = vocab.intern("offensiveFireMin");
+        let chance = vocab.intern("skillChanceWeight");
+        let sets = HashMap::new();
+        let main_path = "skills/default_attack.dbr";
+        let wps_path = "skills/item_crossfire.dbr";
+        let main = skill_with(main_path, "Skill_WeaponPool_Default", Vec::new());
+        let mut wps = skill_with(
+            wps_path,
+            "Skill_WPAttack_ProjectileBurst",
+            vec![(fire_min, 200.0), (chance, 40.0)],
+        );
+        wps.max_level = 1;
+        wps.ultimate = 1;
+        let mut items = empty_items();
+        items
+            .grants
+            .skills
+            .insert(wps_path.to_string(), wps.clone());
+        items.grants.damage_flags.insert(wps_path.to_string(), true);
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main, wps],
+        }];
+        let item_path = grant_item(
+            &mut items,
+            "items/gun.dbr",
+            Slot::MainHand,
+            vec![(wps_path.to_string(), 1, None)],
+        );
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            main_skill: Some(main_path.to_string()),
+            ..Build::default()
+        };
+        build.gear.items.insert(Slot::MainHand, item_path);
+        build.skills.points.insert(main_path.to_string(), 1);
+        let result = ev.evaluate_target(
+            &build,
+            Some(main_path),
+            &TargetProfile::default(),
+            &CharConfig::default(),
+        );
+        // The granted WPS fires 40% of the attack mix at 200 fire per hit
+        // (the basic attack carries the remainder).
+        assert!(
+            result.dps > 0.0,
+            "the WPS main with a granted WPS deals damage"
+        );
+        let report = ev.grant_reports(&build, false, &HashMap::new());
+        assert_eq!(report.len(), 1);
+        assert!(
+            report[0].reason.is_none(),
+            "a granted WPS under a WPS main is evaluated: {:?}",
+            report[0].reason
+        );
+        assert!(report[0].mechanic.contains("weapon-pool attack"));
+    }
+
+    #[test]
+    fn resolved_grants_keep_the_highest_level_of_a_duplicate_skill() {
+        let vocab = StatVocab::new();
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let mut items = empty_items();
+        let proc_path = "skills/item_chain.dbr";
+        let mut proc = skill_with(proc_path, "Skill_AttackProjectile", Vec::new());
+        proc.max_level = 6;
+        proc.ultimate = 6;
+        proc.level_stats = vec![vec![]; 6];
+        items.grants.skills.insert(proc_path.to_string(), proc);
+        let item_path = grant_item(
+            &mut items,
+            "items/legs.dbr",
+            Slot::Legs,
+            vec![(proc_path.to_string(), 2, None)],
+        );
+        let item2_path = grant_item(
+            &mut items,
+            "items/ring.dbr",
+            Slot::Ring1,
+            vec![(proc_path.to_string(), 5, None)],
+        );
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Legs, item_path);
+        build.gear.items.insert(Slot::Ring1, item2_path.clone());
+        let grants = ev.resolved_grants(&build);
+        assert_eq!(grants.len(), 1, "duplicate grants collapse to one");
+        assert_eq!(grants[0].level, 5, "the highest level wins");
+        assert_eq!(grants[0].source, item2_path);
+    }
+
+    #[test]
+    fn granted_skill_levels_cap_at_the_skill_maximum() {
+        let vocab = StatVocab::new();
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let mut items = empty_items();
+        let proc_path = "skills/item_scaling.dbr";
+        let mut proc = skill_with(proc_path, "Skill_AttackProjectile", Vec::new());
+        proc.max_level = 4;
+        proc.ultimate = 4;
+        proc.level_stats = vec![vec![]; 4];
+        items.grants.skills.insert(proc_path.to_string(), proc);
+        let mut it = item("items/scaling.dbr", Slot::Head, Vec::new());
+        it.granted_skills = vec![gd_model::items::ItemGrant {
+            skill: proc_path.to_string(),
+            level: gd_model::items::GrantLevel::ItemLevelQuarterPlus(1),
+            auto_controller: None,
+        }];
+        it.level = 100;
+        items
+            .by_path
+            .insert(it.path.clone(), items.items.len() as u32);
+        items.items.push(it);
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build
+            .gear
+            .items
+            .insert(Slot::Head, "items/scaling.dbr".to_string());
+        let grants = ev.resolved_grants(&build);
+        assert_eq!(grants.len(), 1);
+        assert_eq!(
+            grants[0].level, 4,
+            "itemLevel/4+1 = 26, capped at the skill's max level 4"
+        );
+    }
+
+    #[test]
+    fn flat_pool_keeps_the_authored_max_side_and_fills_min_only_sources() {
+        // The global flat pool uses the pooled base entries: an absent max
+        // side (min-only sources) fills the max side with the min — the
+        // engine's min = max convention for fixed flat. A PRESENT authored
+        // max side is kept as authored: the pooled entries cannot
+        // reconstruct the per-source min-only pool, and substituting the
+        // pooled min side there moved the pipeline off the ledger's
+        // capture-validated residual gate (5% check in `ledger.rs`).
+        let mut vocab = StatVocab::new();
+        let l_min = vocab.intern("offensiveLightningMin");
+        let l_max = vocab.intern("offensiveLightningMax");
+        let sets = HashMap::new();
+        let mut items = empty_items();
+        let main_path = "skills/lightning_main.dbr";
+        let main = skill_with(main_path, "Skill_AttackProjectile", vec![(l_min, 100.0)]);
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main],
+        }];
+        // Case 1: authored min AND max present — the pool keeps the max
+        // side (skill flat 100 + (566+374)/2 = 470 -> 570 per hit).
+        let mut gear = item("items/lightning_gear.dbr", Slot::Head, Vec::new());
+        gear.stats = vec![(l_min, 566.0), (l_max, 374.0)];
+        items
+            .by_path
+            .insert(gear.path.clone(), items.items.len() as u32);
+        items.items.push(gear);
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build
+            .gear
+            .items
+            .insert(Slot::Head, "items/lightning_gear.dbr".to_string());
+        build.skills.points.insert(main_path.to_string(), 1);
+        let result = ev.evaluate_target(
+            &build,
+            Some(main_path),
+            &TargetProfile::default(),
+            &CharConfig::default(),
+        );
+        assert!(
+            (result.dmg_breakdown[damage::LIGHTNING as usize] - 570.0).abs() < 1.0,
+            "authored-max case: lightning per hit {} != 570",
+            result.dmg_breakdown[damage::LIGHTNING as usize]
+        );
+        // Case 2: min-only source (no max side anywhere) — the max side
+        // fills with the min (100 + (566+566)/2 = 666 per hit).
+        let mut items = empty_items();
+        let mut gear = item("items/lightning_only.dbr", Slot::Head, Vec::new());
+        gear.stats = vec![(l_min, 566.0)];
+        items
+            .by_path
+            .insert(gear.path.clone(), items.items.len() as u32);
+        items.items.push(gear);
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build
+            .gear
+            .items
+            .insert(Slot::Head, "items/lightning_only.dbr".to_string());
+        build.skills.points.insert(main_path.to_string(), 1);
+        let result = ev.evaluate_target(
+            &build,
+            Some(main_path),
+            &TargetProfile::default(),
+            &CharConfig::default(),
+        );
+        assert!(
+            (result.dmg_breakdown[damage::LIGHTNING as usize] - 666.0).abs() < 1.0,
+            "min-only case: lightning per hit {} != 666",
+            result.dmg_breakdown[damage::LIGHTNING as usize]
+        );
+    }
+
+    #[test]
+    fn grant_reports_mark_unbindable_procs_unsupported_in_both_modes() {
+        let vocab = StatVocab::new();
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let mut items = empty_items();
+        let when_hit = "skills/item_whenhit.dbr";
+        let mut proc = skill_with(when_hit, "Skill_AttackProjectile", Vec::new());
+        proc.max_level = 1;
+        proc.ultimate = 1;
+        items.grants.skills.insert(when_hit.to_string(), proc);
+        items.grants.damage_flags.insert(when_hit.to_string(), true);
+        let item_path = grant_item(
+            &mut items,
+            "items/legguards.dbr",
+            Slot::Legs,
+            vec![(
+                when_hit.to_string(),
+                1,
+                Some("controllers/cast_@enemyonanyhit_20%.dbr".to_string()),
+            )],
+        );
+        items.grants.controllers.insert(
+            "controllers/cast_@enemyonanyhit_20%.dbr".to_string(),
+            (gd_model::procs::ProcTrigger::HitTaken, 20.0),
+        );
+        // A second slot grants an attack-triggered proc; the rotation binds
+        // it and the report carries its DPS.
+        let on_attack = "skills/item_onattack.dbr";
+        let mut proc = skill_with(on_attack, "Skill_AttackProjectile", Vec::new());
+        proc.max_level = 1;
+        proc.ultimate = 1;
+        items.grants.skills.insert(on_attack.to_string(), proc);
+        items
+            .grants
+            .damage_flags
+            .insert(on_attack.to_string(), true);
+        let item2_path = grant_item(
+            &mut items,
+            "items/gloves.dbr",
+            Slot::Hands,
+            vec![(
+                on_attack.to_string(),
+                1,
+                Some("controllers/cast_@enemyonattack_20%.dbr".to_string()),
+            )],
+        );
+        items.grants.controllers.insert(
+            "controllers/cast_@enemyonattack_20%.dbr".to_string(),
+            (gd_model::procs::ProcTrigger::OnAttack, 20.0),
+        );
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Legs, item_path);
+        build.gear.items.insert(Slot::Hands, item2_path);
+        // Static mode: every auto-cast proc is explicitly unsupported (the
+        // game sheet excludes granted skills) with the reason text.
+        let static_report = ev.grant_reports(&build, false, &HashMap::new());
+        assert_eq!(static_report.len(), 2);
+        assert!(static_report.iter().all(|g| {
+            g.reason
+                .as_deref()
+                .is_some_and(|r| r.contains("static evaluation does not schedule proc triggers"))
+        }));
+        let hit_report = static_report
+            .iter()
+            .find(|g| g.record == when_hit)
+            .expect("the when-hit grant is reported");
+        assert!(hit_report.mechanic.contains("when hit"));
+        // Rotation mode: a when-hit trigger has no cast stream, so it stays
+        // explicitly unsupported even though rotation evaluation runs.
+        let bound = HashMap::from([(on_attack.to_string(), 1234.5)]);
+        let rotation_report = ev.grant_reports(&build, true, &bound);
+        let hit_report = rotation_report
+            .iter()
+            .find(|g| g.record == when_hit)
+            .expect("the when-hit grant is reported");
+        assert!(
+            hit_report
+                .reason
+                .as_deref()
+                .is_some_and(|r| { r.contains("when hit trigger: no modeled stream") })
+        );
+        assert!(hit_report.proc_dps.is_none());
+        // A bound attack-triggered proc reports its evaluated DPS instead.
+        let attack_report = rotation_report
+            .iter()
+            .find(|g| g.record == on_attack)
+            .expect("the on-attack grant is reported");
+        assert!(attack_report.reason.is_none(), "bound procs are evaluated");
+        assert_eq!(attack_report.proc_dps, Some(1234.5));
+    }
+
+    // ---- M23-A1 owner acceptance: fixed/min-only flat pool ----
+    //
+    // A source whose stats carry `offensive{Type}Min` with NO
+    // `offensive{Type}Max` is a FIXED value (min = max). The fold's side
+    // channel tracks it, and the pipeline adds it back into the pooled max
+    // side so the pooled result equals the source-aware ledger exactly
+    // (Sigma source ranges == folded range; the ledger gate stays as strict
+    // as before).
+
+    /// The lightning min/max vocab indices of a fresh vocab (deterministic:
+    /// the two names are the first interned entries).
+    fn flat_refs() -> (u16, u16) {
+        let v = Box::leak(Box::new(StatVocab::new()));
+        let l_min = v.intern("offensiveLightningMin");
+        let l_max = v.intern("offensiveLightningMax");
+        (l_min, l_max)
+    }
+
+    /// One leaked self-contained case: an empty tree, a main skill with no
+    /// own flat, the given gear stats, and the given granted min-only
+    /// toggles. Returns the evaluator, the build, the main skill path, and
+    /// the lightning min/max vocab indices.
+    fn flat_case(
+        gear: Vec<(u16, f32)>,
+        toggles: Vec<Vec<(u16, f32)>>,
+    ) -> (Evaluator<'static>, Build, String, u16, u16) {
+        let main_path = "skills/flat_main.dbr".to_string();
+        let vocab = Box::leak(Box::new(StatVocab::new()));
+        let l_min = vocab.intern("offensiveLightningMin");
+        let l_max = vocab.intern("offensiveLightningMax");
+        let sets = Box::leak(Box::new(HashMap::<String, SetRecord>::new()));
+        let items = Box::leak(Box::new(empty_items()));
+        let mut gear_item = item("items/flat_gear.dbr", Slot::Head, Vec::new());
+        gear_item.stats = gear;
+        items.by_path.insert(gear_item.path.clone(), 0);
+        items.items.push(gear_item);
+        for (i, stats) in toggles.iter().enumerate() {
+            let path = format!("skills/toggle_{i}.dbr");
+            let toggle = skill_with(&path, "Skill_BuffSelfToggled", stats.clone());
+            items.grants.skills.insert(path.clone(), toggle);
+            let item_path = format!("items/toggle_gear_{i}.dbr");
+            let mut it = item(&item_path, Slot::Chest, Vec::new());
+            it.granted_skills = vec![gd_model::items::ItemGrant {
+                skill: path,
+                level: gd_model::items::GrantLevel::Fixed(1),
+                auto_controller: None,
+            }];
+            items
+                .by_path
+                .insert(item_path.clone(), items.items.len() as u32);
+            items.items.push(it);
+        }
+        let trees = Box::leak(Box::new([ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![skill_with(&main_path, "Skill_AttackProjectile", Vec::new())],
+        }]));
+        let ev = evaluator(trees, vocab, sets, items);
+        let mut build = Build::default();
+        build.main_skill = Some(main_path.clone());
+        build
+            .gear
+            .items
+            .insert(Slot::Head, "items/flat_gear.dbr".to_string());
+        for i in 0..toggles.len() {
+            build
+                .gear
+                .items
+                .insert(Slot::Chest, format!("items/toggle_gear_{i}.dbr"));
+        }
+        (ev, build, main_path, l_min, l_max)
+    }
+
+    #[test]
+    fn fixed_min_only_sources_reproduce_the_source_aware_pool() {
+        let cfg = CharConfig::default();
+        let target = TargetProfile::default();
+        let ledger_ok = |ev: &Evaluator<'_>, build: &Build, main: &str| {
+            crate::ledger::build_ledger(ev, build, main, &target, &[], true, &cfg).is_ok()
+        };
+        // Ulzuin's-Presence exactness + mixed adversarial: gear 100-200
+        // plus a fixed 50 toggle -> aggregate 150-250, mean 200.
+        let (l_min, l_max) = flat_refs();
+        let (ev, build, main, _, _) = flat_case(
+            vec![(l_min, 100.0), (l_max, 200.0)],
+            vec![vec![(l_min, 50.0)]],
+        );
+        let avg = ev
+            .evaluate_target(&build, Some(&main), &target, &cfg)
+            .dmg_breakdown[damage::LIGHTNING as usize];
+        assert!((avg - 200.0).abs() < 1e-3, "mixed avg {avg}");
+        assert!(
+            ledger_ok(&ev, &build, &main),
+            "provenance equivalence (mixed): source ranges must equal the folded range"
+        );
+        // Multiple fixed sources: 50 + 20 -> 70-70.
+        let (ev, build, main, _, _) = flat_case(vec![(l_min, 50.0)], vec![vec![(l_min, 20.0)]]);
+        let avg = ev
+            .evaluate_target(&build, Some(&main), &target, &cfg)
+            .dmg_breakdown[damage::LIGHTNING as usize];
+        assert!((avg - 70.0).abs() < 1e-3, "fixed+fixed avg {avg}");
+        assert!(
+            ledger_ok(&ev, &build, &main),
+            "provenance equivalence (fixed+fixed)"
+        );
+        // Ordinary ranged sources unchanged: 50-100 + 20-40 -> 70-140.
+        let (ev, build, main, _, _) = flat_case(
+            vec![(l_min, 50.0), (l_max, 100.0)],
+            vec![vec![(l_min, 20.0), (l_max, 40.0)]],
+        );
+        let avg = ev
+            .evaluate_target(&build, Some(&main), &target, &cfg)
+            .dmg_breakdown[damage::LIGHTNING as usize];
+        assert!((avg - 105.0).abs() < 1e-3, "ranged avg {avg}");
+        assert!(
+            ledger_ok(&ev, &build, &main),
+            "provenance equivalence (ranged)"
+        );
+        // A single fixed source: 102 -> 102-102 (Ulzuin's Presence exact).
+        let (ev, build, main, _, _) = flat_case(vec![(l_min, 102.0)], vec![]);
+        let avg = ev
+            .evaluate_target(&build, Some(&main), &target, &cfg)
+            .dmg_breakdown[damage::LIGHTNING as usize];
+        assert!((avg - 102.0).abs() < 1e-3, "fixed-only avg {avg}");
+        assert!(
+            ledger_ok(&ev, &build, &main),
+            "provenance equivalence (fixed-only)"
+        );
+    }
+
+    #[test]
+    fn fixed_min_only_sources_fold_from_set_bonuses_passives_and_stars() {
+        let mut vocab = StatVocab::new();
+        let l_min = vocab.intern("offensiveLightningMin");
+        let l_max = vocab.intern("offensiveLightningMax");
+        let cfg = CharConfig::default();
+        let target = TargetProfile::default();
+        let main_path = "skills/flat_main.dbr";
+        let ledger_ok = |ev: &Evaluator<'_>, build: &Build| {
+            crate::ledger::build_ledger(ev, build, main_path, &target, &[], true, &cfg).is_ok()
+        };
+        let avg = |ev: &Evaluator<'_>, build: &Build| {
+            ev.evaluate_target(build, Some(main_path), &target, &cfg)
+                .dmg_breakdown[damage::LIGHTNING as usize]
+        };
+        let gear = vec![(l_min, 100.0), (l_max, 200.0)];
+        // Set bonus family: a 1-piece tier with fixed 30 plus ranged gear
+        // 100-200 -> 130-230, mean 180.
+        let sets = HashMap::from([(
+            "set_a".to_string(),
+            SetRecord {
+                path: "set_a".to_string(),
+                name: "Set A".to_string(),
+                members: vec!["items/flat_gear.dbr".to_string()],
+                stats: vec![vec![(l_min, 30.0)]],
+                conversions: Vec::new(),
+                skill_bonuses: vec![Vec::new()],
+                mastery_bonuses: vec![Vec::new()],
+                skill_modifiers: vec![Vec::new()],
+                granted_skills: vec![Vec::new()],
+                dual_wield_melee: vec![false],
+                dual_wield_ranged: vec![false],
+            },
+        )]);
+        let mut items = empty_items();
+        let mut gear_item = item("items/flat_gear.dbr", Slot::Head, Vec::new());
+        gear_item.stats = gear.clone();
+        items.by_path.insert(gear_item.path.clone(), 0);
+        items.items.push(gear_item);
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![skill_with(main_path, "Skill_AttackProjectile", Vec::new())],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        build.main_skill = Some(main_path.to_string());
+        build
+            .gear
+            .items
+            .insert(Slot::Head, "items/flat_gear.dbr".to_string());
+        assert!(
+            (avg(&ev, &build) - 180.0).abs() < 1e-3,
+            "set avg {}",
+            avg(&ev, &build)
+        );
+        assert!(ledger_ok(&ev, &build), "provenance equivalence (set)");
+        // Ordinary passive skill family: a Skill_Passive with fixed 40.
+        let mut items = empty_items();
+        let mut gear_item = item("items/flat_gear.dbr", Slot::Head, Vec::new());
+        gear_item.stats = gear.clone();
+        items.by_path.insert(gear_item.path.clone(), 0);
+        items.items.push(gear_item);
+        let passive_path = "skills/flat_passive.dbr";
+        let passive = skill_with(passive_path, "Skill_Passive", vec![(l_min, 40.0)]);
+        let empty_sets = HashMap::new();
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![
+                    skill_with(main_path, "Skill_AttackProjectile", Vec::new()),
+                    passive,
+                ],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let ev = evaluator(&trees, &vocab, &empty_sets, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        build.main_skill = Some(main_path.to_string());
+        build
+            .gear
+            .items
+            .insert(Slot::Head, "items/flat_gear.dbr".to_string());
+        build.skills.points.insert(passive_path.to_string(), 1);
+        assert!(
+            (avg(&ev, &build) - 190.0).abs() < 1e-3,
+            "passive avg {}",
+            avg(&ev, &build)
+        );
+        assert!(ledger_ok(&ev, &build), "provenance equivalence (passive)");
+        // Devotion family: a star with fixed 60.
+        let mut items = empty_items();
+        let mut gear_item = item("items/flat_gear.dbr", Slot::Head, Vec::new());
+        gear_item.stats = gear;
+        items.by_path.insert(gear_item.path.clone(), 0);
+        items.items.push(gear_item);
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![skill_with(main_path, "Skill_AttackProjectile", Vec::new())],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let mut ev = evaluator(&trees, &vocab, &empty_sets, &items);
+        let star = "devotion/flat_star.dbr";
+        let mut stars = HashMap::new();
+        stars.insert(star.to_string(), vec![(l_min, 60.0)]);
+        ev.star_stats = Box::leak(Box::new(stars));
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        build.main_skill = Some(main_path.to_string());
+        build
+            .gear
+            .items
+            .insert(Slot::Head, "items/flat_gear.dbr".to_string());
+        build.devotions.stars = vec![star.to_string()];
+        assert!(
+            (avg(&ev, &build) - 210.0).abs() < 1e-3,
+            "star avg {}",
+            avg(&ev, &build)
+        );
+        assert!(ledger_ok(&ev, &build), "provenance equivalence (star)");
+        // Component family: a component with fixed 25 (folds through the
+        // same fold_slot_stats path as augments).
+        let mut items = empty_items();
+        let mut gear_item = item("items/flat_gear.dbr", Slot::Head, Vec::new());
+        gear_item.stats = vec![(l_min, 100.0), (l_max, 200.0)];
+        items.by_path.insert(gear_item.path.clone(), 0);
+        items.items.push(gear_item);
+        let mut comp = item("items/flat_comp.dbr", Slot::Head, Vec::new());
+        comp.stats = vec![(l_min, 25.0)];
+        items.components = vec![comp];
+        items
+            .component_by_path
+            .insert("items/flat_comp.dbr".to_string(), 0);
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![skill_with(main_path, "Skill_AttackProjectile", Vec::new())],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let ev = evaluator(&trees, &vocab, &empty_sets, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        build.main_skill = Some(main_path.to_string());
+        build
+            .gear
+            .items
+            .insert(Slot::Head, "items/flat_gear.dbr".to_string());
+        build
+            .gear
+            .component
+            .insert(Slot::Head, "items/flat_comp.dbr".to_string());
+        assert!(
+            (avg(&ev, &build) - 175.0).abs() < 1e-3,
+            "component avg {}",
+            avg(&ev, &build)
+        );
+        assert!(ledger_ok(&ev, &build), "provenance equivalence (component)");
     }
 }

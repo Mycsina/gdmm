@@ -974,6 +974,7 @@ mod tests {
             pierce_ratio: 0.0,
             augment_slots: Vec::new(),
             links: Vec::new(),
+            granted_skills: Vec::new(),
             base_attack_speed: 0.0,
             attack_speed_tag: None,
             jitter,

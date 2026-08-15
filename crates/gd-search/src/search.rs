@@ -1028,8 +1028,8 @@ impl<'a> SearchEngine<'a> {
             let cfg = self.char_config(build);
             let mut base = vec![0.0; self.ev.vocab.len()];
             charsheet::fold_character(&mut base, self.ev.vocab, &cfg);
-            self.ev.fold_skills(&mut base, build);
-            self.ev.fold_devotions(&mut base, build);
+            self.ev.fold_skills(&mut base, &mut [], &build);
+            self.ev.fold_devotions(&mut base, &mut [], &build);
             base
         };
         if !item_requirements_met(item, &base, self.ev.vocab, self.cfg.level) {
@@ -3958,8 +3958,8 @@ impl<'a> SearchEngine<'a> {
         // skipped above and fold in below like kept candidates).
         let mut base0 = vec![0.0; self.ev.vocab.len()];
         charsheet::fold_character(&mut base0, self.ev.vocab, &cfg);
-        let skill_fold = self.ev.fold_skills_scoped(&mut base0, build);
-        self.ev.fold_devotions(&mut base0, build);
+        let skill_fold = self.ev.fold_skills_scoped(&mut base0, &mut [], &build);
+        self.ev.fold_devotions(&mut base0, &mut [], &build);
 
         // item path -> the set(s) it belongs to, in deterministic order, so a
         // beam state can update its set piece counts when a slot is filled.
@@ -4085,6 +4085,7 @@ impl<'a> SearchEngine<'a> {
                         fold_set_tiers(&mut scratch, counts, ev.sets);
                         let results = ev.score_targets_with_sets(
                             &scratch,
+                            &[],
                             b,
                             &targets,
                             ext,
@@ -4120,7 +4121,14 @@ impl<'a> SearchEngine<'a> {
                         // loop performs no per-item allocations; kept
                         // candidates clone the scratch when pushed.
                         base_work.copy_from_slice(base);
-                        ev.fold_slot_stats(&mut base_work, &item.stats, *slot, item.jitter, None);
+                        ev.fold_slot_stats(
+                            &mut base_work,
+                            &mut [],
+                            &item.stats,
+                            *slot,
+                            item.jitter,
+                            None,
+                        );
                         // Update the equipped piece counts for the set(s) this
                         // item belongs to (`item_sets` is built from the db's
                         // set records, so every listed set path is valid).
@@ -4171,6 +4179,7 @@ impl<'a> SearchEngine<'a> {
                         eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let results = ev.score_targets_with_sets(
                             &scratch,
+                            &[],
                             &cand,
                             &targets,
                             ext,
@@ -4209,7 +4218,14 @@ impl<'a> SearchEngine<'a> {
                             let mut cand = b.clone();
                             cand.gear.items.insert(*slot, item.path.clone());
                             let mut base_c = base.clone();
-                            ev.fold_slot_stats(&mut base_c, &item.stats, *slot, item.jitter, None);
+                            ev.fold_slot_stats(
+                                &mut base_c,
+                                &mut [],
+                                &item.stats,
+                                *slot,
+                                item.jitter,
+                                None,
+                            );
                             (cand, base_c, counts_c, folded_c, ext.clone())
                         })
                         .collect();
@@ -4253,6 +4269,7 @@ impl<'a> SearchEngine<'a> {
                     fold_set_tiers(&mut score_base, &st.2, self.ev.sets);
                     let results = self.ev.score_targets_with_sets(
                         &score_base,
+                        &[],
                         &st.0,
                         &targets,
                         &st.4,
@@ -5243,8 +5260,8 @@ impl<'a> SearchEngine<'a> {
         let cfg = self.char_config(build);
         let mut base = vec![0.0; self.ev.vocab.len()];
         charsheet::fold_character(&mut base, self.ev.vocab, &cfg);
-        self.ev.fold_skills(&mut base, build);
-        self.ev.fold_devotions(&mut base, build);
+        self.ev.fold_skills(&mut base, &mut [], &build);
+        self.ev.fold_devotions(&mut base, &mut [], &build);
         build.gear.items.values().all(|path| {
             self.ev
                 .items
@@ -5764,6 +5781,7 @@ mod tests {
             augment_by_path: HashMap::new(),
             component_by_path: HashMap::new(),
             affix_by_path: HashMap::new(),
+            grants: gd_model::procs::GrantDb::default(),
         }
     }
 
@@ -5786,6 +5804,7 @@ mod tests {
             pierce_ratio: 0.0,
             augment_slots: vec![],
             links: vec![],
+            granted_skills: Vec::new(),
             base_attack_speed: 0.0,
             attack_speed_tag: None,
             jitter: 0.0,
@@ -5924,6 +5943,7 @@ mod tests {
             augment_by_path: HashMap::new(),
             component_by_path: HashMap::new(),
             affix_by_path: HashMap::new(),
+            grants: gd_model::procs::GrantDb::default(),
         };
         for (i, it) in db.items.iter_mut().enumerate() {
             it.id = i as u32;
@@ -5955,6 +5975,7 @@ mod tests {
             charges: 0.0,
             sheet_per_hit: 0.0,
             rate: 1.0,
+            sheet_rate: 1.0,
             dmg_breakdown: [0.0; N_TYPES],
             dot_breakdown: [0.0; N_TYPES],
             dot_dps: 0.0,
@@ -5975,6 +5996,7 @@ mod tests {
             active_skills: 0,
             metrics: gd_model::skills::ButtonMetrics::default(),
             clear: Default::default(),
+            grants: Vec::new(),
             rotation: None,
             leech: Default::default(),
         }
@@ -7158,6 +7180,7 @@ mod tests {
             charges: 0.0,
             sheet_per_hit: 0.0,
             rate: 0.0,
+            sheet_rate: 0.0,
             dmg_breakdown: [0.0; N_TYPES],
             dot_breakdown: [0.0; N_TYPES],
             dot_dps: 0.0,
@@ -7180,6 +7203,7 @@ mod tests {
             clear: Default::default(),
             rotation: None,
             leech: Default::default(),
+            grants: Vec::new(),
         }
     }
 
@@ -7347,7 +7371,7 @@ mod tests {
                 .iter()
                 .any(|result| result.leech.health_per_second > 0.0)
         );
-        let (base, _) = gd_evaluator::build::fold_build_base(&engine.ev, &tanky, &char_cfg);
+        let (base, _, _) = gd_evaluator::build::fold_build_base(&engine.ev, &tanky, &char_cfg);
         let fast = crate::allocator::survival_scores_from_results(
             survival_cfg,
             results,
@@ -9381,6 +9405,196 @@ mod tests {
         assert!(
             !build.gear.items.contains_key(&Slot::Chest),
             "an unresolvable slot is left unequipped"
+        );
+    }
+
+    /// M23-A1 live-data acceptance: import the owner's real spec (gear,
+    /// skills, attributes, roll seeds from the 2026-08-13 save) and verify
+    /// that every granted skill is either evaluated through the shared
+    /// machinery or explicitly reported unsupported — no headline-relevant
+    /// item skill is silently zero.
+    #[test]
+    fn owner_build_granted_skills_are_reported_not_silently_zero_live_data() {
+        if std::env::var("GDMM_REAL_TEST").is_err() {
+            return;
+        }
+        let home = std::env::var_os("HOME").expect("HOME set");
+        let game_dir = std::path::PathBuf::from(home).join(
+            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+        );
+        if !game_dir.join("database/database.arz").is_file() {
+            eprintln!("SKIP: Grim Dawn not found under CrossOver");
+            return;
+        }
+        let store = gd_model::store::load_model_store(&game_dir).unwrap();
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        let trees = gd_model::skills::class_trees(&store, &mut vocab);
+        let items = gd_model::items::build_item_db(&store, &mut vocab);
+        let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
+        let spec_path = {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .and_then(|p| p.parent())
+                .expect("workspace root");
+            root.join("evidence/m22/optimize-mode-owner-spec.json")
+        };
+        let spec: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&spec_path).expect("owner spec exists"))
+                .expect("owner spec parses");
+        let mut build = gd_model::build_spec::Build {
+            level: 100,
+            classes: [2, 5],
+            main_skill: Some("records/skills/playerclass02/grenado1.dbr".to_string()),
+            ..Default::default()
+        };
+        for (slot, slot_name) in [
+            (gd_model::items::Slot::Amulet, "Amulet"),
+            (gd_model::items::Slot::Chest, "Chest"),
+            (gd_model::items::Slot::Feet, "Feet"),
+            (gd_model::items::Slot::Hands, "Hands"),
+            (gd_model::items::Slot::Head, "Head"),
+            (gd_model::items::Slot::Legs, "Legs"),
+            (gd_model::items::Slot::MainHand, "Main Hand"),
+            (gd_model::items::Slot::Medal, "Medal"),
+            (gd_model::items::Slot::OffHand, "Off Hand"),
+            (gd_model::items::Slot::Relic, "Relic"),
+            (gd_model::items::Slot::Ring1, "Ring 1"),
+            (gd_model::items::Slot::Ring2, "Ring 2"),
+            (gd_model::items::Slot::Shoulders, "Shoulders"),
+            (gd_model::items::Slot::Waist, "Waist"),
+        ] {
+            let Some(entry) = spec["gear"][slot_name].as_object() else {
+                continue;
+            };
+            if let Some(item) = entry.get("item").and_then(|v| v.as_str()) {
+                build.gear.items.insert(slot, item.to_string());
+            }
+            if let Some(prefix) = entry.get("prefix").and_then(|v| v.as_str()) {
+                build.gear.prefix.insert(slot, prefix.to_string());
+            }
+            if let Some(suffix) = entry.get("suffix").and_then(|v| v.as_str()) {
+                build.gear.suffix.insert(slot, suffix.to_string());
+            }
+            if let Some(augment) = entry.get("augment").and_then(|v| v.as_str()) {
+                build.gear.augment.insert(slot, augment.to_string());
+            }
+            if let Some(component) = entry.get("component").and_then(|v| v.as_str()) {
+                build.gear.component.insert(slot, component.to_string());
+            }
+        }
+        let mut ev = Evaluator {
+            trees: &trees,
+            items: &items,
+            vocab: &vocab,
+            constellations: &devotions.constellations,
+            star_stats: &devotions.star_stats,
+            affinity: &devotions.affinity,
+            devotion_names: &devotions.names,
+            procs: &devotions.procs,
+            sets: &items.sets,
+            skill_index: Default::default(),
+            item_sets: Default::default(),
+            refs: Default::default(),
+            sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+            roll_mode: gd_model::rolls::RollMode::Imported,
+            imported_slot_rolls: Default::default(),
+            data_fingerprint: 0,
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
+        };
+        ev.build_index();
+        let grants = ev.resolved_grants(&build);
+        eprintln!("owner build granted skills: {}", grants.len());
+        let headline = [
+            "records/skills/itemskills/legendary/item_barrelsmithcrossfire.dbr",
+            "records/skills/itemskills/legendary/item_lightningchain_01.dbr",
+            "records/skills/itemskills/item_lightningsphere.dbr",
+        ];
+        for h in headline {
+            assert!(
+                grants.iter().any(|g| g.skill == h),
+                "headline grant {h} resolved from the owner's gear"
+            );
+        }
+        let static_reports = ev.grant_reports(&build, false, &std::collections::HashMap::new());
+        assert_eq!(static_reports.len(), grants.len());
+        // Acceptance: every report names record, mechanic, and expected
+        // relevance, and is either evaluated or explicitly unsupported.
+        for report in &static_reports {
+            assert!(!report.record.is_empty());
+            assert!(!report.mechanic.is_empty());
+            assert!(!report.relevance.is_empty());
+            match report.reason.as_deref() {
+                Some(reason) => {
+                    assert!(!reason.is_empty(), "{}: reason text present", report.record);
+                }
+                None => {
+                    // Evaluated classes: toggles, passives, pressables,
+                    // duration buffs, and low-health buffs (inactive at full
+                    // health — native-equivalent).
+                    assert!(
+                        report.proc_dps.is_some()
+                            || report.mechanic.contains("toggled buff")
+                            || report.mechanic.contains("permanent passive")
+                            || report.mechanic.contains("pressable")
+                            || report.mechanic.contains("duration buff")
+                            || report.mechanic.contains("low-health"),
+                        "{} evaluated without a stream: {report:?}",
+                        report.record
+                    );
+                }
+            }
+        }
+        // Rotation-mode acceptance: every attack/crit-triggered proc is
+        // evaluated (the rotation binds them); every remaining unsupported
+        // grant keeps an explicit reason.
+        let reports = ev.grant_reports(
+            &build,
+            true,
+            &std::collections::HashMap::from([
+                (
+                    "records/skills/itemskills/relics/relic_pyroclasm.dbr".to_string(),
+                    1234.5,
+                ),
+                (
+                    "records/skills/itemskills/item_lightningsphere.dbr".to_string(),
+                    6143.1,
+                ),
+            ]),
+        );
+        let crossfire = reports
+            .iter()
+            .find(|g| g.record.contains("item_barrelsmithcrossfire"))
+            .expect("crossfire is reported");
+        assert!(
+            crossfire
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("default weapon attacks")),
+            "a WPS under a non-WPS main is explicitly unsupported"
+        );
+        let chain = reports
+            .iter()
+            .find(|g| g.record.contains("item_lightningchain_01"))
+            .expect("stormcage chain lightning is reported");
+        assert!(
+            chain
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("when hit trigger")),
+            "the when-hit proc is explicitly unsupported in rotation mode"
+        );
+        let sphere = reports
+            .iter()
+            .find(|g| g.record.contains("item_lightningsphere"))
+            .expect("the lightning sphere proc is reported");
+        assert!(
+            sphere.reason.is_none() && sphere.proc_dps.is_some(),
+            "an on-attack proc bound by the rotation reports its DPS"
+        );
+        eprintln!(
+            "owner build grant acceptance PASSED ({} grants)",
+            reports.len()
         );
     }
 }

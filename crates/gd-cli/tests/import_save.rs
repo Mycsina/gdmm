@@ -371,3 +371,93 @@ fn imported_build_reproduces_the_2026_08_13_capture_sheet_live_data() {
     );
     assert_eq!(stats["armor"], 1779.0, "armor matches the capture exactly");
 }
+
+/// M23-A2: the acceptance fixture now carries the real character's roll
+/// seeds (attached from `fixtures/import/sorcerer_v11_fixture.gdc`, the same
+/// character, gear 1:1). With `--roll-mode imported` the build must
+/// reproduce the captured sheet within the display unit, the per-slot
+/// Augmented values the OCR captured (belt fire 85 / lightning 59, medal
+/// lightning 168, legs lightning 120), the game's crit damage display
+/// (+7%), and the documented SHEET-MODE diagnostic line (153,043 vs the
+/// 160,642 anchor, residual attributed in
+/// evidence/m23/a2-dps-fidelity.md — never fitted).
+#[test]
+fn acceptance_fixture_with_imported_rolls_reproduces_the_captured_sheet_live_data() {
+    let Some(_game) = game_dir() else {
+        eprintln!("SKIP: Grim Dawn not found under CrossOver");
+        return;
+    };
+    let stdout = run(&[
+        "build",
+        fixture("acceptance/sorcerer_ZP4m7YGZ.json")
+            .to_str()
+            .unwrap(),
+        "--roll-mode",
+        "imported",
+    ]);
+    assert!(
+        stdout.contains("crit_damage +7%"),
+        "the sheet must display the game's +7% crit damage (Ultos star 5 + elemental infusion 2): {stdout}"
+    );
+    assert!(
+        stdout.contains("SHEET-MODE dps 153043"),
+        "the sheet line must sit at the documented 153,043 (game anchor 160,642): {stdout}"
+    );
+    // The sheet stats inside the capture tolerance (the existing capture
+    // test tolerates +-1; energy and armor are exact).
+    for (line, needle) in [
+        ("physique 905", "physique"),
+        ("life 12120", "life"),
+        ("OA 2910", "OA"),
+        ("DA 2456", "DA"),
+        ("armor 1779", "armor"),
+        ("cast_speed 178.0%", "cast speed"),
+        ("run_speed 145.0%", "run speed"),
+    ] {
+        assert!(
+            stdout.contains(line),
+            "sheet line {needle}: expected {line:?} in output"
+        );
+    }
+    // The per-slot Augmented values the 2026-08-13 OCR captured, folded from
+    // the reconstructed seeds (fail-closed: without the rolls these fold at
+    // nominal 56/118/75 and the assertions fail).
+    let dbg = Command::new(bin())
+        .env("GDMM_DEBUG", "1")
+        .args([
+            "build",
+            fixture("acceptance/sorcerer_ZP4m7YGZ.json")
+                .to_str()
+                .unwrap(),
+            "--roll-mode",
+            "imported",
+        ])
+        .output()
+        .expect("gd-cli runs with GDMM_DEBUG");
+    assert!(
+        dbg.status.success(),
+        "debug build failed: {}",
+        String::from_utf8_lossy(&dbg.stderr)
+    );
+    let out = String::from_utf8_lossy(&dbg.stdout);
+    for (slot, line) in [
+        ("Waist", "DEBUG pct slot Waist offensiveFireModifier += 85"),
+        (
+            "Waist",
+            "DEBUG pct slot Waist offensiveLightningModifier += 59",
+        ),
+        (
+            "Medal",
+            "DEBUG pct slot Medal offensiveLightningModifier += 168",
+        ),
+        (
+            "Legs",
+            "DEBUG pct slot Legs offensiveLightningModifier += 120",
+        ),
+    ] {
+        assert!(
+            out.contains(line),
+            "slot {slot}: expected {line:?} in the debug fold output"
+        );
+    }
+}

@@ -5,8 +5,8 @@
 //! report is the shared contract between the scheduler (producer), the
 //! evaluator (carrier), and the CLI (consumer).
 
-use crate::devotions::ProcTrigger;
 use crate::leech::LeechReport;
+use crate::procs::ProcTrigger;
 
 /// One action in the simulated rotation's action log.
 #[derive(Debug, Clone, PartialEq)]
@@ -68,8 +68,9 @@ pub struct SkillDpsTerm {
 /// One proc's binding decision and its stream-derived expected value.
 #[derive(Debug, Clone)]
 pub struct ProcBinding {
-    /// The allocated proc star (`*_skill.dbr`).
-    pub star: String,
+    /// The allocated proc skill (a devotion `*_skill.dbr` star or an
+    /// item-granted auto-cast skill).
+    pub skill: String,
     pub trigger: ProcTrigger,
     /// Activation chance per trigger (percent).
     pub chance: f64,
@@ -210,7 +211,7 @@ pub fn print_report(rot: &RotationReport) {
                 .unwrap_or("(unbound: defensive/incoming trigger)");
             println!(
                 "  {:<44} {:>9?} p {:.0}% icd {:.1}s dur {:.1}s -> {}  lambda {:.3}/s  trig {:.4}/s  uptime {:.3} ({})  dps {:.2}  leech {:.2}/s",
-                b.star,
+                b.skill,
                 b.trigger,
                 b.chance,
                 b.icd,

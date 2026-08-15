@@ -6505,6 +6505,7 @@ fn run_ledger_experiments(
         augment_by_path: items.augment_by_path.clone(),
         component_by_path: items.component_by_path.clone(),
         affix_by_path: items.affix_by_path.clone(),
+        grants: gd_model::procs::GrantDb::default(),
     };
     let mut add = |name: &str, mut it: Item| -> String {
         it.path = name.to_string();
@@ -6534,6 +6535,7 @@ fn run_ledger_experiments(
             pierce_ratio: 0.0,
             augment_slots: Vec::new(),
             links: Vec::new(),
+            granted_skills: Vec::new(),
             base_attack_speed: 0.0,
             attack_speed_tag: None,
             jitter: 0.0,
@@ -10402,6 +10404,7 @@ mod tests {
                 pierce_ratio: 0.0,
                 augment_slots: Vec::new(),
                 links: Vec::new(),
+                granted_skills: Vec::new(),
                 base_attack_speed: 0.0,
                 attack_speed_tag: None,
                 jitter: 0.0,

@@ -87,7 +87,7 @@ pub struct SyntheticModel {
     pub devotion_names: HashMap<String, String>,
     /// Proc metadata (empty in the synthetic instances; the real-data
     /// full-scale instance parses it from the game data).
-    pub procs: HashMap<String, gd_model::devotions::StarProc>,
+    pub procs: HashMap<String, gd_model::procs::ProcSkill>,
 }
 
 /// One benchmark instance: the full definition of the space the search and
@@ -796,6 +796,7 @@ pub(crate) fn empty_items() -> ItemDb {
         augment_by_path: HashMap::new(),
         component_by_path: HashMap::new(),
         affix_by_path: HashMap::new(),
+        grants: gd_model::procs::GrantDb::default(),
     }
 }
 
@@ -825,6 +826,7 @@ pub(crate) fn gear_item(
         pierce_ratio: 0.0,
         augment_slots: vec![],
         links: vec![],
+        granted_skills: vec![],
         base_attack_speed: 0.0,
         attack_speed_tag: None,
         jitter: 0.0,
@@ -2989,10 +2991,10 @@ fn evaluate_candidate(
     let cfg = CharConfig::from_allocations(inst.level, attrs, build.mastery);
     let mut base = vec![0.0; ev.vocab.len()];
     charsheet::fold_character(&mut base, ev.vocab, &cfg);
-    ev.fold_gear(&mut base, build);
-    ev.fold_sets(&mut base, build);
-    ev.fold_skills_scoped(&mut base, build);
-    ev.fold_devotions(&mut base, build);
+    ev.fold_gear(&mut base, &mut [], &build);
+    ev.fold_sets(&mut base, &mut [], &build);
+    ev.fold_skills_scoped(&mut base, &mut [], &build);
+    ev.fold_devotions(&mut base, &mut [], &build);
     if !gear_requirements_met(ev, build, &base, inst.level) {
         return None;
     }

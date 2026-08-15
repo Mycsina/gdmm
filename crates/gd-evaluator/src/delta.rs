@@ -63,6 +63,12 @@ pub struct BuildDelta<'a> {
     gear_part: Vec<f32>,
     devo_part: Vec<f32>,
     skill_part: Vec<f32>,
+    /// The parallel fixed/min-only flat pool of each slice (see
+    /// `Evaluator::accumulate_min_only`).
+    char_pool: Vec<f32>,
+    gear_pool: Vec<f32>,
+    devo_pool: Vec<f32>,
+    skill_pool: Vec<f32>,
     combat: Vec<SparseStat>,
     skill_points: u32,
     devotion_points: u32,
@@ -74,6 +80,7 @@ pub struct BuildDelta<'a> {
     ticks: DeltaTicks,
     dirty: DirtyFlags,
     full_base: Vec<f32>,
+    full_pool: Vec<f32>,
 }
 
 impl<'a> BuildDelta<'a> {
@@ -84,12 +91,15 @@ impl<'a> BuildDelta<'a> {
         let mut char_part = vec![0.0; len];
         charsheet::fold_character(&mut char_part, ev.vocab, &cfg);
         let mut gear_part = vec![0.0; len];
-        ev.fold_gear(&mut gear_part, &build);
-        ev.fold_sets(&mut gear_part, &build);
+        let mut gear_pool = vec![0.0; len];
+        ev.fold_gear(&mut gear_part, &mut gear_pool, &build);
+        ev.fold_sets(&mut gear_part, &mut gear_pool, &build);
         let mut devo_part = vec![0.0; len];
-        ev.fold_devotions(&mut devo_part, &build);
+        let mut devo_pool = vec![0.0; len];
+        ev.fold_devotions(&mut devo_part, &mut devo_pool, &build);
         let mut skill_part = vec![0.0; len];
-        let skill_fold = ev.fold_skills_scoped(&mut skill_part, &build);
+        let mut skill_pool = vec![0.0; len];
+        let skill_fold = ev.fold_skills_scoped(&mut skill_part, &mut skill_pool, &build);
         let devotion_points = if build.devotions.stars.is_empty() {
             build
                 .devotions
@@ -110,6 +120,10 @@ impl<'a> BuildDelta<'a> {
             gear_part,
             devo_part,
             skill_part,
+            char_pool: vec![0.0; len],
+            gear_pool,
+            devo_pool,
+            skill_pool,
             combat: skill_fold.combat_stats,
             skill_points: skill_fold.points_spent,
             devotion_points,
@@ -122,6 +136,7 @@ impl<'a> BuildDelta<'a> {
             },
             dirty: DirtyFlags::default(),
             full_base: vec![0.0; len],
+            full_pool: vec![0.0; len],
         };
         this.recombine();
         this
@@ -161,14 +176,18 @@ impl<'a> BuildDelta<'a> {
     pub fn fold(&mut self) -> &[f32] {
         if self.dirty.attributes {
             self.char_part.fill(0.0);
+            self.char_pool.fill(0.0);
             charsheet::fold_character(&mut self.char_part, self.ev.vocab, &self.cfg);
             self.ticks.attributes += 1;
             self.dirty.attributes = false;
         }
         if self.dirty.gear {
             self.gear_part.fill(0.0);
-            self.ev.fold_gear(&mut self.gear_part, &self.build);
-            self.ev.fold_sets(&mut self.gear_part, &self.build);
+            self.gear_pool.fill(0.0);
+            self.ev
+                .fold_gear(&mut self.gear_part, &mut self.gear_pool, &self.build);
+            self.ev
+                .fold_sets(&mut self.gear_part, &mut self.gear_pool, &self.build);
             let new_bonus = Self::gear_skill_bonus_map(self.ev, &self.build);
             if new_bonus != self.skill_bonus {
                 self.skill_bonus = new_bonus;
@@ -179,15 +198,19 @@ impl<'a> BuildDelta<'a> {
         }
         if self.dirty.devotions {
             self.devo_part.fill(0.0);
-            self.devotion_points = self.ev.fold_devotions(&mut self.devo_part, &self.build);
+            self.devo_pool.fill(0.0);
+            self.devotion_points =
+                self.ev
+                    .fold_devotions(&mut self.devo_part, &mut self.devo_pool, &self.build);
             self.ticks.devotions += 1;
             self.dirty.devotions = false;
         }
         if self.dirty.skills {
             self.skill_part.fill(0.0);
-            let fold = self
-                .ev
-                .fold_skills_scoped(&mut self.skill_part, &self.build);
+            self.skill_pool.fill(0.0);
+            let fold =
+                self.ev
+                    .fold_skills_scoped(&mut self.skill_part, &mut self.skill_pool, &self.build);
             self.combat = fold.combat_stats;
             self.skill_points = fold.points_spent;
             self.ticks.skills += 1;
@@ -220,18 +243,29 @@ impl<'a> BuildDelta<'a> {
         self.devotion_points
     }
 
+    /// The combined fixed/min-only flat pool (valid after `fold`).
+    pub fn min_only(&mut self) -> &[f32] {
+        self.fold();
+        &self.full_pool
+    }
+
     /// Combine the four fragments in the full path's fold order.
     fn recombine(&mut self) {
         self.full_base.clear();
         self.full_base.extend_from_slice(&self.char_part);
+        self.full_pool.clear();
+        self.full_pool.extend_from_slice(&self.char_pool);
         for i in 0..self.full_base.len() {
             self.full_base[i] += self.gear_part[i];
+            self.full_pool[i] += self.gear_pool[i];
         }
         for i in 0..self.full_base.len() {
             self.full_base[i] += self.skill_part[i];
+            self.full_pool[i] += self.skill_pool[i];
         }
         for i in 0..self.full_base.len() {
             self.full_base[i] += self.devo_part[i];
+            self.full_pool[i] += self.devo_pool[i];
         }
     }
 
@@ -355,8 +389,10 @@ impl<'a> BuildDelta<'a> {
         targets: &[TargetProfile],
     ) -> Vec<BuildResult> {
         // Copy the base out so the immutable evaluator/build reads below do
-        // not fight the mutable fold borrow.
+        // not fight the mutable fold borrow. The fixed/min-only flat pool
+        // rides alongside the base.
         let base = self.fold().to_vec();
+        let min_only = self.min_only().to_vec();
         let mut sheet = charsheet::compute_sheet_refs(&base, &self.ev.sheet_refs);
         let resists_ok = charsheet::CONSTRAINT_RESISTS
             .iter()
@@ -393,6 +429,7 @@ impl<'a> BuildDelta<'a> {
                     };
                     let result = self.ev.main_skill_dps(
                         &base,
+                        &min_only,
                         &sheet,
                         &self.build,
                         skill,
@@ -437,20 +474,26 @@ impl<'a> BuildDelta<'a> {
                 }
                 self.ev
                     .add_static_proc_leech_exclusions(&self.build, &mut leech);
-                self.ev
-                    .add_unmodeled_item_skill_leech_exclusions(&self.build, &mut leech);
+                self.ev.add_unmodeled_item_skill_leech_exclusions(
+                    &self.build,
+                    &mut leech,
+                    false,
+                    &std::collections::HashSet::new(),
+                );
                 // Mirror the static path's metrics block (M-A): the main
                 // button pair carries this target's rate.
                 let metrics = gd_model::skills::count_button_metrics(
                     &self.build,
                     self.ev.trees,
                     skill.map(|s| (s, rate.unwrap_or(1.5))),
-                );
+                )
+                .merged_with(&self.ev.grant_button_metrics(&self.build));
                 BuildResult {
                     sheet: sheet.clone(),
                     dps,
                     sheet_dps,
                     rate: rate.unwrap_or(1.5),
+                    sheet_rate: rate.unwrap_or(1.5),
                     charges,
                     sheet_per_hit,
                     dmg_breakdown,
@@ -475,6 +518,11 @@ impl<'a> BuildDelta<'a> {
                     clear: main_skill_clear,
                     rotation: None,
                     leech,
+                    grants: self.ev.grant_reports(
+                        &self.build,
+                        false,
+                        &std::collections::HashMap::new(),
+                    ),
                 }
             })
             .collect()
@@ -668,6 +716,7 @@ mod tests {
             pierce_ratio: 0.0,
             augment_slots: Vec::new(),
             links: Vec::new(),
+            granted_skills: Vec::new(),
             base_attack_speed: 0.0,
             attack_speed_tag: None,
             jitter: 0.0,
@@ -765,6 +814,7 @@ mod tests {
             augment_by_path: HashMap::new(),
             component_by_path: HashMap::new(),
             affix_by_path: HashMap::new(),
+            grants: gd_model::procs::GrantDb::default(),
         };
         for (i, p) in ["items/boots-a.dbr", "items/boots-b.dbr"]
             .iter()
@@ -848,7 +898,7 @@ mod tests {
         let ev = evaluator(&trees, &vocab, &items);
         let mut delta = BuildDelta::new(&ev, build.clone(), cfg.clone());
         let incremental = delta.base().to_vec();
-        let (full, _) = crate::build::fold_build_base(&ev, &build, &cfg);
+        let (full, _, _) = crate::build::fold_build_base(&ev, &build, &cfg);
         for i in 0..full.len() {
             let a = full[i];
             let b = incremental[i];
@@ -863,7 +913,7 @@ mod tests {
         delta.set_gear_item(Slot::Feet, Some("items/boots-b.dbr".to_string()));
         let mutated = delta.build().clone();
         let incremental = delta.base().to_vec();
-        let (full, _) = crate::build::fold_build_base(&ev, &mutated, &cfg.clone());
+        let (full, _, _) = crate::build::fold_build_base(&ev, &mutated, &cfg.clone());
         for i in 0..full.len() {
             let a = full[i];
             let b = incremental[i];
@@ -1324,5 +1374,114 @@ mod tests {
         let ticks = delta.ticks();
         assert!(ticks.attributes >= 1 && ticks.gear >= 1, "{ticks:?}");
         assert!(ticks.devotions >= 1 && ticks.skills >= 1, "{ticks:?}");
+    }
+
+    /// M23-A1: a mutation that adds/removes a fixed/min-only flat source
+    /// must leave the incremental fold equal to a complete fresh fold on
+    /// BOTH the base and the parallel min-only pool.
+    #[test]
+    fn incremental_fold_matches_fresh_fold_on_min_only_mutations() {
+        let mut vocab = StatVocab::new();
+        let l_min = vocab.intern("offensiveLightningMin");
+        let l_max = vocab.intern("offensiveLightningMax");
+        let mut items = ItemDb {
+            items: Vec::new(),
+            by_path: HashMap::new(),
+            augments: Vec::new(),
+            components: Vec::new(),
+            prefixes: Vec::new(),
+            suffixes: Vec::new(),
+            relic_bonuses: Vec::new(),
+            relic_bonus_tables: HashMap::new(),
+            by_slot: std::array::from_fn(|_| Vec::new()),
+            ascended_tables: HashMap::new(),
+            sets: HashMap::new(),
+            augment_by_path: HashMap::new(),
+            component_by_path: HashMap::new(),
+            affix_by_path: HashMap::new(),
+            grants: gd_model::procs::GrantDb::default(),
+        };
+        let mut gear = item("items/flat_gear.dbr", Slot::Head);
+        gear.stats = vec![(l_min, 100.0), (l_max, 200.0)];
+        items.by_path.insert(gear.path.clone(), 0);
+        items.items.push(gear);
+        let mut comp = item("items/flat_comp.dbr", Slot::Head);
+        comp.stats = vec![(l_min, 50.0)];
+        items.components = vec![comp];
+        items
+            .component_by_path
+            .insert("items/flat_comp.dbr".to_string(), 0);
+        let mut mastery = empty_skill();
+        mastery.path = "records/skills/playerclass02/_classtraining_class02.dbr".to_string();
+        let main_path = "skills/main.dbr";
+        let mut main = empty_skill();
+        main.path = main_path.to_string();
+        main.type_name = "Skill_AttackProjectile".to_string();
+        main.max_level = 1;
+        main.ultimate = 1;
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "T0".to_string(),
+                mastery,
+                skills: vec![main],
+            },
+            ClassTree {
+                id: 1,
+                name: "T1".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let ev = evaluator(&trees, &vocab, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            main_skill: Some(main_path.to_string()),
+            ..Build::default()
+        };
+        build
+            .gear
+            .items
+            .insert(Slot::Head, "items/flat_gear.dbr".to_string());
+        let cfg = CharConfig::default();
+        let mut delta = BuildDelta::new(&ev, build.clone(), cfg.clone());
+        let check = |delta: &mut BuildDelta, build: &Build| {
+            let incremental_base = delta.base().to_vec();
+            let incremental_pool = delta.min_only().to_vec();
+            let (full_base, full_pool, _) = crate::build::fold_build_base(&ev, build, &cfg);
+            for i in 0..full_base.len() {
+                let tol = 1e-3 * full_base[i].abs().max(1.0) + 1e-4;
+                assert!(
+                    (full_base[i] - incremental_base[i]).abs() <= tol,
+                    "base index {i}: full {} vs incremental {}",
+                    full_base[i],
+                    incremental_base[i]
+                );
+                assert!(
+                    (full_pool[i] - incremental_pool[i]).abs() <= tol,
+                    "pool index {i}: full {} vs incremental {}",
+                    full_pool[i],
+                    incremental_pool[i]
+                );
+            }
+        };
+        // Before the mutation: ranged gear only (100-200), no min-only.
+        check(&mut delta, &build);
+        assert_eq!(delta.min_only()[l_min as usize], 0.0);
+        // Add the min-only component (fixed 50): both slices change.
+        delta.set_gear_component(Slot::Head, Some("items/flat_comp.dbr".to_string()));
+        let with_comp = delta.build().clone();
+        check(&mut delta, &with_comp);
+        assert_eq!(delta.min_only()[l_min as usize], 50.0);
+        // Remove it again: the pool returns to zero and the base matches.
+        delta.set_gear_component(Slot::Head, None);
+        let without_comp = delta.build().clone();
+        check(&mut delta, &without_comp);
+        assert_eq!(delta.min_only()[l_min as usize], 0.0);
+        // The incremental evaluation agrees with the full evaluation.
+        let targets = [TargetProfile::default()];
+        let inc = delta.evaluate_targets(Some(main_path), &targets);
+        let full = ev.evaluate_targets(&build, Some(main_path), &targets, &cfg);
+        assert!((inc[0].dps - full[0].dps).abs() < 1e-2);
     }
 }

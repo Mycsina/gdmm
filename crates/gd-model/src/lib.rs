@@ -10,6 +10,7 @@ pub mod devotions;
 pub mod devpath;
 pub mod items;
 pub mod leech;
+pub mod procs;
 pub mod rollcorpus;
 pub mod rollengine;
 pub mod rolls;

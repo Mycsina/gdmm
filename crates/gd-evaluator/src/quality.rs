@@ -604,6 +604,7 @@ mod tests {
             charges: 0.0,
             sheet_per_hit: 0.0,
             rate: 0.0,
+            sheet_rate: 0.0,
             dmg_breakdown: [0.0; N_TYPES],
             dot_breakdown: [0.0; N_TYPES],
             dot_dps: 0.0,
@@ -624,6 +625,7 @@ mod tests {
             active_skills: 0,
             metrics: ButtonMetrics::default(),
             clear: Default::default(),
+            grants: Vec::new(),
             rotation: None,
             leech: Default::default(),
         }

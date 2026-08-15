@@ -1872,11 +1872,12 @@ pub fn evaluate_survival(
     rotation: Option<&RotationConfig>,
 ) -> SurvivalReport {
     let mut base = vec![0.0; ev.vocab.len()];
+    let mut min_only = vec![0.0; ev.vocab.len()];
     charsheet::fold_character(&mut base, ev.vocab, char_cfg);
-    ev.fold_gear(&mut base, build);
-    ev.fold_sets(&mut base, build);
-    let skill_fold = ev.fold_skills_scoped(&mut base, build);
-    ev.fold_devotions(&mut base, build);
+    ev.fold_gear(&mut base, &mut min_only, build);
+    ev.fold_sets(&mut base, &mut min_only, build);
+    let skill_fold = ev.fold_skills_scoped(&mut base, &mut min_only, build);
+    ev.fold_devotions(&mut base, &mut min_only, build);
     let mut sheet = charsheet::compute_sheet_refs(&base, &ev.sheet_refs);
     ev.apply_attack_speed_display(&mut sheet, build);
 
@@ -1906,6 +1907,7 @@ pub fn evaluate_survival(
                         .map(|sk| {
                             ev.main_skill_dps(
                                 &base,
+                                &min_only,
                                 &sheet,
                                 build,
                                 sk,

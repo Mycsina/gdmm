@@ -1096,6 +1096,7 @@ mod tests {
             pierce_ratio: 0.0,
             augment_slots: Vec::new(),
             links: Vec::new(),
+            granted_skills: Vec::new(),
             base_attack_speed: 0.0,
             attack_speed_tag: None,
             jitter: 0.0,
@@ -1153,6 +1154,7 @@ mod tests {
             augment_by_path: HashMap::new(),
             component_by_path: HashMap::new(),
             affix_by_path: HashMap::new(),
+            grants: crate::procs::GrantDb::default(),
         };
         for (i, it) in db.items.iter_mut().enumerate() {
             it.id = i as u32;
@@ -1692,7 +1694,14 @@ mod tests {
                 skill_bonuses: vec![vec![], vec![]],
                 mastery_bonuses: vec![vec![], vec![]],
                 skill_modifiers: vec![vec![], vec![]],
-                granted_skills: vec![vec![], vec!["item_duelist".to_string()]],
+                granted_skills: vec![
+                    vec![],
+                    vec![crate::items::ItemGrant {
+                        skill: "item_duelist".to_string(),
+                        level: crate::items::GrantLevel::Fixed(1),
+                        auto_controller: None,
+                    }],
+                ],
                 dual_wield_melee: vec![false, false],
                 dual_wield_ranged: vec![false, true],
             },

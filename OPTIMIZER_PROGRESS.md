@@ -5,6 +5,160 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-15 — M23 A2: rotation-mode sheet diagnostic, sheet display, fixture rolls (diagnostic output only; no ranking/search semantics)
+
+M23 A2 (`tasks/m23.md` §5) closes the remaining DPS-fidelity ledger items.
+One evaluator-output change and two display-only changes:
+
+**1. Rotation-mode sheet line (diagnostic output change).** `gd-rotation`
+zeroed `sheet_dps`/`sheet_per_hit`; the SHEET-MODE line (game-sheet
+comparison, never ranked) silently vanished under `--rotation`. The
+rotation result now carries the main skill's isolated sheet terms exactly
+like the static path, and a new `BuildResult::sheet_rate` reports the
+isolated sheet rate while `rate` keeps the achieved rotation rate.
+Why the old behavior was wrong: rotation mode lost the one line that
+answers "what does the game's in-game sheet show for this build".
+Before: rotation SHEET-MODE line absent (0.0). After: identical to static —
+153,043 (per-hit 115,671 x 1.323) on the owner's build, imported.
+This is NOT a semantics bump: `sheet_dps`/`sheet_rate` enter no rank key,
+cache key, or canonical hash (verified: gd-search constructs them as 0.0
+constants; the EvalCache identity is unchanged), so
+`EVALUATOR_SEMANTIC_VERSION` stays v2.
+
+**2. Sheet display (print-only):** the sheet block now prints
+`crit_damage +X%` and `life_leech X%` so the game-sheet comparisons are
+visible (the acceptance build prints +7% — the game's +7%: Elemental
+Infusion 2 + the Ultos 14d star's 5 — and 10.0%). No ranking impact.
+
+**3. Acceptance fixture rolls (fixture fidelity):**
+`fixtures/acceptance/sorcerer_ZP4m7YGZ.json` now carries the real
+character's roll seeds (same character as
+`fixtures/import/sorcerer_v11_fixture.gdc`, gear 1:1 verified slot-for-
+slot). `gdmm build <fixture> --roll-mode imported` now reproduces the
+capture (armor 1779 exact, OA/DA/life within the display unit, per-slot
+Augmented values: Waist fire 85 / lightning 59, Medal lightning 168, Legs
+lightning 120). Before, the fixture had `"rolls": {}` and imported mode
+folded nominal values (belt 56 etc.), which is where the KB's "Augmented
+boosts unmodeled" residuals came from.
+
+**Regression tests (new):**
+
+- `rotation_mode_sheet_line_matches_the_static_sheet_line` (gd-rotation)
+- `devotion_star_crit_damage_folds_into_the_sheet` (gd-evaluator)
+- `acceptance_fixture_with_imported_rolls_reproduces_the_captured_sheet_live_data`
+  (gd-cli, live data; pins the SHEET-MODE 153,043 line, the +7% crit
+  damage, and the per-slot imported folds)
+
+No fixture repin, no benchmark fingerprint change: the fixture's
+`expected_sheet` values were not modified, the sheet line value is
+unchanged, and no evaluation/ranking/search/feasible-set semantics moved.
+The remaining sheet residual (153,043 vs the 160,642 anchor, -4.7%) stays
+attributed to the missing `|base| x bonus/100` term and the Tempest-star
+over-fold — capture requests in evidence/m23/a2-dps-fidelity.md, never
+fitted.
+
+## 2026-08-14 — M23 A1: item-granted skills enter the shared machinery (evaluator output changes)
+
+M23 A1 (`tasks/m23.md` §5) closes the granted-skills hole: item-granted
+skills (auto-cast procs, WPS, toggles, passives, pressables) were reported
+as blanket zero-DPS "Unknown" leech exclusions and never entered combat
+evaluation. Now they enter the SAME skill/proc/event machinery as native
+skills (one shared `ProcSkill` representation for devotion stars and item
+grants in `crates/gd-model/src/procs.rs`), and every remaining unsupported
+grant prints record, mechanic, expected relevance, and reason.
+
+**Semantic changes and why the old behavior was wrong:**
+
+1. Granted toggles/passives fold into the base exactly like native ones
+   (e.g. Ulzuin's Presence, Seal of Resonance). The old code folded
+   nothing, so a build with such gear was missing real always-on stats
+   (the game sheet includes toggled buffs; the sheet-DPS anchor gap moved
+   from −9.8% to −5.5%).
+2. Granted auto-cast procs with attack/crit triggers bind through the
+   rotation binder like devotion stars (Lightning Sphere level 24 from the
+   amulet suffix: +6,143 DPS imported; Pyroclasm on-crit: +9,821; Cinder
+   Wind: +1,914). Old behavior: zeroed.
+3. Granted pressables (Seal of Corruption, runes) and granted WPS
+   (Barrelsmith Crossfire/Salvo/Duelist) enter the rotation schedule and
+   the WPS attack mix respectively. The old code never scheduled them.
+4. `onanyhit` procs (e.g. Stormcage's Chain Lightning) were classified as
+   "per hit of the bound skill" and BOUND with a hits-per-cast multiplier.
+   The controller records' `triggerType` field and the game tooltips say
+   "Chance when Hit" = HitByEnemy (when the PLAYER is hit). The old
+   interpretation invented an outgoing-hit rate that does not exist; the
+   new parse reads the controller record first (filename fallback) and
+   leaves incoming-hit procs explicitly unsupported (no modeled stream)
+   instead of fabricating DPS.
+5. EXACT fixed/min-only flat pool in the fold (owner decision, this
+   entry): a source whose stats carry `offensive{Type}Min` with NO
+   `offensive{Type}Max` is a FIXED value (min = max; Ulzuin's Presence is
+   authored this way — 102 fixed lightning). The fold tracks these
+   contributions in a parallel pool (threaded through every fold site,
+   BuildDelta's slices, and the pipeline), and the pipeline adds each
+   type's pool back into the pooled max side. The pooled result now equals
+   the source-aware ledger EXACTLY (previously the pooled max side fell
+   short by the min-only pool — the ledger gate caught 406.2 vs 355.2 on
+   the owner's build). The ledger gate stays exactly as strict.
+6. Granted toggles reserve energy like native toggles (Seal of Resonance
+   300); granted actives count in button metrics; granted low-health buffs
+   follow the native Skill_PassiveOnLifeBuffSelf treatment (inactive at
+   full health).
+
+**Before/after (owner's real build "bate em mim", imported rolls; spec =
+evidence/m22/optimize-mode-owner-spec.json; BEFORE = HEAD 1ab3e5c):**
+
+```
+config            BEFORE DPS   AFTER DPS   Δ
+static nominal      235,128     245,678   +10,550 (+4.5%)
+static imported     283,531     296,163   +12,632 (+4.5%)
+rotation nominal    351,766     404,268   +52,502 (+14.9%)
+rotation imported   432,831     490,425   +57,594 (+13.3%)
+sheet line (imported, verification mode): 144,967 -> 153,043
+```
+
+No fixture repinned silently: the sheet-line move and every DPS move are
+this entry; the regression tests below pin the semantics.
+
+**Regression tests (new):**
+
+- `granted_toggle_folds_into_base_and_reserves_energy`
+- `granted_wps_join_the_attack_mix_of_a_wps_main`
+- `resolved_grants_keep_the_highest_level_of_a_duplicate_skill`
+- `granted_skill_levels_cap_at_the_skill_maximum`
+- `flat_pool_keeps_the_authored_max_side_and_fills_min_only_sources`
+- `fixed_min_only_sources_reproduce_the_source_aware_pool` (owner
+  acceptance: mixed/fixed/ranged cases + ledger provenance equivalence)
+- `fixed_min_only_sources_fold_from_set_bonuses_passives_and_stars`
+  (every source family)
+- `incremental_fold_matches_fresh_fold_on_min_only_mutations` (delta
+  base + pool equivalence)
+- `grant_reports_mark_unbindable_procs_unsupported_in_both_modes`
+- `granted_auto_cast_procs_bind_like_devotion_stars` (gd-rotation)
+- `granted_pressables_enter_the_rotation_schedule` (gd-rotation)
+- `item_grants_parse_levels_controllers_and_formulas` (gd-model)
+- `set_tier_grants_carry_control_levels_and_controllers` (gd-model)
+- `owner_build_granted_skills_are_reported_not_silently_zero_live_data`
+  (gd-search, GDMM_REAL_TEST-gated: the A1 acceptance on the owner build)
+- `controller_record_fields_are_authoritative_over_filenames` +
+  `filename_fallback_keeps_the_tooltip_semantics` (procs.rs, the onanyhit
+  correction)
+
+`EVALUATOR_SEMANTIC_VERSION` bumped v1 → v2: the changes above alter
+evaluator output for identical inputs, so every cached evaluation must
+invalidate (see evidence/m23/a1-granted-skills.md §6).
+
+**Pinned fixture repin (not silent):** the retaliation archetype row moved
+because its gear (Chest `d107_torso` = Ulzuin's Presence) grants a toggled
+buff whose stats A1 now folds (the old pin zeroed the grant):
+per_hit 424.7 -> 734.7, retal_dps 1148.1 -> 1250.4, dps 1850.1 -> 2465.1.
+That fixture's lightning flat is a PURE min-only case (no other lightning
+source), where the retained pooled fallback and the exact pool agree, so
+the pin holds unchanged after the pool landed. The repin diff is the
+commit review step (fixtures/repin-diff.md). The ledger/compare-capture/
+store-cache live-data tests re-verified the flat pool against the
+capture-validated residual gate (owner's build: Lightning ledger 406.2 ==
+pipeline after the fix; the gate was 406.2 vs 355.2 before).
+
 ## 2026-08-14 — M23 P0-C: cache identity correctness (roll mode, imported rolls, data and semantics fingerprints in every eval-cache key)
 
 M23 P0-C (`tasks/m23.md` §4) audited the in-process evaluation caches for
