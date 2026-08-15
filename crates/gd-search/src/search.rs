@@ -299,14 +299,19 @@ pub struct SearchConfig {
     /// craftable). Lock validation becomes pool-aware and fails closed when
     /// a lock matches no owned item. `None` keeps the full game database.
     pub item_pool: Option<std::collections::HashSet<String>>,
+    /// M23 B1: the compiled build policy (canonical IDs only, baseline-
+    /// anchored). `None` (the default) means unrestricted and behaves
+    /// exactly as pre-Wave-2. B1 defines the type and the compile path;
+    /// enforcement lands in B2.
+    pub policy: Option<gd_model::build_policy::CompiledBuildPolicy>,
 }
 
-/// M21g: one gear-lock requirement (see `SearchConfig::locked_items`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct LockSpec {
-    pub fragment: String,
-    pub count: u32,
-}
+/// M21g: one gear-lock requirement (see [`LockSpec`]). The type is the
+/// absorbed policy definition (`gd_model::build_policy::LockSpec`);
+/// re-exported here so `gd_search::search::LockSpec` keeps resolving for
+/// existing call sites until the B2 migration routes locks through
+/// `BuildPolicy`.
+pub use gd_model::build_policy::LockSpec;
 
 /// One lock's resolved match report against the gear pool (the search
 /// header's per-lock line).
@@ -379,6 +384,7 @@ impl Default for SearchConfig {
             init_budget_seconds: None,
             locked_items: Vec::new(),
             item_pool: None,
+            policy: None,
         }
     }
 }

@@ -54,11 +54,18 @@ The configuration of one search run. It lives at
 - `init_budget_seconds` — the warm-up budget cap.
 - `locked_items: Vec<LockSpec>` — the gear locks.
 - `item_pool: Option<HashSet<String>>` — the owned-gear restriction.
+- `policy: Option<CompiledBuildPolicy>` — M23 B1: the compiled build
+  policy (canonical IDs only, baseline-anchored). `None` (the default)
+  means unrestricted: the search behaves exactly as pre-Wave-2. B1
+  defines the type and the compile path
+  (`gd_model::build_policy`); nothing in the search reads the field yet.
+  Enforcement is B2.
 
 ### What it does NOT do
 
-There is no per-skill or per-slot policy. There is no change budget against a
-baseline. There is no execution profile. These are future work.
+There is no per-skill or per-slot policy (the type exists; enforcement is
+B2). There is no change budget against a baseline. There is no execution
+profile. These are future work.
 
 ### Existing tests
 
@@ -178,10 +185,14 @@ READY.
 ### What it is
 
 Hard requirements on equipped base items. A lock is a name fragment plus a
-count (`LockSpec`, `crates/gd-search/src/search.rs:306`). A build satisfies
-the lock when at least `count` equipped items' base names contain the
-fragment. The list lives in `SearchConfig::locked_items`
-(`crates/gd-search/src/search.rs:294`).
+count (`LockSpec`, defined at `crates/gd-model/src/build_policy.rs`,
+re-exported as `gd-search::search::LockSpec` since M23 B1). A build
+satisfies the lock when at least `count` equipped items' base names
+contain the fragment. The list lives in `SearchConfig::locked_items`
+(`crates/gd-search/src/search.rs:294`). B1 absorbed the type into the
+policy module; B2 routes `locked_items` through `BuildPolicy` — the
+compiled gear policy carries `legacy_locks` — so the CLI lock arguments
+compile into the one policy.
 
 ### Semantics
 
@@ -227,7 +238,10 @@ attributes, skills, and devotions stay free.
 ### Aliases
 
 `locked_items`, `LockSpec`, `lock_violations`, and the CLI flag
-`--lock-item` are the same concept.
+`--lock-item` are the same concept. Since B1, `LockSpec` lives in
+`gd_model::build_policy` (re-exported by `gd-search::search`) and the
+compiled gear policy carries `legacy_locks` — one definition, one
+representation, no second lock type.
 
 ### Mark
 

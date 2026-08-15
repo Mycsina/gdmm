@@ -3341,6 +3341,7 @@ fn optimize(
         init_budget_seconds: None,
         locked_items: Vec::new(),
         item_pool: None,
+        policy: None,
     };
     let mut engine = SearchEngine::new(evaluator, cfg);
     println!(
@@ -3894,6 +3895,7 @@ fn search(
         init_budget_seconds: init_budget,
         locked_items,
         item_pool,
+        policy: None,
     };
     let mut evaluator = gd_evaluator::build::Evaluator {
         trees: &trees,
