@@ -384,6 +384,13 @@ pub struct AblationReport {
     /// Base build result (rotation mode when configured, else static).
     pub base: BuildResult,
     pub base_survival: f32,
+    /// M23-A3 mechanics confidence of the base build: absolute (the worst
+    /// level over every classified component) and baseline-relative (the
+    /// worst level over the non-cancelling components). The candidate
+    /// surface: a proposed change on this build can never masquerade as
+    /// equally validated when an approximate or unsupported mechanism
+    /// drives it.
+    pub confidence: gd_evaluator::confidence::ConfidenceReport,
     pub items: Vec<SlotAblation>,
     pub skills: Vec<SkillAblation>,
     pub masteries: Vec<MasteryAblation>,
@@ -1592,9 +1599,14 @@ pub fn build_report(ctx: &AblationContext) -> AblationReport {
         devotions.push(ab);
     }
 
+    let confidence = gd_evaluator::confidence::ConfidenceReport::new(
+        gd_evaluator::confidence::build_confidence_components(ev, build, main_skill, &base),
+    );
+
     AblationReport {
         base,
         base_survival,
+        confidence,
         items,
         skills,
         masteries,
@@ -1609,9 +1621,13 @@ pub fn build_report(ctx: &AblationContext) -> AblationReport {
 mod tests {
     use super::*;
     use gd_evaluator::build::Evaluator;
+    use gd_evaluator::confidence::{
+        ComponentConfidence, Confidence, ConfidenceReport, Relevance, build_confidence_components,
+        relative_confidence_for_delta,
+    };
     use gd_evaluator::delta::BuildDelta;
     use gd_model::charsheet;
-    use gd_model::items::{Classification, Item, ItemDb, Slot};
+    use gd_model::items::{Classification, GrantLevel, Item, ItemDb, ItemGrant, Slot};
     use gd_model::skills::{ClassTree, Skill};
     use gd_model::vocab::StatVocab;
 
@@ -1947,5 +1963,367 @@ mod tests {
             "raising the bar to 3 re-enables the skill"
         );
         assert!(last.honesty_ok);
+    }
+
+    /// M23-A3: the explain report carries the confidence block, and the
+    /// fixture's headline damage pool term (the skill-side bonus term, an
+    /// open A2 capture) surfaces as an approximate headline mechanism.
+    #[test]
+    fn explain_report_carries_the_confidence_block() {
+        let (vocab, trees, items, build, cfg) = fixture();
+        let ev = evaluator(&trees, &vocab, &items);
+        let engine = crate::search::SearchEngine::new(
+            ev,
+            crate::search::SearchConfig {
+                classes: build.classes,
+                ..Default::default()
+            },
+        );
+        let report = build_report(&AblationContext {
+            engine: &engine,
+            build: &build,
+            main_skill: Some("skills/main.dbr"),
+            target: &TargetProfile::default(),
+            cfg: &cfg,
+            rotation: None,
+        });
+        let c = &report.confidence;
+        assert_eq!(c.absolute(), Confidence::Approximate);
+        let rendered = c.render();
+        assert!(
+            rendered.contains("confidence: absolute approximate / relative approximate"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("skills/main.dbr | damage pool skill-side bonus term | headline"),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains("approximate/unsupported mechanisms"),
+            "{rendered}"
+        );
+        let flags = c.policy_flags();
+        assert!(
+            flags
+                .iter()
+                .any(|f| f.starts_with("FLAGGED: depends on an approximate mechanism")),
+            "{flags:?}"
+        );
+    }
+
+    /// M23-A3: an explicitly unsupported granted skill consumes the A1
+    /// report entry (record, mechanic, expected relevance, reason) into an
+    /// unsupported confidence component — no duplicated data, no silent
+    /// zero.
+    #[test]
+    fn unsupported_grant_surfaces_as_an_unsupported_component() {
+        let (mut vocab, trees, mut items, build, cfg) = fixture();
+        // A weapon-pool-attack granted skill: under the non-WPS main skill
+        // the A1 machinery reports it explicitly unsupported.
+        let grant_path = "skills/item_wps.dbr".to_string();
+        let mut wps = empty_skill();
+        wps.path = grant_path.clone();
+        wps.type_name = "Skill_WPAttack".to_string();
+        wps.name = "Item WPS".to_string();
+        wps.max_level = 2;
+        wps.ultimate = 2;
+        let fire_min = vocab.intern("offensiveFireMin");
+        let fire_max = vocab.intern("offensiveFireMax");
+        wps.level_stats = vec![
+            vec![(fire_min, 100.0), (fire_max, 150.0)],
+            vec![(fire_min, 200.0), (fire_max, 300.0)],
+        ];
+        items.grants.skills.insert(grant_path.clone(), wps);
+        let boots = build.gear.items.get(&Slot::Feet).cloned().unwrap();
+        if let Some(&id) = items.by_path.get(&boots) {
+            items.items[id as usize].granted_skills = vec![ItemGrant {
+                skill: grant_path.clone(),
+                level: GrantLevel::Fixed(2),
+                auto_controller: None,
+            }];
+        }
+        let ev = evaluator(&trees, &vocab, &items);
+        let engine = crate::search::SearchEngine::new(
+            ev,
+            crate::search::SearchConfig {
+                classes: build.classes,
+                ..Default::default()
+            },
+        );
+        let report = build_report(&AblationContext {
+            engine: &engine,
+            build: &build,
+            main_skill: Some("skills/main.dbr"),
+            target: &TargetProfile::default(),
+            cfg: &cfg,
+            rotation: None,
+        });
+        let comps: Vec<_> = report
+            .confidence
+            .components()
+            .iter()
+            .filter(|c| c.record == grant_path)
+            .collect();
+        assert_eq!(comps.len(), 1, "the grant surfaces exactly once");
+        let comp = comps[0];
+        assert_eq!(comp.confidence, Confidence::Unsupported);
+        assert_eq!(comp.relevance, Relevance::Headline);
+        assert!(
+            comp.reason.contains("no default-attack filler stream"),
+            "the A1 reason is consumed verbatim: {}",
+            comp.reason
+        );
+        assert_eq!(report.confidence.absolute(), Confidence::Unsupported);
+        let flags = report.confidence.policy_flags();
+        assert!(
+            flags
+                .iter()
+                .any(|f| f.starts_with("BLOCKED: depends on an unsupported mechanism")),
+            "{flags:?}"
+        );
+    }
+
+    /// M23-A3 relative semantic: a change that only touches components
+    /// shared with the baseline keeps a high relative confidence even
+    /// where the absolute report is approximate. The fixture's headline
+    /// pool term is approximate; adding one point to a stat-less off-skill
+    /// changes nothing in any classified mechanism, so every term cancels
+    /// in the delta and the relative confidence is capture-validated.
+    #[test]
+    fn delta_relative_confidence_stays_high_while_absolute_is_approximate() {
+        let (vocab, mut trees, items, mut build, cfg) = fixture();
+        let off_path = "skills/off.dbr".to_string();
+        let mut off = empty_skill();
+        off.path = off_path.clone();
+        off.type_name = "Skill_Passive".to_string();
+        off.name = "Off".to_string();
+        off.max_level = 1;
+        off.ultimate = 1;
+        off.level_stats = vec![vec![]];
+        trees[0].skills.push(off);
+        let ev = evaluator(&trees, &vocab, &items);
+        let base_result = ev.evaluate_target(
+            &build,
+            Some("skills/main.dbr"),
+            &TargetProfile::default(),
+            &cfg,
+        );
+        let base = build_confidence_components(&ev, &build, Some("skills/main.dbr"), &base_result);
+        let absolute = ConfidenceReport::new(base.clone()).absolute();
+        assert_eq!(absolute, Confidence::Approximate);
+        build.skills.points.insert(off_path, 1);
+        let candidate_result = ev.evaluate_target(
+            &build,
+            Some("skills/main.dbr"),
+            &TargetProfile::default(),
+            &cfg,
+        );
+        let candidate =
+            build_confidence_components(&ev, &build, Some("skills/main.dbr"), &candidate_result);
+        assert_eq!(
+            relative_confidence_for_delta(&base, &candidate),
+            Confidence::CaptureValidated,
+            "every classified term cancels in the delta"
+        );
+    }
+
+    /// M23-A3 live-data acceptance on the owner's imported build (the
+    /// acceptance fixture, the same character as the 2026-08-13 save):
+    /// the classification matches the evidence — the charge count sits on
+    /// the owner-pinned Ulzuin breakpoint curve (CaptureValidated), the
+    /// Tempest star and the skill-side pool term are Approximate with the
+    /// open captures, every A1-unsupported grant surfaces as an
+    /// Unsupported component, and the absolute confidence cannot
+    /// masquerade as validated.
+    #[test]
+    fn owner_build_confidence_classification_live_data() {
+        if std::env::var("GDMM_REAL_TEST").is_err() {
+            return;
+        }
+        let home = std::env::var_os("HOME").expect("HOME set");
+        let game_dir = std::path::PathBuf::from(home).join(
+            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+        );
+        if !game_dir.join("database/database.arz").is_file() {
+            eprintln!("SKIP: Grim Dawn not found under CrossOver");
+            return;
+        }
+        let store = gd_model::store::load_model_store(&game_dir).unwrap();
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        let trees = gd_model::skills::class_trees(&store, &mut vocab);
+        let items = gd_model::items::build_item_db(&store, &mut vocab);
+        let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("workspace root");
+        let spec: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(root.join("fixtures/acceptance/sorcerer_ZP4m7YGZ.json"))
+                .expect("acceptance fixture exists"),
+        )
+        .expect("fixture parses");
+        let mut build = gd_model::build_spec::Build {
+            level: 100,
+            classes: [2, 5],
+            main_skill: Some("records/skills/playerclass02/grenado1.dbr".to_string()),
+            ..Default::default()
+        };
+        build.mastery = [50, 50];
+        build.attributes = [50, 15, 44];
+        for (path, points) in spec["skills"].as_object().unwrap() {
+            if let Some(p) = points.as_u64() {
+                build.skills.points.insert(path.clone(), p as u8);
+            }
+        }
+        if let Some(stars) = spec["devotion_stars"].as_array() {
+            for s in stars {
+                if let Some(p) = s.as_str() {
+                    build.devotions.stars.push(p.to_string());
+                }
+            }
+        }
+        for (slot, slot_name) in [
+            (gd_model::items::Slot::Amulet, "Amulet"),
+            (gd_model::items::Slot::Chest, "Chest"),
+            (gd_model::items::Slot::Feet, "Feet"),
+            (gd_model::items::Slot::Hands, "Hands"),
+            (gd_model::items::Slot::Head, "Head"),
+            (gd_model::items::Slot::Legs, "Legs"),
+            (gd_model::items::Slot::MainHand, "Main Hand"),
+            (gd_model::items::Slot::Medal, "Medal"),
+            (gd_model::items::Slot::OffHand, "Off Hand"),
+            (gd_model::items::Slot::Relic, "Relic"),
+            (gd_model::items::Slot::Ring1, "Ring 1"),
+            (gd_model::items::Slot::Ring2, "Ring 2"),
+            (gd_model::items::Slot::Shoulders, "Shoulders"),
+            (gd_model::items::Slot::Waist, "Waist"),
+        ] {
+            let Some(entry) = spec["gear"][slot_name].as_object() else {
+                continue;
+            };
+            if let Some(item) = entry.get("item").and_then(|v| v.as_str()) {
+                build.gear.items.insert(slot, item.to_string());
+            }
+            if let Some(prefix) = entry.get("prefix").and_then(|v| v.as_str()) {
+                build.gear.prefix.insert(slot, prefix.to_string());
+            }
+            if let Some(suffix) = entry.get("suffix").and_then(|v| v.as_str()) {
+                build.gear.suffix.insert(slot, suffix.to_string());
+            }
+            if let Some(augment) = entry.get("augment").and_then(|v| v.as_str()) {
+                build.gear.augment.insert(slot, augment.to_string());
+            }
+            if let Some(component) = entry.get("component").and_then(|v| v.as_str()) {
+                build.gear.component.insert(slot, component.to_string());
+            }
+        }
+        let mut ev = Evaluator {
+            trees: &trees,
+            items: &items,
+            vocab: &vocab,
+            constellations: &devotions.constellations,
+            star_stats: &devotions.star_stats,
+            affinity: &devotions.affinity,
+            devotion_names: &devotions.names,
+            procs: &devotions.procs,
+            sets: &items.sets,
+            skill_index: Default::default(),
+            item_sets: Default::default(),
+            refs: Default::default(),
+            sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+            roll_mode: gd_model::rolls::RollMode::Imported,
+            imported_slot_rolls: Default::default(),
+            data_fingerprint: 0,
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
+        };
+        ev.build_index();
+        let cfg =
+            gd_model::charsheet::CharConfig::from_allocations(100, build.attributes, build.mastery);
+        let result = ev.evaluate_target(
+            &build,
+            Some("records/skills/playerclass02/grenado1.dbr"),
+            &TargetProfile::default(),
+            &cfg,
+        );
+        let comps = build_confidence_components(
+            &ev,
+            &build,
+            Some("records/skills/playerclass02/grenado1.dbr"),
+            &result,
+        );
+        let by_mechanic = |needle: &str| -> Vec<&ComponentConfidence> {
+            comps
+                .iter()
+                .filter(|c| c.mechanic.contains(needle))
+                .collect()
+        };
+        // The owner's Ulzuin sits at or below rank 15, on the pinned curve.
+        let charges = by_mechanic("cooldown charges");
+        assert_eq!(charges.len(), 1, "{comps:?}");
+        assert_eq!(charges[0].confidence, Confidence::CaptureValidated);
+        assert_eq!(charges[0].relevance, Relevance::Headline);
+        // The open A2 captures: the skill-side bonus term and the Tempest
+        // star are approximate headline mechanisms.
+        let pool = by_mechanic("skill-side bonus term");
+        assert_eq!(pool.len(), 1, "{comps:?}");
+        assert_eq!(pool[0].confidence, Confidence::Approximate);
+        let tempest = by_mechanic("game sheet excludes this star");
+        assert_eq!(tempest.len(), 1, "{comps:?}");
+        assert_eq!(tempest[0].confidence, Confidence::Approximate);
+        assert!(tempest[0].record.ends_with("tier2_13e.dbr"));
+        // Every unsupported grant surfaces with the A1 reason.
+        for record in [
+            "records/skills/itemskills/legendary/item_barrelsmithcrossfire.dbr",
+            "records/skills/itemskills/legendary/item_barrelsmithsalvo.dbr",
+            "records/skills/itemskills/legendary/item_duelist.dbr",
+            "records/skills/itemskills/legendary/item_lightningchain_01.dbr",
+            "records/skills/itemskillsgdx1/legendary/stormfield.dbr",
+        ] {
+            let c = comps.iter().find(|c| c.record == record).expect(record);
+            assert_eq!(c.confidence, Confidence::Unsupported);
+            assert!(!c.reason.is_empty(), "{record}: reason text present");
+            assert_eq!(c.relevance, Relevance::Headline);
+        }
+        // The product rule: the candidate cannot masquerade as validated.
+        let report = ConfidenceReport::new(comps);
+        assert_eq!(report.absolute(), Confidence::Unsupported);
+        assert!(!report.policy_flags().is_empty());
+
+        // The relative semantic: move one point between two off-skill
+        // canister skills (the headline Grenado claim is untouched). Every
+        // classified term is shared verbatim with the baseline, so the
+        // delta's relative confidence is capture-validated while the
+        // absolute stays unsupported.
+        let mut candidate_build = build.clone();
+        candidate_build
+            .skills
+            .points
+            .remove("records/skills/playerclass02/canisterbomb2.dbr");
+        if let Some(p) = candidate_build
+            .skills
+            .points
+            .get_mut("records/skills/playerclass02/canisterbomb1.dbr")
+        {
+            *p += 1;
+        }
+        let candidate_result = ev.evaluate_target(
+            &candidate_build,
+            Some("records/skills/playerclass02/grenado1.dbr"),
+            &TargetProfile::default(),
+            &cfg,
+        );
+        let candidate_comps = build_confidence_components(
+            &ev,
+            &candidate_build,
+            Some("records/skills/playerclass02/grenado1.dbr"),
+            &candidate_result,
+        );
+        assert_eq!(
+            relative_confidence_for_delta(report.components(), &candidate_comps),
+            Confidence::CaptureValidated,
+            "a change that only touches validated components keeps a high \
+             relative confidence"
+        );
     }
 }

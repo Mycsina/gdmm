@@ -7211,6 +7211,15 @@ fn render_explain(
         ));
     }
 
+    // The M23-A3 confidence block: the candidate's absolute and
+    // baseline-relative confidence, plus every approximate/unsupported
+    // mechanism the report's proposed improvements depend on.
+    out.push_str("\n== confidence ==\n");
+    out.push_str(&report.confidence.render());
+    for flag in report.confidence.policy_flags() {
+        out.push_str(&format!("  {flag}\n"));
+    }
+
     // Section 1: per-item ablation.
     out.push_str("\n== per-item ablation ==\n");
     if report.items.is_empty() {

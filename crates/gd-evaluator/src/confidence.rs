@@ -310,13 +310,443 @@ fn relative_confidence(components: &[ComponentConfidence]) -> Confidence {
 /// The extension point for classification: every major evaluation
 /// component (build result, damage ledger, constraint report, rotation
 /// report, ensemble scores, ...) implements this to expose its
-/// classified mechanisms. Phase 2 (after the A1/A2 sync) adds the
-/// implementors.
+/// classified mechanisms.
 pub trait ConfidenceSource {
     fn confidence_components(&self) -> Vec<ComponentConfidence>;
 
     fn confidence_report(&self) -> ConfidenceReport {
         ConfidenceReport::new(self.confidence_components())
+    }
+}
+
+/// The expected relevance of a granted skill from its A1 relevance tags
+/// (a comma-separated stream list such as "damage, buff" or "rr/debuff").
+/// Damage tags are headline (the skill contributes to the reported DPS);
+/// debuff/healing/defensive tags are supporting; plain buff/utility/stats
+/// tags are minor.
+pub fn relevance_from_grant_tags(tags: &str) -> Relevance {
+    if tags.split(',').any(|t| t.trim() == "damage") {
+        Relevance::Headline
+    } else if tags
+        .split(',')
+        .any(|t| matches!(t.trim(), "rr/debuff" | "healing" | "defensive"))
+    {
+        Relevance::Supporting
+    } else {
+        Relevance::Minor
+    }
+}
+
+/// The main skill of the build, resolved like the report's main skill.
+fn main_skill<'a>(
+    ev: &'a crate::build::Evaluator<'a>,
+    main_skill: Option<&str>,
+) -> Option<&'a gd_model::skills::Skill> {
+    main_skill.and_then(|p| ev.find_skill(p))
+}
+
+/// Whether the main skill's own authored percent terms are nonempty: the
+/// game adds the skill-side term `|base| x bonus/100` on top of the
+/// character-side pool, and the model evaluates `bonus = 0`. With no
+/// skill-side percent terms the term is trivially zero, so the residual
+/// does not exist. The main skill's tree modifiers fold into its hit, so
+/// their percent terms count too (Grenado's own percent terms live in its
+/// modifier records, not in the base record).
+fn skill_has_pool_percent_terms(
+    skill: &gd_model::skills::Skill,
+    ev: &crate::build::Evaluator,
+) -> bool {
+    let has_terms = |s: &gd_model::skills::Skill| {
+        s.level_stats.iter().flatten().any(|&(idx, v)| {
+            v.abs() > 1e-6 && {
+                let n = ev.vocab.name(idx);
+                (n.starts_with("offensive") && n.ends_with("Modifier"))
+                    || n == "totalDamageModifier"
+            }
+        })
+    };
+    if has_terms(skill) {
+        return true;
+    }
+    skill
+        .modifiers
+        .iter()
+        .filter_map(|path| ev.find_skill(path))
+        .any(has_terms)
+}
+
+/// Whether the allocated Tempest star (tier2_13e, the star the game's
+/// sheet excludes from the damage pool) is present in the build's layout.
+/// Returns the star path for the report (the constellation path when the
+/// layout is constellation-based).
+fn tempest_star_allocated(
+    ev: &crate::build::Evaluator,
+    build: &crate::build::Build,
+) -> Option<String> {
+    let tempest_constellation = ev
+        .constellations
+        .iter()
+        .find(|(path, _)| ev.devotion_names.get(*path).is_some_and(|n| n == "Tempest"))?;
+    let (constellation_path, stars) = tempest_constellation;
+    if !build.devotions.constellations.is_empty() {
+        return build
+            .devotions
+            .constellations
+            .iter()
+            .any(|c| c == constellation_path)
+            .then(|| constellation_path.clone());
+    }
+    // The excluded star is tier2_13e (the +250% lightning modifier); the
+    // constellation also carries tier2_13a-d/f/g stars, which the game
+    // does fold. Only the specific star creates the pool exclusion.
+    if !build.devotions.stars.is_empty() {
+        return stars
+            .iter()
+            .find(|s| s.ends_with("tier2_13e.dbr") && build.devotions.stars.iter().any(|t| t == *s))
+            .cloned();
+    }
+    // Constellation-based layouts allocate the whole constellation.
+    build
+        .devotions
+        .constellations
+        .iter()
+        .any(|c| c == constellation_path)
+        .then(|| constellation_path.clone())
+}
+
+/// Whether the main skill's charge count sits on the owner-pinned
+/// Grenado/Ulzuin breakpoint curve: the main skill is Grenado and every
+/// dependency contributor that adds charges has an effective level of 15
+/// or less (the observation covers ranks 0 to 15; ranks above 15 are not
+/// inferred from it).
+fn charge_breakpoint_pinned(
+    ev: &crate::build::Evaluator,
+    build: &crate::build::Build,
+    main_skill_path: &str,
+) -> bool {
+    if !main_skill_path.ends_with("grenado1.dbr") {
+        return false;
+    }
+    for tree in ev.trees {
+        for contributor in &tree.skills {
+            let declares = contributor
+                .links
+                .iter()
+                .any(|(field, target)| field == "skillDependancy" && target == main_skill_path);
+            if declares {
+                let level = build
+                    .skills
+                    .points
+                    .get(&contributor.path)
+                    .copied()
+                    .unwrap_or(0)
+                    + ev.gear_skill_bonus(build, &contributor.path);
+                if level > 15 {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Classify the major evaluation components of one evaluated build.
+///
+/// Every component carries the level and the reason documented by the
+/// pinned external evidence:
+///
+/// - the damage pool terms (the skill-side bonus term, the Tempest star
+///   exclusion) are [`Confidence::Approximate`] with the open capture
+///   requests as evidence;
+/// - the owner-pinned charge breakpoints are [`Confidence::CaptureValidated`],
+///   the generic per-level charge/rate machinery is
+///   [`Confidence::RuleValidated`] / [`Confidence::Modeled`];
+/// - granted skills consume the A1 report: every explicitly unsupported
+///   grant becomes an [`Confidence::Unsupported`] component with the A1
+///   reason verbatim; evaluated grants are [`Confidence::Modeled`] /
+///   [`Confidence::RuleValidated`];
+/// - the display fields are rule-validated/modeled where pinned and
+///   approximate where a display gap is documented; they are display-only
+///   and marked as cancelling in a relative comparison;
+/// - survival magnitudes are [`Confidence::Approximate`] (evaluator-only,
+///   never capture-validated);
+/// - conversion is [`Confidence::RuleValidated`] (verified by the A2
+///   ledger work);
+/// - the rotation scheduler is [`Confidence::Modeled`] (expectation-based
+///   streams).
+pub fn build_confidence_components(
+    ev: &crate::build::Evaluator,
+    build: &crate::build::Build,
+    main_skill_path: Option<&str>,
+    result: &crate::build::BuildResult,
+) -> Vec<ComponentConfidence> {
+    let mut components: Vec<ComponentConfidence> = Vec::new();
+
+    // Main-skill damage pool terms (sheet and combat share the pools).
+    if let Some(skill) = main_skill(ev, main_skill_path) {
+        if skill_has_pool_percent_terms(skill, ev) {
+            components.push(ComponentConfidence::new(
+                skill.path.clone(),
+                "damage pool skill-side bonus term",
+                Relevance::Headline,
+                Confidence::Approximate,
+                "The game adds the skill-side base + |base| x bonus/100 term to the \
+                 character pool; the model evaluates bonus = 0. The capture for the \
+                 term's source record field is open.",
+            ));
+        }
+        let pinned = charge_breakpoint_pinned(ev, build, &skill.path);
+        let (level, reason) = if pinned {
+            (
+                Confidence::CaptureValidated,
+                "Owner capture pins the Grenado charge curve: 1, 2, 2, 2, 3 charges \
+                 at Ulzuin ranks 0, 1 to 14, and 15.",
+            )
+        } else {
+            (
+                Confidence::RuleValidated,
+                "The data-driven additive charge rule with per-level arrays; record \
+                 and tooltip tests pin the authored breakpoints.",
+            )
+        };
+        components.push(ComponentConfidence::new(
+            skill.path.clone(),
+            "cooldown charges (main skill)",
+            if result.charges > 1.0 {
+                Relevance::Headline
+            } else {
+                Relevance::Minor
+            },
+            level,
+            reason,
+        ));
+        components.push(ComponentConfidence::new(
+            skill.path.clone(),
+            "charge cycle rate",
+            Relevance::Supporting,
+            Confidence::Modeled,
+            "The decompiled cast-gate formula; the 0.19% cast-speed residual is \
+             documented and attributed.",
+        ));
+    }
+
+    // The Tempest star exclusion (the game's sheet omits the star).
+    if let Some(star) = tempest_star_allocated(ev, build) {
+        components.push(ComponentConfidence::new(
+            star,
+            "damage pool: the game sheet excludes this star",
+            Relevance::Headline,
+            Confidence::Approximate,
+            "The star's +250% lightning folds into the pool; the game's sheet \
+             excludes it. The capture to confirm the game behavior is open.",
+        ));
+    }
+
+    // Granted skills: consume the A1 report entries. Every explicitly
+    // unsupported grant surfaces as an unsupported component with the A1
+    // reason verbatim; evaluated grants aggregate by class.
+    let mut evaluated_procs = 0usize;
+    let mut evaluated_others = 0usize;
+    let mut evaluated_headline = false;
+    let resolved = ev.resolved_grants(build);
+    for report in &result.grants {
+        let class = resolved
+            .iter()
+            .find(|g| g.skill == report.record)
+            .map(|g| g.class);
+        match report.reason.as_deref() {
+            Some(reason) => {
+                components.push(ComponentConfidence::new(
+                    report.record.clone(),
+                    report.mechanic.clone(),
+                    relevance_from_grant_tags(&report.relevance),
+                    Confidence::Unsupported,
+                    reason,
+                ));
+            }
+            None => {
+                let relevance = relevance_from_grant_tags(&report.relevance);
+                if relevance == Relevance::Headline {
+                    evaluated_headline = true;
+                }
+                match class {
+                    Some(gd_model::procs::GrantClass::AutoProc) => evaluated_procs += 1,
+                    _ => evaluated_others += 1,
+                }
+            }
+        }
+    }
+    if evaluated_procs > 0 {
+        components.push(ComponentConfidence::new(
+            "granted skills",
+            "evaluated auto-cast procs (stream-bound)",
+            if evaluated_headline {
+                Relevance::Headline
+            } else {
+                Relevance::Supporting
+            },
+            Confidence::Modeled,
+            "Evaluated through the shared proc machinery with stream-derived \
+             trigger rates.",
+        ));
+    }
+    if evaluated_others > 0 {
+        components.push(ComponentConfidence::new(
+            "granted skills",
+            "evaluated toggles, pressables, passives",
+            if evaluated_headline {
+                Relevance::Headline
+            } else {
+                Relevance::Supporting
+            },
+            Confidence::RuleValidated,
+            "Folded or scheduled like the native equivalent.",
+        ));
+    }
+
+    // Display fields: display-only diagnostics; every one cancels in a
+    // relative comparison because no delta claim depends on it.
+    let tempest = tempest_star_allocated(ev, build);
+    components.push(
+        ComponentConfidence::new(
+            "sheet display",
+            "crit damage display",
+            Relevance::Minor,
+            Confidence::RuleValidated,
+            "The folded pool matches the game's +7%; display-only.",
+        )
+        .cancels(),
+    );
+    components.push(
+        ComponentConfidence::new(
+            "sheet display",
+            "life leech display",
+            Relevance::Minor,
+            Confidence::Modeled,
+            "The folded pool value displays; the game's sheet row is not captured \
+             yet; display-only.",
+        )
+        .cancels(),
+    );
+    components.push(
+        ComponentConfidence::new(
+            "sheet display",
+            "attack speed display",
+            Relevance::Minor,
+            if tempest.is_some() {
+                Confidence::Approximate
+            } else {
+                Confidence::RuleValidated
+            },
+            if tempest.is_some() {
+                "The display reads 162 vs the game's 155; the star exclusion and \
+                 the remaining difference are the open capture; display-only."
+            } else {
+                "The display formula is validated; display-only."
+            },
+        )
+        .cancels(),
+    );
+
+    // Survival magnitudes: evaluator-only, never capture-validated.
+    components.push(ComponentConfidence::new(
+        "survival model",
+        "life / DA / armor magnitudes",
+        Relevance::Supporting,
+        Confidence::Approximate,
+        "Evaluator-only magnitudes; never validated by an in-game capture.",
+    ));
+
+    // Conversion: verified on the owner's build.
+    let has_conversion = !ev.gear_conversions(build, true).is_empty()
+        || main_skill(ev, main_skill_path).is_some_and(|s| !s.conversions.is_empty());
+    if has_conversion {
+        components.push(ComponentConfidence::new(
+            "conversion pipeline",
+            "damage conversion order",
+            Relevance::Supporting,
+            Confidence::RuleValidated,
+            "The conversion order and the ledger were verified on the owner's build; \
+             off-hand conversions apply to the main hit.",
+        ));
+    }
+
+    // The rotation scheduler (rotation mode only).
+    if result.rotation.is_some() {
+        components.push(ComponentConfidence::new(
+            "rotation scheduler",
+            "stream scheduling and proc binding",
+            Relevance::Headline,
+            Confidence::Modeled,
+            "Expectation-based stream scheduling; execution profiles are future work.",
+        ));
+    }
+
+    components
+}
+
+/// The baseline-relative confidence of one candidate delta: pair the
+/// baseline's classified components with the candidate's. A component
+/// with the same classification (record, mechanic, relevance, level) in
+/// both reports is a term shared verbatim by the two states, so it
+/// cancels in the delta and does not drag the relative confidence down.
+/// Components present in only one of the two reports do not cancel: the
+/// delta depends on them. When every classified term cancels, the delta
+/// is fully trustworthy (`CaptureValidated`); two empty reports stay
+/// `Unsupported` (nothing is known).
+pub fn relative_confidence_for_delta(
+    base: &[ComponentConfidence],
+    candidate: &[ComponentConfidence],
+) -> Confidence {
+    let base_keys: std::collections::HashSet<(&str, &str, Relevance, Confidence)> = base
+        .iter()
+        .map(|c| {
+            (
+                c.record.as_str(),
+                c.mechanic.as_str(),
+                c.relevance,
+                c.confidence,
+            )
+        })
+        .collect();
+    let candidate_keys: std::collections::HashSet<(&str, &str, Relevance, Confidence)> = candidate
+        .iter()
+        .map(|c| {
+            (
+                c.record.as_str(),
+                c.mechanic.as_str(),
+                c.relevance,
+                c.confidence,
+            )
+        })
+        .collect();
+    let mut worst: Option<Confidence> = None;
+    for c in base {
+        let key = (
+            c.record.as_str(),
+            c.mechanic.as_str(),
+            c.relevance,
+            c.confidence,
+        );
+        if !candidate_keys.contains(&key) {
+            worst = Some(worst.map_or(c.confidence, |w: Confidence| w.min(c.confidence)));
+        }
+    }
+    for c in candidate {
+        let key = (
+            c.record.as_str(),
+            c.mechanic.as_str(),
+            c.relevance,
+            c.confidence,
+        );
+        if !base_keys.contains(&key) {
+            worst = Some(worst.map_or(c.confidence, |w: Confidence| w.min(c.confidence)));
+        }
+    }
+    match worst {
+        Some(w) => w,
+        None if base.is_empty() && candidate.is_empty() => Confidence::Unsupported,
+        None => Confidence::CaptureValidated,
     }
 }
 

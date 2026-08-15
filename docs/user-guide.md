@@ -156,7 +156,11 @@ spec.
   scores. `--scenarios all` adds the per-scenario survival table.
 - `gdmm explain spec.json` — the ablation report: per gear slot, skill
   point, and devotion, what removing it would cost in DPS and survival,
-  with the best alternative the search considered.
+  with the best alternative the search considered. A confidence block
+  reports how trustworthy the numbers are: the absolute level over all
+  classified mechanics, the level relative to a baseline comparison, and
+  every approximate or unsupported mechanism the proposed improvements
+  depend on, with its record, expected relevance, and reason.
 - `gdmm why spec.json <stat>` — for one stat (e.g. `offensiveFireModifier`),
   every source that contributes to it and each contribution, summing to
   the folded value.
