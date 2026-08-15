@@ -1122,6 +1122,16 @@ fn rotation_target_dps(
     let mut leech = LeechReport::default();
     let mut skills_ledger = Vec::with_capacity(sim_skills.len());
     let mut scratch = Vec::new();
+    // The main skill's position in the rotation (None when unset or not
+    // allocated): its sheet-mode terms feed the diagnostic SHEET-MODE line
+    // exactly like the static path's isolated evaluation.
+    let main_path: Option<String> = main_skill
+        .map(str::to_string)
+        .or_else(|| sim_skills.first().map(|s| s.path.clone()));
+    let main_si = main_path
+        .as_deref()
+        .and_then(|p| sim_skills.iter().position(|s| s.skill.path == p));
+    let mut main_sheet: Option<(f32, f32, f32)> = None;
     for (si, ss) in sim_skills.iter().enumerate() {
         let state = &stream.states[si];
         let m = ev.main_skill_dps_inner(
@@ -1137,6 +1147,9 @@ fn rotation_target_dps(
             },
             &mut scratch,
         );
+        if Some(si) == main_si {
+            main_sheet = Some((m.sheet_dps, m.sheet_per_hit, m.rate));
+        }
         let crit = damage::crit_mult(sheet.oa, target.da, sheet.crit_damage_pct) as f64;
         let stream_rate = if ss.channel {
             state.hold_seconds / stream.window
@@ -1253,11 +1266,7 @@ fn rotation_target_dps(
 
     // The main skill's static terms for the result's informational
     // fields (rate is the achieved rotation rate).
-    let main_path: Option<String> = main_skill
-        .map(str::to_string)
-        .or_else(|| sim_skills.first().map(|s| s.path.clone()));
     let main = main_path.as_deref().and_then(|p| ev.find_skill(p));
-    let main_si = main.and_then(|m| sim_skills.iter().position(|s| s.skill.path == m.path));
     let (m_cooldown, m_reset, m_cast_time, m_chain) = match (main, main_si) {
         (Some(skill), Some(si)) => {
             let stats = sim_skills[si].inputs.borrow().stats;
@@ -1303,13 +1312,39 @@ fn rotation_target_dps(
         .collect();
     let grants = ev.grant_reports(build, true, &bound_dps);
 
+    // The main skill's static sheet-mode terms (per-hit x isolated rate),
+    // mirroring the static path exactly. When the main skill is allocated
+    // the loop above already computed them; a main skill outside the
+    // rotation (unallocated or not castable) falls back to one isolated
+    // evaluation so the SHEET-MODE diagnostic never prints 0.
+    let (sheet_dps, sheet_per_hit, sheet_rate) = match (main, main_sheet) {
+        (Some(_), Some((dps, per_hit, rate))) => (dps, per_hit, rate),
+        (Some(skill), None) => {
+            let m = ev.main_skill_dps(
+                base,
+                min_only,
+                sheet,
+                build,
+                skill,
+                combat_stats,
+                DpsContext {
+                    target,
+                    include_set_bonuses: true,
+                },
+            );
+            (m.sheet_dps, m.sheet_per_hit, m.rate)
+        }
+        _ => (0.0, 0.0, 0.0),
+    };
+
     let result = BuildResult {
         sheet: sheet.clone(),
         dps,
-        sheet_dps: 0.0,
+        sheet_dps,
         rate: main_rate,
+        sheet_rate,
         charges: main_charges,
-        sheet_per_hit: 0.0,
+        sheet_per_hit,
         dmg_breakdown: dmg,
         dot_breakdown: dot,
         dot_dps: dot.iter().sum(),
@@ -3101,6 +3136,62 @@ mod tests {
         assert!((c0 - 1.0).abs() < 0.01);
         assert!((c1 - 2.0).abs() < 0.01, "Reprisal rank 1: charges {c1}");
         assert!((c10 - 3.0).abs() < 0.01, "Reprisal rank 10: charges {c10}");
+    }
+
+    /// M23-A2 regression: the rotation result carries the main skill's
+    /// sheet-mode diagnostic line (per-hit x isolated rate) exactly like the
+    /// static path — it must never print 0.0 under rotation mode. The
+    /// achieved rotation rate stays in `rate`; the sheet identity reports
+    /// the isolated `sheet_rate`.
+    #[test]
+    fn rotation_mode_sheet_line_matches_the_static_sheet_line() {
+        let vocab = test_vocab();
+        let path = "skills/charge_main.dbr";
+        let mut main = dmg_skill(path, "Skill_Targeted", 100.0, 1.5, 0.1, 10.0, &vocab);
+        let charges = vocab.get("cooldownCharges").unwrap();
+        let recharge = vocab.get("cooldownChargeRechargeTime").unwrap();
+        main.level_stats[0].push((charges, 2.0));
+        main.level_stats[0].push((recharge, 5.0));
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![main], &procs);
+        let build = build_with(&[path]);
+        let cfg = CharConfig::default();
+        let rot = RotationConfig {
+            duration_seconds: 15.0,
+            ..RotationConfig::default()
+        };
+        let mut results = evaluate_rotation_targets(
+            &ev,
+            &build,
+            Some(path),
+            &[TargetProfile::default()],
+            &cfg,
+            &rot,
+        );
+        let res = results.pop().unwrap();
+        // The sheet line is the static identity, never 0 under rotation
+        // mode.
+        assert!(res.sheet_dps > 0.0, "rotation sheet line must not be 0");
+        assert!(
+            (res.sheet_dps - res.sheet_per_hit * res.sheet_rate).abs() < 1e-2,
+            "sheet identity: {} vs {} x {}",
+            res.sheet_dps,
+            res.sheet_per_hit,
+            res.sheet_rate
+        );
+        let static_result = ev.evaluate_target(&build, Some(path), &TargetProfile::default(), &cfg);
+        assert!(
+            (res.sheet_dps - static_result.sheet_dps).abs() < 1e-2,
+            "rotation sheet {} vs static sheet {}",
+            res.sheet_dps,
+            static_result.sheet_dps
+        );
+        assert!(
+            (res.sheet_rate - static_result.rate).abs() < 1e-4,
+            "rotation sheet_rate {} vs static rate {}",
+            res.sheet_rate,
+            static_result.rate
+        );
     }
 
     // ---- M23-A1: item-granted skills in the rotation ----

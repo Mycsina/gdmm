@@ -493,6 +493,7 @@ impl<'a> BuildDelta<'a> {
                     dps,
                     sheet_dps,
                     rate: rate.unwrap_or(1.5),
+                    sheet_rate: rate.unwrap_or(1.5),
                     charges,
                     sheet_per_hit,
                     dmg_breakdown,

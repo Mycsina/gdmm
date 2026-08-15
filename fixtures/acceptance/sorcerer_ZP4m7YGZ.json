@@ -3,7 +3,8 @@
   "grim_tools": "https://www.grimtools.com/calc/ZP4m7YGZ",
   "character": "level 100 Sorcerer",
   "captured_difficulty": "Ascendant",
-  "captured_on": "2026-08-02"
+  "captured_on": "2026-08-02",
+  "rolls_from": "import of fixtures/import/sorcerer_v11_fixture.gdc (the same character, gear 1:1; M20 seed reconstruction)"
  },
  "classes": [
   "demo",
@@ -340,6 +341,106 @@
   "temporary_buffs": "Screenshot values are treated as the stable build state represented by the Grim Tools link; short-duration combat procs are not assumed active unless encoded as permanent/toggled skills.",
   "capture_state": "2026-08-03 fresh capture, in town, Vindictive Flame 0 charges; GI overlay: grenado per-hit 173641-196478, weapon attack DPS 27284, APS 2.33",
   "grenado_effective_level": "12 hard + 14 gear = 26 (game tooltip 'Current Level: 12 + 14'); model level 26 is correct",
-  "damage_bonus_sources": "captured 2026-08-03; model now folds %Elemental (+170) into fire/cold/lightning; remaining deltas: light 233, fire 194, cold 38, aether 45, vit 6, acid 81, chaos 81 (source unlocated in local data)"
+  "damage_bonus_sources": "captured 2026-08-03; with the imported rolls (M20, attached 2026-08-15 from fixtures/import/sorcerer_v11_fixture.gdc) the sheet pools reconcile to the game capture on every type except lightning: game = model pct + global +-1 for fire/cold/aether/vitality/acid/chaos; lightning 2607 (game) vs 2858 (model) = the Tempest star tier2_13e (+250, the KB's 'Ultos star pool'), which the game's sheet excludes — mechanism open (evidence/m23/a2-dps-fidelity.md, capture request 2)"
+ },
+ "rolls": {
+  "Amulet": {
+   "affix_rerolls": 0,
+   "augment_seed": 39372041,
+   "component_seed": 1259633769,
+   "item_seed": 344955278,
+   "seed_rerolls": 0
+  },
+  "Chest": {
+   "affix_rerolls": 0,
+   "augment_seed": 0,
+   "component_seed": 1741130053,
+   "item_seed": 929844897,
+   "seed_rerolls": 0
+  },
+  "Feet": {
+   "affix_rerolls": 0,
+   "augment_seed": 0,
+   "component_seed": 1070173338,
+   "item_seed": 834505925,
+   "seed_rerolls": 0
+  },
+  "Hands": {
+   "affix_rerolls": 0,
+   "augment_seed": 0,
+   "component_seed": 912328647,
+   "item_seed": 247162380,
+   "seed_rerolls": 0
+  },
+  "Head": {
+   "affix_rerolls": 0,
+   "augment_seed": 2111758381,
+   "component_seed": 1947921894,
+   "item_seed": 1837011752,
+   "seed_rerolls": 0
+  },
+  "Legs": {
+   "affix_rerolls": 0,
+   "augment_seed": 0,
+   "component_seed": 1356109728,
+   "item_seed": 1174989305,
+   "seed_rerolls": 0
+  },
+  "Main Hand": {
+   "affix_rerolls": 0,
+   "augment_seed": 718368598,
+   "component_seed": 1568945918,
+   "item_seed": 1283873106,
+   "seed_rerolls": 0
+  },
+  "Medal": {
+   "affix_rerolls": 0,
+   "augment_seed": 844993911,
+   "component_seed": 180122586,
+   "item_seed": 598306578,
+   "seed_rerolls": 0
+  },
+  "Off Hand": {
+   "affix_rerolls": 0,
+   "augment_seed": 718368598,
+   "component_seed": 1136501137,
+   "item_seed": 1949576675,
+   "seed_rerolls": 0
+  },
+  "Relic": {
+   "affix_rerolls": 0,
+   "augment_seed": 0,
+   "component_seed": 0,
+   "item_seed": 677725386,
+   "seed_rerolls": 0
+  },
+  "Ring 1": {
+   "affix_rerolls": 3,
+   "augment_seed": 39372041,
+   "component_seed": 1259633769,
+   "item_seed": 2114719605,
+   "seed_rerolls": 0
+  },
+  "Ring 2": {
+   "affix_rerolls": 0,
+   "augment_seed": 856503880,
+   "component_seed": 0,
+   "item_seed": 1425403669,
+   "seed_rerolls": 0
+  },
+  "Shoulders": {
+   "affix_rerolls": 0,
+   "augment_seed": 2111758381,
+   "component_seed": 579803372,
+   "item_seed": 226303682,
+   "seed_rerolls": 0
+  },
+  "Waist": {
+   "affix_rerolls": 0,
+   "augment_seed": 2111758381,
+   "component_seed": 2143804297,
+   "item_seed": 29260714,
+   "seed_rerolls": 0
+  }
  }
 }

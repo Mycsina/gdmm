@@ -2543,6 +2543,7 @@ impl<'a> Evaluator<'a> {
             dps,
             sheet_dps,
             rate: rate.unwrap_or(1.5),
+            sheet_rate: rate.unwrap_or(1.5),
             charges,
             sheet_per_hit,
             dmg_breakdown,
@@ -2783,6 +2784,7 @@ impl<'a> Evaluator<'a> {
                     dps,
                     sheet_dps,
                     rate: rate.unwrap_or(1.5),
+                    sheet_rate: rate.unwrap_or(1.5),
                     charges,
                     sheet_per_hit,
                     dmg_breakdown,
@@ -5434,6 +5436,11 @@ pub struct BuildResult {
     /// Attacks per second used for the main skill (weapon base or unarmed).
     /// With a cooldown-reset passive this is the sustained reset rate.
     pub rate: f32,
+    /// The sheet-mode rate of the main skill (isolated): the rate the game's
+    /// in-game sheet line uses. Equals `rate` in static mode; rotation mode
+    /// reports the isolated rate separately because `rate` then carries the
+    /// achieved rotation rate. Diagnostic only, never ranked.
+    pub sheet_rate: f32,
     /// Stored charge count of the main skill's charge pool (>= 1; 1 means
     /// no charge pool).
     pub charges: f32,
@@ -5520,12 +5527,14 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
         s.life, s.energy, s.life_regen, s.energy_regen
     );
     println!(
-        "OA {:.0}  DA {:.0}  PTH {:.1}  crit {:.1}%  crit_mult {:.2}",
+        "OA {:.0}  DA {:.0}  PTH {:.1}  crit {:.1}%  crit_damage +{:.0}%  crit_mult {:.2}  life_leech {:.1}%",
         s.oa,
         s.da,
         s.pth,
         s.crit_chance * 100.0,
-        s.crit_mult
+        s.crit_damage_pct,
+        s.crit_mult,
+        s.life_leech_pct
     );
     println!(
         "armor {:.0}  absorption {:.1}%  atk_speed {:.1}%  cast_speed {:.1}%  run_speed {:.1}%",
@@ -5606,7 +5615,7 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
     if result.sheet_dps > 0.0 {
         println!(
             "SHEET-MODE dps {:.0}  per-hit {:.0} x rate {:.3}/s  (no crit, no enemy mitigation — verification mode, not the combat product)",
-            result.sheet_dps, result.sheet_per_hit, result.rate
+            result.sheet_dps, result.sheet_per_hit, result.sheet_rate
         );
     }
     // M-A button-burden metrics block: per-class button counts, estimated
@@ -7979,6 +7988,30 @@ mod tests {
         // No charge pool: the rate is the plain 1/cooldown, not a cycle.
         assert!(result.charges < 1.01);
         assert!((result.rate - 1.0 / 1.5).abs() < 1e-4);
+    }
+
+    /// M23-A2: a devotion star's crit damage folds into the sheet's crit
+    /// damage pool exactly like its other stats (the game sheet shows +7%
+    /// for the acceptance build: elemental infusion 2 + the Ultos 14d
+    /// star's 5).
+    #[test]
+    fn devotion_star_crit_damage_folds_into_the_sheet() {
+        let mut vocab = StatVocab::new();
+        let crit = vocab.intern("offensiveCritDamageModifier");
+        let star = "records/skills/devotion/tier3_14d.dbr".to_string();
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let items = empty_items();
+        let mut ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut stars = HashMap::new();
+        stars.insert(star.clone(), vec![(crit, 5.0)]);
+        ev.star_stats = Box::leak(Box::new(stars));
+        let mut build = Build::default();
+        build.devotions.stars.push(star);
+        let mut base = vec![0.0; vocab.len()];
+        ev.fold_devotions(&mut base, &mut [], &build);
+        let sheet = charsheet::compute_sheet(&base, &vocab);
+        assert_eq!(sheet.crit_damage_pct, 5.0);
     }
 
     #[test]
