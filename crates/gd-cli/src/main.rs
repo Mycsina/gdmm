@@ -968,10 +968,11 @@ struct LoadedModel {
 /// Load the store (hashed for the provenance block) and build the typed
 /// model, using the environment-configured on-disk store cache.
 ///
-/// Unknown fields — fields on model-visited records that the evaluation does
-/// not consume and that are not listed as deliberately ignored — are a
-/// warning per record path + field name in release mode and a hard failure
-/// in development builds.
+/// Fields on model-visited records with no disposition (not consumed, not
+/// deliberately ignored, not explicitly unsupported) are a warning per record
+/// path + field name in release mode and a hard failure in development
+/// builds. Explicitly-unsupported fields are reported as debt in development
+/// builds without failing them.
 pub(crate) fn load_model(game_dir: &Path) -> Result<LoadedModel> {
     load_model_with_cache(game_dir, &gd_model::store_cache::CacheConfig::from_env())
 }
@@ -1007,25 +1008,34 @@ pub(crate) fn load_model_with_cache(
     })
 }
 
-/// Release-mode unknown-field warnings: one line per unique field with its
-/// record count and example paths. The full per-record enumeration is
-/// available from the `coverage` command.
+/// Release-mode warnings for fields with no disposition: one line per unique
+/// field with its record count and example paths, covering both the
+/// explicitly-unsupported debt fields and the unclassified fields. The full
+/// per-record enumeration is available from the `coverage` command.
 #[cfg(not(debug_assertions))]
 fn warn_unknown_fields(store: &gd_model::store::Store) {
     let audit = gd_model::audit::audit_fields(store);
     let mut warned = 0usize;
     for (field, (support, records, _template)) in &audit.fields {
-        if *support != gd_data::coverage::FieldSupport::Unsupported {
+        if !matches!(
+            support,
+            gd_data::coverage::FieldSupport::Unsupported
+                | gd_data::coverage::FieldSupport::Unclassified
+        ) {
             continue;
         }
         warned += 1;
         if warned > 100 {
             continue;
         }
+        let pairs = if *support == gd_data::coverage::FieldSupport::Unsupported {
+            &audit.debt_records
+        } else {
+            &audit.unknown_records
+        };
         eprintln!(
             "warning: unknown field {field} on {records} records, e.g. [{}]",
-            audit
-                .unknown_records
+            pairs
                 .iter()
                 .filter(|(_, f)| f == field)
                 .take(3)
@@ -1713,11 +1723,13 @@ fn coverage(game_dir: &Path) -> Result<()> {
     let mut supported = 0usize;
     let mut ignored = 0usize;
     let mut unsupported = 0usize;
+    let mut unclassified = 0usize;
     for (field, (support, records, template)) in &audit.fields {
         match support {
             gd_data::coverage::FieldSupport::Supported => supported += 1,
             gd_data::coverage::FieldSupport::Ignored => ignored += 1,
             gd_data::coverage::FieldSupport::Unsupported => unsupported += 1,
+            gd_data::coverage::FieldSupport::Unclassified => unclassified += 1,
         }
         println!(
             "  {:<48} {:>11}  {:>6} records, e.g. {}",
@@ -1727,13 +1739,20 @@ fn coverage(game_dir: &Path) -> Result<()> {
             template
         );
     }
-    println!("  --- {supported} supported, {ignored} ignored, {unsupported} unsupported");
+    println!(
+        "  --- {supported} supported, {ignored} ignored, {unsupported} unsupported, {unclassified} unclassified"
+    );
 
     println!("\n== per-template field summary ==");
     for (template, summary) in &audit.templates {
         println!(
-            "  {:<40} {:>6} records  {} supported / {} ignored / {} unsupported",
-            template, summary.records, summary.supported, summary.ignored, summary.unsupported
+            "  {:<40} {:>6} records  {} supported / {} ignored / {} unsupported / {} unclassified",
+            template,
+            summary.records,
+            summary.supported,
+            summary.ignored,
+            summary.unsupported,
+            summary.unclassified
         );
     }
 
@@ -8924,6 +8943,9 @@ fn mechanics_matrix(game_dir: &Path, output: &Path) -> Result<()> {
                     }
                     Some((gd_data::coverage::FieldSupport::Unsupported, n, _)) => {
                         parts.push(format!("`{field}` ✗ unsupported ({n})"));
+                    }
+                    Some((gd_data::coverage::FieldSupport::Unclassified, n, _)) => {
+                        parts.push(format!("`{field}` ✗ unclassified ({n})"));
                     }
                     None => parts.push(format!("`{field}` — not in data")),
                 }

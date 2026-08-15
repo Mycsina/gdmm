@@ -2083,6 +2083,94 @@ mod tests {
         );
     }
 
+    /// M23-A3 + P0-D2: the mechanics-confidence pipeline is independent of
+    /// the field-level audit contract. Field dispositions (coverage.rs) feed
+    /// only the data audit (dev gate / debt report / release warnings);
+    /// A3 components are classified from the candidate's MECHANISMS — grants
+    /// through the A1 report, the damage pool terms, the survival magnitudes.
+    /// So an evaluated candidate whose gear carries an explicitly-unsupported
+    /// field (characterEnergyAbsorptionPercent under the P0-D disposition)
+    /// still reports BLOCKED for unsupported grants and FLAGGED for the
+    /// approximate survival magnitudes; nothing in that pipeline can vanish
+    /// when the audit contract treats unsupported fields as debt.
+    #[test]
+    fn unsupported_field_dispositions_do_not_silence_the_confidence_pipeline() {
+        // Field leg: the P0-D explicitly-unsupported disposition exists and
+        // is classified as debt, not as unclassified.
+        let read = gd_model::audit::eval_read_set();
+        assert_eq!(
+            gd_data::coverage::classify_field("characterEnergyAbsorptionPercent", |n| {
+                read.contains(n)
+            }),
+            gd_data::coverage::FieldSupport::Unsupported
+        );
+        // Mechanics leg: an explicitly unsupported granted skill flows
+        // through the A1 report into the confidence components.
+        let (mut vocab, trees, mut items, build, cfg) = fixture();
+        let grant_path = "skills/item_wps.dbr".to_string();
+        let mut wps = empty_skill();
+        wps.path = grant_path.clone();
+        wps.type_name = "Skill_WPAttack".to_string();
+        wps.name = "Item WPS".to_string();
+        wps.max_level = 2;
+        wps.ultimate = 2;
+        let fire_min = vocab.intern("offensiveFireMin");
+        let fire_max = vocab.intern("offensiveFireMax");
+        wps.level_stats = vec![
+            vec![(fire_min, 100.0), (fire_max, 150.0)],
+            vec![(fire_min, 200.0), (fire_max, 300.0)],
+        ];
+        items.grants.skills.insert(grant_path.clone(), wps);
+        let boots = build.gear.items.get(&Slot::Feet).cloned().unwrap();
+        if let Some(&id) = items.by_path.get(&boots) {
+            items.items[id as usize].granted_skills = vec![ItemGrant {
+                skill: grant_path.clone(),
+                level: GrantLevel::Fixed(2),
+                auto_controller: None,
+            }];
+        }
+        let ev = evaluator(&trees, &vocab, &items);
+        let engine = crate::search::SearchEngine::new(
+            ev,
+            crate::search::SearchConfig {
+                classes: build.classes,
+                ..Default::default()
+            },
+        );
+        let report = build_report(&AblationContext {
+            engine: &engine,
+            build: &build,
+            main_skill: Some("skills/main.dbr"),
+            target: &TargetProfile::default(),
+            cfg: &cfg,
+            rotation: None,
+        });
+        // BLOCKED: the unsupported grant cannot masquerade as trustworthy.
+        let flags = report.confidence.policy_flags();
+        assert!(
+            flags
+                .iter()
+                .any(|f| f.starts_with("BLOCKED: depends on an unsupported mechanism")),
+            "{flags:?}"
+        );
+        // FLAGGED: survival magnitudes are approximate, so an unconsumed
+        // defensive stat on the candidate (energy absorption) still cannot
+        // present as validated at the mechanics level.
+        let survival = report
+            .confidence
+            .components()
+            .iter()
+            .find(|c| c.record == "survival model")
+            .expect("the survival component is always classified");
+        assert_eq!(survival.confidence, Confidence::Approximate);
+        assert!(
+            flags
+                .iter()
+                .any(|f| f.starts_with("FLAGGED: depends on an approximate mechanism")),
+            "{flags:?}"
+        );
+    }
+
     /// M23-A3 relative semantic: a change that only touches components
     /// shared with the baseline keeps a high relative confidence even
     /// where the absolute report is approximate. The fixture's headline

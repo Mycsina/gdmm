@@ -1,10 +1,15 @@
 //! Schema coverage: which fields and skill templates the typed model
-//! consumes, and the development-mode rejection of unknown fields.
+//! consumes, and the development-mode rejection of unclassified fields.
 //!
-//! Unknown fields are fields present on model-visited records that are
-//! neither consumed by the evaluation (stat or metadata read) nor listed as
-//! deliberately ignored. Per the review principle they are a warning in
-//! release mode and a test failure in development builds.
+//! The audit contract (P0-D2 owner decision):
+//!
+//! - consumed fields: OK;
+//! - deliberately-ignored fields: OK;
+//! - explicitly-unsupported fields (listed in
+//!   [`gd_data::coverage::KNOWN_UNSUPPORTED`]): known debt — reported by name
+//!   and count, but NOT a failure;
+//! - unclassified fields (no disposition at all): a warning in release mode
+//!   and a test failure in development builds.
 
 use std::collections::BTreeSet;
 
@@ -233,13 +238,40 @@ pub fn audit_fields(store: &Store) -> FieldAudit {
     )
 }
 
-/// Unknown fields as (record path, field name), sorted.
+/// Unclassified fields as (record path, field name), sorted: the fields with
+/// no disposition that the development gate rejects.
 pub fn unknown_fields(store: &Store) -> Vec<(String, String)> {
     audit_fields(store).unknown_records
 }
 
-/// Development-mode rejection: any unknown field on a model-visited record
-/// fails. Release mode logs a warning per record path + field name instead.
+/// Fields with an explicit unsupported disposition: inspected, meaningful,
+/// and not consumed by the model (see
+/// [`gd_data::coverage::KNOWN_UNSUPPORTED`]). The audit reports these as
+/// known debt — field names, record counts, and example paths — instead of
+/// failing the development tree.
+pub fn unsupported_debt(audit: &FieldAudit) -> Vec<(String, usize, Vec<String>)> {
+    audit
+        .fields
+        .iter()
+        .filter(|(_, (support, _, _))| *support == gd_data::coverage::FieldSupport::Unsupported)
+        .map(|(name, (_, count, _))| {
+            let examples = audit
+                .debt_records
+                .iter()
+                .filter(|(_, f)| f == name)
+                .take(3)
+                .map(|(path, _)| path.clone())
+                .collect();
+            (name.clone(), *count, examples)
+        })
+        .collect()
+}
+
+/// Development-mode rejection per the audit contract: consumed and
+/// deliberately-ignored fields pass; explicitly-unsupported fields are
+/// reported as debt but do not fail; unclassified fields (no disposition)
+/// fail, naming every field. Release mode logs a warning per record path +
+/// field name instead.
 ///
 /// The error summarizes by field name (record count + example paths), the
 /// same shape as the release warning: a sorted per-pair listing was
@@ -247,13 +279,23 @@ pub fn unknown_fields(store: &Store) -> Vec<(String, String)> {
 /// came from one family (the npcgear misdiagnosis of M23 wave 1).
 pub fn reject_unknown(store: &Store) -> Result<(), String> {
     let audit = audit_fields(store);
+    let debt = unsupported_debt(&audit);
+    if !debt.is_empty() {
+        eprintln!(
+            "audit debt: {} explicitly unsupported field(s) not modeled (reported, not a failure):",
+            debt.len()
+        );
+        for (name, count, examples) in &debt {
+            eprintln!("  {name}: {count} records, e.g. {}", examples.join(", "));
+        }
+    }
     if audit.unknown_records.is_empty() {
         return Ok(());
     }
     let distinct: Vec<(&str, usize, Vec<&str>)> = audit
         .fields
         .iter()
-        .filter(|(_, (support, _, _))| *support == gd_data::coverage::FieldSupport::Unsupported)
+        .filter(|(_, (support, _, _))| *support == gd_data::coverage::FieldSupport::Unclassified)
         .map(|(name, (_, count, _))| {
             let examples = audit
                 .unknown_records
@@ -265,8 +307,18 @@ pub fn reject_unknown(store: &Store) -> Result<(), String> {
             (name.as_str(), *count, examples)
         })
         .collect();
+    let pair_noun = if audit.unknown_records.len() == 1 {
+        "pair"
+    } else {
+        "pairs"
+    };
+    let field_noun = if distinct.len() == 1 {
+        "field"
+    } else {
+        "fields"
+    };
     let mut out = format!(
-        "unknown fields not consumed by the model ({} field-name pairs, {} distinct fields):\n",
+        "unclassified fields on model-visited records ({} record-field {pair_noun}, {} distinct {field_noun}):\n",
         audit.unknown_records.len(),
         distinct.len()
     );
@@ -591,18 +643,18 @@ mod tests {
             gd_data::coverage::FieldSupport::Supported
         );
         // Life leech/vitality fields map onto "Life"; an unconsumed base
-        // (CC damage) has no read counterpart.
+        // (CC damage) has no read counterpart and stays unclassified.
         assert_eq!(
             classify_field("offensiveBaseLifeMax", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Supported
         );
         assert_eq!(
             classify_field("offensiveBaseConfusionMax", |n| read.contains(n)),
-            gd_data::coverage::FieldSupport::Unsupported
+            gd_data::coverage::FieldSupport::Unclassified
         );
-        // Unknown stat fields stay unsupported; noise fields are ignored.
-        // defensiveCrowdControl is consumed by M17's scenario survival
-        // (player CC resistance), so it is supported.
+        // Fields with no disposition anywhere stay unclassified; noise fields
+        // are ignored. defensiveCrowdControl is consumed by M17's scenario
+        // survival (player CC resistance), so it is supported.
         assert_eq!(
             classify_field("defensiveCrowdControl", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Supported
@@ -632,32 +684,102 @@ mod tests {
             gd_data::coverage::FieldSupport::Ignored
         );
         // Energy absorption appears on playerclass skills and player gear;
-        // the model does not consume it, so the strict audit must keep
-        // reporting it rather than silently accepting a defensive stat.
+        // the model does not consume it. Explicit unsupported disposition
+        // (P0-D2): the audit reports it as known debt instead of failing the
+        // tree, and it must never be silently accepted.
         assert_eq!(
             classify_field("characterEnergyAbsorptionPercent", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Unsupported
         );
     }
 
-    /// The audit boundary is per-field classification, not a record-family
-    /// carve-out: npcgear records are gear-typed and model-visited, so an
-    /// unknown field on one is rejected, while a record whose fields are all
-    /// consumed or deliberately ignored passes. This locks the boundary the
-    /// 2026-08-11 update tripped over: npcgear must not be excluded from the
-    /// strict audit as a family, because its records can reach the item pool.
+    /// The audit contract, one state at a time: consumed and deliberately
+    /// ignored fields pass; an explicitly unsupported field is reported as
+    /// debt but does not fail the audit; an unclassified field (no
+    /// disposition) fails by name.
     #[test]
-    fn npcgear_stays_under_the_strict_audit_by_field_classification() {
-        let bad = store_with(vec![record(
-            "records/creatures/npcs/npcgear/npc_head_test.dbr",
+    fn the_audit_contract_maps_every_disposition_to_its_outcome() {
+        // Consumed + deliberately ignored: OK.
+        let pass = store_with(vec![record(
+            "records/items/gearhead/test.dbr",
             "ArmorProtective_Head",
+            vec![
+                field("defensiveFire", vec![FieldValue::Float(30.0)]),
+                field("physicsMass", vec![FieldValue::Float(1.0)]),
+            ],
+        )]);
+        assert!(reject_unknown(&pass).is_ok());
+
+        // Explicitly unsupported: reported as debt, audit OK.
+        let debt = store_with(vec![record(
+            "records/skills/playerclass04/passive1.dbr",
+            "Skill_Passive",
             vec![field(
                 "characterEnergyAbsorptionPercent",
                 vec![FieldValue::Float(25.0)],
             )],
         )]);
+        let debt_list = unsupported_debt(&audit_fields(&debt));
+        assert_eq!(debt_list.len(), 1);
+        assert_eq!(debt_list[0].0, "characterEnergyAbsorptionPercent");
+        assert_eq!(debt_list[0].1, 1);
+        assert!(debt_list[0].2[0].contains("passive1.dbr"));
+        assert_eq!(audit_fields(&debt).unknown_records.len(), 0);
+        assert!(reject_unknown(&debt).is_ok());
+
+        // Unclassified: FAILURE, naming the field.
+        let unclassified = store_with(vec![record(
+            "records/items/gearhead/test.dbr",
+            "ArmorProtective_Head",
+            vec![field("defensiveStunMax", vec![FieldValue::Float(3.0)])],
+        )]);
+        let err = reject_unknown(&unclassified).unwrap_err();
+        assert!(err.contains("defensiveStunMax"), "{err}");
+        assert!(err.contains("1 record-field pair"), "{err}");
+        assert!(err.contains("1 distinct field"), "{err}");
+        assert!(!err.contains("characterEnergyAbsorptionPercent"), "{err}");
+    }
+
+    /// The four contract states come straight out of the classifier: consumed,
+    /// deliberately ignored, explicitly unsupported (listed), and
+    /// unclassified (fall-through — no disposition exists).
+    #[test]
+    fn classify_field_returns_each_contract_state() {
+        let read = eval_read_set();
+        assert_eq!(
+            classify_field("defensiveFire", |n| read.contains(n)),
+            gd_data::coverage::FieldSupport::Supported
+        );
+        assert_eq!(
+            classify_field("physicsMass", |n| read.contains(n)),
+            gd_data::coverage::FieldSupport::Ignored
+        );
+        assert_eq!(
+            classify_field("characterEnergyAbsorptionPercent", |n| read.contains(n)),
+            gd_data::coverage::FieldSupport::Unsupported
+        );
+        assert_eq!(
+            classify_field("defensiveStunMax", |n| read.contains(n)),
+            gd_data::coverage::FieldSupport::Unclassified
+        );
+    }
+
+    /// The audit boundary is per-field classification, not a record-family
+    /// carve-out: npcgear records are gear-typed and model-visited, so an
+    /// unclassified field on one is rejected, while a record whose fields are
+    /// all consumed, deliberately ignored, or explicitly unsupported passes.
+    /// This locks the boundary the 2026-08-11 update tripped over: npcgear
+    /// must not be excluded from the strict audit as a family, because its
+    /// records can reach the item pool.
+    #[test]
+    fn npcgear_stays_under_the_strict_audit_by_field_classification() {
+        let bad = store_with(vec![record(
+            "records/creatures/npcs/npcgear/npc_head_test.dbr",
+            "ArmorProtective_Head",
+            vec![field("defensiveStunMax", vec![FieldValue::Float(3.0)])],
+        )]);
         let err = reject_unknown(&bad).unwrap_err();
-        assert!(err.contains("characterEnergyAbsorptionPercent"), "{err}");
+        assert!(err.contains("defensiveStunMax"), "{err}");
         assert!(err.contains("npc_head_test.dbr"), "{err}");
 
         let ok = store_with(vec![record(
@@ -667,16 +789,22 @@ mod tests {
                 field("armorClassification", vec![FieldValue::Str("Light".into())]),
                 field("defensiveFire", vec![FieldValue::Float(30.0)]),
                 field("physicsMass", vec![FieldValue::Float(1.0)]),
+                field(
+                    "characterEnergyAbsorptionPercent",
+                    vec![FieldValue::Float(25.0)],
+                ),
             ],
         )]);
         assert!(reject_unknown(&ok).is_ok());
     }
 
-    /// The development-mode gate: a data load must not leave any unknown
+    /// The development-mode gate: a data load must not leave any unclassified
     /// field on a model-visited record. This test is compiled out of release
-    /// builds (where unknown fields are warnings); in development builds it
-    /// fails, listing every unconsumed field, until the classification or the
-    /// evaluator closes each gap.
+    /// builds (where unclassified fields are warnings); in development builds
+    /// it fails, listing every field with no disposition, until each gap is
+    /// closed by classification or by an explicit unsupported disposition.
+    /// Explicitly-unsupported fields are debt, asserted here to stay exactly
+    /// the P0-D disposition set (one field).
     #[cfg(debug_assertions)]
     #[test]
     fn dev_mode_rejects_unknown_fields_on_installed_data_live_data() {
@@ -689,6 +817,14 @@ mod tests {
             return;
         }
         let store = crate::store::load_model_store(&game_dir).expect("model store loads");
-        reject_unknown(&store).expect("no unknown fields on the installed data");
+        let audit = audit_fields(&store);
+        let debt = unsupported_debt(&audit);
+        assert_eq!(
+            debt.len(),
+            1,
+            "exactly the P0-D explicit unsupported disposition"
+        );
+        assert_eq!(debt[0].0, "characterEnergyAbsorptionPercent");
+        reject_unknown(&store).expect("no unclassified fields on the installed data");
     }
 }
