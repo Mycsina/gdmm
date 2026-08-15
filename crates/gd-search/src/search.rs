@@ -971,6 +971,7 @@ impl<'a> SearchEngine<'a> {
                 .items
                 .iter()
                 .enumerate()
+                .filter(|(_, i)| items.is_player_usable(&i.path))
                 .filter(|(_, i)| i.name.to_ascii_lowercase().contains(&lower))
                 .map(|(id, _)| id as u32)
                 .collect();
@@ -5188,6 +5189,11 @@ impl<'a> SearchEngine<'a> {
                 if members.contains(member) {
                     continue;
                 }
+                // P0-E: never equip a non-player-usable set member (actor
+                // equipment with no loot-bearing reference cannot be worn).
+                if !items.is_player_usable(member) {
+                    continue;
+                }
                 // M22: under an item-pool restriction only owned set members
                 // may be equipped (owned pieces still count toward the set
                 // tiers through the normal fold).
@@ -5477,7 +5483,9 @@ pub(crate) fn slot_candidates(engine: &SearchEngine, items: &ItemDb, pool: &[u32
 /// search could never satisfy the lock). Under an M22 item-pool restriction
 /// the match set is the pool's intersection with the owned base records; a
 /// lock whose matches all lie outside the stash fails closed here. The
-/// per-lock match lists back the search header's lock lines.
+/// per-lock match lists back the search header's lock lines. P0-E:
+/// non-player-usable records (actor equipment) never count as lock matches,
+/// so a lock that only matches NPC gear fails closed too.
 pub fn validate_locks(
     locked: &[LockSpec],
     items: &ItemDb,
@@ -5489,6 +5497,7 @@ pub fn validate_locks(
         let mut matched: Vec<(String, u8, Slot)> = items
             .items
             .iter()
+            .filter(|i| items.is_player_usable(&i.path))
             .filter(|i| item_pool.is_none_or(|p| p.contains(&i.path)))
             .filter(|i| i.name.to_ascii_lowercase().contains(&lower))
             .map(|i| (i.name.clone(), i.level, i.slot))
@@ -5782,6 +5791,7 @@ mod tests {
             component_by_path: HashMap::new(),
             affix_by_path: HashMap::new(),
             grants: gd_model::procs::GrantDb::default(),
+            not_player_usable: std::collections::HashSet::new(),
         }
     }
 
@@ -5944,6 +5954,7 @@ mod tests {
             component_by_path: HashMap::new(),
             affix_by_path: HashMap::new(),
             grants: gd_model::procs::GrantDb::default(),
+            not_player_usable: std::collections::HashSet::new(),
         };
         for (i, it) in db.items.iter_mut().enumerate() {
             it.id = i as u32;
@@ -8134,6 +8145,103 @@ mod tests {
         eprintln!("real-data layout DPS {}", result.dps);
     }
 
+    /// P0-E real-data gate: NPC-only records are absent from the search slot
+    /// pools, while loot-referenced enemy drops and the whole player item
+    /// namespace stay. Skipped unless GDMM_REAL_TEST=1 and the game is
+    /// present. The counts pin the installed-data classification so a future
+    /// game update that adds a drop reference or a new family is caught.
+    #[test]
+    fn player_eligibility_pools_exclude_npc_only_records_live_data() {
+        if std::env::var("GDMM_REAL_TEST").is_err() {
+            return;
+        }
+        let home = std::env::var_os("HOME").expect("HOME set");
+        let game_dir = std::path::PathBuf::from(home).join(
+            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+        );
+        if !game_dir.join("database/database.arz").is_file() {
+            eprintln!("SKIP: Grim Dawn not found under CrossOver");
+            return;
+        }
+        let store = gd_model::store::load_model_store(&game_dir).unwrap();
+        let mut vocab = StatVocab::new();
+        let items = gd_model::items::build_item_db(&store, &mut vocab);
+
+        // The exemplar npcgear piece resolves (imports diagnose) but never
+        // enters a slot pool.
+        assert!(
+            items
+                .by_path
+                .contains_key("records/creatures/npcs/npcgear/npc_f203b_head.dbr")
+        );
+        assert!(!items.is_player_usable("records/creatures/npcs/npcgear/npc_f203b_head.dbr"));
+        let in_pool = items.by_slot.iter().any(|pool| {
+            pool.iter().any(|&id| {
+                items.items[id as usize].path == "records/creatures/npcs/npcgear/npc_f203b_head.dbr"
+            })
+        });
+        assert!(
+            !in_pool,
+            "Bysmiel Stormshroud Headguard must not be in any slot pool"
+        );
+
+        // Every excluded record is actor equipment; every loot-referenced
+        // npcgear drop stays eligible and pooled.
+        let excluded: Vec<&str> = items
+            .items
+            .iter()
+            .filter(|it| !items.is_player_usable(&it.path))
+            .map(|it| it.path.as_str())
+            .collect();
+        assert!(
+            excluded.iter().all(|p| p.starts_with("records/creatures/")),
+            "only actor-equipment records may be excluded, e.g. {excluded:?}"
+        );
+        assert_eq!(excluded.len(), 199, "187 npcgear + 12 pc default gear");
+        for kept in [
+            "records/creatures/npcs/npcgear/npc_shoulder_blacklegion01.dbr",
+            "records/creatures/npcs/npcgear/npc_shoulder_zealot02.dbr",
+            "records/creatures/npcs/npcgear/npc_shoulder_necromancer03.dbr",
+            "records/creatures/npcs/npcgear/npc_shield_kymon.dbr",
+            "records/creatures/npcs/npcgear/npc_focus_blacklegion01.dbr",
+            "records/creatures/npcs/npcgear/npc_child_stuffedbear01a.dbr",
+        ] {
+            assert!(
+                items.is_player_usable(kept),
+                "loot-referenced drop {kept} must stay player-usable"
+            );
+            let pooled = items
+                .by_slot
+                .iter()
+                .any(|pool| pool.iter().any(|&id| items.items[id as usize].path == kept));
+            assert!(
+                pooled,
+                "loot-referenced drop {kept} must stay in the slot pools"
+            );
+        }
+
+        // Representative legitimate player families still fill the pools.
+        for (slot, sample) in [
+            (Slot::Head, "records/items/gearhead/"),
+            (Slot::Chest, "records/items/geartorso/"),
+            (Slot::MainHand, "records/items/gearweapons/"),
+            (Slot::Amulet, "records/items/gearaccessories/"),
+            (Slot::Relic, "records/items/gearrelic/"),
+            (Slot::Shoulders, "records/items/enemygear/"),
+        ] {
+            let hits = items.by_slot[slot_index(slot)]
+                .iter()
+                .filter(|&&id| items.items[id as usize].path.starts_with(sample))
+                .count();
+            assert!(
+                hits > 0,
+                "player family {sample} must stay in the {slot:?} pool"
+            );
+        }
+        // Components and augments are craftable and unaffected.
+        assert!(!items.components.is_empty() && !items.augments.is_empty());
+    }
+
     /// Real-data integration test: run a short loot-pool-restricted search
     /// and verify the best build's gear uses only owned base records.
     /// Skipped unless GDMM_REAL_TEST=1 and the game is present. The pool is
@@ -9000,6 +9108,113 @@ mod tests {
         assert!(
             err.contains("nosuchitemxyz") && err.contains("3 items"),
             "fail-closed error must name the fragment and the pool size: {err}"
+        );
+    }
+
+    #[test]
+    fn locks_ignore_non_player_usable_items_and_fail_closed_when_only_npc_gear_matches() {
+        // An NPC-only piece (same fixture db, marked not player-usable) must
+        // never satisfy, resolve, or force-equip a lock.
+        let (vocab, db) = lock_fixture();
+        let mut db = db;
+        let mut npc = gear_item("npc_head", Slot::Head, false);
+        npc.name = "Bysmiel Stormshroud Headguard".to_string();
+        let npc_id = db.items.len() as u32;
+        npc.id = npc_id;
+        db.by_path.insert(npc.path.clone(), npc_id);
+        db.items.push(npc);
+        db.not_player_usable.insert("npc_head".to_string());
+
+        // A lock that matches only the NPC piece fails closed.
+        let engine = lock_engine(
+            &vocab,
+            &db,
+            vec![LockSpec {
+                fragment: "stormshroud".to_string(),
+                count: 1,
+            }],
+        );
+        let err = engine.lock_report(&db).unwrap_err();
+        assert!(
+            err.contains("stormshroud"),
+            "a lock whose only matches are non-player items must fail closed: {err}"
+        );
+
+        // A lock matching a real player item still resolves and force-equips.
+        let mut engine = lock_engine(
+            &vocab,
+            &db,
+            vec![LockSpec {
+                fragment: "salvo".to_string(),
+                count: 1,
+            }],
+        );
+        let matches = engine.lock_report(&db).unwrap();
+        assert_eq!(matches[0].matched.len(), 1);
+        assert_eq!(matches[0].matched[0].0, "Barrelsmith's Salvo");
+        let mut build = engine.random_init(0);
+        engine.force_equip_locks(&mut build, &db);
+        assert_eq!(
+            build.gear.items.get(&Slot::MainHand).map(String::as_str),
+            Some("salvo_pistol")
+        );
+        assert!(
+            !build.gear.items.values().any(|p| p == "npc_head"),
+            "force-equip must never place a non-player item"
+        );
+    }
+
+    #[test]
+    fn set_repair_never_equips_non_player_set_members() {
+        let (vocab, db) = lock_fixture();
+        let mut db = db;
+        // A set whose members are one player piece and one NPC piece.
+        let mut npc = gear_item("npc_shoulder", Slot::Shoulders, false);
+        npc.name = "Murderer's Spaulders".to_string();
+        let npc_id = db.items.len() as u32;
+        npc.id = npc_id;
+        db.by_path.insert(npc.path.clone(), npc_id);
+        db.items.push(npc);
+        db.not_player_usable.insert("npc_shoulder".to_string());
+        let set_path = "records/items/lootsets/itemset_test.dbr".to_string();
+        db.sets.insert(
+            set_path.clone(),
+            SetRecord {
+                path: set_path.clone(),
+                name: "Test Set".to_string(),
+                members: vec!["salvo_pistol".to_string(), "npc_shoulder".to_string()],
+                stats: vec![vec![], vec![]],
+                conversions: vec![],
+                skill_bonuses: vec![vec![], vec![]],
+                mastery_bonuses: vec![vec![], vec![]],
+                skill_modifiers: vec![vec![], vec![]],
+                granted_skills: vec![vec![], vec![]],
+                dual_wield_melee: vec![false, false],
+                dual_wield_ranged: vec![false, false],
+            },
+        );
+        let mut engine = lock_engine(&vocab, &db, vec![]);
+        let mut build = Build {
+            level: 100,
+            classes: [0, 0],
+            main_skill: Some("main".to_string()),
+            ..Default::default()
+        };
+        build
+            .gear
+            .items
+            .insert(Slot::MainHand, "salvo_pistol".to_string());
+        let mut evals = 0u64;
+        engine.set_repair(
+            &mut build,
+            &engine.build_pools(&db),
+            &db,
+            &mut evals,
+            Instant::now() + Duration::from_secs(10),
+        );
+        assert!(
+            !build.gear.items.values().any(|p| p == "npc_shoulder"),
+            "set repair must never equip a non-player set member"
         );
     }
 

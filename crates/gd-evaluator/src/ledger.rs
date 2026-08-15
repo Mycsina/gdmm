@@ -2229,6 +2229,7 @@ mod tests {
             component_by_path: std::collections::HashMap::new(),
             affix_by_path: std::collections::HashMap::new(),
             grants: gd_model::procs::GrantDb::default(),
+            not_player_usable: std::collections::HashSet::new(),
         };
         let mut helm = item("helm", Slot::Head);
         helm.classification = Classification::Magical;
@@ -2273,6 +2274,7 @@ mod tests {
             component_by_path: HashMap::new(),
             affix_by_path: HashMap::new(),
             grants: gd_model::procs::GrantDb::default(),
+            not_player_usable: std::collections::HashSet::new(),
         };
         let mut build = Build::default();
         build.skills.points.insert(path.to_string(), 1);
@@ -2536,6 +2538,7 @@ mod tests {
             component_by_path: std::collections::HashMap::new(),
             affix_by_path: std::collections::HashMap::new(),
             grants: gd_model::procs::GrantDb::default(),
+            not_player_usable: std::collections::HashSet::new(),
         };
         let ev = evaluator(&trees, &vocab, &items);
         let mut build = Build {

@@ -125,6 +125,11 @@ pub enum ViolationCode {
     MixedDevotionSelection,
     /// An equipped item path does not resolve in the item db.
     UnknownItem,
+    /// An equipped base item is not player-usable: the player can never
+    /// legitimately obtain it (actor equipment with no loot-bearing
+    /// reference — e.g. `records/creatures/npcs/npcgear/*` appearance
+    /// pieces).
+    NonPlayerItem,
     /// An item is equipped in a slot it does not fill.
     ItemSlotMismatch,
     /// A two-handed main-hand weapon shares the loadout with an offhand.
@@ -590,6 +595,21 @@ impl<'a> BuildValidator<'a> {
                         item.path,
                         slot.name(),
                         item.slot
+                    ),
+                ));
+            }
+            // P0-E: actor equipment with no loot-bearing reference is not a
+            // player item. The record resolves (imports diagnose), but an
+            // ordinary player build may not wear it.
+            if !self.items.is_player_usable(path) {
+                out.push(violation(
+                    Severity::Error,
+                    ViolationCode::NonPlayerItem,
+                    format!(
+                        "item {} ({path:?}) equipped in {} is not player-usable: it is actor/\
+                         internal equipment the player can never legitimately obtain",
+                        item.name,
+                        slot.name()
                     ),
                 ));
             }
@@ -1155,6 +1175,7 @@ mod tests {
             component_by_path: HashMap::new(),
             affix_by_path: HashMap::new(),
             grants: crate::procs::GrantDb::default(),
+            not_player_usable: std::collections::HashSet::new(),
         };
         for (i, it) in db.items.iter_mut().enumerate() {
             it.id = i as u32;
@@ -1631,6 +1652,44 @@ mod tests {
         let mut b = clean_build();
         b.gear.items.insert(Slot::MainHand, "head-a".to_string());
         assert!(codes(&b, &val).contains(&ViolationCode::ItemSlotMismatch));
+    }
+
+    #[test]
+    fn non_player_item_is_flagged_with_the_specific_code() {
+        let trees = base_trees();
+        let mut db = base_db();
+        // An npcgear piece: resolves in the db but is not player-usable.
+        db.items.push(gear_item(
+            "records/creatures/npcs/npcgear/npc_head_blacklegion01.dbr",
+            Slot::Head,
+            false,
+        ));
+        let id = db.items.len() as u32 - 1;
+        db.by_path.insert(
+            "records/creatures/npcs/npcgear/npc_head_blacklegion01.dbr".to_string(),
+            id,
+        );
+        db.not_player_usable
+            .insert("records/creatures/npcs/npcgear/npc_head_blacklegion01.dbr".to_string());
+        let cons = base_constellations();
+        let val = validator(&trees, &db, &cons);
+
+        let mut b = clean_build();
+        b.gear.items.insert(
+            Slot::Head,
+            "records/creatures/npcs/npcgear/npc_head_blacklegion01.dbr".to_string(),
+        );
+        let c = codes(&b, &val);
+        assert!(
+            c.contains(&ViolationCode::NonPlayerItem),
+            "a proven NPC-only item must be rejected with the specific code: {c:?}"
+        );
+        assert!(!val.is_valid(&b), "the build must fail validation");
+
+        // A player item in the same fixture db stays clean.
+        let mut b = clean_build();
+        b.gear.items.insert(Slot::Head, "head-a".to_string());
+        assert!(!codes(&b, &val).contains(&ViolationCode::NonPlayerItem));
     }
 
     #[test]

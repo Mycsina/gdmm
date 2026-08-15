@@ -5,6 +5,57 @@ or search coverage. Add a dated entry whenever one of those semantics changes;
 performance-only work should also record the benchmark fixture and whether the
 returned build stayed equivalent.
 
+## 2026-08-15 — M23 P0-E: player-item eligibility (search feasible set shrinks; live-data pools only)
+
+The search slot pools admitted 199 actor-equipment records the player can
+never legitimately obtain (187 `records/creatures/npcs/npcgear/*` + 12
+`records/creatures/pc/defaultgear/*`), e.g. `npc_f203b_head` ("Bysmiel
+Stormshroud Headguard", armor 1510, lvl 90) sat in the head pool and could
+win a level-100 search. Fix: a central `ItemDb::is_player_usable`
+predicate, computed once by `build_item_db`, excludes these records from
+`by_slot` (the pools) while keeping them in `by_path` (imports resolve,
+validation diagnoses). Validation emits the new
+`ViolationCode::NonPlayerItem` error; lock resolution, force-equip, and set
+repair respect the predicate.
+
+Why the old behavior was wrong: the model classified gear by record type
+only. The game data separates player inventory (`records/items/`, quest
+rewards, endless-dungeon items) from actor equipment (`records/creatures/`)
+and gives drops through loot-bearing references. The old model treated
+every gear-typed record as a player item, so NPC appearance pieces were
+valid optimization candidates — a feasible-set correctness bug that could
+report builds wearing unobtainable gear.
+
+The rule is evidence-backed, not a path special case: 16 of the 203
+npcgear records ARE legitimate drops (faction/nemesis shoulders, Kymon's
+shield, Black Legion captain focus, two joke weapons — referenced by enemy
+loot tables and creature `loot*` fields) and stay; the pc default body
+meshes leave; the 414 zero-reference `records/items/*` white bases stay by
+namespace (they drop through level tables/vendor stock). Full evidence
+table: `evidence/m23/p0e-item-eligibility.md`.
+
+Before: 9,980 slot-pool entries across 7,949 db items (all 203 npcgear +
+12 defaultgear + 3 clothing torsos pooled). After: 9,781 slot-pool entries;
+199 records excluded from pools, 16 npcgear drops kept. The 3 "Clothing"
+npcgear torsos stay (referenced by the female player character record's
+corpse-loot template fields; level-1 clothing, no competitive weight).
+
+Benchmark/fingerprint decision: `BENCH_FINGERPRINT` is NOT bumped — every
+known-optimum bench instance is synthetic (its ItemDb fixture leaves the
+excluded set empty, so its feasible set is unchanged); the only live-data
+bench instance has no known optimum. `EVALUATOR_SEMANTIC_VERSION` is NOT
+bumped — evaluation of any given build is unchanged; only the search
+feasible set moved. No fixture repins. Owner-build smokes unchanged (all
+owner gear is legitimate player items): optimize-mode owner spec,
+imported-save anchors (sheet 153,043), granted-skills smoke, acceptance
+roll fixture — all green with identical numbers.
+
+Regression tests (new): the two items.rs eligibility tests, the
+validation.rs NonPlayerItem test, the two search.rs lock/set-repair tests,
+and the two live-data gates
+(`player_eligibility_pools_exclude_npc_only_records_live_data`,
+`spec_with_npc_only_item_fails_validation_with_the_specific_diagnostic_live_data`).
+
 ## 2026-08-15 — M23 A2: rotation-mode sheet diagnostic, sheet display, fixture rolls (diagnostic output only; no ranking/search semantics)
 
 M23 A2 (`tasks/m23.md` §5) closes the remaining DPS-fidelity ledger items.
