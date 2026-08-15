@@ -240,17 +240,47 @@ pub fn unknown_fields(store: &Store) -> Vec<(String, String)> {
 
 /// Development-mode rejection: any unknown field on a model-visited record
 /// fails. Release mode logs a warning per record path + field name instead.
+///
+/// The error summarizes by field name (record count + example paths), the
+/// same shape as the release warning: a sorted per-pair listing was
+/// misleading because record paths sort by family, so the first entries all
+/// came from one family (the npcgear misdiagnosis of M23 wave 1).
 pub fn reject_unknown(store: &Store) -> Result<(), String> {
-    let unknown = unknown_fields(store);
-    if unknown.is_empty() {
+    let audit = audit_fields(store);
+    if audit.unknown_records.is_empty() {
         return Ok(());
     }
-    let mut out = String::from("unknown fields not consumed by the model:\n");
-    for (path, field) in unknown.iter().take(50) {
-        out.push_str(&format!("  {path}: {field}\n"));
+    let distinct: Vec<(&str, usize, Vec<&str>)> = audit
+        .fields
+        .iter()
+        .filter(|(_, (support, _, _))| *support == gd_data::coverage::FieldSupport::Unsupported)
+        .map(|(name, (_, count, _))| {
+            let examples = audit
+                .unknown_records
+                .iter()
+                .filter(|(_, f)| f == name)
+                .take(3)
+                .map(|(path, _)| path.as_str())
+                .collect();
+            (name.as_str(), *count, examples)
+        })
+        .collect();
+    let mut out = format!(
+        "unknown fields not consumed by the model ({} field-name pairs, {} distinct fields):\n",
+        audit.unknown_records.len(),
+        distinct.len()
+    );
+    for (name, count, examples) in distinct.iter().take(50) {
+        out.push_str(&format!(
+            "  {name}: {count} records, e.g. {}\n",
+            examples.join(", ")
+        ));
     }
-    if unknown.len() > 50 {
-        out.push_str(&format!("  ... and {} more\n", unknown.len() - 50));
+    if distinct.len() > 50 {
+        out.push_str(&format!(
+            "  ... and {} more distinct fields\n",
+            distinct.len() - 50
+        ));
     }
     Err(out)
 }
@@ -590,6 +620,56 @@ mod tests {
             classify_field("physicsFriction", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Ignored
         );
+    }
+
+    #[test]
+    fn the_two_npcgear_fields_have_explicit_dispositions() {
+        let read = eval_read_set();
+        // Armor weight class is display metadata (armor appearance set);
+        // deliberately ignored, like the mesh fields around it.
+        assert_eq!(
+            classify_field("armorClassification", |n| read.contains(n)),
+            gd_data::coverage::FieldSupport::Ignored
+        );
+        // Energy absorption appears on playerclass skills and player gear;
+        // the model does not consume it, so the strict audit must keep
+        // reporting it rather than silently accepting a defensive stat.
+        assert_eq!(
+            classify_field("characterEnergyAbsorptionPercent", |n| read.contains(n)),
+            gd_data::coverage::FieldSupport::Unsupported
+        );
+    }
+
+    /// The audit boundary is per-field classification, not a record-family
+    /// carve-out: npcgear records are gear-typed and model-visited, so an
+    /// unknown field on one is rejected, while a record whose fields are all
+    /// consumed or deliberately ignored passes. This locks the boundary the
+    /// 2026-08-11 update tripped over: npcgear must not be excluded from the
+    /// strict audit as a family, because its records can reach the item pool.
+    #[test]
+    fn npcgear_stays_under_the_strict_audit_by_field_classification() {
+        let bad = store_with(vec![record(
+            "records/creatures/npcs/npcgear/npc_head_test.dbr",
+            "ArmorProtective_Head",
+            vec![field(
+                "characterEnergyAbsorptionPercent",
+                vec![FieldValue::Float(25.0)],
+            )],
+        )]);
+        let err = reject_unknown(&bad).unwrap_err();
+        assert!(err.contains("characterEnergyAbsorptionPercent"), "{err}");
+        assert!(err.contains("npc_head_test.dbr"), "{err}");
+
+        let ok = store_with(vec![record(
+            "records/creatures/npcs/npcgear/npc_head_test.dbr",
+            "ArmorProtective_Head",
+            vec![
+                field("armorClassification", vec![FieldValue::Str("Light".into())]),
+                field("defensiveFire", vec![FieldValue::Float(30.0)]),
+                field("physicsMass", vec![FieldValue::Float(1.0)]),
+            ],
+        )]);
+        assert!(reject_unknown(&ok).is_ok());
     }
 
     /// The development-mode gate: a data load must not leave any unknown
