@@ -56,6 +56,50 @@ and the two live-data gates
 (`player_eligibility_pools_exclude_npc_only_records_live_data`,
 `spec_with_npc_only_item_fails_validation_with_the_specific_diagnostic_live_data`).
 
+## 2026-08-15 — M23 B1: BuildPolicy representation + compilation (no search semantics change)
+
+M23 Wave 2 B1 (`tasks/m23-wave2.md` §B1) adds the typed BuildPolicy
+representation and its compilation layer — representation only, by
+directive. Nothing in the search reads the policy yet (B2 enforces), so the
+feasible set, ranking, and search coverage are unchanged by construction.
+
+- `UserPolicy` (names/fragments, JSON-parseable) -> compile -> 
+  `CompiledBuildPolicy` (canonical IDs only, baseline-anchored), in the new
+  `crates/gd-model/src/build_policy.rs`. Domains: masteries, skills (hard-
+  rank pins: exact/min/max/required/forbidden/free, frozen-to-baseline),
+  devotions (final layout: free, frozen layout, required/forbidden
+  constellation), gear (whole-slot frozen, base frozen, required base,
+  free), components/augments (per-slot frozen/free), attributes
+  (free/frozen), rotation (free/frozen). Every FrozenToBaseline resolves
+  to the baseline's concrete canonical state at compile time; without a
+  baseline it fails closed. Contradictions fail: skill min > max, exact
+  conflicts, required+forbidden, same devotion required and forbidden,
+  devotion required/forbidden vs a frozen layout, frozen gear slot plus
+  incompatible required base, ambiguous/unknown names, non-player-usable
+  required items (P0-E hook `ItemDb::is_player_usable`).
+- `LockSpec` moved from `gd-search::search` into
+  `gd_model::build_policy` and is re-exported; `SearchConfig` gains
+  `policy: Option<CompiledBuildPolicy>` (default `None` = unrestricted).
+  Legacy `--lock-item` args still compile into `SearchConfig::locked_items`;
+  B2 routes them into the compiled policy's `legacy_locks`.
+
+Parity evidence (bounded known-optimum regressions, before/after on this
+branch): `bench_floors_at_60s_long_budget` and
+`bench_floors_at_60s_rotation_mode_holds_floors_on_single_skill_instances_long_budget`
+pass with identical results (60.02s/120.01s pre vs 60.03s/120.01s post);
+`optima_table_covers_the_library` passes with the unchanged
+`fixtures/bench/optima.json` (byte-identical, git diff empty);
+`alns_reaches_the_plateau_optima_long_budget` passes. New parity test
+`policy_none_preserves_the_pre_wave2_search_path` pins the default None
+contract and exact agreement between two policy-less runs on
+restricted-r1-skills.
+
+`BENCH_FINGERPRINT` is NOT bumped (no optima changed), and
+`EVALUATOR_SEMANTIC_VERSION` is NOT bumped (no evaluation change). The
+architecture doc (docs/current-search-architecture.md §1, §4) is updated.
+Enforcement, budgets, and the CLI search flow are deliberately untouched
+(B2/B3/Wave 3).
+
 ## 2026-08-15 — M23 A2: rotation-mode sheet diagnostic, sheet display, fixture rolls (diagnostic output only; no ranking/search semantics)
 
 M23 A2 (`tasks/m23.md` §5) closes the remaining DPS-fidelity ledger items.

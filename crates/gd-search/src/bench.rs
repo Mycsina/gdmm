@@ -178,6 +178,7 @@ impl Instance {
             init_budget_seconds: None,
             locked_items: Vec::new(),
             item_pool: None,
+            policy: None,
         }
     }
 
@@ -3620,6 +3621,55 @@ mod tests {
         );
         assert!(run.evals > 0);
         let _ = builds;
+    }
+
+    /// B1 parity: a `SearchConfig` without a meaningful BuildPolicy behaves
+    /// exactly as pre-Wave-2. The policy field is optional; `None` means
+    /// unrestricted, and no search code branches on it. This pins the
+    /// contract: the default is `None`, and two policy-less full-pipeline
+    /// runs on the same bounded fixture agree exactly (the pre-B1 path is
+    /// deterministic given a seed) and still meet the pre-B1 known-optimum
+    /// floor from the optima table.
+    #[test]
+    fn policy_none_preserves_the_pre_wave2_search_path() {
+        assert!(
+            SearchConfig::default().policy.is_none(),
+            "B1: the default policy must be unrestricted (None == pre-Wave-2)"
+        );
+        let lib = library();
+        let r1 = lib
+            .iter()
+            .find(|i| i.name == "restricted-r1-skills")
+            .unwrap();
+        let (a, _) = run_one(
+            r1,
+            Duration::from_secs(5),
+            42,
+            false,
+            crate::alns::SearchMode::Coordinate,
+        );
+        let (b, _) = run_one(
+            r1,
+            Duration::from_secs(5),
+            42,
+            false,
+            crate::alns::SearchMode::Coordinate,
+        );
+        assert_eq!(
+            a.best_score, b.best_score,
+            "policy-less runs on the same fixture must agree exactly"
+        );
+        assert_eq!(a.feasible, b.feasible);
+        // The policy-less result still meets the pre-B1 ground truth (the
+        // optima table was computed before B1 existed).
+        let table = load_table(&default_table_path()).expect("fixtures/bench/optima.json");
+        let entry = table_entry(&table, "restricted-r1-skills").expect("R1 table entry");
+        assert!(
+            a.best_score >= entry.score * 0.9,
+            "R1 policy-less best {:.2} below the pre-B1 floor {:.2}",
+            a.best_score,
+            entry.score * 0.9
+        );
     }
 
     /// The solver's optimum on the small R8 instance must be reachable by

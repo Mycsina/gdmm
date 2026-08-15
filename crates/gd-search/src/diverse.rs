@@ -1319,6 +1319,7 @@ fn run_chain(
         init_budget_seconds: diverse.init_budget_seconds,
         locked_items: base.locked_items.clone(),
         item_pool: base.item_pool.clone(),
+        policy: base.policy.clone(),
         diverse: Some(crate::search::DiverseSink {
             chain: index,
             shared: shared.clone(),
