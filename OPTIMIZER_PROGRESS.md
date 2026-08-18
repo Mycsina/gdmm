@@ -17,6 +17,25 @@ ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
   fingerprint. A fixture re-pin is deliberate and reviewable through
   `fixtures/repin-diff.md`.
 
+## 2026-08-18 — M23 B2: BuildPolicy enforcement
+
+B2 now enforces `CompiledBuildPolicy` across optimizer initialization,
+mutation, repair, acceptance, reseeding, archive insertion, and result
+reporting. Policy violations use a separate `PolicyReport`. This keeps frozen
+choices out of game-constraint deficit reports.
+
+Legacy `--lock-item` input and library lock input use one effective policy
+source. Player-item eligibility remains the shared gear rule. Unrestricted
+search matches the exact pre-B2 R1 reference: score `430.86255`, feasible
+result, and archive build hash `6392583962100540797`.
+
+The evaluator semantic version, benchmark fingerprint, and unrestricted
+benchmark table are unchanged. Policy-restricted searches now reject builds
+outside the requested feasible set. B3 baseline-relative change budgets are
+next.
+
+Detailed evidence: `evidence/m23/b2-policy-enforcement.md`.
+
 ## 2026-08-15 — M23 P0-D: dev-audit disposition
 
 P0-D changed no evaluator, feasible-set, ranking, archive, or benchmark

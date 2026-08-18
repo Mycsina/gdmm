@@ -6,8 +6,8 @@ an active task list.
 
 ## Current checkpoint
 
-The current implementation checkpoint is `34306e7` on `m23/integration`.
-Later documentation-only commits do not change this code checkpoint.
+The current implementation checkpoint is `405a959` on `m23/integration`.
+This checkpoint includes the merged B2 policy enforcement work.
 
 Completed before this checkpoint:
 
@@ -15,9 +15,10 @@ Completed before this checkpoint:
 - Wave 1 granted-skill, DPS-fidelity, and confidence work.
 - Wave 2 B1 BuildPolicy representation and compilation.
 - P0-E2 legality checks before archive insertion and optimize results.
+- Wave 2 B2 policy enforcement across optimizer mutation and result paths.
 
-The B1 change preserves unrestricted search behavior. B2 enforcement and B3
-baseline-relative budgets are not complete.
+The unrestricted search path matches the pre-B2 reference. B3
+baseline-relative budgets are next.
 
 ## Active order
 
@@ -28,8 +29,8 @@ baseline-relative budgets are not complete.
 | P0-E | Player-item eligibility boundary | Complete; required before B2 enforcement |
 | B1 | BuildPolicy representation and canonical compilation | Complete at `f2c72f6` |
 | P0-E2 | Validate candidates before archive insertion; reject non-player optimize imports | Complete at `34306e7` |
-| B2 | Enforce policy on every mutation and result path | Next |
-| B3 | Add baseline-relative change budgets | After B2 |
+| B2 | Enforce policy on every mutation and result path | Complete at `405a959` |
+| B3 | Add baseline-relative change budgets | Next |
 | Wave 2 gate | Run full tests, audit, fuzz, parity, and owner-build smoke | After B3 |
 | Wave 3 | Build the baseline-relative `improve` workflow | After the Wave 2 gate |
 

@@ -30,8 +30,8 @@ Wave 2 uses this order:
 P0-D -> P0-D2 -> P0-E -> B1 -> P0-E2 -> B2 -> B3 -> Wave 2 gate
 ```
 
-At the current checkpoint, P0-D investigation, P0-D2, P0-E, B1, and P0-E2
-are complete. B2 is next. B3 waits for B2.
+At the current checkpoint, P0-D investigation, P0-D2, P0-E, B1, P0-E2,
+and B2 are complete. B3 is next.
 
 Use one branch and worktree per task. Merge completed work into
 `m23/integration` in order. Do not merge directly to `main`.

@@ -38,7 +38,6 @@ facts, task requirements, test commands, and historical evidence separate.
   evaluator claims. Current system facts now live in
   [Current search architecture](current-search-architecture.md).
 
-At commit `34306e7`, B1 BuildPolicy representation and compilation and P0-E2
-legality checks are present. B2 universal policy enforcement is not yet
-implemented. Do not describe B2 as complete until the Wave 2 acceptance cases
-and final gate report pass.
+At commit `405a959`, B1 BuildPolicy representation, P0-E2 legality checks, and
+B2 universal policy enforcement are present. B3 baseline-relative budgets are
+next. The B2 evidence records the final acceptance cases and gate counts.

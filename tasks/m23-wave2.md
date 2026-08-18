@@ -35,13 +35,13 @@ BuildDelta/evaluator infrastructure.
 
 Do not add another general optimizer algorithm during this wave.
 
-## Current status at `34306e7`
+## Current status at `405a959`
 
 P0-D is complete as an investigation, and P0-D2 defined the audit contract.
 Explicitly unsupported fields are reported debt; unclassified fields still
 fail the strict development audit. P0-E is complete. B1 is complete and
 preserves unrestricted search behavior. P0-E2 is complete at `34306e7`. B2 is
-next; B3 and the Wave 2 gate wait for B2.
+complete at `405a959`. B3 is next, and the Wave 2 gate waits for B3.
 
 ## P0-D — pre-wave hygiene
 
@@ -147,7 +147,7 @@ BuildPolicy == pre-Wave-2 semantics. No benchmark optimum changes because
 B1 exists. If representation changes a winner, investigate before
 merging.
 
-## B2 — universal policy enforcement (m23/b2-policy-enforcement)
+## B2 — universal policy enforcement (complete at `405a959`)
 
 Policy respected by EVERY search path that can change a build. Audit at
 least: coordinate/random initialization, warm-start legalization, exact
@@ -180,6 +180,9 @@ policy. Include adversarial mixed examples (Grenado >= 16, one devotion
 required, one forbidden, head frozen, base boots free but component
 frozen, attributes frozen). Run actual ALNS paths, not only
 policy.validate unit tests.
+
+Evidence: `evidence/m23/b2-policy-enforcement.md`. The final full gate passed
+777 tests, with 11 slow tests and 4 skipped tests. B3 is the next task.
 
 ## B3 — baseline-relative change budgets (m23/b3-change-budgets)
 
