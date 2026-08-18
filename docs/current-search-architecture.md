@@ -5,8 +5,8 @@
 This document is the source of truth for every agent that works on the
 optimizer after this audit. It describes the search and evaluation machinery
 as it exists in the code today. Planning documents are known to be stale.
-This document is not. The descriptions below match commit `405a959` unless a
-section names a later or future milestone.
+This document is not. The descriptions below match the current M23 worktree
+unless a section names a later or future milestone.
 
 Every subsystem below gets one of four marks:
 
@@ -113,12 +113,50 @@ The configuration of one search run. It lives at
   means unrestricted: the search behaves exactly as pre-Wave-2. B1 defines
   the type and compile path (`gd_model::build_policy`). B2 consumes this
   field across optimizer mutation, acceptance, archive, and result paths.
+  B3 stores the immutable structural baseline and optional change budgets in
+  this compiled policy.
 
 ### What it does NOT do
 
 The policy type has per-skill and per-slot states. B2 enforces them across the
-search. Change budgets are B3, and execution profiles belong to a later M23
+search. B3 also enforces eight baseline-relative change budgets. The distance
+is always candidate versus the original structural baseline. It never uses an
+incumbent or an operation count. Execution profiles belong to a later M23
 wave.
+
+### M23 B3 change budgets
+
+`CompiledBuildPolicy::change_budgets` stores optional maximum values for gear
+base changes, component changes, augment changes, skill points moved,
+attribute points moved, different devotion stars, different constellations,
+and added buttons. `CompiledBuildPolicy::baseline` stores the original
+structural `Build`; it is not `SearchConfig::baseline` and it does not change
+when a warm start or incumbent changes.
+
+Gear base, component, and augment distances count changed canonical slots.
+Skill distance is one half of the L1 distance across mastery bars and hard
+skill points, plus the implicit unspent pool. Attribute distance is one half
+of the L1 distribution distance. Devotion star distance uses the canonical
+final star union. Constellation distance uses the explicit completed-
+constellation sets. A star-only encoding therefore has the same star distance
+as an equivalent constellation encoding, but a different constellation
+distance. This is the contract's strict explicit-set definition. Added
+buttons use native button metrics and evaluator-resolved item, affix,
+component, augment, and set grants when the search checks a candidate.
+
+The fast policy gate rejects a candidate before acceptance or archive
+insertion. The diagnostic gate reports the exceeded domain. A partial gear
+beam counts only committed candidate slots. Omitted baseline slots are not
+changes until the complete candidate exists. An unrestricted search with no
+compiled policy does not clone a baseline or calculate a distance.
+
+Bounded coordinate and ALNS searches seed their first restart from the
+immutable structural baseline when no `initial_build` is supplied. Repair
+operators make policy-aware proposals or roll back before they can replace a
+legal incumbent. Parallel affix and addon phases validate their aggregate
+candidate and roll back the whole phase when needed. Whole-slot freeze also
+freezes its relic bonus. Frozen devotion checks and star distance use the same
+canonical union of explicit stars and completed-constellation stars.
 
 ### Existing tests
 

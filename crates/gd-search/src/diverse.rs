@@ -2239,7 +2239,18 @@ mod tests {
     fn target_cell_reseed_keeps_compiled_policy_legal() {
         let (inst, mut base) = tiny_base(3);
         let items = &inst.synthetic.as_ref().expect("synthetic").items;
+        let baseline = Build {
+            level: base.level,
+            classes: base.classes,
+            main_skill: base.main_skill.clone(),
+            ..Default::default()
+        };
         let policy = gd_model::build_policy::CompiledBuildPolicy {
+            baseline: Some(baseline),
+            change_budgets: gd_model::build_policy::ChangeBudgets {
+                max_gear_base_changes: Some(0),
+                ..Default::default()
+            },
             attributes: gd_model::build_policy::CompiledAttributePolicy::FrozenToBaseline([
                 0, 0, 0,
             ]),

@@ -84,6 +84,27 @@ pub struct UserPolicy {
     pub attributes: AttributePolicy,
     #[serde(default)]
     pub rotation: RotationPolicy,
+    /// Optional baseline-relative limits. An empty value keeps every change
+    /// domain unrestricted.
+    #[serde(default, alias = "budgets")]
+    pub change_budgets: ChangeBudgets,
+}
+
+/// Baseline-relative limits for the eight change domains.
+///
+/// Every value is a maximum. `None` means that the domain is unrestricted.
+/// The distance is always measured from the original baseline, never from an
+/// incumbent or from the number of mutation operations.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeBudgets {
+    pub max_gear_base_changes: Option<u32>,
+    pub max_component_changes: Option<u32>,
+    pub max_augment_changes: Option<u32>,
+    pub max_skill_points_moved: Option<u32>,
+    pub max_attribute_points_moved: Option<u32>,
+    pub max_devotion_stars_different: Option<u32>,
+    pub max_constellations_different: Option<u32>,
+    pub max_added_buttons: Option<u32>,
 }
 
 /// Masteries: an exact required mastery pair type only. No mastery
@@ -251,6 +272,9 @@ pub struct CompiledBuildPolicy {
     pub augments: CompiledAddonPolicy,
     pub attributes: CompiledAttributePolicy,
     pub rotation: CompiledRotationPolicy,
+    /// The original build used by `change_budgets`.
+    pub baseline: Option<Build>,
+    pub change_budgets: ChangeBudgets,
 }
 
 /// Compiled skills: canonical skill path -> every pin on it (consistent
@@ -278,6 +302,8 @@ pub struct CompiledGearPolicy {
     /// slot -> base state. Absent slot = free.
     pub base: BTreeMap<Slot, CompiledSlotBase>,
     pub legacy_locks: Vec<LockSpec>,
+    /// Whole-slot relic freeze: `Some(None)` freezes the bonus to empty.
+    pub relic_bonus: Option<Option<String>>,
 }
 
 /// The compiled base-item state of one slot.
@@ -321,6 +347,123 @@ pub enum CompiledRotationPolicy {
     },
 }
 
+/// The eight baseline-relative distances used by change budgets.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChangeCounts {
+    pub gear_base_changes: u32,
+    pub component_changes: u32,
+    pub augment_changes: u32,
+    pub skill_points_moved: u32,
+    pub attribute_points_moved: u32,
+    pub devotion_stars_different: u32,
+    pub constellations_different: u32,
+    pub added_buttons: u32,
+}
+
+impl ChangeCounts {
+    fn between(
+        baseline: &Build,
+        candidate: &Build,
+        trees: &[ClassTree],
+        constellations: &HashMap<String, Vec<String>>,
+    ) -> Self {
+        let baseline_layout = build_layout(baseline, constellations)
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        let candidate_layout = build_layout(candidate, constellations)
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        let star_distance = baseline_layout
+            .symmetric_difference(&candidate_layout)
+            .count() as u32;
+        let baseline_constellations = baseline
+            .devotions
+            .constellations
+            .iter()
+            .collect::<BTreeSet<_>>();
+        let candidate_constellations = candidate
+            .devotions
+            .constellations
+            .iter()
+            .collect::<BTreeSet<_>>();
+
+        Self {
+            gear_base_changes: map_changes(&baseline.gear.items, &candidate.gear.items),
+            component_changes: map_changes(&baseline.gear.component, &candidate.gear.component),
+            augment_changes: map_changes(&baseline.gear.augment, &candidate.gear.augment),
+            skill_points_moved: skill_points_moved(baseline, candidate),
+            attribute_points_moved: u32::from(
+                baseline
+                    .attributes
+                    .iter()
+                    .zip(candidate.attributes)
+                    .map(|(a, b)| a.abs_diff(b))
+                    .sum::<u16>()
+                    / 2,
+            ),
+            devotion_stars_different: star_distance,
+            constellations_different: baseline_constellations
+                .symmetric_difference(&candidate_constellations)
+                .count() as u32,
+            added_buttons: button_count(candidate, trees)
+                .saturating_sub(button_count(baseline, trees)),
+        }
+    }
+}
+
+fn map_changes(baseline: &HashMap<Slot, String>, candidate: &HashMap<Slot, String>) -> u32 {
+    baseline
+        .keys()
+        .chain(candidate.keys())
+        .copied()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .filter(|slot| baseline.get(slot) != candidate.get(slot))
+        .count() as u32
+}
+
+fn partial_map_changes(candidate: &HashMap<Slot, String>, baseline: &HashMap<Slot, String>) -> u32 {
+    candidate
+        .iter()
+        .filter(|(slot, path)| baseline.get(slot) != Some(*path))
+        .count() as u32
+}
+
+fn skill_points_moved(baseline: &Build, candidate: &Build) -> u32 {
+    let mut paths = BTreeSet::new();
+    paths.extend(baseline.skills.points.keys());
+    paths.extend(candidate.skills.points.keys());
+    let mut l1 = baseline
+        .mastery
+        .iter()
+        .zip(candidate.mastery)
+        .map(|(a, b)| a.abs_diff(b) as u32)
+        .sum::<u32>();
+    let mut allocated_delta = candidate.mastery.iter().map(|v| i64::from(*v)).sum::<i64>()
+        - baseline.mastery.iter().map(|v| i64::from(*v)).sum::<i64>();
+    for path in paths {
+        let before = u32::from(baseline.skills.points.get(path).copied().unwrap_or(0));
+        let after = u32::from(candidate.skills.points.get(path).copied().unwrap_or(0));
+        l1 += before.abs_diff(after);
+        allocated_delta += i64::from(after) - i64::from(before);
+    }
+    // The implicit unspent pool is the balancing bucket. This makes a refund
+    // or a spend cost one point, while a direct transfer costs one point.
+    let unspent_delta = allocated_delta.unsigned_abs() as u32;
+    (l1 + unspent_delta) / 2
+}
+
+fn button_count(build: &Build, trees: &[ClassTree]) -> u32 {
+    trees
+        .iter()
+        .flat_map(|tree| tree.skills.iter())
+        .filter(|skill| {
+            build.skills.points.get(&skill.path).copied().unwrap_or(0) > 0
+                && button_class(skill).is_button()
+        })
+        .count() as u32
+}
+
 impl CompiledBuildPolicy {
     /// Fast policy check for search hot paths. It performs the same checks as
     /// [`validate`](Self::validate), but it does not build diagnostic strings.
@@ -331,7 +474,28 @@ impl CompiledBuildPolicy {
         trees: &[ClassTree],
         constellations: &HashMap<String, Vec<String>>,
     ) -> bool {
-        self.is_valid_with_lock_check(build, items, trees, constellations, true)
+        self.is_valid_with_lock_check(build, items, trees, constellations, true, true)
+    }
+
+    /// Fast policy check with evaluator-derived button counts. The evaluator
+    /// includes item, affix, component, augment, and set grants.
+    pub fn is_valid_with_button_counts(
+        &self,
+        build: &Build,
+        items: &ItemDb,
+        trees: &[ClassTree],
+        constellations: &HashMap<String, Vec<String>>,
+        baseline_buttons: u32,
+        candidate_buttons: u32,
+    ) -> bool {
+        self.is_valid_with_lock_check(build, items, trees, constellations, true, false)
+            && self.added_buttons_are_valid(baseline_buttons, candidate_buttons)
+    }
+
+    fn added_buttons_are_valid(&self, baseline_buttons: u32, candidate_buttons: u32) -> bool {
+        self.change_budgets
+            .max_added_buttons
+            .is_none_or(|max| candidate_buttons.saturating_sub(baseline_buttons) <= max)
     }
 
     /// Check a partial build. Aggregate legacy locks are checked only after
@@ -343,7 +507,7 @@ impl CompiledBuildPolicy {
         trees: &[ClassTree],
         constellations: &HashMap<String, Vec<String>>,
     ) -> bool {
-        self.is_valid_with_lock_check(build, items, trees, constellations, false)
+        self.is_valid_with_lock_check(build, items, trees, constellations, false, true)
     }
 
     fn is_valid_with_lock_check(
@@ -353,6 +517,7 @@ impl CompiledBuildPolicy {
         trees: &[ClassTree],
         constellations: &HashMap<String, Vec<String>>,
         check_legacy_locks: bool,
+        check_added_buttons: bool,
     ) -> bool {
         if let MasteryPolicy::Fixed(classes) = self.masteries
             && build.classes != classes
@@ -406,6 +571,11 @@ impl CompiledBuildPolicy {
             if !satisfied {
                 return false;
             }
+        }
+        if let Some(expected) = &self.gear.relic_bonus
+            && build.gear.relic_bonus.as_ref() != expected.as_ref()
+        {
+            return false;
         }
         for lock in self.gear.legacy_locks.iter().filter(|_| check_legacy_locks) {
             let lower = lock.fragment.to_ascii_lowercase();
@@ -461,7 +631,201 @@ impl CompiledBuildPolicy {
                 return false;
             }
         }
-        true
+        if check_legacy_locks {
+            self.change_budgets_are_valid(build, trees, constellations, check_added_buttons)
+        } else {
+            self.change_budgets_are_valid_partial(build, trees, constellations)
+        }
+    }
+
+    /// Return the baseline-relative change counts for one candidate.
+    ///
+    /// This method is public so reports and search tests can inspect the same
+    /// distance definition that the fast policy gate uses.
+    pub fn change_counts(
+        &self,
+        build: &Build,
+        trees: &[ClassTree],
+        constellations: &HashMap<String, Vec<String>>,
+    ) -> Option<ChangeCounts> {
+        let baseline = self.baseline.as_ref()?;
+        Some(ChangeCounts::between(
+            baseline,
+            build,
+            trees,
+            constellations,
+        ))
+    }
+
+    fn change_budgets_are_valid(
+        &self,
+        build: &Build,
+        trees: &[ClassTree],
+        constellations: &HashMap<String, Vec<String>>,
+        check_added_buttons: bool,
+    ) -> bool {
+        if self.change_budgets == ChangeBudgets::default() {
+            return true;
+        }
+        let Some(counts) = self.change_counts(build, trees, constellations) else {
+            return false;
+        };
+        self.change_budgets
+            .max_gear_base_changes
+            .is_none_or(|max| counts.gear_base_changes <= max)
+            && self
+                .change_budgets
+                .max_component_changes
+                .is_none_or(|max| counts.component_changes <= max)
+            && self
+                .change_budgets
+                .max_augment_changes
+                .is_none_or(|max| counts.augment_changes <= max)
+            && self
+                .change_budgets
+                .max_skill_points_moved
+                .is_none_or(|max| counts.skill_points_moved <= max)
+            && self
+                .change_budgets
+                .max_attribute_points_moved
+                .is_none_or(|max| counts.attribute_points_moved <= max)
+            && self
+                .change_budgets
+                .max_devotion_stars_different
+                .is_none_or(|max| counts.devotion_stars_different <= max)
+            && self
+                .change_budgets
+                .max_constellations_different
+                .is_none_or(|max| counts.constellations_different <= max)
+            && (!check_added_buttons
+                || self
+                    .change_budgets
+                    .max_added_buttons
+                    .is_none_or(|max| counts.added_buttons <= max))
+    }
+
+    /// Check the distances that are knowable while a gear beam has only a
+    /// prefix. An omitted baseline slot is not yet a changed slot.
+    fn change_budgets_are_valid_partial(
+        &self,
+        build: &Build,
+        trees: &[ClassTree],
+        constellations: &HashMap<String, Vec<String>>,
+    ) -> bool {
+        if self.change_budgets == ChangeBudgets::default() {
+            return true;
+        }
+        let Some(mut counts) = self.change_counts(build, trees, constellations) else {
+            return false;
+        };
+        let baseline = self
+            .baseline
+            .as_ref()
+            .expect("change_counts found baseline");
+        counts.gear_base_changes = partial_map_changes(&build.gear.items, &baseline.gear.items);
+        counts.component_changes =
+            partial_map_changes(&build.gear.component, &baseline.gear.component);
+        counts.augment_changes = partial_map_changes(&build.gear.augment, &baseline.gear.augment);
+        self.change_budgets
+            .max_gear_base_changes
+            .is_none_or(|max| counts.gear_base_changes <= max)
+            && self
+                .change_budgets
+                .max_component_changes
+                .is_none_or(|max| counts.component_changes <= max)
+            && self
+                .change_budgets
+                .max_augment_changes
+                .is_none_or(|max| counts.augment_changes <= max)
+            && self
+                .change_budgets
+                .max_skill_points_moved
+                .is_none_or(|max| counts.skill_points_moved <= max)
+            && self
+                .change_budgets
+                .max_attribute_points_moved
+                .is_none_or(|max| counts.attribute_points_moved <= max)
+            && self
+                .change_budgets
+                .max_devotion_stars_different
+                .is_none_or(|max| counts.devotion_stars_different <= max)
+            && self
+                .change_budgets
+                .max_constellations_different
+                .is_none_or(|max| counts.constellations_different <= max)
+            && self
+                .change_budgets
+                .max_added_buttons
+                .is_none_or(|max| counts.added_buttons <= max)
+    }
+
+    fn add_change_budget_violations(
+        &self,
+        build: &Build,
+        trees: &[ClassTree],
+        constellations: &HashMap<String, Vec<String>>,
+        add: &mut impl FnMut(&'static str, String),
+    ) {
+        if self.change_budgets == ChangeBudgets::default() {
+            return;
+        }
+        let Some(counts) = self.change_counts(build, trees, constellations) else {
+            add(
+                "change_budgets",
+                "change budgets require an original baseline".to_string(),
+            );
+            return;
+        };
+        let mut check = |domain: &'static str, actual: u32, limit: Option<u32>| {
+            if let Some(limit) = limit
+                && actual > limit
+            {
+                add(
+                    domain,
+                    format!("distance {actual} exceeds maximum budget {limit}"),
+                );
+            }
+        };
+        check(
+            "gear_base_changes",
+            counts.gear_base_changes,
+            self.change_budgets.max_gear_base_changes,
+        );
+        check(
+            "component_changes",
+            counts.component_changes,
+            self.change_budgets.max_component_changes,
+        );
+        check(
+            "augment_changes",
+            counts.augment_changes,
+            self.change_budgets.max_augment_changes,
+        );
+        check(
+            "skill_points_moved",
+            counts.skill_points_moved,
+            self.change_budgets.max_skill_points_moved,
+        );
+        check(
+            "attribute_points_moved",
+            counts.attribute_points_moved,
+            self.change_budgets.max_attribute_points_moved,
+        );
+        check(
+            "devotion_stars_different",
+            counts.devotion_stars_different,
+            self.change_budgets.max_devotion_stars_different,
+        );
+        check(
+            "constellations_different",
+            counts.constellations_different,
+            self.change_budgets.max_constellations_different,
+        );
+        check(
+            "added_buttons",
+            counts.added_buttons,
+            self.change_budgets.max_added_buttons,
+        );
     }
 
     /// Check a candidate against this policy. The policy is deliberately
@@ -550,6 +914,11 @@ impl CompiledBuildPolicy {
                 add("gear", format!("slot {slot:?} does not satisfy {state:?}"));
             }
         }
+        if let Some(expected) = &self.gear.relic_bonus
+            && build.gear.relic_bonus.as_ref() != expected.as_ref()
+        {
+            add("gear", format!("relic bonus is not frozen to {expected:?}"));
+        }
         for lock in &self.gear.legacy_locks {
             let lower = lock.fragment.to_ascii_lowercase();
             let count = build
@@ -632,6 +1001,41 @@ impl CompiledBuildPolicy {
                 );
             }
         }
+        self.add_change_budget_violations(build, trees, constellations, &mut add);
+        report
+    }
+
+    /// Diagnostic policy check with evaluator-derived button counts.
+    pub fn validate_with_button_counts(
+        &self,
+        build: &Build,
+        items: &ItemDb,
+        trees: &[ClassTree],
+        constellations: &HashMap<String, Vec<String>>,
+        baseline_buttons: u32,
+        candidate_buttons: u32,
+    ) -> PolicyReport {
+        let mut report = self.validate(build, items, trees, constellations);
+        // Replace the native-skill estimate with the evaluator's complete
+        // count. The latter includes item and set grants.
+        report
+            .violations
+            .retain(|violation| violation.domain != "added_buttons");
+        let distance = candidate_buttons.saturating_sub(baseline_buttons);
+        if self
+            .change_budgets
+            .max_added_buttons
+            .is_some_and(|max| distance > max)
+            && !report
+                .violations
+                .iter()
+                .any(|violation| violation.domain == "added_buttons")
+        {
+            report.violations.push(PolicyViolation {
+                domain: "added_buttons",
+                message: format!("distance {distance} exceeds evaluator button budget"),
+            });
+        }
         report
     }
 }
@@ -713,6 +1117,8 @@ pub enum PolicyError {
     /// supplied. The state resolves to the baseline's concrete canonical
     /// state; without a baseline there is nothing to anchor to.
     FrozenToBaselineWithoutBaseline { domain: &'static str },
+    /// A change budget was requested without an original baseline.
+    ChangeBudgetsWithoutBaseline,
     /// A user name/fragment resolved to zero canonical IDs.
     UnknownName { domain: &'static str, name: String },
     /// A user name/fragment resolved to more than one canonical ID.
@@ -755,6 +1161,9 @@ pub enum PolicyError {
 impl std::fmt::Display for PolicyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            PolicyError::ChangeBudgetsWithoutBaseline => {
+                write!(f, "change budgets require an original baseline")
+            }
             PolicyError::FrozenToBaselineWithoutBaseline { domain } => write!(
                 f,
                 "{domain} FrozenToBaseline requires a baseline; none was supplied"
@@ -848,6 +1257,9 @@ pub fn compile(
     user: &UserPolicy,
     ctx: &PolicyCompile<'_>,
 ) -> Result<CompiledBuildPolicy, PolicyError> {
+    if user.change_budgets != ChangeBudgets::default() && ctx.baseline.is_none() {
+        return Err(PolicyError::ChangeBudgetsWithoutBaseline);
+    }
     let (gear, frozen_components, frozen_augments) = compile_gear(user, ctx)?;
     Ok(CompiledBuildPolicy {
         masteries: user.masteries,
@@ -858,6 +1270,10 @@ pub fn compile(
         augments: compile_addons(&user.augments, "augments", &frozen_augments, ctx)?,
         attributes: compile_attributes(user, ctx)?,
         rotation: compile_rotation(user, ctx)?,
+        baseline: (user.change_budgets != ChangeBudgets::default())
+            .then(|| ctx.baseline.cloned())
+            .flatten(),
+        change_budgets: user.change_budgets.clone(),
     })
 }
 
@@ -1076,27 +1492,11 @@ fn resolve_devotion(query: &str, devotions: &DevotionDb) -> Result<String, Polic
     })
 }
 
-/// The baseline's final layout as a sorted canonical star set: the
-/// baseline's explicit stars, or every star of its completed
-/// constellations (mapped through the devotion db).
+/// The baseline's final layout as the same canonical union used by change
+/// distance and runtime policy checks. Explicit stars and completed
+/// constellations are both included.
 fn baseline_layout(baseline: &Build, devotions: &DevotionDb) -> Vec<String> {
-    let mut stars: Vec<String> = if !baseline.devotions.stars.is_empty() {
-        baseline.devotions.stars.clone()
-    } else {
-        let mut seen = BTreeSet::new();
-        let mut out = Vec::new();
-        for path in &baseline.devotions.constellations {
-            if seen.insert(path.as_str())
-                && let Some(stars) = devotions.constellations.get(path)
-            {
-                out.extend(stars.iter().cloned());
-            }
-        }
-        out
-    };
-    stars.sort();
-    stars.dedup();
-    stars
+    build_layout(baseline, &devotions.constellations)
 }
 
 fn compile_devotions(
@@ -1220,6 +1620,7 @@ fn compile_gear(
     let mut base: BTreeMap<Slot, CompiledSlotBase> = BTreeMap::new();
     let mut frozen_components: BTreeSet<Slot> = BTreeSet::new();
     let mut frozen_augments: BTreeSet<Slot> = BTreeSet::new();
+    let mut frozen_relic_bonus: Option<Option<String>> = None;
     for (name, slot_policy) in &user.gear.slots {
         let slot = parse_slot(name)?;
         let mut frozen_anchor: Option<Option<String>> = None;
@@ -1233,6 +1634,9 @@ fn compile_gear(
                 if slot_policy.base == SlotBaseState::Frozen {
                     frozen_components.insert(slot);
                     frozen_augments.insert(slot);
+                    if slot == Slot::Relic {
+                        frozen_relic_bonus = Some(baseline.gear.relic_bonus.clone());
+                    }
                 }
             }
         }
@@ -1275,6 +1679,7 @@ fn compile_gear(
         CompiledGearPolicy {
             base,
             legacy_locks: user.gear.legacy_locks.clone(),
+            relic_bonus: frozen_relic_bonus,
         },
         frozen_components,
         frozen_augments,
@@ -1600,6 +2005,507 @@ mod tests {
     }
 
     #[test]
+    fn change_counts_use_the_original_baseline_for_all_domains() {
+        let (trees, items, devotions) = fixture_context();
+        let baseline = baseline_build();
+        let constellations = devotions.constellations.clone();
+        let mut candidate = baseline.clone();
+        candidate
+            .gear
+            .items
+            .insert(Slot::Head, "items/head-2".to_string());
+        candidate
+            .gear
+            .component
+            .insert(Slot::Head, "component/new".to_string());
+        candidate
+            .gear
+            .augment
+            .insert(Slot::Head, "augment/new".to_string());
+        candidate.skills.points.insert("skills/a1".to_string(), 15);
+        candidate.skills.points.insert("skills/b1".to_string(), 5);
+        candidate.attributes = [41, 29, 20];
+        candidate.devotions = DevotionSet {
+            constellations: vec!["const/ulzaad".to_string()],
+            stars: Vec::new(),
+            points_spent: 1,
+        };
+        candidate.skills.points.insert("skills/a2".to_string(), 1);
+
+        let policy = CompiledBuildPolicy {
+            masteries: MasteryPolicy::Free,
+            baseline: Some(baseline.clone()),
+            change_budgets: ChangeBudgets {
+                max_gear_base_changes: Some(1),
+                max_component_changes: Some(1),
+                max_augment_changes: Some(1),
+                max_skill_points_moved: Some(2),
+                max_attribute_points_moved: Some(1),
+                max_devotion_stars_different: Some(3),
+                max_constellations_different: Some(2),
+                max_added_buttons: Some(1),
+            },
+            ..Default::default()
+        };
+        let counts = policy
+            .change_counts(&candidate, &trees, &constellations)
+            .expect("baseline snapshot");
+        assert_eq!(counts.gear_base_changes, 1);
+        assert_eq!(counts.component_changes, 1);
+        assert_eq!(counts.augment_changes, 1);
+        assert_eq!(counts.skill_points_moved, 2);
+        assert_eq!(counts.attribute_points_moved, 1);
+        assert_eq!(counts.devotion_stars_different, 3);
+        assert_eq!(counts.constellations_different, 2);
+        assert_eq!(counts.added_buttons, 1);
+        assert!(policy.is_valid(&candidate, &items, &trees, &constellations));
+
+        let mut a = baseline.clone();
+        a.gear.items.insert(Slot::Head, "items/head-2".to_string());
+        a.gear.items.insert(Slot::Feet, "items/boots-1".to_string());
+        let mut b = a.clone();
+        b.gear.items.insert(Slot::Head, "items/head-1".to_string());
+        let distance = policy
+            .change_counts(&b, &trees, &constellations)
+            .expect("baseline snapshot")
+            .gear_base_changes;
+        assert_eq!(distance, 1, "B is judged against baseline, not A");
+
+        let mut over = candidate;
+        over.gear
+            .items
+            .insert(Slot::Feet, "items/boots-1".to_string());
+        assert!(!policy.is_valid(&over, &items, &trees, &constellations));
+        assert!(
+            policy
+                .validate(&over, &items, &trees, &constellations)
+                .violations
+                .iter()
+                .any(|v| v.domain == "gear_base_changes")
+        );
+
+        let frozen = CompiledBuildPolicy {
+            baseline: Some(baseline_build()),
+            change_budgets: ChangeBudgets {
+                max_gear_base_changes: Some(1),
+                ..Default::default()
+            },
+            gear: CompiledGearPolicy {
+                base: [(
+                    Slot::Head,
+                    CompiledSlotBase::Frozen(Some("items/head-1".to_string())),
+                )]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(!frozen.is_valid(&over, &items, &trees, &constellations));
+    }
+
+    #[test]
+    fn skill_refund_and_spend_use_the_implicit_unspent_bucket() {
+        let (trees, items, devotions) = fixture_context();
+        let baseline = baseline_build();
+        let policy = CompiledBuildPolicy {
+            masteries: MasteryPolicy::Free,
+            baseline: Some(baseline.clone()),
+            change_budgets: ChangeBudgets {
+                max_skill_points_moved: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut refund = baseline.clone();
+        refund.skills.points.insert("skills/a1".to_string(), 15);
+        assert_eq!(
+            policy
+                .change_counts(&refund, &trees, &devotions.constellations)
+                .unwrap()
+                .skill_points_moved,
+            1
+        );
+        assert!(policy.is_valid(&refund, &items, &trees, &devotions.constellations));
+        let mut spend_unspent = baseline.clone();
+        spend_unspent
+            .skills
+            .points
+            .insert("skills/a2".to_string(), 1);
+        assert_eq!(
+            policy
+                .change_counts(&spend_unspent, &trees, &devotions.constellations)
+                .unwrap()
+                .skill_points_moved,
+            1,
+            "spending one implicit unspent point has distance one"
+        );
+        assert!(policy.is_valid(&spend_unspent, &items, &trees, &devotions.constellations));
+        let mut two_transfers = baseline;
+        two_transfers
+            .skills
+            .points
+            .insert("skills/a1".to_string(), 14);
+        two_transfers
+            .skills
+            .points
+            .insert("skills/b1".to_string(), 6);
+        assert_eq!(
+            policy
+                .change_counts(&two_transfers, &trees, &devotions.constellations)
+                .unwrap()
+                .skill_points_moved,
+            2
+        );
+        assert!(!policy.is_valid(&two_transfers, &items, &trees, &devotions.constellations));
+    }
+
+    #[test]
+    fn each_change_budget_accepts_one_change_and_rejects_two() {
+        let (trees, items, devotions) = fixture_context();
+        let baseline = baseline_build();
+        let check = |budget: ChangeBudgets, within: Build, over: Build| {
+            let policy = CompiledBuildPolicy {
+                baseline: Some(baseline.clone()),
+                change_budgets: budget,
+                ..Default::default()
+            };
+            assert!(policy.is_valid(&within, &items, &trees, &devotions.constellations));
+            assert!(!policy.is_valid(&over, &items, &trees, &devotions.constellations));
+        };
+
+        let mut component = baseline.clone();
+        component
+            .gear
+            .component
+            .insert(Slot::Head, "component/a".into());
+        let mut component_over = component.clone();
+        component_over
+            .gear
+            .component
+            .insert(Slot::Feet, "component/b".into());
+        check(
+            ChangeBudgets {
+                max_component_changes: Some(1),
+                ..Default::default()
+            },
+            component,
+            component_over,
+        );
+
+        let mut augment = baseline.clone();
+        augment.gear.augment.insert(Slot::Head, "augment/a".into());
+        let mut augment_over = augment.clone();
+        augment_over
+            .gear
+            .augment
+            .insert(Slot::Feet, "augment/b".into());
+        check(
+            ChangeBudgets {
+                max_augment_changes: Some(1),
+                ..Default::default()
+            },
+            augment,
+            augment_over,
+        );
+
+        let mut attrs = baseline.clone();
+        attrs.attributes = [41, 29, 20];
+        let mut attrs_over = baseline.clone();
+        attrs_over.attributes = [42, 28, 20];
+        check(
+            ChangeBudgets {
+                max_attribute_points_moved: Some(1),
+                ..Default::default()
+            },
+            attrs,
+            attrs_over,
+        );
+
+        let mut stars = baseline.clone();
+        stars.devotions.constellations.clear();
+        stars.devotions.stars = vec!["star/beh1".into()];
+        let mut stars_over = stars.clone();
+        stars_over.devotions.stars.push("star/ulz1".into());
+        check(
+            ChangeBudgets {
+                max_devotion_stars_different: Some(1),
+                ..Default::default()
+            },
+            stars,
+            stars_over,
+        );
+
+        let mut constellations = baseline.clone();
+        constellations
+            .devotions
+            .constellations
+            .push("const/ulzaad".into());
+        let mut constellations_over = constellations.clone();
+        constellations_over.devotions.constellations = vec!["const/ulzaad".into()];
+        check(
+            ChangeBudgets {
+                max_constellations_different: Some(1),
+                ..Default::default()
+            },
+            constellations,
+            constellations_over,
+        );
+
+        let policy = CompiledBuildPolicy {
+            baseline: Some(baseline.clone()),
+            change_budgets: ChangeBudgets {
+                max_added_buttons: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(policy.is_valid_with_button_counts(
+            &baseline,
+            &items,
+            &trees,
+            &devotions.constellations,
+            2,
+            3
+        ));
+        assert!(!policy.is_valid_with_button_counts(
+            &baseline,
+            &items,
+            &trees,
+            &devotions.constellations,
+            2,
+            4
+        ));
+    }
+
+    #[test]
+    fn constellation_distance_is_strict_explicit_set_distance() {
+        let (trees, items, devotions) = fixture_context();
+        let baseline = baseline_build();
+        let mut star_only = baseline.clone();
+        star_only.devotions.constellations.clear();
+        star_only.devotions.stars = vec!["star/beh1".into(), "star/beh2".into()];
+        let policy = CompiledBuildPolicy {
+            baseline: Some(baseline),
+            change_budgets: ChangeBudgets {
+                max_devotion_stars_different: Some(0),
+                max_constellations_different: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let counts = policy
+            .change_counts(&star_only, &trees, &devotions.constellations)
+            .unwrap();
+        assert_eq!(counts.devotion_stars_different, 0);
+        assert_eq!(counts.constellations_different, 1);
+        assert!(!policy.is_valid(&star_only, &items, &trees, &devotions.constellations));
+    }
+
+    #[test]
+    fn frozen_devotions_normalize_mixed_stars_and_constellations() {
+        let (trees, items, devotions) = fixture_context();
+        let mut baseline = baseline_build();
+        baseline.devotions.stars = vec!["star/beh1".into()];
+        let user = UserPolicy {
+            devotions: DevotionPolicy {
+                frozen_to_baseline: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let policy = compile_ok(
+            &user,
+            &base_ctx(&trees, &items, &devotions, Some(&baseline)),
+        );
+        assert_eq!(
+            policy.devotions.frozen_layout,
+            Some(vec!["star/beh1".into(), "star/beh2".into()])
+        );
+        let mut equivalent = baseline.clone();
+        equivalent.devotions.stars.clear();
+        assert!(policy.is_valid(&equivalent, &items, &trees, &devotions.constellations));
+        let mut incomplete = baseline;
+        incomplete.devotions.constellations.clear();
+        assert!(!policy.is_valid(&incomplete, &items, &trees, &devotions.constellations));
+    }
+
+    #[test]
+    fn evaluator_button_distance_accepts_and_rejects_granted_buttons() {
+        let (trees, items, devotions) = fixture_context();
+        let policy = CompiledBuildPolicy {
+            baseline: Some(baseline_build()),
+            change_budgets: ChangeBudgets {
+                max_added_buttons: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let candidate = baseline_build();
+        assert!(policy.is_valid_with_button_counts(
+            &candidate,
+            &items,
+            &trees,
+            &devotions.constellations,
+            2,
+            3
+        ));
+        assert!(!policy.is_valid_with_button_counts(
+            &candidate,
+            &items,
+            &trees,
+            &devotions.constellations,
+            2,
+            4
+        ));
+    }
+
+    #[test]
+    fn whole_slot_freeze_includes_the_relic_bonus() {
+        let (trees, items, devotions) = fixture_context();
+        let mut baseline = baseline_build();
+        baseline.gear.relic_bonus = Some("relic/old".into());
+        let mut user = UserPolicy::default();
+        user.gear.slots.insert(
+            "Relic".into(),
+            SlotGearPolicy {
+                base: SlotBaseState::Frozen,
+                ..Default::default()
+            },
+        );
+        let policy = compile_ok(
+            &user,
+            &base_ctx(&trees, &items, &devotions, Some(&baseline)),
+        );
+        assert_eq!(policy.gear.relic_bonus, Some(Some("relic/old".into())));
+        let mut changed = baseline.clone();
+        changed.gear.relic_bonus = Some("relic/new".into());
+        assert!(!policy.is_valid(&changed, &items, &trees, &devotions.constellations));
+    }
+
+    #[test]
+    fn freezes_override_nonzero_change_budgets_in_each_frozen_domain() {
+        let (trees, items, devotions) = fixture_context();
+        let baseline = baseline_build();
+        let buttons: Vec<String> = trees
+            .iter()
+            .flat_map(|tree| tree.skills.iter())
+            .filter(|skill| {
+                baseline
+                    .skills
+                    .points
+                    .get(&skill.path)
+                    .copied()
+                    .unwrap_or(0)
+                    > 0
+                    && button_class(skill).is_button()
+            })
+            .map(|skill| skill.path.clone())
+            .collect();
+        let policy = CompiledBuildPolicy {
+            masteries: MasteryPolicy::Free,
+            baseline: Some(baseline.clone()),
+            change_budgets: ChangeBudgets {
+                max_gear_base_changes: Some(5),
+                max_component_changes: Some(5),
+                max_augment_changes: Some(5),
+                max_skill_points_moved: Some(5),
+                max_attribute_points_moved: Some(5),
+                max_devotion_stars_different: Some(5),
+                max_constellations_different: Some(5),
+                max_added_buttons: Some(5),
+            },
+            gear: CompiledGearPolicy {
+                base: [(
+                    Slot::Head,
+                    CompiledSlotBase::Frozen(Some("items/head-1".into())),
+                )]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            },
+            components: CompiledAddonPolicy {
+                frozen: [(Slot::Head, None)].into_iter().collect(),
+            },
+            augments: CompiledAddonPolicy {
+                frozen: [(Slot::Head, None)].into_iter().collect(),
+            },
+            skills: CompiledSkillPolicy {
+                pins: [
+                    ("skills/a1".into(), vec![SkillPinKind::Exact(16)]),
+                    ("trees/A-mastery".into(), vec![SkillPinKind::Exact(0)]),
+                    ("trees/B-mastery".into(), vec![SkillPinKind::Exact(0)]),
+                ]
+                .into_iter()
+                .collect(),
+            },
+            attributes: CompiledAttributePolicy::FrozenToBaseline(baseline.attributes),
+            devotions: CompiledDevotionPolicy {
+                frozen_layout: Some(vec!["star/beh1".into(), "star/beh2".into()]),
+                ..Default::default()
+            },
+            rotation: CompiledRotationPolicy::FrozenToBaseline {
+                main_skill: baseline.main_skill.clone(),
+                buttons,
+            },
+        };
+        assert!(
+            policy.is_valid(&baseline, &items, &trees, &devotions.constellations),
+            "baseline violations: {:?}",
+            policy.validate(&baseline, &items, &trees, &devotions.constellations)
+        );
+
+        let mut changed = baseline.clone();
+        changed.gear.items.insert(Slot::Head, "items/head-2".into());
+        assert!(!policy.is_valid(&changed, &items, &trees, &devotions.constellations));
+        let mut changed = baseline.clone();
+        changed
+            .gear
+            .component
+            .insert(Slot::Head, "component/new".into());
+        assert!(!policy.is_valid(&changed, &items, &trees, &devotions.constellations));
+        let mut changed = baseline.clone();
+        changed
+            .gear
+            .augment
+            .insert(Slot::Head, "augment/new".into());
+        assert!(!policy.is_valid(&changed, &items, &trees, &devotions.constellations));
+        let mut changed = baseline.clone();
+        changed.skills.points.insert("skills/a1".into(), 15);
+        assert!(!policy.is_valid(&changed, &items, &trees, &devotions.constellations));
+        let mut changed = baseline.clone();
+        changed.attributes[0] += 1;
+        changed.attributes[1] -= 1;
+        assert!(!policy.is_valid(&changed, &items, &trees, &devotions.constellations));
+        let mut changed = baseline.clone();
+        changed.devotions.constellations.clear();
+        changed.devotions.stars = vec!["star/beh1".into()];
+        assert!(!policy.is_valid(&changed, &items, &trees, &devotions.constellations));
+        let mut changed = baseline.clone();
+        changed.mastery[0] = 1;
+        assert!(!policy.is_valid(&changed, &items, &trees, &devotions.constellations));
+        let mut changed = baseline.clone();
+        changed.main_skill = Some("skills/b1".into());
+        assert!(!policy.is_valid(&changed, &items, &trees, &devotions.constellations));
+    }
+
+    #[test]
+    fn change_budgets_without_a_baseline_fail_at_compile_time() {
+        let (trees, items, devotions) = fixture_context();
+        let user = UserPolicy {
+            change_budgets: ChangeBudgets {
+                max_gear_base_changes: Some(1),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            compile_err(&user, &base_ctx(&trees, &items, &devotions, None)),
+            PolicyError::ChangeBudgetsWithoutBaseline
+        );
+    }
+
+    #[test]
     fn is_valid_matches_validate_for_all_compiled_domains() {
         let (trees, items, devotions) = fixture_context();
         let baseline = baseline_build();
@@ -1624,6 +2530,7 @@ mod tests {
                 .into_iter()
                 .collect(),
                 legacy_locks: Vec::new(),
+                ..Default::default()
             },
             components: CompiledAddonPolicy {
                 frozen: [(Slot::Head, None)].into_iter().collect(),
@@ -1633,6 +2540,7 @@ mod tests {
             },
             attributes: CompiledAttributePolicy::FrozenToBaseline([40, 30, 20]),
             rotation: CompiledRotationPolicy::Free,
+            ..Default::default()
         };
         let mut candidates = vec![baseline.clone()];
         let mut changed = baseline.clone();
