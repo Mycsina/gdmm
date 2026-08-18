@@ -392,6 +392,9 @@ impl Default for SearchConfig {
 pub struct SearchEngine<'a> {
     pub ev: Evaluator<'a>,
     pub cfg: SearchConfig,
+    /// One merged policy for this run. Legacy lock flags are absorbed once
+    /// at construction; hot paths borrow this value and never clone it.
+    compiled_policy: Option<gd_model::build_policy::CompiledBuildPolicy>,
     pub rng: StdRng,
     /// Per-vocab-id weights for the cheap gear pre-score. Each item's score
     /// is a weighted stat sum approximating its value to the sheet/DPS; the
@@ -431,6 +434,9 @@ pub struct SearchEngine<'a> {
     /// (only whole-build `EvalOutcome`s carry a hash). Shared by the rayon
     /// workers, hence the mutex.
     constraint_cache: std::sync::Mutex<HashMap<u64, ConstraintReport>>,
+    /// Policy validity memo, keyed by the same canonical full-build hash as
+    /// the evaluation and constraint caches.
+    policy_cache: std::sync::Mutex<HashMap<u64, bool>>,
     /// Milestone B: the per-slot runner-ups of the most recent gear pass,
     /// captured per reported build by `run` (purely additive bookkeeping —
     /// the beam's decisions never read this field).
@@ -596,6 +602,10 @@ pub struct SearchOutcome {
     /// A fail-closed rejection for an imported optimize-mode build. Normal
     /// search paths leave this unset and report only valid candidates.
     pub rejection: Option<String>,
+    /// The policy status of the first returned build, or of the rejected
+    /// imported build when no result was returned. Policy failures stay
+    /// separate from game constraint deficits.
+    pub policy_report: Option<gd_model::build_policy::PolicyReport>,
 }
 
 /// M22 optimize-mode report: the spec build's baseline evaluation, the final
@@ -627,21 +637,6 @@ pub struct AddonChange {
     pub restored_dps: f32,
     /// The final build's DPS (the marginal after).
     pub final_dps: f32,
-}
-
-/// Insert a result only after the shared build validator accepts it. Search
-/// constraints are not a substitute for structural/game legality checks.
-fn insert_valid_archive_candidate(
-    validator: &BuildValidator<'_>,
-    archive: &mut crate::archive::Archive,
-    hash: u64,
-    build: Build,
-    point: crate::archive::ArchivePoint,
-) -> bool {
-    if !validator.is_valid(&build) {
-        return false;
-    }
-    archive.insert(hash, build, point)
 }
 
 /// The changeable addon layer of the optimize mode.
@@ -774,6 +769,15 @@ pub type RankKey = (u8, f32, f32, f32);
 
 impl<'a> SearchEngine<'a> {
     pub fn new(ev: Evaluator<'a>, cfg: SearchConfig) -> Self {
+        let mut compiled_policy = cfg.policy.clone();
+        if !cfg.locked_items.is_empty() {
+            let p = compiled_policy.get_or_insert_with(Default::default);
+            for lock in &cfg.locked_items {
+                if !p.gear.legacy_locks.contains(lock) {
+                    p.gear.legacy_locks.push(lock.clone());
+                }
+            }
+        }
         let approx_weights = (0..ev.vocab.len())
             .map(|i| approx_stat_weight(ev.vocab.name(i as u16)))
             .collect();
@@ -849,6 +853,7 @@ impl<'a> SearchEngine<'a> {
         Self {
             ev,
             cfg,
+            compiled_policy,
             rng: StdRng::seed_from_u64(0),
             approx_weights,
             set_members,
@@ -861,6 +866,7 @@ impl<'a> SearchEngine<'a> {
             devotion_hash,
             devotion_stats,
             constraint_cache: Default::default(),
+            policy_cache: Default::default(),
             runner_ups: Vec::new(),
             oracle_telemetry: false,
             #[cfg(test)]
@@ -872,10 +878,209 @@ impl<'a> SearchEngine<'a> {
         build_pools(items, self.cfg.item_pool.as_ref())
     }
 
+    /// Return the one policy used by all search paths. The old CLI lock flag
+    /// is copied into this policy at the boundary, so legacy callers and
+    /// BuildPolicy callers cannot create two different lock semantics.
+    fn effective_policy(&self) -> Option<&gd_model::build_policy::CompiledBuildPolicy> {
+        self.compiled_policy.as_ref()
+    }
+
+    fn legacy_locks(&self) -> &[LockSpec] {
+        self.effective_policy()
+            .map_or(&[], |policy| policy.gear.legacy_locks.as_slice())
+    }
+
+    /// The search engine owns normal/shared archive insertion. This final
+    /// check keeps the raw archive storage API from becoming a policy bypass.
+    fn submit_shared_candidate(
+        &self,
+        shared: &std::sync::Arc<std::sync::Mutex<crate::diverse::SharedArchive>>,
+        chain: usize,
+        hash: u64,
+        build: Build,
+        point: crate::archive::ArchivePoint,
+    ) -> Result<crate::diverse::InsertResult, String> {
+        if !self.policy_is_valid(&build) {
+            return Err("candidate rejected by compiled build policy".to_string());
+        }
+        crate::diverse::SharedArchive::submit(shared, chain, hash, build, point)
+    }
+
+    /// Check a candidate without adding its result to the ordinary game
+    /// constraint report. This is the central fail-closed policy boundary.
+    pub fn policy_report(&self, build: &Build) -> Option<gd_model::build_policy::PolicyReport> {
+        let policy = self.effective_policy()?;
+        Some(policy.validate(build, self.ev.items, self.ev.trees, self.ev.constellations))
+    }
+
+    fn policy_is_valid(&self, build: &Build) -> bool {
+        if self.effective_policy().is_none() {
+            return true;
+        }
+        let hash = self.ev.build_hash(build);
+        self.policy_is_valid_hash(build, hash)
+    }
+
+    fn policy_is_valid_partial(&self, build: &Build) -> bool {
+        let Some(policy) = self.effective_policy() else {
+            return true;
+        };
+        policy.is_valid_partial(build, self.ev.items, self.ev.trees, self.ev.constellations)
+    }
+
+    fn policy_is_valid_hash(&self, build: &Build, hash: u64) -> bool {
+        let Some(policy) = self.effective_policy() else {
+            return true;
+        };
+        if let Some(valid) = self.policy_cache.lock().unwrap().get(&hash).copied() {
+            return valid;
+        }
+        let valid = policy.is_valid(build, self.ev.items, self.ev.trees, self.ev.constellations);
+        self.policy_cache.lock().unwrap().insert(hash, valid);
+        valid
+    }
+
+    /// Insert only a candidate that passed both structural and policy
+    /// validation. This keeps raw archive insertion out of search result
+    /// paths.
+    fn insert_valid_archive_candidate(
+        &self,
+        validator: &BuildValidator<'_>,
+        archive: &mut crate::archive::Archive,
+        hash: u64,
+        build: Build,
+        point: crate::archive::ArchivePoint,
+    ) -> bool {
+        if !validator.is_valid(&build) || !self.policy_is_valid(&build) {
+            return false;
+        }
+        archive.insert(hash, build, point)
+    }
+
+    /// Apply fixed and required choices before a search operator runs. Free
+    /// domains remain untouched. A later candidate still passes the central
+    /// validator, so this helper is only an operator guard, not a trust
+    /// boundary.
+    fn seed_policy(&self, build: &mut Build) {
+        let Some(policy) = self.effective_policy() else {
+            return;
+        };
+        if let gd_model::build_policy::MasteryPolicy::Fixed(classes) = policy.masteries {
+            build.classes = classes;
+        }
+        for (path, pins) in &policy.skills.pins {
+            let mut rank = build.skills.points.get(path).copied().unwrap_or(0);
+            if let Some(tree_idx) = self.ev.trees.iter().position(|t| t.mastery.path == *path) {
+                let value = pins.iter().find_map(|pin| match pin {
+                    gd_model::build_policy::SkillPinKind::Exact(n) => Some(*n),
+                    _ => None,
+                });
+                if let Some(value) = value {
+                    if let Some(slot) = build.mastery.get_mut(tree_idx) {
+                        *slot = u16::from(value);
+                    }
+                    continue;
+                }
+            }
+            for pin in pins {
+                match pin {
+                    gd_model::build_policy::SkillPinKind::Exact(n) => rank = *n,
+                    gd_model::build_policy::SkillPinKind::Minimum(n) => rank = rank.max(*n),
+                    gd_model::build_policy::SkillPinKind::Maximum(n) => rank = rank.min(*n),
+                    gd_model::build_policy::SkillPinKind::Required => rank = rank.max(1),
+                    gd_model::build_policy::SkillPinKind::Forbidden => rank = 0,
+                }
+            }
+            if rank == 0 {
+                build.skills.points.remove(path);
+            } else {
+                build.skills.points.insert(path.clone(), rank);
+            }
+        }
+        if policy.devotions.frozen_layout.is_none()
+            && (!policy.devotions.required.is_empty() || !policy.devotions.forbidden.is_empty())
+        {
+            if !build.devotions.stars.is_empty() && !build.devotions.constellations.is_empty() {
+                build.devotions.stars.clear();
+            }
+            if build.devotions.stars.is_empty() {
+                build
+                    .devotions
+                    .constellations
+                    .retain(|path| !policy.devotions.forbidden.contains(path));
+                for required in &policy.devotions.required {
+                    if !build
+                        .devotions
+                        .constellations
+                        .iter()
+                        .any(|path| path == required)
+                    {
+                        build.devotions.constellations.push(required.clone());
+                    }
+                }
+                build.devotions.constellations.sort();
+                build.devotions.constellations.dedup();
+            }
+        }
+        if let Some(layout) = &policy.devotions.frozen_layout {
+            build.devotions.constellations.clear();
+            build.devotions.stars = layout.clone();
+            build.devotions.points_spent = layout.len() as u32;
+        }
+        for (slot, state) in &policy.gear.base {
+            match state {
+                gd_model::build_policy::CompiledSlotBase::Free => {}
+                gd_model::build_policy::CompiledSlotBase::Frozen(path) => match path {
+                    Some(path) => {
+                        build.gear.items.insert(*slot, path.clone());
+                    }
+                    None => {
+                        build.gear.items.remove(slot);
+                    }
+                },
+                gd_model::build_policy::CompiledSlotBase::Required(path) => {
+                    build.gear.items.insert(*slot, path.clone());
+                }
+            }
+        }
+        for (slot, path) in &policy.components.frozen {
+            match path {
+                Some(path) => {
+                    build.gear.component.insert(*slot, path.clone());
+                }
+                None => {
+                    build.gear.component.remove(slot);
+                }
+            }
+        }
+        for (slot, path) in &policy.augments.frozen {
+            match path {
+                Some(path) => {
+                    build.gear.augment.insert(*slot, path.clone());
+                }
+                None => {
+                    build.gear.augment.remove(slot);
+                }
+            }
+        }
+        if let gd_model::build_policy::CompiledAttributePolicy::FrozenToBaseline(attrs) =
+            policy.attributes
+        {
+            build.attributes = attrs;
+        }
+        if let gd_model::build_policy::CompiledRotationPolicy::FrozenToBaseline {
+            main_skill, ..
+        } = &policy.rotation
+        {
+            build.main_skill = main_skill.clone();
+        }
+    }
+
     /// Whether the equipped base item `path` satisfies any lock fragment
     /// (case-insensitive substring of the item's base name).
     pub(crate) fn item_matches_lock(&self, path: &str) -> bool {
-        if self.cfg.locked_items.is_empty() {
+        let locks = self.legacy_locks();
+        if locks.is_empty() {
             return false;
         }
         let Some(name) = self
@@ -889,8 +1094,7 @@ impl<'a> SearchEngine<'a> {
             return false;
         };
         let lower = name.to_ascii_lowercase();
-        self.cfg
-            .locked_items
+        locks
             .iter()
             .any(|lock| lower.contains(&lock.fragment.to_ascii_lowercase()))
     }
@@ -910,8 +1114,7 @@ impl<'a> SearchEngine<'a> {
             return Vec::new();
         };
         let lower = name.to_ascii_lowercase();
-        self.cfg
-            .locked_items
+        self.legacy_locks()
             .iter()
             .filter(|lock| lower.contains(&lock.fragment.to_ascii_lowercase()))
             .map(|lock| lock.fragment.to_ascii_lowercase())
@@ -962,8 +1165,7 @@ impl<'a> SearchEngine<'a> {
             ..Default::default()
         };
         build.gear.items = gear.clone();
-        self.cfg
-            .locked_items
+        self.legacy_locks()
             .iter()
             .filter(|lock| self.locked_count(&build, &lock.fragment) < lock.count)
             .map(|lock| lock.fragment.clone())
@@ -976,7 +1178,7 @@ impl<'a> SearchEngine<'a> {
     /// so a lock the stash cannot satisfy fails here. The returned per-lock
     /// match lists back the search header's lock lines.
     pub fn lock_report(&self, items: &ItemDb) -> Result<Vec<LockMatch>, String> {
-        validate_locks(&self.cfg.locked_items, items, self.cfg.item_pool.as_ref())
+        validate_locks(self.legacy_locks(), items, self.cfg.item_pool.as_ref())
     }
 
     /// M21g init force-equip: for each unsatisfied lock, equip a matching
@@ -992,11 +1194,12 @@ impl<'a> SearchEngine<'a> {
     /// (`records/items/gearweapons/...` before `records/items/upgraded/...`)
     /// pinned the lvl 65 Barrelsmith pistols over the lvl 94s.
     fn force_equip_locks(&mut self, build: &mut Build, items: &ItemDb) {
-        if self.cfg.locked_items.is_empty() {
+        let locks = self.legacy_locks();
+        if locks.is_empty() {
             return;
         }
         let debug = gd_evaluator::build::dbg_enabled();
-        for lock in self.cfg.locked_items.clone() {
+        for lock in locks {
             let lower = lock.fragment.to_ascii_lowercase();
             let mut pool: Vec<u32> = items
                 .items
@@ -1148,6 +1351,8 @@ impl<'a> SearchEngine<'a> {
     /// M16 stream is deterministic per build, so the M12 cache hash
     /// covers both arms.
     fn eval(&self, build: &Build) -> EvalOutcome {
+        let build_hash = self.ev.build_hash(build);
+        self.policy_is_valid_hash(build, build_hash);
         let cfg = self.char_config(build);
         // The build's own main-skill selection wins (random_init plants it);
         // the configured skill is the fallback. This mirrors the fast path's
@@ -1178,7 +1383,7 @@ impl<'a> SearchEngine<'a> {
                 ensemble: None,
                 survival: Some(report.scores),
                 farm: Some(crate::archive::farmability_score(&self.ev, build)),
-                hash: Some(self.ev.build_hash(build)),
+                hash: Some(build_hash),
                 lock_violations: self.lock_violations_for(&build.gear.items),
             };
         }
@@ -1229,7 +1434,7 @@ impl<'a> SearchEngine<'a> {
                 ensemble,
                 survival,
                 farm: Some(crate::archive::farmability_score(&self.ev, build)),
-                hash: Some(self.ev.build_hash(build)),
+                hash: Some(build_hash),
                 lock_violations: self.lock_violations_for(&build.gear.items),
             };
         }
@@ -1699,13 +1904,22 @@ impl<'a> SearchEngine<'a> {
 
     pub(crate) fn rank(&self, out: &EvalOutcome) -> RankKey {
         let report = self.constraint_report(out);
-        if report.feasible {
+        let policy_ok = if self.effective_policy().is_none() {
+            true
+        } else {
+            out.hash
+                .and_then(|hash| self.policy_cache.lock().unwrap().get(&hash).cloned())
+                .unwrap_or(true)
+        };
+        if policy_ok && report.feasible {
             (
                 1,
                 self.objective_with_waste(out, &report),
                 report.minimum_normalized_margin,
                 0.0,
             )
+        } else if !policy_ok {
+            (0, -1_000_000.0, -1.0, out.result.dps_total())
         } else {
             (
                 0,
@@ -1721,8 +1935,17 @@ impl<'a> SearchEngine<'a> {
     /// closing constraint deficits, never by trading them for more DPS.
     fn fitness(&self, out: &EvalOutcome) -> f32 {
         let report = self.constraint_report(out);
-        if report.feasible {
+        let policy_ok = if self.effective_policy().is_none() {
+            true
+        } else {
+            out.hash
+                .and_then(|hash| self.policy_cache.lock().unwrap().get(&hash).cloned())
+                .unwrap_or(true)
+        };
+        if policy_ok && report.feasible {
             self.objective_with_waste(out, &report)
+        } else if !policy_ok {
+            -1_000_000.0
         } else {
             -(report.violation_count as f32) - report.total_normalized_deficit
         }
@@ -1779,12 +2002,19 @@ impl<'a> SearchEngine<'a> {
             .iter()
             .filter(|v| v.severity == Severity::Error)
             .collect();
-        if !errors.is_empty() {
-            let reasons = errors
+        let policy_report = self.policy_report(&build);
+        if !errors.is_empty()
+            || policy_report
+                .as_ref()
+                .is_some_and(|report| !report.feasible())
+        {
+            let mut reasons = errors
                 .iter()
                 .map(|v| format!("{:?}: {}", v.code, v.message))
-                .collect::<Vec<_>>()
-                .join("; ");
+                .collect::<Vec<_>>();
+            if let Some(report) = &policy_report {
+                reasons.extend(report.violations.iter().map(ToString::to_string));
+            }
             return SearchOutcome {
                 builds: Vec::new(),
                 ensemble_scores: Vec::new(),
@@ -1799,7 +2029,8 @@ impl<'a> SearchEngine<'a> {
                 alns_stats: None,
                 archive: Vec::new(),
                 optimize: None,
-                rejection: Some(reasons),
+                rejection: Some(reasons.join("; ")),
+                policy_report,
             };
         }
         if debug {
@@ -1944,6 +2175,40 @@ impl<'a> SearchEngine<'a> {
         evals += 1;
         let final_out = self.eval(&build);
         let final_dps = final_out.result.dps_total();
+        let policy_report = self.policy_report(&build);
+        if policy_report
+            .as_ref()
+            .is_some_and(|report| !report.feasible())
+        {
+            let reasons = policy_report
+                .as_ref()
+                .map(|report| {
+                    report
+                        .violations
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })
+                .unwrap_or_else(|| "build policy rejected the optimize result".to_string());
+            return SearchOutcome {
+                builds: Vec::new(),
+                ensemble_scores: Vec::new(),
+                survival_scores: Vec::new(),
+                evals,
+                elapsed: start.elapsed(),
+                first_feasible: None,
+                feasible_restarts: 0,
+                cache_hits: self.ev.cache.stats().total_hits(),
+                cache_stats: self.ev.cache.stats(),
+                slot_runner_ups: Vec::new(),
+                alns_stats: None,
+                archive: Vec::new(),
+                optimize: None,
+                rejection: Some(reasons),
+                policy_report,
+            };
+        }
         if debug {
             eprintln!(
                 "[search] optimize: {} descent rounds, {} changes, dps {:.0} -> {:.0}",
@@ -2006,6 +2271,7 @@ impl<'a> SearchEngine<'a> {
         let score = self.objective(&out);
         let report = self.constraint_report(&out);
         let feasible = report.feasible;
+        let policy_report = self.policy_report(&build);
         let cache_stats = self.ev.cache.stats();
         SearchOutcome {
             builds: vec![(score, build, out.result)],
@@ -2028,6 +2294,7 @@ impl<'a> SearchEngine<'a> {
                 unresolved_gear: unresolved,
             }),
             rejection: None,
+            policy_report,
         }
     }
 
@@ -2066,7 +2333,31 @@ impl<'a> SearchEngine<'a> {
     /// can climb. The optimize mode still re-decides the addon layer, so
     /// the addon scans keep their own narrower guard.
     fn slot_gear_fixed(&self, build: &Build, slot: Slot) -> bool {
-        self.cfg.search_mode == SearchMode::Optimize && build.gear.items.contains_key(&slot)
+        if self.cfg.search_mode == SearchMode::Optimize && build.gear.items.contains_key(&slot) {
+            return true;
+        }
+        self.effective_policy().is_some_and(|policy| {
+            policy.gear.base.get(&slot).is_some_and(|state| {
+                !matches!(state, gd_model::build_policy::CompiledSlotBase::Free)
+            })
+        })
+    }
+
+    /// A frozen base item does not freeze its component or augment layer.
+    /// Keep this check separate from the add-on checks so a policy can pin a
+    /// base item and still search the two add-on layers independently.
+    fn base_item_fixed(&self, build: &Build, slot: Slot) -> bool {
+        self.slot_gear_fixed(build, slot)
+    }
+
+    fn clear_free_addons(&self, build: &mut Build, slot: Slot) {
+        let policy = self.effective_policy();
+        if !policy.is_some_and(|p| p.augments.frozen.contains_key(&slot)) {
+            build.gear.augment.remove(&slot);
+        }
+        if !policy.is_some_and(|p| p.components.frozen.contains_key(&slot)) {
+            build.gear.component.remove(&slot);
+        }
     }
 
     /// The pre-M13 coordinate pipeline: restarts of three passes of
@@ -2114,12 +2405,13 @@ impl<'a> SearchEngine<'a> {
             // its first gear pass is a stat-poor skeleton (no items at all),
             // not a build worth reporting.
             self.spend_remaining(&mut build);
+            self.seed_policy(&mut build);
             if gear_done {
                 let out = self.eval(&build);
                 let r = self.rank(&out);
                 let report = self.constraint_report(&out);
                 let valid = validator.is_valid(&build);
-                if report.feasible && valid {
+                if report.feasible && valid && self.policy_is_valid(&build) {
                     feasible_restarts += 1;
                     if first_feasible.is_none() {
                         first_feasible = Some(start.elapsed());
@@ -2134,7 +2426,7 @@ impl<'a> SearchEngine<'a> {
                         pass_start.elapsed().as_secs_f64()
                     );
                 }
-                if !valid {
+                if !valid || !self.policy_is_valid(&build) {
                     #[cfg(test)]
                     if archive.is_some() && report.feasible {
                         self.archive_gate_rejections += 1;
@@ -2168,12 +2460,16 @@ impl<'a> SearchEngine<'a> {
                 // validator. An infeasible candidate must never enter the
                 // result archive, even when its constraint report is stale or
                 // incomplete for a newly added legality rule.
-                if let Some(a) = archive.as_mut() {
+                if let Some(a) = archive.as_mut()
+                    && self.policy_is_valid(&build)
+                {
                     let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&build));
                     let point = self.archive_point(&build, &out);
-                    insert_valid_archive_candidate(&validator, a, hash, build.clone(), point);
+                    self.insert_valid_archive_candidate(&validator, a, hash, build.clone(), point);
                 }
-                if !top.iter().any(|(_, b, _, _, _, _)| builds_equal(b, &build)) {
+                if self.policy_is_valid(&build)
+                    && !top.iter().any(|(_, b, _, _, _, _)| builds_equal(b, &build))
+                {
                     // The build's gear is the last executed gear pass's
                     // output; its per-slot runner-up table is that same
                     // pass's retention.
@@ -2216,6 +2512,9 @@ impl<'a> SearchEngine<'a> {
                 (self.objective(&out), b, out.result)
             })
             .collect();
+        let policy_report = builds
+            .first()
+            .and_then(|(_, build, _)| self.policy_report(build));
         SearchOutcome {
             builds,
             ensemble_scores,
@@ -2231,6 +2530,7 @@ impl<'a> SearchEngine<'a> {
             archive: archive_entries,
             optimize: None,
             rejection: None,
+            policy_report,
         }
     }
 
@@ -2350,9 +2650,11 @@ impl<'a> SearchEngine<'a> {
                 // it, so an unpinned injected build would read as
                 // over-budget).
                 b.level = self.cfg.level;
+                self.seed_policy(&mut b);
                 self.spend_remaining(&mut b);
                 self.legalize_skills(&mut b);
                 self.legalize_devotions(&mut b);
+                self.seed_policy(&mut b);
                 b
             } else {
                 global.initializations_started += 1;
@@ -2395,6 +2697,7 @@ impl<'a> SearchEngine<'a> {
                     self.spend_remaining(&mut build);
                 }
             }
+            self.seed_policy(&mut build);
             let warm = self.eval(&build);
             let warm_feasible = self.constraint_report(&warm).feasible;
             if !warm_feasible {
@@ -2407,6 +2710,12 @@ impl<'a> SearchEngine<'a> {
             // M21c: the warm-up final is the chain's first incumbent —
             // archive it like every accepted state.
             let warm_valid = validator.is_valid(&incumbent);
+            let warm_policy_valid = self.policy_is_valid(&incumbent);
+            if !warm_policy_valid {
+                global.infeasible_initializations += 1;
+                restart += 1;
+                continue;
+            }
             #[cfg(test)]
             if diverse.is_some() && warm_feasible && !warm_valid {
                 self.archive_gate_rejections += 1;
@@ -2414,17 +2723,13 @@ impl<'a> SearchEngine<'a> {
             if let Some(shared) = &diverse
                 && warm_feasible
                 && warm_valid
+                && self.policy_is_valid(&incumbent)
             {
                 let hash = warm.hash.unwrap_or_else(|| self.ev.build_hash(&incumbent));
                 let point = self.archive_point_for(&incumbent, &warm);
-                if crate::diverse::SharedArchive::submit(
-                    shared,
-                    chain,
-                    hash,
-                    incumbent.clone(),
-                    point,
-                )
-                .is_err()
+                if self
+                    .submit_shared_candidate(shared, chain, hash, incumbent.clone(), point)
+                    .is_err()
                 {
                     diverse_stop
                         .as_ref()
@@ -2529,7 +2834,7 @@ impl<'a> SearchEngine<'a> {
                 }
                 let f = self.fitness(&out);
                 let delta = f - incumbent_f;
-                let accepted = ctl.accept(delta);
+                let accepted = self.policy_is_valid(&cand) && ctl.accept(delta);
                 if self.oracle_telemetry
                     && let Some(result) = oracle_result
                 {
@@ -2559,7 +2864,7 @@ impl<'a> SearchEngine<'a> {
                     if !candidate_valid {
                         self.archive_gate_rejections += 1;
                     }
-                    if candidate_valid {
+                    if candidate_valid && self.policy_is_valid(&cand) {
                         let cheap = self.archive_point_cheap(&cand, &out);
                         let projection_occupied = {
                             let s = shared.lock().unwrap();
@@ -2570,14 +2875,9 @@ impl<'a> SearchEngine<'a> {
                         } else {
                             let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
                             let point = self.archive_point_for(&cand, &out);
-                            if crate::diverse::SharedArchive::submit(
-                                shared,
-                                chain,
-                                hash,
-                                cand.clone(),
-                                point,
-                            )
-                            .is_err()
+                            if self
+                                .submit_shared_candidate(shared, chain, hash, cand.clone(), point)
+                                .is_err()
                             {
                                 diverse_stop
                                     .as_ref()
@@ -2647,10 +2947,11 @@ impl<'a> SearchEngine<'a> {
             self.spend_remaining(&mut best);
             self.legalize_skills(&mut best);
             self.legalize_devotions(&mut best);
+            self.seed_policy(&mut best);
             let out = self.eval(&best);
             let r = self.rank(&out);
             let valid = validator.is_valid(&best);
-            if self.constraint_report(&out).feasible && valid {
+            if self.constraint_report(&out).feasible && valid && self.policy_is_valid(&best) {
                 feasible_restarts += 1;
                 if first_feasible.is_none() {
                     first_feasible = Some(start.elapsed());
@@ -2663,14 +2964,9 @@ impl<'a> SearchEngine<'a> {
                 if let Some(shared) = &diverse {
                     let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&best));
                     let point = self.archive_point_for(&best, &out);
-                    if crate::diverse::SharedArchive::submit(
-                        shared,
-                        chain,
-                        hash,
-                        best.clone(),
-                        point,
-                    )
-                    .is_err()
+                    if self
+                        .submit_shared_candidate(shared, chain, hash, best.clone(), point)
+                        .is_err()
                     {
                         diverse_stop
                             .as_ref()
@@ -2681,10 +2977,13 @@ impl<'a> SearchEngine<'a> {
                 } else if let Some(a) = archive.as_mut() {
                     let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&best));
                     let point = self.archive_point(&best, &out);
-                    insert_valid_archive_candidate(&validator, a, hash, best.clone(), point);
+                    self.insert_valid_archive_candidate(&validator, a, hash, best.clone(), point);
                 }
             }
-            if valid && !top.iter().any(|(_, b, _, _, _, _)| builds_equal(b, &best)) {
+            if valid
+                && self.policy_is_valid(&best)
+                && !top.iter().any(|(_, b, _, _, _, _)| builds_equal(b, &best))
+            {
                 let runner_ups = self.runner_ups.clone();
                 top.push((r, best, out.result, out.ensemble, out.survival, runner_ups));
                 top.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
@@ -2738,6 +3037,9 @@ impl<'a> SearchEngine<'a> {
                 (self.objective(&out), b, out.result)
             })
             .collect();
+        let policy_report = builds
+            .first()
+            .and_then(|(_, build, _)| self.policy_report(build));
         SearchOutcome {
             builds,
             ensemble_scores,
@@ -2753,6 +3055,7 @@ impl<'a> SearchEngine<'a> {
             archive: archive_entries,
             optimize: None,
             rejection: None,
+            policy_report,
         }
     }
 
@@ -2860,12 +3163,15 @@ impl<'a> SearchEngine<'a> {
         // The archived build may predate the chain's own legalization;
         // restore the search invariants before the re-seed evaluation.
         let mut b = entry.build;
+        self.seed_policy(&mut b);
         self.spend_remaining(&mut b);
         self.legalize_skills(&mut b);
         self.legalize_devotions(&mut b);
+        self.seed_policy(&mut b);
         let out = self.eval(&b);
         *evals += 1;
         if self.constraint_report(&out).feasible
+            && self.policy_is_valid(&b)
             && Self::replace_incumbent_if_changed(incumbent, incumbent_f, b, self.fitness(&out))
         {
             ctl.record_reseed();
@@ -3023,7 +3329,7 @@ impl<'a> SearchEngine<'a> {
     /// pool, which replaces a locked item only with another item matching
     /// the same fragments.
     fn clear_slot(&self, build: &mut Build, slot: Slot) -> bool {
-        if self.slot_is_locked(build, slot) {
+        if self.slot_gear_fixed(build, slot) || self.slot_is_locked(build, slot) {
             return false;
         }
         build.gear.items.remove(&slot);
@@ -3206,10 +3512,28 @@ impl<'a> SearchEngine<'a> {
     /// 2-4 slot subset. Addons are not part of the gear lock (the lock
     /// constrains base-item names only), so locked slots are included.
     fn destroy_components_augments(&mut self, build: &mut Build) -> u32 {
+        let policy = self.effective_policy();
+        let addon_free: HashMap<Slot, (bool, bool)> = SLOTS
+            .iter()
+            .copied()
+            .map(|slot| {
+                (
+                    slot,
+                    (
+                        !policy.is_some_and(|p| p.components.frozen.contains_key(&slot)),
+                        !policy.is_some_and(|p| p.augments.frozen.contains_key(&slot)),
+                    ),
+                )
+            })
+            .collect();
         let mut slots: Vec<Slot> = SLOTS
             .iter()
             .copied()
-            .filter(|s| build.gear.component.contains_key(s) || build.gear.augment.contains_key(s))
+            .filter(|s| {
+                let (component_free, augment_free) = addon_free[s];
+                (component_free && build.gear.component.contains_key(s))
+                    || (augment_free && build.gear.augment.contains_key(s))
+            })
             .collect();
         if slots.is_empty() {
             return 0;
@@ -3225,10 +3549,11 @@ impl<'a> SearchEngine<'a> {
         }
         let mut changed = 0u32;
         for s in &slots[..k] {
-            if build.gear.component.remove(s).is_some() {
+            let (component_free, augment_free) = addon_free[s];
+            if component_free && build.gear.component.remove(s).is_some() {
                 changed += 1;
             }
-            if build.gear.augment.remove(s).is_some() {
+            if augment_free && build.gear.augment.remove(s).is_some() {
                 changed += 1;
             }
         }
@@ -3257,7 +3582,14 @@ impl<'a> SearchEngine<'a> {
         let slots: Vec<Slot> = SLOTS
             .iter()
             .copied()
-            .filter(|s| build.gear.items.contains_key(s))
+            .filter(|s| {
+                let policy = self.effective_policy();
+                let component_free = !policy.is_some_and(|p| p.components.frozen.contains_key(s));
+                let augment_free = !policy.is_some_and(|p| p.augments.frozen.contains_key(s));
+                build.gear.items.contains_key(s)
+                    && !self.slot_gear_fixed(build, *s)
+                    && (component_free || augment_free)
+            })
             .collect();
         if slots.is_empty() || deficits.iter().all(|d| *d <= 1e-3) {
             return;
@@ -3316,15 +3648,25 @@ impl<'a> SearchEngine<'a> {
                 &eval_count,
                 deadline,
             );
-            if let Some(path) = aug {
-                build.gear.augment.insert(*s, path);
-            } else {
-                build.gear.augment.remove(s);
+            let augment_frozen = self
+                .effective_policy()
+                .is_some_and(|policy| policy.augments.frozen.contains_key(s));
+            if !augment_frozen {
+                if let Some(path) = aug {
+                    build.gear.augment.insert(*s, path);
+                } else {
+                    build.gear.augment.remove(s);
+                }
             }
-            if let Some(path) = comp {
-                build.gear.component.insert(*s, path);
-            } else {
-                build.gear.component.remove(s);
+            let component_frozen = self
+                .effective_policy()
+                .is_some_and(|policy| policy.components.frozen.contains_key(s));
+            if !component_frozen {
+                if let Some(path) = comp {
+                    build.gear.component.insert(*s, path);
+                } else {
+                    build.gear.component.remove(s);
+                }
             }
         }
         *evals += eval_count.load(std::sync::atomic::Ordering::Relaxed);
@@ -3974,6 +4316,7 @@ impl<'a> SearchEngine<'a> {
         build.attributes[0] = p as u16;
         build.attributes[1] = (rest / 2) as u16;
         build.attributes[2] = (rest - rest / 2) as u16;
+        self.seed_policy(&mut build);
         build
     }
 
@@ -4023,12 +4366,12 @@ impl<'a> SearchEngine<'a> {
         for slot in SLOTS {
             // M22 optimize mode: an exact-gear slot is never re-decided (its
             // item survives; the addon layer stays re-decidable below).
-            if self.slot_gear_fixed(build, *slot) {
+            if self.base_item_fixed(build, *slot) {
+                self.clear_free_addons(build, *slot);
                 continue;
             }
             build.gear.items.remove(slot);
-            build.gear.augment.remove(slot);
-            build.gear.component.remove(slot);
+            self.clear_free_addons(build, *slot);
             build.gear.prefix.remove(slot);
             build.gear.suffix.remove(slot);
         }
@@ -4079,7 +4422,7 @@ impl<'a> SearchEngine<'a> {
             let raw_pool = &pools.items[slot_idx];
             // M22 optimize mode: an exact-gear slot is never re-scanned (its
             // item survives in every beam state).
-            if self.slot_gear_fixed(build, *slot) {
+            if self.base_item_fixed(build, *slot) {
                 continue;
             }
             if raw_pool.is_empty() {
@@ -4162,6 +4505,9 @@ impl<'a> SearchEngine<'a> {
                     // empty violates the lock, and its fragment pool always
                     // contains the incumbent.
                     if *slot == Slot::OffHand && !lock_fragments.contains_key(slot) {
+                        if !self.policy_is_valid(b) {
+                            return (Vec::new(), Vec::new());
+                        }
                         eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         base_work.copy_from_slice(base);
                         scratch.copy_from_slice(&base_work);
@@ -4189,12 +4535,17 @@ impl<'a> SearchEngine<'a> {
                             break;
                         }
                         let item = &ev.items.items[item_id as usize];
+                        cand.gear.items.insert(*slot, item.path.clone());
+                        if !self.policy_is_valid_partial(&cand) {
+                            cand.gear.items.remove(slot);
+                            continue;
+                        }
                         if !item_requirements_met(item, base, ev.vocab, self.cfg.level) {
+                            cand.gear.items.remove(slot);
                             continue;
                         }
                         // Basic loadout legality: a two-handed main-hand weapon
                         // cannot share the loadout with an offhand item.
-                        cand.gear.items.insert(*slot, item.path.clone());
                         if !loadout_legal(ev.items, &cand.gear.items) {
                             cand.gear.items.remove(slot);
                             continue;
@@ -4347,6 +4698,7 @@ impl<'a> SearchEngine<'a> {
             let mut trim_scratch: Vec<f32> = Vec::new();
             let mut scored_next: Vec<(RankKey, BeamState)> = next
                 .into_iter()
+                .filter(|st| self.policy_is_valid(&st.0))
                 .map(|st| {
                     let mut score_base = st.1.clone();
                     fold_set_tiers(&mut score_base, &st.2, self.ev.sets);
@@ -4494,6 +4846,17 @@ impl<'a> SearchEngine<'a> {
         evals: &std::sync::atomic::AtomicU64,
         deadline: Instant,
     ) -> (Option<String>, Option<String>) {
+        let (augment_frozen, fixed_augment, component_frozen, fixed_component) = self
+            .effective_policy()
+            .map(|policy| {
+                (
+                    policy.augments.frozen.contains_key(&slot),
+                    policy.augments.frozen.get(&slot).cloned().flatten(),
+                    policy.components.frozen.contains_key(&slot),
+                    policy.components.frozen.get(&slot).cloned().flatten(),
+                )
+            })
+            .unwrap_or((false, None, false, None));
         let Some(equipped_item) = build
             .gear
             .items
@@ -4523,43 +4886,90 @@ impl<'a> SearchEngine<'a> {
         // the candidate starts from the build's gear but without this slot's
         // own addons (the build itself is shared read-only across slots).
         let mut cand = build.clone();
-        cand.gear.augment.remove(&slot);
-        cand.gear.component.remove(&slot);
-        let mut best_rank: Option<RankKey> = None;
-        let mut best: (Option<usize>, Option<usize>) = (None, None);
-        for (aug, comp) in addon_candidates(&aug_pool, &comp_pool) {
-            if Instant::now() >= deadline {
-                break;
-            }
-            if let Some(path) = aug
-                .and_then(|i| self.ev.items.augments.get(i))
-                .map(|a| a.path.clone())
-            {
-                cand.gear.augment.insert(slot, path);
-            }
-            if let Some(path) = comp
-                .and_then(|i| self.ev.items.components.get(i))
-                .map(|c| c.path.clone())
-            {
-                cand.gear.component.insert(slot, path);
-            }
-            evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let rank = self.rank(&self.eval(&cand));
-            if best_rank.is_none_or(|current| rank > current) {
-                best_rank = Some(rank);
-                best = (aug, comp);
-            }
+        if !augment_frozen {
             cand.gear.augment.remove(&slot);
+        }
+        if !component_frozen {
             cand.gear.component.remove(&slot);
         }
-        (
+        let mut best_rank: Option<RankKey> = None;
+        let mut best: (Option<usize>, Option<usize>) = (None, None);
+        let aug_choices: Vec<Option<usize>> = if augment_frozen {
+            fixed_augment
+                .as_ref()
+                .and_then(|path| self.ev.items.augments.iter().position(|a| &a.path == path))
+                .map_or_else(|| vec![None], |id| vec![Some(id)])
+        } else {
+            aug_pool
+                .iter()
+                .map(|&id| Some(id as usize))
+                .chain([None])
+                .collect()
+        };
+        let comp_choices: Vec<Option<usize>> = if component_frozen {
+            fixed_component
+                .as_ref()
+                .and_then(|path| {
+                    self.ev
+                        .items
+                        .components
+                        .iter()
+                        .position(|a| &a.path == path)
+                })
+                .map_or_else(|| vec![None], |id| vec![Some(id)])
+        } else {
+            comp_pool
+                .iter()
+                .map(|&id| Some(id as usize))
+                .chain([None])
+                .collect()
+        };
+        for aug in &aug_choices {
+            for comp in &comp_choices {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                if !augment_frozen {
+                    cand.gear.augment.remove(&slot);
+                }
+                if !component_frozen {
+                    cand.gear.component.remove(&slot);
+                }
+                if let Some(path) = (*aug)
+                    .and_then(|i| self.ev.items.augments.get(i))
+                    .map(|a| a.path.clone())
+                {
+                    cand.gear.augment.insert(slot, path);
+                }
+                if let Some(path) = (*comp)
+                    .and_then(|i| self.ev.items.components.get(i))
+                    .map(|c| c.path.clone())
+                {
+                    cand.gear.component.insert(slot, path);
+                }
+                evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let rank = self.rank(&self.eval(&cand));
+                if best_rank.is_none_or(|current| rank > current) {
+                    best_rank = Some(rank);
+                    best = (*aug, *comp);
+                }
+            }
+        }
+        let augment = if augment_frozen {
+            fixed_augment
+        } else {
             best.0
                 .and_then(|i| self.ev.items.augments.get(i))
-                .map(|a| a.path.clone()),
+                .map(|a| a.path.clone())
+        };
+        let component = if component_frozen {
+            fixed_component
+        } else {
             best.1
                 .and_then(|i| self.ev.items.components.get(i))
-                .map(|c| c.path.clone()),
-        )
+                .map(|c| c.path.clone())
+        };
+        (augment, component)
     }
 
     /// Per-slot prefix/suffix scan plus the relic completion-bonus leaf.
@@ -4782,6 +5192,11 @@ impl<'a> SearchEngine<'a> {
         if Instant::now() >= deadline {
             return;
         }
+        let original = build.clone();
+        // Give the allocator a legal policy seed and restore the policy pins
+        // after allocation. The allocator can then rank candidates normally,
+        // but it cannot silently move an exact or frozen field.
+        self.seed_policy(build);
         let mut allocator = SkillAllocator::new(
             &self.ev,
             &self.cfg.constraints,
@@ -4803,8 +5218,13 @@ impl<'a> SearchEngine<'a> {
             allocator.max_rounds = 4;
             allocator.improvements_per_round = 2;
         }
-        let result = allocator.allocate(build, evals, deadline);
-        *build = result;
+        let mut result = allocator.allocate(build, evals, deadline);
+        self.seed_policy(&mut result);
+        if self.policy_is_valid(&result) {
+            *build = result;
+        } else {
+            *build = original;
+        }
     }
 
     /// The exact attribute allocator with the run's configured budget (the
@@ -4834,7 +5254,15 @@ impl<'a> SearchEngine<'a> {
         if Instant::now() >= deadline {
             return;
         }
-        *build = self.attribute_allocator().allocate(build, evals);
+        let original = build.clone();
+        self.seed_policy(build);
+        let mut result = self.attribute_allocator().allocate(build, evals);
+        self.seed_policy(&mut result);
+        if self.policy_is_valid(&result) {
+            *build = result;
+        } else {
+            *build = original;
+        }
     }
 
     /// Devotion layout search: the growing beam (add-only) followed by an
@@ -4844,8 +5272,21 @@ impl<'a> SearchEngine<'a> {
     /// ([`gd_model::devotions::DevotionRules`]), so the reported layout is
     /// legal in isolation (no dependence on absent feeders).
     fn devotions_beam(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        self.seed_policy(build);
+        if let Some(policy) = self.effective_policy()
+            && (policy.devotions.frozen_layout.is_some()
+                || (!policy.devotions.required.is_empty()
+                    || !policy.devotions.forbidden.is_empty())
+                    && !build.devotions.stars.is_empty())
+        {
+            // A frozen star layout is already complete. A star-only imported
+            // layout cannot be extended without creating a mixed canonical
+            // representation, so keep the star form.
+            return;
+        }
         self.growing_devotion_beam(build, evals, deadline);
         self.layout_devotion_search(build, evals, deadline);
+        self.seed_policy(build);
     }
 
     /// Beam search over devotion constellations (affinity + point budget).
@@ -4928,6 +5369,9 @@ impl<'a> SearchEngine<'a> {
                     }
                     let mut cand = b.clone();
                     cand.devotions.constellations.push(path.clone());
+                    if !self.policy_is_valid(&cand) {
+                        continue;
+                    }
                     let mut aff2 = *aff;
                     for k in 0..5 {
                         aff2[k] += given[k].0;
@@ -5047,6 +5491,9 @@ impl<'a> SearchEngine<'a> {
                     }
                     let mut cand = state.build.clone();
                     cand.devotions.constellations.push(path.clone());
+                    if !self.policy_is_valid(&cand) {
+                        continue;
+                    }
                     cands.push(DevotionState {
                         build: cand,
                         layout,
@@ -5067,6 +5514,9 @@ impl<'a> SearchEngine<'a> {
                         .constellations
                         .retain(|p| p != &state.layout[i]);
                     let cost = state.cost - self.devotion_cost[&state.layout[i]];
+                    if !self.policy_is_valid(&cand) {
+                        continue;
+                    }
                     cands.push(DevotionState {
                         build: cand,
                         layout,
@@ -5104,6 +5554,9 @@ impl<'a> SearchEngine<'a> {
                         let mut cand = state.build.clone();
                         cand.devotions.constellations.retain(|p| p != out);
                         cand.devotions.constellations.push(path.clone());
+                        if !self.policy_is_valid(&cand) {
+                            continue;
+                        }
                         cands.push(DevotionState {
                             build: cand,
                             layout,
@@ -5310,14 +5763,19 @@ impl<'a> SearchEngine<'a> {
                 }
                 // M21g: never overwrite a locked slot; rings may fall back to
                 // the other ring.
-                if self.slot_is_locked(&cand, slot) {
+                if self.slot_gear_fixed(&cand, slot) || self.slot_is_locked(&cand, slot) {
                     let alternate = match slot {
                         Slot::Ring1 => Some(Slot::Ring2),
                         Slot::Ring2 => Some(Slot::Ring1),
                         _ => None,
                     };
                     match alternate {
-                        Some(alt) if !self.slot_is_locked(&cand, alt) => slot = alt,
+                        Some(alt)
+                            if !self.slot_gear_fixed(&cand, alt)
+                                && !self.slot_is_locked(&cand, alt) =>
+                        {
+                            slot = alt
+                        }
                         _ => continue,
                     }
                 }
@@ -5765,6 +6223,7 @@ fn applicable_addon_ids(
 /// Every (augment, component) combination for one slot, including "leave
 /// empty" for either. The `usize` values are indices into the item db's
 /// `augments`/`components` collections.
+#[allow(dead_code)]
 fn addon_candidates<'a>(
     aug_pool: &'a [u32],
     comp_pool: &'a [u32],
@@ -6016,6 +6475,18 @@ mod tests {
             cache: Default::default(),
         };
         ev.build_index();
+        ev
+    }
+
+    fn evaluator_with_constellations<'a>(
+        trees: &'a [ClassTree],
+        vocab: &'a StatVocab,
+        sets: &'a HashMap<String, SetRecord>,
+        items: &'a ItemDb,
+        constellations: &'a HashMap<String, Vec<String>>,
+    ) -> Evaluator<'a> {
+        let mut ev = evaluator(trees, vocab, sets, items);
+        ev.constellations = constellations;
         ev
     }
 
@@ -9160,6 +9631,62 @@ mod tests {
         )
     }
 
+    fn policy_lock_engine<'a>(
+        vocab: &'a StatVocab,
+        db: &'a ItemDb,
+        locks: Vec<LockSpec>,
+    ) -> SearchEngine<'a> {
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![],
+        }];
+        let trees: &'static [ClassTree] = Box::leak(Box::new(trees));
+        let sets: &'static HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
+        let evaluator = evaluator(trees, vocab, sets, db);
+        SearchEngine::new(
+            evaluator,
+            SearchConfig {
+                classes: [0, 0],
+                main_skill: None,
+                constraints: noop_constraints(),
+                policy: Some(gd_model::build_policy::CompiledBuildPolicy {
+                    gear: gd_model::build_policy::CompiledGearPolicy {
+                        legacy_locks: locks,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+    }
+
+    #[test]
+    fn legacy_and_policy_lock_sources_have_identical_results() {
+        let (vocab, db) = lock_fixture();
+        let lock = LockSpec {
+            fragment: "salvo".to_string(),
+            count: 1,
+        };
+        let legacy = lock_engine(&vocab, &db, vec![lock.clone()]);
+        let policy = policy_lock_engine(&vocab, &db, vec![lock]);
+        let mut missing = HashMap::new();
+        missing.insert(Slot::Head, "helm".to_string());
+        let mut equipped = missing.clone();
+        equipped.insert(Slot::MainHand, "salvo_pistol".to_string());
+        assert_eq!(
+            legacy.lock_violations_for(&missing),
+            policy.lock_violations_for(&missing)
+        );
+        assert_eq!(
+            legacy.lock_violations_for(&equipped),
+            policy.lock_violations_for(&equipped)
+        );
+        assert!(policy.lock_violations_for(&equipped).is_empty());
+    }
+
     #[test]
     fn lock_report_fails_closed_and_names_matches() {
         let (vocab, db) = lock_fixture();
@@ -9669,6 +10196,356 @@ mod tests {
     }
 
     #[test]
+    fn alns_reports_only_candidates_that_pass_a_compiled_policy() {
+        let (vocab, trees, db, spec) = optimize_fixture();
+        let mut base = std::collections::BTreeMap::new();
+        base.insert(
+            Slot::MainHand,
+            gd_model::build_policy::CompiledSlotBase::Frozen(Some("gun".to_string())),
+        );
+        base.insert(
+            Slot::Head,
+            gd_model::build_policy::CompiledSlotBase::Frozen(Some("helm".to_string())),
+        );
+        let policy = gd_model::build_policy::CompiledBuildPolicy {
+            masteries: gd_model::build_policy::MasteryPolicy::Fixed([0, 1]),
+            skills: gd_model::build_policy::CompiledSkillPolicy {
+                pins: std::collections::BTreeMap::from([(
+                    "main".to_string(),
+                    vec![gd_model::build_policy::SkillPinKind::Exact(0)],
+                )]),
+            },
+            devotions: gd_model::build_policy::CompiledDevotionPolicy {
+                frozen_layout: Some(Vec::new()),
+                ..Default::default()
+            },
+            gear: gd_model::build_policy::CompiledGearPolicy {
+                base,
+                ..Default::default()
+            },
+            components: gd_model::build_policy::CompiledAddonPolicy {
+                frozen: std::collections::BTreeMap::from([
+                    (Slot::MainHand, None),
+                    (Slot::Head, None),
+                ]),
+            },
+            augments: gd_model::build_policy::CompiledAddonPolicy {
+                frozen: std::collections::BTreeMap::from([
+                    (Slot::MainHand, None),
+                    (Slot::Head, None),
+                ]),
+            },
+            attributes: gd_model::build_policy::CompiledAttributePolicy::FrozenToBaseline(
+                spec.attributes,
+            ),
+            rotation: gd_model::build_policy::CompiledRotationPolicy::FrozenToBaseline {
+                main_skill: Some("main".to_string()),
+                buttons: Vec::new(),
+            },
+        };
+        let sets: &'static HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
+        let evaluator = evaluator(trees, &vocab, sets, &db);
+        let mut engine = SearchEngine::new(
+            evaluator,
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                search_mode: SearchMode::Alns,
+                initial_build: Some(spec),
+                policy: Some(policy),
+                timeout: Duration::from_millis(150),
+                beam_width: 4,
+                top_n: 1,
+                ..Default::default()
+            },
+        );
+        let outcome = engine.run(&db);
+        assert!(
+            outcome
+                .alns_stats
+                .as_ref()
+                .is_some_and(|stats| stats.candidates_generated > 0)
+        );
+        assert!(outcome.builds.iter().all(|(_, build, _)| {
+            build.gear.items.get(&Slot::MainHand).map(String::as_str) == Some("gun")
+                && build.gear.items.get(&Slot::Head).map(String::as_str) == Some("helm")
+        }));
+        assert!(
+            outcome
+                .policy_report
+                .as_ref()
+                .is_none_or(|report| report.feasible())
+        );
+    }
+
+    #[test]
+    fn freeze_all_policy_runs_coordinate_and_alns_without_bypass() {
+        let (vocab, trees, db, spec) = optimize_fixture();
+        let policy = gd_model::build_policy::CompiledBuildPolicy {
+            masteries: gd_model::build_policy::MasteryPolicy::Fixed([0, 1]),
+            skills: gd_model::build_policy::CompiledSkillPolicy {
+                pins: std::collections::BTreeMap::from([(
+                    "main".to_string(),
+                    vec![gd_model::build_policy::SkillPinKind::Exact(0)],
+                )]),
+            },
+            devotions: gd_model::build_policy::CompiledDevotionPolicy {
+                frozen_layout: Some(Vec::new()),
+                ..Default::default()
+            },
+            gear: gd_model::build_policy::CompiledGearPolicy {
+                base: std::collections::BTreeMap::from([
+                    (
+                        Slot::MainHand,
+                        gd_model::build_policy::CompiledSlotBase::Frozen(Some("gun".to_string())),
+                    ),
+                    (
+                        Slot::Head,
+                        gd_model::build_policy::CompiledSlotBase::Frozen(Some("helm".to_string())),
+                    ),
+                ]),
+                ..Default::default()
+            },
+            components: gd_model::build_policy::CompiledAddonPolicy {
+                frozen: std::collections::BTreeMap::from([
+                    (Slot::MainHand, None),
+                    (Slot::Head, None),
+                ]),
+            },
+            augments: gd_model::build_policy::CompiledAddonPolicy {
+                frozen: std::collections::BTreeMap::from([
+                    (Slot::MainHand, None),
+                    (Slot::Head, None),
+                ]),
+            },
+            attributes: gd_model::build_policy::CompiledAttributePolicy::FrozenToBaseline(
+                spec.attributes,
+            ),
+            rotation: gd_model::build_policy::CompiledRotationPolicy::FrozenToBaseline {
+                main_skill: Some("main".to_string()),
+                buttons: Vec::new(),
+            },
+        };
+        let sets: &'static HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
+        let ev = evaluator(trees, &vocab, sets, &db);
+        assert!(policy.is_valid(&spec, ev.items, ev.trees, ev.constellations));
+        let fingerprint = |build: &Build| {
+            (
+                build.classes,
+                build.attributes,
+                build.main_skill.clone(),
+                build.gear.items.get(&Slot::MainHand).cloned(),
+                build.gear.items.get(&Slot::Head).cloned(),
+                build.gear.component.get(&Slot::MainHand).cloned(),
+                build.gear.component.get(&Slot::Head).cloned(),
+                build.gear.augment.get(&Slot::MainHand).cloned(),
+                build.gear.augment.get(&Slot::Head).cloned(),
+                format!("{:?}", build.devotions),
+            )
+        };
+        let expected_fingerprint = fingerprint(&spec);
+        for mode in [SearchMode::Coordinate, SearchMode::Alns] {
+            let mut engine = SearchEngine::new(
+                evaluator(trees, &vocab, sets, &db),
+                SearchConfig {
+                    classes: [0, 1],
+                    main_skill: Some("main".to_string()),
+                    constraints: noop_constraints(),
+                    search_mode: mode,
+                    initial_build: Some(spec.clone()),
+                    policy: Some(policy.clone()),
+                    archive: Some(crate::archive::ArchiveConfig::default()),
+                    timeout: Duration::from_secs(1),
+                    beam_width: 4,
+                    top_n: 1,
+                    ..Default::default()
+                },
+            );
+            let outcome = engine.run(&db);
+            assert!(outcome.evals > 0, "{mode:?} did not execute");
+            assert!(!outcome.builds.is_empty(), "{mode:?} returned no builds");
+            assert!(
+                !outcome.archive.is_empty(),
+                "{mode:?} returned no archive entries"
+            );
+            for (_, build, _) in &outcome.builds {
+                assert!(engine.policy_is_valid(build));
+                assert_eq!(
+                    fingerprint(build),
+                    expected_fingerprint,
+                    "{mode:?} frozen state changed"
+                );
+            }
+            assert!(outcome.archive.iter().all(|entry| {
+                engine.policy_is_valid(&entry.build)
+                    && fingerprint(&entry.build) == expected_fingerprint
+            }));
+        }
+    }
+
+    #[test]
+    fn mixed_policy_alns_rejects_real_mutations_and_keeps_outputs_legal() {
+        let (vocab, trees, mut db, mut spec) = optimize_fixture();
+        let boots = gear_item("boots", Slot::Feet, false);
+        db.items.push(boots);
+        db.by_path.insert("boots".to_string(), 2);
+        db.by_slot[gd_model::items::slot_index(Slot::Feet)].push(2);
+        spec.skills.points.insert("main".to_string(), 1);
+        spec.gear.items.insert(Slot::Feet, "boots".to_string());
+        spec.devotions.constellations = vec!["required".to_string()];
+        spec.devotions.points_spent = 1;
+        let constellations: &'static HashMap<String, Vec<String>> =
+            Box::leak(Box::new(HashMap::from([
+                ("required".to_string(), vec!["required_star".to_string()]),
+                ("forbidden".to_string(), vec!["forbidden_star".to_string()]),
+            ])));
+        let policy = gd_model::build_policy::CompiledBuildPolicy {
+            masteries: gd_model::build_policy::MasteryPolicy::Fixed([0, 1]),
+            skills: gd_model::build_policy::CompiledSkillPolicy {
+                pins: [(
+                    "main".to_string(),
+                    vec![gd_model::build_policy::SkillPinKind::Minimum(1)],
+                )]
+                .into_iter()
+                .collect(),
+            },
+            devotions: gd_model::build_policy::CompiledDevotionPolicy {
+                required: ["required".to_string()].into_iter().collect(),
+                forbidden: ["forbidden".to_string()].into_iter().collect(),
+                ..Default::default()
+            },
+            gear: gd_model::build_policy::CompiledGearPolicy {
+                base: [
+                    (
+                        Slot::Head,
+                        gd_model::build_policy::CompiledSlotBase::Frozen(Some("helm".to_string())),
+                    ),
+                    (
+                        Slot::Feet,
+                        gd_model::build_policy::CompiledSlotBase::Frozen(Some("boots".to_string())),
+                    ),
+                ]
+                .into_iter()
+                .collect(),
+                ..Default::default()
+            },
+            components: gd_model::build_policy::CompiledAddonPolicy {
+                frozen: [(Slot::Head, None), (Slot::Feet, None)]
+                    .into_iter()
+                    .collect(),
+            },
+            attributes: gd_model::build_policy::CompiledAttributePolicy::FrozenToBaseline(
+                spec.attributes,
+            ),
+            ..Default::default()
+        };
+        assert!(policy.is_valid(&spec, &db, trees, constellations));
+        for seed in [17_u64, 29, 41] {
+            let sets: &'static HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
+            let mut engine = SearchEngine::new(
+                evaluator_with_constellations(trees, &vocab, sets, &db, constellations),
+                SearchConfig {
+                    classes: [0, 1],
+                    main_skill: Some("main".to_string()),
+                    constraints: noop_constraints(),
+                    search_mode: SearchMode::Alns,
+                    initial_build: Some(spec.clone()),
+                    policy: Some(policy.clone()),
+                    archive: Some(crate::archive::ArchiveConfig::default()),
+                    timeout: Duration::from_secs(1),
+                    seed,
+                    ..Default::default()
+                },
+            );
+            let outcome = engine.run(&db);
+            let stats = outcome.alns_stats.as_ref().expect("ALNS stats");
+            assert!(stats.candidates_generated > 0, "seed {seed} did not mutate");
+            assert!(!outcome.builds.is_empty(), "seed {seed} returned no builds");
+            assert!(!outcome.archive.is_empty(), "seed {seed} archive is empty");
+            assert!(
+                engine.policy_cache.lock().unwrap().values().any(|ok| !ok),
+                "seed {seed} recorded no policy rejection"
+            );
+            for (_, build, _) in &outcome.builds {
+                assert!(policy.is_valid(build, &db, trees, constellations));
+            }
+            for entry in &outcome.archive {
+                assert!(policy.is_valid(&entry.build, &db, trees, constellations));
+            }
+        }
+    }
+
+    #[test]
+    fn component_and_augment_freezes_are_independent_in_destroy_and_scan() {
+        let (vocab, trees, mut db, spec) = optimize_fixture();
+        let mut aug = addon("aug_dmg", vec![("ranged1h", true)]);
+        aug.stats = vec![(vocab.get("offensivePhysicalMin").unwrap(), 25.0)];
+        db.augments.push(aug);
+        db.augment_by_path.insert("aug_dmg".to_string(), 0);
+        let policy = gd_model::build_policy::CompiledBuildPolicy {
+            gear: gd_model::build_policy::CompiledGearPolicy {
+                base: std::collections::BTreeMap::from([(
+                    Slot::MainHand,
+                    gd_model::build_policy::CompiledSlotBase::Frozen(Some("gun".to_string())),
+                )]),
+                ..Default::default()
+            },
+            components: gd_model::build_policy::CompiledAddonPolicy {
+                frozen: std::collections::BTreeMap::from([(
+                    Slot::MainHand,
+                    Some("comp_fixed".to_string()),
+                )]),
+            },
+            ..Default::default()
+        };
+        let sets: &'static HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
+        let mut engine = SearchEngine::new(
+            evaluator(trees, &vocab, sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                search_mode: SearchMode::Optimize,
+                policy: Some(policy),
+                timeout: Duration::from_secs(1),
+                ..Default::default()
+            },
+        );
+        let mut build = spec;
+        build
+            .gear
+            .component
+            .insert(Slot::MainHand, "comp_fixed".to_string());
+        build
+            .gear
+            .augment
+            .insert(Slot::MainHand, "aug_old".to_string());
+        let removed = engine.destroy_components_augments(&mut build);
+        assert_eq!(removed, 1, "only the free augment layer is destroyed");
+        assert_eq!(
+            build
+                .gear
+                .component
+                .get(&Slot::MainHand)
+                .map(String::as_str),
+            Some("comp_fixed")
+        );
+        assert!(!build.gear.augment.contains_key(&Slot::MainHand));
+
+        let (augment, component) = engine.pick_addon_best(
+            Slot::MainHand,
+            &[0],
+            &[],
+            &build,
+            &std::sync::atomic::AtomicU64::new(0),
+            Instant::now() + Duration::from_secs(1),
+        );
+        assert_eq!(component.as_deref(), Some("comp_fixed"));
+        assert!(augment.is_some(), "the free augment layer was scanned");
+    }
+
+    #[test]
     fn optimize_run_upgrades_addons_and_freezes_the_build() {
         let (vocab, trees, db, spec) = optimize_fixture();
         let mut engine = optimize_engine(&vocab, trees, &db, spec.clone());
@@ -9734,6 +10611,49 @@ mod tests {
             rejection.contains("NonPlayerItem"),
             "rejection names the legality rule: {rejection}"
         );
+    }
+
+    #[test]
+    fn optimize_rejects_policy_invalid_import_with_domain_reason() {
+        let (vocab, trees, db, spec) = optimize_fixture();
+        let policy = gd_model::build_policy::CompiledBuildPolicy {
+            gear: gd_model::build_policy::CompiledGearPolicy {
+                base: std::collections::BTreeMap::from([(
+                    Slot::Head,
+                    gd_model::build_policy::CompiledSlotBase::Frozen(Some(
+                        "a-different-helm".to_string(),
+                    )),
+                )]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let sets: &'static HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
+        let evaluator = evaluator(trees, &vocab, sets, &db);
+        let mut engine = SearchEngine::new(
+            evaluator,
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                search_mode: SearchMode::Optimize,
+                initial_build: Some(spec),
+                policy: Some(policy),
+                timeout: Duration::from_secs(1),
+                ..Default::default()
+            },
+        );
+        let outcome = engine.run(&db);
+        let rejection = outcome.rejection.expect("policy-invalid optimize input");
+        assert!(
+            rejection.contains("gear:"),
+            "specific policy domain: {rejection}"
+        );
+        assert!(
+            rejection.contains("Head"),
+            "specific policy slot: {rejection}"
+        );
+        assert!(outcome.builds.is_empty());
     }
 
     #[test]

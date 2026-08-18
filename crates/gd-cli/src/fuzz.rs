@@ -1310,12 +1310,12 @@ pub fn check_archive_order(rng: &mut StdRng, seed: u64) -> Option<CheckFail> {
         .collect();
     let mut a = Archive::new(config.clone());
     for (h, p) in entries.iter().cloned() {
-        a.insert(h, Build::default(), p);
+        let _ = a.insert_diagnosed_for_test(h, Build::default(), p);
     }
     shuffle(rng, &mut entries);
     let mut b = Archive::new(config);
     for (h, p) in entries.iter().cloned() {
-        b.insert(h, Build::default(), p);
+        let _ = b.insert_diagnosed_for_test(h, Build::default(), p);
     }
     let mut ka: Vec<(u64, [f32; 8])> = a
         .entries()
@@ -1418,8 +1418,8 @@ pub fn check_minimized_direction(seed: u64) -> Option<CheckFail> {
     let a = mk([100.0, 0.1, 60.0, 1.0, 0.1, 6.0, 100.0, 8.0]);
     let b = mk([99.0, 0.1, 60.0, 1.0, 0.1, 1.0, 20.0, 0.5]);
     let mut archive = Archive::new(config.clone());
-    archive.insert(1, Build::default(), a);
-    archive.insert(2, Build::default(), b);
+    let _ = archive.insert_diagnosed_for_test(1, Build::default(), a);
+    let _ = archive.insert_diagnosed_for_test(2, Build::default(), b);
     let pick = archive.weighted_best(&[1.0; 8]);
     let picked = pick.and_then(|i| archive.entries().get(i)).map(|e| e.point);
     if picked != Some(b) {
@@ -1471,8 +1471,10 @@ pub fn check_archive_transactional(rng: &mut StdRng, seed: u64) -> Option<CheckF
     let base = ArchivePoint::new([100.0, 0.1, 60.0, 1.0, 0.1, 2.0, 40.0, 0.5]);
     let better = ArchivePoint::new([110.0, 0.1, 60.0, 1.0, 0.1, 2.0, 40.0, 0.5]);
     assert_eq!(cell(&base), cell(&better), "test points must share a cell");
-    archive.insert(1, Build::default(), base);
-    let delta = archive.insert_diagnosed(2, Build::default(), better).ok()?;
+    let _ = archive.insert_diagnosed_for_test(1, Build::default(), base);
+    let delta = archive
+        .insert_diagnosed_for_test(2, Build::default(), better)
+        .ok()?;
     if delta.replaced.is_none() || delta.net_len_change != 0 {
         return Some(CheckFail::new(
             "archive-transactional",
@@ -1492,7 +1494,7 @@ pub fn check_archive_transactional(rng: &mut StdRng, seed: u64) -> Option<CheckF
         ));
     }
     let mut shared = SharedArchive::new(config.clone(), 8, 0, 8, None, 1, None);
-    let result = shared.insert(0, 2, Build::default(), better);
+    let result = shared.insert_for_test(0, 2, Build::default(), better);
     if result != InsertResult::Accepted {
         return Some(CheckFail::new(
             "archive-transactional",
@@ -1510,19 +1512,19 @@ pub fn check_archive_transactional(rng: &mut StdRng, seed: u64) -> Option<CheckF
     // (2) A new-cell insert that dominates away cells: no spurious
     // eviction, and the delta reports exactly the removed cells.
     let mut archive = Archive::new(config.clone());
-    archive.insert(
+    let _ = archive.insert_diagnosed_for_test(
         10,
         Build::default(),
         ArchivePoint::new([50.0, 0.5, 20.0, 1.0, 0.1, 2.0, 40.0, 0.5]),
     );
-    archive.insert(
+    let _ = archive.insert_diagnosed_for_test(
         11,
         Build::default(),
         ArchivePoint::new([60.0, 0.1, 40.0, 1.0, 0.1, 2.0, 40.0, 0.5]),
     );
     let dominator = ArchivePoint::new([500.0, 0.9, 200.0, 5.0, 0.9, 1.0, 10.0, 0.1]);
     let delta = archive
-        .insert_diagnosed(12, Build::default(), dominator)
+        .insert_diagnosed_for_test(12, Build::default(), dominator)
         .ok()?;
     if delta.replaced.is_some() || delta.removed_by_dominance.len() != 2 {
         return Some(CheckFail::new(
@@ -1548,7 +1550,7 @@ pub fn check_archive_transactional(rng: &mut StdRng, seed: u64) -> Option<CheckF
     let mut accepted = false;
     for i in 0..200u64 {
         let point = ArchivePoint::new(std::array::from_fn(|_| rng.gen_range(0.0..=300.0)));
-        let result = shared.insert(0, i, Build::default(), point);
+        let result = shared.insert_for_test(0, i, Build::default(), point);
         accepted |= result != InsertResult::Rejected;
         if shared.archive.len() > 8 {
             return Some(CheckFail::new(

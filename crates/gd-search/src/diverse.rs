@@ -464,7 +464,7 @@ impl SharedArchive {
     /// Insert through the shared run handle, then write a due checkpoint.
     /// The archive mutation and snapshot clone happen under the mutex; JSON
     /// construction, serialization, fsync, and rename happen after release.
-    pub fn submit(
+    pub(crate) fn submit(
         shared: &Arc<Mutex<Self>>,
         chain: usize,
         hash: u64,
@@ -624,7 +624,7 @@ impl SharedArchive {
     /// applied first. Only when that accepted transaction leaves the archive
     /// above the hard cap is the weakest resulting entry (min dps, tie: max
     /// farm, then max hash) capacity-evicted into the bounded history.
-    pub fn insert(
+    pub(crate) fn insert(
         &mut self,
         chain: usize,
         hash: u64,
@@ -663,6 +663,19 @@ impl SharedArchive {
         } else {
             InsertResult::Accepted
         }
+    }
+
+    /// Test-harness insertion. Production search uses SearchEngine's
+    /// validated shared-archive boundary instead.
+    #[doc(hidden)]
+    pub fn insert_for_test(
+        &mut self,
+        chain: usize,
+        hash: u64,
+        build: Build,
+        point: ArchivePoint,
+    ) -> InsertResult {
+        self.insert(chain, hash, build, point)
     }
 
     fn record_archive_delta(&mut self, delta: &ArchiveDelta) {
@@ -2219,6 +2232,61 @@ mod tests {
                 run_diverse_search(&base, &inst.evaluator(), items, &cfg).is_err(),
                 "invalid exact-HV config must fail before search"
             );
+        }
+    }
+
+    #[test]
+    fn target_cell_reseed_keeps_compiled_policy_legal() {
+        let (inst, mut base) = tiny_base(3);
+        let items = &inst.synthetic.as_ref().expect("synthetic").items;
+        let policy = gd_model::build_policy::CompiledBuildPolicy {
+            attributes: gd_model::build_policy::CompiledAttributePolicy::FrozenToBaseline([
+                0, 0, 0,
+            ]),
+            ..Default::default()
+        };
+        base.policy = Some(policy.clone());
+        let cfg = DiverseConfig {
+            chain_count: 1,
+            workers: 1,
+            archive: tiny_eps(),
+            repair_interval: 1,
+            ..DiverseConfig::default()
+        };
+        let outcome = run_diverse_search(&base, &inst.evaluator(), items, &cfg)
+            .expect("policy-constrained diverse run");
+        let stats = outcome.chains.first().expect("one chain");
+        assert!(
+            stats.iterations > 0,
+            "target repair path must run iterations"
+        );
+        assert!(stats.bias_events > 0, "target-cell repair must run");
+        assert!(stats.reseeds > 0, "target-cell repair must reseed a build");
+        assert!(
+            !outcome.discovered.is_empty(),
+            "shared archive discovered no entries"
+        );
+        assert!(
+            outcome.shared_stats.inserts > 0,
+            "shared archive accepted no entries"
+        );
+        assert!(!outcome.compacted.is_empty(), "retained archive is empty");
+        let model = inst.synthetic.as_ref().expect("synthetic");
+        for entry in outcome.compacted.entries() {
+            assert!(policy.is_valid(
+                &entry.build,
+                &model.items,
+                &model.trees,
+                &model.constellations
+            ));
+        }
+        for entry in outcome.discovered.entries() {
+            assert!(policy.is_valid(
+                &entry.build,
+                &model.items,
+                &model.trees,
+                &model.constellations
+            ));
         }
     }
 

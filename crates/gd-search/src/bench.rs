@@ -3641,7 +3641,7 @@ mod tests {
             .iter()
             .find(|i| i.name == "restricted-r1-skills")
             .unwrap();
-        let (a, _) = run_one(
+        let (a, archive) = run_one(
             r1,
             Duration::from_secs(5),
             42,
@@ -3660,16 +3660,114 @@ mod tests {
             "policy-less runs on the same fixture must agree exactly"
         );
         assert_eq!(a.feasible, b.feasible);
+        assert_eq!(a.best_score.to_bits(), 430.86255_f32.to_bits());
+        assert_eq!(
+            archive.iter().map(|e| e.hash).collect::<Vec<_>>(),
+            vec![6392583962100540797_u64],
+            "R1 archive build fingerprint changed from pre-B2 reference"
+        );
         // The policy-less result still meets the pre-B1 ground truth (the
         // optima table was computed before B1 existed).
         let table = load_table(&default_table_path()).expect("fixtures/bench/optima.json");
         let entry = table_entry(&table, "restricted-r1-skills").expect("R1 table entry");
-        assert!(
-            a.best_score >= entry.score * 0.9,
-            "R1 policy-less best {:.2} below the pre-B1 floor {:.2}",
-            a.best_score,
-            entry.score * 0.9
-        );
+        assert_eq!(a.best_score.to_bits(), entry.score.to_bits());
+    }
+
+    /// B2: ALNS must run with a compatible, non-empty policy on the
+    /// restricted corpus. The main skill stays pinned while other domains
+    /// remain movable. Both fixed seeds must generate and accept candidates;
+    /// every reported or archived build must pass the same policy.
+    #[test]
+    fn alns_compatible_policies_cover_restricted_corpus() {
+        for name in [
+            "restricted-r1-skills",
+            "restricted-r3-devotions",
+            "restricted-r8-requirements",
+        ] {
+            let inst = library()
+                .into_iter()
+                .find(|instance| instance.name == name)
+                .expect("restricted instance");
+            let optimum = solve_exhaustive(&inst, 1);
+            let main_rank = optimum
+                .build
+                .skills
+                .points
+                .get(&inst.main_skill)
+                .copied()
+                .unwrap_or(0);
+            let model = inst.synthetic.as_ref().expect("synthetic model");
+            let devotions = if name == "restricted-r3-devotions" {
+                let required = optimum
+                    .build
+                    .devotions
+                    .constellations
+                    .first()
+                    .cloned()
+                    .expect("R3 optimum uses a devotion");
+                let forbidden = model
+                    .constellations
+                    .keys()
+                    .find(|path| *path != &required)
+                    .cloned()
+                    .expect("R3 has an alternate devotion");
+                gd_model::build_policy::CompiledDevotionPolicy {
+                    required: std::collections::BTreeSet::from([required]),
+                    forbidden: std::collections::BTreeSet::from([forbidden]),
+                    ..Default::default()
+                }
+            } else {
+                Default::default()
+            };
+            let policy = gd_model::build_policy::CompiledBuildPolicy {
+                skills: gd_model::build_policy::CompiledSkillPolicy {
+                    pins: std::collections::BTreeMap::from([(
+                        inst.main_skill.clone(),
+                        vec![gd_model::build_policy::SkillPinKind::Exact(main_rank)],
+                    )]),
+                },
+                devotions,
+                ..Default::default()
+            };
+            for seed in [17_u64, 29_u64] {
+                let mut cfg = inst.search_config(Duration::from_secs(1), seed, false);
+                cfg.search_mode = crate::alns::SearchMode::Alns;
+                cfg.policy = Some(policy.clone());
+                let items = &model.items;
+                let mut engine = SearchEngine::new(inst.evaluator(), cfg);
+                let outcome = rayon::ThreadPoolBuilder::new()
+                    .num_threads(1)
+                    .build()
+                    .expect("search pool")
+                    .install(|| engine.run(items));
+                let stats = outcome.alns_stats.expect("ALNS stats");
+                assert!(
+                    stats.candidates_generated > 0 && stats.iterations > 0,
+                    "{name} seed {seed}: ALNS path did not run"
+                );
+                assert!(
+                    stats.accepted > 0,
+                    "{name} seed {seed}: compatible policy allowed no accepted move"
+                );
+                assert!(!outcome.builds.is_empty(), "{name} seed {seed}: no output");
+                for (_, build, _) in &outcome.builds {
+                    assert!(policy.is_valid(
+                        build,
+                        &model.items,
+                        &model.trees,
+                        &model.constellations
+                    ));
+                }
+                for entry in &outcome.archive {
+                    assert!(policy.is_valid(
+                        &entry.build,
+                        &model.items,
+                        &model.trees,
+                        &model.constellations
+                    ));
+                }
+            }
+        }
     }
 
     /// The solver's optimum on the small R8 instance must be reachable by
