@@ -20,7 +20,7 @@ use gd_model::damage;
 use gd_model::damage::{N_TYPES, TargetProfile};
 use gd_model::devotions::DevotionRules;
 use gd_model::items::{self, ItemDb, SLOTS, SetRecord, Slot};
-use gd_model::validation::BuildValidator;
+use gd_model::validation::{BuildValidator, Severity};
 
 use gd_evaluator::build::{Build, BuildResult, Evaluator};
 
@@ -440,6 +440,11 @@ pub struct SearchEngine<'a> {
     /// measurement). Off by default: the search trajectory, `evals`, and
     /// outputs are unchanged while false.
     pub oracle_telemetry: bool,
+    /// Test-only observation that an otherwise archive-eligible candidate was
+    /// stopped by the structural validator. This keeps archive-gate tests
+    /// from passing only because no candidate reached the insertion branch.
+    #[cfg(test)]
+    pub(crate) archive_gate_rejections: u64,
 }
 
 /// Approximate per-point weight of a vocab-named stat in the cheap gear
@@ -588,6 +593,9 @@ pub struct SearchOutcome {
     /// addon changes with marginal score deltas). `None` outside optimize
     /// mode.
     pub optimize: Option<OptimizeReport>,
+    /// A fail-closed rejection for an imported optimize-mode build. Normal
+    /// search paths leave this unset and report only valid candidates.
+    pub rejection: Option<String>,
 }
 
 /// M22 optimize-mode report: the spec build's baseline evaluation, the final
@@ -619,6 +627,21 @@ pub struct AddonChange {
     pub restored_dps: f32,
     /// The final build's DPS (the marginal after).
     pub final_dps: f32,
+}
+
+/// Insert a result only after the shared build validator accepts it. Search
+/// constraints are not a substitute for structural/game legality checks.
+fn insert_valid_archive_candidate(
+    validator: &BuildValidator<'_>,
+    archive: &mut crate::archive::Archive,
+    hash: u64,
+    build: Build,
+    point: crate::archive::ArchivePoint,
+) -> bool {
+    if !validator.is_valid(&build) {
+        return false;
+    }
+    archive.insert(hash, build, point)
 }
 
 /// The changeable addon layer of the optimize mode.
@@ -840,6 +863,8 @@ impl<'a> SearchEngine<'a> {
             constraint_cache: Default::default(),
             runner_ups: Vec::new(),
             oracle_telemetry: false,
+            #[cfg(test)]
+            archive_gate_rejections: 0,
         }
     }
 
@@ -1748,6 +1773,35 @@ impl<'a> SearchEngine<'a> {
             ..Default::default()
         };
         let unresolved = self.exact_equip_init(&mut build, items);
+        let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.devotion_rules);
+        let violations = validator.validate(&build);
+        let errors: Vec<_> = violations
+            .iter()
+            .filter(|v| v.severity == Severity::Error)
+            .collect();
+        if !errors.is_empty() {
+            let reasons = errors
+                .iter()
+                .map(|v| format!("{:?}: {}", v.code, v.message))
+                .collect::<Vec<_>>()
+                .join("; ");
+            return SearchOutcome {
+                builds: Vec::new(),
+                ensemble_scores: Vec::new(),
+                survival_scores: Vec::new(),
+                evals: 0,
+                elapsed: start.elapsed(),
+                first_feasible: None,
+                feasible_restarts: 0,
+                cache_hits: self.ev.cache.stats().total_hits(),
+                cache_stats: self.ev.cache.stats(),
+                slot_runner_ups: Vec::new(),
+                alns_stats: None,
+                archive: Vec::new(),
+                optimize: None,
+                rejection: Some(reasons),
+            };
+        }
         if debug {
             for (slot, path) in &unresolved {
                 eprintln!(
@@ -1973,6 +2027,7 @@ impl<'a> SearchEngine<'a> {
                 changes,
                 unresolved_gear: unresolved,
             }),
+            rejection: None,
         }
     }
 
@@ -2063,17 +2118,11 @@ impl<'a> SearchEngine<'a> {
                 let out = self.eval(&build);
                 let r = self.rank(&out);
                 let report = self.constraint_report(&out);
-                if report.feasible {
+                let valid = validator.is_valid(&build);
+                if report.feasible && valid {
                     feasible_restarts += 1;
                     if first_feasible.is_none() {
                         first_feasible = Some(start.elapsed());
-                    }
-                    // M18: archive insertion hook — every restart-final
-                    // feasible build is a candidate for the front.
-                    if let Some(a) = archive.as_mut() {
-                        let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&build));
-                        let point = self.archive_point(&build, &out);
-                        a.insert(hash, build.clone(), point);
                     }
                 }
                 if debug {
@@ -2085,7 +2134,11 @@ impl<'a> SearchEngine<'a> {
                         pass_start.elapsed().as_secs_f64()
                     );
                 }
-                if !validator.is_valid(&build) {
+                if !valid {
+                    #[cfg(test)]
+                    if archive.is_some() && report.feasible {
+                        self.archive_gate_rejections += 1;
+                    }
                     if debug {
                         let reasons: Vec<String> = validator
                             .validate(&build)
@@ -2110,6 +2163,15 @@ impl<'a> SearchEngine<'a> {
                     }
                     restart += 1;
                     continue;
+                }
+                // M18: archive insertion is downstream of the shared build
+                // validator. An infeasible candidate must never enter the
+                // result archive, even when its constraint report is stale or
+                // incomplete for a newly added legality rule.
+                if let Some(a) = archive.as_mut() {
+                    let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&build));
+                    let point = self.archive_point(&build, &out);
+                    insert_valid_archive_candidate(&validator, a, hash, build.clone(), point);
                 }
                 if !top.iter().any(|(_, b, _, _, _, _)| builds_equal(b, &build)) {
                     // The build's gear is the last executed gear pass's
@@ -2168,6 +2230,7 @@ impl<'a> SearchEngine<'a> {
             alns_stats: None,
             archive: archive_entries,
             optimize: None,
+            rejection: None,
         }
     }
 
@@ -2343,8 +2406,14 @@ impl<'a> SearchEngine<'a> {
             let mut best_f = incumbent_f;
             // M21c: the warm-up final is the chain's first incumbent —
             // archive it like every accepted state.
+            let warm_valid = validator.is_valid(&incumbent);
+            #[cfg(test)]
+            if diverse.is_some() && warm_feasible && !warm_valid {
+                self.archive_gate_rejections += 1;
+            }
             if let Some(shared) = &diverse
                 && warm_feasible
+                && warm_valid
             {
                 let hash = warm.hash.unwrap_or_else(|| self.ev.build_hash(&incumbent));
                 let point = self.archive_point_for(&incumbent, &warm);
@@ -2485,30 +2554,37 @@ impl<'a> SearchEngine<'a> {
                 if let Some(shared) = &diverse
                     && candidate_feasible
                 {
-                    let cheap = self.archive_point_cheap(&cand, &out);
-                    let projection_occupied = {
-                        let s = shared.lock().unwrap();
-                        !accepted && s.contains_projection(&cheap)
-                    };
-                    if projection_occupied {
-                        global.projection_skips += 1;
-                    } else {
-                        let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
-                        let point = self.archive_point_for(&cand, &out);
-                        if crate::diverse::SharedArchive::submit(
-                            shared,
-                            chain,
-                            hash,
-                            cand.clone(),
-                            point,
-                        )
-                        .is_err()
-                        {
-                            diverse_stop
-                                .as_ref()
-                                .expect("diverse archive has stop signal")
-                                .store(true, std::sync::atomic::Ordering::Release);
-                            break 'restarts;
+                    let candidate_valid = validator.is_valid(&cand);
+                    #[cfg(test)]
+                    if !candidate_valid {
+                        self.archive_gate_rejections += 1;
+                    }
+                    if candidate_valid {
+                        let cheap = self.archive_point_cheap(&cand, &out);
+                        let projection_occupied = {
+                            let s = shared.lock().unwrap();
+                            !accepted && s.contains_projection(&cheap)
+                        };
+                        if projection_occupied {
+                            global.projection_skips += 1;
+                        } else {
+                            let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
+                            let point = self.archive_point_for(&cand, &out);
+                            if crate::diverse::SharedArchive::submit(
+                                shared,
+                                chain,
+                                hash,
+                                cand.clone(),
+                                point,
+                            )
+                            .is_err()
+                            {
+                                diverse_stop
+                                    .as_ref()
+                                    .expect("diverse archive has stop signal")
+                                    .store(true, std::sync::atomic::Ordering::Release);
+                                break 'restarts;
+                            }
                         }
                     }
                 }
@@ -2573,7 +2649,8 @@ impl<'a> SearchEngine<'a> {
             self.legalize_devotions(&mut best);
             let out = self.eval(&best);
             let r = self.rank(&out);
-            if self.constraint_report(&out).feasible {
+            let valid = validator.is_valid(&best);
+            if self.constraint_report(&out).feasible && valid {
                 feasible_restarts += 1;
                 if first_feasible.is_none() {
                     first_feasible = Some(start.elapsed());
@@ -2604,17 +2681,15 @@ impl<'a> SearchEngine<'a> {
                 } else if let Some(a) = archive.as_mut() {
                     let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&best));
                     let point = self.archive_point(&best, &out);
-                    a.insert(hash, best.clone(), point);
+                    insert_valid_archive_candidate(&validator, a, hash, best.clone(), point);
                 }
             }
-            if validator.is_valid(&best)
-                && !top.iter().any(|(_, b, _, _, _, _)| builds_equal(b, &best))
-            {
+            if valid && !top.iter().any(|(_, b, _, _, _, _)| builds_equal(b, &best)) {
                 let runner_ups = self.runner_ups.clone();
                 top.push((r, best, out.result, out.ensemble, out.survival, runner_ups));
                 top.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
                 top.truncate(top_n);
-            } else if debug && !validator.is_valid(&best) {
+            } else if debug && !valid {
                 let reasons: Vec<String> = validator
                     .validate(&best)
                     .iter()
@@ -2677,6 +2752,7 @@ impl<'a> SearchEngine<'a> {
             alns_stats: Some(global),
             archive: archive_entries,
             optimize: None,
+            rejection: None,
         }
     }
 
@@ -9490,12 +9566,20 @@ mod tests {
         let mut vocab = StatVocab::new();
         let flat_min = vocab.intern("offensivePhysicalMin");
         let flat_max = vocab.intern("offensivePhysicalMax");
-        let trees = [ClassTree {
-            id: 0,
-            name: "Test".to_string(),
-            mastery: empty_skill(),
-            skills: vec![main_skill(&mut vocab)],
-        }];
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test A".to_string(),
+                mastery: empty_skill(),
+                skills: vec![main_skill(&mut vocab)],
+            },
+            ClassTree {
+                id: 1,
+                name: "Test B".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
         let trees: &'static [ClassTree] = Box::leak(Box::new(trees));
         let mut gun = gear_item("gun", Slot::MainHand, false);
         gun.type_name = "WeaponHunting_Ranged1h".to_string();
@@ -9508,7 +9592,7 @@ mod tests {
         db.component_by_path.insert("comp_dmg".to_string(), 0u32);
         let mut spec = Build {
             level: 100,
-            classes: [0, 0],
+            classes: [0, 1],
             mastery: [0, 0],
             attributes: [0, 0, 0],
             main_skill: Some("main".to_string()),
@@ -9530,7 +9614,7 @@ mod tests {
         SearchEngine::new(
             evaluator,
             SearchConfig {
-                classes: [0, 0],
+                classes: [0, 1],
                 main_skill: Some("main".to_string()),
                 constraints: noop_constraints(),
                 search_mode: SearchMode::Optimize,
@@ -9626,6 +9710,225 @@ mod tests {
         assert!(
             !build.gear.items.contains_key(&Slot::Chest),
             "an unresolvable slot is left unequipped"
+        );
+    }
+
+    #[test]
+    fn optimize_rejects_imported_non_player_gear() {
+        let (vocab, trees, mut db, spec) = optimize_fixture();
+        db.not_player_usable.insert("gun".to_string());
+        let mut engine = optimize_engine(&vocab, trees, &db, spec);
+        let outcome = engine.run(&db);
+        assert!(
+            outcome.builds.is_empty(),
+            "invalid imported gear must not be feasible"
+        );
+        assert!(
+            outcome.optimize.is_none(),
+            "a rejected optimize run must not expose a report for the CLI to index"
+        );
+        let rejection = outcome
+            .rejection
+            .expect("invalid optimize input is rejected");
+        assert!(
+            rejection.contains("NonPlayerItem"),
+            "rejection names the legality rule: {rejection}"
+        );
+    }
+
+    #[test]
+    fn optimize_allows_warning_only_imports() {
+        let (vocab, trees, db, mut spec) = optimize_fixture();
+        spec.main_skill = Some("missing-main-skill".to_string());
+        let mut engine = optimize_engine(&vocab, trees, &db, spec);
+        let outcome = engine.run(&db);
+        assert!(
+            outcome.rejection.is_none(),
+            "a warning-only import is still evaluated"
+        );
+        assert!(outcome.optimize.is_some());
+        assert_eq!(outcome.builds.len(), 1);
+    }
+
+    #[test]
+    fn archive_gate_rejects_non_player_candidate_before_insertion() {
+        let (vocab, trees, mut validator_db, _) = optimize_fixture();
+        let (_, _, search_db, _) = optimize_fixture();
+        validator_db.not_player_usable.insert("gun".to_string());
+        validator_db.not_player_usable.insert("helm".to_string());
+        let sets: &'static HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
+        let mut engine = SearchEngine::new(
+            evaluator(trees, &vocab, sets, &validator_db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                timeout: Duration::from_millis(500),
+                archive: Some(crate::archive::ArchiveConfig::default()),
+                ..Default::default()
+            },
+        );
+        let outcome = engine.run(&search_db);
+        let validator =
+            BuildValidator::new(engine.ev.trees, engine.ev.items, engine.devotion_rules);
+        assert!(
+            engine.archive_gate_rejections > 0,
+            "coordinate search generated an archive-eligible invalid candidate"
+        );
+        assert!(
+            outcome
+                .archive
+                .iter()
+                .all(|entry| validator.is_valid(&entry.build)),
+            "coordinate archive contains only BuildValidator-valid builds"
+        );
+        assert!(
+            outcome.archive.iter().all(|entry| !entry
+                .build
+                .gear
+                .items
+                .values()
+                .any(|path| path == "gun")),
+            "coordinate archive must not contain the non-player gun"
+        );
+    }
+
+    #[test]
+    fn alns_diverse_warm_start_rejects_non_player_build_before_insertion() {
+        let (vocab, trees, mut validator_db, spec) = optimize_fixture();
+        let (_, _, search_db, _) = optimize_fixture();
+        validator_db.not_player_usable.insert("gun".to_string());
+        let shared =
+            std::sync::Arc::new(std::sync::Mutex::new(crate::diverse::SharedArchive::new(
+                crate::archive::ArchiveConfig::default(),
+                32,
+                0,
+                32,
+                None,
+                1,
+                None,
+            )));
+        let mut engine = SearchEngine::new(
+            evaluator(
+                trees,
+                &vocab,
+                Box::leak(Box::new(HashMap::new())),
+                &validator_db,
+            ),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                search_mode: SearchMode::Alns,
+                initial_build: Some(spec),
+                timeout: Duration::from_millis(100),
+                diverse: Some(DiverseSink {
+                    chain: 0,
+                    shared: shared.clone(),
+                    stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    repair_interval: 0,
+                    recent_window: 32,
+                    bias_strength: 0.0,
+                    bias_dims: None,
+                }),
+                ..Default::default()
+            },
+        );
+        let outcome = engine.run(&search_db);
+        let validator =
+            BuildValidator::new(engine.ev.trees, engine.ev.items, engine.devotion_rules);
+        let archive = shared.lock().unwrap();
+        assert!(outcome.alns_stats.is_some(), "the ALNS path ran");
+        assert!(
+            engine.archive_gate_rejections > 0,
+            "ALNS warm-start generated an archive-eligible invalid candidate"
+        );
+        assert!(
+            archive
+                .archive
+                .entries()
+                .iter()
+                .all(|entry| validator.is_valid(&entry.build)),
+            "diverse warm-start archive contains only valid builds"
+        );
+        assert!(
+            archive.archive.entries().iter().all(|entry| !entry
+                .build
+                .gear
+                .items
+                .values()
+                .any(|path| path == "gun")),
+            "diverse warm-start archive must not contain the non-player gun"
+        );
+    }
+
+    #[test]
+    fn alns_diverse_candidate_rejects_non_player_build_before_insertion() {
+        let (vocab, trees, mut validator_db, mut spec) = optimize_fixture();
+        let (_, _, search_db, _) = optimize_fixture();
+        validator_db.not_player_usable.insert("gun".to_string());
+        spec.gear.items.remove(&Slot::MainHand);
+        let shared =
+            std::sync::Arc::new(std::sync::Mutex::new(crate::diverse::SharedArchive::new(
+                crate::archive::ArchiveConfig::default(),
+                32,
+                0,
+                32,
+                None,
+                1,
+                None,
+            )));
+        let mut engine = SearchEngine::new(
+            evaluator(
+                trees,
+                &vocab,
+                Box::leak(Box::new(HashMap::new())),
+                &validator_db,
+            ),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                search_mode: SearchMode::Alns,
+                initial_build: Some(spec),
+                timeout: Duration::from_millis(100),
+                diverse: Some(DiverseSink {
+                    chain: 0,
+                    shared: shared.clone(),
+                    stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    repair_interval: 0,
+                    recent_window: 32,
+                    bias_strength: 0.0,
+                    bias_dims: None,
+                }),
+                ..Default::default()
+            },
+        );
+        let outcome = engine.run(&search_db);
+        let validator =
+            BuildValidator::new(engine.ev.trees, engine.ev.items, engine.devotion_rules);
+        let archive = shared.lock().unwrap();
+        assert!(outcome.alns_stats.is_some(), "the ALNS path ran");
+        assert!(
+            engine.archive_gate_rejections > 0,
+            "ALNS candidate path generated an archive-eligible invalid candidate"
+        );
+        assert!(
+            archive
+                .archive
+                .entries()
+                .iter()
+                .all(|entry| validator.is_valid(&entry.build)),
+            "diverse candidate archive contains only valid builds"
+        );
+        assert!(
+            archive.archive.entries().iter().all(|entry| !entry
+                .build
+                .gear
+                .items
+                .values()
+                .any(|path| path == "gun")),
+            "diverse candidate archive must not contain the non-player gun"
         );
     }
 

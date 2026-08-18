@@ -3363,6 +3363,9 @@ fn optimize(
         engine.cfg.constraints.difficulty, min_resist
     );
     let outcome = engine.run(&items);
+    if let Some(reason) = &outcome.rejection {
+        bail!("optimize rejected the imported build: {reason}");
+    }
     let Some(report) = &outcome.optimize else {
         bail!("optimize mode produced no report");
     };
