@@ -6,7 +6,7 @@ budgets (B3), no CLI search-flow change.
 
 ## Preflight map (produced before any code)
 
-See `evidence/m23/b1-preflight.md` (committed with this report). Summary:
+The preflight map was produced before code. Its findings are summarized below:
 
 - Existing types/functions: `SearchConfig` (`crates/gd-search/src/search.rs:202`)
   with `locked_items: Vec<LockSpec>`; `LockSpec { fragment, count }`
@@ -148,7 +148,7 @@ validation owner.
 - `crates/gd-cli/src/study/runner.rs` (SearchConfig literal gains `policy: None`)
 - `docs/current-search-architecture.md` (§1 SearchConfig, §4 gear locks)
 - `OPTIMIZER_PROGRESS.md` (B1 entry)
-- `evidence/m23/b1-preflight.md` (the preflight report)
+- this report's preflight map above
 
 ## Parity evidence
 

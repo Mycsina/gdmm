@@ -1,4 +1,8 @@
-# M21 Final Report
+# M21 Historical Report
+
+Status: HISTORICAL. This report records the 2026-08-12 M21 integration
+checkpoint. M21-V was still open at that checkpoint; use the current M23
+reports for present status.
 
 Date: 2026-08-12. Branch: m21/integration. Updated after the capture campaign and the D1/D2 fixes.
 

@@ -1,36 +1,39 @@
 # TESTING — suites, categories, and measurement
 
-This file documents how the gdmm test suite is split, how to run each part,
-and the one-week measurement protocol that decides whether the split pays
-for itself. It is Phase 1 of the test-suite optimization; see
-`tasks/README.md` for the delegation protocol this replaces parts of.
+This file documents how the gdmm test suite is split and how to run each part.
+It is the source for test commands and category selection. Project and wave
+acceptance rules live in `docs/README.md` and the active M23 task briefs.
 
 ## Suites
 
-Two nextest profiles live in `.config/nextest.toml`:
+Two nextest profiles live in `.config/nextest.toml`. `fast` is an alias for
+the default profile:
 
 | Profile | Command | Contents | Gate |
 |---|---|---|---|
 | `default` (fast) | `cargo nextest run --release` | everything except the heavy markers | inner loop / before commit |
+| `fast` (alias) | `cargo nextest run --release --profile fast` | same filter as `default` | M23 integration gate |
 | `full` | `cargo nextest run --release --profile full` | all tests | before merge |
 
 Doc tests are not run by nextest; the merge gate also runs
 `cargo test --doc --workspace` (currently 0 doc tests).
 
-Counts are checkout-specific. At the verified M21 integration baseline
-(`131bb7c`, release profile, macOS + installed game data), the full suite
-passed **450 tests**. The fast profile passed **412 tests** and skipped
-**38**. Use the commands below as the gate; do not treat these snapshot
-counts as a fixed suite contract.
+Counts are checkout-specific and are not a gate. At commit `f2c72f6`,
+`cargo nextest list --workspace --all-targets --profile fast` listed 700 tests
+and the full profile listed 761 tests. The same checkout listed 765 tests with
+`cargo test --workspace --all-targets -- --list`; libtest and nextest can differ
+because they select and display tests differently. These are inventory counts,
+not pass counts. Run the gate commands below and report the observed pass and
+skip counts for the final tree.
 
-## The four inner-loop commands
+## Test and merge commands
 
-1. While editing: `cargo affected run` — experimental affected-only
-   selection (see below). Not yet trusted: full suites still gate.
-2. Before commit: `cargo nextest run --release` (fast suite).
-3. Before merge: `cargo nextest run --release --profile full` (all tests in
-   the current checkout).
-4. Before merge: `cargo test --doc --workspace`.
+1. While editing: use focused tests or `cargo nextest run --release`.
+2. After an integration merge: `cargo fmt --check`.
+3. After an integration merge: `cargo clippy --workspace --all-targets --all-features`.
+4. After an integration merge: `cargo nextest run --release --profile fast`.
+5. At a wave boundary: `cargo nextest run --release --profile full`.
+6. At a wave boundary: `cargo test --doc --workspace`.
 
 `cargo test --release` (libtest) still works unchanged and still runs every
 test; the markers below are inert name suffixes.
@@ -49,7 +52,7 @@ fast suite need no marker; the marker-bearing tests are:
 | benchmark-contract | `bench_floors_at_60s` in name | `bench_floors_at_60s_long_budget`, `bench_floors_at_60s_rotation_mode_holds_floors_on_single_skill_instances_long_budget` (both 60 s-budget M9/M16 bench regression guards) | `cargo nextest run --release --profile full -E 'test(/bench_floors_at_60s/)'` |
 | long-budget | `_long_budget` | the two 60 s benches above, plus `alns_reaches_the_plateau_optima_long_budget` (5×20 s ≈ 100 s wall) and `alns_holds_the_already_solved_instances_long_budget` (3×10 s ≈ 30 s wall) | `-E 'test(/long_budget/)'` |
 | full-scale | `_full_scale` | none today: the full-scale-grenado real-data instance runs only via `gdmm bench` (CLI), no test invokes it | — |
-| live-data | `_live_data` | 26 tests: `gd-data/tests/real_data.rs` (5), the 5 gd-cli integration suites (12), `gd-model` search/delta/audit/ledger (4), gd-cli main.rs unit tests incl. the `real_devpath` module (5) | `-E 'test(/live_data/)'` |
+| live-data | `_live_data` | 57 tests listed at `f2c72f6`; requires installed game data and usually `GDMM_REAL_TEST=1` | `cargo nextest run --release --profile full -E 'test(/live_data/)'` |
 
 Renames were prefix/suffix-only; no test logic changed. Because the fast
 profile's `default-filter` excludes `test(/bench_floors_at_60s/)`,
@@ -80,7 +83,7 @@ Known behavior observed in Phase 1 (v0.4.0):
   selected 0.
 - `collect` runs the dev profile with `-C instrument-coverage`. The gd-cli
   integration suites are release-only — the dev-mode audit fails them in
-  dev builds (SYSTEM.md §9) — so use `cargo affected collect --allow-dirty
+  dev builds (see `docs/current-search-architecture.md` §0) — so use `cargo affected collect --allow-dirty
   -- --no-fail-fast` so every test still produces coverage data.
 - Tests excluded from the fast profile at collect time (the heavy markers,
   e.g. `bench_floors_at_60s`) are recorded as "new" on later runs and get

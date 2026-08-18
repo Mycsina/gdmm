@@ -5,7 +5,8 @@
 This document is the source of truth for every agent that works on the
 optimizer after this audit. It describes the search and evaluation machinery
 as it exists in the code today. Planning documents are known to be stale.
-This document is not.
+This document is not. The descriptions below match commit `34306e7` unless a
+section names a later or future milestone.
 
 Every subsystem below gets one of four marks:
 
@@ -14,7 +15,60 @@ Every subsystem below gets one of four marks:
 - STALE DOC ONLY: documented but not implemented as described.
 - MISSING: does not exist.
 
-All line numbers refer to the worktree at the time of this audit.
+All line numbers refer to the worktree at the time of this audit. Test counts
+are inventory snapshots, not permanent contracts; `TESTING.md` has the current
+commands and checkout-specific count rules.
+
+## 0. System pipeline and evaluator contract
+
+The workspace has seven crates. `gd-data` parses the game's `.arz` databases
+and `.arc` archives. `gd-model` builds the typed game model, build specs, save
+imports, item rolls, skills, items, and devotions. `gd-evaluator` folds a build
+into a character sheet and target results. `gd-rotation` schedules active
+skills and binds proc streams. `gd-survival` evaluates incoming-damage
+scenarios. `gd-search` runs the search and archive machinery. `gd-cli` exposes
+the `gdmm` commands.
+
+The evaluator keeps these layers separate:
+
+- The sheet contains unconditional character, defense, resource, and speed
+  terms. Conditional breakers, proc payloads, and local damage modifiers do
+  not leak into the idle sheet.
+- Static damage applies skill data, local modifiers, conversion, percentage
+  bonuses, target resistance reduction, hit and crit rules, and target armor
+  and absorption in their defined order.
+- Life leech is source-aware. DoT and pet damage do not heal the player. WPS,
+  skill-local, equipment, and scheduled rotation sources retain their own
+  eligibility and weapon-damage scale.
+- Rotation mode is a deterministic event simulation. It models active skills,
+  cooldowns, charges, reset expectations, channel holds, energy, movement
+  pauses, button burden, and scheduled devotion or item-granted proc streams.
+- Survival uses deterministic scenario evaluation with time-to-death, sustain,
+  burst, circuit-breaker, crowd-control, dodge, and shield-block terms. It is
+  not a complete game simulator.
+
+One active weapon set is supported. Secondary weapon swaps are rejected with
+`WeaponSwapUnsupported`. Game-data and evaluator identity are printed through
+the provenance and confidence paths; unsupported or approximate mechanisms
+must remain visible in reports.
+
+The default build model is level 100 with two mastery bars and a 109-point
+attribute budget. Skill pins and allocator moves use hard invested points;
+gear and granted skills raise effective levels only during evaluation. The
+validator enforces prerequisites, hard caps, the one-exclusive rule, gear
+requirements, and item rarity rules. The gear model has 14 slots, affix pools
+by item family, tiered set bonuses, components, augments, and relic completion
+bonuses. Only item classes that the game rolls may receive prefixes and
+suffixes.
+
+The devotion model uses final allocated stars, affinity requirements, and the
+55-point budget. Crossroads color records are separate and multiple colors
+may be allocated. The evaluator applies conversion before percentage bonuses,
+the three resistance-reduction families in their defined order, target armor
+and absorption to physical damage, and target-specific source-aware leech.
+Ultimate and Ascendant resistance penalties are applied before feasibility
+checks. These rules are implemented in the evaluator and validator; this
+document does not define a second combat formula.
 
 ## 1. SearchConfig
 
@@ -56,16 +110,15 @@ The configuration of one search run. It lives at
 - `item_pool: Option<HashSet<String>>` — the owned-gear restriction.
 - `policy: Option<CompiledBuildPolicy>` — M23 B1: the compiled build
   policy (canonical IDs only, baseline-anchored). `None` (the default)
-  means unrestricted: the search behaves exactly as pre-Wave-2. B1
-  defines the type and the compile path
-  (`gd_model::build_policy`); nothing in the search reads the field yet.
-  Enforcement is B2.
+  means unrestricted: the search behaves exactly as pre-Wave-2. B1 defines
+  the type and compile path (`gd_model::build_policy`). At `34306e7`, the
+  search does not consume this field yet; universal enforcement is B2.
 
 ### What it does NOT do
 
-There is no per-skill or per-slot policy (the type exists; enforcement is
-B2). There is no change budget against a baseline. There is no execution
-profile. These are future work.
+The policy type has per-skill and per-slot states, but the search does not
+enforce them yet. Policy enforcement is B2, change budgets are B3, and
+execution profiles belong to a later M23 wave.
 
 ### Existing tests
 
@@ -80,6 +133,16 @@ None. `SearchConfig` is the one configuration type for a search.
 ### Mark
 
 READY.
+
+### M23 policy status
+
+B1 is complete at `f2c72f6`: `UserPolicy` compiles names and fragments into
+the canonical-ID `CompiledBuildPolicy`, and unrestricted `SearchConfig`
+retains pre-Wave-2 behavior. P0-E2 is complete at `34306e7`: coordinate and
+ALNS archive insertion validates candidates, and optimize mode rejects imported
+non-player gear. B2 has not landed in this checkout. Operators, candidate
+acceptance, archive insertion, and final reporting still need the same policy
+validation before policy-restricted searches are complete.
 
 ## 2. Warm-start seeding
 
@@ -159,7 +222,9 @@ The search enforces the constraints through the rank. Feasible builds always
 outrank infeasible ones (`RankKey`, `crates/gd-search/src/search.rs:744`).
 The constraint report is memoized per canonical build hash
 (`crates/gd-search/src/search.rs:427`). Gear-lock violations fold into the
-report as hard violations (`crates/gd-search/src/search.rs:1524`).
+report as hard violations (`crates/gd-search/src/search.rs:1524`). The
+constraint-report memo remains separate from the evaluator caches and is not
+part of the P0-C identity fix.
 
 ### What it does NOT do
 
@@ -169,7 +234,7 @@ future work.
 
 ### Existing tests
 
-19 tests in `crates/gd-evaluator/src/quality.rs`. Search-side tests cover
+Tests in `crates/gd-evaluator/src/quality.rs` cover
 the feasibility-first ranking (`crates/gd-search/src/search.rs:5995`).
 
 ### Aliases
@@ -190,9 +255,9 @@ re-exported as `gd-search::search::LockSpec` since M23 B1). A build
 satisfies the lock when at least `count` equipped items' base names
 contain the fragment. The list lives in `SearchConfig::locked_items`
 (`crates/gd-search/src/search.rs:294`). B1 absorbed the type into the
-policy module; B2 routes `locked_items` through `BuildPolicy` — the
-compiled gear policy carries `legacy_locks` — so the CLI lock arguments
-compile into the one policy.
+policy module and added `CompiledGearPolicy::legacy_locks`; at `34306e7`, the
+existing search-side lock path still owns enforcement. B2 must route the CLI
+lock arguments through the compiled policy and remove this split.
 
 ### Semantics
 
@@ -340,7 +405,7 @@ masteries (the classes are fixed by config). It does not allocate devotions.
 
 ### Existing tests
 
-6 tests in `crates/gd-search/src/allocator.rs`. The benchmark harness
+Tests in `crates/gd-search/src/allocator.rs` cover allocator behavior. The benchmark harness
 compares the allocator against exhaustive enumeration on small instances
 (`crates/gd-search/src/bench.rs:2607`).
 
@@ -401,7 +466,7 @@ budget.
   (`crates/gd-search/src/search.rs:6952`).
 - `real_data_layout_search_smoke_live_data`
   (`crates/gd-search/src/search.rs:8026`).
-- 5 tests in `crates/gd-model/src/devotions.rs`.
+- Tests in `crates/gd-model/src/devotions.rs` cover devotion rules.
 
 ### Aliases
 
@@ -464,7 +529,7 @@ The iteration cap is 20,000 per restart (`crates/gd-search/src/search.rs:2209`).
 
 ### Existing tests
 
-2 tests in `crates/gd-search/src/alns.rs`. Search-side tests cover deadline
+Tests in `crates/gd-search/src/alns.rs` cover controller behavior. Search-side tests cover deadline
 behavior and operator determinism (`crates/gd-search/src/search.rs:7067`,
 `:7116`). The benchmark measures the loop on instances with known optima
 (`crates/gd-search/src/bench.rs`).
@@ -512,7 +577,7 @@ the validator. It does not do proc binding.
 
 ### Existing tests
 
-4 tests in `crates/gd-evaluator/src/delta.rs`. The fuzz harness checks the
+Tests in `crates/gd-evaluator/src/delta.rs` cover incremental evaluation. The fuzz harness checks the
 incremental path against the full fold. The ablation report verifies every
 delta against a full re-evaluation.
 
@@ -529,7 +594,7 @@ READY.
 ### What it is
 
 The evaluation memo caches. They live at `crates/gd-evaluator/src/cache.rs`.
-The type is `EvalCache` (`crates/gd-evaluator/src/cache.rs:191`). The cache
+The type is `EvalCache` (`crates/gd-evaluator/src/cache.rs:273`). The cache
 lives inside the `Evaluator` and is shared by every worker of a search.
 
 ### Semantics
@@ -537,32 +602,33 @@ lives inside the `Evaluator` and is shared by every worker of a search.
 Three tiers:
 
 - fold cache: whole-build evaluations, keyed by the canonical build hash,
-  main skill hash, target list hash, and character config hash
-  (`crates/gd-evaluator/src/cache.rs:124`).
-- score cache: fast-path scores over a caller-pre-folded base
-  (`crates/gd-evaluator/src/cache.rs:144`).
-- ledger cache: damage ledgers (`crates/gd-evaluator/src/cache.rs:157`).
+  main skill hash, target list hash, character config hash, roll identity, and
+  semantics identity (`crates/gd-evaluator/src/cache.rs:186`).
+- score cache: fast-path scores over a caller-pre-folded base, with roll and
+  semantics identity (`crates/gd-evaluator/src/cache.rs:212`).
+- ledger cache: damage ledgers, also carrying roll and semantics identity
+  (`crates/gd-evaluator/src/cache.rs:230`).
 
 Every hit is verified against the exact build signature. A hash collision
 can only cost a missed reuse, never a wrong result. The caches are bounded
 with FIFO eviction. Default capacities are 4096, 8192, and 2048 entries.
 The exhaustive solver uses a disabled cache.
 
-### Known gap
+### P0-C identity status
 
-The keys do not include the roll mode. The keys do not include the imported
-slot rolls. Both change evaluation results. The evaluator carries both as
-mutable state (`crates/gd-evaluator/src/build.rs:178`). A search sets the
-roll mode on its evaluator (`crates/gd-search/src/search.rs:819`). A cache
-shared across two roll modes can serve a stale result. The same gap exists
-in the constraint-report memo, which is keyed by the build hash alone
-(`crates/gd-search/src/search.rs:427`).
-
-This is the cache identity problem the next audit task owns.
+P0-C fixed the evaluator cache identity problem. `EvalIdentity` includes the
+roll mode, actual imported slot rolls, and game-data fingerprint
+(`crates/gd-evaluator/src/cache.rs:60`). Every evaluator cache key also mixes
+the evaluator semantic fingerprint, currently
+`gd-evaluator-semantics-2026-08-14-v2`
+(`crates/gd-evaluator/src/hashes.rs:126-147`). Cache hits compare the full
+identity and exact signatures, so a different roll, data fingerprint, or
+semantic version produces a miss rather than a stale result. The separate
+search constraint-report memo still uses the canonical build hash only.
 
 ### Existing tests
 
-5 tests in `crates/gd-evaluator/src/cache.rs`, including base verification
+Tests in `crates/gd-evaluator/src/cache.rs` cover base verification
 and FIFO eviction.
 
 ### Aliases
@@ -598,17 +664,18 @@ Separate hashing exists for study files: canonical JSON SHA-256 hashing in
 `crates/gd-cli/src/study/canonical.rs` and lineage fingerprints in
 `crates/gd-cli/src/study/lineage.rs`.
 
-### Known gap
+### P0-C identity status
 
-The full hash does not include the imported slot rolls (`Build::rolls`) or
-the roll mode. Both change evaluation results. Two structurally identical
-builds with different imported rolls hash identically. This is the cache
-identity problem the next audit task owns.
+The canonical build hash remains structural. Roll mode and imported slot rolls
+are carried by the separate roll identity used by evaluator cache keys; they
+are not folded into the structural build hash. This keeps archive and build
+identity structural while preventing evaluator cache reuse across different
+roll inputs. See `crates/gd-evaluator/src/hashes.rs:78-147`.
 
 ### Existing tests
 
-7 tests in `crates/gd-evaluator/src/hashes.rs`, including order invariance
-and Zobrist composability. 3 tests in
+Tests in `crates/gd-evaluator/src/hashes.rs` cover order invariance and
+Zobrist composability. Tests also cover
 `crates/gd-cli/src/study/canonical.rs`.
 
 ### Aliases
@@ -665,7 +732,7 @@ dimension. The dimension set is fixed at eight.
 
 ### Existing tests
 
-18 tests in `crates/gd-search/src/archive.rs`, including order-independence
+Tests in `crates/gd-search/src/archive.rs` cover order-independence
 and rejection categories.
 
 ### Aliases
@@ -719,7 +786,7 @@ search with a scalarized objective. It is not a separate optimizer.
 
 ### Existing tests
 
-33 tests in `crates/gd-search/src/diverse.rs`. The fuzz harness checks the
+Tests in `crates/gd-search/src/diverse.rs` cover diverse search. The fuzz harness checks the
 scalarization direction on minimized dimensions
 (`crates/gd-cli/src/fuzz.rs:1380`).
 
@@ -806,12 +873,15 @@ The CLI command is `gdmm explain` (`crates/gd-cli/src/main.rs:265`).
 
 ### What it does NOT do
 
-It explains one fixed build. It does not explain a candidate relative to a
-baseline. It carries no confidence metadata yet.
+It explains one fixed build. It does not search for a candidate relative to a
+baseline, but its report carries M23-A3 confidence metadata: absolute
+confidence is the weakest component, relative confidence excludes components
+that cancel against the baseline, and approximate or unsupported dependencies
+produce visible `FLAGGED` or `BLOCKED` lines.
 
 ### Existing tests
 
-4 tests in `crates/gd-search/src/ablation.rs`. The fuzz harness checks the
+Tests in `crates/gd-search/src/ablation.rs` cover ablation. The fuzz harness checks the
 provenance sums against the full fold.
 
 ### Aliases
@@ -848,6 +918,13 @@ Every allocated devotion proc star is bound to the rotation skill that
 maximizes its expected trigger rate. Buff procs report uptime. Damage procs
 contribute trigger rate times per-trigger damage.
 
+Item-granted skills use the same proc and rotation machinery. Granted toggles
+and passives fold into the sheet, granted pressables enter the action schedule,
+granted WPS join the WPS mix, and bindable auto-cast procs use the same stream
+binding as devotion stars. Incoming-hit grants and other unsupported cases
+remain explicit confidence debt with their record, mechanic, relevance, and
+reason; they are not silently treated as zero.
+
 ### What it does NOT do
 
 There is no execution profile. There is no cooldown-utilization knob. There
@@ -856,7 +933,7 @@ Per-cast instant charge stutter is not modeled.
 
 ### Existing tests
 
-15 tests in `crates/gd-rotation/src/lib.rs`, including hand-computed
+Tests in `crates/gd-rotation/src/lib.rs` include hand-computed
 schedules, energy dry-out against the verdicts, and proc binding.
 
 ### Aliases
@@ -896,7 +973,7 @@ execution matrix yet.
 
 ### Existing tests
 
-9 tests in `crates/gd-evaluator/src/ensemble.rs`.
+Tests in `crates/gd-evaluator/src/ensemble.rs` cover the aggregation modes.
 
 ### Aliases
 
@@ -947,8 +1024,8 @@ modes or imported rolls.
 
 ### Existing tests
 
-5 tests in `crates/gd-cli/src/fuzz.rs`, including the in-suite corpus run.
-The study modules hold 48 tests across budget, checkpoint, lineage,
+Tests in `crates/gd-cli/src/fuzz.rs` include the in-suite corpus run.
+The study modules hold tests across budget, checkpoint, lineage,
 instance, concurrency, io, path, report, and canonical hashing.
 
 ### Aliases
@@ -960,10 +1037,38 @@ They are two users of one harness family, not two implementations.
 
 READY.
 
+## 18. Current validation and reproduction
+
+Every real-data load records the SHA-256 of each loaded `.arz` and `.arc`,
+the executable identity when available, the detected expansion set, and a
+stable data fingerprint. `gdmm coverage` reports supported, parsed,
+partially-supported, ignored, unsupported, and unclassified fields. Explicitly
+unsupported fields remain visible debt; unclassified fields fail the
+development audit.
+
+The acceptance surface includes the owner's imported Sorcerer fixture, the
+archetype matrix, known-optimum bounded searches, live-data roll validation,
+rotation charge breakpoints, and the M23 confidence report. These artifacts
+are evidence for the pinned data and commit; they are not claims of complete
+Grim Dawn fidelity.
+
+```sh
+# full search, celestial target, playable rotation, soft overcap ceiling
+cargo run --release -- search 2 5 --skill grenado --seconds 120 \
+  --enemy-resists 60,60,60,60,60,60,60,60,60,60 --enemy-da 3000 \
+  --enemy-armor 4000 --enemy-absorption 100 --min-overcap 30 \
+  --max-overcap 90 --min-life 15000 --min-da 2800 --min-armor 1800 \
+  --actives 1-3 --save build.json
+
+# evaluate a spec (resistance sheet, actives, RR debug, reset debug)
+GDMM_DEBUG=1 cargo run --release -- build build.json
+```
+
 ## Documented vs implemented
 
-These are the differences between what documents claim and what the code
-does.
+These are the remaining differences between local module comments or older
+planning text and what the code does. This list is intentionally short; the
+sections above describe the current contract.
 
 1. The ALNS module header says "six destroys, nine repairs"
    (`crates/gd-search/src/alns.rs:2`). The code has six destroys and eleven
@@ -983,10 +1088,10 @@ does.
 4. The archive module doc says every final feasible build is inserted
    (`crates/gd-search/src/archive.rs:6`). The code inserts restart-final
    feasible builds. The doc matches the hook.
-5. The eval caches and canonical hashes do not include the roll mode or the
-   imported slot rolls. Nothing in the code claims they do. The planning
-   document treats the omission as a correctness gap. The code marks are
-   PARTIAL for both subsystems.
+5. P0-C added roll identity and evaluator-semantic identity to the fold,
+   score, and ledger cache keys. The structural build hash stays independent
+   of roll mode and imported rolls. The separate constraint-report memo still
+   uses the canonical build hash only, so it remains a distinct known boundary.
 6. The diverse archive's discovered view is arrival-order dependent under
    the entry cap. The module doc states this explicitly
    (`crates/gd-search/src/diverse.rs:37`). The compacted view is
@@ -1007,19 +1112,15 @@ alike but are distinct and intentional:
   canonical build hashes. One covers instance files. The other covers
   builds.
 - The constraint-report memo versus `EvalCache`. One caches reports. The
-  other caches evaluations. They share the build-hash key and share the
-  same roll-mode gap.
+  other caches evaluations. The evaluator caches include roll and semantics
+  identity; the constraint-report memo remains keyed by the build hash.
 
-## Test counts observed
+## Test inventory observed
 
-The workspace carries 649 `#[test]` markers:
+At commit `f2c72f6`, `cargo nextest list --workspace --all-targets` listed 761
+tests in the full profile and 700 in the fast profile. The workspace also
+listed 765 tests with `cargo test --workspace --all-targets -- --list`.
+These are checkout-specific inventory counts, not pass counts. See
+`TESTING.md` for the commands and gate rules.
 
-- gd-cli: 124
-- gd-data: 44
-- gd-evaluator: 103
-- gd-model: 195
-- gd-rotation: 15
-- gd-search: 152
-- gd-survival: 16
-
-Integration test directories exist in gd-data, gd-cli, and gd-model.
+Integration test targets exist in `gd-data`, `gd-cli`, and `gd-model`.

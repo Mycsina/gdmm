@@ -35,30 +35,66 @@ BuildDelta/evaluator infrastructure.
 
 Do not add another general optimizer algorithm during this wave.
 
+## Current status at `34306e7`
+
+P0-D is complete as an investigation, and P0-D2 defined the audit contract.
+Explicitly unsupported fields are reported debt; unclassified fields still
+fail the strict development audit. P0-E is complete. B1 is complete and
+preserves unrestricted search behavior. P0-E2 is complete at `34306e7`. B2 is
+next; B3 and the Wave 2 gate wait for B2.
+
 ## P0-D — pre-wave hygiene
 
-Branch m23/p0d-dev-audit. The dev-mode strict audit fails on two fields
-added to npcgear records by the recent game update:
+Branch m23/p0d-dev-audit. The dev-mode strict audit reports unclassified fields
+across the player-build data surface. The original diagnosis named two fields:
 
 - armorClassification
 - characterEnergyAbsorptionPercent
 
-Release gates are green. Investigate, do not silence. Determine whether
-npcgear can ever enter a player-build evaluation path.
+Release gates are green. Investigate, do not silence. Determine the field
+dispositions and the real player-item boundary.
 
 If it cannot: explicitly classify that record family as outside the
 strict player-build evaluation surface, preserve strict auditing for
 player-relevant records, add a test proving the exclusion boundary.
 
 If it can: classify each new field as consumed, deliberately ignored, or
-unsupported; model semantically relevant fields or leave them explicitly
-unsupported.
+explicitly unsupported; model semantically relevant fields or leave them as
+explicitly unsupported debt.
 
 DO NOT: weaken the project to release-only audit gating; blanket-ignore
 unknown game fields; add fake reads.
 
-Acceptance: strict dev audit green; no unknown player-relevant field
-silently accepted; release behavior unchanged. Merge first.
+Acceptance: the investigation must identify the field dispositions and leave
+unclassified player-relevant fields visible. A later owner-scoped campaign must
+make the strict audit green. Release behavior must remain unchanged.
+
+The P0-D investigation corrected its original premise. The named fields were
+not an NPC-only update. `armorClassification` is deliberately ignored as
+display metadata. `characterEnergyAbsorptionPercent` is explicitly
+`Unsupported` debt and remains visible in the report without failing the audit.
+Other fields remain `Unclassified` and keep the strict audit red. This is an
+owner-scoped follow-up, not permission to weaken the audit.
+
+## P0-E — player-item eligibility boundary
+
+P0-E is complete before B2. The item database now computes one
+`ItemDb::is_player_usable` predicate. It keeps the item namespace and
+loot-referenced records, and removes NPC-only and actor-only records from
+search slot pools. The current installed-data result removes 199 records and
+keeps 16 legitimate `npcgear` drops.
+
+The predicate is also the B2 boundary. Required items, legacy locks,
+force-equip, set repair, gear beams, ALNS repairs, the attributes-and-gear
+oracle, and target reseeds must use it. Imported non-player gear stays
+resolvable for diagnosis, but validation rejects it with `NonPlayerItem`.
+
+Do not exclude the complete `npcgear` family. Do not build recursive loot
+resolution for this correction. Do not weaken strict auditing or add fake
+field reads.
+
+Evidence: `evidence/m23/p0d-dev-audit.md` and
+`evidence/m23/p0e-item-eligibility.md`.
 
 ## B1 — BuildPolicy representation (m23/b1-build-policy)
 
@@ -225,10 +261,18 @@ The confidence framework marks unresolved mechanics. New questions
 requiring live evidence: write a precise capture request, mark
 WAITING_FOR_OWNER_EVIDENCE, continue independent work.
 
+## P0-E2 — legality before result insertion (complete at `34306e7`)
+
+P0-E2 makes `BuildValidator` reject an invalid candidate before coordinate or
+ALNS archive insertion. Optimize mode rejects imported non-player gear instead
+of returning it as feasible.
+Acceptance tests include `archive_gate_rejects_non_player_candidate_before_insertion`
+and `optimize_rejects_imported_non_player_gear`.
+
 ## Merge / conflict rules
 
-Order: P0-D -> B1 -> B2 -> B3 -> Wave 2 integration gate. Do not run
-B1/B2/B3 concurrently. Sequential semantic changes preferred over
+Order: P0-D -> P0-D2 -> P0-E -> B1 -> P0-E2 -> B2 -> B3 -> Wave 2
+integration gate. Do not run B1/B2/B3 concurrently. Sequential semantic changes preferred over
 merge-conflict speedups. Agents may run research/preflight concurrently
 if they do not edit overlapping implementation state.
 

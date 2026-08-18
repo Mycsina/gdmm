@@ -1,36 +1,31 @@
-# M23 carry-over registry
+# M23 carry-over and unresolved work
 
-Items from the previous plan (tasks/model-save-plan.md) that the M23 spec
-does not name. They stay on the list. Each entry names the wave where the
-item must land.
+This file keeps unresolved facts from the removed task briefs. It is an active
+registry. Completed work is recorded in `OPTIMIZER_PROGRESS.md`.
 
-| Item | Why it matters | Must land before |
+| Item | Current fact | Destination |
 |---|---|---|
-| `--save` writes nothing under the archive-balanced objective | `gdmm improve` must save results | Wave 3, C1 |
-| Spec shape: `devotions` and `devotion_stars` cannot both exist | Warm-start legalization must accept one canonical shape | Wave 2, B2 |
-| Simple English for all CLI text + a gate test | The owner's standing rule; `gdmm improve` adds new help text | Wave 3, C1 |
-| Dedup targets: celestial preset, TYPE_NAMES, Objective::name | Reduces drift between crates | Any quiet slot |
-| Repo hygiene: .DS_Store, evidence bloat | Keeps the tree clean | Any quiet slot |
-| Rotation-mode sheet line prints 0.0 | Small evaluator fix | Wave 1, A2 |
+| Archive-balanced `--save` | The improve workflow must save its results. | Wave 3, C1 |
+| Canonical devotion spec shape | A spec must not contain both `devotions` and `devotion_stars`. | Wave 2, B2 |
+| Simple English gate | New CLI text needs a gate test. | Wave 3, C1 |
+| Deduplication and repository hygiene | Remove duplicate constants and keep generated evidence out of normal source paths. | Quiet slot |
+| Strict audit campaign | P0-D2 treats explicit Unsupported fields as reported debt; Unclassified fields still fail the development audit. Do not hide either state. | Owner-scoped follow-up |
+| Full-build DPS residual | The remaining capture residual includes the unresolved base-times-bonus term and a Tempest-star fold question. Do not fit a constant. | Owner evidence and A2 follow-up |
+| Survival calibration | Scenario magnitudes still need real encounter evidence. Relative ranking comes first. | Owner evidence |
+| Roll observations | The current corpus does not prove the full roll distribution. Add observed rolls from real captures. | Owner evidence |
+| Exact seed-to-roll inversion | Exact PRNG reconstruction is not a Wave 2 goal. | `RESEARCH_BACKLOG.md` |
+| GrimTools differential checks | Direction and magnitude checks need owner-provided builds and captures. | Owner evidence |
+| Evaluation session | The cache identity fix is complete. The interactive `EvaluationSession` remains future work. | Wave 8, G1/G2 |
+| Archive life dimension | Life can remain an optional frontier dimension. Do not make it permanent. | Wave 5, E1 |
+| Save writer | Save writing is useful UX but is not on the recommendation critical path. | Wave 9, H1 |
+| General CP-SAT solver | Add an oracle only after measured repair failures justify it. | `RESEARCH_BACKLOG.md` |
+| Unsupported mechanics | Add support when a product case needs the mechanic. Do not pre-build every obscure case. | `RESEARCH_BACKLOG.md` |
 
-## Mapping from the superseded plan
-
-| Old task | Now |
-|---|---|
-| T1 granted skills | Wave 1, A1 |
-| T2 display deltas | Wave 1, A2 |
-| T3 attribute requirements | Wave 2, B1/B2 |
-| T4 spec I/O fixes | Carry-over table above |
-| T5 archive life dimension | Wave 5, E1 (optional dimension, not permanent) |
-| T6 STE scrub | Carry-over table above |
-| T7 dedup and hygiene | Carry-over table above |
-| T8 gd-save crate | Wave 9, H1 (deferred by design) |
-| T9 evaluation cache backbone | Wave 8, G1/G2, correctness first in P0-C |
-
-## Rules that carry over
+## Rules
 
 - All user-facing text is Simple English.
-- One agent per crate at a time.
-- One build at a time in the shared target directory, or one target
+- Use one agent per crate at a time.
+- Use one build at a time in the shared target directory, or use one target
   directory per worktree.
-- Report actual test counts. Never gate against an old hardcoded number.
+- Report actual test counts. Never gate against an old fixed count.
+- Do not infer owner evidence. Write a precise capture request instead.

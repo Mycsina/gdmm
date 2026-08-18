@@ -1,5 +1,8 @@
 # M21b study CLI wiring — smoke evidence (2026-08-12)
 
+Status: HISTORICAL. This file records the M21b smoke on its named dirty-tree
+lineage; it is not a current checkout gate.
+
 Commit: 94429d3 (worktree `m21/study-cli`, branch tip at smoke time; the
 smoke itself ran on the dirty tree containing the wiring, which the lineage
 fingerprint records as `dirty_tree: true`).

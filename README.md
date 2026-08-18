@@ -17,17 +17,24 @@ not the sole definition of build quality.
 
 ## Layout
 
-This is a Cargo workspace with three crates:
+This is a Cargo workspace with seven crates:
 
 - `crates/gd-data` — low-level parsers for `.arz` (records) and `.arc`
   (localization + templates) files, plus the tag parser.
-- `crates/gd-model` — the typed game model (skills, items, devotions,
-  charsheet/damage pipeline) and the beam-search / simulated-annealing
-  optimizer.
+- `crates/gd-model` — typed game data structures, build specs, skills, items,
+  devotions, save import, and roll handling.
+- `crates/gd-evaluator` — character-sheet, damage, cache, confidence, and
+  target-evaluation logic.
+- `crates/gd-rotation` — deterministic multi-skill rotation scheduling and
+  proc binding.
+- `crates/gd-survival` — scenario-based incoming-damage and survival scores.
+- `crates/gd-search` — coordinate search, ALNS, optimize mode, archives, and
+  mutation/search support.
 - `crates/gd-cli` — the `gd-cli` binary (clap command name `gdmm`), which
-  wires the two libraries together.
+  wires the workspace crates together.
 
-All three crates are explicit workspace members.
+All seven crates are explicit workspace members. See [the document map](docs/README.md)
+for the current agent and project documents.
 
 ## Prerequisites and game data
 
@@ -64,6 +71,11 @@ The suite is split into a fast inner-loop profile and a full pre-merge
 profile via nextest (`.config/nextest.toml`); categories, the per-category
 selection commands, and the measurement protocol are in
 [TESTING.md](TESTING.md).
+
+The current merge gates are `cargo fmt --check`,
+`cargo clippy --workspace --all-targets --all-features`, the fast nextest
+profile, the full nextest profile, and `cargo test --doc --workspace`. Counts
+are checkout-specific; run the commands in [TESTING.md](TESTING.md).
 
 Integration tests in `crates/gd-data/tests/real_data.rs` run against the real
 game data and are skipped (with a note) when the game is not installed at the
@@ -162,9 +174,12 @@ later evaluator change moves a row.
 
 ### `search` — build optimization search
 
-Run the minmax search for a class combination and main skill. The search
-engine uses beam search over gear, simulated annealing over skills and
-attributes, and beam search over devotions, within a wall-clock budget.
+Run the minmax search for a class combination and main skill. The default
+search uses deterministic skill and attribute allocators, devotion layout
+search, and a gear beam. `--search-mode alns` adds whole-build destroy/repair
+search, and `--search-mode optimize` evaluates addon improvements around a
+fixed build. Rotation, Pareto archive, diverse-search, and confidence options
+are available through the corresponding build and search workflows.
 
 ```sh
 # Search Soldier+Nightblade around Cadence, DPS objective, 60s budget
@@ -312,10 +327,10 @@ Known limitations (do not rely on behavior not listed here):
   against specific in-game measurements, but many constants are flagged
   `TODO(validate)` in `crates/gd-model/src/charsheet.rs` and `damage.rs`.
   `VeryFast`/`VerySlow` weapon-speed tags are provisional.
-- Damage prediction is per-skill with no gear by default (`tooltip`); the
-  `check`/`validate` commands exercise a few fixed builds, not the full game
-  rule set (procs, passives, buffs, crowd control, and similar are not
-  modeled).
+- Damage prediction is per-skill with no gear by default (`tooltip`). The
+  evaluator models the supported passive, proc, rotation, and survival paths;
+  unsupported or approximate mechanisms are reported in confidence and
+  explain output instead of being presented as fully validated.
 - Search scoring and final reporting use the same explicit target profile.
 - Only English localization (`Text_EN.arc`) is read.
 

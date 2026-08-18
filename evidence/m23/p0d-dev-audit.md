@@ -1,5 +1,11 @@
 # P0-D — dev-mode strict audit investigation (m23/p0d-dev-audit)
 
+Status: HISTORICAL PRE-P0-D2 EVIDENCE. The counts and “unknown” wording below
+come from the P0-D investigation before commit `5a42e82` defined the audit
+contract. After P0-D2, explicit `Unsupported` fields are reported debt and do
+not fail the development audit; only `Unclassified` fields fail. The current
+post-D2 inventory is 30,062 unclassified pairs plus 102 unsupported-debt pairs.
+
 Date: 2026-08-15. Branch: m23/p0d-dev-audit (worktree
 gdmm-wt-m23-p0d). Game data: Grim Dawn steam-build-24619876 (the
 2026-08-11 update), CrossOver install, four ARZ databases, compact store
@@ -19,9 +25,11 @@ gear validation, and sit in the search slot pools. Branch 3 of the task
 unsupported AND would not green the audit (32,798 pairs would remain).
 The two named fields are correctly disposed as: armorClassification =
 deliberately ignored (display metadata), characterEnergyAbsorptionPercent
-= unsupported (player-relevant unknown; must stay red). The strict dev
-audit cannot be made green by any change within P0-D's stated scope; a
-decision is requested at the end of this file.
+= explicitly unsupported (player-relevant debt). In this pre-P0-D2 report it
+was still counted among failing unknown fields. Under the later P0-D2 contract,
+that field is reported debt; the remaining unclassified fields are what keep
+the strict development audit red. A decision is requested at the end of this
+file.
 
 ## Reproduction (dev mode, by test name, no --release)
 
@@ -124,14 +132,14 @@ contains NPC-only base items.
   mechanic exists in the model's vocabulary or the project knowledge
   base. It is display metadata, not a stat. Disposing it as ignored
   changes no evaluation semantics (the model never read it).
-- characterEnergyAbsorptionPercent: UNSUPPORTED (left unknown). It
+- characterEnergyAbsorptionPercent: UNSUPPORTED (explicit debt after P0-D2;
+  it was left unknown in this historical report). It
   appears on player-relevant records (playerclass skills, gear, affixes,
-  components). The model does not consume it. It stays a strict-audit
-  failure: a defensive stat must not be silently accepted. This is a
-  real coverage gap, reported here so the owner can decide whether to
-  model it.
+  components). The model does not consume it. P0-D2 reports it as known debt
+  without treating it as an audit failure. It remains a real coverage gap for
+  the owner to decide whether to model.
 
-## What remains red after this change
+## What remained red before P0-D2
 
 The strict dev audit still fails: 32,865 - 2,701 = ~30,164 pairs, 336
 distinct fields. The 335 remaining fields include player-relevant ones

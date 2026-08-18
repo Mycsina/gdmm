@@ -1,98 +1,74 @@
-# Task briefs — delegation protocol
+# Current task map
 
-This directory holds one self-contained brief per roadmap milestone
-(`ROADMAP.md`). A subagent picks up a brief, completes it, verifies it, and
-reports back. This file defines the protocol every brief expects.
+The active task documents are:
 
-## Before starting any brief
+- `m23.md` — the M23 product plan and shared agent rules.
+- `m23-wave2.md` — the current BuildPolicy work order.
+- `m23-carryover.md` — unresolved items from earlier plans.
 
-1. Read `ROADMAP.md` (place of this milestone in the dependency order; check
-   your gate dependencies are done — ask the owner if not).
-2. Read `SYSTEM.md` (system description: pipeline, damage model, constraints,
-   objectives, search, known approximations, validation).
-3. Read `OPTIMIZER_PROGRESS.md` (changelog of semantic changes; the repo
-   convention is to append a dated entry whenever feasible set, ranking, or
-   search coverage changes — do this for every completed milestone).
-4. Read the brief's "Read first" files.
+Older task briefs were removed because their status and dependencies no longer
+matched the code. Their unresolved work is listed in the active M23 documents
+or in `RESEARCH_BACKLOG.md`.
 
-## Completing work
+## Before work starts
 
-- Follow existing conventions (see `AGENTS.md` at repo root if present;
-  otherwise the crate's surrounding style). Never add comments unless the
-  surrounding code documents itself that way.
-- The milestone's non-goals are contract: do not scope-creep into adjacent
-  milestones, even when tempting.
-- Keep the evaluator/search contracts stable where a milestone says so
-  (e.g. M1 must not silently change parse semantics).
-- All acceptance criteria must be demonstrated by commands in the brief's
-  "Verification" section. Tests pass: `cargo test --release` (full suite;
-  keep this command documented for full-suite semantics). For default-suite
-  (fast inner-loop) work, prefer `cargo nextest run --release`, and the
-  full pre-merge gate is `cargo nextest run --release --profile full` —
-  see `TESTING.md` for the suite split and category markers.
-- Clippy clean: `cargo clippy --release` (no warnings introduced).
-- Format: `cargo fmt` before finishing.
+1. Read `AGENTS.md`.
+2. Read `tasks/m23.md`.
+3. Read `tasks/m23-wave2.md` when the work is in Wave 2.
+4. Read `docs/current-search-architecture.md` before changing search or evaluation code.
+5. Read the relevant `OPTIMIZER_PROGRESS.md` entries and evidence files.
 
-## Reporting back
+Write a short implementation map before code changes. Include existing types,
+tests, semantics, proposed changes, duplicate implementations, and files to
+touch. Do not implement a feature that already exists under another name.
 
-Return in the final message, in this order:
+## Work order
 
-1. **Milestone id** and status (done / done-with-caveats / blocked).
-2. **What changed**: files touched with one-line purpose each.
-3. **Evidence**: the verification commands and their key outputs (test
-   counts, fixture numbers, benchmark table rows).
-4. **Semantic changes**: what this does to the feasible set, ranking, or
-   search coverage (for the `OPTIMIZER_PROGRESS.md` entry the owner writes,
-   or include a ready-to-paste entry).
-5. **Open items**: anything deferred, or questions for the owner before the
-   next dependent milestone starts.
+Wave 2 uses this order:
 
-If blocked: stop, report what is blocking and what was tried. Do NOT
-implement around a blocker.
+```
+P0-D -> P0-D2 -> P0-E -> B1 -> P0-E2 -> B2 -> B3 -> Wave 2 gate
+```
 
-## Inner loop (affected-first — M21+)
+At the current checkpoint, P0-D investigation, P0-D2, P0-E, B1, and P0-E2
+are complete. B2 is next. B3 waits for B2.
 
-Agents MUST NOT run the full 400-test suite for every dev iteration. The
-inner loop is:
+Use one branch and worktree per task. Merge completed work into
+`m23/integration` in order. Do not merge directly to `main`.
 
-1. **Session start**: `cargo affected status` — if the DB is stale or
-   absent, run `cargo affected collect` ONCE (takes ~7 min; the DB is
-   cached per baseline, do not re-collect per iteration).
-2. **Dev cycles**: `cargo affected run` — this is the fast selection
-   (~1 test for a one-line change; median ~33 for a rename). Use it after
-   every change batch. `cargo build`/`cargo fmt`/`cargo clippy` as usual.
-3. **Data collection (for the switch decision)**: append one row per
-   session to `.metrics/affected-usage.csv` (gitignored):
-   `date, task, affected_runs, selections_min, selections_median,
-   selections_max, affected_total_s, full_gate_s, full_only_failures`.
-   Report this row in the final message. The owner is gathering data to
-   decide whether to fully switch the project to `cargo affected run`.
-4. **Full gates run ONCE, at milestone completion** — never mid-iteration.
+## Verification
 
-The merge gate below remains full-suite (fail-closed); affected is the
-development loop, not the merge gate.
+After each integration merge, run:
 
-## Merge gate (unattended mode — M21+)
+```
+cargo fmt --check
+cargo clippy --workspace --all-targets --all-features
+cargo nextest run --release --profile fast
+```
 
-All M21 work lands on `m21/integration`, never directly on `main`. The
-orchestrator merges agent branches sequentially in a FIXED order for
-overlapping crates (D → C → E), then promotes `m21/integration` to `main`
-only after inspecting the final summary report.
+At a wave boundary, also run:
 
-Every merge into `m21/integration` must pass, in order:
+```
+cargo nextest run --release --profile full
+cargo test --doc --workspace
+```
 
-1. `cargo fmt --check`
-2. `cargo clippy --workspace --all-targets --all-features` (no new warnings)
-3. Fast suite: `cargo nextest run --release` (at the verified M21 integration
-   baseline: 412 passed, 38 skipped by the fast profile)
-4. Full suite: `cargo nextest run --release --profile full` (at the same
-   baseline: 450 passed)
-5. `cargo test --doc --workspace`
-6. Working tree clean (no uncommitted files)
-7. No conflict markers anywhere (`rg '^<<<<<<<|^>>>>>>>'`)
-8. `fixtures/bench/optima.json` fingerprint unchanged unless the branch
-   explicitly declares a semantic change (then the table regenerates and
-   the diff is shown)
+Run the strict development audit, fuzz acceptance, bounded benchmark parity,
+and the owner-build smoke at the Wave 2 gate. Report actual test counts. Do
+not compare against an old fixed count.
 
-Resolver agents: work on `m21/integration` only; NEVER amend, reset,
-force-push, or otherwise rewrite history on `main`.
+## Semantic changes
+
+If a change affects the feasible set, evaluator output, ranking, search
+coverage, or archive membership, add a regression test and an
+`OPTIMIZER_PROGRESS.md` entry. Record any required fingerprint change and a
+before-and-after result. Do not repin a fixture without stating why.
+
+If a task needs a game capture, write the exact capture request and mark the
+task `WAITING_FOR_OWNER_EVIDENCE`. Do not invent the missing value.
+
+## Report
+
+Report the task status, changed files, verification commands and counts,
+semantic impact, unresolved items, and the next dependency. Stop when a task
+is blocked. Do not work around a blocker.
