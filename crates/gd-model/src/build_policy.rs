@@ -321,6 +321,386 @@ pub enum CompiledRotationPolicy {
     },
 }
 
+impl CompiledBuildPolicy {
+    /// Fast policy check for search hot paths. It performs the same checks as
+    /// [`validate`](Self::validate), but it does not build diagnostic strings.
+    pub fn is_valid(
+        &self,
+        build: &Build,
+        items: &ItemDb,
+        trees: &[ClassTree],
+        constellations: &HashMap<String, Vec<String>>,
+    ) -> bool {
+        self.is_valid_with_lock_check(build, items, trees, constellations, true)
+    }
+
+    /// Check a partial build. Aggregate legacy locks are checked only after
+    /// the caller has filled the complete gear layout.
+    pub fn is_valid_partial(
+        &self,
+        build: &Build,
+        items: &ItemDb,
+        trees: &[ClassTree],
+        constellations: &HashMap<String, Vec<String>>,
+    ) -> bool {
+        self.is_valid_with_lock_check(build, items, trees, constellations, false)
+    }
+
+    fn is_valid_with_lock_check(
+        &self,
+        build: &Build,
+        items: &ItemDb,
+        trees: &[ClassTree],
+        constellations: &HashMap<String, Vec<String>>,
+        check_legacy_locks: bool,
+    ) -> bool {
+        if let MasteryPolicy::Fixed(classes) = self.masteries
+            && build.classes != classes
+        {
+            return false;
+        }
+        for (path, pins) in &self.skills.pins {
+            let rank = mastery_rank(build, trees, path)
+                .or_else(|| build.skills.points.get(path).copied().map(u16::from))
+                .unwrap_or(0);
+            if pins.iter().any(|pin| !match pin {
+                SkillPinKind::Exact(n) => rank == u16::from(*n),
+                SkillPinKind::Minimum(n) => rank >= u16::from(*n),
+                SkillPinKind::Maximum(n) => rank <= u16::from(*n),
+                SkillPinKind::Required => rank > 0,
+                SkillPinKind::Forbidden => rank == 0,
+            }) {
+                return false;
+            }
+        }
+        let layout = if self.devotions.frozen_layout.is_some()
+            || !self.devotions.required.is_empty()
+            || !self.devotions.forbidden.is_empty()
+        {
+            Some(build_layout(build, constellations))
+        } else {
+            None
+        };
+        for required in &self.devotions.required {
+            if !layout_contains_constellation_fast(required, constellations, layout.as_deref()) {
+                return false;
+            }
+        }
+        for forbidden in &self.devotions.forbidden {
+            if layout_contains_constellation_fast(forbidden, constellations, layout.as_deref()) {
+                return false;
+            }
+        }
+        if let Some(expected) = &self.devotions.frozen_layout
+            && layout.as_deref() != Some(expected.as_slice())
+        {
+            return false;
+        }
+        for (slot, state) in &self.gear.base {
+            let actual = build.gear.items.get(slot).map(String::as_str);
+            let satisfied = match state {
+                CompiledSlotBase::Free => true,
+                CompiledSlotBase::Frozen(expected) => actual == expected.as_deref(),
+                CompiledSlotBase::Required(expected) => actual == Some(expected.as_str()),
+            };
+            if !satisfied {
+                return false;
+            }
+        }
+        for lock in self.gear.legacy_locks.iter().filter(|_| check_legacy_locks) {
+            let lower = lock.fragment.to_ascii_lowercase();
+            let count = build
+                .gear
+                .items
+                .values()
+                .filter(|path| {
+                    items
+                        .by_path
+                        .get(*path)
+                        .and_then(|id| items.items.get(*id as usize))
+                        .is_some_and(|item| {
+                            items.is_player_usable(&item.path)
+                                && item.name.to_ascii_lowercase().contains(&lower)
+                        })
+                })
+                .count() as u32;
+            if count < lock.count {
+                return false;
+            }
+        }
+        if self.components.frozen.iter().any(|(slot, expected)| {
+            build.gear.component.get(slot).map(String::as_str) != expected.as_deref()
+        }) || self.augments.frozen.iter().any(|(slot, expected)| {
+            build.gear.augment.get(slot).map(String::as_str) != expected.as_deref()
+        }) {
+            return false;
+        }
+        if let CompiledAttributePolicy::FrozenToBaseline(expected) = self.attributes
+            && build.attributes != expected
+        {
+            return false;
+        }
+        if let CompiledRotationPolicy::FrozenToBaseline {
+            main_skill,
+            buttons,
+        } = &self.rotation
+        {
+            if &build.main_skill != main_skill {
+                return false;
+            }
+            let expected: BTreeSet<&str> = buttons.iter().map(String::as_str).collect();
+            let mut seen = BTreeSet::new();
+            for skill in trees.iter().flat_map(|tree| tree.skills.iter()) {
+                if build.skills.points.get(&skill.path).copied().unwrap_or(0) > 0
+                    && button_class(skill).is_button()
+                {
+                    seen.insert(skill.path.as_str());
+                }
+            }
+            if seen != expected {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Check a candidate against this policy. The policy is deliberately
+    /// fail-closed: every restricted field is checked, and an unknown item
+    /// path is a violation instead of a possible match.
+    pub fn validate(
+        &self,
+        build: &Build,
+        items: &ItemDb,
+        trees: &[ClassTree],
+        constellations: &HashMap<String, Vec<String>>,
+    ) -> PolicyReport {
+        let mut report = PolicyReport::default();
+        let mut add = |domain: &'static str, message: String| {
+            report.violations.push(PolicyViolation { domain, message });
+        };
+
+        if let MasteryPolicy::Fixed(classes) = self.masteries
+            && build.classes != classes
+        {
+            add(
+                "masteries",
+                format!("expected classes {:?}, got {:?}", classes, build.classes),
+            );
+        }
+
+        for (path, pins) in &self.skills.pins {
+            let rank = mastery_rank(build, trees, path)
+                .or_else(|| build.skills.points.get(path).copied().map(u16::from))
+                .unwrap_or(0);
+            for pin in pins {
+                let ok = match pin {
+                    SkillPinKind::Exact(n) => rank == u16::from(*n),
+                    SkillPinKind::Minimum(n) => rank >= u16::from(*n),
+                    SkillPinKind::Maximum(n) => rank <= u16::from(*n),
+                    SkillPinKind::Required => rank > 0,
+                    SkillPinKind::Forbidden => rank == 0,
+                };
+                if !ok {
+                    add(
+                        "skills",
+                        format!("{path} has rank {rank}, which violates {pin:?}"),
+                    );
+                }
+            }
+        }
+
+        let layout = build_layout(build, constellations);
+        for required in &self.devotions.required {
+            if !layout_contains_constellation_fast(required, constellations, Some(&layout)) {
+                add(
+                    "devotions",
+                    format!("required constellation {required:?} is absent"),
+                );
+            }
+        }
+        for forbidden in &self.devotions.forbidden {
+            if layout_contains_constellation_fast(forbidden, constellations, Some(&layout)) {
+                add(
+                    "devotions",
+                    format!("forbidden constellation {forbidden:?} is present"),
+                );
+            }
+        }
+        if let Some(expected) = &self.devotions.frozen_layout
+            && &layout != expected
+        {
+            add(
+                "devotions",
+                format!(
+                    "frozen final layout differs (expected {} stars, got {} stars)",
+                    expected.len(),
+                    layout.len()
+                ),
+            );
+        }
+
+        for (slot, state) in &self.gear.base {
+            let actual = build.gear.items.get(slot).map(String::as_str);
+            let ok = match state {
+                CompiledSlotBase::Free => true,
+                CompiledSlotBase::Frozen(expected) => actual == expected.as_deref(),
+                CompiledSlotBase::Required(expected) => actual == Some(expected.as_str()),
+            };
+            if !ok {
+                add("gear", format!("slot {slot:?} does not satisfy {state:?}"));
+            }
+        }
+        for lock in &self.gear.legacy_locks {
+            let lower = lock.fragment.to_ascii_lowercase();
+            let count = build
+                .gear
+                .items
+                .values()
+                .filter(|path| {
+                    items
+                        .by_path
+                        .get(*path)
+                        .and_then(|id| items.items.get(*id as usize))
+                        .is_some_and(|item| {
+                            items.is_player_usable(&item.path)
+                                && item.name.to_ascii_lowercase().contains(&lower)
+                        })
+                })
+                .count() as u32;
+            if count < lock.count {
+                add(
+                    "gear",
+                    format!(
+                        "lock {:?} needs {}, found {}",
+                        lock.fragment, lock.count, count
+                    ),
+                );
+            }
+        }
+        for (slot, expected) in &self.components.frozen {
+            if build.gear.component.get(slot).map(String::as_str) != expected.as_deref() {
+                add(
+                    "components",
+                    format!("slot {slot:?} is not frozen to {expected:?}"),
+                );
+            }
+        }
+        for (slot, expected) in &self.augments.frozen {
+            if build.gear.augment.get(slot).map(String::as_str) != expected.as_deref() {
+                add(
+                    "augments",
+                    format!("slot {slot:?} is not frozen to {expected:?}"),
+                );
+            }
+        }
+        if let CompiledAttributePolicy::FrozenToBaseline(expected) = self.attributes
+            && build.attributes != expected
+        {
+            add(
+                "attributes",
+                format!("expected {:?}, got {:?}", expected, build.attributes),
+            );
+        }
+        if let CompiledRotationPolicy::FrozenToBaseline {
+            main_skill,
+            buttons,
+        } = &self.rotation
+        {
+            if &build.main_skill != main_skill {
+                add(
+                    "rotation",
+                    format!(
+                        "main skill is {:?}, expected {:?}",
+                        build.main_skill, main_skill
+                    ),
+                );
+            }
+            let actual: BTreeSet<String> = trees
+                .iter()
+                .flat_map(|tree| tree.skills.iter())
+                .filter(|skill| {
+                    build.skills.points.get(&skill.path).copied().unwrap_or(0) > 0
+                        && button_class(skill).is_button()
+                })
+                .map(|skill| skill.path.clone())
+                .collect();
+            let expected: BTreeSet<String> = buttons.iter().cloned().collect();
+            if actual != expected {
+                add(
+                    "rotation",
+                    "button skill set differs from the frozen baseline".to_string(),
+                );
+            }
+        }
+        report
+    }
+}
+
+fn mastery_rank(build: &Build, trees: &[ClassTree], path: &str) -> Option<u16> {
+    trees
+        .iter()
+        .position(|tree| tree.mastery.path == path)
+        .map(|idx| build.mastery.get(idx).copied().unwrap_or(0))
+}
+
+fn build_layout(build: &Build, constellations: &HashMap<String, Vec<String>>) -> Vec<String> {
+    let mut stars = build.devotions.stars.clone();
+    stars.extend(
+        build
+            .devotions
+            .constellations
+            .iter()
+            .flat_map(|path| constellations.get(path).into_iter().flatten().cloned()),
+    );
+    stars.sort();
+    stars.dedup();
+    stars
+}
+
+fn layout_contains_constellation_fast(
+    constellation: &str,
+    constellations: &HashMap<String, Vec<String>>,
+    layout: Option<&[String]>,
+) -> bool {
+    let Some(stars) = constellations.get(constellation) else {
+        return false;
+    };
+    let actual = layout.unwrap_or(&[]);
+    stars.iter().all(|star| actual.binary_search(star).is_ok())
+}
+
+/// One violation of a compiled build policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyViolation {
+    pub domain: &'static str,
+    pub message: String,
+}
+
+impl std::fmt::Display for PolicyViolation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: {}", self.domain, self.message)
+    }
+}
+
+/// The result of checking one candidate against a compiled policy.
+///
+/// Policy violations are kept separate from game constraint deficits. A
+/// frozen choice is a search rule, not a missing life or resistance value.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PolicyReport {
+    pub violations: Vec<PolicyViolation>,
+}
+
+impl PolicyReport {
+    pub fn feasible(&self) -> bool {
+        self.violations.is_empty()
+    }
+
+    pub fn is_ok(&self) -> bool {
+        self.feasible()
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -364,6 +744,12 @@ pub enum PolicyError {
     UnknownSlot { name: String },
     /// A resolved required base item is not player-usable (P0-E).
     NotPlayerUsableItem { path: String },
+    /// A required item belongs to a different equipment slot.
+    RequiredGearWrongSlot {
+        path: String,
+        expected: Slot,
+        actual: Slot,
+    },
 }
 
 impl std::fmt::Display for PolicyError {
@@ -423,6 +809,14 @@ impl std::fmt::Display for PolicyError {
             PolicyError::NotPlayerUsableItem { path } => {
                 write!(f, "required base item {path} is not player-usable (P0-E)")
             }
+            PolicyError::RequiredGearWrongSlot {
+                path,
+                expected,
+                actual,
+            } => write!(
+                f,
+                "required item {path} belongs to slot {actual:?}, not {expected:?}"
+            ),
         }
     }
 }
@@ -847,6 +1241,22 @@ fn compile_gear(
             if !ctx.items.is_player_usable(&path) {
                 return Err(PolicyError::NotPlayerUsableItem { path });
             }
+            let item = ctx
+                .items
+                .by_path
+                .get(&path)
+                .and_then(|id| ctx.items.items.get(*id as usize))
+                .ok_or_else(|| PolicyError::UnknownName {
+                    domain: "item",
+                    name: path.clone(),
+                })?;
+            if !crate::items::item_fills_slot(item, slot) {
+                return Err(PolicyError::RequiredGearWrongSlot {
+                    path,
+                    expected: slot,
+                    actual: item.slot,
+                });
+            }
             let state = match &frozen_anchor {
                 Some(anchor) => {
                     if anchor.as_deref() != Some(path.as_str()) {
@@ -1187,6 +1597,157 @@ mod tests {
 
     fn compile_err(user: &UserPolicy, ctx: &PolicyCompile<'_>) -> PolicyError {
         compile(user, ctx).expect_err("policy must be rejected")
+    }
+
+    #[test]
+    fn is_valid_matches_validate_for_all_compiled_domains() {
+        let (trees, items, devotions) = fixture_context();
+        let baseline = baseline_build();
+        let constellations = devotions.constellations.clone();
+        let policy = CompiledBuildPolicy {
+            masteries: MasteryPolicy::Fixed([1, 2]),
+            skills: CompiledSkillPolicy {
+                pins: [("skills/a1".to_string(), vec![SkillPinKind::Exact(16)])]
+                    .into_iter()
+                    .collect(),
+            },
+            devotions: CompiledDevotionPolicy {
+                required: BTreeSet::new(),
+                forbidden: BTreeSet::new(),
+                frozen_layout: Some(vec!["star/beh1".to_string(), "star/beh2".to_string()]),
+            },
+            gear: CompiledGearPolicy {
+                base: [(
+                    Slot::Head,
+                    CompiledSlotBase::Frozen(Some("items/head-1".to_string())),
+                )]
+                .into_iter()
+                .collect(),
+                legacy_locks: Vec::new(),
+            },
+            components: CompiledAddonPolicy {
+                frozen: [(Slot::Head, None)].into_iter().collect(),
+            },
+            augments: CompiledAddonPolicy {
+                frozen: [(Slot::Head, None)].into_iter().collect(),
+            },
+            attributes: CompiledAttributePolicy::FrozenToBaseline([40, 30, 20]),
+            rotation: CompiledRotationPolicy::Free,
+        };
+        let mut candidates = vec![baseline.clone()];
+        let mut changed = baseline.clone();
+        changed.classes = [2, 1];
+        candidates.push(changed);
+        let mut changed = baseline.clone();
+        changed.skills.points.insert("skills/a1".to_string(), 15);
+        candidates.push(changed);
+        let mut changed = baseline.clone();
+        changed.devotions.stars = vec!["star/beh1".to_string()];
+        candidates.push(changed);
+        let mut changed = baseline.clone();
+        changed
+            .gear
+            .items
+            .insert(Slot::Head, "items/head-2".to_string());
+        candidates.push(changed);
+        let mut changed = baseline.clone();
+        changed.attributes = [41, 30, 20];
+        candidates.push(changed);
+        let mut changed = baseline.clone();
+        changed
+            .gear
+            .component
+            .insert(Slot::Head, "component/x".to_string());
+        candidates.push(changed);
+        let mut changed = baseline.clone();
+        changed
+            .gear
+            .augment
+            .insert(Slot::Head, "augment/x".to_string());
+        candidates.push(changed);
+
+        for candidate in &candidates {
+            assert_eq!(
+                policy.is_valid(candidate, &items, &trees, &constellations),
+                policy
+                    .validate(candidate, &items, &trees, &constellations)
+                    .feasible(),
+                "fast and diagnostic policy checks disagree for {candidate:?}"
+            );
+        }
+
+        // Free slots must stay equivalent too. In particular, a Free gear
+        // state is not an implicit empty-slot requirement.
+        let free = CompiledBuildPolicy {
+            gear: CompiledGearPolicy {
+                base: [(Slot::Head, CompiledSlotBase::Free)].into_iter().collect(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut free_candidate = baseline;
+        free_candidate
+            .gear
+            .items
+            .insert(Slot::Head, "items/head-2".to_string());
+        assert_eq!(
+            free.is_valid(&free_candidate, &items, &trees, &constellations),
+            free.validate(&free_candidate, &items, &trees, &constellations)
+                .feasible()
+        );
+        assert!(free.is_valid(&free_candidate, &items, &trees, &constellations));
+    }
+
+    #[test]
+    fn non_empty_frozen_devotion_layout_is_checked_by_both_paths() {
+        let (trees, items, devotions) = fixture_context();
+        let baseline = baseline_build();
+        let policy = CompiledBuildPolicy {
+            devotions: CompiledDevotionPolicy {
+                frozen_layout: Some(vec!["star/beh1".to_string(), "star/beh2".to_string()]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let constellations = devotions.constellations.clone();
+        assert!(policy.is_valid(&baseline, &items, &trees, &constellations));
+        let mut missing = baseline;
+        missing.devotions.constellations.clear();
+        missing.devotions.stars = vec!["star/beh1".to_string()];
+        assert!(!policy.is_valid(&missing, &items, &trees, &constellations));
+        assert_eq!(
+            policy.is_valid(&missing, &items, &trees, &constellations),
+            policy
+                .validate(&missing, &items, &trees, &constellations)
+                .feasible()
+        );
+    }
+
+    #[test]
+    fn partial_policy_check_defers_aggregate_lock_count() {
+        let (trees, items, devotions) = fixture_context();
+        let mut build = Build::default();
+        build
+            .gear
+            .items
+            .insert(Slot::Head, "items/head-2".to_string());
+        let policy = CompiledBuildPolicy {
+            gear: CompiledGearPolicy {
+                legacy_locks: vec![LockSpec {
+                    fragment: "e".to_string(),
+                    count: 2,
+                }],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(policy.is_valid_partial(&build, &items, &trees, &devotions.constellations));
+        assert!(!policy.is_valid(&build, &items, &trees, &devotions.constellations));
+        build
+            .gear
+            .items
+            .insert(Slot::Feet, "items/boots-1".to_string());
+        assert!(policy.is_valid(&build, &items, &trees, &devotions.constellations));
     }
 
     #[test]
@@ -1862,6 +2423,32 @@ mod tests {
     }
 
     #[test]
+    fn gear_required_base_in_wrong_slot_fails_at_compile_time() {
+        let (trees, items, devotions) = fixture_context();
+        let user = UserPolicy {
+            gear: GearPolicy {
+                slots: BTreeMap::from([(
+                    "Head".to_string(),
+                    SlotGearPolicy {
+                        base: SlotBaseState::Free,
+                        required: Some("items/boots-1".to_string()),
+                    },
+                )]),
+                legacy_locks: vec![],
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            compile_err(&user, &base_ctx(&trees, &items, &devotions, None)),
+            PolicyError::RequiredGearWrongSlot {
+                path: "items/boots-1".to_string(),
+                expected: Slot::Head,
+                actual: Slot::Feet,
+            }
+        );
+    }
+
+    #[test]
     fn ambiguous_item_fragment_fails() {
         let (trees, items, devotions) = fixture_context();
         // "l" matches "Salvo Helm" and "Dune Walkers" (substring over item
@@ -2338,5 +2925,50 @@ mod tests {
             compiled.skills.pins.get("skills/b2"),
             Some(&vec![SkillPinKind::Exact(1)])
         );
+    }
+
+    #[test]
+    fn policy_report_rejects_changed_frozen_candidate_without_game_deficits() {
+        let (trees, items, devotions) = fixture_context();
+        let baseline = baseline_build();
+        let user = UserPolicy {
+            skills: SkillPolicy {
+                frozen_to_baseline: true,
+                ..Default::default()
+            },
+            gear: GearPolicy {
+                slots: BTreeMap::from([(
+                    "Head".to_string(),
+                    SlotGearPolicy {
+                        base: SlotBaseState::Frozen,
+                        required: None,
+                    },
+                )]),
+                ..Default::default()
+            },
+            attributes: AttributePolicy::FrozenToBaseline,
+            ..Default::default()
+        };
+        let compiled = compile_ok(
+            &user,
+            &base_ctx(&trees, &items, &devotions, Some(&baseline)),
+        );
+        assert!(
+            compiled
+                .validate(&baseline, &items, &trees, &devotions.constellations)
+                .feasible()
+        );
+        let mut changed = baseline.clone();
+        changed.attributes[0] += 1;
+        changed.skills.points.insert("skills/a1".to_string(), 15);
+        changed
+            .gear
+            .items
+            .insert(Slot::Head, "items/head-2".to_string());
+        let report = compiled.validate(&changed, &items, &trees, &devotions.constellations);
+        assert!(!report.feasible());
+        assert!(report.violations.iter().any(|v| v.domain == "skills"));
+        assert!(report.violations.iter().any(|v| v.domain == "gear"));
+        assert!(report.violations.iter().any(|v| v.domain == "attributes"));
     }
 }

@@ -3868,6 +3868,13 @@ fn search(
         .iter()
         .map(|spec| parse_lock_item(spec))
         .collect::<Result<_>>()?;
+    let policy = gd_model::build_policy::CompiledBuildPolicy {
+        gear: gd_model::build_policy::CompiledGearPolicy {
+            legacy_locks: locked_items.clone(),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
     let cfg = SearchConfig {
         classes: [c1, c2],
         main_skill: main_skill.clone(),
@@ -3896,9 +3903,9 @@ fn search(
         diverse: None,
         initial_build,
         init_budget_seconds: init_budget,
-        locked_items,
+        locked_items: Vec::new(),
         item_pool,
-        policy: None,
+        policy: (!locked_items.is_empty()).then_some(policy),
     };
     let mut evaluator = gd_evaluator::build::Evaluator {
         trees: &trees,
@@ -3925,15 +3932,20 @@ fn search(
     // the diverse driver and the single-engine search share this path; the
     // M22 item pool restricts the match set to the owned base records). A
     // lock that matches nothing fails with close-name suggestions.
-    if !cfg.locked_items.is_empty() {
+    let policy_locks = cfg
+        .policy
+        .as_ref()
+        .map(|policy| &policy.gear.legacy_locks)
+        .filter(|locks| !locks.is_empty());
+    if let Some(policy_locks) = policy_locks {
         let lock_matches =
-            gd_search::search::validate_locks(&cfg.locked_items, &items, cfg.item_pool.as_ref())
+            gd_search::search::validate_locks(policy_locks, &items, cfg.item_pool.as_ref())
                 .map_err(|err| {
                     let in_scope = |i: &gd_model::items::Item| {
                         items.is_player_usable(&i.path)
                             && cfg.item_pool.as_ref().is_none_or(|p| p.contains(&i.path))
                     };
-                    let failing = cfg.locked_items.iter().find(|lock| {
+                    let failing = policy_locks.iter().find(|lock| {
                         let lower = lock.fragment.to_ascii_lowercase();
                         !items
                             .items
@@ -4116,11 +4128,7 @@ fn search(
         // The search engine scored every candidate and evaluated each reported
         // build against the full target profile (resists + DA + armor +
         // absorption), so these results and their fitness are target-aware.
-        let lock_violations = if engine.cfg.locked_items.is_empty() {
-            Vec::new()
-        } else {
-            engine.lock_violations_for(&build.gear.items)
-        };
+        let lock_violations = engine.lock_violations_for(&build.gear.items);
         if !lock_violations.is_empty() {
             println!(
                 "lock violations: {} (infeasible until every lock is equipped)",
@@ -11157,7 +11165,11 @@ mod tests {
         .iter()
         .enumerate()
         {
-            archive.insert(i as u64, Default::default(), ArchivePoint::new(*values));
+            let _ = archive.insert_diagnosed_for_test(
+                i as u64,
+                Default::default(),
+                ArchivePoint::new(*values),
+            );
         }
         let target = gd_model::damage::TargetProfile::from_resists(&[0.0; 10]);
         let file = ArchiveFile::from_archive(&archive, &target, "test".to_string());

@@ -401,7 +401,7 @@ impl Archive {
     /// rejected: an identical semantic build (same canonical hash), a
     /// dominated point, or a point that loses the cell-representative
     /// contest.
-    pub fn insert(&mut self, hash: u64, build: Build, point: ArchivePoint) -> bool {
+    pub(crate) fn insert(&mut self, hash: u64, build: Build, point: ArchivePoint) -> bool {
         self.insert_diagnosed(hash, build, point).is_ok()
     }
 
@@ -409,7 +409,7 @@ impl Archive {
     /// Every rejection leaves the entries and indexes unchanged, including
     /// when a challenger wins its same-cell representative contest but is
     /// subsequently found dominated by another cell.
-    pub fn insert_diagnosed(
+    pub(crate) fn insert_diagnosed(
         &mut self,
         hash: u64,
         build: Build,
@@ -475,6 +475,18 @@ impl Archive {
             removed_by_dominance,
             net_len_change,
         })
+    }
+
+    /// Test-harness insertion. Production search uses SearchEngine's
+    /// validated archive boundary instead.
+    #[doc(hidden)]
+    pub fn insert_diagnosed_for_test(
+        &mut self,
+        hash: u64,
+        build: Build,
+        point: ArchivePoint,
+    ) -> Result<ArchiveDelta, ArchiveRejection> {
+        self.insert_diagnosed(hash, build, point)
     }
 
     /// The extremum on a dimension: best raw value, tie: higher `dps`, then
