@@ -6,8 +6,9 @@ an active task list.
 
 ## Current checkpoint
 
-The current implementation checkpoint is `405a959` on `m23/integration`.
-This checkpoint includes the merged B2 policy enforcement work.
+The current implementation checkpoint is `23bb60b` on `m23/integration`.
+This checkpoint includes the merged B3 change-budget work and the Wave 2
+branch gate.
 
 Completed before this checkpoint:
 
@@ -16,9 +17,11 @@ Completed before this checkpoint:
 - Wave 2 B1 BuildPolicy representation and compilation.
 - P0-E2 legality checks before archive insertion and optimize results.
 - Wave 2 B2 policy enforcement across optimizer mutation and result paths.
+- Wave 2 B3 baseline-relative change budgets.
+- The Wave 2 branch gate and its recorded audit disposition.
 
-The unrestricted search path matches the pre-B2 reference. B3
-baseline-relative budgets are next.
+The unrestricted search path matches the pre-B2 reference. B3 adds the
+baseline-relative policy limits for restricted searches.
 
 ## Active order
 
@@ -30,16 +33,16 @@ baseline-relative budgets are next.
 | B1 | BuildPolicy representation and canonical compilation | Complete at `f2c72f6` |
 | P0-E2 | Validate candidates before archive insertion; reject non-player optimize imports | Complete at `34306e7` |
 | B2 | Enforce policy on every mutation and result path | Complete at `405a959` |
-| B3 | Add baseline-relative change budgets | Next |
-| Wave 2 gate | Run full tests, audit, fuzz, parity, and owner-build smoke | After B3 |
-| Wave 3 | Build the baseline-relative `improve` workflow | After the Wave 2 gate |
+| B3 | Add baseline-relative change budgets | Complete at `5fc54f2`; merged at `23bb60b` |
+| Wave 2 gate | Run full tests, audit, fuzz, parity, and owner-build smoke | Complete after `23bb60b` |
+| Wave 3 C1 | Build the baseline-relative `improve` workflow | Next planned task; owner/start decision pending |
 
-Do not start Wave 3 until the Wave 2 gate passes. Do not add a second
-optimizer for a restricted workflow.
+Do not start Wave 3 in this task. Do not add a second optimizer for a
+restricted workflow.
 
 ## Later work
 
-After Wave 2, follow the sequence in `tasks/m23.md`:
+After the owner starts Wave 3, follow the sequence in `tasks/m23.md`:
 
 1. `improve` and subsystem presets.
 2. Execution profiles and target-by-execution evaluation.

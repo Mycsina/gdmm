@@ -1,7 +1,7 @@
 # M23 B3 baseline-relative change budgets
 
-Status: implemented on `m23/b3-change-budgets`. The worktree has no commit for
-this task.
+Status: implemented at `5fc54f2` and merged at `23bb60b` on
+`m23/integration`.
 
 ## Contract
 

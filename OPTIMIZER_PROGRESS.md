@@ -31,10 +31,35 @@ result, and archive build hash `6392583962100540797`.
 
 The evaluator semantic version, benchmark fingerprint, and unrestricted
 benchmark table are unchanged. Policy-restricted searches now reject builds
-outside the requested feasible set. B3 baseline-relative change budgets are
-next.
+outside the requested feasible set. B3 is complete in the entry below.
 
 Detailed evidence: `evidence/m23/b2-policy-enforcement.md`.
+
+## 2026-08-18 — M23 B3: baseline-relative change budgets
+
+B3 is complete at implementation commit `5fc54f2` and merged at `23bb60b`.
+The compiled policy stores an immutable structural baseline. It measures gear,
+components, augments, skills, attributes, devotion stars, constellations, and
+added buttons against that baseline. It does not use an ALNS incumbent or an
+operation count.
+
+The central policy gate protects initialization, repairs, ALNS acceptance,
+archives, reseeding, and final results. Evaluator-granted buttons count in the
+button budget. Unrestricted searches keep the pre-Wave-2 path.
+
+The B3 branch gate is complete. Fast tests passed 733 with 63 skipped. The
+full branch run passed 792, with 14 slow and 4 skipped. Workspace doc tests
+passed 0 and failed 0. Clippy reported the same eight known warning
+locations. The strict audit remains red by contract. It reports 30,062
+unclassified record-field pairs across 335 fields, plus one explicitly
+unsupported debt field on 102 records. The audit did not hide or mass relabel
+this debt.
+
+No evaluator semantic or benchmark fingerprint changed. The next planned task
+is Wave 3 C1, the baseline-relative `improve` workflow, pending an owner
+decision to start it. Wave 3 does not start in this task.
+
+Detailed evidence: `evidence/m23/b3-change-budgets.md`.
 
 ## 2026-08-15 — M23 P0-D: dev-audit disposition
 

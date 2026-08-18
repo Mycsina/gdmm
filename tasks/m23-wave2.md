@@ -35,13 +35,24 @@ BuildDelta/evaluator infrastructure.
 
 Do not add another general optimizer algorithm during this wave.
 
-## Current status at `405a959`
+## Current status at `23bb60b`
 
 P0-D is complete as an investigation, and P0-D2 defined the audit contract.
 Explicitly unsupported fields are reported debt; unclassified fields still
 fail the strict development audit. P0-E is complete. B1 is complete and
 preserves unrestricted search behavior. P0-E2 is complete at `34306e7`. B2 is
-complete at `405a959`. B3 is next, and the Wave 2 gate waits for B3.
+complete at `405a959`. B3 is complete at `5fc54f2` and merged at `23bb60b`.
+The Wave 2 branch gate is complete.
+
+Gate results: fast tests passed 733 with 63 skipped. The full branch run
+passed 792, with 14 slow and 4 skipped. Workspace doc tests passed 0 and
+failed 0. Clippy reported the same eight known warning locations. The strict
+audit remains red by contract. It reports 30,062 unclassified record-field
+pairs across 335 fields, plus one explicitly unsupported debt field on 102
+records. The audit did not hide or mass relabel this debt.
+
+Do not start Wave 3 in this task. The next planned task is Wave 3 C1, pending
+an owner decision to start it.
 
 ## P0-D — pre-wave hygiene
 
@@ -181,10 +192,10 @@ required, one forbidden, head frozen, base boots free but component
 frozen, attributes frozen). Run actual ALNS paths, not only
 policy.validate unit tests.
 
-Evidence: `evidence/m23/b2-policy-enforcement.md`. The final full gate passed
-777 tests, with 11 slow tests and 4 skipped tests. B3 is the next task.
+Evidence: `evidence/m23/b2-policy-enforcement.md`. B2 passed its branch gate.
+B3 follows B2 and is complete at `5fc54f2`.
 
-## B3 — baseline-relative change budgets (m23/b3-change-budgets)
+## B3 — baseline-relative change budgets (complete at `5fc54f2`; merged at `23bb60b`)
 
 Distance is ALWAYS candidate vs ORIGINAL BASELINE. Not accumulated
 mutation cost, not candidate vs previous incumbent, not operation count.
@@ -219,9 +230,13 @@ Adversarial tests:
    not.
 5. Frozen subsystem + nonzero budget: frozen wins.
 
+B3 stores an immutable structural baseline. It enforces all eight budget
+domains across search, repair, archive, reseed, and result paths. Detailed
+evidence is in `evidence/m23/b3-change-budgets.md`.
+
 ## Wave 2D — integration gate
 
-After B3 merges, do NOT begin Wave 3. Run: fmt, clippy
+After B3 merges, do not begin Wave 3 in this task. Run: fmt, clippy
 --workspace --all-targets --all-features, nextest fast, nextest full,
 doc tests, and the strict dev audit. Report actual counts. No hardcoded
 comparison counts.

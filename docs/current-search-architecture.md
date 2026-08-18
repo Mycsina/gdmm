@@ -178,7 +178,19 @@ B1 is complete at `f2c72f6`: `UserPolicy` compiles names and fragments into
 the canonical-ID `CompiledBuildPolicy`, and unrestricted `SearchConfig`
 retains pre-Wave-2 behavior. P0-E2 is complete at `34306e7`. B2 is complete at
 `405a959`: operators, candidate acceptance, archive insertion, reseeding, and
-final reporting use the same fail-closed policy validation.
+final reporting use the same fail-closed policy validation. B3 is complete at
+`5fc54f2` and merged at `23bb60b`. The Wave 2 implementation and branch gate
+are complete at `23bb60b`.
+
+The next planned task is Wave 3 C1, the baseline-relative `improve` workflow.
+Its owner and start decision are pending. Wave 3 does not start in this task.
+
+The final branch gate recorded 733 fast tests passed and 63 skipped, 792 full
+tests passed with 14 slow and 4 skipped, and 0 workspace doc-test failures.
+Clippy reported the same eight known warning locations. The strict audit
+remains red by contract: 30,062 unclassified record-field pairs across 335
+fields, plus one unsupported debt field on 102 records. The audit did not
+hide or mass relabel this debt.
 
 ## 2. Warm-start seeding
 

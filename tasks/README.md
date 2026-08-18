@@ -31,7 +31,17 @@ P0-D -> P0-D2 -> P0-E -> B1 -> P0-E2 -> B2 -> B3 -> Wave 2 gate
 ```
 
 At the current checkpoint, P0-D investigation, P0-D2, P0-E, B1, P0-E2,
-and B2 are complete. B3 is next.
+B2, B3, and the Wave 2 branch gate are complete. The next planned task is
+Wave 3 C1, pending an owner decision to start it.
+
+The final Wave 2 gate recorded 733 fast tests passed and 63 skipped. The full
+branch run recorded 792 passed, 14 slow, and 4 skipped. Workspace doc tests
+recorded 0 passed and 0 failed. Clippy reported the same eight known warning
+locations. The strict audit remains red by contract: 30,062 unclassified
+record-field pairs across 335 fields, plus one unsupported debt field on 102
+records. This debt was not hidden or mass relabeled.
+
+Do not start Wave 3 in this task.
 
 Use one branch and worktree per task. Merge completed work into
 `m23/integration` in order. Do not merge directly to `main`.
