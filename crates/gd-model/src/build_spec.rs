@@ -6,13 +6,13 @@ use std::collections::HashMap;
 
 use crate::items::Slot;
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct SkillPoints {
     /// skill path -> hard points invested
     pub points: HashMap<String, u8>,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct DevotionSet {
     /// Fully selected constellations, used by optimizer-generated builds.
     pub constellations: Vec<String>,
@@ -24,7 +24,7 @@ pub struct DevotionSet {
     pub points_spent: u32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct GearChoice {
     /// base item path per slot
     pub items: HashMap<Slot, String>,
@@ -53,7 +53,7 @@ pub struct SlotRollSeeds {
     pub affix_rerolls: u32,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Build {
     pub level: u32,
     pub classes: [u8; 2],

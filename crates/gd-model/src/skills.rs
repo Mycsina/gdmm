@@ -428,6 +428,16 @@ impl Default for ButtonMetrics {
 }
 
 impl ButtonMetrics {
+    /// Total button-bar entries represented by these metrics.
+    pub fn total_buttons(&self) -> u32 {
+        u32::from(self.rotation_buttons)
+            + u32::from(self.setup_toggles)
+            + u32::from(self.reactive_count)
+            + u32::from(self.movement_count)
+            + u32::from(self.transformation_count)
+            + u32::from(self.debuff_count)
+    }
+
     /// Metrics from a legacy `--actives` count alone (constraint tests).
     pub fn from_legacy_count(count: u16) -> Self {
         Self {
