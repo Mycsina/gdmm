@@ -82,6 +82,23 @@ enum Command {
         #[arg(long)]
         scenarios: Option<String>,
     },
+    /// Find baseline-relative improvements for an existing build.
+    Improve {
+        /// Path to a JSON build spec.
+        spec: PathBuf,
+        /// Search budget in seconds (default 60).
+        #[arg(long, default_value_t = 60)]
+        seconds: u64,
+        /// Number of improvements to show (default 3).
+        #[arg(long, default_value_t = 3)]
+        top: usize,
+        /// Write the selected improvement as a JSON build spec.
+        #[arg(long)]
+        save: Option<PathBuf>,
+        /// Write the improvement front as a JSON archive.
+        #[arg(long)]
+        archive: Option<PathBuf>,
+    },
     /// Re-score an existing build result (spec or search output) under
     /// another stat roll mode without re-running the search.
     Rerank {
@@ -1993,6 +2010,20 @@ fn main() -> Result<()> {
                 scenarios.as_deref(),
             )?
         }
+        Command::Improve {
+            spec,
+            seconds,
+            top,
+            save,
+            archive,
+        } => improve(
+            &game_dir,
+            &spec,
+            seconds,
+            top,
+            save.as_deref(),
+            archive.as_deref(),
+        )?,
         Command::Archetypes { fixtures } => {
             let dir = match fixtures {
                 Some(d) => d,
@@ -3338,6 +3369,7 @@ fn optimize(
         archive: None,
         diverse: None,
         initial_build: Some(build),
+        preserve_initial_build: false,
         init_budget_seconds: None,
         locked_items: Vec::new(),
         item_pool: None,
@@ -3488,6 +3520,335 @@ fn optimize(
         println!("verify: gdmm build {}", path.display());
     }
     Ok(())
+}
+
+/// Run the M23 C1 baseline-relative improve workflow.
+#[allow(clippy::too_many_arguments)]
+fn improve(
+    game_dir: &std::path::Path,
+    spec_path: &std::path::Path,
+    seconds: u64,
+    top: usize,
+    save: Option<&std::path::Path>,
+    archive_path: Option<&std::path::Path>,
+) -> Result<()> {
+    let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
+        .with_context(|| format!("bad build spec {}", spec_path.display()))?;
+    let model = load_model(game_dir)?;
+    let run = run_improve(raw, model, seconds, top, save, archive_path)?;
+    print_improve_run(&run, top);
+    Ok(())
+}
+
+#[derive(Debug)]
+struct ImproveRun {
+    front: gd_search::archive::ImprovementFront,
+    filtered: usize,
+    mixed_roll_warnings: usize,
+    telemetry: gd_search::search::SearchTelemetry,
+}
+
+/// Execute the post-load improve command logic. Keeping this seam separate
+/// from model loading lets the CLI acceptance tests use a strict tiny model.
+fn run_improve(
+    raw: serde_json::Value,
+    model: LoadedModel,
+    seconds: u64,
+    top: usize,
+    save: Option<&std::path::Path>,
+    archive_path: Option<&std::path::Path>,
+) -> Result<ImproveRun> {
+    use gd_model::build_policy::{PolicyCompile, UserPolicy, compile};
+    use gd_search::archive::{ArchiveConfig, ArchiveEntry, ImprovementFile, ImprovementFront};
+    use gd_search::search::{Objective, SearchConfig, SearchEngine};
+
+    if seconds == 0 {
+        bail!("improve budget must be at least one second");
+    }
+    if top == 0 {
+        bail!("--top must be at least 1");
+    }
+    let LoadedModel {
+        store,
+        mut vocab,
+        mut trees,
+        items,
+        devotions,
+    } = model;
+    let (build, _spec_main, target, _char_cfg) =
+        parse_build_spec(&raw, &store, &mut vocab, &mut trees, &items, &devotions)?;
+    validate_improve_rolls(&raw, &build)?;
+    let main_skill = build
+        .main_skill
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("improve requires a top-level main_skill"))?;
+
+    let devotion_rules = gd_model::devotions::DevotionRules::new(
+        &devotions.constellations,
+        &devotions.affinity,
+        &devotions.names,
+    );
+    let validator = gd_model::validation::BuildValidator::new(&trees, &items, devotion_rules);
+    let violations = validator.validate(&build);
+    for warning in violations
+        .iter()
+        .filter(|v| v.severity == gd_model::validation::Severity::Warning)
+    {
+        eprintln!("warning: {warning}");
+    }
+    for warning in validator.validate_weapon_swap(secondary_set_present(&raw)) {
+        eprintln!("warning: {warning}");
+    }
+    let errors: Vec<String> = violations
+        .iter()
+        .filter(|v| v.severity == gd_model::validation::Severity::Error)
+        .map(ToString::to_string)
+        .collect();
+    if !errors.is_empty() {
+        bail!("invalid improve baseline:\n  {}", errors.join("\n  "));
+    }
+
+    let user_policy: UserPolicy = raw
+        .get("policy")
+        .map(|value| serde_json::from_value(value.clone()))
+        .transpose()
+        .context("invalid top-level policy")?
+        .unwrap_or_default();
+    let policy_trees: Vec<_> = trees
+        .iter()
+        .filter(|tree| tree.id == build.classes[0] || tree.id == build.classes[1])
+        .cloned()
+        .collect();
+    let policy = compile(
+        &user_policy,
+        &PolicyCompile {
+            baseline: Some(&build),
+            trees: &policy_trees,
+            items: &items,
+            devotions: &devotions,
+        },
+    )
+    .map_err(|error| anyhow::anyhow!("invalid top-level policy: {error}"))?;
+
+    let roll_mode = if build.rolls.is_empty() {
+        gd_model::rolls::RollMode::Nominal
+    } else {
+        gd_model::rolls::RollMode::Imported
+    };
+    let data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
+    let mut evaluator = new_evaluator(&trees, &items, &vocab, &devotions);
+    evaluator.data_fingerprint = data_fingerprint;
+    evaluator.roll_mode = roll_mode;
+    attach_imported_rolls(&mut evaluator, &build, &items, &vocab)?;
+    let archive_config = ArchiveConfig::default();
+    let cfg = SearchConfig {
+        classes: build.classes,
+        main_skill: Some(main_skill.clone()),
+        objective: Objective::Dps,
+        baseline: gd_search::search::Baseline::default(),
+        constraints: gd_evaluator::quality::BuildConstraints::default(),
+        level: build.level.max(1),
+        enemy_resist: target.resists,
+        enemy_da: target.da,
+        enemy_armor: target.armor,
+        enemy_absorption: target.absorption,
+        enemy_freeze_eligible: target.freeze_eligible,
+        enemy_pack_size: target.pack_size,
+        enemy_pack_radius: target.pack_radius,
+        beam_width: 64,
+        timeout: std::time::Duration::from_secs(seconds),
+        top_n: top,
+        seed: 42,
+        roll_mode,
+        skill_budget: None,
+        attribute_budget: None,
+        devotion_budget: None,
+        rotation: None,
+        search_mode: gd_search::alns::SearchMode::Alns,
+        archive: Some(archive_config.clone()),
+        diverse: None,
+        initial_build: Some(build.clone()),
+        preserve_initial_build: true,
+        init_budget_seconds: Some((seconds as f64 * 0.2).min(60.0)),
+        locked_items: Vec::new(),
+        item_pool: None,
+        policy: Some(policy),
+    };
+    let mut engine = SearchEngine::new(evaluator, cfg);
+    let build = engine.normalize_build_for_evaluation(&build);
+
+    // Evaluate the pristine baseline once. It stays outside the candidate
+    // archive and remains visible even when no improvement exists.
+    let baseline_outcome = engine.evaluate_once(&build);
+    let baseline_point = engine.archive_point_for_build(&build, &baseline_outcome);
+    let baseline_hash = baseline_outcome
+        .hash
+        .unwrap_or_else(|| engine.ev.build_hash(&build));
+    let baseline_entry = ArchiveEntry {
+        hash: baseline_hash,
+        build: build.clone(),
+        point: baseline_point,
+    };
+    let mut front = ImprovementFront::new(archive_config, baseline_entry);
+    let outcome = engine.run(&items);
+    let mut filtered = 0usize;
+    let mut mixed_roll_warnings = 0usize;
+    for entry in outcome.archive {
+        let candidate = engine.normalize_build_for_evaluation(&entry.build);
+        let changed_roll_slots = changed_roll_slots(&build, &candidate);
+        if !changed_roll_slots.is_empty() {
+            mixed_roll_warnings += 1;
+            eprintln!(
+                "warning: {}",
+                mixed_roll_warning(&changed_roll_slots, candidate.rolls.len())
+            );
+        }
+        let entry = if candidate == entry.build {
+            entry
+        } else {
+            let candidate_outcome = engine.evaluate_once(&candidate);
+            ArchiveEntry {
+                hash: candidate_outcome
+                    .hash
+                    .unwrap_or_else(|| engine.ev.build_hash(&candidate)),
+                build: candidate.clone(),
+                point: engine.archive_point_for_build(&candidate, &candidate_outcome),
+            }
+        };
+        if front.insert(entry).is_err() {
+            filtered += 1;
+        }
+    }
+
+    let candidates = front.ordered_candidates();
+
+    if let Some(path) = save {
+        if let Some(selected) = candidates.first() {
+            let mut output = raw.clone();
+            apply_candidate_to_spec(&mut output, &selected.build, &target);
+            std::fs::write(path, serde_json::to_string_pretty(&output)?)?;
+            println!("saved improvement to {}", path.display());
+        } else {
+            let mut output = raw.clone();
+            apply_candidate_to_spec(&mut output, &build, &target);
+            std::fs::write(path, serde_json::to_string_pretty(&output)?)?;
+            println!(
+                "no improvement exists; saved the unchanged baseline to {}",
+                path.display()
+            );
+        }
+    }
+    if let Some(path) = archive_path {
+        let file = ImprovementFile::from_front(&front, &target, today_string());
+        gd_search::durable_io::write_json_pretty(path, &file).map_err(anyhow::Error::msg)?;
+        println!("wrote improvement front to {}", path.display());
+    }
+    Ok(ImproveRun {
+        front,
+        filtered,
+        mixed_roll_warnings,
+        telemetry: engine.telemetry_snapshot(),
+    })
+}
+
+fn print_improve_run(run: &ImproveRun, top: usize) {
+    println!("== improve ==");
+    println!(
+        "baseline: dps {:.0}  cell {:?}",
+        run.front.baseline.point.dps(),
+        run.front.config().cell(&run.front.baseline.point)
+    );
+    let candidates = run.front.ordered_candidates();
+    println!(
+        "improvements: {} (filtered {})",
+        candidates.len(),
+        run.filtered
+    );
+    println!(
+        "telemetry: baseline evaluation requests {}  warm-start identity {:?}",
+        run.telemetry.baseline_evaluation_requests, run.telemetry.warm_start_identity
+    );
+    if run.mixed_roll_warnings > 0 {
+        println!("mixed-roll warnings: {}", run.mixed_roll_warnings);
+    }
+    for (index, entry) in candidates.iter().take(top).enumerate() {
+        println!(
+            "  {}: dps {:.0} ({:+.0})  cell {:?}  hash {:016x}",
+            index + 1,
+            entry.point.dps(),
+            entry.point.dps() - run.front.baseline.point.dps(),
+            run.front.config().cell(&entry.point),
+            entry.hash
+        );
+    }
+}
+
+/// Remove imported seeds for slots whose base, prefix, or suffix changed.
+fn changed_roll_slots(
+    baseline: &gd_model::build_spec::Build,
+    candidate: &gd_model::build_spec::Build,
+) -> Vec<String> {
+    let mut changed = Vec::new();
+    for slot_name in baseline.rolls.keys() {
+        let Some(slot) = gd_model::items::SLOTS
+            .iter()
+            .find(|slot| slot.name().eq_ignore_ascii_case(slot_name))
+            .copied()
+        else {
+            continue;
+        };
+        let unchanged = baseline.gear.items.get(&slot) == candidate.gear.items.get(&slot)
+            && baseline.gear.prefix.get(&slot) == candidate.gear.prefix.get(&slot)
+            && baseline.gear.suffix.get(&slot) == candidate.gear.suffix.get(&slot);
+        if !unchanged {
+            changed.push(slot_name.clone());
+        }
+    }
+    changed
+}
+
+fn mixed_roll_warning(changed_slots: &[String], unchanged_slots: usize) -> String {
+    format!(
+        "mixed rolls: candidate changes rolled records in {} slot(s); those slots use nominal values, while {} unchanged slot(s) keep imported rolls",
+        changed_slots.len(),
+        unchanged_slots
+    )
+}
+
+/// Apply only build fields to a source spec. Other top-level metadata stays
+/// unchanged, including source, target, policy, and roll metadata.
+fn apply_candidate_to_spec(
+    output: &mut serde_json::Value,
+    candidate: &gd_model::build_spec::Build,
+    target: &gd_model::damage::TargetProfile,
+) {
+    let generated = gd_search::archive::build_spec_json(candidate, target);
+    let Some(out) = output.as_object_mut() else {
+        return;
+    };
+    for key in [
+        "classes",
+        "mastery",
+        "attributes",
+        "skills",
+        "devotions",
+        "devotion_stars",
+        "devotion_points_spent",
+        "gear",
+        "main_skill",
+    ] {
+        if let Some(value) = generated.get(key) {
+            out.insert(key.to_string(), value.clone());
+        }
+    }
+    if let Some(rolls) = out.get_mut("rolls").and_then(|v| v.as_object_mut()) {
+        rolls.retain(|slot, _| {
+            candidate
+                .rolls
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case(slot))
+        });
+    }
 }
 
 /// Display name of an addon path (component, augment, or relic bonus), or
@@ -3902,6 +4263,7 @@ fn search(
         archive: archive_enabled.then_some(archive_config.clone()),
         diverse: None,
         initial_build,
+        preserve_initial_build: false,
         init_budget_seconds: init_budget,
         locked_items: Vec::new(),
         item_pool,
@@ -6973,6 +7335,75 @@ fn attach_imported_rolls(
     }
 }
 
+/// Validate the raw roll metadata used by `improve`.
+///
+/// The general build parser keeps compatibility with older specs. Improve is
+/// stricter because a bad seed would make the displayed score misleading.
+fn validate_improve_rolls(
+    spec: &serde_json::Value,
+    build: &gd_model::build_spec::Build,
+) -> Result<()> {
+    let Some(value) = spec.get("rolls") else {
+        return Ok(());
+    };
+    let object = value
+        .as_object()
+        .ok_or_else(|| anyhow::anyhow!("invalid imported rolls: rolls must be an object"))?;
+    let mut seen = std::collections::HashSet::new();
+    const SEED_FIELDS: [&str; 5] = [
+        "item_seed",
+        "component_seed",
+        "augment_seed",
+        "seed_rerolls",
+        "affix_rerolls",
+    ];
+    for (name, entry) in object {
+        let slot = gd_model::items::SLOTS
+            .iter()
+            .find(|slot| slot.name().eq_ignore_ascii_case(name))
+            .copied()
+            .ok_or_else(|| anyhow::anyhow!("invalid imported rolls: unknown slot {name:?}"))?;
+        if !seen.insert(slot) {
+            bail!("invalid imported rolls: duplicate slot {name:?}");
+        }
+        if !build.gear.items.contains_key(&slot) {
+            bail!(
+                "invalid imported rolls: slot {} has seeds but no equipped item",
+                slot.name()
+            );
+        }
+        let map = entry.as_object().ok_or_else(|| {
+            anyhow::anyhow!("invalid imported rolls: rolls[{name:?}] must be an object")
+        })?;
+        for field in map.keys() {
+            if !SEED_FIELDS.contains(&field.as_str()) && field != "valid" {
+                bail!("invalid imported rolls: unknown field rolls[{name:?}].{field}");
+            }
+        }
+        if let Some(valid) = map.get("valid")
+            && !valid.is_boolean()
+        {
+            bail!("invalid imported rolls: rolls[{name:?}].valid must be a boolean");
+        }
+        for field in SEED_FIELDS {
+            let Some(raw) = map.get(field) else {
+                continue;
+            };
+            let value = raw.as_u64().ok_or_else(|| {
+                anyhow::anyhow!(
+                    "invalid imported rolls: rolls[{name:?}].{field} must be an unsigned 32-bit integer"
+                )
+            })?;
+            if value > u64::from(u32::MAX) {
+                bail!(
+                    "invalid imported rolls: rolls[{name:?}].{field} is above the unsigned 32-bit range"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn new_evaluator<'a>(
     trees: &'a [gd_model::skills::ClassTree],
     items: &'a gd_model::items::ItemDb,
@@ -9739,6 +10170,175 @@ mod tests {
 
     use super::*;
 
+    fn tiny_loaded_model(npc_item: bool) -> LoadedModel {
+        use gd_data::record::{Field, FieldValue, Record};
+        use gd_model::devotions::DevotionDb;
+        use gd_model::items::{Classification, Item, Slot};
+        use gd_model::skills::ClassTree;
+
+        let store = gd_model::store::Store {
+            records: std::collections::HashMap::new(),
+            tags: std::collections::HashMap::new(),
+            anim_durations: std::collections::HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        let skill_record = Record {
+            path: "records/skills/test/main.dbr".to_string(),
+            type_name: "Skill_AttackSpell".to_string(),
+            fields: vec![
+                Field {
+                    name: "skillMaxLevel".to_string(),
+                    values: vec![FieldValue::Float(16.0)],
+                },
+                Field {
+                    name: "skillUltimateLevel".to_string(),
+                    values: vec![FieldValue::Float(20.0)],
+                },
+                Field {
+                    name: "offensivePhysicalMin".to_string(),
+                    values: vec![FieldValue::Float(1_000.0)],
+                },
+                Field {
+                    name: "offensivePhysicalMax".to_string(),
+                    values: vec![FieldValue::Float(2_000.0)],
+                },
+            ],
+        };
+        let skill = gd_model::skills::parse_skill(&skill_record, &store, &mut vocab);
+        let trees = vec![
+            ClassTree {
+                id: 1,
+                name: "Tiny One".to_string(),
+                mastery: skill.clone(),
+                skills: vec![skill.clone()],
+            },
+            ClassTree {
+                id: 2,
+                name: "Tiny Two".to_string(),
+                mastery: skill.clone(),
+                skills: Vec::new(),
+            },
+        ];
+        let item_path = if npc_item {
+            "records/creatures/npcs/npcgear/tiny_head.dbr"
+        } else {
+            "records/items/gearhead/tiny_head.dbr"
+        };
+        let resist_stats = gd_model::charsheet::CONSTRAINT_RESISTS
+            .into_iter()
+            .map(|ty| {
+                (
+                    vocab.intern(&format!("defensive{}", gd_model::damage::field_name(ty))),
+                    300.0,
+                )
+            })
+            .collect::<Vec<_>>();
+        let item = Item {
+            id: 0,
+            path: item_path.to_string(),
+            type_name: "ArmorProtective_Head".to_string(),
+            name: "Tiny Head".to_string(),
+            slot: Slot::Head,
+            level: 1,
+            attribute_scale: 0.0,
+            classification: Classification::Common,
+            stats: resist_stats,
+            conversions: Vec::new(),
+            skill_bonuses: Vec::new(),
+            mastery_bonuses: Vec::new(),
+            skill_modifiers: Vec::new(),
+            pet_bonus: Vec::new(),
+            pierce_ratio: 0.0,
+            augment_slots: Vec::new(),
+            links: Vec::new(),
+            granted_skills: Vec::new(),
+            base_attack_speed: 0.0,
+            attack_speed_tag: None,
+            jitter: 0.0,
+            reqs: [0; 4],
+            set: None,
+            armor: 0.0,
+            block: 0.0,
+            block_chance: 0.0,
+            block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
+            two_hand: false,
+        };
+        let mut item_records = vec![item];
+        if !npc_item {
+            let mut chest = item_records[0].clone();
+            chest.id = 1;
+            chest.path = "records/items/gearchest/tiny_chest.dbr".to_string();
+            chest.name = "Tiny Chest".to_string();
+            chest.slot = Slot::Chest;
+            item_records.push(chest);
+            let mut better = item_records[0].clone();
+            better.id = 2;
+            better.path = "records/items/gearhead/tiny_head_better.dbr".to_string();
+            better.name = "Tiny Better Head".to_string();
+            better
+                .stats
+                .push((vocab.intern("offensivePhysicalMin"), 10_000.0));
+            better
+                .stats
+                .push((vocab.intern("offensivePhysicalMax"), 10_000.0));
+            item_records.push(better);
+        }
+        let mut items = gd_model::items::ItemDb::default();
+        for (id, item) in item_records.into_iter().enumerate() {
+            items.by_path.insert(item.path.clone(), id as u32);
+            items.by_slot[gd_model::items::slot_index(item.slot)].push(id as u32);
+            items.items.push(item);
+        }
+        if npc_item {
+            items.not_player_usable.insert(item_path.to_string());
+        }
+        let devotions = DevotionDb {
+            constellations: std::collections::HashMap::new(),
+            names: std::collections::HashMap::new(),
+            star_stats: std::collections::HashMap::new(),
+            affinity: std::collections::HashMap::new(),
+            procs: std::collections::HashMap::new(),
+        };
+        LoadedModel {
+            store,
+            vocab,
+            trees,
+            items,
+            devotions,
+        }
+    }
+
+    fn tiny_spec() -> serde_json::Value {
+        serde_json::json!({
+            "classes": [1, 2],
+            "mastery": [0, 0],
+            "attributes": [0, 0, 0],
+            "skills": {},
+            "devotions": [],
+            "devotion_stars": [],
+            "gear": {},
+            "main_skill": "records/skills/test/main.dbr"
+        })
+    }
+
+    fn tiny_rolled_spec() -> serde_json::Value {
+        let mut spec = tiny_spec();
+        spec["gear"] = serde_json::json!({
+            "Head": {"item": "records/items/gearhead/tiny_head.dbr"},
+            "Chest": {"item": "records/items/gearchest/tiny_chest.dbr"}
+        });
+        spec["rolls"] = serde_json::json!({
+            "Head": {"item_seed": 11, "valid": true},
+            "Chest": {"item_seed": 17, "valid": true}
+        });
+        spec
+    }
+
     fn store_with_class_names() -> gd_model::store::Store {
         let mut tags = std::collections::HashMap::new();
         for id in 1..=10u8 {
@@ -9894,6 +10494,263 @@ mod tests {
     fn cli_help_smoke() {
         use clap::CommandFactory;
         Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn improve_defaults_to_three_results_and_parses_policy_in_spec() {
+        let cli = Cli::try_parse_from(["gdmm", "improve", "/tmp/build.json"]).unwrap();
+        let Command::Improve { top, seconds, .. } = cli.cmd else {
+            panic!("expected improve command");
+        };
+        assert_eq!(top, 3);
+        assert_eq!(seconds, 60);
+    }
+
+    #[test]
+    fn improve_clears_rolls_only_for_changed_records() {
+        let slot = gd_model::items::Slot::Head;
+        let other = gd_model::items::Slot::Chest;
+        let mut baseline = gd_model::build_spec::Build::default();
+        baseline.gear.items.insert(slot, "head/base".to_string());
+        baseline.gear.items.insert(other, "chest/base".to_string());
+        baseline.rolls.insert(
+            slot.name().to_string(),
+            gd_model::build_spec::SlotRollSeeds {
+                item_seed: 1,
+                ..Default::default()
+            },
+        );
+        baseline.rolls.insert(
+            other.name().to_string(),
+            gd_model::build_spec::SlotRollSeeds {
+                item_seed: 2,
+                ..Default::default()
+            },
+        );
+        let mut candidate = baseline.clone();
+        candidate
+            .gear
+            .items
+            .insert(slot, "head/changed".to_string());
+        let changed = changed_roll_slots(&baseline, &candidate);
+        assert_eq!(changed, vec![slot.name().to_string()]);
+        assert!(candidate.rolls.contains_key(slot.name()));
+        assert!(candidate.rolls.contains_key(other.name()));
+    }
+
+    #[test]
+    fn improve_detects_base_prefix_and_suffix_roll_changes() {
+        let slot = gd_model::items::Slot::Head;
+        let mut baseline = gd_model::build_spec::Build::default();
+        baseline.gear.items.insert(slot, "head/base".to_string());
+        baseline.gear.prefix.insert(slot, "prefix/a".to_string());
+        baseline.gear.suffix.insert(slot, "suffix/a".to_string());
+        baseline.rolls.insert(
+            slot.name().to_string(),
+            gd_model::build_spec::SlotRollSeeds {
+                item_seed: 7,
+                ..Default::default()
+            },
+        );
+        for (kind, value) in [
+            ("base", "head/other"),
+            ("prefix", "prefix/b"),
+            ("suffix", "suffix/b"),
+        ] {
+            let mut candidate = baseline.clone();
+            match kind {
+                "base" => {
+                    candidate.gear.items.insert(slot, value.to_string());
+                }
+                "prefix" => {
+                    candidate.gear.prefix.insert(slot, value.to_string());
+                }
+                _ => {
+                    candidate.gear.suffix.insert(slot, value.to_string());
+                }
+            }
+            assert_eq!(
+                changed_roll_slots(&baseline, &candidate),
+                vec![slot.name().to_string()]
+            );
+        }
+    }
+
+    #[test]
+    fn improve_mixed_roll_warning_names_nominal_changed_slots() {
+        let warning = mixed_roll_warning(&["Head".to_string()], 4);
+        assert!(warning.contains("mixed rolls"));
+        assert!(warning.contains("1 slot(s)"));
+        assert!(warning.contains("4 unchanged slot(s)"));
+        assert!(warning.contains("nominal values"));
+    }
+
+    #[test]
+    fn improve_rejects_malformed_imported_roll_metadata() {
+        let build = gd_model::build_spec::Build::default();
+        let unknown_slot = serde_json::json!({"rolls": {"Unknown": {"item_seed": 1}}});
+        let error = validate_improve_rolls(&unknown_slot, &build).unwrap_err();
+        assert!(error.to_string().contains("unknown slot"));
+
+        let no_item = serde_json::json!({"rolls": {"Head": {"item_seed": 1}}});
+        let error = validate_improve_rolls(&no_item, &build).unwrap_err();
+        assert!(error.to_string().contains("no equipped item"));
+
+        let overflow = serde_json::json!({
+            "rolls": {"Head": {"item_seed": 4294967296u64}}
+        });
+        let mut equipped = build;
+        equipped
+            .gear
+            .items
+            .insert(gd_model::items::Slot::Head, "head/base".to_string());
+        let error = validate_improve_rolls(&overflow, &equipped).unwrap_err();
+        assert!(error.to_string().contains("32-bit range"));
+    }
+
+    #[test]
+    fn improve_save_keeps_source_target_policy_and_roll_metadata() {
+        let mut output = serde_json::json!({
+            "source": {"save": "owner.gdc"},
+            "target": {"name": "celestial"},
+            "policy": {"skills": {"frozen_to_baseline": true}},
+            "rolls": {"Head": {"item_seed": 4, "valid": true}},
+            "classes": [1, 2],
+            "mastery": [1, 1],
+            "attributes": [1, 1, 1],
+            "skills": {},
+            "devotions": [],
+            "devotion_stars": [],
+            "gear": {},
+            "main_skill": "skill/old"
+        });
+        let candidate = gd_model::build_spec::Build {
+            classes: [2, 5],
+            mastery: [20, 20],
+            attributes: [10, 20, 30],
+            gear: gd_model::build_spec::GearChoice {
+                items: std::collections::HashMap::from([(
+                    gd_model::items::Slot::Head,
+                    "head/base".to_string(),
+                )]),
+                ..Default::default()
+            },
+            rolls: std::collections::BTreeMap::from([(
+                "Head".to_string(),
+                gd_model::build_spec::SlotRollSeeds {
+                    item_seed: 4,
+                    ..Default::default()
+                },
+            )]),
+            main_skill: Some("skill/new".to_string()),
+            ..Default::default()
+        };
+        apply_candidate_to_spec(
+            &mut output,
+            &candidate,
+            &gd_model::damage::TargetProfile::default(),
+        );
+        assert_eq!(output["source"]["save"], "owner.gdc");
+        assert_eq!(output["target"]["name"], "celestial");
+        assert_eq!(output["policy"]["skills"]["frozen_to_baseline"], true);
+        assert_eq!(output["rolls"]["Head"]["valid"], true);
+        assert_eq!(output["main_skill"], "skill/new");
+    }
+
+    #[test]
+    fn improve_runs_end_to_end_through_the_post_load_seam() {
+        let dir = std::env::temp_dir().join(format!("gdmm-improve-seam-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = dir.join("saved.json");
+        let archive = dir.join("front.json");
+        let run = run_improve(
+            tiny_rolled_spec(),
+            tiny_loaded_model(false),
+            2,
+            1,
+            Some(&save),
+            Some(&archive),
+        )
+        .unwrap();
+        assert_eq!(
+            run.front.entries().len(),
+            2,
+            "baseline and one real improvement must be reported"
+        );
+        let ordered = run.front.ordered_candidates();
+        let selected = ordered.first().unwrap();
+        assert!(selected.point.dps() > run.front.baseline.point.dps());
+        assert!(!selected.build.rolls.contains_key("Head"));
+        assert_eq!(
+            selected.build.rolls.get("Chest").map(|roll| roll.item_seed),
+            Some(17)
+        );
+        assert!(run.mixed_roll_warnings > 0);
+        assert_eq!(run.telemetry.warm_start_identity, Some(true));
+        assert!(run.telemetry.baseline_evaluation_requests >= 2);
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
+        let archived: gd_search::archive::ImprovementFile =
+            serde_json::from_str(&std::fs::read_to_string(&archive).unwrap()).unwrap();
+        let saved_build = gd_search::archive::build_from_spec_json(&saved).unwrap();
+        assert_eq!(
+            archived.baseline.hash,
+            format!("{:016x}", run.front.baseline.hash)
+        );
+        assert_eq!(archived.improvements.len(), 1);
+        let archived_build =
+            gd_search::archive::build_from_spec_json(&archived.improvements[0].build).unwrap();
+        assert_eq!(saved_build, archived_build);
+        assert_eq!(
+            archived.improvements[0].hash,
+            format!("{:016x}", selected.hash)
+        );
+        for (name, score) in &archived.improvements[0].scores {
+            let dimension = gd_search::archive::Dimension::parse(name).unwrap();
+            assert_eq!(*score, selected.point.values[dimension as usize]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn improve_seam_rejects_missing_invalid_skill_rolls_npc_and_policy() {
+        let missing = serde_json::json!({
+            "classes": [1, 2], "mastery": [0, 0], "attributes": [0, 0, 0],
+            "skills": {}, "devotions": [], "gear": {}
+        });
+        let error = run_improve(missing, tiny_loaded_model(false), 1, 1, None, None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("main_skill"), "{error}");
+
+        let mut invalid = tiny_spec();
+        invalid["main_skill"] = serde_json::json!("records/skills/test/missing.dbr");
+        let error = run_improve(invalid, tiny_loaded_model(false), 1, 1, None, None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no skill matches"), "{error}");
+
+        let mut bad_roll = tiny_spec();
+        bad_roll["rolls"] = serde_json::json!({"Unknown": {"item_seed": 1}});
+        let error = run_improve(bad_roll, tiny_loaded_model(false), 1, 1, None, None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("unknown slot"), "{error}");
+
+        let mut npc = tiny_spec();
+        npc["gear"] =
+            serde_json::json!({"Head": {"item": "records/creatures/npcs/npcgear/tiny_head.dbr"}});
+        let error = run_improve(npc, tiny_loaded_model(true), 1, 1, None, None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("NonPlayerItem"), "{error}");
+
+        let mut policy = tiny_spec();
+        policy["policy"] = serde_json::json!({"masteries": {"fixed": [1]}});
+        let error = run_improve(policy, tiny_loaded_model(false), 1, 1, None, None)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("invalid top-level policy"), "{error}");
     }
 
     #[test]

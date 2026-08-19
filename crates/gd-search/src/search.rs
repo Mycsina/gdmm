@@ -276,6 +276,9 @@ pub struct SearchConfig {
     /// constraints. `None` keeps the chain's own random-init warm-up
     /// (unchanged behavior).
     pub initial_build: Option<Build>,
+    /// C1 improve mode: keep the injected baseline exact before ALNS starts.
+    /// Ordinary warm starts keep the legacy spend, legalize, and lock steps.
+    pub preserve_initial_build: bool,
     /// M21 init budget cap: the per-restart wall-clock bound of the
     /// coordinate warm-up (ALNS only). When the cap expires mid-init, the
     /// chain proceeds to the destroy/repair loop with the partial build as
@@ -381,6 +384,7 @@ impl Default for SearchConfig {
             archive: None,
             diverse: None,
             initial_build: None,
+            preserve_initial_build: false,
             init_budget_seconds: None,
             locked_items: Vec::new(),
             item_pool: None,
@@ -392,6 +396,9 @@ impl Default for SearchConfig {
 pub struct SearchEngine<'a> {
     pub ev: Evaluator<'a>,
     pub cfg: SearchConfig,
+    /// Counters for acceptance callers. These count evaluation requests,
+    /// including requests served by the evaluator cache.
+    pub telemetry: std::sync::Arc<std::sync::Mutex<SearchTelemetry>>,
     /// One merged policy for this run. Legacy lock flags are absorbed once
     /// at construction; hot paths borrow this value and never clone it.
     compiled_policy: Option<gd_model::build_policy::CompiledBuildPolicy>,
@@ -451,6 +458,13 @@ pub struct SearchEngine<'a> {
     /// from passing only because no candidate reached the insertion branch.
     #[cfg(test)]
     pub(crate) archive_gate_rejections: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchTelemetry {
+    pub evaluation_requests: u64,
+    pub baseline_evaluation_requests: u64,
+    pub warm_start_identity: Option<bool>,
 }
 
 /// Approximate per-point weight of a vocab-named stat in the cheap gear
@@ -853,6 +867,7 @@ impl<'a> SearchEngine<'a> {
         Self {
             ev,
             cfg,
+            telemetry: std::sync::Arc::new(std::sync::Mutex::new(SearchTelemetry::default())),
             compiled_policy,
             rng: StdRng::seed_from_u64(0),
             approx_weights,
@@ -878,6 +893,37 @@ impl<'a> SearchEngine<'a> {
         build_pools(items, self.cfg.item_pool.as_ref())
     }
 
+    pub fn telemetry_snapshot(&self) -> SearchTelemetry {
+        self.telemetry.lock().unwrap().clone()
+    }
+
+    /// Evaluate one complete build for a baseline-relative result.
+    ///
+    /// The improve workflow uses this method before it starts ALNS. The
+    /// method does not add the build to a search result or archive.
+    pub fn evaluate_once(&self, build: &Build) -> EvalOutcome {
+        self.eval(build)
+    }
+
+    /// Return the build form that the evaluator and archive must use.
+    /// Imported seeds are kept only for unchanged base, prefix, and suffix
+    /// records from the injected baseline.
+    pub fn normalize_build_for_evaluation(&self, build: &Build) -> Build {
+        self.normalize_imported_rolls(build)
+    }
+
+    /// Build the current archive point for one evaluated build.
+    ///
+    /// The point uses the same configured dimensions and epsilon semantics as
+    /// the ordinary search archive.
+    pub fn archive_point_for_build(
+        &self,
+        build: &Build,
+        outcome: &EvalOutcome,
+    ) -> crate::archive::ArchivePoint {
+        self.archive_point_for(build, outcome)
+    }
+
     /// Return the one policy used by all search paths. The old CLI lock flag
     /// is copied into this policy at the boundary, so legacy callers and
     /// BuildPolicy callers cannot create two different lock semantics.
@@ -888,6 +934,40 @@ impl<'a> SearchEngine<'a> {
     fn policy_baseline_seed(&self) -> Option<Build> {
         self.effective_policy()
             .and_then(|policy| policy.baseline.clone())
+    }
+
+    /// Keep imported seeds only for slots whose rolled records did not
+    /// change from the pristine improve baseline.
+    fn normalize_imported_rolls(&self, build: &Build) -> Build {
+        if !self.cfg.preserve_initial_build
+            || self.cfg.roll_mode != gd_model::rolls::RollMode::Imported
+        {
+            return build.clone();
+        }
+        let Some(baseline) = self.cfg.initial_build.as_ref() else {
+            return build.clone();
+        };
+        if baseline.rolls.is_empty() {
+            return build.clone();
+        }
+        let mut normalized = build.clone();
+        normalized.rolls.retain(|slot, _| {
+            let Some(parsed) = gd_model::items::SLOTS
+                .iter()
+                .find(|candidate| candidate.name().eq_ignore_ascii_case(slot))
+                .copied()
+            else {
+                return false;
+            };
+            baseline
+                .rolls
+                .keys()
+                .any(|name| name.eq_ignore_ascii_case(slot))
+                && baseline.gear.items.get(&parsed) == build.gear.items.get(&parsed)
+                && baseline.gear.prefix.get(&parsed) == build.gear.prefix.get(&parsed)
+                && baseline.gear.suffix.get(&parsed) == build.gear.suffix.get(&parsed)
+        });
+        normalized
     }
 
     fn legacy_locks(&self) -> &[LockSpec] {
@@ -1427,6 +1507,23 @@ impl<'a> SearchEngine<'a> {
     /// M16 stream is deterministic per build, so the M12 cache hash
     /// covers both arms.
     fn eval(&self, build: &Build) -> EvalOutcome {
+        let normalized = self
+            .cfg
+            .preserve_initial_build
+            .then(|| self.normalize_imported_rolls(build));
+        let build = normalized.as_ref().unwrap_or(build);
+        if self.cfg.preserve_initial_build {
+            let mut telemetry = self.telemetry.lock().unwrap();
+            telemetry.evaluation_requests += 1;
+            if self
+                .cfg
+                .initial_build
+                .as_ref()
+                .is_some_and(|baseline| self.normalize_imported_rolls(baseline) == *build)
+            {
+                telemetry.baseline_evaluation_requests += 1;
+            }
+        }
         let build_hash = self.ev.build_hash(build);
         self.policy_is_valid_hash(build, build_hash);
         let cfg = self.char_config(build);
@@ -2729,18 +2826,23 @@ impl<'a> SearchEngine<'a> {
             }
             let mut build = if let Some(seed) = self.cfg.initial_build.as_ref().filter(|_| injected)
             {
-                let mut b = seed.clone();
-                // The spec JSON carries no level; the engine's own level is
-                // the source of truth (the validator's budgets derive from
-                // it, so an unpinned injected build would read as
-                // over-budget).
-                b.level = self.cfg.level;
-                self.seed_policy(&mut b);
-                self.spend_remaining(&mut b);
-                self.legalize_skills(&mut b);
-                self.legalize_devotions(&mut b);
-                self.seed_policy(&mut b);
-                b
+                if self.cfg.preserve_initial_build {
+                    // C1 starts from the exact pristine baseline. The central
+                    // validator preflights this build, so no spend or legalize
+                    // step is allowed to change the warm-start identity.
+                    seed.clone()
+                } else {
+                    let mut b = seed.clone();
+                    // The spec JSON carries no level; the engine's own level
+                    // is the source of truth for ordinary warm starts.
+                    b.level = self.cfg.level;
+                    self.seed_policy(&mut b);
+                    self.spend_remaining(&mut b);
+                    self.legalize_skills(&mut b);
+                    self.legalize_devotions(&mut b);
+                    self.seed_policy(&mut b);
+                    b
+                }
             } else if let Some(seed) = policy_baseline.filter(|_| injected) {
                 let mut b = seed;
                 b.level = self.cfg.level;
@@ -2750,10 +2852,15 @@ impl<'a> SearchEngine<'a> {
                 global.initializations_started += 1;
                 self.random_init(restart)
             };
+            if injected && let Some(seed) = self.cfg.initial_build.as_ref() {
+                self.telemetry.lock().unwrap().warm_start_identity = Some(build == *seed);
+            }
             // M21g: equip the gear locks into the starting build (the
             // injected warm-start build too — the locks are the chain's own
             // constraint, not the parent stage's).
-            self.force_equip_locks(&mut build, items);
+            if !injected || !self.cfg.preserve_initial_build {
+                self.force_equip_locks(&mut build, items);
+            }
             // Warm-up: the full coordinate restart (three passes). ALNS
             // refines from here; the incumbent tracking guarantees the chain
             // never reports worse than this pass. The init budget cap bounds
@@ -2787,7 +2894,12 @@ impl<'a> SearchEngine<'a> {
                     self.spend_remaining(&mut build);
                 }
             }
-            self.seed_policy(&mut build);
+            if !injected || self.cfg.initial_build.is_none() || !self.cfg.preserve_initial_build {
+                self.seed_policy(&mut build);
+            }
+            if self.cfg.preserve_initial_build {
+                build = self.normalize_build_for_evaluation(&build);
+            }
             let warm = self.eval(&build);
             let warm_feasible = self.constraint_report(&warm).feasible;
             if !warm_feasible {
@@ -2916,6 +3028,9 @@ impl<'a> SearchEngine<'a> {
                     oracle_agree = Some(refined.attributes == cand.attributes);
                 }
                 self.spend_remaining(&mut cand);
+                if self.cfg.preserve_initial_build {
+                    cand = self.normalize_build_for_evaluation(&cand);
+                }
                 let out = self.eval(&cand);
                 global.candidates_generated += 1;
                 let candidate_feasible = self.constraint_report(&out).feasible;
@@ -3038,6 +3153,9 @@ impl<'a> SearchEngine<'a> {
             self.legalize_skills(&mut best);
             self.legalize_devotions(&mut best);
             self.seed_policy(&mut best);
+            if self.cfg.preserve_initial_build {
+                best = self.normalize_build_for_evaluation(&best);
+            }
             let out = self.eval(&best);
             let r = self.rank(&out);
             let valid = validator.is_valid(&best);
@@ -10403,6 +10521,72 @@ mod tests {
         spec.gear.items.insert(Slot::MainHand, "gun".to_string());
         spec.gear.items.insert(Slot::Head, "helm".to_string());
         (vocab, trees, db, spec)
+    }
+
+    #[test]
+    fn imported_improve_candidates_are_normalized_before_scoring() {
+        let (vocab, trees, db, mut baseline) = optimize_fixture();
+        baseline.rolls.insert(
+            "Head".to_string(),
+            gd_model::build_spec::SlotRollSeeds {
+                item_seed: 11,
+                ..Default::default()
+            },
+        );
+        baseline
+            .gear
+            .prefix
+            .insert(Slot::Head, "prefix/a".to_string());
+        baseline
+            .gear
+            .suffix
+            .insert(Slot::Head, "suffix/a".to_string());
+        let sets = HashMap::new();
+        let mut engine = SearchEngine::new(
+            evaluator(trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: baseline.classes,
+                main_skill: baseline.main_skill.clone(),
+                roll_mode: gd_model::rolls::RollMode::Imported,
+                initial_build: Some(baseline.clone()),
+                preserve_initial_build: true,
+                constraints: noop_constraints(),
+                ..Default::default()
+            },
+        );
+        engine.ev.roll_mode = gd_model::rolls::RollMode::Imported;
+        for mutation in [
+            |candidate: &mut Build| {
+                candidate
+                    .gear
+                    .items
+                    .insert(Slot::Head, "changed-head".to_string());
+            },
+            |candidate: &mut Build| {
+                candidate
+                    .gear
+                    .prefix
+                    .insert(Slot::Head, "prefix/b".to_string());
+            },
+            |candidate: &mut Build| {
+                candidate
+                    .gear
+                    .suffix
+                    .insert(Slot::Head, "suffix/b".to_string());
+            },
+        ] {
+            let mut raw = baseline.clone();
+            mutation(&mut raw);
+            let normalized = engine.normalize_build_for_evaluation(&raw);
+            assert!(normalized.rolls.is_empty());
+            let raw_out = engine.evaluate_once(&raw);
+            let normalized_out = engine.evaluate_once(&normalized);
+            assert_eq!(raw_out.hash, normalized_out.hash);
+            assert_eq!(
+                raw_out.result.dps_total(),
+                normalized_out.result.dps_total()
+            );
+        }
     }
 
     /// A real two-slot budget fixture. It has two alternate base items, a

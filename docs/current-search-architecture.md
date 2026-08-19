@@ -182,8 +182,8 @@ final reporting use the same fail-closed policy validation. B3 is complete at
 `5fc54f2` and merged at `23bb60b`. The Wave 2 implementation and branch gate
 are complete at `23bb60b`.
 
-The next planned task is Wave 3 C1, the baseline-relative `improve` workflow.
-Its owner and start decision are pending. Wave 3 does not start in this task.
+C1 is implemented in this worktree. C2 presets and C3 delta reports remain
+outside this task.
 
 The final branch gate recorded 733 fast tests passed and 63 skipped, 792 full
 tests passed with 14 slow and 4 skipped, and 0 workspace doc-test failures.
@@ -191,6 +191,23 @@ Clippy reported the same eight known warning locations. The strict audit
 remains red by contract: 30,062 unclassified record-field pairs across 335
 fields, plus one unsupported debt field on 102 records. The audit did not
 hide or mass relabel this debt.
+
+### M23 C1 improve workflow
+
+`gdmm improve <spec>` uses one ALNS run with the imported build as its first
+incumbent. The command requires `main_skill`. A top-level `policy` object is
+optional and uses the B1 `UserPolicy` schema. The default output shows three
+entries.
+
+The command evaluates the pristine baseline once and keeps it outside the
+candidate archive. `ImprovementFront` rejects exact baseline hashes, baseline
+epsilon cells, and candidates dominated by the baseline cell. It then uses the
+current `ArchiveConfig` cell and dominance rules for candidate insertion.
+
+The save path copies the source spec and changes only build fields. It keeps
+source, target, policy, and valid roll metadata. Imported seeds stay on slots
+whose base, prefix, and suffix records stay unchanged. A changed slot uses
+nominal values and prints a mixed-roll warning.
 
 ## 2. Warm-start seeding
 

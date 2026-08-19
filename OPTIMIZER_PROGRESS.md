@@ -17,6 +17,19 @@ ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
   fingerprint. A fixture re-pin is deliberate and reviewable through
   `fixtures/repin-diff.md`.
 
+## 2026-08-19 — M23 C1: baseline-relative improve workflow
+
+The new `gdmm improve <spec>` command evaluates the imported baseline once,
+starts ALNS from that baseline, and applies an optional top-level `UserPolicy`.
+`ImprovementFront` keeps the baseline outside the archive and filters exact
+duplicates, same-cell candidates, and candidates dominated by the baseline.
+The default output shows three improvements.
+
+The save path preserves source, target, policy, and valid roll metadata. It
+removes imported seeds only when a slot base, prefix, or suffix changes. Such
+slots use nominal values and print a mixed-roll warning. C2 presets and C3
+delta reports remain outside this change.
+
 ## 2026-08-18 — M23 B2: BuildPolicy enforcement
 
 B2 now enforces `CompiledBuildPolicy` across optimizer initialization,
