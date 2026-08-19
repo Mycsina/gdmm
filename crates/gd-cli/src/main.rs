@@ -92,6 +92,10 @@ enum Command {
         /// Number of improvements to show (default 3).
         #[arg(long, default_value_t = 3)]
         top: usize,
+        /// Subsystems to change: skills, devotions, attributes, components,
+        /// augments, and gear. Comma-separated combinations are allowed.
+        #[arg(long)]
+        only: Option<String>,
         /// Write the selected improvement as a JSON build spec.
         #[arg(long)]
         save: Option<PathBuf>,
@@ -2014,6 +2018,7 @@ fn main() -> Result<()> {
             spec,
             seconds,
             top,
+            only,
             save,
             archive,
         } => improve(
@@ -2021,6 +2026,7 @@ fn main() -> Result<()> {
             &spec,
             seconds,
             top,
+            only.as_deref(),
             save.as_deref(),
             archive.as_deref(),
         )?,
@@ -3374,6 +3380,7 @@ fn optimize(
         locked_items: Vec::new(),
         item_pool: None,
         policy: None,
+        improve_subsystems: None,
     };
     let mut engine = SearchEngine::new(evaluator, cfg);
     println!(
@@ -3529,13 +3536,14 @@ fn improve(
     spec_path: &std::path::Path,
     seconds: u64,
     top: usize,
+    only: Option<&str>,
     save: Option<&std::path::Path>,
     archive_path: Option<&std::path::Path>,
 ) -> Result<()> {
     let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
         .with_context(|| format!("bad build spec {}", spec_path.display()))?;
     let model = load_model(game_dir)?;
-    let run = run_improve(raw, model, seconds, top, save, archive_path)?;
+    let run = run_improve(raw, model, seconds, top, only, save, archive_path)?;
     print_improve_run(&run, top);
     Ok(())
 }
@@ -3548,6 +3556,115 @@ struct ImproveRun {
     telemetry: gd_search::search::SearchTelemetry,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImproveDispatch {
+    SkillAllocator,
+    DevotionFinalLayout,
+    AttributeAllocator,
+    AddonScan,
+    Alns,
+}
+
+impl ImproveDispatch {
+    fn name(self) -> &'static str {
+        match self {
+            Self::SkillAllocator => "skill-allocator",
+            Self::DevotionFinalLayout => "devotion-final-layout",
+            Self::AttributeAllocator => "attribute-allocator",
+            Self::AddonScan => "addon-scan",
+            Self::Alns => "alns",
+        }
+    }
+
+    fn search_mode(self) -> gd_search::alns::SearchMode {
+        match self {
+            Self::AddonScan => gd_search::alns::SearchMode::Optimize,
+            Self::SkillAllocator | Self::DevotionFinalLayout | Self::AttributeAllocator => {
+                gd_search::alns::SearchMode::Subsystem
+            }
+            Self::Alns => gd_search::alns::SearchMode::Alns,
+        }
+    }
+}
+
+fn choose_improve_dispatch(
+    selected: &std::collections::BTreeSet<gd_model::build_policy::Subsystem>,
+) -> ImproveDispatch {
+    use gd_model::build_policy::Subsystem;
+    if selected.len() == 1 {
+        return match selected.iter().next().copied().expect("one selector") {
+            Subsystem::Skills => ImproveDispatch::SkillAllocator,
+            Subsystem::Devotions => ImproveDispatch::DevotionFinalLayout,
+            Subsystem::Attributes => ImproveDispatch::AttributeAllocator,
+            Subsystem::Components | Subsystem::Augments => ImproveDispatch::AddonScan,
+            Subsystem::Gear => ImproveDispatch::Alns,
+        };
+    }
+    if selected
+        .iter()
+        .all(|subsystem| matches!(subsystem, Subsystem::Components | Subsystem::Augments))
+    {
+        ImproveDispatch::AddonScan
+    } else {
+        ImproveDispatch::Alns
+    }
+}
+
+fn compose_subsystem_policy(
+    raw: &serde_json::Value,
+    inline: &gd_model::build_policy::UserPolicy,
+    selected: &std::collections::BTreeSet<gd_model::build_policy::Subsystem>,
+    baseline: &gd_model::build_spec::Build,
+) -> Result<gd_model::build_policy::UserPolicy> {
+    use gd_model::build_policy::Subsystem;
+    let mut preset = gd_model::build_policy::subsystem_preset(selected, baseline);
+    let policy_object = raw.get("policy").and_then(serde_json::Value::as_object);
+    let domain_selected = |domain: Subsystem| selected.contains(&domain);
+    let has_meaningful = |name: &str| {
+        policy_object
+            .and_then(|object| object.get(name))
+            .is_some_and(|value| !value.as_object().is_some_and(serde_json::Map::is_empty))
+    };
+    for (name, domain) in [
+        ("skills", Subsystem::Skills),
+        ("devotions", Subsystem::Devotions),
+        ("attributes", Subsystem::Attributes),
+        ("components", Subsystem::Components),
+        ("augments", Subsystem::Augments),
+        ("gear", Subsystem::Gear),
+    ] {
+        if !domain_selected(domain) && has_meaningful(name) {
+            bail!("policy domain {name:?} is frozen by --only; remove it or select {name}");
+        }
+    }
+    if has_meaningful("masteries") {
+        bail!("policy domain \"masteries\" is always frozen by --only");
+    }
+    if has_meaningful("rotation") {
+        bail!("policy domain \"rotation\" is always frozen by --only");
+    }
+    if domain_selected(Subsystem::Skills) {
+        preset.skills = inline.skills.clone();
+    }
+    if domain_selected(Subsystem::Devotions) {
+        preset.devotions = inline.devotions.clone();
+    }
+    if domain_selected(Subsystem::Attributes) {
+        preset.attributes = inline.attributes;
+    }
+    if domain_selected(Subsystem::Components) {
+        preset.components = inline.components.clone();
+    }
+    if domain_selected(Subsystem::Augments) {
+        preset.augments = inline.augments.clone();
+    }
+    if domain_selected(Subsystem::Gear) {
+        preset.gear = inline.gear.clone();
+    }
+    preset.change_budgets = inline.change_budgets.clone();
+    Ok(preset)
+}
+
 /// Execute the post-load improve command logic. Keeping this seam separate
 /// from model loading lets the CLI acceptance tests use a strict tiny model.
 fn run_improve(
@@ -3555,10 +3672,11 @@ fn run_improve(
     model: LoadedModel,
     seconds: u64,
     top: usize,
+    only: Option<&str>,
     save: Option<&std::path::Path>,
     archive_path: Option<&std::path::Path>,
 ) -> Result<ImproveRun> {
-    use gd_model::build_policy::{PolicyCompile, UserPolicy, compile};
+    use gd_model::build_policy::{PolicyCompile, UserPolicy, compile, parse_subsystems};
     use gd_search::archive::{ArchiveConfig, ArchiveEntry, ImprovementFile, ImprovementFront};
     use gd_search::search::{Objective, SearchConfig, SearchEngine};
 
@@ -3614,6 +3732,18 @@ fn run_improve(
         .transpose()
         .context("invalid top-level policy")?
         .unwrap_or_default();
+    let selected = only
+        .map(parse_subsystems)
+        .transpose()
+        .map_err(anyhow::Error::msg)?;
+    let dispatch = selected
+        .as_ref()
+        .map_or(ImproveDispatch::Alns, choose_improve_dispatch);
+    let user_policy = if let Some(selected) = &selected {
+        compose_subsystem_policy(&raw, &user_policy, selected, &build)?
+    } else {
+        user_policy
+    };
     let policy_trees: Vec<_> = trees
         .iter()
         .filter(|tree| tree.id == build.classes[0] || tree.id == build.classes[1])
@@ -3664,7 +3794,7 @@ fn run_improve(
         attribute_budget: None,
         devotion_budget: None,
         rotation: None,
-        search_mode: gd_search::alns::SearchMode::Alns,
+        search_mode: dispatch.search_mode(),
         archive: Some(archive_config.clone()),
         diverse: None,
         initial_build: Some(build.clone()),
@@ -3673,8 +3803,10 @@ fn run_improve(
         locked_items: Vec::new(),
         item_pool: None,
         policy: Some(policy),
+        improve_subsystems: selected.as_ref().map(|set| set.iter().copied().collect()),
     };
     let mut engine = SearchEngine::new(evaluator, cfg);
+    engine.set_dispatch_path(dispatch.name());
     let build = engine.normalize_build_for_evaluation(&build);
 
     // Evaluate the pristine baseline once. It stays outside the candidate
@@ -3693,8 +3825,35 @@ fn run_improve(
     let outcome = engine.run(&items);
     let mut filtered = 0usize;
     let mut mixed_roll_warnings = 0usize;
-    for entry in outcome.archive {
+    let mut archive_entries = outcome.archive;
+    // Optimize mode has a narrow addon result and does not populate the
+    // general archive. Convert its final build into the C1 front here.
+    if archive_entries.is_empty() {
+        archive_entries = outcome
+            .builds
+            .into_iter()
+            .map(|(_, candidate, _)| {
+                let candidate_outcome = engine.evaluate_once(&candidate);
+                let point = engine.archive_point_for_build(&candidate, &candidate_outcome);
+                ArchiveEntry {
+                    hash: candidate_outcome
+                        .hash
+                        .unwrap_or_else(|| engine.ev.build_hash(&candidate)),
+                    build: candidate,
+                    point,
+                }
+            })
+            .collect();
+    }
+    for entry in archive_entries {
         let candidate = engine.normalize_build_for_evaluation(&entry.build);
+        if engine
+            .policy_report(&candidate)
+            .is_some_and(|report| !report.is_ok())
+        {
+            filtered += 1;
+            continue;
+        }
         let changed_roll_slots = changed_roll_slots(&build, &candidate);
         if !changed_roll_slots.is_empty() {
             mixed_roll_warnings += 1;
@@ -3723,14 +3882,16 @@ fn run_improve(
     let candidates = front.ordered_candidates();
 
     if let Some(path) = save {
-        if let Some(selected) = candidates.first() {
+        if let Some(candidate) = candidates.first() {
             let mut output = raw.clone();
-            apply_candidate_to_spec(&mut output, &selected.build, &target);
+            apply_candidate_to_spec(&mut output, &candidate.build, &target);
+            apply_improve_metadata(&mut output, selected.as_ref());
             std::fs::write(path, serde_json::to_string_pretty(&output)?)?;
             println!("saved improvement to {}", path.display());
         } else {
             let mut output = raw.clone();
             apply_candidate_to_spec(&mut output, &build, &target);
+            apply_improve_metadata(&mut output, selected.as_ref());
             std::fs::write(path, serde_json::to_string_pretty(&output)?)?;
             println!(
                 "no improvement exists; saved the unchanged baseline to {}",
@@ -3739,7 +3900,21 @@ fn run_improve(
         }
     }
     if let Some(path) = archive_path {
-        let file = ImprovementFile::from_front(&front, &target, today_string());
+        let preset = selected.as_ref().map(|set| {
+            gd_model::build_policy::Subsystem::ALL
+                .iter()
+                .filter(|subsystem| set.contains(subsystem))
+                .map(|subsystem| subsystem.name().to_string())
+                .collect()
+        });
+        let file = ImprovementFile::from_front(
+            &front,
+            &target,
+            today_string(),
+            preset,
+            raw.get("source").cloned(),
+            raw.get("policy").cloned(),
+        );
         gd_search::durable_io::write_json_pretty(path, &file).map_err(anyhow::Error::msg)?;
         println!("wrote improvement front to {}", path.display());
     }
@@ -3765,8 +3940,10 @@ fn print_improve_run(run: &ImproveRun, top: usize) {
         run.filtered
     );
     println!(
-        "telemetry: baseline evaluation requests {}  warm-start identity {:?}",
-        run.telemetry.baseline_evaluation_requests, run.telemetry.warm_start_identity
+        "telemetry: dispatch {:?}  baseline evaluation requests {}  warm-start identity {:?}",
+        run.telemetry.dispatch_path,
+        run.telemetry.baseline_evaluation_requests,
+        run.telemetry.warm_start_identity
     );
     if run.mixed_roll_warnings > 0 {
         println!("mixed-roll warnings: {}", run.mixed_roll_warnings);
@@ -3848,6 +4025,23 @@ fn apply_candidate_to_spec(
                 .keys()
                 .any(|name| name.eq_ignore_ascii_case(slot))
         });
+    }
+}
+
+fn apply_improve_metadata(
+    output: &mut serde_json::Value,
+    selected: Option<&std::collections::BTreeSet<gd_model::build_policy::Subsystem>>,
+) {
+    let Some(selected) = selected else {
+        return;
+    };
+    let names: Vec<_> = gd_model::build_policy::Subsystem::ALL
+        .iter()
+        .filter(|subsystem| selected.contains(subsystem))
+        .map(|subsystem| serde_json::Value::String(subsystem.name().to_string()))
+        .collect();
+    if let Some(object) = output.as_object_mut() {
+        object.insert("improve".to_string(), serde_json::json!({"only": names}));
     }
 }
 
@@ -4268,6 +4462,7 @@ fn search(
         locked_items: Vec::new(),
         item_pool,
         policy: (!locked_items.is_empty()).then_some(policy),
+        improve_subsystems: None,
     };
     let mut evaluator = gd_evaluator::build::Evaluator {
         trees: &trees,
@@ -10326,6 +10521,12 @@ mod tests {
         })
     }
 
+    fn tiny_distinct_mastery_model() -> LoadedModel {
+        let mut model = tiny_loaded_model(false);
+        model.trees[1].mastery.path = "records/skills/test/second_mastery.dbr".to_string();
+        model
+    }
+
     fn tiny_rolled_spec() -> serde_json::Value {
         let mut spec = tiny_spec();
         spec["gear"] = serde_json::json!({
@@ -10337,6 +10538,43 @@ mod tests {
             "Chest": {"item_seed": 17, "valid": true}
         });
         spec
+    }
+
+    fn tiny_gear_spec() -> serde_json::Value {
+        let mut spec = tiny_rolled_spec();
+        spec["mastery"] = serde_json::json!([16, 16]);
+        spec["skills"] = serde_json::json!({
+            "records/skills/test/main.dbr": 16
+        });
+        spec
+    }
+
+    fn tiny_addon_loaded_model() -> LoadedModel {
+        let mut model = tiny_loaded_model(false);
+        let stat = model.vocab.intern("offensivePhysicalMin");
+        let mut augment = model.items.items[0].clone();
+        augment.id = 0;
+        augment.path = "records/items/augments/tiny_power.dbr".to_string();
+        augment.name = "Tiny Power Augment".to_string();
+        augment.type_name = "ItemEnchantment".to_string();
+        augment.augment_slots = vec![("head".to_string(), true)];
+        augment.stats.push((stat, 20_000.0));
+        model.items.augment_by_path.insert(augment.path.clone(), 0);
+        model.items.augments.push(augment);
+
+        let mut component = model.items.items[0].clone();
+        component.id = 0;
+        component.path = "records/items/components/tiny_power.dbr".to_string();
+        component.name = "Tiny Power Component".to_string();
+        component.type_name = "ItemRelic".to_string();
+        component.augment_slots = vec![("head".to_string(), true)];
+        component.stats.push((stat, 10_000.0));
+        model
+            .items
+            .component_by_path
+            .insert(component.path.clone(), 0);
+        model.items.components.push(component);
+        model
     }
 
     fn store_with_class_names() -> gd_model::store::Store {
@@ -10507,6 +10745,461 @@ mod tests {
     }
 
     #[test]
+    fn improve_only_parses_and_dispatches_narrow_paths() {
+        for (selector, path) in [
+            ("skills", ImproveDispatch::SkillAllocator),
+            ("devotions", ImproveDispatch::DevotionFinalLayout),
+            ("attributes", ImproveDispatch::AttributeAllocator),
+            ("components,augments", ImproveDispatch::AddonScan),
+            ("gear", ImproveDispatch::Alns),
+            ("skills,devotions", ImproveDispatch::Alns),
+        ] {
+            let cli =
+                Cli::try_parse_from(["gdmm", "improve", "/tmp/build.json", "--only", selector])
+                    .unwrap();
+            let Command::Improve { only, .. } = cli.cmd else {
+                panic!("expected improve command");
+            };
+            let selected = gd_model::build_policy::parse_subsystems(&only.unwrap()).unwrap();
+            assert_eq!(choose_improve_dispatch(&selected), path);
+        }
+    }
+
+    #[test]
+    fn improve_only_narrow_paths_run_through_the_selected_solver() {
+        for selector in ["skills", "attributes", "devotions"] {
+            let run = run_improve(
+                tiny_spec(),
+                tiny_loaded_model(false),
+                1,
+                1,
+                Some(selector),
+                None,
+                None,
+            )
+            .unwrap();
+            let expected = match selector {
+                "skills" => "skill-allocator",
+                "attributes" => "attribute-allocator",
+                _ => "devotion-final-layout",
+            };
+            assert_eq!(run.telemetry.dispatch_path.as_deref(), Some(expected));
+            assert_eq!(run.front.entries().len(), 1);
+            assert_eq!(
+                run.telemetry.skills_phase_calls,
+                u64::from(selector == "skills")
+            );
+            assert_eq!(
+                run.telemetry.devotions_phase_calls,
+                u64::from(selector == "devotions")
+            );
+            assert_eq!(
+                run.telemetry.attributes_phase_calls,
+                u64::from(selector == "attributes")
+            );
+            assert_eq!(run.telemetry.gear_phase_calls, 0);
+            assert_eq!(run.telemetry.addon_phase_calls, 0);
+        }
+    }
+
+    #[test]
+    fn improve_only_rejects_empty_duplicate_and_unknown_values() {
+        for selector in ["", "gear,gear", "loot"] {
+            let cli =
+                Cli::try_parse_from(["gdmm", "improve", "/tmp/build.json", "--only", selector])
+                    .unwrap();
+            let Command::Improve { only, .. } = cli.cmd else {
+                panic!("expected improve command");
+            };
+            assert!(gd_model::build_policy::parse_subsystems(&only.unwrap()).is_err());
+        }
+    }
+
+    #[test]
+    fn improve_only_composition_freezes_unselected_policy_domains() {
+        let baseline = gd_model::build_spec::Build {
+            classes: [1, 2],
+            main_skill: Some("skill/main".to_string()),
+            ..Default::default()
+        };
+        let selected = gd_model::build_policy::parse_subsystems("skills").unwrap();
+        let inline = gd_model::build_policy::UserPolicy::default();
+        let composed =
+            compose_subsystem_policy(&serde_json::json!({}), &inline, &selected, &baseline)
+                .unwrap();
+        assert!(!composed.skills.frozen_to_baseline);
+        assert!(composed.devotions.frozen_to_baseline);
+        assert_eq!(composed.gear.slots.len(), gd_model::items::SLOTS.len());
+
+        let raw = serde_json::json!({
+            "policy": {"gear": {"slots": {"Head": {"base": "free"}}}}
+        });
+        let error = compose_subsystem_policy(&raw, &inline, &selected, &baseline)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("frozen by --only"), "{error}");
+    }
+
+    #[test]
+    fn improve_only_rejects_explicit_policy_for_each_unselected_domain() {
+        let baseline = gd_model::build_spec::Build {
+            classes: [1, 2],
+            main_skill: Some("skill/main".to_string()),
+            ..Default::default()
+        };
+        let selected = gd_model::build_policy::parse_subsystems("skills").unwrap();
+        let inline = gd_model::build_policy::UserPolicy::default();
+        let conflicts = [
+            ("devotions", serde_json::json!({"required": ["const/x"]})),
+            (
+                "attributes",
+                serde_json::json!({"frozen_to_baseline": false}),
+            ),
+            (
+                "gear",
+                serde_json::json!({"slots": {"Head": {"base": "free"}}}),
+            ),
+            ("components", serde_json::json!({"frozen": ["Head"]})),
+            ("augments", serde_json::json!({"frozen": ["Head"]})),
+        ];
+        for (domain, value) in conflicts {
+            let raw = serde_json::json!({"policy": {domain: value}});
+            let error = compose_subsystem_policy(&raw, &inline, &selected, &baseline)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("frozen by --only"), "{domain}: {error}");
+        }
+
+        for (domain, value) in [
+            ("masteries", serde_json::json!({"fixed": [2, 5]})),
+            ("rotation", serde_json::json!({"frozen_to_baseline": false})),
+        ] {
+            let raw = serde_json::json!({"policy": {domain: value}});
+            let error = compose_subsystem_policy(&raw, &inline, &selected, &baseline)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("always frozen"), "{domain}: {error}");
+        }
+    }
+
+    #[test]
+    fn improve_only_addon_path_reports_a_baseline_when_no_addon_candidate_exists() {
+        let run = run_improve(
+            tiny_spec(),
+            tiny_loaded_model(false),
+            6,
+            1,
+            Some("components,augments"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(run.telemetry.dispatch_path.as_deref(), Some("addon-scan"));
+        assert_eq!(run.front.entries().len(), 1);
+    }
+
+    #[test]
+    fn improve_no_improvement_save_keeps_the_baseline_and_source_metadata() {
+        let dir =
+            std::env::temp_dir().join(format!("gdmm-c2-no-improvement-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = dir.join("saved.json");
+        let mut raw = tiny_spec();
+        raw["source"] = serde_json::json!({"owner": "test", "revision": 3});
+        let baseline = gd_search::archive::build_from_spec_json(&raw).unwrap();
+        run_improve(
+            raw.clone(),
+            tiny_loaded_model(false),
+            1,
+            1,
+            Some("components,augments"),
+            Some(&save),
+            None,
+        )
+        .unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
+        assert_eq!(saved["source"], raw["source"]);
+        assert_eq!(
+            saved["improve"]["only"],
+            serde_json::json!(["components", "augments"])
+        );
+        assert_eq!(
+            gd_search::archive::build_from_spec_json(&saved).unwrap(),
+            baseline
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn improve_without_only_is_deterministic_and_keeps_the_c1_alns_path() {
+        let first = run_improve(
+            tiny_spec(),
+            tiny_loaded_model(false),
+            1,
+            1,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let second = run_improve(
+            tiny_spec(),
+            tiny_loaded_model(false),
+            1,
+            1,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(first.telemetry.dispatch_path.as_deref(), Some("alns"));
+        let signature = |front: &gd_search::archive::ImprovementFront| {
+            front
+                .entries()
+                .into_iter()
+                .map(|entry| (entry.hash, entry.build, entry.point.values))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(signature(&first.front), signature(&second.front));
+    }
+
+    #[test]
+    fn improve_without_only_matches_c1_front_save_and_archive_output() {
+        let dir = std::env::temp_dir().join(format!("gdmm-c2-c1-parity-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = dir.join("saved.json");
+        let archive = dir.join("front.json");
+        let run = run_improve(
+            tiny_rolled_spec(),
+            tiny_loaded_model(false),
+            2,
+            1,
+            None,
+            Some(&save),
+            Some(&archive),
+        )
+        .unwrap();
+        assert_eq!(run.telemetry.dispatch_path.as_deref(), Some("alns"));
+        let entries: Vec<_> = run
+            .front
+            .entries()
+            .into_iter()
+            .map(|entry| {
+                serde_json::json!({
+                    "build": gd_search::archive::build_spec_json(
+                        &entry.build,
+                        &gd_model::damage::TargetProfile::default()
+                    ),
+                    "hash": format!("{:016x}", entry.hash),
+                    "points": entry.point.values,
+                })
+            })
+            .collect();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0]["hash"], "03a949e703131e9c");
+        assert_eq!(entries[1]["hash"], "40f9f748f18ada77");
+        assert_eq!(
+            entries[0]["points"],
+            serde_json::json!([1540.996337890625, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])
+        );
+        assert_eq!(
+            entries[1]["points"],
+            serde_json::json!([14896.2978515625, 0.0, 0.0, 0.0, 1.0, 1.0, 60.0, 0.0])
+        );
+        let save_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
+        let mut archive_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&archive).unwrap()).unwrap();
+        archive_json.as_object_mut().unwrap().remove("generated");
+        let canonical = serde_json::to_string(&serde_json::json!({
+            "entries": entries,
+            "save": save_json,
+            "archive": archive_json,
+        }))
+        .unwrap();
+        let digest = gd_evaluator::hashes::hash_str(0, &canonical);
+        // Captured from the same test fixture on C1 commit 8b7df62.
+        const C1_REFERENCE_DIGEST: u64 = 0xe82ec411ad1a7546;
+        assert_eq!(digest, C1_REFERENCE_DIGEST);
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
+        assert!(saved.get("improve").is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn improve_gear_and_mixed_presets_use_alns_and_change_only_allowed_domains() {
+        for selector in ["gear", "skills,gear"] {
+            let run = run_improve(
+                tiny_gear_spec(),
+                tiny_distinct_mastery_model(),
+                2,
+                1,
+                Some(selector),
+                None,
+                None,
+            )
+            .unwrap();
+            let baseline = run.front.baseline.build.clone();
+            assert_eq!(run.telemetry.dispatch_path.as_deref(), Some("alns"));
+            assert!(run.telemetry.gear_phase_calls > 0);
+            let candidate = &run.front.ordered_candidates()[0].build;
+            assert_eq!(candidate.classes, baseline.classes);
+            assert_eq!(candidate.mastery, baseline.mastery);
+            assert_eq!(candidate.attributes, baseline.attributes);
+            assert_eq!(candidate.devotions, baseline.devotions);
+            assert_eq!(candidate.skills, baseline.skills);
+            assert_ne!(candidate.gear.items, baseline.gear.items);
+            assert_eq!(candidate.gear.component, baseline.gear.component);
+            assert_eq!(candidate.gear.augment, baseline.gear.augment);
+            assert_eq!(candidate.gear.prefix, baseline.gear.prefix);
+            assert_eq!(candidate.gear.suffix, baseline.gear.suffix);
+            assert_eq!(candidate.gear.relic_bonus, baseline.gear.relic_bonus);
+            assert_eq!(candidate.rolls.get("Chest"), baseline.rolls.get("Chest"));
+        }
+    }
+
+    #[test]
+    fn improve_all_selector_preset_uses_alns_and_reports_real_phase_calls() {
+        let run = run_improve(
+            tiny_rolled_spec(),
+            tiny_distinct_mastery_model(),
+            2,
+            1,
+            Some("skills,devotions,attributes,components,augments,gear"),
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(run.telemetry.dispatch_path.as_deref(), Some("alns"));
+        assert!(run.telemetry.gear_phase_calls > 0);
+        assert!(run.telemetry.skills_phase_calls > 0);
+        assert!(run.telemetry.attributes_phase_calls > 0);
+        assert!(run.telemetry.devotions_phase_calls > 0);
+    }
+
+    fn addon_seam_spec() -> serde_json::Value {
+        let mut spec = tiny_spec();
+        spec["gear"] = serde_json::json!({
+            "Head": {"item": "records/items/gearhead/tiny_head.dbr"}
+        });
+        spec["rolls"] = serde_json::json!({
+            "Head": {"item_seed": 11, "valid": true}
+        });
+        spec
+    }
+
+    fn assert_addon_seam(selector: &str, changed: fn(&gd_model::build_spec::Build) -> bool) {
+        let dir = std::env::temp_dir().join(format!("gdmm-c2-{selector}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = dir.join("saved.json");
+        let archive = dir.join("front.json");
+        let baseline_spec = addon_seam_spec();
+        let baseline = gd_search::archive::build_from_spec_json(&baseline_spec).unwrap();
+        let run = run_improve(
+            baseline_spec,
+            tiny_addon_loaded_model(),
+            6,
+            1,
+            Some(selector),
+            Some(&save),
+            Some(&archive),
+        )
+        .unwrap();
+        let ordered = run.front.ordered_candidates();
+        let selected = ordered.first().unwrap();
+        assert!(changed(&selected.build), "{selector} must change its addon");
+        assert_eq!(selected.build.gear.items, baseline.gear.items);
+        assert_eq!(selected.build.gear.prefix, baseline.gear.prefix);
+        assert_eq!(selected.build.gear.suffix, baseline.gear.suffix);
+        assert_eq!(selected.build.gear.relic_bonus, baseline.gear.relic_bonus);
+        assert_eq!(selected.build.rolls, run.front.baseline.build.rolls);
+        assert!(run.telemetry.evaluation_requests >= 2);
+        assert_eq!(run.telemetry.addon_phase_calls, 1);
+        assert_eq!(run.telemetry.skills_phase_calls, 0);
+        assert_eq!(run.telemetry.devotions_phase_calls, 0);
+        assert_eq!(run.telemetry.attributes_phase_calls, 0);
+        assert_eq!(run.telemetry.gear_phase_calls, 0);
+
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
+        let expected_only: Vec<_> = gd_model::build_policy::Subsystem::ALL
+            .iter()
+            .filter(|subsystem| selector.split(',').any(|name| name == subsystem.name()))
+            .map(|subsystem| serde_json::Value::String(subsystem.name().to_string()))
+            .collect();
+        assert_eq!(
+            saved["improve"]["only"],
+            serde_json::Value::Array(expected_only)
+        );
+        let saved_build = gd_search::archive::build_from_spec_json(&saved).unwrap();
+        let mut selected_without_rolls = selected.build.clone();
+        selected_without_rolls.rolls.clear();
+        assert_eq!(saved_build.gear, selected_without_rolls.gear);
+        assert_eq!(saved_build.main_skill, selected_without_rolls.main_skill);
+        assert_eq!(
+            saved["rolls"],
+            serde_json::json!({
+                "Head": {"item_seed": 11, "valid": true}
+            })
+        );
+        let archived: gd_search::archive::ImprovementFile =
+            serde_json::from_str(&std::fs::read_to_string(&archive).unwrap()).unwrap();
+        assert_eq!(archived.improvements.len(), 1);
+        let archived_build =
+            gd_search::archive::build_from_spec_json(&archived.improvements[0].build).unwrap();
+        assert_eq!(saved_build, archived_build);
+        assert_eq!(archived_build.gear, selected_without_rolls.gear);
+        assert_eq!(
+            archived.improvements[0].build["rolls"],
+            serde_json::json!({
+                "Head": {"item_seed": 11, "component_seed": 0, "augment_seed": 0,
+                         "seed_rerolls": 0, "affix_rerolls": 0}
+            })
+        );
+        assert_eq!(
+            archived.improvements[0].hash,
+            format!("{:016x}", selected.hash)
+        );
+        for (name, score) in &archived.improvements[0].scores {
+            let dimension = gd_search::archive::Dimension::parse(name).unwrap();
+            assert_eq!(*score, selected.point.values[dimension as usize]);
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn improve_components_only_changes_only_the_component_layer() {
+        assert_addon_seam("components", |build| {
+            build.gear.component.get(&gd_model::items::Slot::Head)
+                == Some(&"records/items/components/tiny_power.dbr".to_string())
+        });
+    }
+
+    #[test]
+    fn improve_augments_only_changes_only_the_augment_layer() {
+        assert_addon_seam("augments", |build| {
+            build.gear.augment.get(&gd_model::items::Slot::Head)
+                == Some(&"records/items/augments/tiny_power.dbr".to_string())
+        });
+    }
+
+    #[test]
+    fn improve_components_and_augments_changes_an_allowed_addon_layer() {
+        assert_addon_seam("components,augments", |build| {
+            build
+                .gear
+                .component
+                .contains_key(&gd_model::items::Slot::Head)
+                || build
+                    .gear
+                    .augment
+                    .contains_key(&gd_model::items::Slot::Head)
+        });
+    }
+
+    #[test]
     fn improve_clears_rolls_only_for_changed_records() {
         let slot = gd_model::items::Slot::Head;
         let other = gd_model::items::Slot::Chest;
@@ -10663,11 +11356,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let save = dir.join("saved.json");
         let archive = dir.join("front.json");
+        let mut input = tiny_rolled_spec();
+        input["source"] = serde_json::json!({"save": "owner.gdc"});
+        input["policy"] = serde_json::json!({"skills": {"frozen_to_baseline": true}});
         let run = run_improve(
-            tiny_rolled_spec(),
+            input,
             tiny_loaded_model(false),
             2,
             1,
+            None,
             Some(&save),
             Some(&archive),
         )
@@ -10692,6 +11389,14 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
         let archived: gd_search::archive::ImprovementFile =
             serde_json::from_str(&std::fs::read_to_string(&archive).unwrap()).unwrap();
+        assert_eq!(
+            archived.source,
+            Some(serde_json::json!({"save": "owner.gdc"}))
+        );
+        assert_eq!(
+            archived.policy,
+            Some(serde_json::json!({"skills": {"frozen_to_baseline": true}}))
+        );
         let saved_build = gd_search::archive::build_from_spec_json(&saved).unwrap();
         assert_eq!(
             archived.baseline.hash,
@@ -10718,21 +11423,21 @@ mod tests {
             "classes": [1, 2], "mastery": [0, 0], "attributes": [0, 0, 0],
             "skills": {}, "devotions": [], "gear": {}
         });
-        let error = run_improve(missing, tiny_loaded_model(false), 1, 1, None, None)
+        let error = run_improve(missing, tiny_loaded_model(false), 1, 1, None, None, None)
             .unwrap_err()
             .to_string();
         assert!(error.contains("main_skill"), "{error}");
 
         let mut invalid = tiny_spec();
         invalid["main_skill"] = serde_json::json!("records/skills/test/missing.dbr");
-        let error = run_improve(invalid, tiny_loaded_model(false), 1, 1, None, None)
+        let error = run_improve(invalid, tiny_loaded_model(false), 1, 1, None, None, None)
             .unwrap_err()
             .to_string();
         assert!(error.contains("no skill matches"), "{error}");
 
         let mut bad_roll = tiny_spec();
         bad_roll["rolls"] = serde_json::json!({"Unknown": {"item_seed": 1}});
-        let error = run_improve(bad_roll, tiny_loaded_model(false), 1, 1, None, None)
+        let error = run_improve(bad_roll, tiny_loaded_model(false), 1, 1, None, None, None)
             .unwrap_err()
             .to_string();
         assert!(error.contains("unknown slot"), "{error}");
@@ -10740,14 +11445,14 @@ mod tests {
         let mut npc = tiny_spec();
         npc["gear"] =
             serde_json::json!({"Head": {"item": "records/creatures/npcs/npcgear/tiny_head.dbr"}});
-        let error = run_improve(npc, tiny_loaded_model(true), 1, 1, None, None)
+        let error = run_improve(npc, tiny_loaded_model(true), 1, 1, None, None, None)
             .unwrap_err()
             .to_string();
         assert!(error.contains("NonPlayerItem"), "{error}");
 
         let mut policy = tiny_spec();
         policy["policy"] = serde_json::json!({"masteries": {"fixed": [1]}});
-        let error = run_improve(policy, tiny_loaded_model(false), 1, 1, None, None)
+        let error = run_improve(policy, tiny_loaded_model(false), 1, 1, None, None, None)
             .unwrap_err()
             .to_string();
         assert!(error.contains("invalid top-level policy"), "{error}");

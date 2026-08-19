@@ -307,6 +307,8 @@ pub struct SearchConfig {
     /// exactly as pre-Wave-2. B1 defines the type and the compile path;
     /// enforcement lands in B2.
     pub policy: Option<gd_model::build_policy::CompiledBuildPolicy>,
+    /// C2 narrow phase selection. This is set only with `SearchMode::Subsystem`.
+    pub improve_subsystems: Option<Vec<gd_model::build_policy::Subsystem>>,
 }
 
 /// M21g: one gear-lock requirement (see [`LockSpec`]). The type is the
@@ -389,6 +391,7 @@ impl Default for SearchConfig {
             locked_items: Vec::new(),
             item_pool: None,
             policy: None,
+            improve_subsystems: None,
         }
     }
 }
@@ -465,6 +468,13 @@ pub struct SearchTelemetry {
     pub evaluation_requests: u64,
     pub baseline_evaluation_requests: u64,
     pub warm_start_identity: Option<bool>,
+    /// The improve dispatcher path. Ordinary searches leave this unset.
+    pub dispatch_path: Option<String>,
+    pub skills_phase_calls: u64,
+    pub devotions_phase_calls: u64,
+    pub attributes_phase_calls: u64,
+    pub gear_phase_calls: u64,
+    pub addon_phase_calls: u64,
 }
 
 /// Approximate per-point weight of a vocab-named stat in the cheap gear
@@ -895,6 +905,11 @@ impl<'a> SearchEngine<'a> {
 
     pub fn telemetry_snapshot(&self) -> SearchTelemetry {
         self.telemetry.lock().unwrap().clone()
+    }
+
+    /// Record the narrow improve path selected by the CLI dispatcher.
+    pub fn set_dispatch_path(&self, path: &str) {
+        self.telemetry.lock().unwrap().dispatch_path = Some(path.to_string());
     }
 
     /// Evaluate one complete build for a baseline-relative result.
@@ -2132,6 +2147,69 @@ impl<'a> SearchEngine<'a> {
             SearchMode::Coordinate => self.run_coordinate(items),
             SearchMode::Alns => self.run_alns(items),
             SearchMode::Optimize => self.run_optimize(items),
+            SearchMode::Subsystem => self.run_subsystem(items),
+        }
+    }
+
+    /// C2 narrow dispatcher. It calls only the selected existing coordinate
+    /// phase. The phase counters are incremented inside the phase methods.
+    fn run_subsystem(&mut self, _items: &ItemDb) -> SearchOutcome {
+        use gd_model::build_policy::Subsystem;
+
+        let start = Instant::now();
+        let deadline = start + self.cfg.timeout;
+        let mut evals = 0u64;
+        let mut build = self
+            .cfg
+            .initial_build
+            .clone()
+            .expect("subsystem mode requires SearchConfig::initial_build");
+        let selected = self
+            .cfg
+            .improve_subsystems
+            .as_deref()
+            .expect("subsystem mode requires selected phases")
+            .to_vec();
+        for subsystem in selected {
+            if Instant::now() >= deadline {
+                break;
+            }
+            match subsystem {
+                Subsystem::Skills => self.skills_exact(&mut build, &mut evals, deadline),
+                Subsystem::Devotions => self.devotions_beam(&mut build, &mut evals, deadline),
+                Subsystem::Attributes => self.attributes_exact(&mut build, &mut evals, deadline),
+                Subsystem::Components | Subsystem::Augments | Subsystem::Gear => {
+                    unreachable!("addon and gear selections do not use subsystem mode")
+                }
+            }
+        }
+        self.seed_policy(&mut build);
+        let out = self.eval(&build);
+        evals += 1;
+        let report = self.constraint_report(&out);
+        let valid = report.feasible && self.policy_is_valid(&build);
+        let build_result = out.result.clone();
+        let policy_report = self.policy_report(&build);
+        SearchOutcome {
+            builds: if valid {
+                vec![(self.objective(&out), build, build_result)]
+            } else {
+                Vec::new()
+            },
+            ensemble_scores: Vec::new(),
+            survival_scores: Vec::new(),
+            evals,
+            elapsed: start.elapsed(),
+            first_feasible: valid.then(|| start.elapsed()),
+            feasible_restarts: u32::from(valid),
+            cache_hits: self.ev.cache.stats().total_hits(),
+            cache_stats: self.ev.cache.stats(),
+            slot_runner_ups: Vec::new(),
+            alns_stats: None,
+            archive: Vec::new(),
+            optimize: None,
+            rejection: None,
+            policy_report,
         }
     }
 
@@ -2145,6 +2223,7 @@ impl<'a> SearchEngine<'a> {
     /// the rank). `spend_remaining` never runs: leftover skill points are
     /// the user's.
     fn run_optimize(&mut self, items: &ItemDb) -> SearchOutcome {
+        self.telemetry.lock().unwrap().addon_phase_calls += 1;
         let pools = self.build_pools(items);
         let start = Instant::now();
         let deadline = start + self.cfg.timeout;
@@ -2162,6 +2241,7 @@ impl<'a> SearchEngine<'a> {
             attributes: spec.attributes,
             skills: spec.skills.clone(),
             devotions: spec.devotions.clone(),
+            rolls: spec.rolls.clone(),
             main_skill: spec
                 .main_skill
                 .clone()
@@ -4579,6 +4659,7 @@ impl<'a> SearchEngine<'a> {
     /// set-aware evaluator entry point, so the matching conversion tier is
     /// included as well.
     fn gear_beam(&mut self, build: &mut Build, pools: &Pools, evals: &mut u64, deadline: Instant) {
+        self.telemetry.lock().unwrap().gear_phase_calls += 1;
         use rayon::prelude::*;
         let original = self.effective_policy().map(|_| build.clone());
         let phase_start = Instant::now();
@@ -5455,6 +5536,7 @@ impl<'a> SearchEngine<'a> {
     /// evaluator's exact rank (see `crate::allocator::SkillAllocator`).
     /// Replaces the retired skill simulated annealer.
     fn skills_exact(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        self.telemetry.lock().unwrap().skills_phase_calls += 1;
         if Instant::now() >= deadline {
             return;
         }
@@ -5517,6 +5599,7 @@ impl<'a> SearchEngine<'a> {
     /// `crate::allocator::AttributeAllocator`). Replaces the retired
     /// attribute annealer.
     fn attributes_exact(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        self.telemetry.lock().unwrap().attributes_phase_calls += 1;
         if Instant::now() >= deadline {
             return;
         }
@@ -5538,6 +5621,7 @@ impl<'a> SearchEngine<'a> {
     /// ([`gd_model::devotions::DevotionRules`]), so the reported layout is
     /// legal in isolation (no dependence on absent feeders).
     fn devotions_beam(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        self.telemetry.lock().unwrap().devotions_phase_calls += 1;
         self.seed_policy(build);
         if let Some(policy) = self.effective_policy()
             && (policy.devotions.frozen_layout.is_some()
