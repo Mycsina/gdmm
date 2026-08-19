@@ -180,6 +180,7 @@ impl Instance {
             locked_items: Vec::new(),
             item_pool: None,
             policy: None,
+            improve_subsystems: None,
         }
     }
 

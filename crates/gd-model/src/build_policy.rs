@@ -49,6 +49,7 @@
 //! Wave 2.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
@@ -88,6 +89,130 @@ pub struct UserPolicy {
     /// domain unrestricted.
     #[serde(default, alias = "budgets")]
     pub change_budgets: ChangeBudgets,
+}
+
+/// A subsystem that an existing-build improve run can change.
+///
+/// Masteries and rotation do not have a C2 selector. The preset freezes both
+/// domains to the baseline for every C2 run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Subsystem {
+    Skills,
+    Devotions,
+    Attributes,
+    Components,
+    Augments,
+    Gear,
+}
+
+impl Subsystem {
+    pub const ALL: [Self; 6] = [
+        Self::Skills,
+        Self::Devotions,
+        Self::Attributes,
+        Self::Components,
+        Self::Augments,
+        Self::Gear,
+    ];
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "skills" => Some(Self::Skills),
+            "devotions" => Some(Self::Devotions),
+            "attributes" => Some(Self::Attributes),
+            "components" => Some(Self::Components),
+            "augments" => Some(Self::Augments),
+            "gear" => Some(Self::Gear),
+            _ => None,
+        }
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Skills => "skills",
+            Self::Devotions => "devotions",
+            Self::Attributes => "attributes",
+            Self::Components => "components",
+            Self::Augments => "augments",
+            Self::Gear => "gear",
+        }
+    }
+}
+
+impl fmt::Display for Subsystem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Parse a non-empty comma-separated subsystem list.
+pub fn parse_subsystems(input: &str) -> Result<BTreeSet<Subsystem>, String> {
+    if input.trim().is_empty() {
+        return Err("--only must name at least one subsystem".to_string());
+    }
+    let mut selected = BTreeSet::new();
+    for raw in input.split(',') {
+        let name = raw.trim();
+        if name.is_empty() {
+            return Err("--only contains an empty subsystem name".to_string());
+        }
+        let subsystem = Subsystem::parse(name).ok_or_else(|| {
+            format!(
+                "unknown --only subsystem {name:?}; expected one of {}",
+                Subsystem::ALL
+                    .iter()
+                    .map(|subsystem| subsystem.name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        })?;
+        if !selected.insert(subsystem) {
+            return Err(format!("duplicate --only subsystem {name:?}"));
+        }
+    }
+    Ok(selected)
+}
+
+/// Build the fail-closed policy preset for a C2 selector.
+pub fn subsystem_preset(selected: &BTreeSet<Subsystem>, baseline: &Build) -> UserPolicy {
+    let mut policy = UserPolicy {
+        masteries: MasteryPolicy::Fixed(baseline.classes),
+        rotation: RotationPolicy::FrozenToBaseline,
+        ..UserPolicy::default()
+    };
+    if !selected.contains(&Subsystem::Skills) {
+        policy.skills.frozen_to_baseline = true;
+    }
+    if !selected.contains(&Subsystem::Devotions) {
+        policy.devotions.frozen_to_baseline = true;
+    }
+    if !selected.contains(&Subsystem::Attributes) {
+        policy.attributes = AttributePolicy::FrozenToBaseline;
+    }
+    if !selected.contains(&Subsystem::Gear) {
+        for slot in crate::items::SLOTS {
+            policy.gear.slots.insert(
+                slot.name().to_string(),
+                SlotGearPolicy {
+                    base: SlotBaseState::BaseAndAffixesFrozen,
+                    required: None,
+                },
+            );
+        }
+    }
+    if !selected.contains(&Subsystem::Components) {
+        policy.components.frozen = crate::items::SLOTS
+            .iter()
+            .map(|slot| slot.name().to_string())
+            .collect();
+    }
+    if !selected.contains(&Subsystem::Augments) {
+        policy.augments.frozen = crate::items::SLOTS
+            .iter()
+            .map(|slot| slot.name().to_string())
+            .collect();
+    }
+    policy
 }
 
 /// Baseline-relative limits for the eight change domains.
@@ -181,6 +306,8 @@ pub enum SlotBaseState {
     /// Base item pinned to the baseline; the slot's component and augment
     /// stay free.
     BaseFrozen,
+    /// Base item and affixes pinned to the baseline. Addons stay free.
+    BaseAndAffixesFrozen,
 }
 
 /// The user gear domain: per-slot base states plus the absorbed legacy
@@ -301,6 +428,9 @@ pub struct CompiledDevotionPolicy {
 pub struct CompiledGearPolicy {
     /// slot -> base state. Absent slot = free.
     pub base: BTreeMap<Slot, CompiledSlotBase>,
+    /// Whole-slot freezes also anchor the rolled affix records.
+    pub prefix: BTreeMap<Slot, Option<String>>,
+    pub suffix: BTreeMap<Slot, Option<String>>,
     pub legacy_locks: Vec<LockSpec>,
     /// Whole-slot relic freeze: `Some(None)` freezes the bonus to empty.
     pub relic_bonus: Option<Option<String>>,
@@ -572,6 +702,9 @@ impl CompiledBuildPolicy {
                 return false;
             }
         }
+        if self.frozen_affixes_are_invalid(build, check_legacy_locks) {
+            return false;
+        }
         if let Some(expected) = &self.gear.relic_bonus
             && build.gear.relic_bonus.as_ref() != expected.as_ref()
         {
@@ -636,6 +769,16 @@ impl CompiledBuildPolicy {
         } else {
             self.change_budgets_are_valid_partial(build, trees, constellations)
         }
+    }
+
+    fn frozen_affixes_are_invalid(&self, build: &Build, complete: bool) -> bool {
+        self.gear.prefix.iter().any(|(slot, expected)| {
+            (complete || build.gear.prefix.contains_key(slot))
+                && build.gear.prefix.get(slot).map(String::as_str) != expected.as_deref()
+        }) || self.gear.suffix.iter().any(|(slot, expected)| {
+            (complete || build.gear.suffix.contains_key(slot))
+                && build.gear.suffix.get(slot).map(String::as_str) != expected.as_deref()
+        })
     }
 
     /// Return the baseline-relative change counts for one candidate.
@@ -912,6 +1055,16 @@ impl CompiledBuildPolicy {
             };
             if !ok {
                 add("gear", format!("slot {slot:?} does not satisfy {state:?}"));
+            }
+        }
+        for (slot, expected) in &self.gear.prefix {
+            if build.gear.prefix.get(slot).map(String::as_str) != expected.as_deref() {
+                add("gear", format!("prefix in slot {slot:?} is not frozen"));
+            }
+        }
+        for (slot, expected) in &self.gear.suffix {
+            if build.gear.suffix.get(slot).map(String::as_str) != expected.as_deref() {
+                add("gear", format!("suffix in slot {slot:?} is not frozen"));
             }
         }
         if let Some(expected) = &self.gear.relic_bonus
@@ -1620,17 +1773,28 @@ fn compile_gear(
     let mut base: BTreeMap<Slot, CompiledSlotBase> = BTreeMap::new();
     let mut frozen_components: BTreeSet<Slot> = BTreeSet::new();
     let mut frozen_augments: BTreeSet<Slot> = BTreeSet::new();
+    let mut frozen_prefix: BTreeMap<Slot, Option<String>> = BTreeMap::new();
+    let mut frozen_suffix: BTreeMap<Slot, Option<String>> = BTreeMap::new();
     let mut frozen_relic_bonus: Option<Option<String>> = None;
     for (name, slot_policy) in &user.gear.slots {
         let slot = parse_slot(name)?;
         let mut frozen_anchor: Option<Option<String>> = None;
         match slot_policy.base {
             SlotBaseState::Free => {}
-            SlotBaseState::Frozen | SlotBaseState::BaseFrozen => {
+            SlotBaseState::Frozen
+            | SlotBaseState::BaseFrozen
+            | SlotBaseState::BaseAndAffixesFrozen => {
                 let baseline = ctx
                     .baseline
                     .ok_or(PolicyError::FrozenToBaselineWithoutBaseline { domain: "gear" })?;
                 frozen_anchor = Some(baseline.gear.items.get(&slot).cloned());
+                if slot_policy.base == SlotBaseState::BaseAndAffixesFrozen {
+                    frozen_prefix.insert(slot, baseline.gear.prefix.get(&slot).cloned());
+                    frozen_suffix.insert(slot, baseline.gear.suffix.get(&slot).cloned());
+                    if slot == Slot::Relic {
+                        frozen_relic_bonus = Some(baseline.gear.relic_bonus.clone());
+                    }
+                }
                 if slot_policy.base == SlotBaseState::Frozen {
                     frozen_components.insert(slot);
                     frozen_augments.insert(slot);
@@ -1678,6 +1842,8 @@ fn compile_gear(
     Ok((
         CompiledGearPolicy {
             base,
+            prefix: frozen_prefix,
+            suffix: frozen_suffix,
             legacy_locks: user.gear.legacy_locks.clone(),
             relic_bonus: frozen_relic_bonus,
         },
@@ -2002,6 +2168,103 @@ mod tests {
 
     fn compile_err(user: &UserPolicy, ctx: &PolicyCompile<'_>) -> PolicyError {
         compile(user, ctx).expect_err("policy must be rejected")
+    }
+
+    #[test]
+    fn subsystem_parser_rejects_empty_duplicate_and_unknown_names() {
+        assert_eq!(parse_subsystems("components, augments").unwrap().len(), 2);
+        assert!(parse_subsystems("").unwrap_err().contains("at least one"));
+        assert!(
+            parse_subsystems("gear,gear")
+                .unwrap_err()
+                .contains("duplicate")
+        );
+        assert!(parse_subsystems("loot").unwrap_err().contains("unknown"));
+    }
+
+    #[test]
+    fn subsystem_preset_freezes_every_unselected_domain() {
+        let baseline = baseline_build();
+        for selected_domain in Subsystem::ALL {
+            let selected = [selected_domain].into_iter().collect();
+            let preset = subsystem_preset(&selected, &baseline);
+            assert_eq!(preset.masteries, MasteryPolicy::Fixed(baseline.classes));
+            assert_eq!(preset.rotation, RotationPolicy::FrozenToBaseline);
+            assert_eq!(
+                preset.skills.frozen_to_baseline,
+                selected_domain != Subsystem::Skills
+            );
+            assert_eq!(
+                preset.devotions.frozen_to_baseline,
+                selected_domain != Subsystem::Devotions
+            );
+            assert_eq!(
+                preset.attributes == AttributePolicy::FrozenToBaseline,
+                selected_domain != Subsystem::Attributes
+            );
+            assert_eq!(
+                preset.gear.slots.len() == crate::items::SLOTS.len(),
+                selected_domain != Subsystem::Gear
+            );
+            assert_eq!(
+                preset.components.frozen.len() == crate::items::SLOTS.len(),
+                selected_domain != Subsystem::Components
+            );
+            assert_eq!(
+                preset.augments.frozen.len() == crate::items::SLOTS.len(),
+                selected_domain != Subsystem::Augments
+            );
+        }
+    }
+
+    #[test]
+    fn whole_slot_freeze_keeps_legacy_affix_semantics() {
+        let (trees, items, devotions) = fixture_context();
+        let mut baseline = baseline_build();
+        baseline
+            .gear
+            .prefix
+            .insert(Slot::Head, "prefix/old".to_string());
+        baseline
+            .gear
+            .suffix
+            .insert(Slot::Head, "suffix/old".to_string());
+        let mut user = UserPolicy::default();
+        user.gear.slots.insert(
+            "Head".to_string(),
+            SlotGearPolicy {
+                base: SlotBaseState::Frozen,
+                required: None,
+            },
+        );
+        let legacy_policy = compile_ok(
+            &user,
+            &base_ctx(&trees, &items, &devotions, Some(&baseline)),
+        );
+        assert!(legacy_policy.gear.prefix.is_empty());
+        let mut changed = baseline.clone();
+        changed
+            .gear
+            .prefix
+            .insert(Slot::Head, "prefix/new".to_string());
+        assert!(legacy_policy.is_valid(&changed, &items, &trees, &devotions.constellations));
+        changed
+            .gear
+            .prefix
+            .insert(Slot::Head, "prefix/old".to_string());
+        changed
+            .gear
+            .suffix
+            .insert(Slot::Head, "suffix/new".to_string());
+        assert!(legacy_policy.is_valid(&changed, &items, &trees, &devotions.constellations));
+
+        user.gear.slots.get_mut("Head").unwrap().base = SlotBaseState::BaseAndAffixesFrozen;
+        let affix_policy = compile_ok(
+            &user,
+            &base_ctx(&trees, &items, &devotions, Some(&baseline)),
+        );
+        assert_eq!(affix_policy.gear.prefix.len(), 1);
+        assert!(!affix_policy.is_valid(&changed, &items, &trees, &devotions.constellations));
     }
 
     #[test]

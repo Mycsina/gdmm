@@ -24,6 +24,8 @@ pub enum SearchMode {
     Coordinate,
     Alns,
     Optimize,
+    /// C2: run only the selected existing coordinate phase.
+    Subsystem,
 }
 
 impl SearchMode {
@@ -32,6 +34,7 @@ impl SearchMode {
             "coordinate" => Some(Self::Coordinate),
             "alns" => Some(Self::Alns),
             "optimize" => Some(Self::Optimize),
+            "subsystem" => Some(Self::Subsystem),
             _ => None,
         }
     }
@@ -41,6 +44,7 @@ impl SearchMode {
             Self::Coordinate => "coordinate",
             Self::Alns => "alns",
             Self::Optimize => "optimize",
+            Self::Subsystem => "subsystem",
         }
     }
 }

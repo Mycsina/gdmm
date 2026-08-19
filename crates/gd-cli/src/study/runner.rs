@@ -636,6 +636,7 @@ fn build_search_config(
             .collect(),
         item_pool: None,
         policy: None,
+        improve_subsystems: None,
     })
 }
 

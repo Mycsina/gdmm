@@ -30,6 +30,30 @@ removes imported seeds only when a slot base, prefix, or suffix changes. Such
 slots use nominal values and print a mixed-roll warning. C2 presets and C3
 delta reports remain outside this change.
 
+## 2026-08-19 — M23 C2: subsystem presets
+
+`gdmm improve <spec> --only <list>` now composes a typed BuildPolicy preset.
+The parser accepts skills, devotions, attributes, components, augments, and
+gear. It rejects empty, duplicate, and unknown names.
+
+The preset freezes every unselected domain. It always freezes masteries and
+rotation. The C2 gear freeze pins base items and affixes without pinning the
+selected component or augment layer. Existing `Frozen` semantics still pin
+the base, component, augment, and relic bonus, but not prefix or suffix.
+Relic completion bonuses freeze when gear is unselected.
+
+The internal dispatcher calls only the selected narrow phase for skills,
+devotions, or attributes. Components and augments use the addon scan. Gear
+and mixed selections use ALNS. Phase counters come from search execution.
+Only attribute enumeration keeps its exactness claim.
+
+Addon-scan results enter the C1 improvement front. The path preserves
+unchanged imported roll seeds. Save and archive output preserve source,
+target, policy, rolls, and the selected preset. Saved selected specs also have
+the diagnostic object `improve.only`.
+
+Detailed evidence: `evidence/m23/c2-subsystem-presets.md`.
+
 ## 2026-08-18 — M23 B2: BuildPolicy enforcement
 
 B2 now enforces `CompiledBuildPolicy` across optimizer initialization,

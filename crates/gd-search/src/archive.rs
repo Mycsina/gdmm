@@ -1001,12 +1001,28 @@ pub struct ImprovementFile {
     pub epsilons: std::collections::BTreeMap<String, f32>,
     pub target: TargetJson,
     pub generated: String,
+    /// C2 selector. `None` means that the ordinary C1 improve search ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<Vec<String>>,
+    /// Source metadata copied from the input spec.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<serde_json::Value>,
+    /// User policy copied from the input spec.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<serde_json::Value>,
     pub baseline: ArchiveBuildJson,
     pub improvements: Vec<ArchiveBuildJson>,
 }
 
 impl ImprovementFile {
-    pub fn from_front(front: &ImprovementFront, target: &TargetProfile, generated: String) -> Self {
+    pub fn from_front(
+        front: &ImprovementFront,
+        target: &TargetProfile,
+        generated: String,
+        preset: Option<Vec<String>>,
+        source: Option<serde_json::Value>,
+        policy: Option<serde_json::Value>,
+    ) -> Self {
         let mut epsilons = std::collections::BTreeMap::new();
         for dim in DIMENSIONS {
             epsilons.insert(dim.name().to_string(), front.config().epsilon(dim));
@@ -1041,6 +1057,9 @@ impl ImprovementFile {
             epsilons,
             target: (*target).into(),
             generated,
+            preset,
+            source,
+            policy,
             baseline: json(&front.baseline),
             improvements,
         }

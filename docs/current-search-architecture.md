@@ -182,15 +182,34 @@ final reporting use the same fail-closed policy validation. B3 is complete at
 `5fc54f2` and merged at `23bb60b`. The Wave 2 implementation and branch gate
 are complete at `23bb60b`.
 
-C1 is implemented in this worktree. C2 presets and C3 delta reports remain
-outside this task.
+C1 and C2 are implemented in this worktree. C3 delta reports remain outside
+this task.
 
-The final branch gate recorded 733 fast tests passed and 63 skipped, 792 full
-tests passed with 14 slow and 4 skipped, and 0 workspace doc-test failures.
-Clippy reported the same eight known warning locations. The strict audit
-remains red by contract: 30,062 unclassified record-field pairs across 335
-fields, plus one unsupported debt field on 102 records. The audit did not
-hide or mass relabel this debt.
+### M23 C2 subsystem presets
+
+`gdmm improve <spec> --only <list>` uses one compiled BuildPolicy. The preset
+freezes every domain that the selector does not name. Masteries and rotation
+always freeze because C2 has no selector for them.
+
+The gear preset has two states. Existing `Frozen` fixes the base item,
+component, augment, and relic completion bonus. It keeps prefix and suffix
+free. The C2 base-and-affixes state also fixes prefix and suffix. This keeps
+existing B2 and B3 behavior unchanged.
+
+The internal dispatcher calls only the selected existing phase for a
+skills-only, devotions-only, or attributes-only preset. Components and augments
+use the existing addon scan. Gear and mixed selections use ALNS. Phase counters
+come from search execution. Only attribute enumeration has a global exactness
+claim. The other paths keep their current bounded solver guarantees.
+
+Addon results enter the C1 improvement front. Imported roll seeds remain on
+unchanged records. Changed records use nominal values after normalization.
+Save output keeps source fields and adds `improve.only` for a selected preset.
+Archive output keeps source, target, policy, roll metadata, and the selector.
+
+The C2 correction pass used focused tests. It did not claim a full live CLI
+suite while the strict audit gate remained red. See the C2 evidence file for
+the exact commands and results.
 
 ### M23 C1 improve workflow
 
