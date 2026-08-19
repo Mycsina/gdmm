@@ -75,6 +75,9 @@ enum Command {
         /// (0..1, default 0).
         #[arg(long)]
         movement_uptime_loss: Option<f32>,
+        /// M23: named execution profile for the one rotation scheduler.
+        #[arg(long)]
+        execution_profile: Option<String>,
         /// M17: evaluate the M17 scenario survival model and print the
         /// per-scenario outcome table. A comma-separated scenario list (one
         /// of trash-aoe, fast-small-hits, large-burst, spell-burst,
@@ -102,6 +105,9 @@ enum Command {
         /// Write the improvement front as a JSON archive.
         #[arg(long)]
         archive: Option<PathBuf>,
+        /// M23: named execution profile for improvement scoring.
+        #[arg(long)]
+        execution_profile: Option<String>,
     },
     /// Re-score an existing build result (spec or search output) under
     /// another stat roll mode without re-running the search.
@@ -304,6 +310,9 @@ enum Command {
         /// (0..1, default 0).
         #[arg(long)]
         movement_uptime_loss: Option<f32>,
+        /// M23: named execution profile for the one rotation scheduler.
+        #[arg(long)]
+        execution_profile: Option<String>,
     },
     /// Predict per-hit damage and DPS for a skill at each level (no gear).
     Tooltip {
@@ -546,6 +555,25 @@ enum Command {
         /// (0..1, default 0).
         #[arg(long)]
         movement_uptime_loss: Option<f32>,
+        /// M23: named execution profile for search evaluation.
+        #[arg(long)]
+        execution_profile: Option<String>,
+        /// M23: execution profiles to aggregate, comma-separated.
+        #[arg(long)]
+        execution_profiles: Option<String>,
+        /// M23: execution aggregation: weighted, geometric, worst, cvar20,
+        /// or primary.
+        #[arg(long)]
+        execution_aggregation: Option<String>,
+        /// M23: primary target name for the execution matrix.
+        #[arg(long)]
+        execution_primary_target: Option<String>,
+        /// M23: primary execution profile name for the execution matrix.
+        #[arg(long)]
+        execution_primary: Option<String>,
+        /// M23: minimum ratio for every non-primary execution-matrix cell.
+        #[arg(long)]
+        execution_floor: Option<f32>,
         /// M13: top-level search architecture. "coordinate" (default) is the
         /// pre-M13 phase pipeline; "alns" runs the destroy/repair loop with
         /// adaptive operator selection.
@@ -900,11 +928,28 @@ fn rotation_config(
     seconds: Option<f64>,
     mapm: Option<f32>,
     movement: Option<f32>,
+    execution_profile: Option<&str>,
 ) -> Result<Option<gd_rotation::RotationConfig>> {
     if !enabled {
         return Ok(None);
     }
     let mut cfg = gd_rotation::RotationConfig::default();
+    let spec_profile = spec
+        .and_then(|value| value.get("execution_profile"))
+        .or_else(|| {
+            spec.and_then(|value| value.get("rotation"))
+                .and_then(|value| value.get("execution_profile"))
+        })
+        .and_then(serde_json::Value::as_str);
+    if let Some(name) = execution_profile.or(spec_profile) {
+        let profile = gd_model::execution::ExecutionProfile::preset(name).ok_or_else(|| {
+            anyhow::anyhow!(
+                "unknown execution profile {name:?}; choose one of {}",
+                gd_model::execution::ExecutionProfile::PRESETS.join(", ")
+            )
+        })?;
+        cfg = gd_rotation::RotationConfig::for_profile(profile);
+    }
     if let Some(spec) = spec {
         let Some(block) = spec.get("rotation") else {
             return finish_rotation_config(cfg, seconds, mapm, movement);
@@ -948,10 +993,90 @@ fn finish_rotation_config(
     if let Some(u) = movement {
         cfg.movement_uptime_loss = u;
     }
-    if let Some(problem) = cfg.validate() {
+    if let Some(problem) = cfg.effective_execution_profile().validate().err() {
         bail!("invalid rotation configuration: {problem}");
     }
     Ok(Some(cfg))
+}
+
+/// Render the same build and target under every named execution profile.
+/// Each row comes from the shared rotation scheduler.  The caller can print
+/// the returned text and JSON, while tests can inspect both without capturing
+/// process stdout.
+struct ExecutionMatrixRender {
+    text: String,
+    json: serde_json::Value,
+}
+
+fn render_execution_matrix(
+    ev: &gd_evaluator::build::Evaluator<'_>,
+    build: &gd_model::build_spec::Build,
+    main_skill: Option<&str>,
+    target: &gd_model::damage::TargetProfile,
+    cfg: &gd_model::charsheet::CharConfig,
+    base_rotation: &gd_rotation::RotationConfig,
+) -> ExecutionMatrixRender {
+    let profiles: Vec<(String, gd_model::execution::ExecutionProfile)> =
+        gd_model::execution::ExecutionProfile::PRESETS
+            .iter()
+            .filter_map(|name| {
+                gd_model::execution::ExecutionProfile::preset(name)
+                    .map(|profile| ((*name).to_string(), profile))
+            })
+            .collect();
+    let values = gd_rotation::evaluate_rotation_execution_matrix(
+        ev,
+        build,
+        main_skill,
+        &[*target],
+        &profiles
+            .iter()
+            .map(|(_, profile)| profile.clone())
+            .collect::<Vec<_>>(),
+        cfg,
+        base_rotation,
+    );
+    let rows: Vec<serde_json::Value> = profiles
+        .iter()
+        .zip(values.iter())
+        .map(|((name, profile), result)| {
+            serde_json::json!({
+                "execution_profile": name,
+                "duration_seconds": profile.duration_seconds,
+                "cooldown_utilization": profile.cooldown_utilization,
+                "dps": result.dps_total(),
+                "energy_cost_per_sec": result.energy_cost_per_sec,
+            })
+        })
+        .collect();
+    let mut text = String::from("== execution matrix (target-major, execution-minor) ==\n");
+    text.push_str("  target  profile                 duration  utilization       DPS  energy/s\n");
+    for row in &rows {
+        text.push_str(&format!(
+            "  primary {:<22} {:>8.1}s {:>11.0}% {:>10.0} {:>9.2}\n",
+            row["execution_profile"].as_str().unwrap_or("?"),
+            row["duration_seconds"].as_f64().unwrap_or(0.0),
+            row["cooldown_utilization"].as_f64().unwrap_or(0.0) * 100.0,
+            row["dps"].as_f64().unwrap_or(0.0),
+            row["energy_cost_per_sec"].as_f64().unwrap_or(0.0),
+        ));
+    }
+    let json = serde_json::json!({"target": "primary", "cells": rows});
+    ExecutionMatrixRender { text, json }
+}
+
+/// Print the rendered execution matrix for the CLI.
+fn print_execution_matrix(
+    ev: &gd_evaluator::build::Evaluator<'_>,
+    build: &gd_model::build_spec::Build,
+    main_skill: Option<&str>,
+    target: &gd_model::damage::TargetProfile,
+    cfg: &gd_model::charsheet::CharConfig,
+    base_rotation: &gd_rotation::RotationConfig,
+) {
+    let rendered = render_execution_matrix(ev, build, main_skill, target, cfg, base_rotation);
+    print!("{}", rendered.text);
+    println!("execution matrix json: {}", rendered.json);
 }
 
 fn default_game_dir() -> Option<PathBuf> {
@@ -1995,16 +2120,18 @@ fn main() -> Result<()> {
             rotation_seconds,
             max_actions_per_minute,
             movement_uptime_loss,
+            execution_profile,
             scenarios,
         } => {
             let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&spec)?)
                 .with_context(|| format!("bad build spec {}", spec.display()))?;
             let rot = rotation_config(
-                rotation,
+                rotation || execution_profile.is_some(),
                 Some(&raw),
                 rotation_seconds,
                 max_actions_per_minute,
                 movement_uptime_loss,
+                execution_profile.as_deref(),
             )?;
             evaluate_spec_file(
                 &game_dir,
@@ -2021,6 +2148,7 @@ fn main() -> Result<()> {
             only,
             save,
             archive,
+            execution_profile,
         } => improve(
             &game_dir,
             &spec,
@@ -2029,6 +2157,7 @@ fn main() -> Result<()> {
             only.as_deref(),
             save.as_deref(),
             archive.as_deref(),
+            execution_profile.as_deref(),
         )?,
         Command::Archetypes { fixtures } => {
             let dir = match fixtures {
@@ -2064,15 +2193,17 @@ fn main() -> Result<()> {
             rotation_seconds,
             max_actions_per_minute,
             movement_uptime_loss,
+            execution_profile,
         } => {
             let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&spec)?)
                 .with_context(|| format!("bad build spec {}", spec.display()))?;
             let rot = rotation_config(
-                rotation,
+                rotation || execution_profile.is_some(),
                 Some(&raw),
                 rotation_seconds,
                 max_actions_per_minute,
                 movement_uptime_loss,
+                execution_profile.as_deref(),
             )?;
             explain(&game_dir, &spec, rot.as_ref())?;
         }
@@ -2181,6 +2312,12 @@ fn main() -> Result<()> {
             rotation_seconds,
             max_actions_per_minute,
             movement_uptime_loss,
+            execution_profile,
+            execution_profiles,
+            execution_aggregation,
+            execution_primary_target,
+            execution_primary,
+            execution_floor,
             search_mode,
             archive,
             preset,
@@ -2222,6 +2359,18 @@ fn main() -> Result<()> {
                 er.copy_from_slice(&vals);
             }
             let initial_build = init_build.as_deref().map(load_init_build).transpose()?;
+            let (execution_profiles, execution_aggregation) = parse_execution_options(
+                execution_profiles.as_deref(),
+                execution_profile.as_deref(),
+                execution_aggregation.as_deref(),
+            )?;
+            let execution_requested = rotation
+                || execution_profile.is_some()
+                || !execution_profiles.is_empty()
+                || execution_aggregation.is_some()
+                || execution_primary_target.is_some()
+                || execution_primary.is_some()
+                || execution_floor.is_some();
             search(
                 &game_dir,
                 &class1,
@@ -2274,12 +2423,18 @@ fn main() -> Result<()> {
                 &profile_weight,
                 &min_survival,
                 rotation_config(
-                    rotation,
+                    execution_requested,
                     None,
                     rotation_seconds,
                     max_actions_per_minute,
                     movement_uptime_loss,
+                    execution_profile.as_deref(),
                 )?,
+                execution_profiles,
+                execution_aggregation,
+                execution_primary_target,
+                execution_primary,
+                execution_floor,
                 &search_mode,
                 archive.as_deref(),
                 preset.as_deref(),
@@ -2656,6 +2811,74 @@ pub(crate) fn make_target(
         freeze_eligible,
         ..Default::default()
     })
+}
+
+/// Parse the optional target-independent execution matrix selection used by
+/// the search objective. A singular `--execution-profile` is accepted as a
+/// one-cell selection; an aggregation without a list evaluates all presets.
+fn parse_execution_options(
+    names: Option<&str>,
+    singular: Option<&str>,
+    aggregation: Option<&str>,
+) -> Result<(
+    Vec<gd_evaluator::ensemble::ExecutionSpec>,
+    Option<gd_evaluator::ensemble::Aggregation>,
+)> {
+    use gd_evaluator::ensemble::{Aggregation, ExecutionSpec};
+    use gd_model::execution::ExecutionProfile;
+
+    let aggregation = aggregation
+        .map(|value| {
+            Aggregation::parse(value).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "unknown --execution-aggregation {value:?}; expected weighted, geometric, worst, cvar20, or primary"
+                )
+            })
+        })
+        .transpose()?;
+    let aggregation = if aggregation.is_none() && (names.is_some() || singular.is_some()) {
+        Some(Aggregation::WeightedAverage)
+    } else {
+        aggregation
+    };
+    let selected_names: Vec<String> = match names {
+        Some(value) => value
+            .split(',')
+            .map(str::trim)
+            .map(str::to_string)
+            .collect(),
+        None => match singular {
+            Some(value) => vec![value.to_string()],
+            None if aggregation.is_some() => ExecutionProfile::PRESETS
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect(),
+            None => Vec::new(),
+        },
+    };
+    if selected_names.iter().any(String::is_empty) {
+        bail!("--execution-profiles must contain non-empty preset names");
+    }
+    let mut profiles = Vec::with_capacity(selected_names.len());
+    for name in selected_names {
+        if profiles
+            .iter()
+            .any(|profile: &ExecutionSpec| profile.name == name)
+        {
+            bail!("duplicate execution profile {name:?}");
+        }
+        let profile = ExecutionSpec::preset(&name).ok_or_else(|| {
+            anyhow::anyhow!(
+                "unknown execution profile {name:?}; expected {}",
+                ExecutionProfile::PRESETS.join(", ")
+            )
+        })?;
+        profiles.push(profile);
+    }
+    if aggregation.is_some() && profiles.is_empty() {
+        bail!("--execution-aggregation requires at least one execution profile");
+    }
+    Ok((profiles, aggregation))
 }
 
 /// Build the M15 ensemble config from the CLI ensemble flags. Validates the
@@ -3371,6 +3594,11 @@ fn optimize(
         attribute_budget: None,
         devotion_budget: None,
         rotation: None,
+        execution_profiles: Vec::new(),
+        execution_aggregation: None,
+        execution_primary_target: None,
+        execution_primary: None,
+        execution_floor: None,
         search_mode: gd_search::alns::SearchMode::Optimize,
         archive: None,
         diverse: None,
@@ -3418,6 +3646,8 @@ fn optimize(
     let out = gd_search::search::EvalOutcome {
         result: result.clone(),
         ensemble: None,
+        execution_aggregate: None,
+        execution_floor_deficit: None,
         survival: None,
         farm: None,
         hash: None,
@@ -3539,11 +3769,23 @@ fn improve(
     only: Option<&str>,
     save: Option<&std::path::Path>,
     archive_path: Option<&std::path::Path>,
+    execution_profile: Option<&str>,
 ) -> Result<()> {
     let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
         .with_context(|| format!("bad build spec {}", spec_path.display()))?;
     let model = load_model(game_dir)?;
-    let run = run_improve(raw, model, seconds, top, only, save, archive_path)?;
+    let run = run_improve_with_profile(
+        raw,
+        model,
+        ImproveOptions {
+            seconds,
+            top,
+            only,
+            save,
+            archive_path,
+            execution_profile,
+        },
+    )?;
     print_improve_run(&run, top);
     Ok(())
 }
@@ -3555,6 +3797,15 @@ struct ImproveRun {
     mixed_roll_warnings: usize,
     telemetry: gd_search::search::SearchTelemetry,
     deltas: std::collections::HashMap<u64, gd_search::delta::ActionableDelta>,
+}
+
+struct ImproveOptions<'a> {
+    seconds: u64,
+    top: usize,
+    only: Option<&'a str>,
+    save: Option<&'a std::path::Path>,
+    archive_path: Option<&'a std::path::Path>,
+    execution_profile: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3668,6 +3919,7 @@ fn compose_subsystem_policy(
 
 /// Execute the post-load improve command logic. Keeping this seam separate
 /// from model loading lets the CLI acceptance tests use a strict tiny model.
+#[cfg(test)]
 fn run_improve(
     raw: serde_json::Value,
     model: LoadedModel,
@@ -3677,10 +3929,37 @@ fn run_improve(
     save: Option<&std::path::Path>,
     archive_path: Option<&std::path::Path>,
 ) -> Result<ImproveRun> {
+    run_improve_with_profile(
+        raw,
+        model,
+        ImproveOptions {
+            seconds,
+            top,
+            only,
+            save,
+            archive_path,
+            execution_profile: None,
+        },
+    )
+}
+
+fn run_improve_with_profile(
+    raw: serde_json::Value,
+    model: LoadedModel,
+    options: ImproveOptions<'_>,
+) -> Result<ImproveRun> {
     use gd_model::build_policy::{PolicyCompile, UserPolicy, compile, parse_subsystems};
     use gd_search::archive::{ArchiveConfig, ArchiveEntry, ImprovementFile, ImprovementFront};
     use gd_search::search::{Objective, SearchConfig, SearchEngine};
 
+    let ImproveOptions {
+        seconds,
+        top,
+        only,
+        save,
+        archive_path,
+        execution_profile,
+    } = options;
     if seconds == 0 {
         bail!("improve budget must be at least one second");
     }
@@ -3772,6 +4051,13 @@ fn run_improve(
     evaluator.roll_mode = roll_mode;
     attach_imported_rolls(&mut evaluator, &build, &items, &vocab)?;
     let archive_config = ArchiveConfig::default();
+    let rotation = execution_profile
+        .map(|name| {
+            gd_model::execution::ExecutionProfile::preset(name)
+                .ok_or_else(|| anyhow::anyhow!("unknown execution profile {name:?}"))
+                .map(gd_rotation::RotationConfig::for_profile)
+        })
+        .transpose()?;
     let cfg = SearchConfig {
         classes: build.classes,
         main_skill: Some(main_skill.clone()),
@@ -3794,7 +4080,12 @@ fn run_improve(
         skill_budget: None,
         attribute_budget: None,
         devotion_budget: None,
-        rotation: None,
+        rotation,
+        execution_profiles: Vec::new(),
+        execution_aggregation: None,
+        execution_primary_target: None,
+        execution_primary: None,
+        execution_floor: None,
         search_mode: dispatch.search_mode(),
         archive: Some(archive_config.clone()),
         diverse: None,
@@ -3824,6 +4115,15 @@ fn run_improve(
     };
     let mut front = ImprovementFront::new(archive_config, baseline_entry);
     let outcome = engine.run(&items);
+    // C3 practical DPS is a post-search diagnostic. It must be available
+    // even when the search used static or another execution profile.
+    let practical_rotation = gd_rotation::RotationConfig::for_profile(
+        gd_model::execution::ExecutionProfile::preset("practical").unwrap(),
+    );
+    let search_rotation = engine.cfg.rotation.clone();
+    engine.cfg.rotation = Some(practical_rotation.clone());
+    let practical_baseline_outcome = engine.evaluate_once(&build);
+    engine.cfg.rotation = search_rotation.clone();
     let mut filtered = 0usize;
     let mut mixed_roll_warnings = 0usize;
     let mut deltas = std::collections::HashMap::new();
@@ -3879,15 +4179,23 @@ fn run_improve(
             build: candidate.clone(),
             point: candidate_point,
         };
-        let delta = engine.actionable_delta(
+        engine.cfg.rotation = Some(practical_rotation.clone());
+        let practical_candidate_outcome = engine.evaluate_once(&candidate);
+        engine.cfg.rotation = search_rotation.clone();
+        let practical = gd_search::delta::PracticalDpsPair {
+            current: practical_baseline_outcome.result.dps_total(),
+            candidate: practical_candidate_outcome.result.dps_total(),
+        };
+        let delta = engine.actionable_delta_with_practical(
             &build,
             &baseline_outcome,
             baseline_point,
             &candidate,
             &candidate_outcome,
             candidate_point,
-            None,
-            None,
+            search_rotation.as_ref(),
+            search_rotation.as_ref(),
+            Some(practical),
         );
         let hash = entry.hash;
         if front.insert(entry).is_err() {
@@ -3912,13 +4220,14 @@ fn run_improve(
                 &mut output,
                 selected.as_ref(),
                 candidates.first().and_then(|entry| deltas.get(&entry.hash)),
+                execution_profile,
             );
             std::fs::write(path, serde_json::to_string_pretty(&output)?)?;
             println!("saved improvement to {}", path.display());
         } else {
             let mut output = raw.clone();
             apply_candidate_to_spec(&mut output, &build, &target);
-            apply_improve_metadata(&mut output, selected.as_ref(), None);
+            apply_improve_metadata(&mut output, selected.as_ref(), None, execution_profile);
             std::fs::write(path, serde_json::to_string_pretty(&output)?)?;
             println!(
                 "no improvement exists; saved the unchanged baseline to {}",
@@ -4064,8 +4373,9 @@ fn apply_improve_metadata(
     output: &mut serde_json::Value,
     selected: Option<&std::collections::BTreeSet<gd_model::build_policy::Subsystem>>,
     delta: Option<&gd_search::delta::ActionableDelta>,
+    execution_profile: Option<&str>,
 ) {
-    if selected.is_none() && delta.is_none() {
+    if selected.is_none() && delta.is_none() && execution_profile.is_none() {
         return;
     }
     let names: Vec<_> = selected
@@ -4086,6 +4396,16 @@ fn apply_improve_metadata(
             improve.insert(
                 "delta".to_string(),
                 serde_json::to_value(delta).expect("C3 delta serializes"),
+            );
+        }
+        if let Some(profile) = execution_profile {
+            improve.insert(
+                "execution_profile".to_string(),
+                serde_json::Value::String(profile.to_string()),
+            );
+            object.insert(
+                "execution_profile".to_string(),
+                serde_json::Value::String(profile.to_string()),
             );
         }
         object.insert("improve".to_string(), serde_json::Value::Object(improve));
@@ -4149,6 +4469,11 @@ fn search(
     profile_weight: &[String],
     min_survival: &[String],
     rotation: Option<gd_rotation::RotationConfig>,
+    execution_profiles: Vec<gd_evaluator::ensemble::ExecutionSpec>,
+    execution_aggregation: Option<gd_evaluator::ensemble::Aggregation>,
+    execution_primary_target: Option<String>,
+    execution_primary: Option<String>,
+    execution_floor: Option<f32>,
     search_mode: &str,
     archive: Option<&std::path::Path>,
     preset: Option<&str>,
@@ -4466,6 +4791,50 @@ fn search(
         bail!("--max-apm must be a finite positive number of presses per minute");
     }
     let archive_enabled = archive.is_some() || preset_enum.is_some() || objective_preset.is_some();
+    let execution_requested = execution_aggregation.is_some()
+        || !execution_profiles.is_empty()
+        || execution_primary_target.is_some()
+        || execution_primary.is_some()
+        || execution_floor.is_some();
+    if execution_requested && rotation.is_none() {
+        bail!("execution profiles and matrix options require rotation evaluation; add --rotation");
+    }
+    if execution_requested && execution_profiles.is_empty() {
+        bail!("execution matrix options require at least one execution profile");
+    }
+    if execution_floor.is_some_and(|value| !value.is_finite() || !(0.0..=1.0).contains(&value)) {
+        bail!("--execution-floor must be a finite fraction between 0 and 1");
+    }
+    if (execution_aggregation == Some(gd_evaluator::ensemble::Aggregation::PrimaryWithFloor)
+        || execution_floor.is_some())
+        && (execution_primary_target.is_none() || execution_primary.is_none())
+    {
+        bail!(
+            "primary execution aggregation and execution floors require both --execution-primary-target and --execution-primary"
+        );
+    }
+    if execution_primary_target.is_some() ^ execution_primary.is_some() {
+        bail!("--execution-primary-target and --execution-primary must be provided together");
+    }
+    if let Some(primary) = execution_primary.as_deref()
+        && !execution_profiles
+            .iter()
+            .any(|profile| profile.name == primary)
+    {
+        bail!("--execution-primary must name one of the selected execution profiles");
+    }
+    if let Some(primary_target) = execution_primary_target.as_deref() {
+        let valid = match &objective_enum {
+            Objective::Ensemble(config) | Objective::Clear(config) => config
+                .profiles
+                .iter()
+                .any(|profile| profile.name == primary_target),
+            _ => primary_target == "selected-target",
+        };
+        if !valid {
+            bail!("--execution-primary-target must name an evaluated target profile");
+        }
+    }
     let locked_items: Vec<gd_search::search::LockSpec> = lock_item
         .iter()
         .map(|spec| parse_lock_item(spec))
@@ -4500,6 +4869,11 @@ fn search(
         attribute_budget: None,
         devotion_budget: None,
         rotation,
+        execution_profiles,
+        execution_aggregation,
+        execution_primary_target,
+        execution_primary,
+        execution_floor,
         search_mode,
         archive: archive_enabled.then_some(archive_config.clone()),
         diverse: None,
@@ -4881,6 +5255,8 @@ fn search(
         let out = gd_search::search::EvalOutcome {
             result: result.clone(),
             ensemble: ensemble.clone(),
+            execution_aggregate: None,
+            execution_floor_deficit: None,
             survival: None,
             farm: None,
             hash: None,
@@ -6102,6 +6478,9 @@ fn evaluate_spec_file(
         .unwrap(),
         None => ev.evaluate_target(&build, main_skill.as_deref(), &target, &char_cfg),
     };
+    if let Some(rot) = rotation {
+        print_execution_matrix(&ev, &build, main_skill.as_deref(), &target, &char_cfg, rot);
+    }
     gd_evaluator::build::print_result(&vocab, &res);
     let resistance_sheet = difficulty.sheet_resistances(&res.sheet);
     println!("== resistance sheet ({difficulty:?}) ==");
@@ -7850,6 +8229,16 @@ fn explain(
         cfg: &char_cfg,
         rotation,
     });
+    if let Some(rot) = rotation {
+        print_execution_matrix(
+            &engine.ev,
+            &build,
+            main_skill.as_deref(),
+            &target,
+            &char_cfg,
+            rot,
+        );
+    }
     let main_name = main_skill
         .as_deref()
         .and_then(|p| trees.iter().flat_map(|t| &t.skills).find(|s| s.path == *p))
@@ -10568,6 +10957,52 @@ mod tests {
         })
     }
 
+    #[test]
+    fn execution_matrix_render_contains_all_profiles_and_valid_json() {
+        let mut model = tiny_loaded_model(false);
+        let (build, main_skill, target, char_cfg) = parse_build_spec(
+            &tiny_spec(),
+            &model.store,
+            &mut model.vocab,
+            &mut model.trees,
+            &model.items,
+            &model.devotions,
+        )
+        .unwrap();
+        let evaluator = new_evaluator(&model.trees, &model.items, &model.vocab, &model.devotions);
+        let base_rotation = gd_rotation::RotationConfig {
+            priority: main_skill.iter().cloned().collect(),
+            ..Default::default()
+        };
+        let rendered = render_execution_matrix(
+            &evaluator,
+            &build,
+            main_skill.as_deref(),
+            &target,
+            &char_cfg,
+            &base_rotation,
+        );
+        let names = gd_model::execution::ExecutionProfile::PRESETS;
+        for name in names {
+            assert!(rendered.text.contains(name), "missing text cell {name}");
+        }
+        assert!(rendered.text.contains("target"));
+        assert!(rendered.text.contains("duration"));
+        assert!(rendered.text.contains("utilization"));
+        assert!(rendered.text.contains("DPS"));
+        assert_eq!(rendered.json["target"], "primary");
+        let cells = rendered.json["cells"].as_array().unwrap();
+        assert_eq!(cells.len(), names.len());
+        for (name, cell) in names.iter().zip(cells) {
+            assert_eq!(cell["execution_profile"], *name);
+            assert!(cell["duration_seconds"].is_number());
+            assert!(cell["cooldown_utilization"].is_number());
+            assert!(cell["dps"].is_number());
+        }
+        let encoded = serde_json::to_string(&rendered.json).unwrap();
+        assert!(serde_json::from_str::<serde_json::Value>(&encoded).is_ok());
+    }
+
     fn tiny_distinct_mastery_model() -> LoadedModel {
         let mut model = tiny_loaded_model(false);
         model.trees[1].mastery.path = "records/skills/test/second_mastery.dbr".to_string();
@@ -10662,6 +11097,90 @@ mod tests {
             };
             assert_eq!(difficulty, "ascendant");
         }
+    }
+
+    #[test]
+    fn execution_profile_selection_parses_for_build_explain_search_and_improve() {
+        let cases = [
+            vec![
+                "gdmm",
+                "build",
+                "/tmp/build.json",
+                "--execution-profile",
+                "practical",
+            ],
+            vec![
+                "gdmm",
+                "explain",
+                "/tmp/build.json",
+                "--rotation",
+                "--execution-profile",
+                "relaxed",
+            ],
+            vec![
+                "gdmm",
+                "search",
+                "demo",
+                "arcanist",
+                "--execution-profile",
+                "burst-15s",
+            ],
+            vec![
+                "gdmm",
+                "improve",
+                "/tmp/build.json",
+                "--execution-profile",
+                "sustained-60s",
+            ],
+        ];
+        for args in cases {
+            Cli::try_parse_from(args).expect("execution profile flag parses");
+        }
+        let profile = gd_model::execution::ExecutionProfile::preset("practical").unwrap();
+        let cfg = gd_rotation::RotationConfig::for_profile(profile.clone());
+        assert_eq!(cfg.effective_execution_profile(), profile);
+        let from_spec = rotation_config(
+            true,
+            Some(&serde_json::json!({"rotation": {"execution_profile": "relaxed"}})),
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            from_spec.effective_execution_profile().preset_name(),
+            Some("relaxed")
+        );
+
+        let (profiles, aggregation) =
+            parse_execution_options(Some("practical,relaxed"), None, Some("weighted")).unwrap();
+        assert_eq!(
+            profiles
+                .iter()
+                .map(|profile| profile.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["practical", "relaxed"]
+        );
+        assert_eq!(
+            aggregation,
+            Some(gd_evaluator::ensemble::Aggregation::WeightedAverage)
+        );
+        let (_, singular_aggregation) =
+            parse_execution_options(None, Some("practical"), None).unwrap();
+        assert_eq!(
+            singular_aggregation,
+            Some(gd_evaluator::ensemble::Aggregation::WeightedAverage)
+        );
+        assert!(
+            parse_execution_options(Some("practical,practical"), None, Some("weighted")).is_err()
+        );
+        assert!(parse_execution_options(Some("unknown"), None, Some("weighted")).is_err());
+
+        assert!(rotation_config(true, None, Some(-1.0), None, None, Some("practical")).is_err());
+        assert!(rotation_config(true, None, None, Some(0.0), None, Some("practical")).is_err());
+        assert!(rotation_config(true, None, None, None, Some(1.0), Some("practical")).is_err());
     }
 
     #[test]
@@ -11093,7 +11612,7 @@ mod tests {
         let digest = gd_evaluator::hashes::hash_str(0, &canonical);
         // C3 intentionally updates the C1 fixture fingerprint because the
         // saved and archived outputs now carry the same actionable delta.
-        const C3_REFERENCE_DIGEST: u64 = 0x2b83c5ef4fe8484b;
+        const C3_REFERENCE_DIGEST: u64 = 0xb36f8a08c0a465b0;
         assert_eq!(digest, C3_REFERENCE_DIGEST);
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
@@ -11470,6 +11989,16 @@ mod tests {
         assert_eq!(run.deltas.len(), ordered.len());
         let selected_delta = run.deltas.get(&selected.hash).unwrap();
         assert_eq!(selected_delta.change_cost.vector.gear_base_changes, 1);
+        assert!(selected_delta.metrics.practical_dps.delta.is_some());
+        assert!(selected_delta.metrics.dps.delta.is_some());
+        assert_eq!(
+            selected_delta.metrics.dps.current,
+            Some(run.front.baseline.point.dps())
+        );
+        assert_eq!(
+            selected_delta.metrics.practical_dps_note,
+            "measured with the practical execution profile"
+        );
         assert_eq!(
             selected_delta.candidate_hash,
             format!("{:016x}", selected.hash)
@@ -11539,6 +12068,80 @@ mod tests {
             assert_eq!(*score, selected.point.values[dimension as usize]);
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn improve_relaxed_search_keeps_relaxed_context_and_reports_practical_delta() {
+        let dir = std::env::temp_dir().join(format!(
+            "gdmm-improve-relaxed-practical-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = dir.join("saved.json");
+        let run = run_improve_with_profile(
+            tiny_rolled_spec(),
+            tiny_loaded_model(false),
+            ImproveOptions {
+                seconds: 1,
+                top: 1,
+                only: None,
+                save: Some(&save),
+                archive_path: None,
+                execution_profile: Some("relaxed"),
+            },
+        )
+        .unwrap();
+        let ordered = run.front.ordered_candidates();
+        let selected = ordered.first().unwrap();
+        let delta = run.deltas.get(&selected.hash).unwrap();
+        let current_rotation = delta.structural.rotation.current_config.as_ref().unwrap();
+        assert_eq!(
+            current_rotation
+                .execution_profile
+                .as_ref()
+                .and_then(|profile| profile.preset_name()),
+            Some("relaxed")
+        );
+        assert!(delta.metrics.practical_dps.delta.is_some());
+        assert!(delta.metrics.practical_dps.candidate.unwrap_or(0.0) > 0.0);
+        assert_eq!(
+            delta.metrics.practical_dps_note,
+            "measured with the practical execution profile"
+        );
+        assert!(!delta.confidence.absolute.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn improve_profile_save_reloads_from_canonical_top_level_location() {
+        let dir =
+            std::env::temp_dir().join(format!("gdmm-wave4-profile-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = dir.join("saved.json");
+        run_improve_with_profile(
+            tiny_spec(),
+            tiny_loaded_model(false),
+            ImproveOptions {
+                seconds: 1,
+                top: 1,
+                only: None,
+                save: Some(&save),
+                archive_path: None,
+                execution_profile: Some("practical"),
+            },
+        )
+        .unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
+        assert_eq!(saved["execution_profile"], "practical");
+        let rotation = rotation_config(true, Some(&saved), None, None, None, None)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            rotation.effective_execution_profile().preset_name(),
+            Some("practical")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

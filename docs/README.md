@@ -40,10 +40,17 @@ facts, task requirements, test commands, and historical evidence separate.
   [Current search architecture](current-search-architecture.md).
 
 The current checkout contains the completed P0-D, P0-D2, P0-E, B1, B2, and B3
-work, plus the Wave 3 C1, C2, and C3 search improvements. See the matching
+work, plus the Wave 3 C1, C2, and C3 search improvements and Wave 4 execution
+profiles. See the matching
 reports in [M23 evidence](../evidence/m23/) for exact commits, tests, and
 known limits. Do not use old checkpoint numbers or test counts as current
 facts.
+
+Wave 4 adds one typed `ExecutionProfile` value to the existing rotation
+scheduler. The CLI accepts the eight named profiles on `build`, `explain`,
+`improve`, and `search`. Rotation output includes a target-by-execution matrix
+with text and JSON rows. The matrix does not change the eight `ArchivePoint`
+dimensions.
 
 C3 stores the same actionable delta in text, save metadata, and improvement
 archives. A saved candidate has a runnable `gdmm explain <saved-path>` command.

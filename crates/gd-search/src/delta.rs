@@ -13,6 +13,7 @@ use gd_evaluator::confidence::{
 };
 use gd_model::build_policy::ChangeCounts;
 use gd_model::build_spec::Build;
+use gd_model::execution::ExecutionProfile;
 use gd_rotation::RotationConfig;
 use serde::{Deserialize, Serialize};
 
@@ -64,6 +65,8 @@ pub struct RotationConfigView {
     pub movement_uptime_loss: f32,
     pub movement_pause_seconds: f32,
     pub priority: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_profile: Option<ExecutionProfile>,
 }
 
 impl From<&RotationConfig> for RotationConfigView {
@@ -74,6 +77,7 @@ impl From<&RotationConfig> for RotationConfigView {
             movement_uptime_loss: config.movement_uptime_loss,
             movement_pause_seconds: config.movement_pause_seconds,
             priority: config.priority.clone(),
+            execution_profile: config.execution_profile.clone(),
         }
     }
 }
@@ -132,6 +136,15 @@ pub struct MetricDeltas {
     pub apm: MetricDelta,
     pub farm_burden: MetricDelta,
     pub practical_dps_note: String,
+}
+
+/// Practical DPS measured after a search.  The search result and rotation
+/// remain the structural and confidence context; this pair is only the
+/// optional post-search practical metric.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PracticalDpsPair {
+    pub current: f32,
+    pub candidate: f32,
 }
 
 /// The existing B3 baseline-distance vector. No invented scalar total is
@@ -206,6 +219,39 @@ impl ActionableDelta {
         current_main_skill: Option<&str>,
         candidate_main_skill: Option<&str>,
     ) -> Self {
+        Self::from_evaluated_with_practical(
+            ev,
+            current,
+            current_result,
+            current_point,
+            candidate,
+            candidate_result,
+            candidate_point,
+            current_rotation,
+            candidate_rotation,
+            current_main_skill,
+            candidate_main_skill,
+            None,
+        )
+    }
+
+    /// Build a report with an optional practical metric measured separately
+    /// from the search's actual result and rotation context.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_evaluated_with_practical(
+        ev: &Evaluator<'_>,
+        current: &Build,
+        current_result: &BuildResult,
+        current_point: ArchivePoint,
+        candidate: &Build,
+        candidate_result: &BuildResult,
+        candidate_point: ArchivePoint,
+        current_rotation: Option<&RotationConfig>,
+        candidate_rotation: Option<&RotationConfig>,
+        current_main_skill: Option<&str>,
+        candidate_main_skill: Option<&str>,
+        practical: Option<PracticalDpsPair>,
+    ) -> Self {
         note_report_created();
         let structural = structural_delta(
             current,
@@ -229,7 +275,11 @@ impl ActionableDelta {
             current_hash: format!("{:016x}", ev.build_hash(current)),
             candidate_hash: candidate_hash.clone(),
             structural,
-            metrics: metric_deltas(current_point, candidate_point),
+            metrics: metric_deltas_with_practical(
+                current_point,
+                candidate_point,
+                practical,
+            ),
             change_cost,
             confidence,
             explain: ExplainLink {
@@ -322,13 +372,33 @@ impl ActionableDelta {
     }
 }
 
+#[cfg(test)]
 fn metric_deltas(current: ArchivePoint, candidate: ArchivePoint) -> MetricDeltas {
+    metric_deltas_with_practical(current, candidate, None)
+}
+
+fn metric_deltas_with_practical(
+    current: ArchivePoint,
+    candidate: ArchivePoint,
+    practical: Option<PracticalDpsPair>,
+) -> MetricDeltas {
     let metric = |dim: Dimension, higher: bool| {
         MetricDelta::measured(current.value(dim), candidate.value(dim), higher)
     };
+    let practical_dps = match practical {
+        Some(PracticalDpsPair { current, candidate }) => {
+            MetricDelta::measured(current, candidate, true)
+        }
+        _ => MetricDelta::unavailable(true),
+    };
+    let practical_dps_note = if practical_dps.delta.is_some() {
+        "measured with the practical execution profile".to_string()
+    } else {
+        "unavailable: no post-search practical DPS pair was provided".to_string()
+    };
     MetricDeltas {
         dps: metric(Dimension::Dps, true),
-        practical_dps: MetricDelta::unavailable(true),
+        practical_dps,
         clear: metric(Dimension::Clear, true),
         survival: metric(Dimension::Survival, true),
         burst: metric(Dimension::Burst, true),
@@ -336,7 +406,7 @@ fn metric_deltas(current: ArchivePoint, candidate: ArchivePoint) -> MetricDeltas
         buttons: metric(Dimension::Buttons, false),
         apm: metric(Dimension::Apm, false),
         farm_burden: metric(Dimension::Farm, false),
-        practical_dps_note: "unavailable until Wave 4 ExecutionProfile support".to_string(),
+        practical_dps_note,
     }
 }
 

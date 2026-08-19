@@ -678,7 +678,7 @@ pub fn build_confidence_components(
             "stream scheduling and proc binding",
             Relevance::Headline,
             Confidence::Modeled,
-            "Expectation-based stream scheduling; execution profiles are future work.",
+            "Expectation-based stream scheduling with the selected execution profile.",
         ));
     }
 

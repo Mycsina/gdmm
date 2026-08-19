@@ -899,6 +899,8 @@ fn best_alternative_for_slot(
     let chosen_out = EvalOutcome {
         result: base.clone(),
         ensemble: None,
+        execution_aggregate: None,
+        execution_floor_deficit: None,
         survival: None,
         farm: None,
         hash: None,
@@ -922,6 +924,8 @@ fn best_alternative_for_slot(
             let out = EvalOutcome {
                 result: inc,
                 ensemble: None,
+                execution_aggregate: None,
+                execution_floor_deficit: None,
                 survival: None,
                 farm: None,
                 hash: None,

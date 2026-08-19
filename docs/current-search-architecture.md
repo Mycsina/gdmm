@@ -196,9 +196,11 @@ rotation button inputs. It accepts separate current and candidate rotation
 configs for Wave 4. C1 and C2 pass the same static input, so rotation is
 unchanged. Roll-only changes stay outside the structural diff.
 
-Practical DPS is `null` and marked unavailable until Wave 4 adds execution
-profiles. The report does not rename static DPS. Minimized metrics use the raw
-candidate-minus-current sign and include a direction field.
+Practical DPS is populated from separate post-search practical baseline and
+candidate evaluations. Structural and confidence fields keep the actual
+search results and rotation inputs. The report does not rename static DPS.
+Minimized metrics use the raw candidate-minus-current sign and include a
+direction field.
 
 Change cost uses the B3 `ChangeCounts` vector. No weighted scalar is emitted.
 Confidence uses the existing evaluator classifier and relative-confidence
@@ -1034,9 +1036,8 @@ reason; they are not silently treated as zero.
 
 ### What it does NOT do
 
-There is no execution profile. There is no cooldown-utilization knob. There
-is no burst-versus-sustained preset set. The duration is one window.
-Per-cast instant charge stutter is not modeled.
+Per-cast instant charge stutter is not modeled. The execution profiles do not
+add dimensions to the archive point.
 
 ### Existing tests
 
@@ -1075,8 +1076,8 @@ score is the separate AoE model, never collapsed into single-target DPS.
 
 ### What it does NOT do
 
-There is no execution dimension in an ensemble. There is no target times
-execution matrix yet.
+The matrix is an objective input only. It does not add dimensions to the
+archive point.
 
 ### Existing tests
 
@@ -1172,6 +1173,33 @@ GDMM_DEBUG=1 cargo run --release -- build build.json
 ```
 
 ## Documented vs implemented
+
+### Wave 4 execution evaluation
+
+`gd_rotation::Simulator` remains the only rotation evaluator. A typed
+`gd_model::execution::ExecutionProfile` supplies duration, movement loss, APM,
+ready delay, cooldown utilization, starting state, and isolated-main-skill
+selection. Legacy `RotationConfig` values convert to a perfect rotation
+profile, so old callers keep their schedule.
+
+Cooldown utilization gates each skill's use opportunity before actor
+contention. It does not multiply final DPS. A zero-utilization profile makes
+no active casts, but toggles still activate at time zero. Ready delay applies
+to the first cast and each later ready opportunity. The stream continues after
+energy dry-out for diagnostic reporting.
+
+The target-by-execution matrix expands in target-major, execution-minor order.
+Each cell weight is the product of its target and execution weights. The
+primary target and execution pair identifies the primary cell. A configured
+floor checks every other cell, including cells with zero DPS. Matrix
+aggregation does not add dimensions to `ArchivePoint`.
+
+The CLI accepts `--execution-profile` on `build`, `explain`, `improve`, and
+`search`. Rotation commands print a text matrix and a JSON matrix report.
+Search objectives can use a selected execution profile or a comma-separated
+execution matrix with `--execution-aggregation`. The matrix uses the same
+scheduler results. Static DPS is not labelled as practical DPS. C3 evaluates
+the practical metric after search, even when search uses another profile.
 
 These are the remaining differences between local module comments or older
 planning text and what the code does. This list is intentionally short; the

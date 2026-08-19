@@ -6,9 +6,9 @@ an active task list.
 
 ## Current checkpoint
 
-The current implementation checkpoint is `23bb60b` on `m23/integration`.
-This checkpoint includes the merged B3 change-budget work and the Wave 2
-branch gate.
+The current implementation checkpoint is the M23 Wave 4 execution-profile
+work on `m23/wave4-execution-profiles`. It includes the merged Wave 3 work and
+the Wave 4 scheduler and matrix surfaces.
 
 Completed before this checkpoint:
 
@@ -35,22 +35,23 @@ baseline-relative policy limits for restricted searches.
 | B2 | Enforce policy on every mutation and result path | Complete at `405a959` |
 | B3 | Add baseline-relative change budgets | Complete at `5fc54f2`; merged at `23bb60b` |
 | Wave 2 gate | Run full tests, audit, fuzz, parity, and owner-build smoke | Complete after `23bb60b` |
-| Wave 3 C1 | Build the baseline-relative `improve` workflow | Next planned task; owner/start decision pending |
+| Wave 3 C1 | Build the baseline-relative `improve` workflow | Complete |
+| Wave 3 C2 | Add subsystem policy presets | Complete |
+| Wave 3 C3 | Add actionable baseline deltas | Complete |
+| Wave 4 D1-D3 | Add execution profiles, utilization, and target×execution evaluation | Complete; two unrelated search fixtures remain visible in the affected fast gate |
 
-Do not start Wave 3 in this task. Do not add a second optimizer for a
+Wave 3 is complete in this checkout. Do not add a second optimizer for a
 restricted workflow.
 
 ## Later work
 
-After the owner starts Wave 3, follow the sequence in `tasks/m23.md`:
+After Wave 4, follow the sequence in `tasks/m23.md`:
 
-1. `improve` and subsystem presets.
-2. Execution profiles and target-by-execution evaluation.
-3. Query-selected Pareto fronts and change cost.
-4. Restricted real-build acceptance.
-5. Outer build discovery.
-6. Interactive evaluation sessions.
-7. Optional save writing and UI integration.
+1. Query-selected Pareto fronts and change cost.
+2. Restricted real-build acceptance.
+3. Outer build discovery.
+4. Interactive evaluation sessions.
+5. Optional save writing and UI integration.
 
 The research backlog remains in `RESEARCH_BACKLOG.md`. Owner-dependent game
 captures are non-blocking and must not be inferred.

@@ -5,6 +5,7 @@
 //! report is the shared contract between the scheduler (producer), the
 //! evaluator (carrier), and the CLI (consumer).
 
+use crate::execution::ExecutionProfile;
 use crate::leech::LeechReport;
 use crate::procs::ProcTrigger;
 
@@ -108,6 +109,8 @@ pub struct ProcBinding {
 /// The full rotation report of one build.
 #[derive(Debug, Clone)]
 pub struct RotationReport {
+    /// Typed execution conditions used for this stream.
+    pub execution_profile: ExecutionProfile,
     /// Simulated window length in seconds.
     pub window: f64,
     /// Per-target rotation DPS (aligned with the evaluated target list);

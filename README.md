@@ -121,10 +121,10 @@ cargo run -- path fixtures/devotion-layout-A.json --from-layout fixtures/devotio
 The `improve` command reports each result as `Current -> Candidate`. It shows
 structural changes, metric deltas, the B3 change-count vector, and confidence
 verdicts. Unsupported mechanics are shown as `BLOCKED`; approximate mechanics
-are shown as `FLAGGED`, with the reason. Practical DPS is not available until
-Wave 4 execution profiles are implemented. Use `gdmm explain` for detailed DPS
-reasoning. When `--save` is used, the report gives a runnable explain command
-for the saved candidate.
+are shown as `FLAGGED`, with the reason. C3 reports practical DPS from a
+post-search practical-profile evaluation. Static DPS stays static DPS. Use
+`gdmm explain` for detailed DPS reasoning. When `--save` is used, the report
+gives a runnable explain command for the saved candidate.
 
 ### `tooltip` — per-level damage for a single skill
 
@@ -326,6 +326,35 @@ Field meanings:
 `gdmm search --save` writes the same schema, including the complete target
 profile, ready to be fed back to `gdmm build`.
 
+## Execution profiles
+
+Use one scheduler for isolated, perfect, practical, relaxed, burst, and
+sustained evaluations. Select a named profile with `--execution-profile`:
+
+```sh
+gdmm build build.json --rotation --execution-profile practical
+gdmm explain build.json --rotation --execution-profile relaxed
+gdmm improve build.json --execution-profile practical
+gdmm search 2 5 --skill grenado --rotation --execution-profile sustained-60s
+```
+
+The built-in profiles are `isolated-perfect`, `rotation-perfect`, `practical`,
+`relaxed`, `burst-5s`, `burst-15s`, `sustained-30s`, and `sustained-60s`.
+`practical` uses 75% cooldown utilization, a 0.10 second ready delay, 15%
+movement loss, and a 90 APM limit. `relaxed` uses 50% utilization, a 0.25
+second ready delay, 30% movement loss, and a 60 APM limit.
+
+Rotation builds print a target-by-execution matrix in text and JSON form. The
+matrix values come from the same action scheduler. Utilization changes casts,
+charges, procs, damage-over-time refresh, filler, and energy use. It does not
+multiply final DPS by a utilization number. Energy dry-out remains a
+diagnostic and does not stop the simulated stream.
+
+Search can score a selected list of execution profiles with
+`--execution-profiles practical,relaxed --execution-aggregation weighted`.
+This changes the search objective only; the `ArchivePoint` shape stays the
+same.
+
 ## Output and limitations
 
 `census` and `index` print human-readable summaries only; there is no machine
@@ -342,7 +371,8 @@ Known limitations (do not rely on behavior not listed here):
   evaluator models the supported passive, proc, rotation, and survival paths;
   unsupported or approximate mechanisms are reported in confidence and
   explain output instead of being presented as fully validated.
-- Search scoring and final reporting use the same explicit target profile.
+- Search scoring and final reporting use the same explicit target and
+  execution profile.
 - Only English localization (`Text_EN.arc`) is read.
 
 ## Optional DLC data
