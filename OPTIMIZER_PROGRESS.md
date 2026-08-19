@@ -41,9 +41,11 @@ C3 evaluates a practical baseline and candidate after search, while retaining
 the actual search profile for structural and confidence reporting.
 Static DPS remains static DPS.
 
-Final verification passed. Rotation tests passed 26. The release fast gate
-passed 794 tests with 63 skipped. The release full gate passed 853 tests with
-4 skipped. Matrix, CLI, and search focused tests passed, including the
+Final verification passed. Rotation tests passed 26. The post-merge release
+fast gate passed 795 tests with 63 skipped, including the final channel-release
+regression. The post-merge full gate passed 854 tests, with 18 slow and 4
+skipped, in 263.857 seconds.
+Matrix, CLI, and search focused tests passed, including the
 execution-aware archive gate, the eight-profile matrix report, relaxed
 post-search practical DPS, and default improve parity. The narrowed feeder
 test passed standalone in 0.19 seconds. The ordinary-search test passed.

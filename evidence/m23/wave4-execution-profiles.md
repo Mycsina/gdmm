@@ -62,8 +62,9 @@ actual search results and rotation profile. Static DPS remains static DPS.
 
 The final rotation test run passed 26 tests.
 
-The release fast gate passed 794 tests and skipped 63. The release full gate
-passed 853 tests and skipped 4.
+The post-merge release fast gate passed 795 tests and skipped 63. It includes
+the final channel-release regression. The post-merge full gate passed 854
+tests, with 18 slow and 4 skipped, in 263.857 seconds.
 
 The matrix, CLI, and search focused tests passed. These include the matrix
 aggregation and floor tests, the eight-profile CLI matrix report, relaxed
