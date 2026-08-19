@@ -1329,6 +1329,7 @@ fn run_chain(
         search_mode: crate::alns::SearchMode::Alns,
         archive: None,
         initial_build: None,
+        preserve_initial_build: false,
         init_budget_seconds: diverse.init_budget_seconds,
         locked_items: base.locked_items.clone(),
         item_pool: base.item_pool.clone(),

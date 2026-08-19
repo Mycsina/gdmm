@@ -232,6 +232,31 @@ impl<'a> Evaluator<'a> {
         }
     }
 
+    /// Read imported values for the current build when the build carries
+    /// per-slot seeds. This keeps changed improve candidates from reusing the
+    /// baseline's rolled values for a different item or affix.
+    fn slot_flat_stats_for_build<'b>(
+        &'b self,
+        slot: Slot,
+        item: &'b Item,
+        build: &Build,
+    ) -> std::borrow::Cow<'b, [SparseStat]> {
+        if self.roll_mode == gd_model::rolls::RollMode::Imported
+            && !build.rolls.is_empty()
+            && let Ok(maps) =
+                gd_model::build_spec::imported_slot_rolls(self.items, self.vocab, build)
+            && let Some(map) = maps.get(&slot)
+        {
+            let mut stats: Vec<SparseStat> = map.iter().map(|(&i, &v)| (i, v)).collect();
+            stats.sort_unstable_by_key(|&(i, _)| i);
+            return std::borrow::Cow::Owned(stats);
+        }
+        if self.roll_mode == gd_model::rolls::RollMode::Imported && !build.rolls.is_empty() {
+            return std::borrow::Cow::Borrowed(&item.stats);
+        }
+        self.slot_flat_stats(slot, item)
+    }
+
     /// Accumulate the fixed/min-only flat contributions of one source into
     /// `min_only`: a value at a flat-min (or elemental-min) vocab index whose
     /// source carries NO corresponding max entry is a FIXED value in the
@@ -1540,6 +1565,10 @@ impl<'a> Evaluator<'a> {
     }
 
     pub fn fold_gear(&self, base: &mut [f32], min_only: &mut [f32], build: &Build) {
+        let build_imported_rolls = (self.roll_mode == gd_model::rolls::RollMode::Imported
+            && !build.rolls.is_empty())
+        .then(|| gd_model::build_spec::imported_slot_rolls(self.items, self.vocab, build).ok())
+        .flatten();
         for slot in SLOTS {
             let Some(path) = build.gear.items.get(slot) else {
                 continue;
@@ -1552,9 +1581,13 @@ impl<'a> Evaluator<'a> {
             else {
                 continue;
             };
-            let merged = (self.roll_mode == gd_model::rolls::RollMode::Imported)
-                .then(|| self.imported_slot_rolls.get(slot))
-                .flatten();
+            let merged = if let Some(maps) = build_imported_rolls.as_ref() {
+                maps.get(slot)
+            } else {
+                (self.roll_mode == gd_model::rolls::RollMode::Imported)
+                    .then(|| self.imported_slot_rolls.get(slot))
+                    .flatten()
+            };
             if let Some(map) = merged {
                 // M20 reconstructed values: fold the merged per-field
                 // engine output once (base + prefix + suffix), then only
@@ -3296,7 +3329,7 @@ impl<'a> Evaluator<'a> {
                 // 1.5 * 0.96 = 1.44 sheet APS), not a raw APS addition.
                 base_aps = damage::weapon_aps(Some(tag), item.base_attack_speed);
             }
-            let stats = self.slot_flat_stats(Slot::MainHand, item);
+            let stats = self.slot_flat_stats_for_build(Slot::MainHand, item, build);
             for &(i, v) in stats.iter() {
                 for t in 0..N_TYPES {
                     if i == r.flat_min[t] {
@@ -3364,7 +3397,7 @@ impl<'a> Evaluator<'a> {
                 .and_then(|&id| self.items.items.get(id as usize))
             && item.attack_speed_tag.is_some()
         {
-            let stats = self.slot_flat_stats(Slot::OffHand, item);
+            let stats = self.slot_flat_stats_for_build(Slot::OffHand, item, build);
             for &(i, v) in stats.iter() {
                 for t in 0..N_TYPES {
                     if i == r.flat_min[t] {
@@ -10035,8 +10068,10 @@ mod tests {
             skills: vec![skill_with(&main_path, "Skill_AttackProjectile", Vec::new())],
         }]));
         let ev = evaluator(trees, vocab, sets, items);
-        let mut build = Build::default();
-        build.main_skill = Some(main_path.clone());
+        let mut build = Build {
+            main_skill: Some(main_path.clone()),
+            ..Default::default()
+        };
         build
             .gear
             .items

@@ -175,6 +175,7 @@ impl Instance {
             archive: Some(crate::archive::ArchiveConfig::default()),
             diverse: None,
             initial_build: None,
+            preserve_initial_build: false,
             init_budget_seconds: None,
             locked_items: Vec::new(),
             item_pool: None,

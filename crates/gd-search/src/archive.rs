@@ -325,6 +325,102 @@ pub enum ArchiveRejection {
     Dominated,
 }
 
+/// The result of adding one candidate to an improvement front.
+///
+/// The baseline stays outside the archive. This keeps it visible even when
+/// the archive rejects every candidate in its cell or below its frontier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImprovementRejection {
+    /// The candidate has the same canonical structure as the baseline.
+    BaselineDuplicate,
+    /// The candidate occupies the baseline epsilon cell.
+    BaselineCell,
+    /// The baseline epsilon cell dominates the candidate cell.
+    BaselineDominated,
+    /// The archive rejected the candidate after baseline filtering.
+    Archive(ArchiveRejection),
+}
+
+/// A baseline-relative Pareto front.
+///
+/// The baseline is evaluated and reported once by the caller. It does not
+/// enter the archive, so a same-cell candidate cannot replace it.
+#[derive(Debug, Clone)]
+pub struct ImprovementFront {
+    pub baseline: ArchiveEntry,
+    archive: Archive,
+}
+
+impl ImprovementFront {
+    pub fn new(config: ArchiveConfig, baseline: ArchiveEntry) -> Self {
+        Self {
+            baseline,
+            archive: Archive::new(config),
+        }
+    }
+
+    pub fn config(&self) -> &ArchiveConfig {
+        &self.archive.config
+    }
+
+    pub fn candidates(&self) -> &[ArchiveEntry] {
+        self.archive.entries()
+    }
+
+    /// Return candidates in the one stable order used by improve output and
+    /// save selection: DPS descending, then canonical hash ascending.
+    pub fn ordered_candidates(&self) -> Vec<ArchiveEntry> {
+        let mut candidates = self.archive.entries().to_vec();
+        candidates.sort_by(|a, b| {
+            b.point
+                .dps()
+                .partial_cmp(&a.point.dps())
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a.hash.cmp(&b.hash))
+        });
+        candidates
+    }
+
+    pub fn len(&self) -> usize {
+        self.archive.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.archive.is_empty()
+    }
+
+    /// Add a candidate after the baseline-relative gates.
+    pub fn insert(&mut self, candidate: ArchiveEntry) -> Result<(), ImprovementRejection> {
+        if candidate.hash == self.baseline.hash {
+            return Err(ImprovementRejection::BaselineDuplicate);
+        }
+        if self.archive.config.cell(&candidate.point)
+            == self.archive.config.cell(&self.baseline.point)
+        {
+            return Err(ImprovementRejection::BaselineCell);
+        }
+        if self
+            .archive
+            .config
+            .cell_dominates(&self.baseline.point, &candidate.point)
+        {
+            return Err(ImprovementRejection::BaselineDominated);
+        }
+        self.archive
+            .insert_diagnosed(candidate.hash, candidate.build, candidate.point)
+            .map(|_| ())
+            .map_err(ImprovementRejection::Archive)
+    }
+
+    /// Return the baseline followed by the nondominated improvement entries.
+    pub fn entries(&self) -> Vec<ArchiveEntry> {
+        let mut entries = Vec::with_capacity(self.archive.len() + 1);
+        entries.push(self.baseline.clone());
+        entries.extend(self.archive.entries().iter().cloned());
+        entries
+    }
+}
+
 impl ArchiveRejection {
     pub fn name(self) -> &'static str {
         match self {
@@ -894,6 +990,61 @@ pub struct ArchiveBuildJson {
     pub hash: String,
     pub build: serde_json::Value,
     pub scores: std::collections::BTreeMap<String, f32>,
+}
+
+/// JSON output for a baseline-relative improve run.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImprovementFile {
+    pub format: String,
+    pub version: u32,
+    pub dimensions: Vec<String>,
+    pub epsilons: std::collections::BTreeMap<String, f32>,
+    pub target: TargetJson,
+    pub generated: String,
+    pub baseline: ArchiveBuildJson,
+    pub improvements: Vec<ArchiveBuildJson>,
+}
+
+impl ImprovementFile {
+    pub fn from_front(front: &ImprovementFront, target: &TargetProfile, generated: String) -> Self {
+        let mut epsilons = std::collections::BTreeMap::new();
+        for dim in DIMENSIONS {
+            epsilons.insert(dim.name().to_string(), front.config().epsilon(dim));
+        }
+        let json = |entry: &ArchiveEntry| {
+            let mut build = build_spec_json(&entry.build, target);
+            if !entry.build.rolls.is_empty()
+                && let Some(object) = build.as_object_mut()
+            {
+                object.insert(
+                    "rolls".to_string(),
+                    serde_json::to_value(&entry.build.rolls).expect("roll seeds serialize"),
+                );
+            }
+            ArchiveBuildJson {
+                hash: format!("{:016x}", entry.hash),
+                build,
+                scores: entry
+                    .point
+                    .values
+                    .iter()
+                    .zip(DIMENSIONS)
+                    .map(|(v, dim)| (dim.name().to_string(), *v))
+                    .collect(),
+            }
+        };
+        let improvements: Vec<_> = front.ordered_candidates().iter().map(json).collect();
+        Self {
+            format: "gdmm-improvement-front".to_string(),
+            version: 1,
+            dimensions: DIMENSIONS.map(|d| d.name().to_string()).to_vec(),
+            epsilons,
+            target: (*target).into(),
+            generated,
+            baseline: json(&front.baseline),
+            improvements,
+        }
+    }
 }
 
 impl ArchiveFile {
@@ -2001,5 +2152,61 @@ mod tests {
             "spec round trip must reproduce the build"
         );
         assert!(build_from_spec_json(&serde_json::json!({"nope": true})).is_none());
+    }
+
+    #[test]
+    fn improvement_front_keeps_baseline_out_of_band() {
+        let baseline = ArchiveEntry {
+            hash: 1,
+            build: Build::default(),
+            point: point([100.0, 10.0, 10.0, 1.0, 1.0, 2.0, 20.0, 1.0]),
+        };
+        let mut front = ImprovementFront::new(ArchiveConfig::default(), baseline.clone());
+        let same_cell = ArchiveEntry {
+            hash: 2,
+            build: Build::default(),
+            point: point([100.1, 10.0, 10.0, 1.0, 1.0, 2.0, 20.0, 1.0]),
+        };
+        assert_eq!(
+            front.insert(same_cell),
+            Err(ImprovementRejection::BaselineCell)
+        );
+        let dominated = ArchiveEntry {
+            hash: 3,
+            build: Build::default(),
+            point: point([99.0, 9.0, 9.0, 0.0, 0.0, 3.0, 30.0, 2.0]),
+        };
+        assert_eq!(
+            front.insert(dominated),
+            Err(ImprovementRejection::BaselineDominated)
+        );
+        assert_eq!(front.entries().len(), 1);
+        assert_eq!(front.entries()[0].hash, baseline.hash);
+    }
+
+    #[test]
+    fn improvement_front_accepts_a_real_tradeoff_and_deduplicates_hashes() {
+        let baseline = ArchiveEntry {
+            hash: 7,
+            build: Build::default(),
+            point: point([100.0, 10.0, 10.0, 1.0, 1.0, 2.0, 20.0, 1.0]),
+        };
+        let mut front = ImprovementFront::new(ArchiveConfig::default(), baseline);
+        let candidate = ArchiveEntry {
+            hash: 8,
+            build: Build::default(),
+            point: point([1300.0, 10.0, 10.0, 1.0, 1.0, 2.0, 20.0, 1.0]),
+        };
+        front
+            .insert(candidate.clone())
+            .expect("new cell improves dps");
+        assert_eq!(front.len(), 1);
+        assert_eq!(
+            front.insert(candidate),
+            Err(ImprovementRejection::Archive(
+                ArchiveRejection::DuplicateHash
+            ))
+        );
+        assert_eq!(front.entries().len(), 2);
     }
 }

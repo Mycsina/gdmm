@@ -623,6 +623,7 @@ fn build_search_config(
         archive: Some(archive_config.clone()),
         diverse: None,
         initial_build: None,
+        preserve_initial_build: false,
         init_budget_seconds: None,
         locked_items: instance
             .search
