@@ -17,6 +17,42 @@ ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
   fingerprint. A fixture re-pin is deliberate and reviewable through
   `fixtures/repin-diff.md`.
 
+## 2026-08-19 — M23 Wave 4: execution profiles and target×execution evaluation
+
+Wave 4 keeps one rotation scheduler and adds the typed `ExecutionProfile`
+value. The eight named presets cover isolated, perfect, practical, relaxed,
+burst, and sustained windows. Utilization gates skill opportunities before
+actor contention, so it changes casts, charges, procs, damage-over-time,
+filler, and energy. It never multiplies final DPS.
+
+The scheduler preserves the old default path. Focused tests prove exact
+schedule parity at utilization 1, 75% and 50% opportunity rates, ready delay,
+movement and APM limits, fresh toggles, charges, isolated scheduling, and
+matrix floor behavior. Target×execution cases use target-major,
+execution-minor order and product weights. The primary pair is explicit.
+Floors check every non-primary cell. The eight `ArchivePoint` dimensions
+remain unchanged.
+
+`gdmm build`, `gdmm explain`, `gdmm improve`, and `gdmm search` accept
+`--execution-profile`. Search also accepts a selected execution list and
+aggregation. Rotation output includes text and JSON matrix rows. Improve
+loads a saved profile from the top-level `execution_profile` field.
+C3 evaluates a practical baseline and candidate after search, while retaining
+the actual search profile for structural and confidence reporting.
+Static DPS remains static DPS.
+
+Final verification passed. Rotation tests passed 26. The release fast gate
+passed 794 tests with 63 skipped. The release full gate passed 853 tests with
+4 skipped. Matrix, CLI, and search focused tests passed, including the
+execution-aware archive gate, the eight-profile matrix report, relaxed
+post-search practical DPS, and default improve parity. The narrowed feeder
+test passed standalone in 0.19 seconds. The ordinary-search test passed.
+Two independent reviews returned MERGE. The parallel affected run is kept as
+a secondary timing diagnostic only; release and focused gates are the final
+results.
+
+Detailed evidence: `evidence/m23/wave4-execution-profiles.md`.
+
 ## 2026-08-19 — M23 C1: baseline-relative improve workflow
 
 The new `gdmm improve <spec>` command evaluates the imported baseline once,
@@ -37,8 +73,8 @@ existing archive metrics. It keeps minimized metric signs raw and labels the
 direction, so a positive button or farm delta is visible as a cost increase.
 
 The report uses the existing B3 change-count vector. It does not invent a
-weighted total. Practical DPS is marked unavailable until Wave 4 adds
-ExecutionProfile support. Static DPS is not renamed as practical DPS.
+weighted total. Practical DPS is measured in a separate post-search practical
+evaluation. Static DPS is not renamed as practical DPS.
 
 The report includes candidate and baseline confidence levels. It lists every
 approximate or unsupported mechanism from either evaluated state. Unsupported
@@ -114,8 +150,8 @@ unclassified record-field pairs across 335 fields, plus one explicitly
 unsupported debt field on 102 records. The audit did not hide or mass relabel
 this debt.
 
-No evaluator semantic or benchmark fingerprint changed. The next planned task
-is Wave 4, ExecutionProfile and DPS modes.
+No evaluator semantic or benchmark fingerprint changed. Wave 4 execution
+profiles and DPS modes are recorded in the current entry above.
 
 Detailed evidence: `evidence/m23/b3-change-budgets.md`.
 

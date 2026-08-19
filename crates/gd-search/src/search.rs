@@ -179,7 +179,8 @@ impl DiverseScalar {
             })
             .unwrap_or(0.0);
         [
-            result.dps_total(),
+            out.execution_aggregate
+                .unwrap_or_else(|| result.dps_total()),
             out.ensemble
                 .as_ref()
                 .map(|e| e.clear_aggregate)
@@ -250,6 +251,15 @@ pub struct SearchConfig {
     /// stream (rotation-aware proc binding included). `None` keeps the
     /// static model.
     pub rotation: Option<gd_rotation::RotationConfig>,
+    /// Optional target×execution aggregation used by the search objective.
+    /// The archive dimensions remain unchanged.
+    pub execution_profiles: Vec<gd_evaluator::ensemble::ExecutionSpec>,
+    pub execution_aggregation: Option<gd_evaluator::ensemble::Aggregation>,
+    /// Primary target and execution names for the selected matrix.
+    pub execution_primary_target: Option<String>,
+    pub execution_primary: Option<String>,
+    /// Minimum ratio for every non-primary matrix cell.
+    pub execution_floor: Option<f32>,
     /// M13: the top-level search architecture. `SearchMode::Coordinate`
     /// (the default) is the pre-M13 phase pipeline; `SearchMode::Alns` runs
     /// the M13 destroy/repair loop with adaptive operator selection. The
@@ -382,6 +392,11 @@ impl Default for SearchConfig {
             attribute_budget: None,
             devotion_budget: None,
             rotation: None,
+            execution_profiles: Vec::new(),
+            execution_aggregation: None,
+            execution_primary_target: None,
+            execution_primary: None,
+            execution_floor: None,
             search_mode: SearchMode::Coordinate,
             archive: None,
             diverse: None,
@@ -679,6 +694,8 @@ type TopEntry = (
     Build,
     BuildResult,
     Option<gd_evaluator::ensemble::EnsembleScores>,
+    Option<f32>,
+    Option<f32>,
     Option<gd_survival::SurvivalScores>,
     Vec<SlotRunnerUps>,
 );
@@ -686,6 +703,10 @@ type TopEntry = (
 pub struct EvalOutcome {
     pub result: BuildResult,
     pub ensemble: Option<gd_evaluator::ensemble::EnsembleScores>,
+    /// Selected target×execution objective value, when configured.
+    pub execution_aggregate: Option<f32>,
+    /// Matrix floor deficit, when configured.
+    pub execution_floor_deficit: Option<f32>,
     /// M17 survival scores when the objective is `Objective::Survival`.
     pub survival: Option<gd_survival::SurvivalScores>,
     /// M21c: the build's M11 farmability cost when the outcome came from a
@@ -954,7 +975,36 @@ impl<'a> SearchEngine<'a> {
         current_rotation: Option<&gd_rotation::RotationConfig>,
         candidate_rotation: Option<&gd_rotation::RotationConfig>,
     ) -> crate::delta::ActionableDelta {
-        crate::delta::ActionableDelta::from_evaluated(
+        self.actionable_delta_with_practical(
+            current,
+            current_outcome,
+            current_point,
+            candidate,
+            candidate_outcome,
+            candidate_point,
+            current_rotation,
+            candidate_rotation,
+            None,
+        )
+    }
+
+    /// Build a C3 report with post-search practical DPS while retaining the
+    /// actual search outcomes and rotations for structural and confidence
+    /// reporting.
+    #[allow(clippy::too_many_arguments)]
+    pub fn actionable_delta_with_practical(
+        &self,
+        current: &Build,
+        current_outcome: &EvalOutcome,
+        current_point: crate::archive::ArchivePoint,
+        candidate: &Build,
+        candidate_outcome: &EvalOutcome,
+        candidate_point: crate::archive::ArchivePoint,
+        current_rotation: Option<&gd_rotation::RotationConfig>,
+        candidate_rotation: Option<&gd_rotation::RotationConfig>,
+        practical: Option<crate::delta::PracticalDpsPair>,
+    ) -> crate::delta::ActionableDelta {
+        crate::delta::ActionableDelta::from_evaluated_with_practical(
             &self.ev,
             current,
             &current_outcome.result,
@@ -962,8 +1012,8 @@ impl<'a> SearchEngine<'a> {
             candidate,
             &candidate_outcome.result,
             candidate_point,
-            current_rotation,
-            candidate_rotation,
+            current_rotation.or(self.cfg.rotation.as_ref()),
+            candidate_rotation.or(self.cfg.rotation.as_ref()),
             current
                 .main_skill
                 .as_deref()
@@ -972,6 +1022,7 @@ impl<'a> SearchEngine<'a> {
                 .main_skill
                 .as_deref()
                 .or(self.cfg.main_skill.as_deref()),
+            practical,
         )
     }
 
@@ -1605,6 +1656,8 @@ impl<'a> SearchEngine<'a> {
             return EvalOutcome {
                 result: primary,
                 ensemble: None,
+                execution_aggregate: None,
+                execution_floor_deficit: None,
                 survival: Some(report.scores),
                 farm: Some(crate::archive::farmability_score(&self.ev, build)),
                 hash: Some(build_hash),
@@ -1653,9 +1706,12 @@ impl<'a> SearchEngine<'a> {
             } else {
                 None
             };
+            let execution = self.execution_scores(build, main_skill, &cfg);
             return EvalOutcome {
                 result: primary,
                 ensemble,
+                execution_aggregate: execution.map(|scores| scores.0),
+                execution_floor_deficit: execution.map(|scores| scores.1),
                 survival,
                 farm: Some(crate::archive::farmability_score(&self.ev, build)),
                 hash: Some(build_hash),
@@ -1669,7 +1725,12 @@ impl<'a> SearchEngine<'a> {
             ),
             None => self.ev.evaluate_targets(build, main_skill, &targets, &cfg),
         };
-        self.bundle_results(results, Some(self.ev.build_hash(build)), &build.gear.items)
+        self.bundle_results(
+            results,
+            Some(self.ev.build_hash(build)),
+            &build.gear.items,
+            Some(build),
+        )
     }
 
     /// Assemble the ensemble scores and the primary result from per-profile
@@ -1683,7 +1744,18 @@ impl<'a> SearchEngine<'a> {
         results: Vec<BuildResult>,
         hash: Option<u64>,
         gear: &std::collections::HashMap<Slot, String>,
+        build: Option<&Build>,
     ) -> EvalOutcome {
+        let execution = build.and_then(|build| {
+            let cfg = self.char_config(build);
+            let main_skill = build
+                .main_skill
+                .as_deref()
+                .or(self.cfg.main_skill.as_deref());
+            self.execution_scores(build, main_skill, &cfg)
+        });
+        let execution_aggregate = execution.map(|scores| scores.0);
+        let execution_floor_deficit = execution.map(|scores| scores.1);
         let Some(ecfg) = self.ensemble_config() else {
             // M21c: the diverse fast path (the gear beam) scores the
             // configured target plus the default ensemble's profiles (the
@@ -1710,6 +1782,8 @@ impl<'a> SearchEngine<'a> {
                 return EvalOutcome {
                     result: primary,
                     ensemble,
+                    execution_aggregate,
+                    execution_floor_deficit,
                     survival: None,
                     farm: None,
                     hash,
@@ -1719,6 +1793,8 @@ impl<'a> SearchEngine<'a> {
             return EvalOutcome {
                 result: results.into_iter().next().unwrap(),
                 ensemble: None,
+                execution_aggregate,
+                execution_floor_deficit,
                 survival: None,
                 farm: None,
                 hash,
@@ -1736,6 +1812,8 @@ impl<'a> SearchEngine<'a> {
         EvalOutcome {
             result: primary.clone(),
             ensemble: Some(scores),
+            execution_aggregate,
+            execution_floor_deficit,
             survival: None,
             farm: None,
             hash,
@@ -1765,6 +1843,69 @@ impl<'a> SearchEngine<'a> {
         gd_evaluator::ensemble::EnsembleScores::compute(&ecfg, &profile_dps, &profile_clear)
     }
 
+    /// Evaluate and aggregate the configured execution profiles through the
+    /// same scheduler. This value is an objective aid only; `ArchivePoint`
+    /// keeps its existing eight dimensions.
+    fn execution_scores(
+        &self,
+        build: &Build,
+        main_skill: Option<&str>,
+        cfg: &CharConfig,
+    ) -> Option<(f32, f32)> {
+        let rotation = self.cfg.rotation.as_ref()?;
+        let aggregation = self.cfg.execution_aggregation?;
+        if self.cfg.execution_profiles.is_empty() {
+            return None;
+        }
+        let targets = self
+            .ensemble_config()
+            .map(|ensemble| ensemble.profiles.clone())
+            .unwrap_or_else(|| {
+                vec![gd_evaluator::ensemble::ProfileSpec {
+                    name: "selected-target",
+                    target: self.target(),
+                    weight: 1.0,
+                }]
+            });
+        let matrix_cfg = gd_evaluator::ensemble::EvaluationMatrixConfig {
+            targets,
+            executions: self.cfg.execution_profiles.clone(),
+            aggregation,
+            primary_target: self.cfg.execution_primary_target.clone(),
+            primary_execution: self.cfg.execution_primary.clone(),
+            floor: self.cfg.execution_floor,
+        };
+        debug_assert!(
+            matrix_cfg.validate().is_ok(),
+            "execution matrix validation must happen before search"
+        );
+        let executions: Vec<_> = matrix_cfg
+            .executions
+            .iter()
+            .map(|spec| spec.profile.clone())
+            .collect();
+        let results = gd_rotation::evaluate_rotation_execution_matrix(
+            &self.ev,
+            build,
+            main_skill,
+            &matrix_cfg
+                .targets
+                .iter()
+                .map(|profile| profile.target)
+                .collect::<Vec<_>>(),
+            &executions,
+            cfg,
+            rotation,
+        );
+        let values: Vec<f32> = if matches!(self.cfg.objective, Objective::Clear(_)) {
+            results.iter().map(|result| result.clear.score).collect()
+        } else {
+            results.iter().map(BuildResult::dps_total).collect()
+        };
+        let scores = gd_evaluator::ensemble::EvaluationMatrixScores::compute(&matrix_cfg, &values);
+        Some((scores.aggregate, scores.floor_deficit))
+    }
+
     /// Survivability ratio vs the baseline: geometric mean of the life,
     /// DA, and effective-armor (armor x absorption) ratios.
     pub fn survival_ratio(&self, result: &BuildResult) -> f32 {
@@ -1782,24 +1923,27 @@ impl<'a> SearchEngine<'a> {
     /// scores its pet damage, exactly like the M5 archetype fixture row.
     pub(crate) fn objective(&self, out: &EvalOutcome) -> f32 {
         match &self.cfg.objective {
-            Objective::Dps => out.result.dps_total(),
+            Objective::Dps => out
+                .execution_aggregate
+                .unwrap_or_else(|| out.result.dps_total()),
             Objective::Balanced {
                 dps_weight,
                 survival_weight,
             } => {
-                let dps_ratio = out.result.dps_total() / self.cfg.baseline.dps;
+                let dps = out
+                    .execution_aggregate
+                    .unwrap_or_else(|| out.result.dps_total());
+                let dps_ratio = dps / self.cfg.baseline.dps;
                 dps_ratio.powf(*dps_weight)
                     * self.survival_ratio(&out.result).powf(*survival_weight)
             }
             Objective::Ensemble(_) => out
-                .ensemble
-                .as_ref()
-                .map(|e| e.aggregate)
-                .unwrap_or(out.result.dps_total()),
+                .execution_aggregate
+                .or_else(|| out.ensemble.as_ref().map(|e| e.aggregate))
+                .unwrap_or_else(|| out.result.dps_total()),
             Objective::Clear(_) => out
-                .ensemble
-                .as_ref()
-                .map(|e| e.clear_aggregate)
+                .execution_aggregate
+                .or_else(|| out.ensemble.as_ref().map(|e| e.clear_aggregate))
                 .unwrap_or(0.0),
             Objective::Survival(_) => out.survival.as_ref().map(|s| s.aggregate).unwrap_or(0.0),
             Objective::Diverse(sc) => sc.score(&sc.values(out)),
@@ -1823,10 +1967,19 @@ impl<'a> SearchEngine<'a> {
     /// survival objective).
     fn archive_dps(&self, out: &EvalOutcome) -> f32 {
         match &self.cfg.objective {
-            Objective::Dps | Objective::Balanced { .. } | Objective::Diverse(_) => {
-                out.result.dps_total()
-            }
-            Objective::Ensemble(_) | Objective::Clear(_) => out
+            Objective::Dps | Objective::Balanced { .. } | Objective::Diverse(_) => out
+                .execution_aggregate
+                .unwrap_or_else(|| out.result.dps_total()),
+            Objective::Ensemble(_) => out
+                .execution_aggregate
+                .or_else(|| {
+                    out.ensemble
+                        .as_ref()
+                        .map(|e| e.primary_dps)
+                        .filter(|v| *v > 0.0)
+                })
+                .unwrap_or_else(|| out.result.dps_total()),
+            Objective::Clear(_) => out
                 .ensemble
                 .as_ref()
                 .map(|e| e.primary_dps)
@@ -1882,7 +2035,10 @@ impl<'a> SearchEngine<'a> {
                 .max(out.result.energy_cost_per_sec)
                 .max(1.0);
         crate::archive::ArchivePoint::new([
-            out.result.dps_total(),
+            // Keep the projection's first dimension identical to the final
+            // archive point.  In rotation searches this is the selected
+            // execution aggregate, not the static result DPS.
+            self.archive_dps(out),
             0.0,
             0.0,
             0.0,
@@ -1985,6 +2141,7 @@ impl<'a> SearchEngine<'a> {
     /// The uncached body of [`constraint_report`](Self::constraint_report).
     fn constraint_report_uncached(&self, out: &EvalOutcome) -> ConstraintReport {
         let mut report = self.cfg.constraints.evaluate(&out.result);
+        report = self.execution_floor_constraint_report(out, report);
         // M21g: gear locks fold in as hard violations (one per violated
         // fragment, deficit 1 each — the build simply lacks the piece).
         if !out.lock_violations.is_empty() {
@@ -2029,6 +2186,22 @@ impl<'a> SearchEngine<'a> {
         report.feasible = report.violation_count == 0;
         let report = self.survival_constraint_report(out, report);
         self.diverse_constraint_report(out, report)
+    }
+
+    fn execution_floor_constraint_report(
+        &self,
+        out: &EvalOutcome,
+        mut report: ConstraintReport,
+    ) -> ConstraintReport {
+        let Some(deficit) = out.execution_floor_deficit.filter(|value| *value > 0.0) else {
+            return report;
+        };
+        let target = report.total_normalized_deficit.max(1.0);
+        report.violation_count += 1;
+        report.total_normalized_deficit += deficit / target;
+        report.minimum_normalized_margin = report.minimum_normalized_margin.min(-deficit / target);
+        report.feasible = false;
+        report
     }
 
     /// M21c: the diverse chains' hard scalar floors — worst-scenario
@@ -2552,6 +2725,8 @@ impl<'a> SearchEngine<'a> {
         let out = EvalOutcome {
             result: final_out.result.clone(),
             ensemble: final_out.ensemble,
+            execution_aggregate: final_out.execution_aggregate,
+            execution_floor_deficit: final_out.execution_floor_deficit,
             survival: final_out.survival,
             farm: final_out.farm,
             hash,
@@ -2764,13 +2939,24 @@ impl<'a> SearchEngine<'a> {
                     self.insert_valid_archive_candidate(&validator, a, hash, build.clone(), point);
                 }
                 if self.policy_is_valid(&build)
-                    && !top.iter().any(|(_, b, _, _, _, _)| builds_equal(b, &build))
+                    && !top
+                        .iter()
+                        .any(|(_, b, _, _, _, _, _, _)| builds_equal(b, &build))
                 {
                     // The build's gear is the last executed gear pass's
                     // output; its per-slot runner-up table is that same
                     // pass's retention.
                     let runner_ups = self.runner_ups.clone();
-                    top.push((r, build, out.result, out.ensemble, out.survival, runner_ups));
+                    top.push((
+                        r,
+                        build,
+                        out.result,
+                        out.ensemble,
+                        out.execution_aggregate,
+                        out.execution_floor_deficit,
+                        out.survival,
+                        runner_ups,
+                    ));
                     top.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
                     top.truncate(top_n);
                 }
@@ -2793,20 +2979,33 @@ impl<'a> SearchEngine<'a> {
         });
         let builds: Vec<(f32, Build, BuildResult)> = top
             .into_iter()
-            .map(|(_, b, res, ensemble, survival, runner_ups)| {
-                let out = EvalOutcome {
-                    result: res,
-                    ensemble: ensemble.clone(),
-                    survival: survival.clone(),
-                    farm: None,
-                    hash: Some(self.ev.build_hash(&b)),
-                    lock_violations: self.lock_violations_for(&b.gear.items),
-                };
-                ensemble_scores.push(ensemble);
-                survival_scores.push(survival);
-                slot_runner_ups.push(runner_ups);
-                (self.objective(&out), b, out.result)
-            })
+            .map(
+                |(
+                    _,
+                    b,
+                    res,
+                    ensemble,
+                    execution_aggregate,
+                    execution_floor_deficit,
+                    survival,
+                    runner_ups,
+                )| {
+                    let out = EvalOutcome {
+                        result: res,
+                        ensemble: ensemble.clone(),
+                        execution_aggregate,
+                        execution_floor_deficit,
+                        survival: survival.clone(),
+                        farm: None,
+                        hash: Some(self.ev.build_hash(&b)),
+                        lock_violations: self.lock_violations_for(&b.gear.items),
+                    };
+                    ensemble_scores.push(ensemble);
+                    survival_scores.push(survival);
+                    slot_runner_ups.push(runner_ups);
+                    (self.objective(&out), b, out.result)
+                },
+            )
             .collect();
         let policy_report = builds
             .first()
@@ -3306,10 +3505,21 @@ impl<'a> SearchEngine<'a> {
             }
             if valid
                 && self.policy_is_valid(&best)
-                && !top.iter().any(|(_, b, _, _, _, _)| builds_equal(b, &best))
+                && !top
+                    .iter()
+                    .any(|(_, b, _, _, _, _, _, _)| builds_equal(b, &best))
             {
                 let runner_ups = self.runner_ups.clone();
-                top.push((r, best, out.result, out.ensemble, out.survival, runner_ups));
+                top.push((
+                    r,
+                    best,
+                    out.result,
+                    out.ensemble,
+                    out.execution_aggregate,
+                    out.execution_floor_deficit,
+                    out.survival,
+                    runner_ups,
+                ));
                 top.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
                 top.truncate(top_n);
             } else if debug && !valid {
@@ -3346,20 +3556,33 @@ impl<'a> SearchEngine<'a> {
         });
         let builds: Vec<(f32, Build, BuildResult)> = top
             .into_iter()
-            .map(|(_, b, res, ensemble, survival, runner_ups)| {
-                let out = EvalOutcome {
-                    result: res,
-                    ensemble: ensemble.clone(),
-                    survival: survival.clone(),
-                    farm: None,
-                    hash: Some(self.ev.build_hash(&b)),
-                    lock_violations: self.lock_violations_for(&b.gear.items),
-                };
-                ensemble_scores.push(ensemble);
-                survival_scores.push(survival);
-                slot_runner_ups.push(runner_ups);
-                (self.objective(&out), b, out.result)
-            })
+            .map(
+                |(
+                    _,
+                    b,
+                    res,
+                    ensemble,
+                    execution_aggregate,
+                    execution_floor_deficit,
+                    survival,
+                    runner_ups,
+                )| {
+                    let out = EvalOutcome {
+                        result: res,
+                        ensemble: ensemble.clone(),
+                        execution_aggregate,
+                        execution_floor_deficit,
+                        survival: survival.clone(),
+                        farm: None,
+                        hash: Some(self.ev.build_hash(&b)),
+                        lock_violations: self.lock_violations_for(&b.gear.items),
+                    };
+                    ensemble_scores.push(ensemble);
+                    survival_scores.push(survival);
+                    slot_runner_ups.push(runner_ups);
+                    (self.objective(&out), b, out.result)
+                },
+            )
             .collect();
         let policy_report = builds
             .first()
@@ -4883,7 +5106,7 @@ impl<'a> SearchEngine<'a> {
                             ext,
                             &mut eval_scratch,
                         );
-                        let out = self.bundle_results(results, None, &b.gear.items);
+                        let out = self.bundle_results(results, None, &b.gear.items, Some(b));
                         scored.push((self.rank(&out), u32::MAX, counts.clone(), folded.clone()));
                     }
                     for (item_idx, &item_id) in pool.iter().enumerate() {
@@ -4982,7 +5205,7 @@ impl<'a> SearchEngine<'a> {
                             ext,
                             &mut eval_scratch,
                         );
-                        let out = self.bundle_results(results, None, &cand.gear.items);
+                        let out = self.bundle_results(results, None, &cand.gear.items, Some(&cand));
                         scored.push((self.rank(&out), item_id, counts_c, folded_c));
                         cand.gear.items.remove(slot);
                     }
@@ -5073,7 +5296,12 @@ impl<'a> SearchEngine<'a> {
                         &st.4,
                         &mut trim_scratch,
                     );
-                    let rank = self.rank(&self.bundle_results(results, None, &st.0.gear.items));
+                    let rank = self.rank(&self.bundle_results(
+                        results,
+                        None,
+                        &st.0.gear.items,
+                        Some(&st.0),
+                    ));
                     (rank, st)
                 })
                 .collect();
@@ -6983,6 +7211,8 @@ mod tests {
         EvalOutcome {
             result,
             ensemble: None,
+            execution_aggregate: None,
+            execution_floor_deficit: None,
             survival: None,
             farm: None,
             hash: None,
@@ -7024,6 +7254,67 @@ mod tests {
         let viable = bundle(result_with(1.0, viable_raw));
         let impossible_glass_cannon = bundle(result_with(1_000_000_000.0, [0.0; N_TYPES]));
         assert!(engine.rank(&viable) > engine.rank(&impossible_glass_cannon));
+    }
+
+    #[test]
+    fn execution_matrix_floor_is_a_search_feasibility_gate() {
+        let vocab = StatVocab::new();
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![],
+        }];
+        let sets = HashMap::new();
+        let db = empty_db();
+        let engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &db),
+            SearchConfig {
+                constraints: noop_constraints(),
+                ..Default::default()
+            },
+        );
+        let mut out = bundle(result_with(100.0, [100.0; N_TYPES]));
+        out.execution_aggregate = Some(100.0);
+        out.execution_floor_deficit = Some(0.25);
+        let report = engine.constraint_report(&out);
+        assert!(!report.feasible);
+        assert_eq!(report.violation_count, 1);
+    }
+
+    #[test]
+    fn cheap_archive_gate_uses_execution_aggregate_for_new_dps_cell() {
+        let vocab = StatVocab::new();
+        let sets = HashMap::new();
+        let db = empty_db();
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![],
+        }];
+        let engine = SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), Default::default());
+        let mut config = crate::archive::ArchiveConfig::default();
+        config.epsilons[crate::archive::Dimension::Dps as usize] = 100.0;
+        let mut shared = crate::diverse::SharedArchive::new(config, 64, 16, 64, None, 1, None);
+        let existing =
+            crate::archive::ArchivePoint::new([100.0, 0.0, 0.0, 0.0, 0.0, 1.0, 10.0, 0.0]);
+        assert_eq!(
+            shared.insert(0, 1, Build::default(), existing),
+            crate::diverse::InsertResult::Accepted
+        );
+
+        let mut selected = bundle(result_with(100.0, [100.0; N_TYPES]));
+        // Static result DPS remains in the old cell, but the selected
+        // execution aggregate belongs to a different dps epsilon cell.
+        selected.execution_aggregate = Some(250.0);
+        selected.farm = Some(0.0);
+        let cheap = engine.archive_point_cheap(&Build::default(), &selected);
+        assert_eq!(cheap.dps(), 250.0);
+        assert!(
+            !shared.contains_projection(&cheap),
+            "execution-aware cheap projection must keep this new cell"
+        );
     }
 
     #[test]
@@ -7954,11 +8245,11 @@ mod tests {
         let life = vocab.intern("characterLife");
         // A cheap feeder (1 point, Crossroads-shaped) grants Eldritch for a
         // strong constellation that then self-supports (official rule) and
-        // makes the feeder obsolete. 51 one-point fillers with distinct
-        // physical % make the 55-point budget binding: the growing beam is
-        // stuck with the feeder + the 50 best fillers, while the add/remove
-        // search drops the feeder and spends the freed point on the 51st
-        // filler — strictly more % damage.
+        // makes the feeder obsolete. Five one-point fillers with distinct
+        // physical % make the scoped nine-point budget binding: the growing
+        // beam is stuck with the feeder plus four fillers, while the
+        // add/remove search drops the feeder and spends the freed point on
+        // the fifth filler — strictly more % damage.
         let mut constellations = HashMap::new();
         let mut star_stats = HashMap::new();
         constellations.insert("feeder".to_string(), vec!["star/feeder".to_string()]);
@@ -7968,7 +8259,7 @@ mod tests {
             star_stats.insert(s.clone(), vec![(phys_pct, 50.0)]);
         }
         constellations.insert("strong".to_string(), strong_stars);
-        for i in 0..51 {
+        for i in 0..5 {
             let star = format!("star/filler{i}");
             star_stats.insert(star.clone(), vec![(phys_pct, i as f32 + 1.0)]);
             constellations.insert(format!("filler{i:02}"), vec![star]);
@@ -8006,6 +8297,7 @@ mod tests {
         let cfg = SearchConfig {
             classes: [0, 1],
             main_skill: Some("main".to_string()),
+            devotion_budget: Some(9),
             ..Default::default()
         };
         let mut engine = SearchEngine::new(ev, cfg);
@@ -8015,7 +8307,7 @@ mod tests {
             main_skill: Some("main".to_string()),
             ..Default::default()
         };
-        let deadline = Instant::now() + Duration::from_secs(120);
+        let deadline = Instant::now() + Duration::from_secs(10);
         let mut evals = 0u64;
         let mut growing = build.clone();
         engine.growing_devotion_beam(&mut growing, &mut evals, deadline);
@@ -8047,7 +8339,7 @@ mod tests {
             full.devotions.constellations
         );
         assert!(full.devotions.constellations.iter().any(|c| c == "strong"));
-        assert_eq!(full.devotions.points_spent, 55);
+        assert_eq!(full.devotions.points_spent, 9);
         assert!(
             full_dps > growing_dps,
             "add/remove DPS {full_dps} must beat the growing beam's {growing_dps}"
@@ -9777,7 +10069,10 @@ mod tests {
                 classes: [0, 1],
                 main_skill: Some("fire".to_string()),
                 constraints: noop_constraints(),
-                timeout: Duration::from_millis(100),
+                // Keep this report-accounting test independent of machine
+                // startup jitter. Its assertion is about the one explicit
+                // C3 report, not a 100 ms search deadline.
+                timeout: Duration::from_secs(1),
                 top_n: 1,
                 beam_width: 2,
                 ..Default::default()

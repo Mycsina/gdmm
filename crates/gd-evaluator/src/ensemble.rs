@@ -23,6 +23,7 @@
 //! terms on top of a free objective.
 
 use gd_model::damage::TargetProfile;
+use gd_model::execution::ExecutionProfile;
 
 /// How the per-profile scores are aggregated into the ensemble objective.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,7 +59,7 @@ impl Aggregation {
 }
 
 /// One ensemble member: a named target preset plus its objective weight.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ProfileSpec {
     pub name: &'static str,
     pub target: TargetProfile,
@@ -149,6 +150,234 @@ pub struct EnsembleScores {
     pub min_dps_deficit: f32,
     /// Clear-floor deficit (0 when satisfied or unset).
     pub clear_deficit: f32,
+}
+
+/// One target and execution pair in a stable evaluation matrix.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvaluationCase {
+    pub target_name: String,
+    pub target: TargetProfile,
+    pub execution_name: String,
+    pub execution: ExecutionProfile,
+    /// Product of the target and execution weights.
+    pub weight: f32,
+}
+
+/// A named execution profile with an aggregation weight.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExecutionSpec {
+    pub name: String,
+    pub profile: ExecutionProfile,
+    pub weight: f32,
+}
+
+impl ExecutionSpec {
+    pub fn preset(name: &str) -> Option<Self> {
+        ExecutionProfile::preset(name).map(|profile| Self {
+            name: name.to_string(),
+            profile,
+            weight: 1.0,
+        })
+    }
+}
+
+/// Target × execution ensemble configuration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvaluationMatrixConfig {
+    pub targets: Vec<ProfileSpec>,
+    pub executions: Vec<ExecutionSpec>,
+    pub aggregation: Aggregation,
+    pub primary_target: Option<String>,
+    pub primary_execution: Option<String>,
+    /// Minimum ratio for every non-primary cell.
+    pub floor: Option<f32>,
+}
+
+impl Default for EvaluationMatrixConfig {
+    fn default() -> Self {
+        Self {
+            targets: default_profiles(),
+            executions: vec![ExecutionSpec::preset("rotation-perfect").unwrap()],
+            aggregation: Aggregation::WeightedAverage,
+            primary_target: None,
+            primary_execution: None,
+            floor: None,
+        }
+    }
+}
+
+impl EvaluationMatrixConfig {
+    /// Expand the configuration in target-major, execution-minor order.
+    pub fn cases(&self) -> Vec<EvaluationCase> {
+        self.targets
+            .iter()
+            .flat_map(|target| {
+                self.executions.iter().map(|execution| EvaluationCase {
+                    target_name: target.name.to_string(),
+                    target: target.target,
+                    execution_name: execution.name.clone(),
+                    execution: execution.profile.clone(),
+                    weight: target.weight * execution.weight,
+                })
+            })
+            .collect()
+    }
+
+    pub fn primary_index(&self) -> Option<usize> {
+        let target = self.primary_target.as_deref()?;
+        let execution = self.primary_execution.as_deref()?;
+        self.cases()
+            .iter()
+            .position(|case| case.target_name == target && case.execution_name == execution)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.targets.is_empty() {
+            return Err("execution matrix needs at least one target".into());
+        }
+        if self.executions.is_empty() {
+            return Err("execution matrix needs at least one execution profile".into());
+        }
+        if self
+            .targets
+            .iter()
+            .any(|profile| !profile.weight.is_finite() || profile.weight < 0.0)
+        {
+            return Err("target weights must be finite and non-negative".into());
+        }
+        if self
+            .executions
+            .iter()
+            .any(|profile| !profile.weight.is_finite() || profile.weight < 0.0)
+        {
+            return Err("execution weights must be finite and non-negative".into());
+        }
+        if let Some(floor) = self.floor
+            && (!floor.is_finite() || !(0.0..=1.0).contains(&floor))
+        {
+            return Err("execution floor must be finite and between 0 and 1".into());
+        }
+        if self.primary_target.is_some() != self.primary_execution.is_some() {
+            return Err("primary target and primary execution must be set together".into());
+        }
+        if self.aggregation == Aggregation::PrimaryWithFloor
+            && (self.primary_target.is_none() || self.primary_execution.is_none())
+        {
+            return Err("primary-with-floor needs a primary target and execution".into());
+        }
+        if let Some(target) = self.primary_target.as_deref()
+            && !self.targets.iter().any(|profile| profile.name == target)
+        {
+            return Err(format!("unknown primary target {target:?}"));
+        }
+        if let Some(execution) = self.primary_execution.as_deref()
+            && !self
+                .executions
+                .iter()
+                .any(|profile| profile.name == execution)
+        {
+            return Err(format!("unknown primary execution {execution:?}"));
+        }
+        Ok(())
+    }
+}
+
+/// Aggregated scores for a target × execution matrix.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EvaluationMatrixScores {
+    pub cells: Vec<f32>,
+    pub aggregate: f32,
+    pub primary: f32,
+    pub floor_deficit: f32,
+}
+
+impl EvaluationMatrixScores {
+    pub fn compute(cfg: &EvaluationMatrixConfig, cells: &[f32]) -> Self {
+        debug_assert!(
+            cfg.validate().is_ok(),
+            "invalid execution matrix configuration"
+        );
+        let cases = cfg.cases();
+        assert_eq!(cells.len(), cases.len(), "matrix values must match cases");
+        let primary_index = cfg.primary_index();
+        let primary = primary_index
+            .and_then(|i| cells.get(i).copied())
+            .unwrap_or(0.0);
+        let aggregate = if cfg.aggregation == Aggregation::PrimaryWithFloor {
+            primary
+        } else {
+            aggregate_weighted_cases(cfg.aggregation, &cases, cells)
+        };
+        let floor_deficit = cfg.floor.map_or(0.0, |floor| {
+            let base = primary.max(1e-6);
+            cells
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| Some(*i) != primary_index)
+                .map(|(_, value)| (floor - *value / base).max(0.0))
+                .sum()
+        });
+        Self {
+            cells: cells.to_vec(),
+            aggregate,
+            primary,
+            floor_deficit,
+        }
+    }
+}
+
+fn aggregate_weighted_cases(mode: Aggregation, cases: &[EvaluationCase], values: &[f32]) -> f32 {
+    let active: Vec<(f32, f32)> = cases
+        .iter()
+        .zip(values)
+        .filter_map(|(case, value)| (case.weight > 0.0).then_some((*value, case.weight)))
+        .collect();
+    if active.is_empty() {
+        return 0.0;
+    }
+    let weight_sum: f32 = active.iter().map(|(_, weight)| weight).sum();
+    match mode {
+        Aggregation::WeightedAverage => {
+            active
+                .iter()
+                .map(|(value, weight)| value * weight)
+                .sum::<f32>()
+                / weight_sum
+        }
+        Aggregation::GeometricMean => {
+            if active.iter().any(|(value, _)| *value <= 0.0) {
+                0.0
+            } else {
+                (active
+                    .iter()
+                    .map(|(value, weight)| value.ln() * weight)
+                    .sum::<f32>()
+                    / weight_sum)
+                    .exp()
+            }
+        }
+        Aggregation::WorstProfile => active
+            .iter()
+            .map(|(value, _)| *value)
+            .fold(f32::INFINITY, f32::min),
+        Aggregation::Cvar20 => {
+            let mut tail = active;
+            tail.sort_by(|(left, _), (right, _)| left.total_cmp(right));
+            let tail_weight = weight_sum * 0.2;
+            let mut remaining = tail_weight;
+            let mut weighted_sum = 0.0;
+            for (value, weight) in tail {
+                if remaining <= 0.0 {
+                    break;
+                }
+                let used = weight.min(remaining);
+                weighted_sum += value * used;
+                remaining -= used;
+            }
+            weighted_sum / tail_weight.max(f32::EPSILON)
+        }
+        Aggregation::PrimaryWithFloor => unreachable!("primary aggregation handled by caller"),
+    }
 }
 
 impl EnsembleScores {
@@ -273,11 +502,20 @@ pub fn aggregate_with(
             .map(|(_, s)| *s)
             .fold(f32::INFINITY, f32::min),
         Aggregation::Cvar20 => {
-            let mut vals: Vec<f32> = weighted.iter().map(|(_, s)| *s).collect();
-            vals.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            let n = vals.len();
-            let k = ((n as f32 * 0.2).ceil() as usize).max(1);
-            vals.iter().take(k).sum::<f32>() / k as f32
+            let mut tail = weighted.to_vec();
+            tail.sort_by(|(_, left), (_, right)| left.total_cmp(right));
+            let weight_sum: f32 = tail.iter().map(|(weight, _)| weight).sum();
+            let mut remaining = weight_sum * 0.2;
+            let mut weighted_sum = 0.0;
+            for (weight, score) in tail {
+                if remaining <= 0.0 {
+                    break;
+                }
+                let used = weight.min(remaining);
+                weighted_sum += used * score;
+                remaining -= used;
+            }
+            weighted_sum / (weight_sum * 0.2).max(f32::EPSILON)
         }
         Aggregation::PrimaryWithFloor => primary.unwrap_or(0.0),
     }
@@ -385,11 +623,23 @@ mod tests {
     #[test]
     fn cvar20_averages_the_worst_20_percent() {
         let cfg = cfg_with(Aggregation::Cvar20);
-        // 8 profiles -> worst 2 (ceil(1.6) = 2): 40 and 50.
-        assert!((aggregate(&cfg, &scores()) - 45.0).abs() < 1e-6);
+        // The 20% tail has weight 1.6: one full worst profile and 0.6 of
+        // the next profile.
+        assert!((aggregate(&cfg, &scores()) - 43.75).abs() < 1e-6);
         // Fewer profiles still take at least the single worst.
         let s = vec![100.0, 90.0, 10.0];
         assert!((aggregate(&cfg, &s) - 10.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn weighted_cvar_uses_fractional_tail_cutoff() {
+        let mut cfg = cfg_with(Aggregation::Cvar20);
+        cfg.profiles.truncate(2);
+        cfg.profiles[0].weight = 0.5;
+        cfg.profiles[1].weight = 4.5;
+        // The 20% tail has total weight 1. The worst cell consumes 0.5
+        // weight, and the cutoff consumes 0.5 of the next cell.
+        assert!((aggregate(&cfg, &[10.0, 30.0]) - 20.0).abs() < 1e-6);
     }
 
     #[test]
@@ -455,5 +705,185 @@ mod tests {
             assert_eq!(Aggregation::parse(agg.name()), Some(agg));
         }
         assert_eq!(Aggregation::parse("bogus"), None);
+    }
+
+    #[test]
+    fn matrix_is_target_major_and_uses_product_weights() {
+        let cfg = EvaluationMatrixConfig {
+            targets: vec![ProfileSpec {
+                name: "a",
+                target: TargetProfile::default(),
+                weight: 2.0,
+            }],
+            executions: vec![
+                ExecutionSpec {
+                    name: "x".into(),
+                    profile: ExecutionProfile::preset("rotation-perfect").unwrap(),
+                    weight: 3.0,
+                },
+                ExecutionSpec {
+                    name: "y".into(),
+                    profile: ExecutionProfile::preset("practical").unwrap(),
+                    weight: 1.0,
+                },
+            ],
+            primary_target: Some("a".into()),
+            primary_execution: Some("y".into()),
+            ..EvaluationMatrixConfig::default()
+        };
+        let cases = cfg.cases();
+        assert_eq!(
+            cases
+                .iter()
+                .map(|c| c.execution_name.as_str())
+                .collect::<Vec<_>>(),
+            ["x", "y"]
+        );
+        assert_eq!(cases[0].weight, 6.0);
+        assert_eq!(cases[1].weight, 2.0);
+        assert_eq!(cfg.primary_index(), Some(1));
+        let scores = EvaluationMatrixScores::compute(&cfg, &[10.0, 20.0]);
+        assert!((scores.aggregate - 12.5).abs() < 1e-6);
+        assert_eq!(scores.primary, 20.0);
+    }
+
+    #[test]
+    fn matrix_order_is_target_major_for_multiple_targets_and_executions() {
+        let cfg = EvaluationMatrixConfig {
+            targets: vec![
+                ProfileSpec::preset("boss").unwrap(),
+                ProfileSpec::preset("celestial").unwrap(),
+            ],
+            executions: vec![
+                ExecutionSpec::preset("rotation-perfect").unwrap(),
+                ExecutionSpec::preset("practical").unwrap(),
+            ],
+            primary_target: Some("celestial".into()),
+            primary_execution: Some("practical".into()),
+            ..EvaluationMatrixConfig::default()
+        };
+        let cases = cfg.cases();
+        assert_eq!(
+            cases
+                .iter()
+                .map(|case| (case.target_name.as_str(), case.execution_name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("boss", "rotation-perfect"),
+                ("boss", "practical"),
+                ("celestial", "rotation-perfect"),
+                ("celestial", "practical"),
+            ]
+        );
+        let scores = EvaluationMatrixScores::compute(&cfg, &[10.0, 20.0, 30.0, 40.0]);
+        assert_eq!(cfg.primary_index(), Some(3));
+        assert_eq!(scores.primary, 40.0);
+    }
+
+    #[test]
+    fn matrix_floor_checks_zero_and_all_non_primary_cells() {
+        let mut cfg = EvaluationMatrixConfig::default();
+        cfg.targets.truncate(1);
+        cfg.executions = vec![
+            ExecutionSpec::preset("rotation-perfect").unwrap(),
+            ExecutionSpec::preset("practical").unwrap(),
+        ];
+        cfg.primary_target = Some(cfg.targets[0].name.to_string());
+        cfg.primary_execution = Some("rotation-perfect".into());
+        cfg.floor = Some(0.5);
+        let scores = EvaluationMatrixScores::compute(&cfg, &[100.0, 0.0]);
+        assert!((scores.floor_deficit - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn matrix_supports_all_aggregations_and_fractional_weighted_cvar() {
+        let targets = vec![
+            ProfileSpec {
+                name: "a",
+                target: TargetProfile::default(),
+                weight: 1.0,
+            },
+            ProfileSpec {
+                name: "b",
+                target: TargetProfile::default(),
+                weight: 4.0,
+            },
+        ];
+        let executions = vec![
+            ExecutionSpec {
+                name: "x".into(),
+                profile: ExecutionProfile::preset("rotation-perfect").unwrap(),
+                weight: 1.0,
+            },
+            ExecutionSpec {
+                name: "y".into(),
+                profile: ExecutionProfile::preset("practical").unwrap(),
+                weight: 1.0,
+            },
+        ];
+        let values = [10.0, 20.0, 30.0, 40.0];
+        for aggregation in [
+            Aggregation::WeightedAverage,
+            Aggregation::GeometricMean,
+            Aggregation::WorstProfile,
+            Aggregation::Cvar20,
+        ] {
+            let cfg = EvaluationMatrixConfig {
+                targets: targets.clone(),
+                executions: executions.clone(),
+                aggregation,
+                ..EvaluationMatrixConfig::default()
+            };
+            assert!(cfg.validate().is_ok());
+            let scores = EvaluationMatrixScores::compute(&cfg, &values);
+            assert!(scores.aggregate.is_finite());
+        }
+        let cfg = EvaluationMatrixConfig {
+            targets,
+            executions,
+            aggregation: Aggregation::Cvar20,
+            ..EvaluationMatrixConfig::default()
+        };
+        // Weights are [1, 1, 4, 4], so the 20% tail has weight 2 and
+        // contains all of 10 plus one quarter of 20.
+        let scores = EvaluationMatrixScores::compute(&cfg, &values);
+        assert!((scores.aggregate - 15.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn matrix_validation_rejects_incomplete_primary_and_invalid_floor() {
+        let cfg = EvaluationMatrixConfig {
+            primary_target: Some("boss".into()),
+            ..EvaluationMatrixConfig::default()
+        };
+        assert!(cfg.validate().is_err());
+        let cfg = EvaluationMatrixConfig {
+            primary_target: Some("boss".into()),
+            primary_execution: Some("rotation-perfect".into()),
+            floor: Some(1.5),
+            ..EvaluationMatrixConfig::default()
+        };
+        assert!(cfg.validate().is_err());
+    }
+
+    #[test]
+    fn matrix_primary_with_floor_checks_every_non_primary_cell() {
+        let cfg = EvaluationMatrixConfig {
+            targets: vec![
+                ProfileSpec::preset("boss").unwrap(),
+                ProfileSpec::preset("celestial").unwrap(),
+            ],
+            executions: vec![
+                ExecutionSpec::preset("rotation-perfect").unwrap(),
+                ExecutionSpec::preset("practical").unwrap(),
+            ],
+            aggregation: Aggregation::PrimaryWithFloor,
+            primary_target: Some("boss".into()),
+            primary_execution: Some("rotation-perfect".into()),
+            floor: Some(0.5),
+        };
+        let scores = EvaluationMatrixScores::compute(&cfg, &[100.0, 40.0, 60.0, 20.0]);
+        assert_eq!(scores.primary, 100.0);
+        assert!((scores.floor_deficit - 0.4).abs() < 1e-6);
     }
 }

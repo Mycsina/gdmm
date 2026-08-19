@@ -75,6 +75,7 @@ use gd_evaluator::build::{BuildResult, DpsContext, Evaluator, LeechRateSource, S
 use gd_model::build_spec::Build;
 use gd_model::charsheet::CharConfig;
 use gd_model::damage::{self, N_TYPES, TargetProfile};
+use gd_model::execution::{ExecutionProfile, StartingState};
 use gd_model::leech::{LeechDamageKind, LeechReport};
 use gd_model::procs::{ProcSkill, ProcTrigger};
 use gd_model::rotation_report::{
@@ -102,6 +103,9 @@ pub struct RotationConfig {
     /// castable actives ordered by their isolated DPS against a reference
     /// profile.
     pub priority: Vec<String>,
+    /// Typed execution conditions. `None` keeps the legacy fields active.
+    /// New callers should use [`RotationConfig::for_profile`].
+    pub execution_profile: Option<ExecutionProfile>,
 }
 
 impl Default for RotationConfig {
@@ -112,6 +116,7 @@ impl Default for RotationConfig {
             movement_uptime_loss: 0.0,
             movement_pause_seconds: 1.0,
             priority: Vec::new(),
+            execution_profile: None,
         }
     }
 }
@@ -120,6 +125,9 @@ impl RotationConfig {
     /// Sanity-validate the configuration (returns a human-readable problem,
     /// `None` when the config is usable).
     pub fn validate(&self) -> Option<String> {
+        if let Some(profile) = &self.execution_profile {
+            return profile.validate().err();
+        }
         if self.duration_seconds <= 0.0 {
             return Some("duration_seconds must be positive".into());
         }
@@ -138,6 +146,45 @@ impl RotationConfig {
             return Some("max_actions_per_minute must be a positive finite number".into());
         }
         None
+    }
+
+    /// Construct a rotation configuration from one typed execution profile.
+    pub fn for_profile(profile: ExecutionProfile) -> Self {
+        Self {
+            duration_seconds: profile.duration_seconds,
+            max_actions_per_minute: profile.max_apm,
+            movement_uptime_loss: profile.movement_loss,
+            movement_pause_seconds: 1.0,
+            priority: Vec::new(),
+            execution_profile: Some(profile),
+        }
+    }
+
+    /// Return the typed profile used by the scheduler.
+    pub fn effective_execution_profile(&self) -> ExecutionProfile {
+        let Some(mut profile) = self.execution_profile.clone() else {
+            return ExecutionProfile {
+                duration_seconds: self.duration_seconds,
+                movement_loss: self.movement_uptime_loss,
+                max_apm: self.max_actions_per_minute,
+                ready_delay_seconds: 0.0,
+                cooldown_utilization: 1.0,
+                starting_state: StartingState::Fresh,
+                isolated_main_skill: false,
+            };
+        };
+        // Legacy callers and CLI flags still write the old fields. Apply a
+        // changed legacy value as an explicit compatibility override.
+        if self.duration_seconds != profile.duration_seconds {
+            profile.duration_seconds = self.duration_seconds;
+        }
+        if self.movement_uptime_loss != profile.movement_loss {
+            profile.movement_loss = self.movement_uptime_loss;
+        }
+        if self.max_actions_per_minute != profile.max_apm {
+            profile.max_apm = self.max_actions_per_minute;
+        }
+        profile
     }
 }
 
@@ -226,6 +273,9 @@ struct SimSkill {
     /// Time for one spent charge to recharge (`cooldownChargeRechargeTime`,
     /// default: the cooldown).
     recharge: f64,
+    /// Isolated long-run opportunity interval, including charge pooling.
+    /// This is used only by sub-perfect utilization profiles.
+    mechanical_interval: f64,
     /// Per-use energy cost (M6's per-use cost, reductions applied); for
     /// channeled skills the per-second drain.
     energy_cost: f64,
@@ -251,6 +301,9 @@ struct SimState {
     buff_until: f64,
     /// Whether the buff is currently active (its next press refreshes it).
     buff_active: bool,
+    /// Next utilization opportunity. The default profile leaves this at the
+    /// legacy ready gate so utilization 1.0 is byte-for-byte equivalent.
+    opportunity_ready_at: f64,
     /// Casts completed in the window (channeled: holds).
     casts: u64,
     /// Channeled hold seconds accumulated.
@@ -276,6 +329,7 @@ struct Simulator<'a> {
     skills: &'a [SimSkill],
     toggles: Vec<String>,
     cfg: &'a RotationConfig,
+    profile: ExecutionProfile,
     states: Vec<SimState>,
     actor_busy_until: f64,
     channeling: Option<usize>,
@@ -296,14 +350,16 @@ impl<'a> Simulator<'a> {
         reserved: f32,
         regen: f32,
     ) -> Self {
+        let profile = cfg.effective_execution_profile();
         let states = skills
             .iter()
             .map(|ss| SimState {
                 path: ss.path.clone(),
-                ready_at: 0.0,
+                ready_at: profile.ready_delay_seconds as f64,
                 spent_charges: Vec::new(),
                 buff_until: 0.0,
                 buff_active: false,
+                opportunity_ready_at: profile.ready_delay_seconds as f64,
                 casts: 0,
                 hold_seconds: 0.0,
             })
@@ -312,13 +368,14 @@ impl<'a> Simulator<'a> {
             skills,
             toggles,
             cfg,
+            profile: profile.clone(),
             states,
             actor_busy_until: 0.0,
             channeling: None,
             channel_start: 0.0,
             actions: Vec::new(),
             last_press: f64::NEG_INFINITY,
-            window: cfg.duration_seconds,
+            window: profile.duration_seconds,
             available: (max_energy.max(0.0) - reserved.max(0.0)).max(0.0) as f64,
             regen: regen.max(0.0) as f64,
         }
@@ -333,12 +390,16 @@ impl<'a> Simulator<'a> {
             });
         }
         let mut t = 0.0f64;
-        let mut movement_next: f64 = if self.cfg.movement_uptime_loss > 0.0 {
-            self.cfg.movement_pause_seconds as f64 / self.cfg.movement_uptime_loss as f64
+        let movement_len = if self.cfg.execution_profile.is_some() {
+            1.0
+        } else {
+            self.cfg.movement_pause_seconds as f64
+        };
+        let mut movement_next: f64 = if self.profile.movement_loss > 0.0 {
+            movement_len / self.profile.movement_loss as f64
         } else {
             f64::INFINITY
         };
-        let movement_len = self.cfg.movement_pause_seconds as f64;
         loop {
             if t >= self.window {
                 break;
@@ -361,7 +422,7 @@ impl<'a> Simulator<'a> {
                 if let Some(ch) = self.channeling {
                     self.release_channel(ch, t);
                 }
-                movement_next += movement_len / self.cfg.movement_uptime_loss as f64;
+                movement_next += movement_len / self.profile.movement_loss as f64;
                 continue;
             }
             if let Some(ch) = self.channeling {
@@ -445,22 +506,78 @@ impl<'a> Simulator<'a> {
     /// The next event time a channel would be released: the earliest
     /// ready-time of a higher-priority wanted skill, else the window.
     fn channel_release_time(&self, ch: usize) -> f64 {
-        let mut release = self.window;
-        for (i, _) in self.skills.iter().enumerate() {
-            if i == ch {
-                continue;
+        // Keep the legacy path exact.  In particular, utilization 1.0 does
+        // not use the opportunity or charge-aware projection below.
+        if self.profile.cooldown_utilization >= 1.0 {
+            let mut release = self.window;
+            for (i, _) in self.skills.iter().enumerate() {
+                if i == ch {
+                    continue;
+                }
+                if self.skill_wanted(i, self.channel_start) && self.states[i].ready_at < release {
+                    release = self.states[i].ready_at;
+                }
             }
-            if self.skill_wanted(i, self.channel_start) && self.states[i].ready_at < release {
-                release = self.states[i].ready_at;
+            return release;
+        }
+
+        let mut release = self.window;
+        // Only a higher-priority skill can interrupt this channel.  The
+        // projected time must satisfy every gate that `skill_castable` checks
+        // at the eventual scan, including utilization opportunity and charge
+        // availability.
+        for i in 0..ch {
+            let eligible = self.skill_eligible_at(i, self.channel_start);
+            if eligible < release {
+                release = eligible;
             }
         }
         release
+    }
+
+    /// Earliest time at which a skill can pass its non-actor gates.  This is
+    /// deliberately a pure projection: the actual `skill_castable` check
+    /// still runs after the channel releases and reaps expired charges.
+    fn skill_eligible_at(&self, i: usize, not_before: f64) -> f64 {
+        let ss = &self.skills[i];
+        let st = &self.states[i];
+        if self.profile.cooldown_utilization <= 0.0 {
+            return self.window;
+        }
+        let mut ready = not_before.max(st.ready_at);
+        ready = ready.max(st.opportunity_ready_at);
+        if st.buff_active && st.buff_until > ready {
+            ready = st.buff_until;
+        }
+        if st.spent_charges.len() >= ss.max_charges as usize
+            && let Some(recharge) = st
+                .spent_charges
+                .iter()
+                .copied()
+                .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+        {
+            ready = ready.max(recharge);
+        }
+        if let Some(max_apm) = self.profile.max_apm {
+            ready = ready.max(self.last_press + 60.0 / max_apm as f64);
+        }
+        ready
     }
 
     fn release_channel(&mut self, ch: usize, at: f64) {
         let st = &mut self.states[ch];
         st.hold_seconds += (at - self.channel_start).max(0.0);
         st.casts += 1;
+        if self.profile.cooldown_utilization > 0.0
+            && (self.profile.cooldown_utilization < 1.0 || self.profile.ready_delay_seconds > 0.0)
+        {
+            st.ready_at = at
+                + self.skills[ch].interval / self.profile.cooldown_utilization as f64
+                + self.profile.ready_delay_seconds as f64;
+            st.opportunity_ready_at = at
+                + self.skills[ch].mechanical_interval / self.profile.cooldown_utilization as f64
+                + self.profile.ready_delay_seconds as f64;
+        }
         self.channeling = None;
         self.actor_busy_until = at;
         self.actions.push(Action {
@@ -482,6 +599,9 @@ impl<'a> Simulator<'a> {
     /// before `t` are returned to the pool.
     fn skill_castable(&mut self, i: usize, t: f64) -> bool {
         let ss = &self.skills[i];
+        if self.profile.cooldown_utilization <= 0.0 {
+            return false;
+        }
         if ss.channel && self.channeling == Some(i) {
             return false;
         }
@@ -493,6 +613,9 @@ impl<'a> Simulator<'a> {
         if st.ready_at > t {
             return false;
         }
+        if self.profile.cooldown_utilization < 1.0 && st.opportunity_ready_at > t {
+            return false;
+        }
         let available = ss.max_charges as i64 - st.spent_charges.len() as i64;
         available > 0
     }
@@ -501,8 +624,8 @@ impl<'a> Simulator<'a> {
     /// priority castable skill. The button-rate limiter may defer the press.
     fn scan(&mut self, t: f64) -> ScanResult {
         let min_interval = self
-            .cfg
-            .max_actions_per_minute
+            .profile
+            .max_apm
             .map(|mapm| 60.0 / mapm as f64)
             .unwrap_or(0.0);
         let earliest_press = t.max(self.last_press + min_interval);
@@ -527,6 +650,12 @@ impl<'a> Simulator<'a> {
             }
             if st.ready_at > t && st.ready_at < next {
                 next = st.ready_at;
+            }
+            if self.profile.cooldown_utilization < 1.0
+                && st.opportunity_ready_at > t
+                && st.opportunity_ready_at < next
+            {
+                next = st.opportunity_ready_at;
             }
             if !st.spent_charges.is_empty() {
                 let earliest = st
@@ -566,7 +695,13 @@ impl<'a> Simulator<'a> {
             self.channel_start = start;
         } else {
             let st = &mut self.states[si];
-            st.ready_at = start + ss.interval;
+            let opportunity_interval = ss.interval / self.profile.cooldown_utilization as f64;
+            st.ready_at = start + opportunity_interval + self.profile.ready_delay_seconds as f64;
+            if self.profile.cooldown_utilization < 1.0 {
+                st.opportunity_ready_at = start
+                    + ss.mechanical_interval / self.profile.cooldown_utilization as f64
+                    + self.profile.ready_delay_seconds as f64;
+            }
             self.actor_busy_until = start + ss.cast_time;
         }
     }
@@ -637,6 +772,10 @@ pub fn evaluate_rotation_targets(
     cfg: &CharConfig,
     rot: &RotationConfig,
 ) -> Vec<BuildResult> {
+    let execution = rot.effective_execution_profile();
+    if let Err(error) = execution.validate() {
+        eprintln!("warning: invalid execution profile: {error}");
+    }
     let mut base = vec![0.0; ev.vocab.len()];
     let mut min_only = vec![0.0; ev.vocab.len()];
     gd_model::charsheet::fold_character(&mut base, ev.vocab, cfg);
@@ -658,7 +797,7 @@ pub fn evaluate_rotation_targets(
     // a warning), else the allocated castables with the main skill
     // first.
     let castables = rotation_castables(ev, build);
-    let skills: Vec<&Skill> = if rot.priority.is_empty() {
+    let mut skills: Vec<&Skill> = if rot.priority.is_empty() {
         let mut skills = castables.clone();
         if let Some(main) = main_skill
             && let Some(pos) = skills.iter().position(|s| s.path == main)
@@ -679,6 +818,12 @@ pub fn evaluate_rotation_targets(
         }
         skills
     };
+    if execution.isolated_main_skill {
+        skills = main_skill
+            .and_then(|main| castables.iter().find(|skill| skill.path == main).copied())
+            .into_iter()
+            .collect();
+    }
     if skills.is_empty() {
         // No castable actives: rotation mode falls back to the static
         // evaluation (the idle sheet is the same either way).
@@ -766,6 +911,7 @@ pub fn evaluate_rotation_targets(
         .into_iter()
         .map(|mut r| {
             r.result.rotation = Some(RotationReport {
+                execution_profile: execution.clone(),
                 window: stream.window,
                 per_target_dps: per_target_dps.clone(),
                 actions: stream.actions.clone(),
@@ -779,6 +925,42 @@ pub fn evaluate_rotation_targets(
             r.result
         })
         .collect()
+}
+
+/// Evaluate a target by execution matrix with the same scheduler for every
+/// cell. The returned rows use target-major, execution-minor order.
+pub fn evaluate_rotation_execution_matrix(
+    ev: &Evaluator<'_>,
+    build: &Build,
+    main_skill: Option<&str>,
+    targets: &[TargetProfile],
+    executions: &[ExecutionProfile],
+    cfg: &CharConfig,
+    base_rotation: &RotationConfig,
+) -> Vec<BuildResult> {
+    let mut by_execution = Vec::with_capacity(targets.len() * executions.len());
+    for profile in executions {
+        let mut rotation = base_rotation.clone();
+        rotation.execution_profile = Some(profile.clone());
+        // Keep the compatibility fields aligned with the typed value. This
+        // prevents a base legacy duration or APM override from changing a
+        // burst, practical, or relaxed matrix cell.
+        rotation.duration_seconds = profile.duration_seconds;
+        rotation.movement_uptime_loss = profile.movement_loss;
+        rotation.max_actions_per_minute = profile.max_apm;
+        rotation.movement_pause_seconds = 1.0;
+        let results = evaluate_rotation_targets(ev, build, main_skill, targets, cfg, &rotation);
+        by_execution.push(results);
+    }
+    let mut out = Vec::with_capacity(targets.len() * executions.len());
+    for target_index in 0..targets.len() {
+        for results in &by_execution {
+            if let Some(result) = results.get(target_index) {
+                out.push(result.clone());
+            }
+        }
+    }
+    out
 }
 
 /// The castable rotation skills: allocated actives minus toggles. The
@@ -934,6 +1116,16 @@ fn sim_skill(
         };
         (r, interval)
     };
+    // The static evaluator's charge-cycle identity is
+    // `charges / (charges * animation + displayed_recharge)`. Therefore a
+    // sub-perfect profile must gate the skill at
+    // `animation + recharge / charges`, before actor contention. The legacy
+    // interval remains unchanged for u=1 so old schedules stay exact.
+    let mechanical_interval = if max_charges > 1 {
+        cast_time + recharge / max_charges as f64
+    } else {
+        ready_policy
+    };
 
     // Isolated DPS against a reference profile: only the relative
     // ordering matters for auto-priority.
@@ -946,6 +1138,7 @@ fn sim_skill(
         interval: ready_policy,
         max_charges,
         recharge,
+        mechanical_interval,
         energy_cost,
         buff_duration,
         channel,
@@ -2153,6 +2346,92 @@ mod tests {
     }
 
     #[test]
+    fn subperfect_channel_waits_for_higher_priority_charge_opportunity() {
+        let vocab = test_vocab();
+        let high_path = "skills/charged_interrupt.dbr";
+        let channel_path = "skills/lower_channel.dbr";
+        let mut high = dmg_skill(
+            high_path,
+            "Skill_AttackProjectile",
+            100.0,
+            3.0,
+            0.1,
+            10.0,
+            &vocab,
+        );
+        high.level_stats[0].extend([
+            (vocab.get("cooldownCharges").unwrap(), 1.0),
+            (vocab.get("cooldownChargeRechargeTime").unwrap(), 5.0),
+        ]);
+        let mut channel = channel_dot_skill(channel_path, 10.0, 20.0, 0.25, 0.25, &vocab);
+        channel.level_stats[0].push((vocab.get("skillManaCost").unwrap(), 3.0));
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![high, channel], &procs);
+        let mut build = build_with(&[high_path, channel_path]);
+        build.main_skill = Some(high_path.to_string());
+        let profile = ExecutionProfile {
+            duration_seconds: 12.0,
+            cooldown_utilization: 0.5,
+            ..ExecutionProfile::default()
+        };
+        let report = run_rotation(
+            &ev,
+            &build,
+            high_path,
+            &RotationConfig::for_profile(profile),
+        );
+        let high_casts: Vec<f64> = report
+            .actions
+            .iter()
+            .filter(|action| {
+                action.kind == ActionKind::Cast && action.skill.as_deref() == Some(high_path)
+            })
+            .map(|action| action.t)
+            .collect();
+        let channel_casts: Vec<f64> = report
+            .actions
+            .iter()
+            .filter(|action| {
+                action.kind == ActionKind::Cast && action.skill.as_deref() == Some(channel_path)
+            })
+            .map(|action| action.t)
+            .collect();
+        let channel_releases: Vec<f64> = report
+            .actions
+            .iter()
+            .filter(|action| {
+                action.kind == ActionKind::ChannelRelease
+                    && action.skill.as_deref() == Some(channel_path)
+            })
+            .map(|action| action.t)
+            .collect();
+
+        // The higher-priority skill's legacy ready gate is 0.2 s after its
+        // first cast, but its 50% opportunity gate and charge pool are not
+        // available until 5.2 s. The channel must remain active until then.
+        let assert_times = |actual: &[f64], expected: &[f64]| {
+            assert_eq!(actual.len(), expected.len());
+            for (actual, expected) in actual.iter().zip(expected) {
+                assert!((actual - expected).abs() < 1e-6, "{actual} vs {expected}");
+            }
+        };
+        assert_times(&high_casts, &[0.0, 5.2, 10.4]);
+        assert_times(&channel_casts, &[0.1, 7.2]);
+        assert_times(&channel_releases, &[5.2, 10.4]);
+        let held: f64 = channel_casts
+            .iter()
+            .zip(channel_releases.iter())
+            .map(|(start, end)| end - start)
+            .sum();
+        assert!((held - 8.3).abs() < 1e-6, "held for {held} seconds");
+        assert!(report.energy_cost_per_sec > 0.0);
+        assert!(
+            report.energy_cost_per_sec > high_casts.len() as f64 * 10.0 / 12.0,
+            "channel drain must contribute to energy cost"
+        );
+    }
+
+    #[test]
     fn single_non_channel_dot_rotation_matches_static_dps() {
         let vocab = test_vocab();
         let path = "skills/projectile.dbr";
@@ -2180,6 +2459,98 @@ mod tests {
 
         assert!((rotation_result.dot_dps - static_result.dot_dps).abs() < 1e-3);
         assert!((rotation_result.dps - static_result.dps).abs() < 1e-3);
+    }
+
+    #[test]
+    fn relaxed_scheduler_keeps_filler_dot_proc_and_energy_ledgers() {
+        let vocab = test_vocab();
+        let main_path = "skills/cooldown_dot.dbr";
+        let filler_path = "skills/filler.dbr";
+        let mut main = dmg_skill(
+            main_path,
+            "Skill_AttackProjectile",
+            80.0,
+            2.0,
+            0.2,
+            20.0,
+            &vocab,
+        );
+        main.level_stats[0].extend([
+            (vocab.get("offensiveSlowFireMin").unwrap(), 60.0),
+            (vocab.get("offensiveSlowFireMax").unwrap(), 60.0),
+            (vocab.get("offensiveSlowFireDurationMin").unwrap(), 1.0),
+        ]);
+        let filler = dmg_skill(
+            filler_path,
+            "Skill_AttackProjectile",
+            10.0,
+            0.0,
+            0.1,
+            5.0,
+            &vocab,
+        );
+        let fire_min = vocab.get("offensiveFireMin").unwrap();
+        let fire_max = vocab.get("offensiveFireMax").unwrap();
+        let mut procs = HashMap::new();
+        procs.insert(
+            "devotion/relaxed_proc.dbr".to_string(),
+            ProcSkill {
+                skill: "devotion/relaxed_proc.dbr".to_string(),
+                trigger: ProcTrigger::OnAttack,
+                chance: 50.0,
+                icd: 0.0,
+                duration: 1.0,
+                buff_stats: Vec::new(),
+                damage_stats: vec![(fire_min, 25.0), (fire_max, 25.0)],
+                type_name: "Skill_AttackProjectile".to_string(),
+                has_damage: true,
+                level: 1,
+            },
+        );
+        let ev = test_evaluator(&vocab, vec![main, filler], &procs);
+        let mut build = build_with(&[main_path, filler_path]);
+        build.main_skill = Some(main_path.to_string());
+        build.devotions.stars = vec!["devotion/relaxed_proc.dbr".to_string()];
+        let profile = ExecutionProfile::preset("relaxed").unwrap();
+        let report = run_rotation(
+            &ev,
+            &build,
+            main_path,
+            &RotationConfig::for_profile(profile),
+        );
+        let main_casts = report
+            .actions
+            .iter()
+            .filter(|action| {
+                action.kind == ActionKind::Cast && action.skill.as_deref() == Some(main_path)
+            })
+            .count();
+        let filler_casts = report
+            .actions
+            .iter()
+            .filter(|action| {
+                action.kind == ActionKind::Cast && action.skill.as_deref() == Some(filler_path)
+            })
+            .count();
+        assert!(main_casts > 0, "the cooldown skill must cast");
+        assert!(filler_casts > 0, "the filler must use ready opportunities");
+        let main_ledger = report
+            .skills
+            .iter()
+            .find(|skill| skill.path == main_path)
+            .unwrap();
+        assert!(main_ledger.rate > 0.0);
+        assert!(main_ledger.dot > 0.0, "the DoT ledger must be populated");
+        let proc = report.procs[0]
+            .iter()
+            .find(|binding| binding.skill == "devotion/relaxed_proc.dbr")
+            .unwrap();
+        assert!(proc.trigger_rate > 0.0, "the proc must see stream attacks");
+        assert!(proc.damage_dps > 0.0, "the proc ledger must record damage");
+        assert!(
+            report.energy_cost_per_sec > 0.0,
+            "the stream must charge energy"
+        );
     }
 
     /// The two-skill hand-computed fixture:
@@ -2289,6 +2660,45 @@ mod tests {
             "rotation {} must be below the static isolated-rate sum {static_sum}",
             report.per_target_dps[0]
         );
+    }
+
+    #[test]
+    fn isolated_perfect_schedules_only_the_selected_main_skill() {
+        let vocab = test_vocab();
+        let a = dmg_skill(
+            "skills/a.dbr",
+            "Skill_AttackProjectile",
+            200.0,
+            2.0,
+            0.5,
+            0.0,
+            &vocab,
+        );
+        let b = dmg_skill(
+            "skills/b.dbr",
+            "Skill_AttackProjectile",
+            100.0,
+            1.5,
+            0.5,
+            0.0,
+            &vocab,
+        );
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![a, b], &procs);
+        let mut build = build_with(&["skills/a.dbr", "skills/b.dbr"]);
+        build.main_skill = Some("skills/a.dbr".to_string());
+        let report = run_rotation(
+            &ev,
+            &build,
+            "skills/a.dbr",
+            &RotationConfig::for_profile(ExecutionProfile::preset("isolated-perfect").unwrap()),
+        );
+        assert!(report.actions.iter().all(|action| {
+            action
+                .skill
+                .as_deref()
+                .is_none_or(|skill| skill == "skills/a.dbr")
+        }));
     }
 
     /// The search-coverage fix (M9 pet gap): rotation mode keeps the M5 pet
@@ -2959,6 +3369,30 @@ mod tests {
                 "charge cast at {got}, expected {want}"
             );
         }
+
+        let cast_count = |utilization| {
+            let report = run_rotation(
+                &ev,
+                &build,
+                "skills/main.dbr",
+                &RotationConfig::for_profile(ExecutionProfile {
+                    cooldown_utilization: utilization,
+                    duration_seconds: 30.0,
+                    ..ExecutionProfile::default()
+                }),
+            );
+            report
+                .actions
+                .iter()
+                .filter(|action| action.kind == ActionKind::Cast)
+                .count()
+        };
+        let at_100 = cast_count(1.0);
+        let at_75 = cast_count(0.75);
+        let at_50 = cast_count(0.50);
+        assert_eq!(at_100, 18);
+        assert!(at_75 < at_100 && at_75 > at_50);
+        assert!(at_50 > 0);
     }
 
     /// P0-A on the rotation scheduler with installed data (skipped when the
@@ -3193,6 +3627,165 @@ mod tests {
             res.sheet_rate,
             static_result.rate
         );
+    }
+
+    #[test]
+    fn execution_profile_utilization_and_delay_shape_one_stream() {
+        let vocab = test_vocab();
+        let main = dmg_skill(
+            "skills/main.dbr",
+            "Skill_AttackProjectile",
+            10.0,
+            1.0,
+            0.1,
+            0.0,
+            &vocab,
+        );
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![main], &procs);
+        let build = build_with(&["skills/main.dbr"]);
+        let count = |profile: ExecutionProfile| {
+            run_rotation(
+                &ev,
+                &build,
+                "skills/main.dbr",
+                &RotationConfig::for_profile(profile),
+            )
+            .actions
+            .iter()
+            .filter(|action| action.kind == ActionKind::Cast)
+            .count()
+        };
+        let baseline = count(ExecutionProfile::preset("rotation-perfect").unwrap());
+        assert_eq!(baseline, 30);
+        assert_eq!(
+            count(ExecutionProfile {
+                cooldown_utilization: 0.5,
+                ..ExecutionProfile::preset("rotation-perfect").unwrap()
+            }),
+            15
+        );
+        assert_eq!(
+            count(ExecutionProfile {
+                cooldown_utilization: 0.0,
+                ..ExecutionProfile::preset("rotation-perfect").unwrap()
+            }),
+            0
+        );
+        let delayed = run_rotation(
+            &ev,
+            &build,
+            "skills/main.dbr",
+            &RotationConfig::for_profile(ExecutionProfile {
+                duration_seconds: 5.0,
+                ready_delay_seconds: 0.25,
+                ..ExecutionProfile::preset("rotation-perfect").unwrap()
+            }),
+        );
+        let delayed_casts: Vec<f64> = delayed
+            .actions
+            .iter()
+            .filter(|action| action.kind == ActionKind::Cast)
+            .map(|action| action.t)
+            .collect();
+        assert_eq!(delayed_casts, vec![0.25, 1.5, 2.75, 4.0]);
+    }
+
+    #[test]
+    fn execution_profile_one_is_exact_legacy_schedule_parity() {
+        let vocab = test_vocab();
+        let main = dmg_skill(
+            "skills/main.dbr",
+            "Skill_AttackProjectile",
+            10.0,
+            1.0,
+            0.1,
+            0.0,
+            &vocab,
+        );
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![main], &procs);
+        let build = build_with(&["skills/main.dbr"]);
+        let legacy = run_rotation(&ev, &build, "skills/main.dbr", &RotationConfig::default());
+        let typed = run_rotation(
+            &ev,
+            &build,
+            "skills/main.dbr",
+            &RotationConfig::for_profile(ExecutionProfile::preset("rotation-perfect").unwrap()),
+        );
+        let legacy_casts: Vec<f64> = legacy
+            .actions
+            .iter()
+            .filter(|action| action.kind == ActionKind::Cast)
+            .map(|action| action.t)
+            .collect();
+        let typed_casts: Vec<f64> = typed
+            .actions
+            .iter()
+            .filter(|action| action.kind == ActionKind::Cast)
+            .map(|action| action.t)
+            .collect();
+        assert_eq!(legacy_casts, typed_casts);
+        assert_eq!(legacy.per_target_dps, typed.per_target_dps);
+    }
+
+    #[test]
+    fn one_candidate_runs_through_every_named_execution_profile() {
+        let vocab = test_vocab();
+        let path = "skills/main.dbr";
+        let main = dmg_skill(path, "Skill_AttackProjectile", 10.0, 1.0, 0.1, 0.0, &vocab);
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![main], &procs);
+        let build = build_with(&[path]);
+        for name in ExecutionProfile::PRESETS {
+            let profile = ExecutionProfile::preset(name).unwrap();
+            let report = run_rotation(
+                &ev,
+                &build,
+                path,
+                &RotationConfig::for_profile(profile.clone()),
+            );
+            assert_eq!(report.execution_profile, profile);
+            assert!(
+                report
+                    .per_target_dps
+                    .first()
+                    .is_some_and(|dps| dps.is_finite()),
+                "{name} produced non-finite DPS"
+            );
+            assert!(
+                report
+                    .actions
+                    .iter()
+                    .all(|action| action.t <= report.window)
+            );
+        }
+    }
+
+    #[test]
+    fn execution_matrix_keeps_each_profile_duration() {
+        let vocab = test_vocab();
+        let path = "skills/main.dbr";
+        let main = dmg_skill(path, "Skill_AttackProjectile", 10.0, 1.0, 0.1, 0.0, &vocab);
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![main], &procs);
+        let build = build_with(&[path]);
+        let profiles = [
+            ExecutionProfile::preset("burst-5s").unwrap(),
+            ExecutionProfile::preset("sustained-60s").unwrap(),
+        ];
+        let results = evaluate_rotation_execution_matrix(
+            &ev,
+            &build,
+            Some(path),
+            &[TargetProfile::default()],
+            &profiles,
+            &CharConfig::default(),
+            &RotationConfig::default(),
+        );
+        assert_eq!(results.len(), profiles.len());
+        assert_eq!(results[0].rotation.as_ref().unwrap().window, 5.0);
+        assert_eq!(results[1].rotation.as_ref().unwrap().window, 60.0);
     }
 
     // ---- M23-A1: item-granted skills in the rotation ----

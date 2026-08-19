@@ -536,6 +536,7 @@ fn rotation_config(declared: &RotationDefinition) -> RotationConfig {
         movement_uptime_loss: declared.movement_uptime_loss as f32,
         movement_pause_seconds: 1.0,
         priority: declared.skills.clone(),
+        execution_profile: None,
     }
 }
 
@@ -619,6 +620,11 @@ fn build_search_config(
         attribute_budget: None,
         devotion_budget: None,
         rotation,
+        execution_profiles: Vec::new(),
+        execution_aggregation: None,
+        execution_primary_target: None,
+        execution_primary: None,
+        execution_floor: None,
         search_mode,
         archive: Some(archive_config.clone()),
         diverse: None,

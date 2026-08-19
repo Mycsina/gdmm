@@ -55,8 +55,9 @@ the full affected set and exposed the known feeder failure.
 
 ## Limits
 
-The practical-DPS field remains unavailable until Wave 4. C1 and C2 keep the
-rotation static. The compact report does not explain survival, energy, or farm
+The practical-DPS field is now populated by the Wave 4 post-search practical
+profile evaluation. C1 and C2 keep their static search path unless a profile
+is selected. The compact report does not explain survival, energy, or farm
 causes. Use the existing explain command for detailed DPS reasoning.
 
 The normal coverage feeder timing failure remains a known coverage-only issue:
