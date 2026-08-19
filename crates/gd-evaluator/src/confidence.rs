@@ -698,6 +698,21 @@ pub fn relative_confidence_for_delta(
     base: &[ComponentConfidence],
     candidate: &[ComponentConfidence],
 ) -> Confidence {
+    let remaining = relative_components_for_delta(base, candidate);
+    match remaining.is_empty() {
+        false => ConfidenceReport::new(remaining).relative(),
+        true if base.is_empty() && candidate.is_empty() => Confidence::Unsupported,
+        true => Confidence::CaptureValidated,
+    }
+}
+
+/// Return the classified terms that do not cancel in a baseline-relative
+/// comparison. The report layer owns the verdict and policy wording; this
+/// helper only exposes the existing cancellation rule to other reports.
+pub fn relative_components_for_delta(
+    base: &[ComponentConfidence],
+    candidate: &[ComponentConfidence],
+) -> Vec<ComponentConfidence> {
     let base_keys: std::collections::HashSet<(&str, &str, Relevance, Confidence)> = base
         .iter()
         .map(|c| {
@@ -720,7 +735,7 @@ pub fn relative_confidence_for_delta(
             )
         })
         .collect();
-    let mut worst: Option<Confidence> = None;
+    let mut remaining = Vec::new();
     for c in base {
         let key = (
             c.record.as_str(),
@@ -729,7 +744,7 @@ pub fn relative_confidence_for_delta(
             c.confidence,
         );
         if !candidate_keys.contains(&key) {
-            worst = Some(worst.map_or(c.confidence, |w: Confidence| w.min(c.confidence)));
+            remaining.push(c.clone());
         }
     }
     for c in candidate {
@@ -740,14 +755,10 @@ pub fn relative_confidence_for_delta(
             c.confidence,
         );
         if !base_keys.contains(&key) {
-            worst = Some(worst.map_or(c.confidence, |w: Confidence| w.min(c.confidence)));
+            remaining.push(c.clone());
         }
     }
-    match worst {
-        Some(w) => w,
-        None if base.is_empty() && candidate.is_empty() => Confidence::Unsupported,
-        None => Confidence::CaptureValidated,
-    }
+    remaining
 }
 
 #[cfg(test)]

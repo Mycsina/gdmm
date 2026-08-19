@@ -478,7 +478,7 @@ pub enum CompiledRotationPolicy {
 }
 
 /// The eight baseline-relative distances used by change budgets.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeCounts {
     pub gear_base_changes: u32,
     pub component_changes: u32,
@@ -491,7 +491,11 @@ pub struct ChangeCounts {
 }
 
 impl ChangeCounts {
-    fn between(
+    /// Measure the existing B3 baseline distance between two builds.
+    ///
+    /// The result is a vector of semantic counts. It has no scalar weight.
+    /// Callers that display change cost must keep these components visible.
+    pub fn between(
         baseline: &Build,
         candidate: &Build,
         trees: &[ClassTree],

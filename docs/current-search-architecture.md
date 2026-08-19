@@ -182,8 +182,33 @@ final reporting use the same fail-closed policy validation. B3 is complete at
 `5fc54f2` and merged at `23bb60b`. The Wave 2 implementation and branch gate
 are complete at `23bb60b`.
 
-C1 and C2 are implemented in this worktree. C3 delta reports remain outside
-this task.
+C1, C2, and C3 are implemented in this worktree.
+
+### M23 C3 actionable deltas
+
+Each accepted `improve` candidate carries an `ActionableDelta` from
+`crates/gd-search/src/delta.rs`. The report uses the already-scored archive
+point for DPS, survival, burst, energy, buttons, APM, and farm burden.
+
+The report compares skills, mastery bars, main skill, devotions, stars, gear
+base items, relic bonus, affixes, components, augments, attributes, and
+rotation button inputs. It accepts separate current and candidate rotation
+configs for Wave 4. C1 and C2 pass the same static input, so rotation is
+unchanged. Roll-only changes stay outside the structural diff.
+
+Practical DPS is `null` and marked unavailable until Wave 4 adds execution
+profiles. The report does not rename static DPS. Minimized metrics use the raw
+candidate-minus-current sign and include a direction field.
+
+Change cost uses the B3 `ChangeCounts` vector. No weighted scalar is emitted.
+Confidence uses the existing evaluator classifier and relative-confidence
+pairing. Flags from both states stay visible, including unsupported terms.
+The compact report links to `gdmm explain` for detailed DPS reasoning. It does
+not run full ablation for every search result.
+
+The text report, improvement-front JSON, and saved `improve.delta` metadata
+use the same serialized delta object. The report is rebuilt after imported-roll
+normalization so the build, point, hash, and delta agree.
 
 ### M23 C2 subsystem presets
 

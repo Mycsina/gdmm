@@ -939,6 +939,42 @@ impl<'a> SearchEngine<'a> {
         self.archive_point_for(build, outcome)
     }
 
+    /// Build one compact, baseline-relative C3 report from two scored states.
+    /// The rotation arguments are explicit for Wave 4. C1 and C2 pass the
+    /// same static value for both sides.
+    #[allow(clippy::too_many_arguments)]
+    pub fn actionable_delta(
+        &self,
+        current: &Build,
+        current_outcome: &EvalOutcome,
+        current_point: crate::archive::ArchivePoint,
+        candidate: &Build,
+        candidate_outcome: &EvalOutcome,
+        candidate_point: crate::archive::ArchivePoint,
+        current_rotation: Option<&gd_rotation::RotationConfig>,
+        candidate_rotation: Option<&gd_rotation::RotationConfig>,
+    ) -> crate::delta::ActionableDelta {
+        crate::delta::ActionableDelta::from_evaluated(
+            &self.ev,
+            current,
+            &current_outcome.result,
+            current_point,
+            candidate,
+            &candidate_outcome.result,
+            candidate_point,
+            current_rotation,
+            candidate_rotation,
+            current
+                .main_skill
+                .as_deref()
+                .or(self.cfg.main_skill.as_deref()),
+            candidate
+                .main_skill
+                .as_deref()
+                .or(self.cfg.main_skill.as_deref()),
+        )
+    }
+
     /// Return the one policy used by all search paths. The old CLI lock flag
     /// is copied into this policy at the boundary, so legacy callers and
     /// BuildPolicy callers cannot create two different lock semantics.
@@ -9712,6 +9748,52 @@ mod tests {
             .expect("ensemble mode reports scores");
         assert_eq!(es.profile_dps.len(), 2);
         assert!((es.aggregate - es.profile_dps[0].min(es.profile_dps[1])).abs() < 1.0);
+    }
+
+    #[test]
+    fn ordinary_search_creates_no_reports_and_retained_delta_counts_one() {
+        let before = crate::delta::test_report_count();
+        let mut vocab = StatVocab::new();
+        let fire = flat_skill(&mut vocab, "fire", "Fire", &[(damage::FIRE, 1_000.0)]);
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![fire.clone()],
+            },
+            ClassTree {
+                id: 1,
+                name: "Test2".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let sets = HashMap::new();
+        let db = empty_db();
+        let mut engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("fire".to_string()),
+                constraints: noop_constraints(),
+                timeout: Duration::from_millis(100),
+                top_n: 1,
+                beam_width: 2,
+                ..Default::default()
+            },
+        );
+        let outcome = engine.run(&db);
+        assert_eq!(crate::delta::test_report_count(), before);
+        let build = outcome
+            .builds
+            .first()
+            .map(|(_, build, _)| build.clone())
+            .expect("ordinary search fixture returns a build");
+        let scored = engine.evaluate_once(&build);
+        let point = engine.archive_point_for_build(&build, &scored);
+        let _ = engine.actionable_delta(&build, &scored, point, &build, &scored, point, None, None);
+        assert_eq!(crate::delta::test_report_count(), before + 1);
     }
 
     /// The soft APM term (M-A): with --max-apm unset, two equally-damaging

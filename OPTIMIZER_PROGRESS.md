@@ -27,8 +27,30 @@ The default output shows three improvements.
 
 The save path preserves source, target, policy, and valid roll metadata. It
 removes imported seeds only when a slot base, prefix, or suffix changes. Such
-slots use nominal values and print a mixed-roll warning. C2 presets and C3
-delta reports remain outside this change.
+slots use nominal values and print a mixed-roll warning.
+
+## 2026-08-19 — M23 C3: actionable baseline deltas
+
+Each accepted improve result now carries one `ActionableDelta`. The report
+shows `Current -> Candidate`, all structural subsystem changes, and the eight
+existing archive metrics. It keeps minimized metric signs raw and labels the
+direction, so a positive button or farm delta is visible as a cost increase.
+
+The report uses the existing B3 change-count vector. It does not invent a
+weighted total. Practical DPS is marked unavailable until Wave 4 adds
+ExecutionProfile support. Static DPS is not renamed as practical DPS.
+
+The report includes candidate and baseline confidence levels. It lists every
+approximate or unsupported mechanism from either evaluated state. Unsupported
+terms remain visible as blockers. Detailed DPS reasoning links to
+`gdmm explain`; compact survival, energy, and farm values are comparisons, not
+causal explanations.
+
+The same delta object is present in improve text output, improvement-front
+JSON, and saved selected-build metadata. The build, hash, point, and delta are
+rebuilt together after imported-roll normalization.
+
+Detailed evidence: `evidence/m23/c3-actionable-deltas.md`.
 
 ## 2026-08-19 — M23 C2: subsystem presets
 
@@ -93,8 +115,7 @@ unsupported debt field on 102 records. The audit did not hide or mass relabel
 this debt.
 
 No evaluator semantic or benchmark fingerprint changed. The next planned task
-is Wave 3 C1, the baseline-relative `improve` workflow, pending an owner
-decision to start it. Wave 3 does not start in this task.
+is Wave 4, ExecutionProfile and DPS modes.
 
 Detailed evidence: `evidence/m23/b3-change-budgets.md`.
 

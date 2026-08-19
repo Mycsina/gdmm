@@ -108,12 +108,23 @@ cargo run -- validate
 # Evaluate an arbitrary build from a JSON spec file
 cargo run -- build path/to/build.json
 
+# Find baseline-relative improvements and print actionable deltas
+cargo run -- improve path/to/build.json --seconds 60 --top 3
+
 # Print a devotion construction/respec sequence for a build spec's final
 # devotion layout (every prefix legal, star names, costs, running affinity);
 # unreachable layouts get a blocking-affinity report
 cargo run -- path path/to/build.json
 cargo run -- path fixtures/devotion-layout-A.json --from-layout fixtures/devotion-layout-B.json
 ```
+
+The `improve` command reports each result as `Current -> Candidate`. It shows
+structural changes, metric deltas, the B3 change-count vector, and confidence
+verdicts. Unsupported mechanics are shown as `BLOCKED`; approximate mechanics
+are shown as `FLAGGED`, with the reason. Practical DPS is not available until
+Wave 4 execution profiles are implemented. Use `gdmm explain` for detailed DPS
+reasoning. When `--save` is used, the report gives a runnable explain command
+for the saved candidate.
 
 ### `tooltip` — per-level damage for a single skill
 

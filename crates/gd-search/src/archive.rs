@@ -990,6 +990,9 @@ pub struct ArchiveBuildJson {
     pub hash: String,
     pub build: serde_json::Value,
     pub scores: std::collections::BTreeMap<String, f32>,
+    /// C3 baseline delta, present only in improvement-front files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<crate::delta::ActionableDelta>,
 }
 
 /// JSON output for a baseline-relative improve run.
@@ -1023,6 +1026,26 @@ impl ImprovementFile {
         source: Option<serde_json::Value>,
         policy: Option<serde_json::Value>,
     ) -> Self {
+        Self::from_front_with_deltas(
+            front,
+            target,
+            generated,
+            preset,
+            source,
+            policy,
+            &std::collections::HashMap::new(),
+        )
+    }
+
+    pub fn from_front_with_deltas(
+        front: &ImprovementFront,
+        target: &TargetProfile,
+        generated: String,
+        preset: Option<Vec<String>>,
+        source: Option<serde_json::Value>,
+        policy: Option<serde_json::Value>,
+        deltas: &std::collections::HashMap<u64, crate::delta::ActionableDelta>,
+    ) -> Self {
         let mut epsilons = std::collections::BTreeMap::new();
         for dim in DIMENSIONS {
             epsilons.insert(dim.name().to_string(), front.config().epsilon(dim));
@@ -1047,6 +1070,7 @@ impl ImprovementFile {
                     .zip(DIMENSIONS)
                     .map(|(v, dim)| (dim.name().to_string(), *v))
                     .collect(),
+                delta: deltas.get(&entry.hash).cloned(),
             }
         };
         let improvements: Vec<_> = front.ordered_candidates().iter().map(json).collect();
@@ -1086,6 +1110,7 @@ impl ArchiveFile {
                     .zip(DIMENSIONS)
                     .map(|(v, dim)| (dim.name().to_string(), *v))
                     .collect(),
+                delta: None,
             })
             .collect();
         // Deterministic file order: dps descending, then hash ascending.

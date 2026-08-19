@@ -3554,6 +3554,7 @@ struct ImproveRun {
     filtered: usize,
     mixed_roll_warnings: usize,
     telemetry: gd_search::search::SearchTelemetry,
+    deltas: std::collections::HashMap<u64, gd_search::delta::ActionableDelta>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3825,6 +3826,7 @@ fn run_improve(
     let outcome = engine.run(&items);
     let mut filtered = 0usize;
     let mut mixed_roll_warnings = 0usize;
+    let mut deltas = std::collections::HashMap::new();
     let mut archive_entries = outcome.archive;
     // Optimize mode has a narrow addon result and does not populate the
     // general archive. Convert its final build into the C1 front here.
@@ -3862,36 +3864,61 @@ fn run_improve(
                 mixed_roll_warning(&changed_roll_slots, candidate.rolls.len())
             );
         }
-        let entry = if candidate == entry.build {
-            entry
+        // Re-evaluate the normalized build before insertion. This keeps the
+        // build, hash, point, and C3 delta from using different roll states.
+        let candidate_outcome = engine.evaluate_once(&candidate);
+        let candidate_point = if candidate == entry.build {
+            entry.point
         } else {
-            let candidate_outcome = engine.evaluate_once(&candidate);
-            ArchiveEntry {
-                hash: candidate_outcome
-                    .hash
-                    .unwrap_or_else(|| engine.ev.build_hash(&candidate)),
-                build: candidate.clone(),
-                point: engine.archive_point_for_build(&candidate, &candidate_outcome),
-            }
+            engine.archive_point_for_build(&candidate, &candidate_outcome)
         };
+        let entry = ArchiveEntry {
+            hash: candidate_outcome
+                .hash
+                .unwrap_or_else(|| engine.ev.build_hash(&candidate)),
+            build: candidate.clone(),
+            point: candidate_point,
+        };
+        let delta = engine.actionable_delta(
+            &build,
+            &baseline_outcome,
+            baseline_point,
+            &candidate,
+            &candidate_outcome,
+            candidate_point,
+            None,
+            None,
+        );
+        let hash = entry.hash;
         if front.insert(entry).is_err() {
             filtered += 1;
+        } else {
+            deltas.insert(hash, delta);
         }
     }
 
     let candidates = front.ordered_candidates();
+    if let (Some(path), Some(candidate)) = (save, candidates.first())
+        && let Some(delta) = deltas.get_mut(&candidate.hash)
+    {
+        delta.set_saved_explain_path(path);
+    }
 
     if let Some(path) = save {
         if let Some(candidate) = candidates.first() {
             let mut output = raw.clone();
             apply_candidate_to_spec(&mut output, &candidate.build, &target);
-            apply_improve_metadata(&mut output, selected.as_ref());
+            apply_improve_metadata(
+                &mut output,
+                selected.as_ref(),
+                candidates.first().and_then(|entry| deltas.get(&entry.hash)),
+            );
             std::fs::write(path, serde_json::to_string_pretty(&output)?)?;
             println!("saved improvement to {}", path.display());
         } else {
             let mut output = raw.clone();
             apply_candidate_to_spec(&mut output, &build, &target);
-            apply_improve_metadata(&mut output, selected.as_ref());
+            apply_improve_metadata(&mut output, selected.as_ref(), None);
             std::fs::write(path, serde_json::to_string_pretty(&output)?)?;
             println!(
                 "no improvement exists; saved the unchanged baseline to {}",
@@ -3907,13 +3934,14 @@ fn run_improve(
                 .map(|subsystem| subsystem.name().to_string())
                 .collect()
         });
-        let file = ImprovementFile::from_front(
+        let file = ImprovementFile::from_front_with_deltas(
             &front,
             &target,
             today_string(),
             preset,
             raw.get("source").cloned(),
             raw.get("policy").cloned(),
+            &deltas,
         );
         gd_search::durable_io::write_json_pretty(path, &file).map_err(anyhow::Error::msg)?;
         println!("wrote improvement front to {}", path.display());
@@ -3923,6 +3951,7 @@ fn run_improve(
         filtered,
         mixed_roll_warnings,
         telemetry: engine.telemetry_snapshot(),
+        deltas,
     })
 }
 
@@ -3957,6 +3986,9 @@ fn print_improve_run(run: &ImproveRun, top: usize) {
             run.front.config().cell(&entry.point),
             entry.hash
         );
+        if let Some(delta) = run.deltas.get(&entry.hash) {
+            print!("{}", delta.render_text());
+        }
     }
 }
 
@@ -4031,17 +4063,32 @@ fn apply_candidate_to_spec(
 fn apply_improve_metadata(
     output: &mut serde_json::Value,
     selected: Option<&std::collections::BTreeSet<gd_model::build_policy::Subsystem>>,
+    delta: Option<&gd_search::delta::ActionableDelta>,
 ) {
-    let Some(selected) = selected else {
+    if selected.is_none() && delta.is_none() {
         return;
-    };
-    let names: Vec<_> = gd_model::build_policy::Subsystem::ALL
-        .iter()
-        .filter(|subsystem| selected.contains(subsystem))
-        .map(|subsystem| serde_json::Value::String(subsystem.name().to_string()))
-        .collect();
+    }
+    let names: Vec<_> = selected
+        .map(|selected| {
+            gd_model::build_policy::Subsystem::ALL
+                .iter()
+                .filter(|subsystem| selected.contains(subsystem))
+                .map(|subsystem| serde_json::Value::String(subsystem.name().to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
     if let Some(object) = output.as_object_mut() {
-        object.insert("improve".to_string(), serde_json::json!({"only": names}));
+        let mut improve = serde_json::Map::new();
+        if selected.is_some() {
+            improve.insert("only".to_string(), serde_json::Value::Array(names));
+        }
+        if let Some(delta) = delta {
+            improve.insert(
+                "delta".to_string(),
+                serde_json::to_value(delta).expect("C3 delta serializes"),
+            );
+        }
+        object.insert("improve".to_string(), serde_json::Value::Object(improve));
     }
 }
 
@@ -10904,6 +10951,7 @@ mod tests {
             std::env::temp_dir().join(format!("gdmm-c2-no-improvement-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let save = dir.join("saved.json");
+        let archive = dir.join("front.json");
         let mut raw = tiny_spec();
         raw["source"] = serde_json::json!({"owner": "test", "revision": 3});
         let baseline = gd_search::archive::build_from_spec_json(&raw).unwrap();
@@ -10914,7 +10962,7 @@ mod tests {
             1,
             Some("components,augments"),
             Some(&save),
-            None,
+            Some(&archive),
         )
         .unwrap();
         let saved: serde_json::Value =
@@ -10928,6 +10976,10 @@ mod tests {
             gd_search::archive::build_from_spec_json(&saved).unwrap(),
             baseline
         );
+        assert!(saved["improve"]["delta"].is_null());
+        let archived: gd_search::archive::ImprovementFile =
+            serde_json::from_str(&std::fs::read_to_string(&archive).unwrap()).unwrap();
+        assert!(archived.improvements.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11007,11 +11059,31 @@ mod tests {
             entries[1]["points"],
             serde_json::json!([14896.2978515625, 0.0, 0.0, 0.0, 1.0, 1.0, 60.0, 0.0])
         );
-        let save_json: serde_json::Value =
+        let mut save_json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
         let mut archive_json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&archive).unwrap()).unwrap();
         archive_json.as_object_mut().unwrap().remove("generated");
+        // The runnable save path is intentionally environment-specific. Keep
+        // this parity fingerprint about build and delta semantics, not the
+        // temporary directory used by the test.
+        for json in [&mut save_json, &mut archive_json] {
+            let explain = if json.pointer("/improve/delta/explain").is_some() {
+                json.pointer_mut("/improve/delta/explain")
+            } else {
+                json.pointer_mut("/improvements/0/delta/explain")
+            };
+            if let Some(explain) = explain.and_then(serde_json::Value::as_object_mut) {
+                explain.insert(
+                    "command".into(),
+                    serde_json::Value::String("gdmm explain <saved-path>".into()),
+                );
+                explain.insert(
+                    "note".into(),
+                    serde_json::Value::String("saved candidate explain command".into()),
+                );
+            }
+        }
         let canonical = serde_json::to_string(&serde_json::json!({
             "entries": entries,
             "save": save_json,
@@ -11019,12 +11091,13 @@ mod tests {
         }))
         .unwrap();
         let digest = gd_evaluator::hashes::hash_str(0, &canonical);
-        // Captured from the same test fixture on C1 commit 8b7df62.
-        const C1_REFERENCE_DIGEST: u64 = 0xe82ec411ad1a7546;
-        assert_eq!(digest, C1_REFERENCE_DIGEST);
+        // C3 intentionally updates the C1 fixture fingerprint because the
+        // saved and archived outputs now carry the same actionable delta.
+        const C3_REFERENCE_DIGEST: u64 = 0x2b83c5ef4fe8484b;
+        assert_eq!(digest, C3_REFERENCE_DIGEST);
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
-        assert!(saved.get("improve").is_none());
+        assert!(saved["improve"]["delta"].is_object());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -11147,9 +11220,18 @@ mod tests {
         let archived: gd_search::archive::ImprovementFile =
             serde_json::from_str(&std::fs::read_to_string(&archive).unwrap()).unwrap();
         assert_eq!(archived.improvements.len(), 1);
+        assert!(archived.improvements[0].delta.is_some());
         let archived_build =
             gd_search::archive::build_from_spec_json(&archived.improvements[0].build).unwrap();
         assert_eq!(saved_build, archived_build);
+        assert_eq!(
+            saved["improve"]["delta"]["candidate_hash"],
+            archived.improvements[0]
+                .delta
+                .as_ref()
+                .unwrap()
+                .candidate_hash
+        );
         assert_eq!(archived_build.gear, selected_without_rolls.gear);
         assert_eq!(
             archived.improvements[0].build["rolls"],
@@ -11385,6 +11467,13 @@ mod tests {
         assert!(run.mixed_roll_warnings > 0);
         assert_eq!(run.telemetry.warm_start_identity, Some(true));
         assert!(run.telemetry.baseline_evaluation_requests >= 2);
+        assert_eq!(run.deltas.len(), ordered.len());
+        let selected_delta = run.deltas.get(&selected.hash).unwrap();
+        assert_eq!(selected_delta.change_cost.vector.gear_base_changes, 1);
+        assert_eq!(
+            selected_delta.candidate_hash,
+            format!("{:016x}", selected.hash)
+        );
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
         let archived: gd_search::archive::ImprovementFile =
@@ -11398,6 +11487,28 @@ mod tests {
             Some(serde_json::json!({"skills": {"frozen_to_baseline": true}}))
         );
         let saved_build = gd_search::archive::build_from_spec_json(&saved).unwrap();
+        let hash_model = tiny_loaded_model(false);
+        let hash_evaluator = new_evaluator(
+            &hash_model.trees,
+            &hash_model.items,
+            &hash_model.vocab,
+            &hash_model.devotions,
+        );
+        // Build-spec JSON does not serialize level. Restore the source level
+        // before recomputing the canonical whole-build hash.
+        let mut reread_for_hash = saved_build.clone();
+        reread_for_hash.level = selected.build.level;
+        let reread_hash = hash_evaluator.build_hash(&reread_for_hash);
+        assert_eq!(reread_hash, hash_evaluator.build_hash(&selected.build));
+        assert_eq!(reread_hash, selected.hash);
+        assert_eq!(
+            format!("{:016x}", reread_hash),
+            archived.improvements[0].hash
+        );
+        assert_eq!(
+            format!("{:016x}", reread_hash),
+            selected_delta.candidate_hash
+        );
         assert_eq!(
             archived.baseline.hash,
             format!("{:016x}", run.front.baseline.hash)
@@ -11409,6 +11520,19 @@ mod tests {
         assert_eq!(
             archived.improvements[0].hash,
             format!("{:016x}", selected.hash)
+        );
+        assert_eq!(
+            saved["improve"]["delta"]["explain"]["command"],
+            serde_json::json!(format!("gdmm explain {}", save.display()))
+        );
+        assert_eq!(
+            archived.improvements[0]
+                .delta
+                .as_ref()
+                .unwrap()
+                .explain
+                .command,
+            format!("gdmm explain {}", save.display())
         );
         for (name, score) in &archived.improvements[0].scores {
             let dimension = gd_search::archive::Dimension::parse(name).unwrap();

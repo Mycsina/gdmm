@@ -39,11 +39,12 @@ facts, task requirements, test commands, and historical evidence separate.
   evaluator claims. Current system facts now live in
   [Current search architecture](current-search-architecture.md).
 
-At checkpoint `23bb60b`, B1 BuildPolicy representation, P0-E2 legality checks,
-B2 universal policy enforcement, and B3 baseline-relative budgets are complete.
-The Wave 2 implementation and branch gate are complete. See the
-[B3 evidence](../evidence/m23/b3-change-budgets.md) for the budget contract and
-gate results.
+The current checkout contains the completed P0-D, P0-D2, P0-E, B1, B2, and B3
+work, plus the Wave 3 C1, C2, and C3 search improvements. See the matching
+reports in [M23 evidence](../evidence/m23/) for exact commits, tests, and
+known limits. Do not use old checkpoint numbers or test counts as current
+facts.
 
-Wave 3 C1 is the next planned task. It has not started. The owner must decide
-when to start it.
+C3 stores the same actionable delta in text, save metadata, and improvement
+archives. A saved candidate has a runnable `gdmm explain <saved-path>` command.
+An unsaved candidate shows its stable hash and tells the user to save it first.
