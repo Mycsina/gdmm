@@ -271,6 +271,11 @@ pub struct SearchConfig {
     /// `crate::archive`). `None` keeps the search free of the archive
     /// evaluation cost.
     pub archive: Option<crate::archive::ArchiveConfig>,
+    /// Optional query-selected frontier schema. `None` keeps the legacy
+    /// eight-dimension archive exactly unchanged.
+    pub frontier_schema: Option<crate::archive::FrontierSchema>,
+    pub frontier_cost_weights: Option<gd_model::build_policy::ChangeCostWeights>,
+    pub frontier_baseline: Option<Build>,
     /// M21c: the diverse-chain sink — the shared epsilon-dominance archive
     /// plus the target-cell repair parameters (see `crate::diverse`). When
     /// set, the chain archives every accepted incumbent and every candidate
@@ -399,6 +404,9 @@ impl Default for SearchConfig {
             execution_floor: None,
             search_mode: SearchMode::Coordinate,
             archive: None,
+            frontier_schema: None,
+            frontier_cost_weights: None,
+            frontier_baseline: None,
             diverse: None,
             initial_build: None,
             preserve_initial_build: false,
@@ -408,6 +416,40 @@ impl Default for SearchConfig {
             policy: None,
             improve_subsystems: None,
         }
+    }
+}
+
+impl SearchConfig {
+    /// Validate query-selected metrics before search starts. This keeps an
+    /// unavailable practical result from being silently treated as static DPS.
+    pub fn validate_frontier(&self) -> Result<(), String> {
+        let Some(schema) = self.frontier_schema else {
+            return Ok(());
+        };
+        schema.validate()?;
+        for axis in schema.axes() {
+            match axis.metric {
+                crate::archive::FrontierMetric::PracticalDps
+                    if self.rotation.is_none()
+                        || self.execution_profiles.is_empty()
+                        || self.execution_aggregation.is_none() =>
+                {
+                    return Err(
+                        "practical_dps requires a selected execution profile and aggregation"
+                            .to_string(),
+                    );
+                }
+                crate::archive::FrontierMetric::ChangeCost
+                    if self.frontier_baseline.is_none() || self.frontier_cost_weights.is_none() =>
+                {
+                    return Err(
+                        "change_cost requires an immutable baseline and typed weights".to_string(),
+                    );
+                }
+                _ => {}
+            }
+        }
+        Ok(())
     }
 }
 
@@ -702,6 +744,8 @@ type TopEntry = (
 
 pub struct EvalOutcome {
     pub result: BuildResult,
+    /// Independently evaluated static DPS for a selected static frontier axis.
+    pub static_dps: Option<f32>,
     pub ensemble: Option<gd_evaluator::ensemble::EnsembleScores>,
     /// Selected target×execution objective value, when configured.
     pub execution_aggregate: Option<f32>,
@@ -813,6 +857,17 @@ type PrefixScanResult = (Vec<BeamState>, Vec<(RankKey, u32)>);
 pub type RankKey = (u8, f32, f32, f32);
 
 impl<'a> SearchEngine<'a> {
+    /// Construct an engine after validating query-selected frontier
+    /// requirements. Product boundaries should use this constructor so an
+    /// invalid practical or change-cost request becomes a normal error.
+    pub fn try_new(ev: Evaluator<'a>, cfg: SearchConfig) -> Result<Self, String> {
+        cfg.validate_frontier()?;
+        Ok(Self::new(ev, cfg))
+    }
+
+    /// Construct an engine for existing library callers. This compatibility
+    /// constructor does not panic on invalid frontier configuration; callers
+    /// that accept user configuration must use [`Self::try_new`].
     pub fn new(ev: Evaluator<'a>, cfg: SearchConfig) -> Self {
         let mut compiled_policy = cfg.policy.clone();
         if !cfg.locked_items.is_empty() {
@@ -956,7 +1011,7 @@ impl<'a> SearchEngine<'a> {
         &self,
         build: &Build,
         outcome: &EvalOutcome,
-    ) -> crate::archive::ArchivePoint {
+    ) -> Result<crate::archive::ArchivePoint, String> {
         self.archive_point_for(build, outcome)
     }
 
@@ -1177,6 +1232,12 @@ impl<'a> SearchEngine<'a> {
             .merged_with(&self.ev.grant_button_metrics(build))
             .total_buttons();
         Some((baseline_buttons, candidate_buttons))
+    }
+
+    fn resolved_button_count(&self, build: &Build) -> u32 {
+        gd_model::skills::count_button_metrics(build, self.ev.trees, None)
+            .merged_with(&self.ev.grant_button_metrics(build))
+            .total_buttons()
     }
 
     /// Insert only a candidate that passed both structural and policy
@@ -1636,6 +1697,17 @@ impl<'a> SearchEngine<'a> {
             .main_skill
             .as_deref()
             .or(self.cfg.main_skill.as_deref());
+        let static_dps = self.cfg.frontier_schema.and_then(|schema| {
+            schema
+                .axes()
+                .iter()
+                .any(|axis| axis.metric == crate::archive::FrontierMetric::StaticDps)
+                .then(|| {
+                    self.ev
+                        .evaluate_target(build, main_skill, &self.target(), &cfg)
+                        .dps_total()
+                })
+        });
         if let Objective::Survival(scfg) = &self.cfg.objective {
             let report = gd_survival::evaluate_survival(
                 &self.ev,
@@ -1655,6 +1727,7 @@ impl<'a> SearchEngine<'a> {
             );
             return EvalOutcome {
                 result: primary,
+                static_dps,
                 ensemble: None,
                 execution_aggregate: None,
                 execution_floor_deficit: None,
@@ -1709,6 +1782,7 @@ impl<'a> SearchEngine<'a> {
             let execution = self.execution_scores(build, main_skill, &cfg);
             return EvalOutcome {
                 result: primary,
+                static_dps,
                 ensemble,
                 execution_aggregate: execution.map(|scores| scores.0),
                 execution_floor_deficit: execution.map(|scores| scores.1),
@@ -1725,12 +1799,14 @@ impl<'a> SearchEngine<'a> {
             ),
             None => self.ev.evaluate_targets(build, main_skill, &targets, &cfg),
         };
-        self.bundle_results(
+        let mut outcome = self.bundle_results(
             results,
             Some(self.ev.build_hash(build)),
             &build.gear.items,
             Some(build),
-        )
+        );
+        outcome.static_dps = static_dps;
+        outcome
     }
 
     /// Assemble the ensemble scores and the primary result from per-profile
@@ -1781,6 +1857,7 @@ impl<'a> SearchEngine<'a> {
                 };
                 return EvalOutcome {
                     result: primary,
+                    static_dps: None,
                     ensemble,
                     execution_aggregate,
                     execution_floor_deficit,
@@ -1792,6 +1869,7 @@ impl<'a> SearchEngine<'a> {
             }
             return EvalOutcome {
                 result: results.into_iter().next().unwrap(),
+                static_dps: None,
                 ensemble: None,
                 execution_aggregate,
                 execution_floor_deficit,
@@ -1811,6 +1889,7 @@ impl<'a> SearchEngine<'a> {
             gd_evaluator::ensemble::EnsembleScores::compute(ecfg, &profile_dps, &profile_clear);
         EvalOutcome {
             result: primary.clone(),
+            static_dps: None,
             ensemble: Some(scores),
             execution_aggregate,
             execution_floor_deficit,
@@ -1995,24 +2074,119 @@ impl<'a> SearchEngine<'a> {
     /// worst-scenario burst-window survival margin), the sustained energy
     /// surplus, the A button metrics, and the M11 farmability proxy. The
     /// evaluation mode (rotation vs static) matches the search's own.
-    fn archive_point(&self, build: &Build, out: &EvalOutcome) -> crate::archive::ArchivePoint {
+    fn archive_point(
+        &self,
+        build: &Build,
+        out: &EvalOutcome,
+    ) -> Result<crate::archive::ArchivePoint, String> {
         let main_skill = build
             .main_skill
             .as_deref()
             .or(self.cfg.main_skill.as_deref());
         let cfg = self.char_config(build);
-        crate::archive::archive_point(
-            &self.ev,
-            build,
-            main_skill,
-            &cfg,
-            self.cfg.rotation.as_ref(),
-            self.archive_dps(out),
-            &out.result.metrics,
-            out.result.sheet.energy_regen,
-            out.result.energy_cost_per_sec,
-            out.result.sheet.life,
-        )
+        let needs_expensive = self.cfg.frontier_schema.is_none_or(|schema| {
+            schema.axes().iter().any(|axis| {
+                matches!(
+                    axis.metric,
+                    crate::archive::FrontierMetric::Clear
+                        | crate::archive::FrontierMetric::Survival
+                        | crate::archive::FrontierMetric::Burst
+                )
+            })
+        });
+        let point = if needs_expensive {
+            crate::archive::archive_point(
+                &self.ev,
+                build,
+                main_skill,
+                &cfg,
+                self.cfg.rotation.as_ref(),
+                self.archive_dps(out),
+                &out.result.metrics,
+                out.result.sheet.energy_regen,
+                out.result.energy_cost_per_sec,
+                out.result.sheet.life,
+            )
+        } else {
+            let energy = (out.result.sheet.energy_regen - out.result.energy_cost_per_sec)
+                / out
+                    .result
+                    .sheet
+                    .energy_regen
+                    .max(out.result.energy_cost_per_sec)
+                    .max(1.0);
+            crate::archive::ArchivePoint::new([
+                self.archive_dps(out),
+                0.0,
+                0.0,
+                0.0,
+                energy,
+                f32::from(out.result.metrics.rotation_buttons),
+                out.result.metrics.estimated_apm,
+                out.farm
+                    .unwrap_or_else(|| crate::archive::farmability_score(&self.ev, build)),
+            ])
+        };
+        self.with_frontier_projection(build, point, out)
+    }
+
+    fn with_frontier_projection(
+        &self,
+        build: &Build,
+        point: crate::archive::ArchivePoint,
+        out: &EvalOutcome,
+    ) -> Result<crate::archive::ArchivePoint, String> {
+        let Some(schema) = self.cfg.frontier_schema else {
+            return Ok(point);
+        };
+        let change_cost_requested = schema
+            .axes()
+            .iter()
+            .any(|axis| axis.metric == crate::archive::FrontierMetric::ChangeCost);
+        let change_cost = if change_cost_requested {
+            let baseline = self
+                .cfg
+                .frontier_baseline
+                .as_ref()
+                .ok_or_else(|| "change_cost requires an immutable baseline".to_string())?;
+            let counts = gd_model::build_policy::ChangeCounts::between(
+                baseline,
+                build,
+                self.ev.trees,
+                self.ev.constellations,
+            );
+            let weights = self
+                .cfg
+                .frontier_cost_weights
+                .as_ref()
+                .ok_or_else(|| "change_cost requires typed weights".to_string())?;
+            let resolved_added_buttons = self
+                .resolved_button_count(build)
+                .saturating_sub(self.resolved_button_count(baseline));
+            Some(
+                gd_model::build_policy::WeightedChangeCost::between_with_resolved_buttons(
+                    baseline,
+                    build,
+                    counts,
+                    resolved_added_buttons,
+                    weights,
+                )?
+                .total,
+            )
+        } else {
+            None
+        };
+        let metrics = crate::archive::FrontierMetrics {
+            practical_dps: out.execution_aggregate,
+            static_dps: out.static_dps,
+            life: Some(out.result.sheet.life),
+            da: Some(out.result.sheet.da),
+            armor: Some(out.result.sheet.armor),
+            change_cost,
+        };
+        schema
+            .project(&point, metrics)
+            .map(|projection| point.with_projection(projection))
     }
 
     /// M21c: the archive point derivable from a chain's own `EvalOutcome`
@@ -2026,7 +2200,24 @@ impl<'a> SearchEngine<'a> {
         &self,
         build: &Build,
         out: &EvalOutcome,
-    ) -> crate::archive::ArchivePoint {
+    ) -> Result<crate::archive::ArchivePoint, String> {
+        if let Some(schema) = self.cfg.frontier_schema
+            && schema.axes().iter().any(|axis| {
+                matches!(
+                    axis.metric,
+                    crate::archive::FrontierMetric::Clear
+                        | crate::archive::FrontierMetric::Survival
+                        | crate::archive::FrontierMetric::Burst
+                        | crate::archive::FrontierMetric::Life
+                        | crate::archive::FrontierMetric::Da
+                        | crate::archive::FrontierMetric::Armor
+                )
+            })
+        {
+            return Err(
+                "selected frontier metrics are not available in the cheap evaluation".to_string(),
+            );
+        }
         let energy = (out.result.sheet.energy_regen - out.result.energy_cost_per_sec)
             / out
                 .result
@@ -2034,7 +2225,7 @@ impl<'a> SearchEngine<'a> {
                 .energy_regen
                 .max(out.result.energy_cost_per_sec)
                 .max(1.0);
-        crate::archive::ArchivePoint::new([
+        let point = crate::archive::ArchivePoint::new([
             // Keep the projection's first dimension identical to the final
             // archive point.  In rotation searches this is the selected
             // execution aggregate, not the static result DPS.
@@ -2047,7 +2238,8 @@ impl<'a> SearchEngine<'a> {
             out.result.metrics.estimated_apm,
             out.farm
                 .unwrap_or_else(|| crate::archive::farmability_score(&self.ev, build)),
-        ])
+        ]);
+        self.with_frontier_projection(build, point, out)
     }
 
     /// M21c: the full archive point of a build, reusing the outcome's own
@@ -2055,47 +2247,66 @@ impl<'a> SearchEngine<'a> {
     /// them (`Objective::Diverse` chains compute exactly the default configs,
     /// so the outcome's pieces are the archive's dimensions); the M18
     /// evaluation fills any missing piece.
-    fn archive_point_for(&self, build: &Build, out: &EvalOutcome) -> crate::archive::ArchivePoint {
+    fn archive_point_for(
+        &self,
+        build: &Build,
+        out: &EvalOutcome,
+    ) -> Result<crate::archive::ArchivePoint, String> {
         let main_skill = build
             .main_skill
             .as_deref()
             .or(self.cfg.main_skill.as_deref());
         let cfg = self.char_config(build);
-        let clear = match &out.ensemble {
-            Some(e) => e.clear_aggregate,
-            None => {
-                self.diverse_ensemble_scores(build, main_skill, &cfg)
-                    .clear_aggregate
+        let selected = |metric| {
+            self.cfg
+                .frontier_schema
+                .is_none_or(|schema| schema.axes().iter().any(|axis| axis.metric == metric))
+        };
+        let clear = if selected(crate::archive::FrontierMetric::Clear) {
+            match &out.ensemble {
+                Some(e) => e.clear_aggregate,
+                None => {
+                    self.diverse_ensemble_scores(build, main_skill, &cfg)
+                        .clear_aggregate
+                }
             }
+        } else {
+            0.0
         };
         let life = out.result.sheet.life;
-        let (survival, burst) = match &out.survival {
-            Some(s) => {
-                let burst = s
-                    .outcomes
-                    .iter()
-                    .map(|o| life / o.burst_damage_percentile.max(1.0))
-                    .fold(f32::INFINITY, f32::min);
-                (s.aggregate, burst)
+        let (survival, burst) = if selected(crate::archive::FrontierMetric::Survival)
+            || selected(crate::archive::FrontierMetric::Burst)
+        {
+            match &out.survival {
+                Some(s) => {
+                    let burst = s
+                        .outcomes
+                        .iter()
+                        .map(|o| life / o.burst_damage_percentile.max(1.0))
+                        .fold(f32::INFINITY, f32::min);
+                    (s.aggregate, burst)
+                }
+                None => {
+                    let scfg = gd_survival::SurvivalConfig::default();
+                    let surv = gd_survival::evaluate_survival(
+                        &self.ev,
+                        build,
+                        main_skill,
+                        &cfg,
+                        &scfg,
+                        self.cfg.rotation.as_ref(),
+                    );
+                    let burst = surv
+                        .scores
+                        .outcomes
+                        .iter()
+                        .map(|o| life / o.burst_damage_percentile.max(1.0))
+                        .fold(f32::INFINITY, f32::min);
+                    (surv.scores.aggregate, burst)
+                }
             }
-            None => {
-                let scfg = gd_survival::SurvivalConfig::default();
-                let surv = gd_survival::evaluate_survival(
-                    &self.ev,
-                    build,
-                    main_skill,
-                    &cfg,
-                    &scfg,
-                    self.cfg.rotation.as_ref(),
-                );
-                let burst = surv
-                    .scores
-                    .outcomes
-                    .iter()
-                    .map(|o| life / o.burst_damage_percentile.max(1.0))
-                    .fold(f32::INFINITY, f32::min);
-                (surv.scores.aggregate, burst)
-            }
+        } else {
+            (0.0, 0.0)
         };
         let energy = (out.result.sheet.energy_regen - out.result.energy_cost_per_sec)
             / out
@@ -2104,7 +2315,7 @@ impl<'a> SearchEngine<'a> {
                 .energy_regen
                 .max(out.result.energy_cost_per_sec)
                 .max(1.0);
-        crate::archive::ArchivePoint::new([
+        let point = crate::archive::ArchivePoint::new([
             self.archive_dps(out),
             clear,
             survival,
@@ -2114,7 +2325,8 @@ impl<'a> SearchEngine<'a> {
             out.result.metrics.estimated_apm,
             out.farm
                 .unwrap_or_else(|| crate::archive::farmability_score(&self.ev, build)),
-        ])
+        ]);
+        self.with_frontier_projection(build, point, out)
     }
 
     /// The constraint report of an evaluated build: the base feasibility
@@ -2724,6 +2936,7 @@ impl<'a> SearchEngine<'a> {
         let hash = final_out.hash;
         let out = EvalOutcome {
             result: final_out.result.clone(),
+            static_dps: final_out.static_dps,
             ensemble: final_out.ensemble,
             execution_aggregate: final_out.execution_aggregate,
             execution_floor_deficit: final_out.execution_floor_deficit,
@@ -2843,11 +3056,10 @@ impl<'a> SearchEngine<'a> {
         // M18: the epsilon-dominance archive over the restart-final feasible
         // builds (insertion after every completed restart, i.e. the search
         // result pipeline's per-iteration hook).
-        let mut archive: Option<crate::archive::Archive> = self
-            .cfg
-            .archive
-            .as_ref()
-            .map(|config| crate::archive::Archive::new(config.clone()));
+        let mut archive: Option<crate::archive::Archive> =
+            self.cfg.archive.as_ref().map(|config| {
+                crate::archive::Archive::new_with_schema(config.clone(), self.cfg.frontier_schema)
+            });
 
         let mut restart = 0u32;
         let debug = gd_evaluator::build::dbg_enabled();
@@ -2935,8 +3147,17 @@ impl<'a> SearchEngine<'a> {
                     && self.policy_is_valid(&build)
                 {
                     let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&build));
-                    let point = self.archive_point(&build, &out);
-                    self.insert_valid_archive_candidate(&validator, a, hash, build.clone(), point);
+                    if let Ok(point) = self.archive_point(&build, &out) {
+                        self.insert_valid_archive_candidate(
+                            &validator,
+                            a,
+                            hash,
+                            build.clone(),
+                            point,
+                        );
+                    } else if self.cfg.frontier_schema.is_some() {
+                        eprintln!("candidate rejected: frontier projection is unavailable");
+                    }
                 }
                 if self.policy_is_valid(&build)
                     && !top
@@ -2992,6 +3213,7 @@ impl<'a> SearchEngine<'a> {
                 )| {
                     let out = EvalOutcome {
                         result: res,
+                        static_dps: None,
                         ensemble: ensemble.clone(),
                         execution_aggregate,
                         execution_floor_deficit,
@@ -3103,11 +3325,10 @@ impl<'a> SearchEngine<'a> {
         // M18: the epsilon-dominance archive over the restart-final feasible
         // builds (the same insertion hook the coordinate pipeline uses, so
         // the ALNS chain's finals are archived identically).
-        let mut archive: Option<crate::archive::Archive> = self
-            .cfg
-            .archive
-            .as_ref()
-            .map(|config| crate::archive::Archive::new(config.clone()));
+        let mut archive: Option<crate::archive::Archive> =
+            self.cfg.archive.as_ref().map(|config| {
+                crate::archive::Archive::new_with_schema(config.clone(), self.cfg.frontier_schema)
+            });
         // M21c: the shared diverse archive (the chains' insertion hook; the
         // per-chain sink carries the repair parameters).
         let diverse: Option<std::sync::Arc<std::sync::Mutex<crate::diverse::SharedArchive>>> =
@@ -3243,7 +3464,13 @@ impl<'a> SearchEngine<'a> {
                 && self.policy_is_valid(&incumbent)
             {
                 let hash = warm.hash.unwrap_or_else(|| self.ev.build_hash(&incumbent));
-                let point = self.archive_point_for(&incumbent, &warm);
+                let Ok(point) = self.archive_point_for(&incumbent, &warm) else {
+                    diverse_stop
+                        .as_ref()
+                        .expect("diverse archive has stop signal")
+                        .store(true, std::sync::atomic::Ordering::Release);
+                    break 'restarts;
+                };
                 if self
                     .submit_shared_candidate(shared, chain, hash, incumbent.clone(), point)
                     .is_err()
@@ -3385,16 +3612,31 @@ impl<'a> SearchEngine<'a> {
                         self.archive_gate_rejections += 1;
                     }
                     if candidate_valid && self.policy_is_valid(&cand) {
-                        let cheap = self.archive_point_cheap(&cand, &out);
+                        let cheap = match self.archive_point_cheap(&cand, &out) {
+                            Ok(point) => Some(point),
+                            Err(error) => {
+                                eprintln!("candidate rejected by frontier projection: {error}");
+                                None
+                            }
+                        };
                         let projection_occupied = {
                             let s = shared.lock().unwrap();
-                            !accepted && s.contains_projection(&cheap)
+                            !accepted
+                                && cheap
+                                    .as_ref()
+                                    .is_some_and(|point| s.contains_projection(point))
                         };
                         if projection_occupied {
                             global.projection_skips += 1;
                         } else {
                             let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
-                            let point = self.archive_point_for(&cand, &out);
+                            let Ok(point) = self.archive_point_for(&cand, &out) else {
+                                diverse_stop
+                                    .as_ref()
+                                    .expect("diverse archive has stop signal")
+                                    .store(true, std::sync::atomic::Ordering::Release);
+                                break 'restarts;
+                            };
                             if self
                                 .submit_shared_candidate(shared, chain, hash, cand.clone(), point)
                                 .is_err()
@@ -3486,7 +3728,13 @@ impl<'a> SearchEngine<'a> {
                 // the already-inserted accepted states a no-op).
                 if let Some(shared) = &diverse {
                     let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&best));
-                    let point = self.archive_point_for(&best, &out);
+                    let Ok(point) = self.archive_point_for(&best, &out) else {
+                        diverse_stop
+                            .as_ref()
+                            .expect("diverse archive has stop signal")
+                            .store(true, std::sync::atomic::Ordering::Release);
+                        break 'restarts;
+                    };
                     if self
                         .submit_shared_candidate(shared, chain, hash, best.clone(), point)
                         .is_err()
@@ -3499,8 +3747,17 @@ impl<'a> SearchEngine<'a> {
                     }
                 } else if let Some(a) = archive.as_mut() {
                     let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&best));
-                    let point = self.archive_point(&best, &out);
-                    self.insert_valid_archive_candidate(&validator, a, hash, best.clone(), point);
+                    if let Ok(point) = self.archive_point(&best, &out) {
+                        self.insert_valid_archive_candidate(
+                            &validator,
+                            a,
+                            hash,
+                            best.clone(),
+                            point,
+                        );
+                    } else if self.cfg.frontier_schema.is_some() {
+                        eprintln!("candidate rejected: frontier projection is unavailable");
+                    }
                 }
             }
             if valid
@@ -3569,6 +3826,7 @@ impl<'a> SearchEngine<'a> {
                 )| {
                     let out = EvalOutcome {
                         result: res,
+                        static_dps: None,
                         ensemble: ensemble.clone(),
                         execution_aggregate,
                         execution_floor_deficit,
@@ -3723,7 +3981,11 @@ impl<'a> SearchEngine<'a> {
         {
             ctl.record_reseed();
         }
-        ctl.set_bias(target.direction, bias_strength);
+        if target.direction.iter().any(|weight| *weight > 0.0) {
+            ctl.set_bias(target.direction, bias_strength);
+        } else if let Some(metric) = target.frontier_metric {
+            ctl.set_frontier_bias(metric, bias_strength);
+        }
     }
 
     /// The class index (into `Build::mastery`) of a skill's tree.
@@ -7210,6 +7472,7 @@ mod tests {
     fn bundle(result: BuildResult) -> EvalOutcome {
         EvalOutcome {
             result,
+            static_dps: None,
             ensemble: None,
             execution_aggregate: None,
             execution_floor_deficit: None,
@@ -7218,6 +7481,423 @@ mod tests {
             hash: None,
             lock_violations: Vec::new(),
         }
+    }
+
+    #[test]
+    fn try_new_rejects_practical_frontier_without_execution_profile() {
+        let vocab = StatVocab::new();
+        let sets = HashMap::new();
+        let db = empty_db();
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![],
+        }];
+        let schema = crate::archive::FrontierSchema::new(vec![
+            crate::archive::FrontierAxis::new(
+                crate::archive::FrontierMetric::PracticalDps,
+                true,
+                1.0,
+            )
+            .unwrap(),
+            crate::archive::FrontierAxis::new(crate::archive::FrontierMetric::Survival, true, 1.0)
+                .unwrap(),
+        ])
+        .unwrap();
+        let cfg = SearchConfig {
+            frontier_schema: Some(schema),
+            ..SearchConfig::default()
+        };
+        let error = match SearchEngine::try_new(evaluator(&trees, &vocab, &sets, &db), cfg) {
+            Ok(_) => panic!("missing execution profile must fail closed"),
+            Err(error) => error,
+        };
+        assert!(error.contains("practical_dps requires a selected execution profile"));
+    }
+
+    #[test]
+    fn frontier_projection_keeps_static_and_practical_evaluations_distinct() {
+        let vocab = StatVocab::new();
+        let sets = HashMap::new();
+        let db = empty_db();
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![],
+        }];
+        let schema = crate::archive::FrontierSchema::new(vec![
+            crate::archive::FrontierAxis::new(crate::archive::FrontierMetric::StaticDps, true, 1.0)
+                .unwrap(),
+            crate::archive::FrontierAxis::new(
+                crate::archive::FrontierMetric::PracticalDps,
+                true,
+                1.0,
+            )
+            .unwrap(),
+        ])
+        .unwrap();
+        let cfg = SearchConfig {
+            frontier_schema: Some(schema),
+            execution_profiles: vec![
+                gd_evaluator::ensemble::ExecutionSpec::preset("practical").unwrap(),
+            ],
+            execution_aggregation: Some(gd_evaluator::ensemble::Aggregation::WeightedAverage),
+            ..SearchConfig::default()
+        };
+        let engine = SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), cfg);
+        let mut result = result_with(11.0, [0.0; N_TYPES]);
+        result.dps = 11.0;
+        let outcome = EvalOutcome {
+            result,
+            static_dps: Some(7.0),
+            execution_aggregate: Some(13.0),
+            ..bundle(result_with(11.0, [0.0; N_TYPES]))
+        };
+        let projection = engine
+            .with_frontier_projection(
+                &Build::default(),
+                crate::archive::ArchivePoint::new([11.0; 8]),
+                &outcome,
+            )
+            .unwrap()
+            .frontier
+            .unwrap();
+        assert_eq!(projection.values[..2], [7.0, 13.0]);
+        let mut missing_execution = outcome;
+        missing_execution.execution_aggregate = None;
+        assert!(
+            engine
+                .archive_point_cheap(&Build::default(), &missing_execution)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn ordinary_run_selected_frontier_changes_the_retained_result() {
+        let (vocab, trees, items, _baseline, sets) = change_budget_fixture();
+        let legacy_cfg = SearchConfig {
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            constraints: noop_constraints(),
+            search_mode: SearchMode::Alns,
+            initial_build: None,
+            init_budget_seconds: Some(0.0),
+            archive: Some(crate::archive::ArchiveConfig::default()),
+            timeout: Duration::from_secs(2),
+            top_n: 8,
+            ..Default::default()
+        };
+        let mut legacy =
+            SearchEngine::try_new(evaluator(trees, &vocab, sets, &items), legacy_cfg).unwrap();
+        let legacy_outcome = legacy.run(&items);
+        assert!(
+            !legacy_outcome.archive.is_empty(),
+            "legacy run must archive"
+        );
+
+        let schema = crate::archive::FrontierSchema::new(vec![
+            crate::archive::FrontierAxis::new(crate::archive::FrontierMetric::Dps, true, 1.0)
+                .unwrap(),
+            crate::archive::FrontierAxis::new(
+                crate::archive::FrontierMetric::ChangeCost,
+                false,
+                1.0,
+            )
+            .unwrap(),
+        ])
+        .unwrap();
+        let mut selected_cfg = SearchConfig {
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            constraints: noop_constraints(),
+            search_mode: SearchMode::Alns,
+            initial_build: None,
+            init_budget_seconds: Some(0.0),
+            archive: Some(crate::archive::ArchiveConfig::default()),
+            timeout: Duration::from_secs(2),
+            top_n: 8,
+            ..Default::default()
+        };
+        selected_cfg.frontier_baseline = Some(Build {
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            ..Build::default()
+        });
+        selected_cfg.frontier_cost_weights =
+            Some(gd_model::build_policy::ChangeCostWeights::from_pairs(["mastery=1"]).unwrap());
+        selected_cfg.frontier_schema = Some(schema);
+        let mut selected =
+            SearchEngine::try_new(evaluator(trees, &vocab, sets, &items), selected_cfg).unwrap();
+        let selected_outcome = selected.run(&items);
+        assert!(
+            !selected_outcome.archive.is_empty(),
+            "selected run must archive"
+        );
+        assert!(
+            selected_outcome
+                .archive
+                .iter()
+                .all(|entry| entry.point.frontier.is_some())
+        );
+
+        let legacy_entry = legacy_outcome.archive.first().unwrap();
+        let selected_entry = selected_outcome.archive.first().unwrap();
+        assert_eq!(legacy_entry.hash, selected_entry.hash);
+        assert_ne!(legacy_entry.point.frontier, selected_entry.point.frontier);
+        assert_eq!(
+            selected_entry.point.frontier.unwrap().schema.axes()[1].metric,
+            crate::archive::FrontierMetric::ChangeCost
+        );
+        assert!(
+            selected_entry.point.frontier.unwrap().values[1].is_finite(),
+            "the actual ordinary run must retain the selected change-cost value"
+        );
+    }
+
+    #[test]
+    fn ordinary_run_fails_closed_when_frontier_cost_forbids_mastery_changes() {
+        let (vocab, trees, items, _baseline, sets) = change_budget_fixture();
+        let schema = crate::archive::FrontierSchema::new(vec![
+            crate::archive::FrontierAxis::new(crate::archive::FrontierMetric::Dps, true, 1.0)
+                .unwrap(),
+            crate::archive::FrontierAxis::new(
+                crate::archive::FrontierMetric::ChangeCost,
+                false,
+                1.0,
+            )
+            .unwrap(),
+        ])
+        .unwrap();
+        let mut engine = SearchEngine::try_new(
+            evaluator(trees, &vocab, sets, &items),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                archive: Some(crate::archive::ArchiveConfig::default()),
+                frontier_schema: Some(schema),
+                frontier_baseline: Some(Build {
+                    classes: [0, 1],
+                    main_skill: Some("main".to_string()),
+                    ..Build::default()
+                }),
+                frontier_cost_weights: Some(gd_model::build_policy::ChangeCostWeights::default()),
+                timeout: Duration::from_millis(500),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let outcome = engine.run(&items);
+        assert!(outcome.evals > 0);
+        assert!(outcome.archive.is_empty());
+    }
+
+    #[test]
+    fn ordinary_alns_selected_frontier_changes_shared_retained_result() {
+        let (vocab, trees, items, _baseline, sets) = change_budget_fixture();
+        let make_shared = |schema| {
+            std::sync::Arc::new(std::sync::Mutex::new(
+                crate::diverse::SharedArchive::new_with_schema(
+                    crate::archive::ArchiveConfig::default(),
+                    schema,
+                    64,
+                    0,
+                    32,
+                    None,
+                    1,
+                    None,
+                ),
+            ))
+        };
+        let run = |schema, shared| {
+            let mut cfg = SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                search_mode: SearchMode::Alns,
+                init_budget_seconds: Some(0.0),
+                timeout: Duration::from_secs(1),
+                diverse: Some(DiverseSink {
+                    chain: 0,
+                    shared,
+                    stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                    repair_interval: 0,
+                    recent_window: 32,
+                    bias_strength: 0.0,
+                    bias_dims: None,
+                }),
+                ..Default::default()
+            };
+            cfg.frontier_schema = schema;
+            if schema.is_some() {
+                cfg.frontier_baseline = Some(Build {
+                    classes: [0, 1],
+                    main_skill: Some("main".to_string()),
+                    ..Build::default()
+                });
+                cfg.frontier_cost_weights = Some(
+                    gd_model::build_policy::ChangeCostWeights::from_pairs(["mastery=1"]).unwrap(),
+                );
+            }
+            let mut engine =
+                SearchEngine::try_new(evaluator(trees, &vocab, sets, &items), cfg).unwrap();
+            let _ = engine.run(&items);
+        };
+        let selected_schema = crate::archive::FrontierSchema::new(vec![
+            crate::archive::FrontierAxis::new(crate::archive::FrontierMetric::Dps, true, 1.0)
+                .unwrap(),
+            crate::archive::FrontierAxis::new(
+                crate::archive::FrontierMetric::ChangeCost,
+                false,
+                1.0,
+            )
+            .unwrap(),
+        ])
+        .unwrap();
+        let legacy_shared = make_shared(None);
+        let selected_shared = make_shared(Some(selected_schema));
+        run(None, legacy_shared.clone());
+        run(Some(selected_schema), selected_shared.clone());
+        let legacy_hashes: std::collections::HashSet<u64> = legacy_shared
+            .lock()
+            .unwrap()
+            .archive
+            .entries()
+            .iter()
+            .map(|entry| entry.hash)
+            .collect();
+        let selected_hashes: std::collections::HashSet<u64> = selected_shared
+            .lock()
+            .unwrap()
+            .archive
+            .entries()
+            .iter()
+            .map(|entry| entry.hash)
+            .collect();
+        assert!(!legacy_hashes.is_empty());
+        assert!(!selected_hashes.is_empty());
+        assert_ne!(legacy_hashes, selected_hashes);
+    }
+
+    #[test]
+    fn resolved_item_component_affix_and_set_grants_change_frontier_cost() {
+        let mut vocab = StatVocab::new();
+        let trees = Box::leak(Box::new([
+            ClassTree {
+                id: 0,
+                name: "Damage".to_string(),
+                mastery: empty_skill(),
+                skills: vec![main_skill(&mut vocab)],
+            },
+            ClassTree {
+                id: 1,
+                name: "Support".to_string(),
+                mastery: empty_skill(),
+                skills: vec![],
+            },
+        ]));
+        let grant_paths = ["grant/item", "grant/component", "grant/affix", "grant/set"];
+        let mut db = db_with(
+            vec![gear_item("grant-head", Slot::Head, false)],
+            HashMap::new(),
+        );
+        db.items[0].set = Some("grant-set".to_string());
+        for path in grant_paths {
+            let mut grant_skill = main_skill(&mut vocab);
+            grant_skill.path = path.to_string();
+            grant_skill.type_name = "Skill_AttackProjectile".to_string();
+            db.grants.skills.insert(path.to_string(), grant_skill);
+        }
+        let grant = |path: &str| ItemGrant {
+            skill: path.to_string(),
+            level: GrantLevel::Fixed(1),
+            auto_controller: None,
+        };
+        db.items[0].granted_skills = vec![grant(grant_paths[0])];
+        let mut component = addon("grant-component", vec![("head", true)]);
+        component.granted_skills = vec![grant(grant_paths[1])];
+        db.components.push(component);
+        let mut affix = addon("grant-affix", vec![("head", true)]);
+        affix.granted_skills = vec![grant(grant_paths[2])];
+        db.prefixes.push(affix);
+        let mut sets = HashMap::new();
+        sets.insert(
+            "grant-set".to_string(),
+            SetRecord {
+                path: "grant-set".to_string(),
+                name: "Grant Set".to_string(),
+                members: vec!["grant-head".to_string()],
+                stats: vec![vec![]],
+                conversions: vec![],
+                skill_bonuses: vec![vec![]],
+                mastery_bonuses: vec![vec![]],
+                skill_modifiers: vec![vec![]],
+                granted_skills: vec![vec![grant(grant_paths[3])]],
+                dual_wield_melee: vec![false],
+                dual_wield_ranged: vec![false],
+            },
+        );
+        db.sets = sets;
+        db.by_path.insert("grant-head".to_string(), 0);
+        db.components[0].id = 0;
+        db.component_by_path
+            .insert("grant-component".to_string(), 0);
+        let ev = evaluator(trees, &vocab, &db.sets, &db);
+        let baseline = Build {
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            ..Build::default()
+        };
+        let candidate = Build {
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            gear: gd_model::build_spec::GearChoice {
+                items: HashMap::from([(Slot::Head, "grant-head".to_string())]),
+                prefix: HashMap::from([(Slot::Head, "grant-affix".to_string())]),
+                component: HashMap::from([(Slot::Head, "grant-component".to_string())]),
+                ..Default::default()
+            },
+            ..Build::default()
+        };
+        let schema = crate::archive::FrontierSchema::new(vec![
+            crate::archive::FrontierAxis::new(crate::archive::FrontierMetric::Dps, true, 1.0)
+                .unwrap(),
+            crate::archive::FrontierAxis::new(
+                crate::archive::FrontierMetric::ChangeCost,
+                false,
+                1.0,
+            )
+            .unwrap(),
+        ])
+        .unwrap();
+        let weights = gd_model::build_policy::ChangeCostWeights::default();
+        let engine = SearchEngine::try_new(
+            ev,
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                frontier_schema: Some(schema),
+                frontier_baseline: Some(baseline.clone()),
+                frontier_cost_weights: Some(weights),
+                constraints: noop_constraints(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let resolved = engine.resolved_button_count(&candidate);
+        assert_eq!(resolved, 4, "all evaluator grant sources must resolve");
+        let outcome = engine.eval(&candidate);
+        let projection = engine
+            .archive_point_for_build(&candidate, &outcome)
+            .unwrap();
+        let cost_index = schema
+            .axes()
+            .iter()
+            .position(|axis| axis.metric == crate::archive::FrontierMetric::ChangeCost)
+            .unwrap();
+        assert_eq!(projection.frontier.unwrap().values[cost_index], 31.0);
     }
 
     #[test]
@@ -7309,7 +7989,9 @@ mod tests {
         // execution aggregate belongs to a different dps epsilon cell.
         selected.execution_aggregate = Some(250.0);
         selected.farm = Some(0.0);
-        let cheap = engine.archive_point_cheap(&Build::default(), &selected);
+        let cheap = engine
+            .archive_point_cheap(&Build::default(), &selected)
+            .unwrap();
         assert_eq!(cheap.dps(), 250.0);
         assert!(
             !shared.contains_projection(&cheap),
@@ -9162,6 +9844,33 @@ mod tests {
             baseline_buttons,
             baseline_buttons
         ));
+
+        let schema = crate::archive::FrontierSchema::new(vec![
+            crate::archive::FrontierAxis::new(crate::archive::FrontierMetric::Dps, true, 1.0)
+                .unwrap(),
+            crate::archive::FrontierAxis::new(
+                crate::archive::FrontierMetric::ChangeCost,
+                false,
+                1.0,
+            )
+            .unwrap(),
+        ])
+        .unwrap();
+        engine.cfg.frontier_schema = Some(schema);
+        engine.cfg.frontier_baseline = Some(baseline.clone());
+        engine.cfg.frontier_cost_weights =
+            Some(gd_model::build_policy::ChangeCostWeights::default());
+        let candidate_outcome = engine.evaluate_once(&candidate);
+        let projected = engine
+            .archive_point_for_build(&candidate, &candidate_outcome)
+            .unwrap()
+            .frontier
+            .expect("selected cost projection");
+        assert_eq!(
+            engine.resolved_button_count(&candidate),
+            baseline_buttons + 1
+        );
+        assert_eq!(projected.values[1], 15.0);
     }
 
     #[test]
@@ -10086,7 +10795,7 @@ mod tests {
             .map(|(_, build, _)| build.clone())
             .expect("ordinary search fixture returns a build");
         let scored = engine.evaluate_once(&build);
-        let point = engine.archive_point_for_build(&build, &scored);
+        let point = engine.archive_point_for_build(&build, &scored).unwrap();
         let _ = engine.actionable_delta(&build, &scored, point, &build, &scored, point, None, None);
         assert_eq!(crate::delta::test_report_count(), before + 1);
     }

@@ -898,6 +898,7 @@ fn best_alternative_for_slot(
     let chosen_path = build.gear.items.get(&slot).cloned().unwrap_or_default();
     let chosen_out = EvalOutcome {
         result: base.clone(),
+        static_dps: None,
         ensemble: None,
         execution_aggregate: None,
         execution_floor_deficit: None,
@@ -923,6 +924,7 @@ fn best_alternative_for_slot(
             let inc = delta.evaluate_target(main_skill, target);
             let out = EvalOutcome {
                 result: inc,
+                static_dps: None,
                 ensemble: None,
                 execution_aggregate: None,
                 execution_floor_deficit: None,

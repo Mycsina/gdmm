@@ -255,3 +255,19 @@ The imported Sorcerer fixture remains unchanged. No benchmark or fixture
 re-pin was required. The current evaluator semantic version is v2.
 
 Detailed evidence: `evidence/m23/ulzuin-charge-audit.md`.
+
+## 2026-08-19 — M23 Wave 5: typed Pareto projections and change cost
+
+Wave 5 adds a typed two-to-four-axis frontier projection over the existing
+eight-value `ArchivePoint`. The legacy path stays unchanged when no schema is
+selected. Improve uses the practical execution profile as its product
+default. Baseline-relative weighted change cost uses an immutable imported
+baseline and does not change B3 feasibility.
+
+Detailed evidence: `evidence/m23/wave5-pareto.md`.
+
+The final Wave 5 repair adds a fallible `SearchEngine::try_new` boundary for
+frontier requests. Ordinary archive output preserves an empty selected schema
+and renders its selected metric values. Diverse repair uses typed ALNS signals
+for life, DA, armor, and change cost. The installed-data audit remains an
+external blocker with 30,062 unclassified record-field pairs.

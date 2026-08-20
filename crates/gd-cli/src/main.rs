@@ -108,6 +108,12 @@ enum Command {
         /// M23: named execution profile for improvement scoring.
         #[arg(long)]
         execution_profile: Option<String>,
+        /// M23: repeated frontier axes as `metric:epsilon`.
+        #[arg(long = "frontier-axis")]
+        frontier_axis: Vec<String>,
+        /// M23: repeated baseline change-cost weights as `name=value`.
+        #[arg(long = "change-cost")]
+        change_cost: Vec<String>,
     },
     /// Re-score an existing build result (spec or search output) under
     /// another stat roll mode without re-running the search.
@@ -605,6 +611,12 @@ enum Command {
         /// the knee's dps had collapsed to the bottom decile).
         #[arg(long)]
         balanced_weight: Vec<String>,
+        /// M23: select two to four frontier axes as "metric:epsilon".
+        #[arg(long)]
+        frontier_axis: Vec<String>,
+        /// M23: override baseline change-cost weights as "name=value".
+        #[arg(long)]
+        change_cost: Vec<String>,
         /// M21c: the objective-diverse mode's chain count. The nine
         /// canonical scalarizations run first (pure dps/clear/survival,
         /// floored dps/clear, low-complexity, low-farm, Dirichlet, and
@@ -2149,6 +2161,8 @@ fn main() -> Result<()> {
             save,
             archive,
             execution_profile,
+            frontier_axis,
+            change_cost,
         } => improve(
             &game_dir,
             &spec,
@@ -2158,6 +2172,8 @@ fn main() -> Result<()> {
             save.as_deref(),
             archive.as_deref(),
             execution_profile.as_deref(),
+            &frontier_axis,
+            &change_cost,
         )?,
         Command::Archetypes { fixtures } => {
             let dir = match fixtures {
@@ -2323,6 +2339,8 @@ fn main() -> Result<()> {
             preset,
             archive_eps,
             balanced_weight,
+            frontier_axis,
+            change_cost,
             chains,
             workers,
             archive_max_entries,
@@ -2440,6 +2458,8 @@ fn main() -> Result<()> {
                 preset.as_deref(),
                 &archive_eps,
                 &balanced_weight,
+                &frontier_axis,
+                &change_cost,
                 chains,
                 workers,
                 archive_max_entries,
@@ -2524,23 +2544,10 @@ fn main() -> Result<()> {
             dimensions,
             format,
         } => {
-            let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path)?)
-                .with_context(|| format!("bad archive file {}", path.display()))?;
-            let file: gd_search::archive::ArchiveFile =
-                serde_json::from_value(raw).map_err(|e| {
-                    anyhow::anyhow!(
-                        "{} is not a gdmm Pareto archive (write one with `search --archive`): {e}",
-                        path.display()
-                    )
-                })?;
-            let dims = file
-                .dimensions(dimensions.as_deref())
-                .map_err(anyhow::Error::msg)?;
-            match format.as_str() {
-                "table" => print!("{}", file.render_table(&dims)),
-                "csv" => print!("{}", file.render_csv(&dims)),
-                _ => bail!("--format must be table or csv"),
-            }
+            print!(
+                "{}",
+                render_archive_command(&path, dimensions.as_deref(), &format)?
+            );
         }
         Command::Bench {
             instance,
@@ -2613,6 +2620,49 @@ fn main() -> Result<()> {
         },
     }
     Ok(())
+}
+
+/// Read and render the same archive file used by `gdmm archive`.
+///
+/// This seam keeps the command route testable without capturing process
+/// stdout. It does not change the command's file format or rendering rules.
+fn render_archive_command(
+    path: &std::path::Path,
+    dimensions: Option<&str>,
+    format: &str,
+) -> Result<String> {
+    let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)
+        .with_context(|| format!("bad archive file {}", path.display()))?;
+    if raw.get("format").and_then(serde_json::Value::as_str) == Some("gdmm-improvement-front") {
+        let file: gd_search::archive::ImprovementFile =
+            serde_json::from_value(raw).map_err(|e| {
+                anyhow::anyhow!("{} is not a gdmm improvement front: {e}", path.display())
+            })?;
+        return match format {
+            "table" => file
+                .render_front_query_table(dimensions)
+                .map_err(anyhow::Error::msg),
+            "csv" => file
+                .render_front_query_csv(dimensions)
+                .map_err(anyhow::Error::msg),
+            _ => bail!("--format must be table or csv"),
+        };
+    }
+    let file: gd_search::archive::ArchiveFile = serde_json::from_value(raw).map_err(|e| {
+        anyhow::anyhow!(
+            "{} is not a gdmm Pareto archive (write one with `search --archive`): {e}",
+            path.display()
+        )
+    })?;
+    match format {
+        "table" => file
+            .render_query_table(dimensions)
+            .map_err(anyhow::Error::msg),
+        "csv" => file
+            .render_query_csv(dimensions)
+            .map_err(anyhow::Error::msg),
+        _ => bail!("--format must be table or csv"),
+    }
 }
 
 pub(crate) fn parse_roll_mode(mode: Option<&str>) -> Result<gd_model::rolls::RollMode> {
@@ -3601,6 +3651,9 @@ fn optimize(
         execution_floor: None,
         search_mode: gd_search::alns::SearchMode::Optimize,
         archive: None,
+        frontier_schema: None,
+        frontier_cost_weights: None,
+        frontier_baseline: None,
         diverse: None,
         initial_build: Some(build),
         preserve_initial_build: false,
@@ -3610,7 +3663,7 @@ fn optimize(
         policy: None,
         improve_subsystems: None,
     };
-    let mut engine = SearchEngine::new(evaluator, cfg);
+    let mut engine = SearchEngine::try_new(evaluator, cfg).map_err(anyhow::Error::msg)?;
     println!(
         "optimize {} (gear/skills/devotions/attributes fixed; addon layer searched) budget {}s",
         spec_path.display(),
@@ -3645,6 +3698,7 @@ fn optimize(
     }
     let out = gd_search::search::EvalOutcome {
         result: result.clone(),
+        static_dps: None,
         ensemble: None,
         execution_aggregate: None,
         execution_floor_deficit: None,
@@ -3770,7 +3824,13 @@ fn improve(
     save: Option<&std::path::Path>,
     archive_path: Option<&std::path::Path>,
     execution_profile: Option<&str>,
+    frontier_axis: &[String],
+    change_cost: &[String],
 ) -> Result<()> {
+    // Product default: improve searches the practical execution profile.
+    // Test seams can still pass an explicit profile or exercise legacy
+    // static behavior through `run_improve_with_profile` directly.
+    let execution_profile = effective_improve_execution_profile(execution_profile);
     let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
         .with_context(|| format!("bad build spec {}", spec_path.display()))?;
     let model = load_model(game_dir)?;
@@ -3784,10 +3844,16 @@ fn improve(
             save,
             archive_path,
             execution_profile,
+            frontier_axis,
+            change_cost,
         },
     )?;
-    print_improve_run(&run, top);
+    print_improve_run(&run, top)?;
     Ok(())
+}
+
+fn effective_improve_execution_profile(explicit: Option<&str>) -> Option<&str> {
+    explicit.or(Some("practical"))
 }
 
 #[derive(Debug)]
@@ -3806,6 +3872,8 @@ struct ImproveOptions<'a> {
     save: Option<&'a std::path::Path>,
     archive_path: Option<&'a std::path::Path>,
     execution_profile: Option<&'a str>,
+    frontier_axis: &'a [String],
+    change_cost: &'a [String],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3917,6 +3985,88 @@ fn compose_subsystem_policy(
     Ok(preset)
 }
 
+fn change_cost_weights_from_spec(
+    raw: &serde_json::Value,
+    overrides: &[String],
+) -> Result<gd_model::build_policy::ChangeCostWeights> {
+    let mut pairs = Vec::new();
+    if raw
+        .get("change_cost")
+        .is_some_and(|value| !value.is_object())
+    {
+        bail!("top-level change_cost must be an object");
+    }
+    if let Some(object) = raw
+        .get("change_cost")
+        .and_then(serde_json::Value::as_object)
+    {
+        for (name, value) in object {
+            let number = value.as_f64().ok_or_else(|| {
+                anyhow::anyhow!("change_cost value for {name:?} must be a number")
+            })?;
+            pairs.push(format!("{name}={number}"));
+        }
+    }
+    let mut weights =
+        gd_model::build_policy::ChangeCostWeights::from_pairs(pairs).map_err(anyhow::Error::msg)?;
+    let cli = gd_model::build_policy::ChangeCostWeights::from_pairs(overrides)
+        .map_err(anyhow::Error::msg)?;
+    // CLI values override the spec. The parser above still rejects duplicate
+    // CLI keys and all unknown, negative, NaN, and infinite values.
+    for key in overrides {
+        let name = key
+            .split_once('=')
+            .map(|(name, _)| name.trim().to_ascii_lowercase())
+            .unwrap_or_default();
+        match name.as_str() {
+            "gear" | "gear_replacement" | "gear-replacement" => {
+                weights.gear_replacement = cli.gear_replacement
+            }
+            "component" | "components" => weights.component = cli.component,
+            "augment" | "augments" => weights.augment = cli.augment,
+            "skill" | "skill_point" | "skill-point" => weights.skill_point = cli.skill_point,
+            "devotion" | "devotion_star" | "devotion-star" => {
+                weights.devotion_star = cli.devotion_star
+            }
+            "button" | "new_button" | "new-button" => weights.new_button = cli.new_button,
+            "mastery" => weights.mastery = cli.mastery,
+            "attribute" | "attributes" => weights.attribute = cli.attribute,
+            "constellation" | "constellations" => weights.constellation = cli.constellation,
+            _ => unreachable!("validated by from_pairs"),
+        }
+    }
+    weights.validate().map_err(anyhow::Error::msg)?;
+    Ok(weights)
+}
+
+fn frontier_schema_from_args(axes: &[String]) -> Result<gd_search::archive::FrontierSchema> {
+    let specs: Vec<String> = if axes.is_empty() {
+        vec![
+            "practical_dps:500".to_string(),
+            "survival:3".to_string(),
+            "change_cost:1".to_string(),
+        ]
+    } else {
+        axes.to_vec()
+    };
+    let mut parsed = Vec::new();
+    for spec in specs {
+        let (name, epsilon) = spec.split_once(':').ok_or_else(|| {
+            anyhow::anyhow!("--frontier-axis entries must be metric:epsilon, got {spec:?}")
+        })?;
+        let metric = gd_search::archive::FrontierMetric::parse(name)
+            .ok_or_else(|| anyhow::anyhow!("unknown frontier metric {name:?}"))?;
+        let epsilon: f32 = epsilon
+            .parse()
+            .map_err(|_| anyhow::anyhow!("frontier epsilon for {name:?} must be a number"))?;
+        parsed.push(
+            gd_search::archive::FrontierAxis::new(metric, metric.maximize(), epsilon)
+                .map_err(anyhow::Error::msg)?,
+        );
+    }
+    gd_search::archive::FrontierSchema::new(parsed).map_err(anyhow::Error::msg)
+}
+
 /// Execute the post-load improve command logic. Keeping this seam separate
 /// from model loading lets the CLI acceptance tests use a strict tiny model.
 #[cfg(test)]
@@ -3939,6 +4089,8 @@ fn run_improve(
             save,
             archive_path,
             execution_profile: None,
+            frontier_axis: &[],
+            change_cost: &[],
         },
     )
 }
@@ -3959,6 +4111,8 @@ fn run_improve_with_profile(
         save,
         archive_path,
         execution_profile,
+        frontier_axis,
+        change_cost,
     } = options;
     if seconds == 0 {
         bail!("improve budget must be at least one second");
@@ -4051,12 +4205,20 @@ fn run_improve_with_profile(
     evaluator.roll_mode = roll_mode;
     attach_imported_rolls(&mut evaluator, &build, &items, &vocab)?;
     let archive_config = ArchiveConfig::default();
-    let rotation = execution_profile
+    let effective_profile = execution_profile;
+    let rotation = effective_profile
         .map(|name| {
             gd_model::execution::ExecutionProfile::preset(name)
                 .ok_or_else(|| anyhow::anyhow!("unknown execution profile {name:?}"))
                 .map(gd_rotation::RotationConfig::for_profile)
         })
+        .transpose()?;
+    let use_product_frontier = effective_profile == Some("practical") || !frontier_axis.is_empty();
+    let frontier_schema = use_product_frontier
+        .then(|| frontier_schema_from_args(frontier_axis))
+        .transpose()?;
+    let frontier_cost_weights = use_product_frontier
+        .then(|| change_cost_weights_from_spec(&raw, change_cost))
         .transpose()?;
     let cfg = SearchConfig {
         classes: build.classes,
@@ -4081,13 +4243,24 @@ fn run_improve_with_profile(
         attribute_budget: None,
         devotion_budget: None,
         rotation,
-        execution_profiles: Vec::new(),
-        execution_aggregation: None,
+        execution_profiles: effective_profile
+            .map(|profile| {
+                vec![
+                    gd_evaluator::ensemble::ExecutionSpec::preset(profile)
+                        .expect("validated improve execution profile"),
+                ]
+            })
+            .unwrap_or_default(),
+        execution_aggregation: effective_profile
+            .map(|_| gd_evaluator::ensemble::Aggregation::WeightedAverage),
         execution_primary_target: None,
         execution_primary: None,
         execution_floor: None,
         search_mode: dispatch.search_mode(),
         archive: Some(archive_config.clone()),
+        frontier_schema,
+        frontier_cost_weights: frontier_cost_weights.clone(),
+        frontier_baseline: use_product_frontier.then_some(build.clone()),
         diverse: None,
         initial_build: Some(build.clone()),
         preserve_initial_build: true,
@@ -4097,14 +4270,17 @@ fn run_improve_with_profile(
         policy: Some(policy),
         improve_subsystems: selected.as_ref().map(|set| set.iter().copied().collect()),
     };
-    let mut engine = SearchEngine::new(evaluator, cfg);
+    cfg.validate_frontier().map_err(anyhow::Error::msg)?;
+    let mut engine = SearchEngine::try_new(evaluator, cfg).map_err(anyhow::Error::msg)?;
     engine.set_dispatch_path(dispatch.name());
     let build = engine.normalize_build_for_evaluation(&build);
 
     // Evaluate the pristine baseline once. It stays outside the candidate
     // archive and remains visible even when no improvement exists.
     let baseline_outcome = engine.evaluate_once(&build);
-    let baseline_point = engine.archive_point_for_build(&build, &baseline_outcome);
+    let baseline_point = engine
+        .archive_point_for_build(&build, &baseline_outcome)
+        .map_err(anyhow::Error::msg)?;
     let baseline_hash = baseline_outcome
         .hash
         .unwrap_or_else(|| engine.ev.build_hash(&build));
@@ -4134,16 +4310,22 @@ fn run_improve_with_profile(
         archive_entries = outcome
             .builds
             .into_iter()
-            .map(|(_, candidate, _)| {
+            .filter_map(|(_, candidate, _)| {
                 let candidate_outcome = engine.evaluate_once(&candidate);
-                let point = engine.archive_point_for_build(&candidate, &candidate_outcome);
-                ArchiveEntry {
+                let point = match engine.archive_point_for_build(&candidate, &candidate_outcome) {
+                    Ok(point) => point,
+                    Err(error) => {
+                        eprintln!("filtered candidate: {error}");
+                        return None;
+                    }
+                };
+                Some(ArchiveEntry {
                     hash: candidate_outcome
                         .hash
                         .unwrap_or_else(|| engine.ev.build_hash(&candidate)),
                     build: candidate,
                     point,
-                }
+                })
             })
             .collect();
     }
@@ -4170,7 +4352,14 @@ fn run_improve_with_profile(
         let candidate_point = if candidate == entry.build {
             entry.point
         } else {
-            engine.archive_point_for_build(&candidate, &candidate_outcome)
+            match engine.archive_point_for_build(&candidate, &candidate_outcome) {
+                Ok(point) => point,
+                Err(error) => {
+                    filtered += 1;
+                    eprintln!("filtered candidate: {error}");
+                    continue;
+                }
+            }
         };
         let entry = ArchiveEntry {
             hash: candidate_outcome
@@ -4220,14 +4409,14 @@ fn run_improve_with_profile(
                 &mut output,
                 selected.as_ref(),
                 candidates.first().and_then(|entry| deltas.get(&entry.hash)),
-                execution_profile,
+                effective_profile,
             );
             std::fs::write(path, serde_json::to_string_pretty(&output)?)?;
             println!("saved improvement to {}", path.display());
         } else {
             let mut output = raw.clone();
             apply_candidate_to_spec(&mut output, &build, &target);
-            apply_improve_metadata(&mut output, selected.as_ref(), None, execution_profile);
+            apply_improve_metadata(&mut output, selected.as_ref(), None, effective_profile);
             std::fs::write(path, serde_json::to_string_pretty(&output)?)?;
             println!(
                 "no improvement exists; saved the unchanged baseline to {}",
@@ -4243,7 +4432,7 @@ fn run_improve_with_profile(
                 .map(|subsystem| subsystem.name().to_string())
                 .collect()
         });
-        let file = ImprovementFile::from_front_with_deltas(
+        let file = ImprovementFile::from_front_with_deltas_and_weights(
             &front,
             &target,
             today_string(),
@@ -4251,6 +4440,7 @@ fn run_improve_with_profile(
             raw.get("source").cloned(),
             raw.get("policy").cloned(),
             &deltas,
+            frontier_cost_weights.clone(),
         );
         gd_search::durable_io::write_json_pretty(path, &file).map_err(anyhow::Error::msg)?;
         println!("wrote improvement front to {}", path.display());
@@ -4264,13 +4454,8 @@ fn run_improve_with_profile(
     })
 }
 
-fn print_improve_run(run: &ImproveRun, top: usize) {
+fn print_improve_run(run: &ImproveRun, top: usize) -> Result<()> {
     println!("== improve ==");
-    println!(
-        "baseline: dps {:.0}  cell {:?}",
-        run.front.baseline.point.dps(),
-        run.front.config().cell(&run.front.baseline.point)
-    );
     let candidates = run.front.ordered_candidates();
     println!(
         "improvements: {} (filtered {})",
@@ -4286,19 +4471,24 @@ fn print_improve_run(run: &ImproveRun, top: usize) {
     if run.mixed_roll_warnings > 0 {
         println!("mixed-roll warnings: {}", run.mixed_roll_warnings);
     }
-    for (index, entry) in candidates.iter().take(top).enumerate() {
-        println!(
-            "  {}: dps {:.0} ({:+.0})  cell {:?}  hash {:016x}",
-            index + 1,
-            entry.point.dps(),
-            entry.point.dps() - run.front.baseline.point.dps(),
-            run.front.config().cell(&entry.point),
-            entry.hash
-        );
-        if let Some(delta) = run.deltas.get(&entry.hash) {
-            print!("{}", delta.render_text());
+    let file = gd_search::archive::ImprovementFile::from_front_with_deltas(
+        &run.front,
+        &gd_model::damage::TargetProfile::default(),
+        "display".to_string(),
+        None,
+        None,
+        None,
+        &run.deltas,
+    );
+    println!("{}", file.render_front_table().map_err(anyhow::Error::msg)?);
+    if top > 0 {
+        for entry in candidates.iter().take(top) {
+            if let Some(delta) = run.deltas.get(&entry.hash) {
+                print!("{}", delta.render_text());
+            }
         }
     }
+    Ok(())
 }
 
 /// Remove imported seeds for slots whose base, prefix, or suffix changed.
@@ -4479,6 +4669,8 @@ fn search(
     preset: Option<&str>,
     archive_eps: &[String],
     balanced_weight: &[String],
+    frontier_axis: &[String],
+    change_cost: &[String],
     chains: usize,
     workers: Option<usize>,
     archive_max_entries: usize,
@@ -4790,7 +4982,39 @@ fn search(
     if max_apm.is_some_and(|v| !v.is_finite() || v <= 0.0) {
         bail!("--max-apm must be a finite positive number of presses per minute");
     }
-    let archive_enabled = archive.is_some() || preset_enum.is_some() || objective_preset.is_some();
+    let frontier_schema = if frontier_axis.is_empty() {
+        None
+    } else {
+        Some(frontier_schema_from_args(frontier_axis)?)
+    };
+    let frontier_cost_weights = if frontier_schema.is_some_and(|schema| {
+        schema
+            .axes()
+            .iter()
+            .any(|axis| axis.metric == gd_search::archive::FrontierMetric::ChangeCost)
+    }) {
+        Some(
+            gd_model::build_policy::ChangeCostWeights::from_pairs(change_cost)
+                .map_err(anyhow::Error::msg)?,
+        )
+    } else {
+        if !change_cost.is_empty() {
+            bail!("--change-cost requires a selected change_cost frontier axis");
+        }
+        None
+    };
+    let frontier_baseline =
+        if frontier_cost_weights.is_some() {
+            Some(initial_build.clone().ok_or_else(|| {
+                anyhow::anyhow!("--frontier-axis change_cost requires --init-build")
+            })?)
+        } else {
+            None
+        };
+    let archive_enabled = archive.is_some()
+        || preset_enum.is_some()
+        || objective_preset.is_some()
+        || frontier_schema.is_some();
     let execution_requested = execution_aggregation.is_some()
         || !execution_profiles.is_empty()
         || execution_primary_target.is_some()
@@ -4876,6 +5100,9 @@ fn search(
         execution_floor,
         search_mode,
         archive: archive_enabled.then_some(archive_config.clone()),
+        frontier_schema,
+        frontier_cost_weights,
+        frontier_baseline,
         diverse: None,
         initial_build,
         preserve_initial_build: false,
@@ -4906,6 +5133,7 @@ fn search(
         cache: Default::default(),
     };
     evaluator.build_index();
+    cfg.validate_frontier().map_err(anyhow::Error::msg)?;
     // M21g: fail-closed lock validation and the per-lock header lines (both
     // the diverse driver and the single-engine search share this path; the
     // M22 item pool restricts the match set to the owned base records). A
@@ -4984,7 +5212,7 @@ fn search(
             init_budget,
         );
     }
-    let mut engine = SearchEngine::new(evaluator, cfg);
+    let mut engine = SearchEngine::try_new(evaluator, cfg).map_err(anyhow::Error::msg)?;
     println!(
         "searching {}+{} main skill {:?} objective {} budget {}s beam {}",
         trees
@@ -5254,6 +5482,7 @@ fn search(
         gd_evaluator::build::print_result(&vocab, result);
         let out = gd_search::search::EvalOutcome {
             result: result.clone(),
+            static_dps: None,
             ensemble: ensemble.clone(),
             execution_aggregate: None,
             execution_floor_deficit: None,
@@ -5426,47 +5655,105 @@ fn search(
     // M18: the Pareto archive — the full epsilon-nondominated front over the
     // objective dimensions, the preset selection, and the JSON file.
     if let Some(config) = engine.cfg.archive.as_ref() {
-        let front =
-            gd_search::archive::Archive::from_entries(config.clone(), outcome.archive.clone());
+        let front = gd_search::archive::Archive::from_entries_with_schema(
+            config.clone(),
+            engine.cfg.frontier_schema,
+            outcome.archive.clone(),
+        )
+        .map_err(anyhow::Error::msg)?;
         let file = ArchiveFile::from_archive(&front, &target, today_string());
         println!(
             "\n== Pareto archive: {} nondominated builds ==",
             front.len()
         );
-        println!(
-            "dimensions: {}",
-            gd_search::archive::DIMENSIONS
-                .iter()
-                .map(|d| d.name())
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-        println!(
-            "epsilon: {}",
-            gd_search::archive::DIMENSIONS
-                .iter()
-                .map(|d| format!("{}={}", d.name(), config.epsilon(*d)))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
+        if let Some(schema) = front.schema {
+            println!(
+                "frontier: {}",
+                schema
+                    .axes()
+                    .iter()
+                    .map(|axis| format!(
+                        "{}{}",
+                        axis.metric.name(),
+                        if axis.maximize { "↑" } else { "↓" }
+                    ))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            println!(
+                "epsilon: {}",
+                schema
+                    .axes()
+                    .iter()
+                    .map(|axis| format!("{}={}", axis.metric.name(), axis.epsilon))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        } else {
+            println!(
+                "dimensions: {}",
+                gd_search::archive::DIMENSIONS
+                    .iter()
+                    .map(|d| d.name())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            println!(
+                "epsilon: {}",
+                gd_search::archive::DIMENSIONS
+                    .iter()
+                    .map(|d| format!("{}={}", d.name(), config.epsilon(*d)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+        }
         let chosen_preset = preset_enum.or(objective_preset).unwrap_or(Preset::Dps);
         match select_preset(&front, chosen_preset, &balanced_weights) {
             Some(idx) => {
                 let e = &front.entries()[idx];
-                println!(
-                    "selection ({}) = entry #{}  dps {:.0}  clear {:.3}  survival {:.1}s  burst {:.2}  energy {:.2}  buttons {:.0}  apm {:.0}  farm {:.2}  hash {:016x}",
-                    chosen_preset.name(),
-                    idx + 1,
-                    e.point.dps(),
-                    e.point.value(gd_search::archive::Dimension::Clear),
-                    e.point.value(gd_search::archive::Dimension::Survival),
-                    e.point.value(gd_search::archive::Dimension::Burst),
-                    e.point.value(gd_search::archive::Dimension::Energy),
-                    e.point.value(gd_search::archive::Dimension::Buttons),
-                    e.point.value(gd_search::archive::Dimension::Apm),
-                    e.point.value(gd_search::archive::Dimension::Farm),
-                    e.hash,
-                );
+                if let Some(schema) = front.schema {
+                    let values = e
+                        .point
+                        .frontier
+                        .map(|projection| {
+                            schema
+                                .axes()
+                                .iter()
+                                .enumerate()
+                                .map(|(axis, selected)| {
+                                    format!(
+                                        "{} {:.3}",
+                                        selected.metric.name(),
+                                        projection.values[axis]
+                                    )
+                                })
+                                .collect::<Vec<_>>()
+                                .join("  ")
+                        })
+                        .unwrap_or_else(|| "projection unavailable".to_string());
+                    println!(
+                        "selection ({}) = entry #{}  {}  hash {:016x}",
+                        chosen_preset.name(),
+                        idx + 1,
+                        values,
+                        e.hash
+                    );
+                } else {
+                    println!(
+                        "selection ({}) = entry #{}  dps {:.0}  clear {:.3}  survival {:.1}s  burst {:.2}  energy {:.2}  buttons {:.0}  apm {:.0}  farm {:.2}  hash {:016x}",
+                        chosen_preset.name(),
+                        idx + 1,
+                        e.point.dps(),
+                        e.point.value(gd_search::archive::Dimension::Clear),
+                        e.point.value(gd_search::archive::Dimension::Survival),
+                        e.point.value(gd_search::archive::Dimension::Burst),
+                        e.point.value(gd_search::archive::Dimension::Energy),
+                        e.point.value(gd_search::archive::Dimension::Buttons),
+                        e.point.value(gd_search::archive::Dimension::Apm),
+                        e.point.value(gd_search::archive::Dimension::Farm),
+                        e.hash,
+                    );
+                }
             }
             None => {
                 println!(
@@ -5771,20 +6058,45 @@ fn search_diverse(
     match select_preset(&outcome.compacted, chosen_preset, balanced_weights) {
         Some(idx) => {
             let e = &outcome.compacted.entries()[idx];
-            println!(
-                "selection ({}) = entry #{}  dps {:.0}  clear {:.3}  survival {:.1}s  burst {:.2}  energy {:.2}  buttons {:.0}  apm {:.0}  farm {:.2}  hash {:016x}",
-                chosen_preset.name(),
-                idx + 1,
-                e.point.dps(),
-                e.point.value(Dimension::Clear),
-                e.point.value(Dimension::Survival),
-                e.point.value(Dimension::Burst),
-                e.point.value(Dimension::Energy),
-                e.point.value(Dimension::Buttons),
-                e.point.value(Dimension::Apm),
-                e.point.value(Dimension::Farm),
-                e.hash,
-            );
+            if let Some(schema) = outcome.compacted.schema {
+                let values = e
+                    .point
+                    .frontier
+                    .map(|projection| {
+                        schema
+                            .axes()
+                            .iter()
+                            .enumerate()
+                            .map(|(axis, selected)| {
+                                format!("{} {:.3}", selected.metric.name(), projection.values[axis])
+                            })
+                            .collect::<Vec<_>>()
+                            .join("  ")
+                    })
+                    .unwrap_or_else(|| "projection unavailable".to_string());
+                println!(
+                    "selection ({}) = entry #{}  {}  hash {:016x}",
+                    chosen_preset.name(),
+                    idx + 1,
+                    values,
+                    e.hash
+                );
+            } else {
+                println!(
+                    "selection ({}) = entry #{}  dps {:.0}  clear {:.3}  survival {:.1}s  burst {:.2}  energy {:.2}  buttons {:.0}  apm {:.0}  farm {:.2}  hash {:016x}",
+                    chosen_preset.name(),
+                    idx + 1,
+                    e.point.dps(),
+                    e.point.value(Dimension::Clear),
+                    e.point.value(Dimension::Survival),
+                    e.point.value(Dimension::Burst),
+                    e.point.value(Dimension::Energy),
+                    e.point.value(Dimension::Buttons),
+                    e.point.value(Dimension::Apm),
+                    e.point.value(Dimension::Farm),
+                    e.hash,
+                );
+            }
             if let Some(path) = save {
                 let spec = search_spec_json(
                     &e.build,
@@ -8220,7 +8532,7 @@ fn explain(
     };
     cfg.constraints.difficulty = gd_evaluator::quality::Difficulty::Ascendant;
     ev.build_index();
-    let engine = SearchEngine::new(ev, cfg);
+    let engine = SearchEngine::try_new(ev, cfg).map_err(anyhow::Error::msg)?;
     let report = gd_search::ablation::build_report(&gd_search::ablation::AblationContext {
         engine: &engine,
         build: &build,
@@ -11503,6 +11815,111 @@ mod tests {
     }
 
     #[test]
+    fn improve_product_default_selects_practical_frontier() {
+        assert_eq!(effective_improve_execution_profile(None), Some("practical"));
+        let profile = effective_improve_execution_profile(None);
+        let run = run_improve_with_profile(
+            tiny_rolled_spec(),
+            tiny_loaded_model(false),
+            ImproveOptions {
+                seconds: 1,
+                top: 1,
+                only: None,
+                save: None,
+                archive_path: None,
+                execution_profile: profile,
+                frontier_axis: &[],
+                change_cost: &[],
+            },
+        )
+        .unwrap();
+        let projection = run
+            .front
+            .baseline
+            .point
+            .frontier
+            .expect("default projection");
+        assert_eq!(
+            projection.schema.axes()[0].metric,
+            gd_search::archive::FrontierMetric::PracticalDps
+        );
+        assert!(projection.values[0].is_finite());
+    }
+
+    #[test]
+    fn improve_frontier_run_applies_spec_and_cli_change_cost_overrides() {
+        let dir = std::env::temp_dir().join(format!(
+            "gdmm-frontier-cost-overrides-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("front.json");
+        let mut raw = tiny_rolled_spec();
+        raw["change_cost"] = serde_json::json!({
+            "gear": 2.0,
+            "attribute": 3.0,
+            "new_button": 4.0
+        });
+        let axes = ["dps:1".to_string(), "change_cost:1".to_string()];
+        let overrides = ["gear_replacement=7".to_string(), "new-button=8".to_string()];
+        run_improve_with_profile(
+            raw,
+            tiny_loaded_model(false),
+            ImproveOptions {
+                seconds: 1,
+                top: 1,
+                only: None,
+                save: None,
+                archive_path: Some(&archive),
+                execution_profile: Some("practical"),
+                frontier_axis: &axes,
+                change_cost: &overrides,
+            },
+        )
+        .unwrap();
+        let file: gd_search::archive::ImprovementFile =
+            serde_json::from_str(&std::fs::read_to_string(&archive).unwrap()).unwrap();
+        let weights = file
+            .change_cost_weights
+            .as_ref()
+            .expect("persisted effective weights");
+        assert_eq!(weights.gear_replacement, 7.0);
+        assert_eq!(weights.attribute, 3.0);
+        assert_eq!(weights.new_button, 8.0);
+        assert_eq!(
+            file.frontier_schema,
+            file.baseline.frontier.map(|p| p.schema)
+        );
+        let baseline_projection = file.baseline.frontier.expect("baseline projection");
+        assert!(
+            baseline_projection
+                .values
+                .iter()
+                .all(|value| value.is_finite())
+        );
+        assert!(file.improvements.iter().all(|entry| {
+            entry
+                .frontier
+                .is_some_and(|projection| projection.schema == file.frontier_schema.unwrap())
+        }));
+        if let Some(candidate) = file.improvements.first() {
+            let delta = candidate
+                .delta
+                .as_ref()
+                .expect("persisted actionable delta");
+            assert!(!delta.confidence.relative.is_empty());
+            assert!(!delta.explain.command.is_empty());
+            assert!(delta.metrics.dps.delta.is_some());
+        }
+        let round_trip: gd_search::archive::ImprovementFile =
+            serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
+        assert_eq!(round_trip.frontier_schema, file.frontier_schema);
+        assert_eq!(round_trip.baseline.frontier, file.baseline.frontier);
+        assert_eq!(round_trip.change_cost_weights, file.change_cost_weights);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn improve_without_only_is_deterministic_and_keeps_the_c1_alns_path() {
         let first = run_improve(
             tiny_spec(),
@@ -12088,6 +12505,8 @@ mod tests {
                 save: Some(&save),
                 archive_path: None,
                 execution_profile: Some("relaxed"),
+                frontier_axis: &[],
+                change_cost: &[],
             },
         )
         .unwrap();
@@ -12128,6 +12547,8 @@ mod tests {
                 save: Some(&save),
                 archive_path: None,
                 execution_profile: Some("practical"),
+                frontier_axis: &[],
+                change_cost: &[],
             },
         )
         .unwrap();
@@ -13435,6 +13856,95 @@ mod tests {
         );
     }
 
+    #[test]
+    fn ordinary_search_frontier_axes_change_the_retained_selection() {
+        use gd_search::archive::{
+            ArchiveConfig, ArchiveEntry, ArchivePoint, FrontierMetric, ImprovementFront,
+        };
+
+        let cli = Cli::try_parse_from([
+            "gdmm",
+            "search",
+            "demo",
+            "arcanist",
+            "--frontier-axis",
+            "dps:1",
+            "--frontier-axis",
+            "life:1",
+        ])
+        .unwrap();
+        let Command::Search { frontier_axis, .. } = cli.cmd else {
+            panic!("expected search command");
+        };
+        let schema = frontier_schema_from_args(&frontier_axis).unwrap();
+        assert_eq!(
+            schema
+                .axes()
+                .iter()
+                .map(|axis| axis.metric)
+                .collect::<Vec<_>>(),
+            vec![FrontierMetric::Dps, FrontierMetric::Life]
+        );
+        let baseline_raw = ArchivePoint::new([100.0, 0.0, 10.0, 0.0, 0.0, 1.0, 10.0, 0.0]);
+        let candidate_raw = ArchivePoint::new([90.0, 0.0, 10.0, 0.0, 0.0, 1.0, 10.0, 0.0]);
+        let selected_baseline = baseline_raw.with_projection(
+            schema
+                .project(
+                    &baseline_raw,
+                    gd_search::archive::FrontierMetrics {
+                        life: Some(10.0),
+                        ..Default::default()
+                    },
+                )
+                .unwrap(),
+        );
+        let selected_candidate = candidate_raw.with_projection(
+            schema
+                .project(
+                    &candidate_raw,
+                    gd_search::archive::FrontierMetrics {
+                        life: Some(20.0),
+                        ..Default::default()
+                    },
+                )
+                .unwrap(),
+        );
+        let mut legacy = ImprovementFront::new(
+            ArchiveConfig::default(),
+            ArchiveEntry {
+                hash: 1,
+                build: gd_model::build_spec::Build::default(),
+                point: baseline_raw,
+            },
+        );
+        assert!(
+            legacy
+                .insert(ArchiveEntry {
+                    hash: 2,
+                    build: gd_model::build_spec::Build::default(),
+                    point: candidate_raw,
+                })
+                .is_err()
+        );
+        let mut selected = ImprovementFront::new(
+            ArchiveConfig::default(),
+            ArchiveEntry {
+                hash: 1,
+                build: gd_model::build_spec::Build::default(),
+                point: selected_baseline,
+            },
+        );
+        selected
+            .insert(ArchiveEntry {
+                hash: 2,
+                build: gd_model::build_spec::Build::default(),
+                point: selected_candidate,
+            })
+            .unwrap();
+        assert_eq!(legacy.entries().len(), 1);
+        assert_eq!(selected.entries().len(), 2);
+    }
+
     /// M18: the `gdmm archive` render path — a file written by the model's
     /// serializer round-trips through the CLI's dimension-subset rendering
     /// (table and CSV).
@@ -13472,8 +13982,9 @@ mod tests {
         let parsed: ArchiveFile = serde_json::from_value(raw)
             .map_err(|e| anyhow::anyhow!("not a gdmm archive: {e}"))
             .expect("parse");
-        let dims = parsed.dimensions(Some("dps,survival,clear")).expect("dims");
-        let table = parsed.render_table(&dims);
+        let table = parsed
+            .render_query_table(Some("dps,survival,clear"))
+            .expect("dims");
         let header = table.lines().next().expect("header");
         for column in ["build", "hash", "dps", "survival", "clear"] {
             assert!(
@@ -13483,11 +13994,98 @@ mod tests {
         }
         assert!(table.contains("100.000") && table.contains("60.000") && table.contains("0.100"));
         assert_eq!(table.lines().count(), 4, "header + three builds");
-        let csv = parsed.render_csv(&dims);
+        let csv = parsed
+            .render_query_csv(Some("dps,survival,clear"))
+            .expect("dims");
         assert!(csv.starts_with("build,hash,dps,survival,clear"));
         assert!(csv.lines().count() == 4, "header + three builds");
         // The default full-order render also parses.
         assert_eq!(parsed.dimensions(None).expect("dims").len(), 8);
         std::fs::remove_file(&dir).ok();
+    }
+
+    #[test]
+    fn archive_command_route_renders_improvement_file_table_and_csv() {
+        use gd_search::archive::{
+            ArchiveConfig, ArchiveEntry, ArchivePoint, FrontierAxis, FrontierMetric,
+            FrontierMetrics, FrontierSchema, ImprovementFile, ImprovementFront,
+        };
+
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::Dps, true, 1.0).unwrap(),
+            FrontierAxis::new(FrontierMetric::Survival, true, 1.0).unwrap(),
+        ])
+        .unwrap();
+        let baseline_raw = ArchivePoint::new([100.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let candidate_raw = ArchivePoint::new([120.0, 0.0, 15.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let baseline = baseline_raw.with_projection(
+            schema
+                .project(&baseline_raw, FrontierMetrics::default())
+                .unwrap(),
+        );
+        let candidate = candidate_raw.with_projection(
+            schema
+                .project(&candidate_raw, FrontierMetrics::default())
+                .unwrap(),
+        );
+        let mut front = ImprovementFront::new(
+            ArchiveConfig::default(),
+            ArchiveEntry {
+                hash: 1,
+                build: Default::default(),
+                point: baseline,
+            },
+        );
+        front
+            .insert(ArchiveEntry {
+                hash: 2,
+                build: Default::default(),
+                point: candidate,
+            })
+            .unwrap();
+        let file = ImprovementFile::from_front(
+            &front,
+            &gd_model::damage::TargetProfile::default(),
+            "test".to_string(),
+            None,
+            None,
+            None,
+        );
+        let path = std::env::temp_dir().join(format!(
+            "gdmm-improvement-route-{}.json",
+            std::process::id()
+        ));
+        std::fs::write(&path, serde_json::to_string_pretty(&file).unwrap()).unwrap();
+        let table = render_archive_command(&path, Some("survival,dps"), "table").unwrap();
+        assert_eq!(
+            table
+                .lines()
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .collect::<Vec<_>>(),
+            [
+                "build",
+                "hash",
+                "survival",
+                "survival_delta",
+                "survival_percent",
+                "dps",
+                "dps_delta",
+                "dps_percent",
+                "weighted_change_cost",
+                "change_vector",
+                "confidence",
+                "explain"
+            ]
+        );
+        assert!(table.contains("15.000") && table.contains("120.000"));
+        let csv = render_archive_command(&path, Some("dps,survival"), "csv").unwrap();
+        assert_eq!(
+            csv.lines().next().unwrap(),
+            "build,hash,dps,dps_delta,dps_percent,survival,survival_delta,survival_percent,weighted_change_cost,change_vector,confidence,explain"
+        );
+        assert_eq!(csv.lines().count(), 3);
+        std::fs::remove_file(path).unwrap();
     }
 }

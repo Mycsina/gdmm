@@ -39,6 +39,9 @@ facts, task requirements, test commands, and historical evidence separate.
   evaluator claims. Current system facts now live in
   [Current search architecture](current-search-architecture.md).
 
+Wave 5 adds optional typed frontier projections over the fixed archive point.
+Improve uses practical DPS by default and keeps old archive JSON readable.
+
 The current checkout contains the completed P0-D, P0-D2, P0-E, B1, B2, and B3
 work, plus the Wave 3 C1, C2, and C3 search improvements and Wave 4 execution
 profiles. See the matching

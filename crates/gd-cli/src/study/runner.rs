@@ -627,6 +627,9 @@ fn build_search_config(
         execution_floor: None,
         search_mode,
         archive: Some(archive_config.clone()),
+        frontier_schema: None,
+        frontier_cost_weights: None,
+        frontier_baseline: None,
         diverse: None,
         initial_build: None,
         preserve_initial_build: false,
@@ -1268,14 +1271,21 @@ fn execute_step(
     cfg.initial_build = initial_build;
     cfg.init_budget_seconds = init_budget_seconds;
     let evaluator = build_evaluator(model)?;
-    let mut engine = SearchEngine::new(evaluator, cfg);
+    let mut engine = SearchEngine::try_new(evaluator, cfg).map_err(|error| error.to_string())?;
     engine.oracle_telemetry = report_oracle;
     let outcome = engine.run(&model.items);
     let front = engine
         .cfg
         .archive
         .as_ref()
-        .map(|config| Archive::from_entries(config.clone(), outcome.archive.clone()));
+        .map(|config| {
+            Archive::from_entries_with_schema(
+                config.clone(),
+                engine.cfg.frontier_schema,
+                outcome.archive.clone(),
+            )
+        })
+        .transpose()?;
     let best = front
         .as_ref()
         .and_then(|front| {
