@@ -66,7 +66,11 @@ cargo fmt --all -- --check
 git diff --check
 ```
 
-Final verification on 2026-08-20:
+Superseded pre-merge verification on 2026-08-20:
+
+The following run predates the final owner gate on merged commit
+`aad40102b734318c5165f5369e1a379987b33b36`. It remains as debug history and
+does not describe the final gate result.
 
 ```text
 cargo test -p gd-model --lib --no-fail-fast  # 273 passed, 1 failed, 1 ignored (before the final focused test)
@@ -80,9 +84,8 @@ cargo clippy -p gd-model -p gd-search -p gd-cli --all-targets --all-features # p
 
 The six `gd-cli` failures and the one `gd-model` failure are live-data audit
 tests. They stop at the same 30,062 unclassified model-visited record-field
-pairs. Synthetic and in-repository Wave 5 tests pass. The full `gd-search`
-run passed after the selected-frontier output and repair updates. Compaction
-now handles only
+pairs. Synthetic and in-repository Wave 5 tests pass. This pre-merge run is
+superseded by the final owner gate below. Compaction now handles only
 expected duplicate, cell-representative, and dominated replay results. It
 returns all schema, non-finite, and other insertion errors.
 
@@ -125,7 +128,11 @@ No production defect was exposed by these tests. The six `gd-cli` failures and
 the one `gd-model` failure in the full runs are the known live-data audit
 blocker described below.
 
-Focused real-path acceptance pass (2026-08-20):
+Superseded focused real-path acceptance pass (2026-08-20):
+
+This focused pass predates the final owner gate on merged commit
+`aad40102b734318c5165f5369e1a379987b33b36`. It remains as test-path history
+and does not describe the final full-gate result.
 
 ```text
 cargo test -p gd-search --lib ordinary_run_selected_frontier_changes_the_retained_result -- --nocapture  # 1 passed
@@ -146,9 +153,26 @@ cargo fmt --all && git diff --check  # passed
 These tests execute `SearchEngine::run`, evaluator grant resolution across
 base item/component/affix/set sources, `run_diverse_search` with a real
 checkpoint file, the normal archive rendering seam, and a literal historical
-ImprovementFile JSON fixture. The full `gd-search` process was interrupted
-after its test body completed but before Cargo printed its final summary; no
-new full-suite result is claimed here.
+ImprovementFile JSON fixture. The final owner gate below supersedes this
+focused record.
+
+## Final owner gate (2026-08-20, merged commit `aad40102`)
+
+The final owner gates passed on merged commit
+`aad40102b734318c5165f5369e1a379987b33b36`:
+
+- Fast: 821 passed, 63 skipped.
+- Full: 880 passed, 4 skipped.
+- Affected: 304 passed, 519 skipped.
+- `cargo fmt` and `git diff --check` were clean.
+- Workspace Clippy reported only the known baseline warnings. The eight new
+  needless-borrow test warnings were removed.
+- Independent code and test reviews both returned MERGE.
+
+Release benchmarks recorded weighted selection at 42,000 ns median. Exact
+hypervolume measured 0.081 ms in 2D, 0.609 ms in 3D, and 9.337 ms in 4D.
+The strict audit debt remains 30,062 unclassified record-field pairs across
+335 fields. It did not prevent the final nextest full gate.
 
 ## Known debt
 

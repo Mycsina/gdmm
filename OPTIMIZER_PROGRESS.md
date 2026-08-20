@@ -271,3 +271,15 @@ frontier requests. Ordinary archive output preserves an empty selected schema
 and renders its selected metric values. Diverse repair uses typed ALNS signals
 for life, DA, armor, and change cost. The installed-data audit remains an
 external blocker with 30,062 unclassified record-field pairs.
+
+The final owner gates passed on merged commit
+`aad40102b734318c5165f5369e1a379987b33b36`: fast 821 passed and 63 skipped;
+full 880 passed and 4 skipped; affected 304 passed and 519 skipped. `cargo
+fmt` and `git diff --check` were clean. Workspace Clippy reported only the
+known baseline warnings, and the eight new needless-borrow test warnings were
+removed. Independent code and test reviews both returned MERGE.
+
+Release benchmarks recorded weighted selection at 42,000 ns median. Exact
+hypervolume measured 0.081 ms in 2D, 0.609 ms in 3D, and 9.337 ms in 4D.
+The strict audit debt remains 30,062 unclassified record-field pairs across
+335 fields. It did not prevent the final nextest full gate.
