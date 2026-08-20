@@ -355,6 +355,9 @@ Search can score a selected list of execution profiles with
 This changes the search objective only; the `ArchivePoint` shape stays the
 same.
 
+`gdmm improve` uses the practical execution profile by default. Its product
+front uses typed practical DPS, survival, and baseline change-cost axes.
+
 ## Output and limitations
 
 `census` and `index` print human-readable summaries only; there is no machine

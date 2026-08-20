@@ -10,6 +10,8 @@ use std::time::Duration;
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
+use crate::archive::FrontierMetric;
+
 /// The top-level search architecture. `Coordinate` is the pre-M13 phase
 /// pipeline (restarts of skills -> devotions -> attributes -> gear -> set
 /// repair -> affixes -> spend); `Alns` is the M13 destroy/repair loop with
@@ -422,6 +424,9 @@ pub struct DirectionBias {
     /// Per-archive-dimension deficiency direction (all entries >= 0,
     /// normalized so they sum to 1 when non-neutral).
     pub direction: [f32; 8],
+    /// A typed selected-frontier metric when it has no honest legacy
+    /// dimension (for example life, DA, armor, or change cost).
+    pub frontier_metric: Option<FrontierMetric>,
     /// The roulette-shift magnitude: the selection weight of an operator
     /// whose signature fully overlaps the direction is multiplied by
     /// `1 + strength` (0 = neutral).
@@ -432,6 +437,7 @@ impl DirectionBias {
     pub fn neutral() -> Self {
         Self {
             direction: [0.0; 8],
+            frontier_metric: None,
             strength: 0.0,
         }
     }
@@ -449,6 +455,38 @@ impl DirectionBias {
             .zip(signature.iter())
             .map(|(d, s)| d * s)
             .sum()
+    }
+
+    fn frontier_signature(metric: FrontierMetric) -> [f32; 8] {
+        match metric {
+            FrontierMetric::Life | FrontierMetric::Survival => {
+                [0.2, 0.0, 0.8, 0.0, 0.0, 0.0, 0.0, 0.0]
+            }
+            FrontierMetric::Da | FrontierMetric::Armor => [0.0, 0.0, 0.7, 0.0, 0.0, 0.0, 0.3, 0.0],
+            FrontierMetric::ChangeCost => [0.0, 0.0, 0.2, 0.0, 0.0, 0.0, 0.0, 0.8],
+            FrontierMetric::Clear => [0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            FrontierMetric::Buttons | FrontierMetric::Apm => {
+                [0.0, 0.0, 0.0, 0.0, 0.0, 0.5, 0.5, 0.0]
+            }
+            FrontierMetric::Farm => [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0],
+            FrontierMetric::Energy => [0.0, 0.0, 0.4, 0.0, 0.6, 0.0, 0.0, 0.0],
+            FrontierMetric::Dps
+            | FrontierMetric::PracticalDps
+            | FrontierMetric::StaticDps
+            | FrontierMetric::Burst => [0.7, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+        }
+    }
+
+    pub fn frontier_overlap(&self, signature: &[f32; 8]) -> f32 {
+        self.frontier_metric
+            .map(|metric| {
+                Self::frontier_signature(metric)
+                    .iter()
+                    .zip(signature.iter())
+                    .map(|(d, s)| d * s)
+                    .sum()
+            })
+            .unwrap_or_else(|| self.overlap(signature))
     }
 
     /// Build a normalized direction from a raw per-dimension deficiency
@@ -634,7 +672,20 @@ impl AlnsController {
         };
         self.bias = DirectionBias {
             direction,
+            frontier_metric: None,
             strength,
+        };
+        self.stats.bias_events += 1;
+    }
+
+    /// Set a typed frontier signal when no legacy archive dimension can
+    /// represent the selected metric. The signal still changes ALNS
+    /// operator selection through the metric's documented operator profile.
+    pub fn set_frontier_bias(&mut self, metric: FrontierMetric, strength: f32) {
+        self.bias = DirectionBias {
+            direction: [0.0; 8],
+            frontier_metric: Some(metric),
+            strength: strength.max(0.0),
         };
         self.stats.bias_events += 1;
     }
@@ -651,7 +702,7 @@ impl AlnsController {
         if self.bias.is_neutral() {
             return 1.0;
         }
-        1.0 + self.bias.strength * self.bias.overlap(&operator_signature(name))
+        1.0 + self.bias.strength * self.bias.frontier_overlap(&operator_signature(name))
     }
 
     /// Weighted roulette over `weights` with the direction bias applied.
@@ -1038,5 +1089,30 @@ mod tests {
             assert!((total - 1.0).abs() < 1e-6, "{name} signature normalizes");
         }
         assert_eq!(operator_signature("bogus"), [0.0; 8]);
+    }
+
+    #[test]
+    fn typed_frontier_signals_bias_nonlegacy_metrics() {
+        let destroys = ["random_slots", "resist_deficit", "set_package"];
+        let repairs = ["attributes", "gear_beam", "farmability_repair"];
+        for metric in [
+            FrontierMetric::Life,
+            FrontierMetric::Da,
+            FrontierMetric::Armor,
+            FrontierMetric::ChangeCost,
+        ] {
+            let mut controller = AlnsController::new(1, 100.0, &destroys, &repairs, false);
+            controller.set_frontier_bias(metric, 4.0);
+            assert_eq!(controller.bias().direction, [0.0; 8]);
+            assert_eq!(controller.bias().frontier_metric, Some(metric));
+            assert!(
+                controller
+                    .selection_multiplier("attributes")
+                    .max(controller.selection_multiplier("gear_beam"))
+                    .max(controller.selection_multiplier("farmability_repair"))
+                    > 1.0,
+                "typed signal must affect {metric:?}"
+            );
+        }
     }
 }

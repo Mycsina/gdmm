@@ -2,9 +2,10 @@
 
 | Issue | Location | Estimated gain | Risk | Test command | Baseline | Result | Status |
 |---|---|---:|---|---|---:|---:|---|
+| Typed frontier projection overhead | `crates/gd-search/src/archive.rs` | Preserve fixed eight-value point | Low | `cargo test --release -p gd-search diverse::tests::exact_hypervolume_dimension_baseline -- --ignored --nocapture` | 2D 0.064 ms, 3D 0.606 ms, 4D 8.959 ms | 2D 0.081 ms, 3D 0.609 ms, 4D 9.337 ms | ✅ No HV code change; host variance |
 | Checkpoint JSON and I/O under archive mutex | `crates/gd-search/src/diverse.rs` (`SharedArchive::maybe_checkpoint`) | Remove serialization and durable-I/O contention | Medium | `cargo test --release -p gd-search diverse::tests::checkpoint_lock_hold_baseline -- --ignored --nocapture` | 1,024 entries / 954,829 bytes: 43.041-44.667 ms lock wait | 40.739-40.817 ms snapshot-only lock wait (5.2-8.8% lower); writer is lock-free | ✅ Applied |
 | Unbounded exact-HV dimensions | `crates/gd-search/src/diverse.rs` (`hv_recursive`) | Prevent impractical recursive growth | Low | `cargo test --release -p gd-search diverse::tests::exact_hypervolume_dimension_baseline -- --ignored --nocapture` | 64 points: 3D 0.77 ms; 4D 11.34 ms; 5D 165.22 ms; 6D 2.75 s | Exact-HV requests capped at 4 dimensions; default remains 3 | ✅ Applied |
-| Repeated archive bounds scans | `crates/gd-search/src/archive.rs` (`Archive::weighted_best`) | O(n²·d) to O(n·d) | Low | `cargo test --release -p gd-search archive::tests::weighted_best_large_archive_benchmark -- --ignored --nocapture` | 125.08 ms/selection | 47.71 µs/selection (2,621.8×; 99.9619% less) | ✅ Applied |
+| Repeated archive bounds scans | `crates/gd-search/src/archive.rs` (`Archive::weighted_best`) | O(n²·d) to O(n·d) | Low | `cargo test --release -p gd-search archive::tests::weighted_best_large_archive_benchmark -- --ignored --nocapture` | 125.08 ms/selection | 42.000 µs/selection (host variance) | ✅ Applied |
 
 The exact-hypervolume baseline uses 64 deterministic points with distinct
 coordinates. Two warm runs on 2026-08-11 measured 0.67-0.77 ms at 3D,

@@ -490,6 +490,223 @@ pub struct ChangeCounts {
     pub added_buttons: u32,
 }
 
+/// The user-configurable preference weights for baseline-relative changes.
+/// `mastery` is `None` by default because mastery changes are forbidden in the
+/// default preference. A finite value enables them and charges once.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangeCostWeights {
+    #[serde(default = "default_gear_weight")]
+    pub gear_replacement: f32,
+    #[serde(default = "default_component_weight")]
+    pub component: f32,
+    #[serde(default = "default_augment_weight")]
+    pub augment: f32,
+    #[serde(default = "default_skill_weight")]
+    pub skill_point: f32,
+    #[serde(default = "default_devotion_weight")]
+    pub devotion_star: f32,
+    #[serde(default = "default_button_weight")]
+    pub new_button: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mastery: Option<f32>,
+    #[serde(default)]
+    pub attribute: f32,
+    #[serde(default)]
+    pub constellation: f32,
+}
+
+const fn default_gear_weight() -> f32 {
+    10.0
+}
+const fn default_component_weight() -> f32 {
+    1.0
+}
+const fn default_augment_weight() -> f32 {
+    0.5
+}
+const fn default_skill_weight() -> f32 {
+    0.1
+}
+const fn default_devotion_weight() -> f32 {
+    0.2
+}
+const fn default_button_weight() -> f32 {
+    5.0
+}
+
+impl Default for ChangeCostWeights {
+    fn default() -> Self {
+        Self {
+            gear_replacement: default_gear_weight(),
+            component: default_component_weight(),
+            augment: default_augment_weight(),
+            skill_point: default_skill_weight(),
+            devotion_star: default_devotion_weight(),
+            new_button: default_button_weight(),
+            mastery: None,
+            attribute: 0.0,
+            constellation: 0.0,
+        }
+    }
+}
+
+impl ChangeCostWeights {
+    /// Parse repeated `name=value` entries. Unknown and duplicate names fail.
+    pub fn from_pairs<I, S>(pairs: I) -> Result<Self, String>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut out = Self::default();
+        let mut seen = BTreeSet::new();
+        for raw in pairs {
+            let raw = raw.as_ref();
+            let (name, value) = raw
+                .split_once('=')
+                .ok_or_else(|| format!("change cost must be name=value, got {raw:?}"))?;
+            let name = name.trim();
+            let canonical = canonical_change_cost_name(name)
+                .ok_or_else(|| format!("unknown change-cost weight {name:?}"))?;
+            if !seen.insert(canonical) {
+                return Err(format!("duplicate change-cost weight {name:?}"));
+            }
+            let value: f32 = value
+                .trim()
+                .parse()
+                .map_err(|_| format!("change-cost weight for {name:?} must be a number"))?;
+            if !value.is_finite() || value < 0.0 {
+                return Err(format!(
+                    "change-cost weight for {name:?} must be finite and non-negative"
+                ));
+            }
+            match canonical {
+                "gear" | "gear_replacement" | "gear-replacement" => out.gear_replacement = value,
+                "component" | "components" => out.component = value,
+                "augment" | "augments" => out.augment = value,
+                "skill" | "skill_point" | "skill-point" => out.skill_point = value,
+                "devotion" | "devotion_star" | "devotion-star" => out.devotion_star = value,
+                "button" | "new_button" | "new-button" => out.new_button = value,
+                "mastery" => out.mastery = Some(value),
+                "attribute" | "attributes" => out.attribute = value,
+                "constellation" | "constellations" => out.constellation = value,
+                _ => unreachable!("canonical change-cost name was validated"),
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let values = [
+            self.gear_replacement,
+            self.component,
+            self.augment,
+            self.skill_point,
+            self.devotion_star,
+            self.new_button,
+            self.attribute,
+            self.constellation,
+        ];
+        if values.iter().any(|v| !v.is_finite() || *v < 0.0)
+            || self.mastery.is_some_and(|v| !v.is_finite() || v < 0.0)
+        {
+            return Err("change-cost weights must be finite and non-negative".to_string());
+        }
+        Ok(())
+    }
+}
+
+fn canonical_change_cost_name(name: &str) -> Option<&'static str> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "gear" | "gear_replacement" | "gear-replacement" => Some("gear"),
+        "component" | "components" => Some("component"),
+        "augment" | "augments" => Some("augment"),
+        "skill" | "skill_point" | "skill-point" => Some("skill"),
+        "devotion" | "devotion_star" | "devotion-star" => Some("devotion"),
+        "button" | "new_button" | "new-button" => Some("button"),
+        "mastery" => Some("mastery"),
+        "attribute" | "attributes" => Some("attribute"),
+        "constellation" | "constellations" => Some("constellation"),
+        _ => None,
+    }
+}
+
+/// The weighted baseline distance. The vector remains available for display;
+/// `total` is a preference score and never participates in B3 validation.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WeightedChangeCost {
+    pub gear_replacement: f32,
+    pub component: f32,
+    pub augment: f32,
+    pub skill_point: f32,
+    pub devotion_star: f32,
+    pub new_button: f32,
+    pub attribute: f32,
+    pub constellation: f32,
+    pub mastery: f32,
+    pub total: f32,
+}
+
+impl WeightedChangeCost {
+    pub fn between(
+        baseline: &Build,
+        candidate: &Build,
+        counts: ChangeCounts,
+        weights: &ChangeCostWeights,
+    ) -> Result<Self, String> {
+        weights.validate()?;
+        Self::between_with_resolved_buttons(
+            baseline,
+            candidate,
+            counts,
+            counts.added_buttons,
+            weights,
+        )
+    }
+
+    pub fn between_with_resolved_buttons(
+        baseline: &Build,
+        candidate: &Build,
+        counts: ChangeCounts,
+        resolved_added_buttons: u32,
+        weights: &ChangeCostWeights,
+    ) -> Result<Self, String> {
+        let mastery = f32::from(
+            (baseline.classes != candidate.classes || baseline.mastery != candidate.mastery) as u8,
+        );
+        if mastery > 0.0 && weights.mastery.is_none() {
+            return Err(
+                "mastery change is forbidden by the default change-cost policy".to_string(),
+            );
+        }
+        let mastery_cost = mastery * weights.mastery.unwrap_or(0.0);
+        let terms = Self {
+            gear_replacement: gear_replacements_between(baseline, candidate) as f32
+                * weights.gear_replacement,
+            component: counts.component_changes as f32 * weights.component,
+            augment: counts.augment_changes as f32 * weights.augment,
+            skill_point: counts.skill_points_moved as f32 * weights.skill_point,
+            devotion_star: counts.devotion_stars_different as f32 * weights.devotion_star,
+            new_button: resolved_added_buttons as f32 * weights.new_button,
+            attribute: counts.attribute_points_moved as f32 * weights.attribute,
+            constellation: counts.constellations_different as f32 * weights.constellation,
+            mastery: mastery_cost,
+            total: 0.0,
+        };
+        Ok(Self {
+            total: terms.gear_replacement
+                + terms.component
+                + terms.augment
+                + terms.skill_point
+                + terms.devotion_star
+                + terms.new_button
+                + terms.attribute
+                + terms.constellation
+                + terms.mastery,
+            ..terms
+        })
+    }
+}
+
 impl ChangeCounts {
     /// Measure the existing B3 baseline distance between two builds.
     ///
@@ -543,6 +760,20 @@ impl ChangeCounts {
                 .saturating_sub(button_count(baseline, trees)),
         }
     }
+}
+
+/// E2 preference cost: one replacement for any identity change in a slot.
+pub fn gear_replacements_between(baseline: &Build, candidate: &Build) -> u32 {
+    crate::items::SLOTS
+        .iter()
+        .filter(|slot| {
+            baseline.gear.items.get(slot) != candidate.gear.items.get(slot)
+                || baseline.gear.prefix.get(slot) != candidate.gear.prefix.get(slot)
+                || baseline.gear.suffix.get(slot) != candidate.gear.suffix.get(slot)
+                || (**slot == crate::items::Slot::Relic
+                    && baseline.gear.relic_bonus != candidate.gear.relic_bonus)
+        })
+        .count() as u32
 }
 
 fn map_changes(baseline: &HashMap<Slot, String>, candidate: &HashMap<Slot, String>) -> u32 {
@@ -4145,5 +4376,151 @@ mod tests {
         assert!(report.violations.iter().any(|v| v.domain == "skills"));
         assert!(report.violations.iter().any(|v| v.domain == "gear"));
         assert!(report.violations.iter().any(|v| v.domain == "attributes"));
+    }
+
+    #[test]
+    fn change_cost_defaults_and_invalid_pairs_are_typed() {
+        let weights = ChangeCostWeights::default();
+        assert_eq!(weights.gear_replacement, 10.0);
+        assert_eq!(weights.component, 1.0);
+        assert_eq!(weights.augment, 0.5);
+        assert_eq!(weights.skill_point, 0.1);
+        assert_eq!(weights.devotion_star, 0.2);
+        assert_eq!(weights.new_button, 5.0);
+        assert_eq!(weights.attribute, 0.0);
+        assert_eq!(weights.constellation, 0.0);
+        assert!(weights.mastery.is_none());
+        assert!(ChangeCostWeights::from_pairs(["unknown=1"]).is_err());
+        assert!(ChangeCostWeights::from_pairs(["gear=1", "gear=2"]).is_err());
+        assert!(ChangeCostWeights::from_pairs(["gear=-1"]).is_err());
+        assert!(ChangeCostWeights::from_pairs(["gear=NaN"]).is_err());
+        assert!(ChangeCostWeights::from_pairs(["gear=1", "gear_replacement=2"]).is_err());
+    }
+
+    #[test]
+    fn weighted_cost_rejects_mastery_by_default_and_allows_finite_override() {
+        let baseline = Build::default();
+        let mut candidate = baseline.clone();
+        candidate.mastery[0] = 1;
+        let counts = ChangeCounts::default();
+        assert_eq!(gear_replacements_between(&baseline, &candidate), 0);
+        assert!(
+            WeightedChangeCost::between(
+                &baseline,
+                &candidate,
+                counts,
+                &ChangeCostWeights::default(),
+            )
+            .is_err()
+        );
+        let weights = ChangeCostWeights {
+            mastery: Some(20.0),
+            ..Default::default()
+        };
+        let cost = WeightedChangeCost::between(&baseline, &candidate, counts, &weights).unwrap();
+        assert_eq!(cost.gear_replacement, 0.0);
+        assert_eq!(cost.mastery, 20.0);
+        assert_eq!(cost.total, 20.0);
+
+        let mut class_changed = baseline.clone();
+        class_changed.classes = [1, 0];
+        assert!(
+            WeightedChangeCost::between(
+                &baseline,
+                &class_changed,
+                ChangeCounts::default(),
+                &ChangeCostWeights::default(),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn gear_base_affix_and_relic_changes_charge_once_per_slot() {
+        let mut baseline = Build::default();
+        baseline.gear.items.insert(Slot::Head, "base-a".to_string());
+        baseline
+            .gear
+            .prefix
+            .insert(Slot::Head, "prefix-a".to_string());
+        baseline.gear.relic_bonus = Some("relic-a".to_string());
+        let mut candidate = baseline.clone();
+        candidate
+            .gear
+            .items
+            .insert(Slot::Head, "base-b".to_string());
+        candidate
+            .gear
+            .prefix
+            .insert(Slot::Head, "prefix-b".to_string());
+        candidate.gear.relic_bonus = Some("relic-b".to_string());
+        let counts = ChangeCounts::between(&baseline, &candidate, &[], &HashMap::new());
+        assert_eq!(counts.gear_base_changes, 1);
+        assert_eq!(gear_replacements_between(&baseline, &candidate), 2);
+    }
+
+    #[test]
+    fn weighted_cost_covers_every_term_and_zero_overrides() {
+        let baseline = Build::default();
+        let mut candidate = baseline.clone();
+        candidate.mastery[0] = 1;
+        candidate.gear.items.insert(Slot::Head, "head".to_string());
+        let counts = ChangeCounts {
+            gear_base_changes: 1,
+            component_changes: 2,
+            augment_changes: 3,
+            skill_points_moved: 4,
+            attribute_points_moved: 5,
+            devotion_stars_different: 6,
+            constellations_different: 7,
+            added_buttons: 8,
+        };
+        let weights = ChangeCostWeights::from_pairs([
+            "gear=2",
+            "component=3",
+            "augment=4",
+            "skill=5",
+            "devotion=6",
+            "button=7",
+            "attribute=8",
+            "constellation=9",
+            "mastery=10",
+        ])
+        .unwrap();
+        let cost = WeightedChangeCost::between_with_resolved_buttons(
+            &baseline, &candidate, counts, 8, &weights,
+        )
+        .unwrap();
+        assert_eq!(cost.gear_replacement, 2.0);
+        assert_eq!(cost.component, 6.0);
+        assert_eq!(cost.augment, 12.0);
+        assert_eq!(cost.skill_point, 20.0);
+        assert_eq!(cost.devotion_star, 36.0);
+        assert_eq!(cost.new_button, 56.0);
+        assert_eq!(cost.attribute, 40.0);
+        assert_eq!(cost.constellation, 63.0);
+        assert_eq!(cost.mastery, 10.0);
+        assert_eq!(cost.total, 245.0);
+
+        let zero = ChangeCostWeights::from_pairs([
+            "gear=0",
+            "component=0",
+            "augment=0",
+            "skill=0",
+            "devotion=0",
+            "button=0",
+            "attribute=0",
+            "constellation=0",
+            "mastery=0",
+        ])
+        .unwrap();
+        assert_eq!(
+            WeightedChangeCost::between_with_resolved_buttons(
+                &baseline, &candidate, counts, 8, &zero,
+            )
+            .unwrap()
+            .total,
+            0.0
+        );
     }
 }

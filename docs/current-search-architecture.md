@@ -1194,6 +1194,12 @@ primary target and execution pair identifies the primary cell. A configured
 floor checks every other cell, including cells with zero DPS. Matrix
 aggregation does not add dimensions to `ArchivePoint`.
 
+Wave 5 keeps this fixed archive point and adds `FrontierSchema` projections.
+Each query selects two to four unique metrics with canonical directions and
+positive finite epsilons. A missing schema keeps the legacy eight-axis cells.
+Improve defaults to practical DPS, survival, and weighted baseline change
+cost. Change cost is a preference and does not alter B3 feasibility.
+
 The CLI accepts `--execution-profile` on `build`, `explain`, `improve`, and
 `search`. Rotation commands print a text matrix and a JSON matrix report.
 Search objectives can use a selected execution profile or a comma-separated
@@ -1259,3 +1265,11 @@ These are checkout-specific inventory counts, not pass counts. See
 `TESTING.md` for the commands and gate rules.
 
 Integration test targets exist in `gd-data`, `gd-cli`, and `gd-model`.
+Selected frontier requests use `SearchEngine::try_new` at product boundaries.
+Invalid execution requirements return a diagnostic before search starts.
+Archive files preserve the selected schema even when the front is empty, and
+table/CSV rendering uses the selected axis names and values. The archive
+`--dimensions` query is typed: projected files filter and reorder selected
+frontier axes, while unknown, duplicate, or non-selected names fail clearly.
+Diverse repair uses typed metric signals for selected axes that have no legacy
+dimension.

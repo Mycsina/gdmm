@@ -64,7 +64,7 @@
 //! `crate::alns::DirectionBias` used by the operator roulette. Full search
 //! constraints are checked again before the incumbent changes.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -73,7 +73,7 @@ use rand::{Rng, SeedableRng};
 
 use crate::archive::{
     Archive, ArchiveConfig, ArchiveDelta, ArchiveEntry, ArchivePoint, ArchiveRejection, DIMENSIONS,
-    Dimension,
+    Dimension, FrontierMetric,
 };
 use crate::search::{DiverseScalar, Objective, SearchConfig, SearchEngine};
 use gd_evaluator::build::{Build, Evaluator};
@@ -431,6 +431,29 @@ impl SharedArchive {
         chains: usize,
         checkpoint: Option<CheckpointConfig>,
     ) -> Self {
+        Self::new_with_schema(
+            config,
+            None,
+            max_entries,
+            evicted_cap,
+            recent_cap,
+            journal,
+            chains,
+            checkpoint,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_schema(
+        config: ArchiveConfig,
+        schema: Option<crate::archive::FrontierSchema>,
+        max_entries: usize,
+        evicted_cap: usize,
+        recent_cap: usize,
+        journal: Option<crate::journal::Journal>,
+        chains: usize,
+        checkpoint: Option<CheckpointConfig>,
+    ) -> Self {
         let checkpoint = checkpoint.map(|config| CheckpointState {
             config,
             last_completed: Instant::now(),
@@ -439,7 +462,7 @@ impl SharedArchive {
         });
         Self {
             config: config.clone(),
-            archive: Archive::new(config),
+            archive: Archive::new_with_schema(config, schema),
             evicted: Vec::new(),
             evicted_cap,
             max_entries: max_entries.max(1),
@@ -551,7 +574,7 @@ impl SharedArchive {
             return Ok(None);
         }
         let config = state.config.clone();
-        let discovered = self.discovered();
+        let discovered = self.discovered()?;
         self.checkpoint.as_mut().expect("checked").in_progress = true;
         Ok(Some(PendingCheckpoint { config, discovered }))
     }
@@ -591,16 +614,24 @@ impl SharedArchive {
     /// Whether any current entry's full cell, restricted to the cheap
     /// dimensions, equals the cheap point's projection (the new-cell gate).
     pub fn contains_projection(&self, cheap: &ArchivePoint) -> bool {
-        let cheap_cell = self.cheap_cell(cheap);
-        self.archive
-            .entries()
-            .iter()
-            .any(|e| self.cheap_cell(&e.point) == cheap_cell)
+        let Some(cheap_cell) = self.cheap_cell(cheap) else {
+            return false;
+        };
+        self.archive.entries().iter().any(|e| {
+            self.cheap_cell(&e.point)
+                .is_some_and(|cell| cell == cheap_cell)
+        })
     }
 
     /// The cell of a point restricted to the cheap dimensions (dps, energy,
     /// buttons, apm, farm).
-    fn cheap_cell(&self, point: &ArchivePoint) -> Vec<i64> {
+    fn cheap_cell(&self, point: &ArchivePoint) -> Option<Vec<i64>> {
+        if self.archive.schema.is_some() {
+            return self.archive.cell_for(point);
+        }
+        if point.frontier.is_some() {
+            return None;
+        }
         let mut out = Vec::with_capacity(5);
         for dim in [
             Dimension::Dps,
@@ -617,7 +648,7 @@ impl SharedArchive {
             let q = (v / eps).floor() as i64;
             out.push(if dim.is_maximized() { q } else { -q });
         }
-        out
+        Some(out)
     }
 
     /// Insert a build into the shared archive. The archive transaction is
@@ -689,16 +720,15 @@ impl SharedArchive {
             .iter()
             .enumerate()
             .min_by(|(i, a), (j, b)| {
-                a.point
-                    .dps()
-                    .partial_cmp(&b.point.dps())
-                    .unwrap_or(std::cmp::Ordering::Equal)
-                    .then_with(|| {
-                        b.point
-                            .value(Dimension::Farm)
-                            .partial_cmp(&a.point.value(Dimension::Farm))
-                            .unwrap_or(std::cmp::Ordering::Equal)
-                    })
+                let primary = match (
+                    a.point.better_primary_than(&b.point),
+                    b.point.better_primary_than(&a.point),
+                ) {
+                    (true, false) => std::cmp::Ordering::Greater,
+                    (false, true) => std::cmp::Ordering::Less,
+                    _ => std::cmp::Ordering::Equal,
+                };
+                primary
                     .then_with(|| b.hash.cmp(&a.hash))
                     .then_with(|| i.cmp(j))
             })
@@ -720,6 +750,7 @@ impl SharedArchive {
         match reason {
             ArchiveRejection::NonFinite => self.rejected_non_finite += 1,
             ArchiveRejection::DuplicateHash => self.rejected_duplicate_hash += 1,
+            ArchiveRejection::SchemaMismatch => {}
             ArchiveRejection::CellRepresentative => self.rejected_cell_representative += 1,
             ArchiveRejection::Dominated => self.rejected_dominated += 1,
         }
@@ -728,7 +759,9 @@ impl SharedArchive {
     fn record_recent(&mut self, chain: usize, _hash: u64, point: &ArchivePoint) {
         self.inserts += 1;
         self.per_chain_inserts[chain] += 1;
-        let cell = self.config.cell(point);
+        let Some(cell) = self.archive.cell_for(point) else {
+            return;
+        };
         self.recent.push_back(cell);
         while self.recent.len() > self.recent_cap {
             self.recent.pop_front();
@@ -764,17 +797,34 @@ impl SharedArchive {
         }
         recent.reverse();
 
-        let active: Vec<(usize, Dimension)> = DIMENSIONS
-            .iter()
-            .copied()
-            .filter(|dim| self.config.epsilon(*dim) > 0.0)
-            .enumerate()
-            .collect();
-        let axis_weight = |dim: Dimension| match request.bias_dims {
-            Some(weights) => weights[dim as usize].max(0.0),
-            None => 1.0,
+        let active: Vec<(usize, Option<Dimension>, Option<FrontierMetric>)> =
+            if let Some(schema) = self.archive.schema {
+                schema
+                    .axes()
+                    .iter()
+                    .enumerate()
+                    .map(|(axis, selected)| {
+                        (
+                            axis,
+                            selected.metric.legacy_dimension(),
+                            Some(selected.metric),
+                        )
+                    })
+                    .collect()
+            } else {
+                DIMENSIONS
+                    .iter()
+                    .copied()
+                    .filter(|dim| self.config.epsilon(*dim) > 0.0)
+                    .enumerate()
+                    .map(|(axis, dim)| (axis, Some(dim), None))
+                    .collect()
+            };
+        let axis_weight = |dim: Option<Dimension>| match (request.bias_dims, dim) {
+            (Some(weights), Some(dim)) => weights[dim as usize].max(0.0),
+            _ => 1.0,
         };
-        if active.iter().all(|(_, dim)| axis_weight(*dim) <= 0.0) {
+        if active.iter().all(|(_, dim, _)| axis_weight(*dim) <= 0.0) {
             return None;
         }
 
@@ -782,7 +832,7 @@ impl SharedArchive {
             .archive
             .entries()
             .iter()
-            .map(|entry| self.config.cell(&entry.point))
+            .filter_map(|entry| self.archive.cell_for(&entry.point))
             .collect();
         let viable: Vec<(usize, Vec<i64>)> = self
             .archive
@@ -790,7 +840,11 @@ impl SharedArchive {
             .iter()
             .enumerate()
             .filter(|(_, entry)| request.compatibility.allows(&entry.point))
-            .map(|(index, entry)| (index, self.config.cell(&entry.point)))
+            .filter_map(|(index, entry)| {
+                self.archive
+                    .cell_for(&entry.point)
+                    .map(|cell| (index, cell))
+            })
             .collect();
         if viable.is_empty() {
             return None;
@@ -800,7 +854,7 @@ impl SharedArchive {
         bases.extend(recent.iter().cloned());
         let mut candidates = Vec::new();
         for base in bases {
-            for &(axis, dim) in &active {
+            for &(axis, dim, metric) in &active {
                 let weight = axis_weight(dim);
                 if weight <= 0.0 {
                     continue;
@@ -808,7 +862,8 @@ impl SharedArchive {
                 let mut cell = base.clone();
                 cell[axis] += 1;
                 if occupied.contains(&cell)
-                    || !request.compatibility.allows_cell(&cell, &self.config)
+                    || (self.archive.schema.is_none()
+                        && !request.compatibility.allows_cell(&cell, &self.config))
                     || occupied
                         .iter()
                         .any(|existing| grid_cell_dominates(existing, &cell))
@@ -839,7 +894,9 @@ impl SharedArchive {
                     .expect("viable archive is nonempty");
                 candidates.push(FrontierCandidate {
                     cell,
+                    axis,
                     dim,
+                    metric,
                     axis_weight: weight,
                     density,
                     seed_index,
@@ -853,7 +910,7 @@ impl SharedArchive {
                 .then_with(|| a.seed_distance.cmp(&b.seed_distance))
                 .then_with(|| b.axis_weight.total_cmp(&a.axis_weight))
                 .then_with(|| a.cell.cmp(&b.cell))
-                .then_with(|| (a.dim as usize).cmp(&(b.dim as usize)))
+                .then_with(|| a.axis.cmp(&b.axis))
                 .then_with(|| {
                     self.archive.entries()[a.seed_index]
                         .hash
@@ -861,27 +918,42 @@ impl SharedArchive {
                 })
         })?;
         let mut direction = [0.0; 8];
-        direction[selected.dim as usize] = 1.0;
+        if let Some(dim) = selected.dim {
+            direction[dim as usize] = 1.0;
+        }
         Some(RepairTarget {
             cell: selected.cell,
             direction,
+            frontier_axis: self.archive.schema.map(|_| selected.axis),
+            frontier_metric: selected.metric,
             seed_hash: self.archive.entries()[selected.seed_index].hash,
         })
     }
 
     /// View 1: the archive as the search left it (the discovered front).
-    pub fn discovered(&self) -> Archive {
-        Archive::from_entries(self.config.clone(), self.archive.entries().to_vec())
+    pub fn discovered(&self) -> Result<Archive, String> {
+        Archive::from_entries_with_schema(
+            self.config.clone(),
+            self.archive.schema,
+            self.archive.entries().to_vec(),
+        )
     }
 
     /// View 2: the offline epsilon-compaction — a fresh M18 pass over the
     /// discovered entries plus bounded capacity-eviction history. Replaced
     /// and dominated entries are intentionally excluded because they lost
     /// under the archive semantics rather than the storage cap.
-    pub fn compacted(&self) -> Archive {
+    pub fn compacted(&self) -> Result<Archive, String> {
         let mut entries: Vec<ArchiveEntry> = self.archive.entries().to_vec();
         entries.extend(self.evicted.iter().cloned());
-        Archive::from_entries(self.config.clone(), entries)
+        // A build can leave the bounded archive and later be admitted again.
+        // Keep the live discovered representative when rebuilding the
+        // compaction view. The compaction replay handles expected duplicate
+        // and dominance outcomes explicitly, while hard schema errors remain
+        // failures.
+        let mut hashes = HashSet::with_capacity(entries.len());
+        entries.retain(|entry| hashes.insert(entry.hash));
+        Archive::compact_from_entries(self.config.clone(), self.archive.schema, entries)
     }
 }
 
@@ -891,6 +963,11 @@ impl SharedArchive {
 pub struct RepairTarget {
     pub cell: Vec<i64>,
     pub direction: [f32; 8],
+    /// Selected schema axis. A non-legacy metric has no ALNS legacy direction;
+    /// callers use this field to report that the cell repair remains active.
+    pub frontier_axis: Option<usize>,
+    /// Typed ALNS signal for selected metrics without a legacy dimension.
+    pub frontier_metric: Option<FrontierMetric>,
     /// Canonical hash of the nearest archive seed compatible with the
     /// archive-visible hard floors.
     pub seed_hash: u64,
@@ -975,7 +1052,9 @@ pub struct RepairTargetRequest {
 
 struct FrontierCandidate {
     cell: Vec<i64>,
-    dim: Dimension,
+    axis: usize,
+    dim: Option<Dimension>,
+    metric: Option<FrontierMetric>,
     axis_weight: f32,
     density: usize,
     seed_index: usize,
@@ -1022,6 +1101,38 @@ pub fn hypervolume(
         if ok {
             points.push(p);
         }
+    }
+    if points.is_empty() {
+        return 0.0;
+    }
+    hv_recursive(&mut points, 0)
+}
+
+/// Exact hypervolume over a selected frontier schema. This path does not
+/// reinterpret selected metrics as legacy dimensions.
+pub fn hypervolume_frontier(
+    entries: &[ArchivePoint],
+    schema: crate::archive::FrontierSchema,
+    reference: &[f32; 4],
+) -> f64 {
+    let mut points = Vec::new();
+    for entry in entries {
+        let Some(projection) = entry
+            .frontier
+            .filter(|projection| projection.schema == schema)
+        else {
+            continue;
+        };
+        let mut point = Vec::with_capacity(schema.len as usize);
+        for (index, axis) in schema.axes().iter().enumerate() {
+            let value = if axis.maximize {
+                (projection.values[index] - reference[index]) / axis.epsilon
+            } else {
+                (reference[index] - projection.values[index]) / axis.epsilon
+            };
+            point.push(f64::from(value.max(0.0)));
+        }
+        points.push(point);
     }
     if points.is_empty() {
         return 0.0;
@@ -1136,8 +1247,9 @@ pub fn run_diverse_search(
         None => None,
     };
     let checkpoint = diverse.checkpoint.clone();
-    let shared = Arc::new(Mutex::new(SharedArchive::new(
+    let shared = Arc::new(Mutex::new(SharedArchive::new_with_schema(
         diverse.archive.clone(),
+        base.frontier_schema,
         diverse.max_entries,
         diverse.evicted_cap,
         diverse.recent_window,
@@ -1176,29 +1288,40 @@ pub fn run_diverse_search(
     let results = results.into_iter().collect::<Result<Vec<_>, _>>()?;
 
     let shared_guard = shared.lock().unwrap();
-    let discovered = shared_guard.discovered();
-    let compacted = shared_guard.compacted();
+    let discovered = shared_guard.discovered()?;
+    let compacted = shared_guard.compacted()?;
     let hv_dims = diverse.hv_dims.clone();
-    let hv_discovered = hypervolume(
-        &discovered
-            .entries()
-            .iter()
-            .map(|e| e.point)
-            .collect::<Vec<_>>(),
-        &diverse.archive,
-        &diverse.reference,
-        &hv_dims,
-    );
-    let hv_compacted = hypervolume(
-        &compacted
-            .entries()
-            .iter()
-            .map(|e| e.point)
-            .collect::<Vec<_>>(),
-        &diverse.archive,
-        &diverse.reference,
-        &hv_dims,
-    );
+    let discovered_points = discovered
+        .entries()
+        .iter()
+        .map(|e| e.point)
+        .collect::<Vec<_>>();
+    let compacted_points = compacted
+        .entries()
+        .iter()
+        .map(|e| e.point)
+        .collect::<Vec<_>>();
+    let (hv_discovered, hv_compacted) = if let Some(schema) = base.frontier_schema {
+        (
+            hypervolume_frontier(&discovered_points, schema, &[0.0; 4]),
+            hypervolume_frontier(&compacted_points, schema, &[0.0; 4]),
+        )
+    } else {
+        (
+            hypervolume(
+                &discovered_points,
+                &diverse.archive,
+                &diverse.reference,
+                &hv_dims,
+            ),
+            hypervolume(
+                &compacted_points,
+                &diverse.archive,
+                &diverse.reference,
+                &hv_dims,
+            ),
+        )
+    };
     let mut per_chain_inserts = shared_guard.per_chain_inserts.clone();
     per_chain_inserts.truncate(chains.len());
     let mut results = results;
@@ -1220,7 +1343,7 @@ pub fn run_diverse_search(
         cells: discovered
             .entries()
             .iter()
-            .map(|e| diverse.archive.cell(&e.point))
+            .filter_map(|e| shared_guard.archive.cell_for(&e.point))
             .collect::<std::collections::HashSet<_>>()
             .len(),
         per_chain_inserts,
@@ -1333,6 +1456,9 @@ fn run_chain(
         execution_floor: base.execution_floor,
         search_mode: crate::alns::SearchMode::Alns,
         archive: None,
+        frontier_schema: base.frontier_schema,
+        frontier_cost_weights: base.frontier_cost_weights.clone(),
+        frontier_baseline: base.frontier_baseline.clone(),
         initial_build: None,
         preserve_initial_build: false,
         init_budget_seconds: diverse.init_budget_seconds,
@@ -1350,7 +1476,7 @@ fn run_chain(
             bias_dims: diverse.bias_dims,
         }),
     };
-    let mut engine = SearchEngine::new(ev2, cfg);
+    let mut engine = SearchEngine::try_new(ev2, cfg)?;
     let outcome = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
@@ -1390,7 +1516,7 @@ fn run_chain(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::archive::ArchivePoint;
+    use crate::archive::{ArchivePoint, FrontierAxis, FrontierMetric, FrontierSchema};
     use std::collections::HashMap;
 
     fn point(v: [f32; 8]) -> ArchivePoint {
@@ -1769,8 +1895,8 @@ mod tests {
         assert_eq!(cells.len(), shared.archive.len());
         // The views: discovered keeps <= cap entries; the compaction over
         // entries + evicted history restores the cells the cap dropped.
-        let discovered = shared.discovered();
-        let compacted = shared.compacted();
+        let discovered = shared.discovered().unwrap();
+        let compacted = shared.compacted().unwrap();
         let discovered_cells: std::collections::HashSet<Vec<i64>> = discovered
             .entries()
             .iter()
@@ -1981,6 +2107,173 @@ mod tests {
         // dps 90: a different dps cell → cheaply new.
         let new_projection = point([90.0, 0.0, 0.0, 0.0, 0.1, 1.0, 10.0, 0.25]);
         assert!(!shared.contains_projection(&new_projection));
+    }
+
+    #[test]
+    fn selected_frontier_shared_archive_repair_views_checkpoint_and_json_round_trip() {
+        let schema = crate::archive::FrontierSchema::new(vec![
+            crate::archive::FrontierAxis::new(crate::archive::FrontierMetric::Dps, true, 10.0)
+                .unwrap(),
+            crate::archive::FrontierAxis::new(
+                crate::archive::FrontierMetric::ChangeCost,
+                false,
+                1.0,
+            )
+            .unwrap(),
+        ])
+        .unwrap();
+        let checkpoint = CheckpointConfig {
+            path: std::path::PathBuf::from("unused-frontier-checkpoint.json"),
+            every: Duration::ZERO,
+            target: gd_model::damage::TargetProfile::default(),
+            generated: "selected-frontier-test".to_string(),
+        };
+        let mut shared = SharedArchive::new_with_schema(
+            test_config(),
+            Some(schema),
+            8,
+            8,
+            8,
+            None,
+            1,
+            Some(checkpoint),
+        );
+        let raw = point([100.0, 0.1, 10.0, 1.0, 0.1, 1.0, 10.0, 0.25]);
+        assert_eq!(
+            shared.insert_for_test(0, 99, Build::default(), raw),
+            InsertResult::Rejected
+        );
+        let projection = schema
+            .project(
+                &raw,
+                crate::archive::FrontierMetrics {
+                    change_cost: Some(4.5),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            shared.insert_for_test(0, 1, Build::default(), raw.with_projection(projection)),
+            InsertResult::Accepted
+        );
+        let target = shared
+            .repair_target(repair_request(1, None))
+            .expect("selected frontier repair target");
+        assert!(target.frontier_axis.is_some());
+        assert!(target.frontier_metric.is_some());
+        assert_eq!(target.direction, [0.0; 8]);
+
+        let discovered = shared.discovered().unwrap();
+        let compacted = shared.compacted().unwrap();
+        assert_eq!(discovered.schema, Some(schema));
+        assert_eq!(compacted.schema, Some(schema));
+        assert_eq!(discovered.entries()[0].point.frontier.unwrap(), projection);
+        assert_eq!(compacted.entries()[0].point.frontier.unwrap(), projection);
+
+        let shared = Arc::new(Mutex::new(shared));
+        let captured = Arc::new(Mutex::new(None));
+        let captured_writer = captured.clone();
+        let mut changed_build = Build::default();
+        changed_build
+            .gear
+            .items
+            .insert(gd_model::items::Slot::Head, "changed-head".to_string());
+        SharedArchive::submit_with_writer(
+            &shared,
+            0,
+            2,
+            changed_build.clone(),
+            raw.with_projection(
+                schema
+                    .project(
+                        &raw,
+                        crate::archive::FrontierMetrics {
+                            change_cost: Some(3.5),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap(),
+            ),
+            move |_, file| {
+                *captured_writer.lock().unwrap() = Some(file.clone());
+                Ok(())
+            },
+        )
+        .unwrap();
+        let file = captured.lock().unwrap().clone().expect("checkpoint file");
+        assert_eq!(file.frontier_schema, Some(schema));
+        assert_eq!(file.builds[0].frontier.unwrap().schema, schema);
+        assert_eq!(file.builds[0].frontier.unwrap().values[..2], [100.0, 3.5]);
+        let round_trip: crate::archive::ArchiveFile =
+            serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
+        assert_eq!(round_trip.frontier_schema, Some(schema));
+        assert_eq!(
+            round_trip.builds[0].frontier.unwrap().values[..2],
+            [100.0, 3.5]
+        );
+        let b3 = gd_model::build_policy::ChangeCounts::between(
+            &Build::default(),
+            &changed_build,
+            &[],
+            &HashMap::new(),
+        );
+        assert_eq!(b3.gear_base_changes, 1);
+    }
+
+    #[test]
+    fn run_diverse_search_selected_frontier_reloads_checkpoint_and_views() {
+        let (inst, mut base) = tiny_base(2);
+        let items = &inst.synthetic.as_ref().expect("synthetic model").items;
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::Dps, true, 1.0).unwrap(),
+            FrontierAxis::new(FrontierMetric::ChangeCost, false, 1.0).unwrap(),
+        ])
+        .unwrap();
+        base.frontier_schema = Some(schema);
+        base.frontier_baseline = Some(Build {
+            classes: base.classes,
+            main_skill: base.main_skill.clone(),
+            ..Build::default()
+        });
+        base.frontier_cost_weights =
+            Some(gd_model::build_policy::ChangeCostWeights::from_pairs(["mastery=1"]).unwrap());
+        let path = std::env::temp_dir().join(format!(
+            "gdmm-wave5-selected-diverse-{}-{}.json",
+            std::process::id(),
+            base.seed
+        ));
+        let cfg = DiverseConfig {
+            chain_count: 1,
+            workers: 1,
+            archive: tiny_eps(),
+            repair_interval: 1,
+            checkpoint: Some(CheckpointConfig {
+                path: path.clone(),
+                every: Duration::ZERO,
+                target: gd_model::damage::TargetProfile::default(),
+                generated: "test".to_string(),
+            }),
+            ..DiverseConfig::default()
+        };
+        let outcome = run_diverse_search(&base, &inst.evaluator(), items, &cfg)
+            .expect("selected frontier diverse run");
+        assert!(!outcome.discovered.is_empty());
+        assert!(!outcome.compacted.is_empty());
+        assert_eq!(outcome.discovered.schema, Some(schema));
+        assert_eq!(outcome.compacted.schema, Some(schema));
+        assert!(
+            outcome
+                .discovered
+                .entries()
+                .iter()
+                .all(|entry| entry.point.frontier.is_some_and(|p| p.schema == schema))
+        );
+        let checkpoint: crate::archive::ArchiveFile =
+            serde_json::from_str(&std::fs::read_to_string(&path).expect("checkpoint persisted"))
+                .expect("checkpoint reload");
+        assert_eq!(checkpoint.frontier_schema, Some(schema));
+        assert_eq!(checkpoint.builds.len(), outcome.discovered.len());
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

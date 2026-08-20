@@ -69,6 +69,287 @@ use gd_evaluator::build::{Build, Evaluator};
 use gd_model::damage::TargetProfile;
 use gd_model::items;
 
+/// A metric that can be selected for a query frontier. The eight legacy
+/// archive metrics remain stored in `ArchivePoint`; these names add typed
+/// aliases and optional build-relative metrics without adding dimensions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrontierMetric {
+    PracticalDps,
+    StaticDps,
+    Dps,
+    Clear,
+    Survival,
+    Burst,
+    Energy,
+    Buttons,
+    Apm,
+    Farm,
+    Life,
+    Da,
+    Armor,
+    ChangeCost,
+}
+
+impl FrontierMetric {
+    pub(crate) fn legacy_dimension(self) -> Option<Dimension> {
+        match self {
+            Self::Dps | Self::PracticalDps | Self::StaticDps => Some(Dimension::Dps),
+            Self::Clear => Some(Dimension::Clear),
+            Self::Survival => Some(Dimension::Survival),
+            Self::Burst => Some(Dimension::Burst),
+            Self::Energy => Some(Dimension::Energy),
+            Self::Buttons => Some(Dimension::Buttons),
+            Self::Apm => Some(Dimension::Apm),
+            Self::Farm => Some(Dimension::Farm),
+            Self::Life | Self::Da | Self::Armor | Self::ChangeCost => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PracticalDps => "practical_dps",
+            Self::StaticDps => "static_dps",
+            Self::Dps => "dps",
+            Self::Clear => "clear",
+            Self::Survival => "survival",
+            Self::Burst => "burst",
+            Self::Energy => "energy",
+            Self::Buttons => "buttons",
+            Self::Apm => "apm",
+            Self::Farm => "farm",
+            Self::Life => "life",
+            Self::Da => "da",
+            Self::Armor => "armor",
+            Self::ChangeCost => "change_cost",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        [
+            Self::PracticalDps,
+            Self::StaticDps,
+            Self::Dps,
+            Self::Clear,
+            Self::Survival,
+            Self::Burst,
+            Self::Energy,
+            Self::Buttons,
+            Self::Apm,
+            Self::Farm,
+            Self::Life,
+            Self::Da,
+            Self::Armor,
+            Self::ChangeCost,
+        ]
+        .into_iter()
+        .find(|metric| metric.name() == name.trim().to_ascii_lowercase())
+    }
+
+    pub fn maximize(self) -> bool {
+        !matches!(
+            self,
+            Self::Buttons | Self::Apm | Self::Farm | Self::ChangeCost
+        )
+    }
+}
+
+/// A display/query metric. Legacy archive dimensions and selected typed
+/// frontier metrics share one query type so projected archive filters cannot
+/// silently fall back to the old eight dimensions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchiveMetric {
+    Legacy(Dimension),
+    Frontier(FrontierMetric),
+}
+
+/// One typed frontier axis. The direction must match the metric's canonical
+/// direction, and epsilon must be finite and positive.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FrontierAxis {
+    pub metric: FrontierMetric,
+    pub maximize: bool,
+    pub epsilon: f32,
+}
+
+impl FrontierAxis {
+    pub fn new(metric: FrontierMetric, maximize: bool, epsilon: f32) -> Result<Self, String> {
+        if maximize != metric.maximize() {
+            return Err(format!(
+                "frontier metric {} has canonical orientation {}",
+                metric.name(),
+                if metric.maximize() {
+                    "maximize"
+                } else {
+                    "minimize"
+                }
+            ));
+        }
+        if !epsilon.is_finite() || epsilon <= 0.0 {
+            return Err(format!(
+                "frontier epsilon for {} must be positive and finite",
+                metric.name()
+            ));
+        }
+        Ok(Self {
+            metric,
+            maximize,
+            epsilon,
+        })
+    }
+}
+
+/// A validated 2..=4 dimensional query schema. The fixed backing array keeps
+/// projection values cheap and preserves `ArchivePoint: Copy` compatibility.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FrontierSchema {
+    pub axes: [FrontierAxis; 4],
+    pub len: u8,
+}
+
+impl FrontierSchema {
+    pub fn new(axes: Vec<FrontierAxis>) -> Result<Self, String> {
+        if !(2..=4).contains(&axes.len()) {
+            return Err("frontier schema must contain 2 to 4 axes".to_string());
+        }
+        let mut out = [FrontierAxis {
+            metric: FrontierMetric::Dps,
+            maximize: true,
+            epsilon: 1.0,
+        }; 4];
+        for (index, axis) in axes.iter().copied().enumerate() {
+            if axes[..index]
+                .iter()
+                .any(|prior| prior.metric == axis.metric)
+            {
+                return Err(format!(
+                    "frontier metric {} appears more than once",
+                    axis.metric.name()
+                ));
+            }
+            FrontierAxis::new(axis.metric, axis.maximize, axis.epsilon)?;
+            out[index] = axis;
+        }
+        Ok(Self {
+            axes: out,
+            len: axes.len() as u8,
+        })
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !(2..=4).contains(&self.len) {
+            return Err("frontier schema must contain 2 to 4 axes".to_string());
+        }
+        for (index, axis) in self.axes[..self.len as usize].iter().enumerate() {
+            FrontierAxis::new(axis.metric, axis.maximize, axis.epsilon)?;
+            if self.axes[..index]
+                .iter()
+                .any(|prior| prior.metric == axis.metric)
+            {
+                return Err(format!(
+                    "frontier metric {} appears more than once",
+                    axis.metric.name()
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn axes(&self) -> &[FrontierAxis] {
+        &self.axes[..self.len as usize]
+    }
+
+    pub fn project(
+        &self,
+        point: &ArchivePoint,
+        metrics: FrontierMetrics,
+    ) -> Result<FrontierProjection, String> {
+        let mut values = [0.0; 4];
+        for (index, axis) in self.axes().iter().enumerate() {
+            values[index] = metrics.value(axis.metric, point).ok_or_else(|| {
+                format!(
+                    "frontier metric {} is unavailable for this evaluation",
+                    axis.metric.name()
+                )
+            })?;
+            if !values[index].is_finite() {
+                return Err(format!(
+                    "frontier metric {} is not finite",
+                    axis.metric.name()
+                ));
+            }
+        }
+        Ok(FrontierProjection {
+            schema: *self,
+            values,
+        })
+    }
+
+    pub fn cell(&self, projection: &FrontierProjection) -> [i64; 4] {
+        let mut cell = [0; 4];
+        for (index, axis) in self.axes().iter().enumerate() {
+            let q = (projection.values[index] / axis.epsilon).floor() as i64;
+            cell[index] = if axis.maximize { q } else { -q };
+        }
+        cell
+    }
+
+    pub fn dominates(&self, a: &FrontierProjection, b: &FrontierProjection) -> bool {
+        if a.schema != *self || b.schema != *self {
+            return false;
+        }
+        let ca = self.cell(a);
+        let cb = self.cell(b);
+        let mut strict = false;
+        for index in 0..self.len as usize {
+            if ca[index] < cb[index] {
+                return false;
+            }
+            strict |= ca[index] > cb[index];
+        }
+        strict
+    }
+}
+
+/// Optional values used to project a fixed archive point into a selected
+/// query schema. `PracticalDps` must be supplied by the execution evaluator.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FrontierMetrics {
+    pub practical_dps: Option<f32>,
+    pub static_dps: Option<f32>,
+    pub life: Option<f32>,
+    pub da: Option<f32>,
+    pub armor: Option<f32>,
+    pub change_cost: Option<f32>,
+}
+
+impl FrontierMetrics {
+    pub fn value(self, metric: FrontierMetric, point: &ArchivePoint) -> Option<f32> {
+        match metric {
+            FrontierMetric::PracticalDps => self.practical_dps,
+            FrontierMetric::StaticDps => self.static_dps,
+            FrontierMetric::Dps => Some(point.value(Dimension::Dps)),
+            FrontierMetric::Clear => Some(point.value(Dimension::Clear)),
+            FrontierMetric::Survival => Some(point.value(Dimension::Survival)),
+            FrontierMetric::Burst => Some(point.value(Dimension::Burst)),
+            FrontierMetric::Energy => Some(point.value(Dimension::Energy)),
+            FrontierMetric::Buttons => Some(point.value(Dimension::Buttons)),
+            FrontierMetric::Apm => Some(point.value(Dimension::Apm)),
+            FrontierMetric::Farm => Some(point.value(Dimension::Farm)),
+            FrontierMetric::Life => self.life,
+            FrontierMetric::Da => self.da,
+            FrontierMetric::Armor => self.armor,
+            FrontierMetric::ChangeCost => self.change_cost,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FrontierProjection {
+    pub schema: FrontierSchema,
+    pub values: [f32; 4],
+}
+
 /// The eight archive dimensions, in the canonical order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Dimension {
@@ -169,11 +450,22 @@ pub const KNEE_SMOOTHING: f32 = 0.1;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ArchivePoint {
     pub values: [f32; 8],
+    /// Query-selected projection. `None` preserves the legacy eight-axis
+    /// archive byte-for-byte.
+    pub frontier: Option<FrontierProjection>,
 }
 
 impl ArchivePoint {
     pub fn new(values: [f32; 8]) -> Self {
-        Self { values }
+        Self {
+            values,
+            frontier: None,
+        }
+    }
+
+    pub fn with_projection(mut self, projection: FrontierProjection) -> Self {
+        self.frontier = Some(projection);
+        self
     }
 
     pub fn value(&self, dim: Dimension) -> f32 {
@@ -184,9 +476,33 @@ impl ArchivePoint {
         self.value(Dimension::Dps)
     }
 
+    pub fn primary_value(&self) -> f32 {
+        self.frontier
+            .map(|projection| projection.values[0])
+            .unwrap_or_else(|| self.dps())
+    }
+
+    pub(crate) fn better_primary_than(&self, other: &Self) -> bool {
+        match (self.frontier, other.frontier) {
+            (Some(a), Some(b)) if a.schema == b.schema => {
+                if a.schema.axes[0].maximize {
+                    a.values[0] > b.values[0]
+                } else {
+                    a.values[0] < b.values[0]
+                }
+            }
+            _ => self.primary_value() > other.primary_value(),
+        }
+    }
+
     /// All values finite (a NaN/inf build never enters the archive).
     pub fn is_finite(&self) -> bool {
         self.values.iter().all(|v| v.is_finite())
+            && self.frontier.is_none_or(|projection| {
+                projection.values[..projection.schema.len as usize]
+                    .iter()
+                    .all(|v| v.is_finite())
+            })
     }
 }
 
@@ -215,6 +531,14 @@ impl ArchiveConfig {
     /// `-floor(v/eps)` for minimized ones, so "componentwise >= with at
     /// least one strict" is uniformly the epsilon-dominance order.
     pub fn cell(&self, point: &ArchivePoint) -> Vec<i64> {
+        if let Some(projection) = point.frontier {
+            return projection
+                .schema
+                .cell(&projection)
+                .into_iter()
+                .take(projection.schema.len as usize)
+                .collect();
+        }
         let mut out = Vec::with_capacity(8);
         for dim in DIMENSIONS {
             let eps = self.epsilon(dim);
@@ -231,8 +555,16 @@ impl ArchiveConfig {
     /// True iff `a`'s cell is componentwise >= `b`'s with at least one
     /// strict inequality (epsilon-dominance on the grid).
     pub fn cell_dominates(&self, a: &ArchivePoint, b: &ArchivePoint) -> bool {
+        match (a.frontier, b.frontier) {
+            (Some(a), Some(b)) if a.schema == b.schema => {}
+            (None, None) => {}
+            _ => return false,
+        }
         let ca = self.cell(a);
         let cb = self.cell(b);
+        if ca.len() != cb.len() {
+            return false;
+        }
         let mut strict = false;
         for (x, y) in ca.iter().zip(cb.iter()) {
             if x < y {
@@ -309,6 +641,7 @@ pub struct ArchiveDelta {
 #[derive(Debug, Clone)]
 pub struct Archive {
     pub config: ArchiveConfig,
+    pub schema: Option<FrontierSchema>,
     entries: Vec<ArchiveEntry>,
     by_cell: HashMap<Vec<i64>, usize>,
     by_hash: HashMap<u64, usize>,
@@ -321,6 +654,7 @@ pub struct Archive {
 pub enum ArchiveRejection {
     NonFinite,
     DuplicateHash,
+    SchemaMismatch,
     CellRepresentative,
     Dominated,
 }
@@ -353,9 +687,10 @@ pub struct ImprovementFront {
 
 impl ImprovementFront {
     pub fn new(config: ArchiveConfig, baseline: ArchiveEntry) -> Self {
+        let schema = baseline.point.frontier.map(|p| p.schema);
         Self {
             baseline,
-            archive: Archive::new(config),
+            archive: Archive::new_with_schema(config, schema),
         }
     }
 
@@ -372,11 +707,14 @@ impl ImprovementFront {
     pub fn ordered_candidates(&self) -> Vec<ArchiveEntry> {
         let mut candidates = self.archive.entries().to_vec();
         candidates.sort_by(|a, b| {
-            b.point
-                .dps()
-                .partial_cmp(&a.point.dps())
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.hash.cmp(&b.hash))
+            if a.point.better_primary_than(&b.point) {
+                std::cmp::Ordering::Less
+            } else if b.point.better_primary_than(&a.point) {
+                std::cmp::Ordering::Greater
+            } else {
+                std::cmp::Ordering::Equal
+            }
+            .then_with(|| a.hash.cmp(&b.hash))
         });
         candidates
     }
@@ -394,9 +732,14 @@ impl ImprovementFront {
         if candidate.hash == self.baseline.hash {
             return Err(ImprovementRejection::BaselineDuplicate);
         }
-        if self.archive.config.cell(&candidate.point)
-            == self.archive.config.cell(&self.baseline.point)
+        if self.archive.cell_for(&candidate.point).is_none()
+            || self.archive.cell_for(&self.baseline.point).is_none()
         {
+            return Err(ImprovementRejection::Archive(
+                ArchiveRejection::SchemaMismatch,
+            ));
+        }
+        if self.archive.cell_for(&candidate.point) == self.archive.cell_for(&self.baseline.point) {
             return Err(ImprovementRejection::BaselineCell);
         }
         if self
@@ -426,6 +769,7 @@ impl ArchiveRejection {
         match self {
             Self::NonFinite => "non-finite",
             Self::DuplicateHash => "duplicate-hash",
+            Self::SchemaMismatch => "schema-mismatch",
             Self::CellRepresentative => "cell-representative",
             Self::Dominated => "dominated",
         }
@@ -434,12 +778,48 @@ impl ArchiveRejection {
 
 impl Archive {
     pub fn new(config: ArchiveConfig) -> Self {
+        Self::new_with_schema(config, None)
+    }
+
+    pub fn new_with_schema(config: ArchiveConfig, schema: Option<FrontierSchema>) -> Self {
         Self {
             config,
+            schema,
             entries: Vec::new(),
             by_cell: HashMap::new(),
             by_hash: HashMap::new(),
         }
+    }
+
+    pub(crate) fn cell_for(&self, point: &ArchivePoint) -> Option<Vec<i64>> {
+        match (self.schema, point.frontier) {
+            (None, None) => Some(self.config.cell(point)),
+            (Some(schema), Some(projection)) if projection.schema == schema => Some(
+                schema
+                    .cell(&projection)
+                    .into_iter()
+                    .take(schema.len as usize)
+                    .collect(),
+            ),
+            _ => None,
+        }
+    }
+
+    fn cell_dominates_for(&self, a: &ArchivePoint, b: &ArchivePoint) -> bool {
+        let (Some(ca), Some(cb)) = (self.cell_for(a), self.cell_for(b)) else {
+            return false;
+        };
+        if ca.len() != cb.len() {
+            return false;
+        }
+        let mut strict = false;
+        for (x, y) in ca.iter().zip(cb.iter()) {
+            if x < y {
+                return false;
+            }
+            strict |= x > y;
+        }
+        strict
     }
 
     pub fn len(&self) -> usize {
@@ -457,19 +837,65 @@ impl Archive {
     /// Rebuild an archive from an entry list (e.g. a search outcome or the
     /// discovered-plus-capacity-history compaction pool), recomputing the
     /// indexes and applying the archive semantics in insertion order.
-    pub fn from_entries(config: ArchiveConfig, entries: Vec<ArchiveEntry>) -> Self {
-        let mut a = Self::new(config);
-        for e in entries {
-            a.insert(e.hash, e.build, e.point);
+    pub fn from_entries(config: ArchiveConfig, entries: Vec<ArchiveEntry>) -> Result<Self, String> {
+        let schema = entries
+            .iter()
+            .find_map(|entry| entry.point.frontier.map(|p| p.schema));
+        Self::from_entries_with_schema(config, schema, entries)
+    }
+
+    pub fn from_entries_with_schema(
+        config: ArchiveConfig,
+        schema: Option<FrontierSchema>,
+        entries: Vec<ArchiveEntry>,
+    ) -> Result<Self, String> {
+        if let Some(schema) = schema {
+            schema.validate()?;
         }
-        a
+        let mut archive = Self::new_with_schema(config, schema);
+        for entry in entries {
+            archive
+                .insert_diagnosed(entry.hash, entry.build, entry.point)
+                .map_err(|reason| format!("archive reconstruction rejected {}", reason.name()))?;
+        }
+        Ok(archive)
+    }
+
+    /// Rebuild a compacted archive from a superset of candidates.
+    ///
+    /// Duplicate, cell-losing, and dominated entries are the expected result
+    /// of replaying bounded eviction history. Other insertion failures are
+    /// hard errors, including non-finite points and schema mismatches.
+    pub(crate) fn compact_from_entries(
+        config: ArchiveConfig,
+        schema: Option<FrontierSchema>,
+        entries: Vec<ArchiveEntry>,
+    ) -> Result<Self, String> {
+        if let Some(schema) = schema {
+            schema.validate()?;
+        }
+        let mut archive = Self::new_with_schema(config, schema);
+        for entry in entries {
+            match archive.insert_diagnosed(entry.hash, entry.build, entry.point) {
+                Ok(_)
+                | Err(ArchiveRejection::DuplicateHash)
+                | Err(ArchiveRejection::CellRepresentative)
+                | Err(ArchiveRejection::Dominated) => {}
+                Err(reason) => {
+                    return Err(format!("archive compaction rejected {}", reason.name()));
+                }
+            }
+        }
+        Ok(archive)
     }
 
     fn rebuild_index(&mut self) {
         self.by_cell.clear();
         self.by_hash.clear();
         for (i, e) in self.entries.iter().enumerate() {
-            self.by_cell.insert(self.config.cell(&e.point), i);
+            if let Some(cell) = self.cell_for(&e.point) {
+                self.by_cell.insert(cell, i);
+            }
             self.by_hash.insert(e.hash, i);
         }
     }
@@ -490,7 +916,8 @@ impl Archive {
         new_hash: u64,
         cur_hash: u64,
     ) -> bool {
-        new.dps() > cur.dps() || (new.dps() == cur.dps() && new_hash < cur_hash)
+        new.better_primary_than(cur)
+            || (new.primary_value() == cur.primary_value() && new_hash < cur_hash)
     }
 
     /// Insert a build into the archive. Returns false when the point was
@@ -514,10 +941,12 @@ impl Archive {
         if !point.is_finite() {
             return Err(ArchiveRejection::NonFinite);
         }
+        let Some(cell) = self.cell_for(&point) else {
+            return Err(ArchiveRejection::SchemaMismatch);
+        };
         if self.by_hash.contains_key(&hash) {
             return Err(ArchiveRejection::DuplicateHash);
         }
-        let cell = self.config.cell(&point);
         let replaced_idx = self.by_cell.get(&cell).copied();
         if let Some(idx) = replaced_idx {
             let cur = &self.entries[idx];
@@ -528,7 +957,7 @@ impl Archive {
         if self
             .entries
             .iter()
-            .any(|e| self.config.cell_dominates(&e.point, &point))
+            .any(|e| self.cell_dominates_for(&e.point, &point))
         {
             return Err(ArchiveRejection::Dominated);
         }
@@ -538,7 +967,7 @@ impl Archive {
             .iter()
             .enumerate()
             .filter_map(|(idx, entry)| {
-                (Some(idx) != replaced_idx && self.config.cell_dominates(&point, &entry.point))
+                (Some(idx) != replaced_idx && self.cell_dominates_for(&point, &entry.point))
                     .then_some(idx)
             })
             .collect();
@@ -945,6 +1374,8 @@ pub struct ArchiveFile {
     pub epsilons: std::collections::BTreeMap<String, f32>,
     pub target: TargetJson,
     pub generated: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontier_schema: Option<FrontierSchema>,
     pub builds: Vec<ArchiveBuildJson>,
 }
 
@@ -993,6 +1424,8 @@ pub struct ArchiveBuildJson {
     /// C3 baseline delta, present only in improvement-front files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delta: Option<crate::delta::ActionableDelta>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontier: Option<FrontierProjection>,
 }
 
 /// JSON output for a baseline-relative improve run.
@@ -1004,6 +1437,10 @@ pub struct ImprovementFile {
     pub epsilons: std::collections::BTreeMap<String, f32>,
     pub target: TargetJson,
     pub generated: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frontier_schema: Option<FrontierSchema>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change_cost_weights: Option<gd_model::build_policy::ChangeCostWeights>,
     /// C2 selector. `None` means that the ordinary C1 improve search ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<Vec<String>>,
@@ -1046,6 +1483,22 @@ impl ImprovementFile {
         policy: Option<serde_json::Value>,
         deltas: &std::collections::HashMap<u64, crate::delta::ActionableDelta>,
     ) -> Self {
+        Self::from_front_with_deltas_and_weights(
+            front, target, generated, preset, source, policy, deltas, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_front_with_deltas_and_weights(
+        front: &ImprovementFront,
+        target: &TargetProfile,
+        generated: String,
+        preset: Option<Vec<String>>,
+        source: Option<serde_json::Value>,
+        policy: Option<serde_json::Value>,
+        deltas: &std::collections::HashMap<u64, crate::delta::ActionableDelta>,
+        change_cost_weights: Option<gd_model::build_policy::ChangeCostWeights>,
+    ) -> Self {
         let mut epsilons = std::collections::BTreeMap::new();
         for dim in DIMENSIONS {
             epsilons.insert(dim.name().to_string(), front.config().epsilon(dim));
@@ -1071,6 +1524,7 @@ impl ImprovementFile {
                     .map(|(v, dim)| (dim.name().to_string(), *v))
                     .collect(),
                 delta: deltas.get(&entry.hash).cloned(),
+                frontier: entry.point.frontier,
             }
         };
         let improvements: Vec<_> = front.ordered_candidates().iter().map(json).collect();
@@ -1081,12 +1535,281 @@ impl ImprovementFile {
             epsilons,
             target: (*target).into(),
             generated,
+            frontier_schema: front.baseline.point.frontier.map(|p| p.schema),
+            change_cost_weights,
             preset,
             source,
             policy,
             baseline: json(&front.baseline),
             improvements,
         }
+    }
+
+    /// Stable product table for improve output. Columns follow the selected
+    /// schema, then the fixed baseline-relative metadata columns.
+    fn front_rows(&self) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
+        self.front_rows_for(None)
+    }
+
+    fn front_rows_for(
+        &self,
+        requested: Option<&str>,
+    ) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
+        if let Some(schema) = self.frontier_schema {
+            for build in std::iter::once(&self.baseline).chain(self.improvements.iter()) {
+                match build.frontier {
+                    Some(projection) if projection.schema == schema => {}
+                    Some(_) => {
+                        return Err(
+                            "improvement projection does not match the selected schema".to_string()
+                        );
+                    }
+                    None => {
+                        return Err(
+                            "improvement build is missing its selected projection".to_string()
+                        );
+                    }
+                }
+            }
+        }
+        let axes: Vec<(String, Option<FrontierAxis>)> = if let Some(schema) = self.frontier_schema {
+            let available: Vec<FrontierMetric> =
+                schema.axes().iter().map(|axis| axis.metric).collect();
+            let metrics = if let Some(requested) =
+                requested.filter(|value| !value.trim().is_empty())
+            {
+                requested
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|token| !token.is_empty())
+                    .map(|token| {
+                        let metric = FrontierMetric::parse(token)
+                            .ok_or_else(|| format!("unknown selected frontier metric {token:?}"))?;
+                        if !available.contains(&metric) {
+                            return Err(format!(
+                                "selected frontier metric {token:?} is not present in the archive schema"
+                            ));
+                        }
+                        Ok(metric)
+                    })
+                    .collect::<Result<Vec<_>, String>>()?
+            } else {
+                available
+            };
+            let mut seen = std::collections::HashSet::new();
+            if metrics.is_empty() {
+                return Err("no selected frontier metrics requested".to_string());
+            }
+            if metrics.iter().any(|metric| !seen.insert(*metric)) {
+                return Err("selected frontier metric appears more than once".to_string());
+            }
+            metrics
+                .iter()
+                .map(|metric| {
+                    (
+                        metric.name().to_string(),
+                        schema
+                            .axes()
+                            .iter()
+                            .copied()
+                            .find(|axis| axis.metric == *metric),
+                    )
+                })
+                .collect()
+        } else {
+            let names = requested
+                .filter(|value| !value.trim().is_empty())
+                .map(|value| {
+                    value
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|token| !token.is_empty())
+                        .map(ToOwned::to_owned)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_else(|| self.dimensions.clone());
+            let mut axes = Vec::new();
+            for name in names {
+                if Dimension::parse(&name).is_none() {
+                    return Err(format!("unknown archive dimension {name:?}"));
+                }
+                axes.push((name, None));
+            }
+            if axes.is_empty() {
+                return Err("no archive dimensions selected".to_string());
+            }
+            axes
+        };
+        let mut columns = vec!["build".to_string(), "hash".to_string()];
+        for (name, _) in &axes {
+            columns.push(name.clone());
+            columns.push(format!("{name}_delta"));
+            columns.push(format!("{name}_percent"));
+        }
+        columns.extend([
+            "weighted_change_cost".to_string(),
+            "change_vector".to_string(),
+            "confidence".to_string(),
+            "explain".to_string(),
+        ]);
+        let value = |build: &ArchiveBuildJson, name: &str, axis: Option<FrontierAxis>| {
+            let projected = axis.and_then(|axis| {
+                let projection = build.frontier?;
+                if self.frontier_schema != Some(projection.schema) {
+                    return None;
+                }
+                let index = projection
+                    .schema
+                    .axes()
+                    .iter()
+                    .position(|candidate| *candidate == axis)?;
+                Some(projection.values[index])
+            });
+            if axis.is_some() {
+                projected
+            } else {
+                build.scores.get(name).copied()
+            }
+        };
+        let baseline = &self.baseline;
+        let rows: Vec<Vec<String>> = std::iter::once(&self.baseline)
+            .chain(self.improvements.iter())
+            .enumerate()
+            .map(|(index, build)| {
+                let mut row = vec![(index + 1).to_string(), build.hash.clone()];
+                for (name, axis) in &axes {
+                    let current = value(build, name, *axis);
+                    let before = value(baseline, name, *axis);
+                    let delta = current
+                        .zip(before)
+                        .map(|(current, before)| current - before);
+                    let percent = current.zip(before).and_then(|(current, before)| {
+                        (before != 0.0).then_some((current - before) / before * 100.0)
+                    });
+                    row.push(current.map(format_value).unwrap_or_else(|| "?".to_string()));
+                    row.push(delta.map(format_value).unwrap_or_else(|| "?".to_string()));
+                    row.push(percent.map(format_value).unwrap_or_else(|| "?".to_string()));
+                }
+                let weighted = self
+                    .frontier_schema
+                    .and_then(|schema| {
+                        schema
+                            .axes()
+                            .iter()
+                            .position(|axis| axis.metric == FrontierMetric::ChangeCost)
+                    })
+                    .and_then(|index| build.frontier.map(|projection| projection.values[index]));
+                let vector = build
+                    .delta
+                    .as_ref()
+                    .map(|delta| {
+                        serde_json::to_string(&delta.change_cost.vector)
+                            .unwrap_or_else(|_| "?".to_string())
+                    })
+                    .unwrap_or_else(|| "-".to_string());
+                let confidence = build
+                    .delta
+                    .as_ref()
+                    .map(|delta| delta.confidence.relative.as_str())
+                    .unwrap_or("-");
+                let explain = build
+                    .delta
+                    .as_ref()
+                    .map(|delta| delta.explain.command.as_str())
+                    .unwrap_or("-");
+                row.extend([
+                    weighted
+                        .map(format_value)
+                        .unwrap_or_else(|| "?".to_string()),
+                    vector,
+                    confidence.to_string(),
+                    explain.to_string(),
+                ]);
+                row
+            })
+            .collect();
+        Ok((columns, rows))
+    }
+
+    pub fn render_front_table(&self) -> Result<String, String> {
+        let (columns, rows) = self.front_rows()?;
+        Ok(render_aligned_table(&columns, &rows))
+    }
+
+    /// Render an improvement front over requested selected metrics.
+    ///
+    /// A schema-bearing file accepts only metrics in its schema, in the
+    /// requested order. A legacy file keeps its historical dimensions.
+    pub fn render_front_query_table(&self, requested: Option<&str>) -> Result<String, String> {
+        let (columns, rows) = self.front_rows_for(requested)?;
+        Ok(render_aligned_table(&columns, &rows))
+    }
+
+    /// Stable CSV route with the same columns as `render_front_table`.
+    pub fn render_front_csv(&self) -> Result<String, String> {
+        let (columns, rows) = self.front_rows()?;
+        Ok(render_csv_rows(columns, rows))
+    }
+
+    /// Render CSV over requested selected metrics.
+    pub fn render_front_query_csv(&self, requested: Option<&str>) -> Result<String, String> {
+        let (columns, rows) = self.front_rows_for(requested)?;
+        Ok(render_csv_rows(columns, rows))
+    }
+}
+
+fn csv_escape(value: &str) -> String {
+    if value.contains([',', '"', '\n']) {
+        format!("\"{}\"", value.replace('"', "\"\""))
+    } else {
+        value.to_string()
+    }
+}
+
+fn render_aligned_table(header: &[String], rows: &[Vec<String>]) -> String {
+    let widths: Vec<usize> = (0..header.len())
+        .map(|column| {
+            header[column]
+                .len()
+                .max(rows.iter().map(|row| row[column].len()).max().unwrap_or(0))
+        })
+        .collect();
+    let line = |cells: &[String]| {
+        cells
+            .iter()
+            .zip(&widths)
+            .map(|(cell, width)| format!("{cell:>width$}"))
+            .collect::<Vec<_>>()
+            .join("  ")
+    };
+    let mut out = line(header);
+    out.push('\n');
+    for row in rows {
+        out.push_str(&line(row));
+        out.push('\n');
+    }
+    out
+}
+
+fn render_csv_rows(header: Vec<String>, rows: Vec<Vec<String>>) -> String {
+    std::iter::once(header)
+        .chain(rows)
+        .map(|row| {
+            row.iter()
+                .map(|value| csv_escape(value))
+                .collect::<Vec<_>>()
+                .join(",")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n"
+}
+
+fn format_value(value: f32) -> String {
+    if value.is_finite() {
+        format!("{value:.3}")
+    } else {
+        "?".to_string()
     }
 }
 
@@ -1111,6 +1834,7 @@ impl ArchiveFile {
                     .map(|(v, dim)| (dim.name().to_string(), *v))
                     .collect(),
                 delta: None,
+                frontier: e.point.frontier,
             })
             .collect();
         // Deterministic file order: dps descending, then hash ascending.
@@ -1128,6 +1852,7 @@ impl ArchiveFile {
             epsilons,
             target: (*target).into(),
             generated,
+            frontier_schema: archive.schema,
             builds,
         }
     }
@@ -1141,6 +1866,31 @@ impl ArchiveFile {
         }
         if self.version != 1 {
             return Err(format!("unsupported archive version {}", self.version));
+        }
+        if let Some(schema) = self.frontier_schema {
+            schema.validate()?;
+            if requested.is_some() {
+                return Err(
+                    "projected archives require typed frontier metrics; use query_metrics"
+                        .to_string(),
+                );
+            }
+        }
+        for build in &self.builds {
+            match (self.frontier_schema, build.frontier) {
+                (Some(schema), Some(projection)) if projection.schema == schema => {}
+                (None, None) => {}
+                (Some(_), None) => {
+                    return Err(
+                        "archive schema metadata has a build without a projection".to_string()
+                    );
+                }
+                _ => {
+                    return Err(
+                        "archive build projection does not match archive schema".to_string()
+                    );
+                }
+            }
         }
         for d in &self.dimensions {
             if Dimension::parse(d).is_none() {
@@ -1178,8 +1928,89 @@ impl ArchiveFile {
         }
     }
 
+    pub fn query_metrics(&self, requested: Option<&str>) -> Result<Vec<ArchiveMetric>, String> {
+        if self.frontier_schema.is_none() {
+            return self
+                .dimensions(requested)
+                .map(|dimensions| dimensions.into_iter().map(ArchiveMetric::Legacy).collect());
+        }
+        let schema = self.frontier_schema.expect("checked above");
+        schema.validate()?;
+        let available: Vec<FrontierMetric> = schema.axes().iter().map(|axis| axis.metric).collect();
+        let Some(requested) = requested.filter(|value| !value.trim().is_empty()) else {
+            return Ok(available.into_iter().map(ArchiveMetric::Frontier).collect());
+        };
+        let mut selected = Vec::new();
+        for token in requested
+            .split(',')
+            .map(str::trim)
+            .filter(|token| !token.is_empty())
+        {
+            let metric = FrontierMetric::parse(token).ok_or_else(|| {
+                format!(
+                    "unknown selected frontier metric {token:?} (available: {})",
+                    available
+                        .iter()
+                        .map(|metric| metric.name())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                )
+            })?;
+            if !available.contains(&metric) {
+                return Err(format!(
+                    "selected frontier metric {token:?} is not present in the archive schema"
+                ));
+            }
+            if selected.contains(&metric) {
+                return Err(format!(
+                    "selected frontier metric {token:?} appears more than once"
+                ));
+            }
+            selected.push(metric);
+        }
+        if selected.is_empty() {
+            return Err("no selected frontier metrics requested".to_string());
+        }
+        Ok(selected.into_iter().map(ArchiveMetric::Frontier).collect())
+    }
+
+    pub fn render_query_table(&self, requested: Option<&str>) -> Result<String, String> {
+        let metrics = self.query_metrics(requested)?;
+        if self.frontier_schema.is_none() {
+            let dimensions: Vec<Dimension> = metrics
+                .into_iter()
+                .map(|metric| match metric {
+                    ArchiveMetric::Legacy(dimension) => dimension,
+                    ArchiveMetric::Frontier(_) => unreachable!(),
+                })
+                .collect();
+            return Ok(self.render_table(&dimensions));
+        }
+        let (header, rows) = self.selected_rows_for(&metrics)?;
+        Ok(render_aligned_table(&header, &rows))
+    }
+
+    pub fn render_query_csv(&self, requested: Option<&str>) -> Result<String, String> {
+        let metrics = self.query_metrics(requested)?;
+        if self.frontier_schema.is_none() {
+            let dimensions: Vec<Dimension> = metrics
+                .into_iter()
+                .map(|metric| match metric {
+                    ArchiveMetric::Legacy(dimension) => dimension,
+                    ArchiveMetric::Frontier(_) => unreachable!(),
+                })
+                .collect();
+            return Ok(self.render_csv(&dimensions));
+        }
+        let (header, rows) = self.selected_rows_for(&metrics)?;
+        Ok(render_csv_rows(header, rows))
+    }
+
     /// Render the archive as an aligned table over the given dimensions.
     pub fn render_table(&self, dims: &[Dimension]) -> String {
+        if self.frontier_schema.is_some() {
+            return self.render_selected_table();
+        }
         let mut out = String::new();
         let header: Vec<String> = std::iter::once("build".to_string())
             .chain(std::iter::once("hash".to_string()))
@@ -1227,6 +2058,9 @@ impl ArchiveFile {
 
     /// Render the archive as CSV over the given dimensions (header first).
     pub fn render_csv(&self, dims: &[Dimension]) -> String {
+        if self.frontier_schema.is_some() {
+            return self.render_selected_csv();
+        }
         let mut out = String::new();
         out.push_str("build,hash");
         for d in dims {
@@ -1250,6 +2084,114 @@ impl ArchiveFile {
             out.push('\n');
         }
         out
+    }
+
+    fn selected_rows(&self) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
+        let Some(schema) = self.frontier_schema else {
+            return Err("selected archive rendering requires a frontier schema".to_string());
+        };
+        let metrics = schema
+            .axes()
+            .iter()
+            .copied()
+            .map(|axis| ArchiveMetric::Frontier(axis.metric))
+            .collect::<Vec<_>>();
+        self.selected_rows_for(&metrics)
+    }
+
+    fn selected_rows_for(
+        &self,
+        metrics: &[ArchiveMetric],
+    ) -> Result<(Vec<String>, Vec<Vec<String>>), String> {
+        let Some(schema) = self.frontier_schema else {
+            return Err("selected archive rendering requires a frontier schema".to_string());
+        };
+        schema.validate()?;
+        let columns: Vec<String> = std::iter::once("build".to_string())
+            .chain(std::iter::once("hash".to_string()))
+            .chain(metrics.iter().map(|metric| match metric {
+                ArchiveMetric::Frontier(metric) => metric.name().to_string(),
+                ArchiveMetric::Legacy(dimension) => dimension.name().to_string(),
+            }))
+            .collect();
+        let rows = self
+            .builds
+            .iter()
+            .enumerate()
+            .map(|(index, build)| {
+                let projection = build.frontier.ok_or_else(|| {
+                    "archive build is missing its selected frontier projection".to_string()
+                })?;
+                if projection.schema != schema {
+                    return Err("archive build has a mismatched frontier schema".to_string());
+                }
+                let mut row = vec![(index + 1).to_string(), build.hash.clone()];
+                for metric in metrics {
+                    let axis = match metric {
+                        ArchiveMetric::Frontier(metric) => schema
+                            .axes()
+                            .iter()
+                            .position(|axis| axis.metric == *metric)
+                            .ok_or_else(|| {
+                                "selected metric is not present in the archive schema".to_string()
+                            })?,
+                        ArchiveMetric::Legacy(_) => {
+                            return Err(
+                                "legacy dimensions cannot query a projected archive".to_string()
+                            );
+                        }
+                    };
+                    row.push(format_value(projection.values[axis]));
+                }
+                Ok(row)
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok((columns, rows))
+    }
+
+    fn render_selected_table(&self) -> String {
+        let Ok((header, rows)) = self.selected_rows() else {
+            return "error: archive selected frontier projection is invalid\n".to_string();
+        };
+        let widths: Vec<usize> = (0..header.len())
+            .map(|column| {
+                header[column]
+                    .len()
+                    .max(rows.iter().map(|row| row[column].len()).max().unwrap_or(0))
+            })
+            .collect();
+        let line = |cells: &[String]| {
+            cells
+                .iter()
+                .zip(&widths)
+                .map(|(cell, width)| format!("{cell:>width$}"))
+                .collect::<Vec<_>>()
+                .join("  ")
+        };
+        let mut out = line(&header);
+        out.push('\n');
+        for row in rows {
+            out.push_str(&line(&row));
+            out.push('\n');
+        }
+        out
+    }
+
+    fn render_selected_csv(&self) -> String {
+        let Ok((header, rows)) = self.selected_rows() else {
+            return "error: archive selected frontier projection is invalid\n".to_string();
+        };
+        std::iter::once(header)
+            .chain(rows)
+            .map(|row| {
+                row.iter()
+                    .map(|value| csv_escape(value))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n"
     }
 }
 
@@ -1410,6 +2352,380 @@ mod tests {
 
     fn point(v: [f32; 8]) -> ArchivePoint {
         ArchivePoint::new(v)
+    }
+
+    #[test]
+    fn frontier_schema_validates_shape_orientation_and_duplicates() {
+        let practical = FrontierAxis::new(FrontierMetric::PracticalDps, true, 500.0).unwrap();
+        let survival = FrontierAxis::new(FrontierMetric::Survival, true, 3.0).unwrap();
+        assert!(FrontierSchema::new(vec![practical, survival]).is_ok());
+        assert!(FrontierSchema::new(vec![practical]).is_err());
+        assert!(FrontierSchema::new(vec![practical, practical]).is_err());
+        assert!(FrontierAxis::new(FrontierMetric::Farm, true, 1.0).is_err());
+        assert!(FrontierAxis::new(FrontierMetric::Dps, true, f32::NAN).is_err());
+        let malformed = FrontierSchema {
+            axes: [practical; 4],
+            len: 5,
+        };
+        assert!(malformed.validate().is_err());
+    }
+
+    #[test]
+    fn selected_frontier_ignores_unselected_archive_axes() {
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::StaticDps, true, 10.0).unwrap(),
+            FrontierAxis::new(FrontierMetric::Survival, true, 1.0).unwrap(),
+        ])
+        .unwrap();
+        let a = schema
+            .project(
+                &point([100.0, 0.0, 10.0, 0.0, 0.0, 9.0, 200.0, 9.0]),
+                FrontierMetrics {
+                    static_dps: Some(100.0),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let b = schema
+            .project(
+                &point([100.0, 1.0, 10.0, 0.0, 0.0, 1.0, 10.0, 0.1]),
+                FrontierMetrics {
+                    static_dps: Some(100.0),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(schema.cell(&a), schema.cell(&b));
+        assert!(!schema.dominates(&a, &b));
+    }
+
+    #[test]
+    fn static_and_practical_metrics_are_separate_values() {
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::StaticDps, true, 1.0).unwrap(),
+            FrontierAxis::new(FrontierMetric::PracticalDps, true, 1.0).unwrap(),
+        ])
+        .unwrap();
+        let point = point([10.0; 8]);
+        let projection = schema
+            .project(
+                &point,
+                FrontierMetrics {
+                    static_dps: Some(10.0),
+                    practical_dps: Some(20.0),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(projection.values[..2], [10.0, 20.0]);
+    }
+
+    #[test]
+    fn selected_archive_axes_change_the_retained_front() {
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::Dps, true, 1.0).unwrap(),
+            FrontierAxis::new(FrontierMetric::Survival, true, 1.0).unwrap(),
+        ])
+        .unwrap();
+        let mut archive = Archive::new_with_schema(ArchiveConfig::default(), Some(schema));
+        for (hash, survival) in [(1, 10.0), (2, 20.0)] {
+            let point = point([100.0, 0.0, survival, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            let projection = schema.project(&point, FrontierMetrics::default()).unwrap();
+            assert!(
+                archive
+                    .insert_diagnosed_for_test(
+                        hash,
+                        Build::default(),
+                        point.with_projection(projection),
+                    )
+                    .is_ok()
+            );
+        }
+        assert_eq!(archive.len(), 1);
+        assert!(archive.entries().iter().any(|entry| entry.hash == 2));
+    }
+
+    #[test]
+    fn explicit_nonlegacy_frontier_axis_changes_generic_archive_selection() {
+        let raw = point([100.0, 0.0, 10.0, 0.0, 0.0, 1.0, 10.0, 0.0]);
+        let lower_dps = point([90.0, 0.0, 10.0, 0.0, 0.0, 1.0, 10.0, 0.0]);
+        let mut legacy = Archive::new(ArchiveConfig::default());
+        legacy
+            .insert_diagnosed_for_test(1, Build::default(), raw)
+            .unwrap();
+        legacy
+            .insert_diagnosed_for_test(2, Build::default(), lower_dps)
+            .unwrap_err();
+
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::Dps, true, 1.0).unwrap(),
+            FrontierAxis::new(FrontierMetric::Life, true, 1.0).unwrap(),
+        ])
+        .unwrap();
+        let mut selected = Archive::new_with_schema(ArchiveConfig::default(), Some(schema));
+        for (hash, life, candidate_raw) in [(1, 10.0, raw), (2, 20.0, lower_dps)] {
+            let projection = schema
+                .project(
+                    &candidate_raw,
+                    FrontierMetrics {
+                        life: Some(life),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            selected
+                .insert_diagnosed_for_test(
+                    hash,
+                    Build::default(),
+                    candidate_raw.with_projection(projection),
+                )
+                .unwrap();
+        }
+        assert_eq!(legacy.len(), 1);
+        assert_eq!(selected.len(), 2);
+        assert!(selected.entries().iter().any(|entry| entry.hash == 2));
+    }
+
+    #[test]
+    fn archive_reconstruction_rejects_missing_and_mixed_projections() {
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::Dps, true, 10.0).unwrap(),
+            FrontierAxis::new(FrontierMetric::Survival, true, 1.0).unwrap(),
+        ])
+        .unwrap();
+        let raw = point([100.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let projection = schema.project(&raw, FrontierMetrics::default()).unwrap();
+        assert!(
+            Archive::from_entries_with_schema(
+                ArchiveConfig::default(),
+                Some(schema),
+                vec![ArchiveEntry {
+                    hash: 1,
+                    build: Build::default(),
+                    point: raw,
+                }]
+            )
+            .is_err()
+        );
+        let other = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::Dps, true, 20.0).unwrap(),
+            FrontierAxis::new(FrontierMetric::Survival, true, 1.0).unwrap(),
+        ])
+        .unwrap();
+        let other_projection = other.project(&raw, FrontierMetrics::default()).unwrap();
+        assert!(
+            Archive::from_entries_with_schema(
+                ArchiveConfig::default(),
+                Some(schema),
+                vec![
+                    ArchiveEntry {
+                        hash: 1,
+                        build: Build::default(),
+                        point: raw.with_projection(projection),
+                    },
+                    ArchiveEntry {
+                        hash: 2,
+                        build: Build::default(),
+                        point: raw.with_projection(other_projection),
+                    },
+                ]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn archive_file_preserves_empty_schema_and_renders_reordered_axes() {
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::Survival, true, 2.0).unwrap(),
+            FrontierAxis::new(FrontierMetric::Dps, true, 10.0).unwrap(),
+        ])
+        .unwrap();
+        let empty = Archive::new_with_schema(ArchiveConfig::default(), Some(schema));
+        let file = ArchiveFile::from_archive(&empty, &TargetProfile::default(), "test".into());
+        let round_trip: ArchiveFile =
+            serde_json::from_str(&serde_json::to_string(&file).unwrap()).unwrap();
+        assert_eq!(round_trip.frontier_schema, Some(schema));
+        assert_eq!(
+            round_trip.render_csv(&DIMENSIONS),
+            "build,hash,survival,dps\n"
+        );
+
+        let raw = point([321.0, 0.0, 42.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        let projection = schema.project(&raw, FrontierMetrics::default()).unwrap();
+        let mut populated = Archive::new_with_schema(ArchiveConfig::default(), Some(schema));
+        populated
+            .insert_diagnosed_for_test(7, Build::default(), raw.with_projection(projection))
+            .unwrap();
+        let populated =
+            ArchiveFile::from_archive(&populated, &TargetProfile::default(), "test".into());
+        let table = populated.render_table(&DIMENSIONS);
+        assert!(table.lines().next().unwrap().contains("survival"));
+        assert!(table.lines().next().unwrap().contains("dps"));
+        assert!(table.contains("42.000"));
+        assert!(table.contains("321.000"));
+        assert_eq!(
+            populated.render_csv(&DIMENSIONS).lines().next().unwrap(),
+            "build,hash,survival,dps"
+        );
+        assert_eq!(
+            populated
+                .render_query_csv(Some("dps,survival"))
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap(),
+            "build,hash,dps,survival"
+        );
+        assert!(populated.render_query_table(Some("clear")).is_err());
+        assert!(populated.render_query_csv(Some("dps,dps")).is_err());
+    }
+
+    #[test]
+    fn improvement_rendering_is_schema_driven_and_old_files_stay_compatible() {
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::Survival, true, 1.0).unwrap(),
+            FrontierAxis::new(FrontierMetric::Dps, true, 10.0).unwrap(),
+        ])
+        .unwrap();
+        let baseline = point([100.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0]).with_projection(
+            schema
+                .project(
+                    &point([100.0, 0.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+                    FrontierMetrics::default(),
+                )
+                .unwrap(),
+        );
+        let front = ImprovementFront::new(
+            ArchiveConfig::default(),
+            ArchiveEntry {
+                hash: 1,
+                build: Build::default(),
+                point: baseline,
+            },
+        );
+        let file = ImprovementFile::from_front(
+            &front,
+            &TargetProfile::default(),
+            "now".into(),
+            None,
+            None,
+            None,
+        );
+        let table = file.render_front_table().unwrap();
+        assert!(table.contains("survival_delta"));
+        assert!(table.contains("dps_percent"));
+        assert!(
+            file.render_front_csv()
+                .unwrap()
+                .starts_with("build,hash,survival")
+        );
+        assert_eq!(
+            file.render_front_csv().unwrap(),
+            "build,hash,survival,survival_delta,survival_percent,dps,dps_delta,dps_percent,weighted_change_cost,change_vector,confidence,explain\n1,0000000000000001,10.000,0.000,0.000,100.000,0.000,0.000,?,-,-,-\n"
+        );
+        assert_eq!(
+            file.render_front_query_csv(Some("dps,survival"))
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap(),
+            "build,hash,dps,dps_delta,dps_percent,survival,survival_delta,survival_percent,weighted_change_cost,change_vector,confidence,explain"
+        );
+        assert!(file.render_front_query_table(Some("clear")).is_err());
+        assert!(file.render_front_query_csv(Some("dps,dps")).is_err());
+        let legacy = ImprovementFile::from_front(
+            &ImprovementFront::new(
+                ArchiveConfig::default(),
+                ArchiveEntry {
+                    hash: 1,
+                    build: Build::default(),
+                    point: point([100.0; 8]),
+                },
+            ),
+            &TargetProfile::default(),
+            "now".into(),
+            None,
+            None,
+            None,
+        );
+        assert!(legacy.render_front_table().is_ok());
+        let mut old_json = serde_json::to_value(&legacy).unwrap();
+        old_json.as_object_mut().unwrap().remove("frontier_schema");
+        old_json
+            .as_object_mut()
+            .unwrap()
+            .remove("change_cost_weights");
+        let old_file: ImprovementFile = serde_json::from_value(old_json).unwrap();
+        assert!(old_file.render_front_table().is_ok());
+        assert!(
+            old_file
+                .render_front_csv()
+                .unwrap()
+                .starts_with("build,hash,dps")
+        );
+        let old_literal = serde_json::json!({
+            "format": "gdmm-improvement-front",
+            "version": 1,
+            "dimensions": ["dps", "clear", "survival", "burst", "energy", "buttons", "apm", "farm"],
+            "epsilons": {
+                "dps": 1.0, "clear": 1.0, "survival": 1.0, "burst": 1.0,
+                "energy": 1.0, "buttons": 1.0, "apm": 1.0, "farm": 1.0
+            },
+            "target": {
+                "resists": [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                "da": 0.0, "armor": 0.0, "absorption": 0.0, "freeze_eligible": false
+            },
+            "generated": "historical-fixture",
+            "preset": null,
+            "source": null,
+            "policy": null,
+            "baseline": {
+                "hash": "0000000000000001",
+                "build": {},
+                "scores": {
+                    "dps": 100.0, "clear": 100.0, "survival": 100.0,
+                    "burst": 100.0, "energy": 100.0, "buttons": 100.0,
+                    "apm": 100.0, "farm": 100.0
+                }
+            },
+            "improvements": []
+        });
+        let old_literal: ImprovementFile = serde_json::from_value(old_literal).unwrap();
+        assert!(old_literal.frontier_schema.is_none());
+        assert!(old_literal.render_front_table().unwrap().contains("dps"));
+        assert!(
+            old_literal
+                .render_front_csv()
+                .unwrap()
+                .starts_with("build,hash,dps")
+        );
+        assert_eq!(csv_escape("a,b\"c"), "\"a,b\"\"c\"");
+    }
+
+    #[test]
+    fn practical_dps_requires_an_explicit_execution_result() {
+        let schema = FrontierSchema::new(vec![
+            FrontierAxis::new(FrontierMetric::PracticalDps, true, 500.0).unwrap(),
+            FrontierAxis::new(FrontierMetric::Survival, true, 3.0).unwrap(),
+        ])
+        .unwrap();
+        assert!(
+            schema
+                .project(&point([1.0; 8]), FrontierMetrics::default())
+                .is_err()
+        );
+        assert!(
+            schema
+                .project(
+                    &point([1.0; 8]),
+                    FrontierMetrics {
+                        practical_dps: Some(2.0),
+                        ..Default::default()
+                    }
+                )
+                .is_ok()
+        );
     }
 
     /// A small fixture front with an explicit dps/survival/clear tradeoff.
