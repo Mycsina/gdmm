@@ -35,30 +35,27 @@ enum Command {
         /// imported.
         #[arg(long, default_value = "nominal")]
         roll_mode: String,
-        /// M16: evaluate with the rotation scheduler (action-stream DPS,
-        /// action log, energy trace, rotation-aware proc binding) instead
-        /// of the static per-skill rate model. The spec's optional
-        /// `"rotation"` block (priority list, seconds, max actions per
-        /// minute, movement uptime loss) is honored; the flags below
-        /// override it.
+        /// Evaluate with the rotation scheduler (action-stream DPS, action
+        /// log, energy trace, rotation-aware proc binding) instead of the
+        /// static per-skill rate model. The spec's optional `"rotation"`
+        /// block (priority list, seconds, max actions per minute, movement
+        /// uptime loss) is honored; the flags below override it.
         #[arg(long)]
         rotation: bool,
-        /// M16: length of the simulated rotation window in seconds
-        /// (default 30).
+        /// Length of the simulated rotation window in seconds (default 30).
         #[arg(long)]
         rotation_seconds: Option<f64>,
-        /// M16 (milestone A): maximum button presses per minute the
-        /// rotation may execute.
+        /// Maximum button presses per minute the rotation may execute.
         #[arg(long)]
         max_actions_per_minute: Option<f32>,
-        /// M16: fraction of the timeline spent moving instead of casting
-        /// (0..1, default 0).
+        /// Fraction of the timeline spent moving instead of casting (0..1,
+        /// default 0).
         #[arg(long)]
         movement_uptime_loss: Option<f32>,
-        /// M23: named execution profile for the one rotation scheduler.
+        /// Named execution profile for the rotation scheduler.
         #[arg(long)]
         execution_profile: Option<String>,
-        /// M17: evaluate the M17 scenario survival model and print the
+        /// Evaluate the scenario survival model and print the
         /// per-scenario outcome table. A comma-separated scenario list (one
         /// of trash-aoe, fast-small-hits, large-burst, spell-burst,
         /// sustained-boss, celestial) or "all".
@@ -85,14 +82,14 @@ enum Command {
         /// Write the improvement front as a JSON archive.
         #[arg(long)]
         front: Option<PathBuf>,
-        /// M23: named execution profile for improvement scoring.
+        /// Named execution profile for improvement scoring.
         #[arg(long)]
         execution_profile: Option<String>,
-        /// M23: repeated frontier axes, comma-separated "metric:epsilon"
-        /// pairs.
+        /// Frontier axes as metric:epsilon pairs, comma-separated
+        /// (example: --axes practical_dps:500,survival:3).
         #[arg(long)]
         axes: Option<String>,
-        /// M23: repeated baseline change-cost weights as `name=value`.
+        /// Baseline change-cost weights as name=value (repeatable).
         #[arg(long = "change-cost")]
         change_cost: Vec<String>,
     },
@@ -137,14 +134,14 @@ enum Command {
     /// Answer `why is <stat> <value>?` for one folded stat of a build spec:
     /// every source (character base, gear piece + affix, set tier, skill at
     /// its effective level, mastery bar, devotion star) with its exact
-    /// contribution, summing to the folded value (M12 provenance).
+    /// contribution, summing to the folded value.
     Why {
         /// Path to a JSON build spec (see --help/README).
         spec: PathBuf,
         /// Stat field name, e.g. `offensiveFireModifier`.
         stat: String,
     },
-    /// Milestone B: the first-class ablation report of a build spec — per
+    /// The ablation report of a build spec — per
     /// gear slot (DPS/survival delta if the piece is removed, constraints
     /// repaired, set bonuses enabled, skill bonuses contributed, best
     /// alternative from the slot's searched candidates), per-skill per-point
@@ -155,24 +152,22 @@ enum Command {
     Explain {
         /// Path to a JSON build spec (see --help/README).
         spec: PathBuf,
-        /// M16: evaluate with the rotation scheduler so the proc bindings
-        /// are stream-derived (the spec's optional `"rotation"` block and
-        /// the flags below override each other exactly like `build`).
+        /// Evaluate with the rotation scheduler so the proc bindings are
+        /// stream-derived (the spec's optional `"rotation"` block and the
+        /// flags below override each other exactly like `build`).
         #[arg(long)]
         rotation: bool,
-        /// M16: length of the simulated rotation window in seconds
-        /// (default 30).
+        /// Length of the simulated rotation window in seconds (default 30).
         #[arg(long)]
         rotation_seconds: Option<f64>,
-        /// M16 (milestone A): maximum button presses per minute the
-        /// rotation may execute.
+        /// Maximum button presses per minute the rotation may execute.
         #[arg(long)]
         max_actions_per_minute: Option<f32>,
-        /// M16: fraction of the timeline spent moving instead of casting
-        /// (0..1, default 0).
+        /// Fraction of the timeline spent moving instead of casting (0..1,
+        /// default 0).
         #[arg(long)]
         movement_uptime_loss: Option<f32>,
-        /// M23: named execution profile for the one rotation scheduler.
+        /// Named execution profile for the rotation scheduler.
         #[arg(long)]
         execution_profile: Option<String>,
     },
@@ -241,9 +236,9 @@ enum Command {
         #[arg(long)]
         skill: Option<String>,
         /// Damage objective optimized after build constraints are satisfied.
-        /// "balanced" selects the archive's knee point (the M18 weighted
-        /// selection over the normalized archive dimensions; weights via
-        /// --balanced-weight) instead of the old scalar.
+        /// "balanced" selects the archive's knee point: the weighted
+        /// selection over the normalized archive dimensions (weights via
+        /// --balanced-weight).
         #[arg(long, default_value = "dps")]
         objective: String,
         /// DPS weight of the balanced objective.
@@ -253,8 +248,8 @@ enum Command {
         /// absorption geometric mean).
         #[arg(long, default_value_t = 1.0)]
         survival_weight: f32,
-        /// Baseline DPS for the balanced objective (default: owner Sorcerer,
-        /// model, 2026-08-13 re-baseline).
+        /// Baseline DPS for the balanced objective (default: the reference
+        /// build's DPS).
         #[arg(long, default_value_t = 207_908.0)]
         baseline_dps: f32,
         /// Baseline life for the balanced objective.
@@ -281,6 +276,7 @@ enum Command {
         /// Beam-search width for gear and devotions (default 64).
         #[arg(long)]
         beam: Option<usize>,
+        /// RNG seed for candidate generation (default 42).
         #[arg(long)]
         seed: Option<u64>,
         /// Write the best build as a JSON spec (for gdmm build).
@@ -324,16 +320,20 @@ enum Command {
         /// Require at least one movement-classed skill (leap/charge/blink).
         #[arg(long, default_value_t = false)]
         require_movement_skill: bool,
-        /// Maximum estimated button presses per minute (approximate until
-        /// the M16 rotation scheduler). Unset: soft only.
+        /// Maximum estimated button presses per minute. Unset: soft only.
         #[arg(long)]
         max_apm: Option<f32>,
+        /// Minimum life for a feasible build (hard constraint).
         #[arg(long, default_value_t = 0.0)]
         min_life: f32,
+        /// Minimum defensive ability for a feasible build (hard constraint).
         #[arg(long, default_value_t = 0.0)]
         min_da: f32,
+        /// Minimum armor value for a feasible build (hard constraint).
         #[arg(long, default_value_t = 0.0)]
         min_armor: f32,
+        /// Minimum armor absorption percent for a feasible build (hard
+        /// constraint).
         #[arg(long, default_value_t = 0.0)]
         min_absorption: f32,
         /// Maximum skill energy use per second beyond passive regeneration.
@@ -386,7 +386,7 @@ enum Command {
         /// enforced as a constraint (e.g. --min-profile-dps boss=4000).
         #[arg(long)]
         min_profile_dps: Vec<String>,
-        /// M17: minimum TTW-with-sustain seconds for one scenario,
+        /// Minimum TTW-with-sustain seconds for one scenario,
         /// "scenario=seconds" (repeatable), enforced as a hard constraint
         /// under the robust/survival objective (e.g.
         /// --min-survival celestial=1.5).
@@ -396,147 +396,144 @@ enum Command {
         /// (repeatable).
         #[arg(long)]
         profile_weight: Vec<String>,
-        /// M16: evaluate candidates with the rotation scheduler (action
+        /// Evaluate candidates with the rotation scheduler (the action
         /// stream replaces the static rate DPS in the objective).
         #[arg(long)]
         rotation: bool,
-        /// M16: length of the simulated rotation window in seconds
-        /// (default 30).
+        /// Length of the simulated rotation window in seconds (default 30).
         #[arg(long)]
         rotation_seconds: Option<f64>,
-        /// M16 (milestone A): maximum button presses per minute the
-        /// rotation may execute.
+        /// Maximum button presses per minute the rotation may execute.
         #[arg(long)]
         max_actions_per_minute: Option<f32>,
-        /// M16: fraction of the timeline spent moving instead of casting
-        /// (0..1, default 0).
+        /// Fraction of the timeline spent moving instead of casting (0..1,
+        /// default 0).
         #[arg(long)]
         movement_uptime_loss: Option<f32>,
-        /// M23: named execution profile for search evaluation.
+        /// Named execution profile for search evaluation.
         #[arg(long)]
         execution_profile: Option<String>,
-        /// M23: execution profiles to aggregate, comma-separated.
+        /// Execution profiles to aggregate, comma-separated.
         #[arg(long)]
         execution_profiles: Option<String>,
-        /// M23: execution aggregation: weighted, geometric, worst, cvar20,
+        /// Execution aggregation: weighted, geometric, worst, cvar20,
         /// or primary.
         #[arg(long)]
         execution_aggregation: Option<String>,
-        /// M23: primary target name for the execution matrix.
+        /// Primary target name for the execution matrix.
         #[arg(long)]
         execution_primary_target: Option<String>,
-        /// M23: primary execution profile name for the execution matrix.
+        /// Primary execution profile name for the execution matrix.
         #[arg(long)]
         execution_primary: Option<String>,
-        /// M23: minimum ratio for every non-primary execution-matrix cell.
+        /// Minimum ratio for every non-primary execution-matrix cell.
         #[arg(long)]
         execution_floor: Option<f32>,
-        /// M13: top-level search architecture. "coordinate" (default) is the
-        /// pre-M13 phase pipeline; "alns" runs the destroy/repair loop with
-        /// adaptive operator selection.
+        /// Top-level search architecture. "coordinate" (default) is the
+        /// phase pipeline; "alns" runs the destroy/repair loop with adaptive
+        /// operator selection.
         #[arg(long, default_value = "coordinate")]
         search_mode: String,
-        /// M18: write the Pareto archive (the full epsilon-nondominated
+        /// Write the Pareto archive (the full epsilon-nondominated
         /// front: builds + per-dimension scores over dps, clear, survival,
         /// burst, energy, buttons, apm, farm) to this JSON path.
         #[arg(long)]
         front: Option<PathBuf>,
-        /// M18: report the archive selection of this preset as the headline
+        /// Report the archive selection of this preset as the headline
         /// build: dps (the dps extremum), balanced (the weighted knee),
         /// celestial-killer (max dps with worst-scenario survival >= 30 s),
         /// campaign-clear (max clear with worst-scenario survival >= 60 s),
         /// or survivalist (max survival).
         #[arg(long)]
         preset: Option<String>,
-        /// M18: override one archive dimension's epsilon, "dim=value"
+        /// Override one archive dimension's epsilon, "dim=value"
         /// (repeatable; defaults: dps 500, clear 0.05, survival 3 s,
         /// burst 0.25, energy 0.1, buttons 1, apm 10, farm 0.25).
         #[arg(long)]
         front_step: Vec<String>,
-        /// M18: override one archive dimension's weight in the balanced
+        /// Override one archive dimension's weight in the balanced
         /// selection, "dim=weight" (repeatable; default 1.0 per dimension).
-        /// M22: the selection bounds each dimension's contribution
-        /// (effective weight w / (normalized value + 0.1)), so no single
-        /// dimension's weight can collapse another dimension's influence
-        /// below the smoothing floor (the Grenado survival=3 overshoot:
-        /// the knee's dps had collapsed to the bottom decile).
+        /// Each dimension's contribution is bounded (effective weight
+        /// w / (normalized value + 0.1)), so no single dimension collapses
+        /// another's influence below the smoothing floor.
         #[arg(long)]
         balanced_weight: Vec<String>,
-        /// M23: select two to four frontier axes, comma-separated
-        /// "metric:epsilon" pairs.
+        /// Select two to four frontier axes as metric:epsilon pairs,
+        /// comma-separated (example: --axes practical_dps:500,survival:3).
         #[arg(long)]
         axes: Option<String>,
-        /// M23: override baseline change-cost weights as "name=value".
+        /// Override baseline change-cost weights as "name=value"
+        /// (repeatable).
         #[arg(long)]
         change_cost: Vec<String>,
-        /// M21c: the objective-diverse mode's chain count. The nine
+        /// Objective-diverse mode's chain count. The nine
         /// canonical scalarizations run first (pure dps/clear/survival,
         /// floored dps/clear, low-complexity, low-farm, Dirichlet, and
         /// epsilon-constrained); extras are seeded Dirichlet draws.
         #[arg(long, default_value_t = 9)]
         chains: usize,
-        /// M21c: worker pool size for the chains (default
+        /// Worker pool size for the chains (default
         /// min(10, cores - 2)).
         #[arg(long)]
         workers: Option<usize>,
-        /// M21c: hard cap on shared-archive entries (the discovered view
+        /// Hard cap on shared-archive entries (the discovered view
         /// evicts the weakest entry beyond the cap).
         #[arg(long, default_value_t = 1024)]
         front_cap: usize,
-        /// M21c: cap on the retained evicted history (the offline
+        /// Cap on the retained evicted history (the offline
         /// compaction's extra pool).
         #[arg(long, default_value_t = 512)]
         front_evicted_cap: usize,
-        /// M21c: wall-clock interval between archive checkpoint writes
+        /// Wall-clock interval between archive checkpoint writes
         /// (never per-candidate).
         #[arg(long, default_value_t = 30)]
         front_checkpoint_secs: u64,
-        /// M21c: optional compressed event journal (one line per archive
+        /// Optional compressed event journal (one line per archive
         /// mutation).
         #[arg(long)]
         front_journal: Option<PathBuf>,
-        /// M21c: override one dimension's hypervolume reference,
+        /// Override one dimension's hypervolume reference,
         /// "dim=value" (repeatable; defaults: 0 for the maximized dims,
         /// buttons 10, apm 300, farm 10). Fixed before the run — never
         /// derived from the observed front.
         #[arg(long)]
         hv_reference: Vec<String>,
-        /// M21c: the exact hypervolume's unique dimension subset (default
+        /// The exact hypervolume's unique dimension subset (default
         /// dps,survival,clear; maximum 4 dimensions).
         #[arg(long, default_value = "dps,survival,clear")]
         hv_dims: String,
-        /// M21c: user-named target dimensions for the target-cell repair,
+        /// User-named target dimensions for the target-cell repair,
         /// "dim=value" (repeatable; default picks the least-populated recent
         /// epsilon cell automatically).
         #[arg(long)]
         bias_dims: Vec<String>,
-        /// M21c: the direction-bias strength (roulette multiplier
+        /// The direction-bias strength (roulette multiplier
         /// 1 + strength x overlap).
         #[arg(long, default_value_t = 4.0)]
         bias_strength: f32,
-        /// M21c: the target-cell repair cadence (ALNS iterations).
+        /// The target-cell repair cadence (ALNS iterations).
         #[arg(long, default_value_t = 32)]
         repair_interval: u64,
-        /// M21: per-chain coordinate warm-up budget cap in seconds (ALNS
+        /// Per-chain coordinate warm-up budget cap in seconds (ALNS
         /// only). When the cap expires mid-init, the chain proceeds to the
         /// destroy/repair loop with the partial build as its starting
         /// incumbent; unset keeps the whole budget available to init.
         #[arg(long)]
         init_budget: Option<f64>,
-        /// M21g: pin specific equipment. "fragment[:count]" (repeatable):
+        /// Pin specific equipment. "fragment[:count]" (repeatable):
         /// a candidate build must equip at least `count` base items whose
         /// names contain the fragment (case-insensitive substring; count
         /// defaults to 1). Locked slots are never mutated by the search.
         #[arg(long)]
         lock_item: Vec<String>,
-        /// M22: warm-start the search from a saved build spec (the JSON
+        /// Warm-start the search from a saved build spec (the JSON
         /// written by `search --save`). ALNS restart 0 seeds from this build
         /// instead of a coordinate warm-up; the build still passes
         /// spend/legalize and the full constraint report on entry. A spec
         /// that fails to parse is a hard error.
         #[arg(long)]
         init_build: Option<PathBuf>,
-        /// M22 loot pool: restrict gear candidates to the base records the
+        /// Restrict gear candidates to the base records the
         /// player owns (the JSON written by `scripts/gdia-export.py` from a
         /// GDIA stash). Affix rolls, components, and augments stay
         /// unrestricted (farmable/craftable). An empty or unparseable pool
@@ -557,7 +554,7 @@ enum Command {
         /// Guide topic: optimize, stash, search, names, or results.
         topic: Option<String>,
     },
-    /// M22: optimize the changeable addon layer of an existing build spec —
+        /// Optimize the changeable addon layer of an existing build spec —
     /// components, augments, and the relic completion bonus. Gear, skills,
     /// devotions, and attributes stay exactly as the spec defines them (the
     /// user's build); the search space is the addon layer only, so a minute
@@ -598,7 +595,7 @@ enum Command {
         #[arg(long, default_value_t = 80.0)]
         min_resist: f32,
     },
-    /// M18: render a Pareto archive file (`search --front`) as a table or
+    /// Render a Pareto archive file (`search --front`) as a table or
     /// CSV over a dimension subset. Reads the file only — no game data
     /// needed.
     Front {
@@ -645,7 +642,7 @@ enum DevCommand {
         #[arg(long)]
         roll_mode: Option<String>,
     },
-    /// The archetype evaluator matrix (M5): evaluate every fixture build,
+    /// The archetype evaluator matrix: evaluate every fixture build,
     /// print the locked regression table, and verify each row against its
     /// reference capture. A later evaluator change that moves a row fails
     /// the regression test.
@@ -673,8 +670,8 @@ enum DevCommand {
         #[arg(long)]
         force: bool,
     },
-    /// Collect the M20 roll corpus: every jittered stat on every equipped
-    /// item of the given saves, each pinned by the M1 data fingerprint and
+    /// Collect the roll corpus: every jittered stat on every equipped
+    /// item of the given saves, each pinned by the data fingerprint and
     /// carrying its data-defined roll range, plus the held-out distribution
     /// fit. With no save paths, every save in the auto-discovered CrossOver
     /// bottle is scanned.
@@ -686,9 +683,10 @@ enum DevCommand {
         #[arg(long)]
         report: bool,
     },
-    /// M21a: compare a capture manifest's per-state model terms against the
-    /// owner-recorded game values (docs/capture-protocol.md). For each state
-    /// the save is imported, the ledger runs, and the per-term table renders
+    /// Compare a capture manifest's per-state model terms against the
+    /// recorded in-game reference values (docs/capture-protocol.md). For
+    /// each state the save is imported, the ledger runs, and the per-term
+    /// table renders
     /// with `game-derived` filled ONLY from the manifest's recorded values —
     /// unsupplied fields stay "pending", never inferred. The manifest must
     /// be schema gdmm-capture-set-v1, the fingerprint must match the loaded
@@ -697,11 +695,11 @@ enum DevCommand {
         /// Path to the capture manifest (gdmm-capture-set-v1).
         manifest: PathBuf,
         /// Stat roll mode: nominal, min, max, conservative-<percent>, or
-        /// imported (M20 seed reconstruction from each state's save seeds).
+        /// imported (seed reconstruction from each state's save seeds).
         #[arg(long, default_value = "nominal")]
         roll_mode: String,
     },
-    /// M21a: ingest a manifest's `rolls_observed` into the roll corpus:
+    /// Ingest a manifest's `rolls_observed` into the roll corpus:
     /// every observation is attached to the matching corpus triple (same
     /// canonical slot/stat, range within half a unit of the data range) as
     /// `roll: Some(value)`, and the corpus stats report. Unmatched or
@@ -717,19 +715,19 @@ enum DevCommand {
         #[arg(long, default_value = "docs/roll-analysis-verdict.md")]
         verdict: PathBuf,
     },
-    /// M21a: regenerate the mechanics/confidence matrix
+    /// Regenerate the mechanics/confidence matrix
     /// (docs/mechanics-matrix.md): one row per mechanic, with the source of
     /// truth per column (data rule / unit test / in-game capture). Data-rule
-    /// cells come from the M1 coverage audit, unit-test cells from the
-    /// repo's test names, and capture cells stay "pending capture" until the
-    /// M21a campaign fills them.
+    /// cells come from the coverage audit, unit-test cells from the
+    /// repo's test names, and capture cells stay "pending capture" until a
+    /// capture campaign fills them.
     MechanicsMatrix {
         /// Output path (default: docs/mechanics-matrix.md).
         #[arg(long, default_value = "docs/mechanics-matrix.md")]
         output: PathBuf,
     },
     /// Walk Grim Dawn save files block by block and print the version/block
-    /// dump (M21a): per save the header version, expansion bitset, archive
+    /// dump: per save the header version, expansion bitset, archive
     /// version, and per block its kind, version, declared size, content
     /// offsets, and the decryption-state checksum verdict. With no save
     /// paths, every save in the auto-discovered CrossOver bottle is dumped.
@@ -738,7 +736,7 @@ enum DevCommand {
         #[arg(value_name = "save")]
         saves: Vec<PathBuf>,
     },
-    /// M21a corpus preservation: copy the ORIGINAL current-format
+    /// Corpus preservation: copy the ORIGINAL current-format
     /// (v11-layout) player.gdc files into <out>/v11-corpus/<character>/
     /// and write one decoded summary JSON per save (per-slot items, seeds,
     /// affixes, reroll counters, block versions — written from the parsed
@@ -766,7 +764,7 @@ enum DevCommand {
         #[arg(long)]
         diff: Option<PathBuf>,
         /// Stat roll mode: nominal, min, max, conservative-<percent>, or
-        /// imported (M20 seed reconstruction for specs carrying roll seeds).
+        /// imported (seed reconstruction for specs carrying roll seeds).
         #[arg(long, default_value = "nominal")]
         roll_mode: String,
         /// Run the 12 Grenado tooltip-audit experiments (naked rank sweep,
@@ -776,7 +774,7 @@ enum DevCommand {
         #[arg(long)]
         experiments: bool,
     },
-    /// M21f: the differential mutation harness. Parses the build spec, runs
+    /// The differential mutation harness. Parses the build spec, runs
     /// the eight mutation classes (replace one item, remove one component,
     /// change one augment, move one skill point, remove one devotion, change
     /// one proc binding, toggle one buff, change one target profile), and
@@ -801,14 +799,14 @@ enum DevCommand {
         #[arg(long, default_value_t = 42)]
         seed: u64,
     },
-    /// M9: the search benchmark harness. Runs the current search pipeline on
+    /// The search benchmark harness. Runs the current search pipeline on
     /// the instance library (restricted synthetic instances with exhaustive
-    /// optima, reduced-scale M5 archetype instances, and the full-scale
-    /// real-data instance) and reports the review's eight metrics: best
+    /// optima, reduced-scale archetype instances, and the full-scale
+    /// real-data instance) and reports eight metrics: best
     /// objective at 1/10/60 s, optimality gap where known,
     /// feasible-solution time, feasibility rate, seed variance,
     /// unique nondominated solutions, evaluations per second, and cache hit
-    /// rate (0 until M12).
+    /// rate.
     Bench {
         /// Instance name (restricted-*, archetype-*, full-scale-grenado) or
         /// "all".
@@ -837,22 +835,22 @@ enum DevCommand {
         /// Optima table path (default: <repo>/fixtures/bench/optima.json).
         #[arg(long)]
         table: Option<PathBuf>,
-        /// M16: run the search in rotation mode (the action stream replaces
+        /// Run the search in rotation mode (the action stream replaces
         /// the static rate DPS) to verify the rotation evaluation against
         /// the instance floors.
         #[arg(long)]
         rotation: bool,
-        /// M13: search architecture under benchmark ("coordinate" or
-        /// "alns"; default coordinate, the M9 contract baseline).
+        /// Search architecture under benchmark ("coordinate" or
+        /// "alns"; default coordinate).
         #[arg(long, default_value = "coordinate")]
         search_mode: String,
-        /// M14: print the per-repair-class failure table (the ALNS
+        /// Print the per-repair-class failure table (the ALNS
         /// measurement deliverable: per-class uses/improved rates plus the
         /// requirements-trap counters) after the benchmark report.
         #[arg(long)]
         report_failures: bool,
     },
-    /// M21b: run the convergence study on one declared instance
+    /// Run the convergence study on one declared instance
     /// (`data/instances/<name>.json`, definition hash verified fail-closed).
     /// Warm-start chains follow the locked cumulative budget schedule
     /// (1, 5, 15, 60, 300, 900 s); every step checkpoints atomically with
@@ -881,7 +879,7 @@ enum DevCommand {
         /// checkpoint, so one seed cannot carry both controls.
         #[arg(long, default_value_t = 0)]
         cold_seeds: usize,
-        /// M21d: collect the oracle-usefulness telemetry block and print it
+        /// Collect the oracle-usefulness telemetry block and print it
         /// per seed and aggregated (carried in every run report).
         #[arg(long)]
         report_oracle: bool,
