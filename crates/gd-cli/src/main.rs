@@ -84,13 +84,14 @@ enum Command {
         save: Option<PathBuf>,
         /// Write the improvement front as a JSON archive.
         #[arg(long)]
-        archive: Option<PathBuf>,
+        front: Option<PathBuf>,
         /// M23: named execution profile for improvement scoring.
         #[arg(long)]
         execution_profile: Option<String>,
-        /// M23: repeated frontier axes as `metric:epsilon`.
-        #[arg(long = "frontier-axis")]
-        frontier_axis: Vec<String>,
+        /// M23: repeated frontier axes, comma-separated "metric:epsilon"
+        /// pairs.
+        #[arg(long)]
+        axes: Option<String>,
         /// M23: repeated baseline change-cost weights as `name=value`.
         #[arg(long = "change-cost")]
         change_cost: Vec<String>,
@@ -312,11 +313,6 @@ enum Command {
         /// then cover the required overcap instead.
         #[arg(long, default_value_t = 0.0)]
         max_overcap: f32,
-        /// Allowed range of allocated active skills, "min-max" (e.g. 1-3).
-        /// DEPRECATED (M-A): mapped onto the new button classes (the sum
-        /// over the legacy classes); prefer the button-burden flags below.
-        #[arg(long)]
-        actives: Option<String>,
         /// Maximum allocated rotation buttons (regular press-to-cast
         /// skills). Unset: enforced softly (the objective discounts
         /// complexity above the soft ceiling).
@@ -444,7 +440,7 @@ enum Command {
         /// front: builds + per-dimension scores over dps, clear, survival,
         /// burst, energy, buttons, apm, farm) to this JSON path.
         #[arg(long)]
-        archive: Option<PathBuf>,
+        front: Option<PathBuf>,
         /// M18: report the archive selection of this preset as the headline
         /// build: dps (the dps extremum), balanced (the weighted knee),
         /// celestial-killer (max dps with worst-scenario survival >= 30 s),
@@ -456,7 +452,7 @@ enum Command {
         /// (repeatable; defaults: dps 500, clear 0.05, survival 3 s,
         /// burst 0.25, energy 0.1, buttons 1, apm 10, farm 0.25).
         #[arg(long)]
-        archive_eps: Vec<String>,
+        front_step: Vec<String>,
         /// M18: override one archive dimension's weight in the balanced
         /// selection, "dim=weight" (repeatable; default 1.0 per dimension).
         /// M22: the selection bounds each dimension's contribution
@@ -466,9 +462,10 @@ enum Command {
         /// the knee's dps had collapsed to the bottom decile).
         #[arg(long)]
         balanced_weight: Vec<String>,
-        /// M23: select two to four frontier axes as "metric:epsilon".
+        /// M23: select two to four frontier axes, comma-separated
+        /// "metric:epsilon" pairs.
         #[arg(long)]
-        frontier_axis: Vec<String>,
+        axes: Option<String>,
         /// M23: override baseline change-cost weights as "name=value".
         #[arg(long)]
         change_cost: Vec<String>,
@@ -485,19 +482,19 @@ enum Command {
         /// M21c: hard cap on shared-archive entries (the discovered view
         /// evicts the weakest entry beyond the cap).
         #[arg(long, default_value_t = 1024)]
-        archive_max_entries: usize,
+        front_cap: usize,
         /// M21c: cap on the retained evicted history (the offline
         /// compaction's extra pool).
         #[arg(long, default_value_t = 512)]
-        archive_evicted_cap: usize,
+        front_evicted_cap: usize,
         /// M21c: wall-clock interval between archive checkpoint writes
         /// (never per-candidate).
         #[arg(long, default_value_t = 30)]
-        archive_interval: u64,
+        front_checkpoint_secs: u64,
         /// M21c: optional compressed event journal (one line per archive
         /// mutation).
         #[arg(long)]
-        archive_journal: Option<PathBuf>,
+        front_journal: Option<PathBuf>,
         /// M21c: override one dimension's hypervolume reference,
         /// "dim=value" (repeatable; defaults: 0 for the maximized dims,
         /// buttons 10, apm 300, farm 10). Fixed before the run — never
@@ -2124,9 +2121,9 @@ fn main() -> Result<()> {
             top,
             only,
             save,
-            archive,
+            front,
             execution_profile,
-            frontier_axis,
+            axes,
             change_cost,
         } => improve(
             &game_dir,
@@ -2135,9 +2132,9 @@ fn main() -> Result<()> {
             top,
             only.as_deref(),
             save.as_deref(),
-            archive.as_deref(),
+            front.as_deref(),
             execution_profile.as_deref(),
-            &frontier_axis,
+            &split_axes(axes.as_deref()),
             &change_cost,
         )?,
         Command::Why { spec, stat } => why_stat(&game_dir, &spec, &stat)?,
@@ -2238,7 +2235,6 @@ fn main() -> Result<()> {
             max_burst_deficit,
             max_recovery_time,
             recovery_floor,
-            actives,
             max_rotation_buttons,
             max_ground_targeted,
             require_movement_skill,
@@ -2262,18 +2258,18 @@ fn main() -> Result<()> {
             execution_primary,
             execution_floor,
             search_mode,
-            archive,
+            front,
             preset,
-            archive_eps,
+            front_step,
             balanced_weight,
-            frontier_axis,
+            axes,
             change_cost,
             chains,
             workers,
-            archive_max_entries,
-            archive_evicted_cap,
-            archive_interval,
-            archive_journal,
+            front_cap,
+            front_evicted_cap,
+            front_checkpoint_secs,
+            front_journal,
             hv_reference,
             hv_dims,
             bias_dims,
@@ -2354,7 +2350,6 @@ fn main() -> Result<()> {
                 max_burst_deficit,
                 max_recovery_time,
                 recovery_floor,
-                actives.as_deref(),
                 max_rotation_buttons,
                 max_ground_targeted,
                 require_movement_skill,
@@ -2381,18 +2376,18 @@ fn main() -> Result<()> {
                 execution_primary,
                 execution_floor,
                 &search_mode,
-                archive.as_deref(),
+                front.as_deref(),
                 preset.as_deref(),
-                &archive_eps,
+                &front_step,
                 &balanced_weight,
-                &frontier_axis,
+                &split_axes(axes.as_deref()),
                 &change_cost,
                 chains,
                 workers,
-                archive_max_entries,
-                archive_evicted_cap,
-                archive_interval,
-                archive_journal.as_deref(),
+                front_cap,
+                front_evicted_cap,
+                front_checkpoint_secs,
+                front_journal.as_deref(),
                 &hv_reference,
                 &hv_dims,
                 &bias_dims,
@@ -2491,9 +2486,7 @@ fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
                 bail!("archetype regression failed:\n  {}", problems.join("\n  "));
             }
         }
-        DevCommand::Repin { yes, plan, force } => {
-            fixtures_repin(&game_dir, yes, plan, force)?
-        }
+        DevCommand::Repin { yes, plan, force } => fixtures_repin(&game_dir, yes, plan, force)?,
         DevCommand::RollCorpus { saves, report } => roll_corpus(&game_dir, &saves, report)?,
         DevCommand::CompareCapture {
             manifest,
@@ -4045,6 +4038,15 @@ fn change_cost_weights_from_spec(
     Ok(weights)
 }
 
+fn split_axes(axes: Option<&str>) -> Vec<String> {
+    axes.unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 fn frontier_schema_from_args(axes: &[String]) -> Result<gd_search::archive::FrontierSchema> {
     let specs: Vec<String> = if axes.is_empty() {
         vec![
@@ -4058,7 +4060,7 @@ fn frontier_schema_from_args(axes: &[String]) -> Result<gd_search::archive::Fron
     let mut parsed = Vec::new();
     for spec in specs {
         let (name, epsilon) = spec.split_once(':').ok_or_else(|| {
-            anyhow::anyhow!("--frontier-axis entries must be metric:epsilon, got {spec:?}")
+            anyhow::anyhow!("--axes entries must be metric:epsilon, got {spec:?}")
         })?;
         let metric = gd_search::archive::FrontierMetric::parse(name)
             .ok_or_else(|| anyhow::anyhow!("unknown frontier metric {name:?}"))?;
@@ -4651,7 +4653,6 @@ fn search(
     max_burst_deficit: Option<f32>,
     max_recovery_time: Option<f32>,
     recovery_floor: f32,
-    actives: Option<&str>,
     max_rotation_buttons: Option<u16>,
     max_ground_targeted: Option<u16>,
     require_movement_skill: bool,
@@ -4934,20 +4935,6 @@ fn search(
     if !recovery_floor.is_finite() || !(0.0..=1.0).contains(&recovery_floor) {
         bail!("--recovery-floor must be a fraction between 0 and 1");
     }
-    let mut actives_parsed: Option<(u16, u16)> = None;
-    if let Some(range) = &actives {
-        eprintln!(
-            "warning: --actives is deprecated (M-A); use --max-rotation-buttons/--max-ground-targeted/--max-apm/--require-movement-skill instead"
-        );
-        let (min, max) = range
-            .split_once('-')
-            .and_then(|(a, b)| Some((a.trim().parse::<u16>().ok()?, b.trim().parse::<u16>().ok()?)))
-            .ok_or_else(|| anyhow::anyhow!("--actives must be \"min-max\" (e.g. 1-3)"))?;
-        if min > max {
-            bail!("--actives lower bound {min} exceeds upper bound {max}");
-        }
-        actives_parsed = Some((min, max));
-    }
     let difficulty = match difficulty.to_ascii_lowercase().as_str() {
         "normal" => gd_evaluator::quality::Difficulty::Normal,
         "elite" => gd_evaluator::quality::Difficulty::Elite,
@@ -4974,7 +4961,6 @@ fn search(
     constraints.max_burst_deficit_seconds = max_burst_deficit;
     constraints.max_recovery_seconds = max_recovery_time;
     constraints.recovery_floor = recovery_floor;
-    constraints.actives_range = actives_parsed;
     constraints.max_rotation_buttons = max_rotation_buttons;
     constraints.max_ground_targeted = max_ground_targeted;
     constraints.require_movement_skill = require_movement_skill;
@@ -5009,14 +4995,15 @@ fn search(
         }
         None
     };
-    let frontier_baseline =
-        if frontier_cost_weights.is_some() {
-            Some(initial_build.clone().ok_or_else(|| {
-                anyhow::anyhow!("--frontier-axis change_cost requires --init-build")
-            })?)
-        } else {
-            None
-        };
+    let frontier_baseline = if frontier_cost_weights.is_some() {
+        Some(
+            initial_build
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("--axes change_cost requires --init-build"))?,
+        )
+    } else {
+        None
+    };
     let archive_enabled = archive.is_some()
         || preset_enum.is_some()
         || objective_preset.is_some()
@@ -5287,7 +5274,7 @@ fn search(
         target.resists, target.da, target.armor, target.absorption
     );
     println!(
-        "constraints: {:?}, effective resists >= {:.0}, overcap >= {:.0}, overcap <= {:.0}, life >= {:.0}, DA >= {:.0}, armor >= {:.0}, absorption >= {:.0}, actives {} (deprecated), rotation buttons <= {}, ground-targeted <= {}, movement required {}, APM <= {:.0}, energy sustained deficit <= {:.1}/s, burst {}s window deficit <= {:.1}s, recovery <= {:.1}s (floor {:.0}%)",
+        "constraints: {:?}, effective resists >= {:.0}, overcap >= {:.0}, overcap <= {:.0}, life >= {:.0}, DA >= {:.0}, armor >= {:.0}, absorption >= {:.0}, rotation buttons <= {}, ground-targeted <= {}, movement required {}, APM <= {:.0}, energy sustained deficit <= {:.1}/s, burst {}s window deficit <= {:.1}s, recovery <= {:.1}s (floor {:.0}%)",
         engine.cfg.constraints.difficulty,
         min_resist,
         min_overcap,
@@ -5296,9 +5283,6 @@ fn search(
         min_da,
         min_armor,
         min_absorption,
-        actives
-            .map(|r| r.to_string())
-            .unwrap_or_else(|| "off".into()),
         max_rotation_buttons
             .map(|v| v.to_string())
             .unwrap_or_else(|| "soft 4".into()),
@@ -5894,7 +5878,7 @@ fn search_diverse(
         bail!("--chains must be at least 1");
     }
     if max_entries == 0 {
-        bail!("--archive-max-entries must be at least 1");
+        bail!("--front-cap must be at least 1");
     }
     if !bias_strength.is_finite() || bias_strength < 0.0 {
         bail!("--bias-strength must be a finite non-negative number");
@@ -5903,7 +5887,7 @@ fn search_diverse(
         bail!("--repair-interval must be at least 1");
     }
     if interval_secs == 0 {
-        bail!("--archive-interval must be at least 1 second");
+        bail!("--front-checkpoint-secs must be at least 1 second");
     }
     // The fixed hypervolume reference: per-dimension overrides onto the
     // documented defaults, validated before the run.
@@ -13788,7 +13772,7 @@ mod tests {
                 "arcanist",
                 "--skill",
                 "grenado",
-                "--archive",
+                "--front",
                 "front.json",
             ],
             vec![
@@ -13798,7 +13782,7 @@ mod tests {
                 "arcanist",
                 "--preset",
                 "celestial-killer",
-                "--archive-eps",
+                "--front-step",
                 "dps=1000,apm=5",
                 "--balanced-weight",
                 "survival=2",
@@ -13810,7 +13794,7 @@ mod tests {
                 "arcanist",
                 "--objective",
                 "balanced",
-                "--archive",
+                "--front",
                 "front.json",
             ],
         ] {
@@ -13873,16 +13857,14 @@ mod tests {
             "search",
             "demo",
             "arcanist",
-            "--frontier-axis",
-            "dps:1",
-            "--frontier-axis",
-            "life:1",
+            "--axes",
+            "dps:1,life:1",
         ])
         .unwrap();
-        let Command::Search { frontier_axis, .. } = cli.cmd else {
+        let Command::Search { axes, .. } = cli.cmd else {
             panic!("expected search command");
         };
-        let schema = frontier_schema_from_args(&frontier_axis).unwrap();
+        let schema = frontier_schema_from_args(&split_axes(axes.as_deref())).unwrap();
         assert_eq!(
             schema
                 .axes()

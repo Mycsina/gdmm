@@ -617,15 +617,15 @@ impl ChangeCostWeights {
 
 fn canonical_change_cost_name(name: &str) -> Option<&'static str> {
     match name.trim().to_ascii_lowercase().as_str() {
-        "gear" | "gear_replacement" | "gear-replacement" => Some("gear"),
-        "component" | "components" => Some("component"),
-        "augment" | "augments" => Some("augment"),
-        "skill" | "skill_point" | "skill-point" => Some("skill"),
-        "devotion" | "devotion_star" | "devotion-star" => Some("devotion"),
-        "button" | "new_button" | "new-button" => Some("button"),
+        "gear" => Some("gear"),
+        "component" => Some("component"),
+        "augment" => Some("augment"),
+        "skill" => Some("skill"),
+        "devotion" => Some("devotion"),
+        "button" => Some("button"),
         "mastery" => Some("mastery"),
-        "attribute" | "attributes" => Some("attribute"),
-        "constellation" | "constellations" => Some("constellation"),
+        "attribute" => Some("attribute"),
+        "constellation" => Some("constellation"),
         _ => None,
     }
 }

@@ -53,25 +53,22 @@ impl RollMode {
         "imported",
     ];
 
-    /// Parse a CLI-visible mode name. Accepts `conservative-25`,
-    /// `conservative25`, and `conservative 25` as the conservative-percentile
-    /// form (percent in 0-100).
+    /// Parse a CLI-visible mode name. Accepts exactly `nominal`, `min`,
+    /// `max`, `imported`, and `conservative-<percent>` (percent in 0-100).
     pub fn parse(s: &str) -> Option<RollMode> {
         let lower = s.trim().to_ascii_lowercase();
         match lower.as_str() {
             "nominal" => return Some(RollMode::Nominal),
-            "min" | "minimum" => return Some(RollMode::Min),
-            "max" | "maximum" => return Some(RollMode::Max),
+            "min" => return Some(RollMode::Min),
+            "max" => return Some(RollMode::Max),
             "imported" => return Some(RollMode::Imported),
             _ => {}
         }
-        let digits: String = lower
-            .trim_start_matches("conservative")
-            .trim_start_matches('-')
-            .trim_end_matches('%')
-            .trim()
-            .to_string();
-        if lower.starts_with("conservative") && !digits.is_empty() {
+        let digits = lower
+            .strip_prefix("conservative-")
+            .map(|rest| rest.trim_end_matches('%'))
+            .unwrap_or_default();
+        if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit() || c == '.') {
             let pct = digits.parse::<f32>().ok()?;
             if (0.0..=100.0).contains(&pct) {
                 return Some(RollMode::ConservativePercentile(pct / 100.0));
