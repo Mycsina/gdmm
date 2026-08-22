@@ -495,17 +495,17 @@ pub struct ChangeCounts {
 /// default preference. A finite value enables them and charges once.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChangeCostWeights {
-    #[serde(default = "default_gear_weight")]
+    #[serde(rename = "gear", default = "default_gear_weight")]
     pub gear_replacement: f32,
     #[serde(default = "default_component_weight")]
     pub component: f32,
     #[serde(default = "default_augment_weight")]
     pub augment: f32,
-    #[serde(default = "default_skill_weight")]
+    #[serde(rename = "skill", default = "default_skill_weight")]
     pub skill_point: f32,
-    #[serde(default = "default_devotion_weight")]
+    #[serde(rename = "devotion", default = "default_devotion_weight")]
     pub devotion_star: f32,
-    #[serde(default = "default_button_weight")]
+    #[serde(rename = "button", default = "default_button_weight")]
     pub new_button: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mastery: Option<f32>,

@@ -938,6 +938,7 @@ fn rotation_config(
     }
     let mut cfg = gd_rotation::RotationConfig::default();
     let spec_profile = spec
+        .and_then(|value| value.get("improve"))
         .and_then(|value| value.get("execution_profile"))
         .or_else(|| {
             spec.and_then(|value| value.get("rotation"))
@@ -2629,36 +2630,49 @@ fn render_archive_command(
     format: &str,
 ) -> Result<String> {
     let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)
-        .with_context(|| format!("bad archive file {}", path.display()))?;
-    if raw.get("format").and_then(serde_json::Value::as_str) == Some("gdmm-improvement-front") {
-        let file: gd_search::archive::ImprovementFile =
-            serde_json::from_value(raw).map_err(|e| {
-                anyhow::anyhow!("{} is not a gdmm improvement front: {e}", path.display())
-            })?;
-        return match format {
-            "table" => file
-                .render_front_query_table(dimensions)
-                .map_err(anyhow::Error::msg),
-            "csv" => file
-                .render_front_query_csv(dimensions)
-                .map_err(anyhow::Error::msg),
-            _ => bail!("--format must be table or csv"),
-        };
-    }
-    let file: gd_search::archive::ArchiveFile = serde_json::from_value(raw).map_err(|e| {
-        anyhow::anyhow!(
-            "{} is not a gdmm Pareto archive (write one with `search --archive`): {e}",
+        .with_context(|| format!("bad front file {}", path.display()))?;
+    if raw.get("format").and_then(serde_json::Value::as_str) != Some("gdmm-front-v1") {
+        bail!(
+            "{} is not a gdmm front file (write one with `search --front` or `improve --front`)",
             path.display()
-        )
-    })?;
-    match format {
-        "table" => file
-            .render_query_table(dimensions)
-            .map_err(anyhow::Error::msg),
-        "csv" => file
-            .render_query_csv(dimensions)
-            .map_err(anyhow::Error::msg),
-        _ => bail!("--format must be table or csv"),
+        );
+    }
+    match raw.get("kind").and_then(serde_json::Value::as_str) {
+        Some("improvement") => {
+            let file: gd_search::archive::ImprovementFile =
+                serde_json::from_value(raw).map_err(|e| {
+                    anyhow::anyhow!("{} is not a valid improvement front: {e}", path.display())
+                })?;
+            match format {
+                "table" => file
+                    .render_front_query_table(dimensions)
+                    .map_err(anyhow::Error::msg),
+                "csv" => file
+                    .render_front_query_csv(dimensions)
+                    .map_err(anyhow::Error::msg),
+                _ => bail!("--format must be table or csv"),
+            }
+        }
+        Some("search") => {
+            let file: gd_search::archive::ArchiveFile =
+                serde_json::from_value(raw).map_err(|e| {
+                    anyhow::anyhow!("{} is not a valid search front: {e}", path.display())
+                })?;
+            match format {
+                "table" => file
+                    .render_query_table(dimensions)
+                    .map_err(anyhow::Error::msg),
+                "csv" => file
+                    .render_query_csv(dimensions)
+                    .map_err(anyhow::Error::msg),
+                _ => bail!("--format must be table or csv"),
+            }
+        }
+        other => bail!(
+            "{} has unknown front kind {:?}; expected \"improvement\" or \"search\"",
+            path.display(),
+            other
+        ),
     }
 }
 
@@ -4016,19 +4030,15 @@ fn change_cost_weights_from_spec(
             .map(|(name, _)| name.trim().to_ascii_lowercase())
             .unwrap_or_default();
         match name.as_str() {
-            "gear" | "gear_replacement" | "gear-replacement" => {
-                weights.gear_replacement = cli.gear_replacement
-            }
-            "component" | "components" => weights.component = cli.component,
-            "augment" | "augments" => weights.augment = cli.augment,
-            "skill" | "skill_point" | "skill-point" => weights.skill_point = cli.skill_point,
-            "devotion" | "devotion_star" | "devotion-star" => {
-                weights.devotion_star = cli.devotion_star
-            }
-            "button" | "new_button" | "new-button" => weights.new_button = cli.new_button,
+            "gear" => weights.gear_replacement = cli.gear_replacement,
+            "component" => weights.component = cli.component,
+            "augment" => weights.augment = cli.augment,
+            "skill" => weights.skill_point = cli.skill_point,
+            "devotion" => weights.devotion_star = cli.devotion_star,
+            "button" => weights.new_button = cli.new_button,
             "mastery" => weights.mastery = cli.mastery,
-            "attribute" | "attributes" => weights.attribute = cli.attribute,
-            "constellation" | "constellations" => weights.constellation = cli.constellation,
+            "attribute" => weights.attribute = cli.attribute,
+            "constellation" => weights.constellation = cli.constellation,
             _ => unreachable!("validated by from_pairs"),
         }
     }
@@ -4586,20 +4596,16 @@ fn apply_improve_metadata(
     if let Some(object) = output.as_object_mut() {
         let mut improve = serde_json::Map::new();
         if selected.is_some() {
-            improve.insert("only".to_string(), serde_json::Value::Array(names));
+            improve.insert("subsystems".to_string(), serde_json::Value::Array(names));
         }
         if let Some(delta) = delta {
             improve.insert(
                 "delta".to_string(),
-                serde_json::to_value(delta).expect("C3 delta serializes"),
+                serde_json::to_value(delta).expect("improve delta serializes"),
             );
         }
         if let Some(profile) = execution_profile {
             improve.insert(
-                "execution_profile".to_string(),
-                serde_json::Value::String(profile.to_string()),
-            );
-            object.insert(
                 "execution_profile".to_string(),
                 serde_json::Value::String(profile.to_string()),
             );
@@ -11789,7 +11795,7 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
         assert_eq!(saved["source"], raw["source"]);
         assert_eq!(
-            saved["improve"]["only"],
+            saved["improve"]["subsystems"],
             serde_json::json!(["components", "augments"])
         );
         assert_eq!(
@@ -11847,10 +11853,10 @@ mod tests {
         raw["change_cost"] = serde_json::json!({
             "gear": 2.0,
             "attribute": 3.0,
-            "new_button": 4.0
+            "button": 4.0
         });
         let axes = ["dps:1".to_string(), "change_cost:1".to_string()];
-        let overrides = ["gear_replacement=7".to_string(), "new-button=8".to_string()];
+        let overrides = ["gear=7".to_string(), "button=8".to_string()];
         run_improve_with_profile(
             raw,
             tiny_loaded_model(false),
@@ -12128,7 +12134,7 @@ mod tests {
             .map(|subsystem| serde_json::Value::String(subsystem.name().to_string()))
             .collect();
         assert_eq!(
-            saved["improve"]["only"],
+            saved["improve"]["subsystems"],
             serde_json::Value::Array(expected_only)
         );
         let saved_build = gd_search::archive::build_from_spec_json(&saved).unwrap();
