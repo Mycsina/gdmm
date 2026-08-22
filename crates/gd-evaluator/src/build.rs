@@ -5733,7 +5733,7 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
             );
         }
     }
-    println!("== granted skills (M23-A1) ==");
+    println!("== granted skills ==");
     if result.grants.is_empty() {
         println!("  none (no item-granted skills equipped)");
     }
