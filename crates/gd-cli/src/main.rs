@@ -3475,7 +3475,7 @@ fn render_report(report: &gd_search::bench::BenchReport) -> String {
             .unwrap_or_else(|| "none".to_string())
     ));
     out.push_str(&format!(
-        "feasibility rate: {:.1}% | unique nondominated solutions: {} | total evals: {} | cache hits: {} (M12)\n",
+        "feasibility rate: {:.1}% | unique nondominated solutions: {} | total evals: {} | cache hits: {}\n",
         report.feasibility_rate * 100.0,
         report.nondominated,
         report.total_evals,
@@ -4851,11 +4851,11 @@ fn search(
         }
         "balanced" => {
             eprintln!(
-                "note: --objective balanced (M18) reports the archive's balanced selection: the \
+                "note: --objective balanced reports the archive's balanced selection: the \
                  entry maximizing the sum of the min-max-normalized archive dimensions, each \
                  dimension's contribution bounded (effective weight w / (norm + 0.1); equal \
-                 weights, overridable via --balanced-weight). The M17-deprecated scalar \
-                 life/DA/armor compat mode is removed; --dps-weight/--survival-weight/--baseline-* \
+                 weights, overridable via --balanced-weight). The scalar life/DA/armor \
+                 compat mode is removed; --dps-weight/--survival-weight/--baseline-* \
                  are accepted but ignored"
             );
             objective_preset = Some(Preset::Balanced);
@@ -6821,7 +6821,7 @@ fn evaluate_spec_file(
             &cfg,
             rotation,
         );
-        println!("== scenario survival (M17) ==");
+        println!("== scenario survival ==");
         println!(
             "defense: life {:.0}  DA {:.0}  armor {:.0} ({:.1}% absorption)  leech {:.1}%  block {:.0} ({:.0}%, {:.2}s effective from {:.2}s at {:+.0}%)  dodge {:.1}%  CC resist {:.0}/{:.0}  absorbed {:.0} + {:.1}%",
             report.defense.life,
