@@ -2440,10 +2440,10 @@ fn main() -> Result<()> {
 /// and the differential-mutation harness.
 fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
     match command {
-        DevCommand::Census => census(&game_dir)?,
+        DevCommand::Census => census(game_dir)?,
         DevCommand::Index => {
             let t = std::time::Instant::now();
-            let store = gd_model::store::load_store(&game_dir)?;
+            let store = gd_model::store::load_store(game_dir)?;
             print!("{}", store.provenance.render());
             let report = gd_model::census::report(&store);
             println!("model built in {:.1}s", t.elapsed().as_secs_f64());
@@ -2455,11 +2455,11 @@ fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
             }
             println!("{} problems", problems.len());
         }
-        DevCommand::Coverage => coverage(&game_dir)?,
-        DevCommand::Check => check(&game_dir)?,
+        DevCommand::Coverage => coverage(game_dir)?,
+        DevCommand::Check => check(game_dir)?,
         DevCommand::Validate { spec, roll_mode } => match (spec, roll_mode) {
             (Some(spec), mode) => evaluate_spec_file(
-                &game_dir,
+                game_dir,
                 &spec,
                 parse_roll_mode(mode.as_deref())?,
                 None,
@@ -2471,39 +2471,39 @@ fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
                         "--roll-mode needs --spec; the bare validation character has no gear rolls"
                     );
                 }
-                validate(&game_dir)?;
+                validate(game_dir)?;
             }
-            (None, None) => validate(&game_dir)?,
+            (None, None) => validate(game_dir)?,
         },
         DevCommand::Archetypes { fixtures } => {
             let dir = match fixtures {
                 Some(d) => d,
                 None => archetypes::fixtures_dir()?,
             };
-            let problems = archetypes::run_archetypes(&game_dir, &dir)?;
+            let problems = archetypes::run_archetypes(game_dir, &dir)?;
             if !problems.is_empty() {
                 bail!("archetype regression failed:\n  {}", problems.join("\n  "));
             }
         }
-        DevCommand::Repin { yes, plan, force } => fixtures_repin(&game_dir, yes, plan, force)?,
-        DevCommand::RollCorpus { saves, report } => roll_corpus(&game_dir, &saves, report)?,
+        DevCommand::Repin { yes, plan, force } => fixtures_repin(game_dir, yes, plan, force)?,
+        DevCommand::RollCorpus { saves, report } => roll_corpus(game_dir, &saves, report)?,
         DevCommand::CompareCapture {
             manifest,
             roll_mode,
-        } => compare_capture(&game_dir, &manifest, parse_roll_mode(Some(&roll_mode))?)?,
+        } => compare_capture(game_dir, &manifest, parse_roll_mode(Some(&roll_mode))?)?,
         DevCommand::CaptureRolls { manifest, verdict } => {
-            capture_rolls_from_manifest(&game_dir, &manifest, &verdict)?
+            capture_rolls_from_manifest(game_dir, &manifest, &verdict)?
         }
-        DevCommand::MechanicsMatrix { output } => mechanics_matrix(&game_dir, &output)?,
-        DevCommand::DumpSave { saves } => dump_saves(&game_dir, &saves)?,
-        DevCommand::V11Corpus { saves, out } => v11_corpus(&game_dir, &saves, &out)?,
+        DevCommand::MechanicsMatrix { output } => mechanics_matrix(game_dir, &output)?,
+        DevCommand::DumpSave { saves } => dump_saves(game_dir, &saves)?,
+        DevCommand::V11Corpus { saves, out } => v11_corpus(game_dir, &saves, &out)?,
         DevCommand::Ledger {
             spec,
             diff,
             roll_mode,
             experiments,
         } => ledger(
-            &game_dir,
+            game_dir,
             &spec,
             diff.as_deref(),
             parse_roll_mode(Some(&roll_mode))?,
@@ -2524,7 +2524,7 @@ fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
                 mut trees,
                 items,
                 devotions,
-            } = load_model(&game_dir)?;
+            } = load_model(game_dir)?;
             let report = mutate::run(
                 &spec,
                 &spec_value,
@@ -2561,7 +2561,7 @@ fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
             report_failures,
         } => {
             bench(
-                &game_dir,
+                game_dir,
                 instance.as_deref(),
                 all,
                 seconds,
@@ -2600,7 +2600,7 @@ fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
                     )
                 })?;
                 let exit = study::run_study(
-                    &game_dir,
+                    game_dir,
                     &name,
                     &budgets,
                     seeds,
@@ -12022,10 +12022,13 @@ mod tests {
         }))
         .unwrap();
         let digest = gd_evaluator::hashes::hash_str(0, &canonical);
-        // C3 intentionally updates the C1 fixture fingerprint because the
-        // saved and archived outputs now carry the same actionable delta.
-        const C3_REFERENCE_DIGEST: u64 = 0xb36f8a08c0a465b0;
-        assert_eq!(digest, C3_REFERENCE_DIGEST);
+        // The terminology redesign intentionally updates the C3 fingerprint:
+        // saved and archived outputs now carry gdmm-front-v1 ids, kind
+        // discriminators, improve.subsystems metadata, canonical change-cost
+        // keys, and a single improve.execution_profile location. Structural
+        // and metric assertions above are unchanged.
+        const TERMINOLOGY_REFERENCE_DIGEST: u64 = 0x3ae5201d5c66864f;
+        assert_eq!(digest, TERMINOLOGY_REFERENCE_DIGEST);
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
         assert!(saved["improve"]["delta"].is_object());
@@ -12527,7 +12530,7 @@ mod tests {
     }
 
     #[test]
-    fn improve_profile_save_reloads_from_canonical_top_level_location() {
+    fn improve_profile_save_reloads_from_improve_metadata() {
         let dir =
             std::env::temp_dir().join(format!("gdmm-wave4-profile-reload-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -12549,7 +12552,11 @@ mod tests {
         .unwrap();
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
-        assert_eq!(saved["execution_profile"], "practical");
+        assert_eq!(saved["improve"]["execution_profile"], "practical");
+        assert!(
+            saved.get("execution_profile").is_none(),
+            "the profile lives only in the improve metadata block"
+        );
         let rotation = rotation_config(true, Some(&saved), None, None, None, None)
             .unwrap()
             .unwrap();

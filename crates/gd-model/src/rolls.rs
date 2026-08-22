@@ -269,21 +269,20 @@ mod tests {
     fn mode_parse_accepts_cli_names() {
         assert_eq!(RollMode::parse("nominal"), Some(RollMode::Nominal));
         assert_eq!(RollMode::parse("min"), Some(RollMode::Min));
-        assert_eq!(RollMode::parse("minimum"), Some(RollMode::Min));
         assert_eq!(RollMode::parse("max"), Some(RollMode::Max));
-        assert_eq!(RollMode::parse("maximum"), Some(RollMode::Max));
         assert_eq!(RollMode::parse("imported"), Some(RollMode::Imported));
         assert_eq!(
             RollMode::parse("conservative-25"),
             Some(RollMode::ConservativePercentile(0.25))
         );
         assert_eq!(
-            RollMode::parse("conservative25"),
-            Some(RollMode::ConservativePercentile(0.25))
-        );
-        assert_eq!(
             RollMode::parse("conservative-75%"),
             Some(RollMode::ConservativePercentile(0.75))
+        );
+        assert_eq!(
+            RollMode::parse("minimum"),
+            None,
+            "loose aliases are rejected; use the exact spelling"
         );
         assert_eq!(
             RollMode::parse("conservative"),
