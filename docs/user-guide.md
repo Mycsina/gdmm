@@ -97,16 +97,16 @@ family locked, keeping the whole trade-off front:
       --objective balanced --preset celestial-killer \
       --lock-item barrelsmith \
       --init-build best.json \
-      --archive front.json --seconds 120 --save best2.json
+      --front front.json --seconds 120 --save best2.json
 
 - `--skill` — the main damage skill, by name fragment or record path.
 - `--lock-item` — require at least one equipped base item whose name
   contains the fragment (repeatable; `fragment:2` means two pieces).
 - `--init-build` — start the search from a saved spec (a previous
   `--save`, or your imported build) instead of from nothing.
-- `--archive` — write the whole Pareto front (every good trade-off
+- `--front` — write the whole Pareto front (every good trade-off
   build over damage, clear, survival, complexity, and farm dimensions) to
-  a JSON file. `gdmm archive front.json` renders it as a table.
+  a JSON file. `gdmm front front.json` renders it as a table.
 - `--preset` — which archive entry is the headline build: `dps`,
   `balanced`, `celestial-killer`, `campaign-clear`, or `survivalist`.
 - `--objective` — what the search maximizes:
@@ -164,7 +164,7 @@ spec.
 - `gdmm why spec.json <stat>` — for one stat (e.g. `offensiveFireModifier`),
   every source that contributes to it and each contribution, summing to
   the folded value.
-- `gdmm ledger spec.json` — the damage ledger of the main skill: every
+- `gdmm dev ledger spec.json` — the damage ledger of the main skill: every
   damage term with its source chain, in the order the model applies
   them (base, modifiers, conversion, % bonuses).
 - `gdmm rerank spec.json --roll-mode <mode>` — re-score an existing

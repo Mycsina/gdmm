@@ -831,7 +831,7 @@ Selection presets (`crates/gd-search/src/archive.rs`):
 - `campaign-clear` — max clear with survival at or above 60 s.
 - `survivalist` — max survival.
 
-The CLI writes the front as JSON. The `gdmm archive` command renders it.
+The CLI writes the front as JSON. The `gdmm front` command renders it.
 
 ### What it does NOT do
 
@@ -995,7 +995,7 @@ provenance sums against the full fold.
 
 ### Aliases
 
-The `gdmm why` command and `gdmm ledger --diff` give narrower attribution
+The `gdmm why` command and `gdmm dev ledger --diff` give narrower attribution
 views. They are not duplicates of the ablation report.
 
 ### Mark
@@ -1119,7 +1119,7 @@ order invariance, provenance sums, and static-versus-one-skill-rotation
 agreement. The corpus is fixed-seed in the suite and
 `GDMM_FUZZ_ITERS`-gated outside.
 
-The study runner (`gdmm study`) runs convergence studies on declared
+The study runner (`gdmm dev study`) runs convergence studies on declared
 instance files. Warm-start lineages follow the locked budget schedule
 1, 5, 15, 60, 300, 900 seconds. Every step checkpoints atomically with a
 lineage fingerprint. The definition hash of each instance file is verified
@@ -1166,7 +1166,7 @@ cargo run --release -- search 2 5 --skill grenado --seconds 120 \
   --enemy-resists 60,60,60,60,60,60,60,60,60,60 --enemy-da 3000 \
   --enemy-armor 4000 --enemy-absorption 100 --min-overcap 30 \
   --max-overcap 90 --min-life 15000 --min-da 2800 --min-armor 1800 \
-  --actives 1-3 --save build.json
+  --max-rotation-buttons 3 --save build.json
 
 # evaluate a spec (resistance sheet, actives, RR debug, reset debug)
 GDMM_DEBUG=1 cargo run --release -- build build.json

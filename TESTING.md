@@ -51,7 +51,7 @@ fast suite need no marker; the marker-bearing tests are:
 | search-short | — | synthetic search tests with < 30 s per-search budget | part of fast suite |
 | benchmark-contract | `bench_floors_at_60s` in name | `bench_floors_at_60s_long_budget`, `bench_floors_at_60s_rotation_mode_holds_floors_on_single_skill_instances_long_budget` (both 60 s-budget M9/M16 bench regression guards) | `cargo nextest run --release --profile full -E 'test(/bench_floors_at_60s/)'` |
 | long-budget | `_long_budget` | the two 60 s benches above, plus `alns_reaches_the_plateau_optima_long_budget` (5×20 s ≈ 100 s wall) and `alns_holds_the_already_solved_instances_long_budget` (3×10 s ≈ 30 s wall) | `-E 'test(/long_budget/)'` |
-| full-scale | `_full_scale` | none today: the full-scale-grenado real-data instance runs only via `gdmm bench` (CLI), no test invokes it | — |
+| full-scale | `_full_scale` | none today: the full-scale-grenado real-data instance runs only via `gdmm dev bench` (CLI), no test invokes it | — |
 | live-data | `_live_data` | 57 tests listed at `f2c72f6`; requires installed game data and usually `GDMM_REAL_TEST=1` | `cargo nextest run --release --profile full -E 'test(/live_data/)'` |
 
 Renames were prefix/suffix-only; no test logic changed. Because the fast

@@ -153,10 +153,10 @@ The manifest's `game_fingerprint`/`game_version` pin the capture to one game
 build; every live-data fixture is governed by the build registry
 (`fixtures/registry.json`, see `gd_data::registry`). When the installed game
 build changes, `compare-capture`/`capture-rolls` fail with the actionable
-`gdmm fixtures repin` message instead of an assertion diff. Re-pinning is
-deliberate and reviewable: `gdmm fixtures repin --plan` writes the
+`gdmm dev repin` message instead of an assertion diff. Re-pinning is
+deliberate and reviewable: `gdmm dev repin --plan` writes the
 old-pinned vs new-value diff to `fixtures/repin-diff.md`, and
-`gdmm fixtures repin --yes` applies it (the commit of the diff is the review
+`gdmm dev repin --yes` applies it (the commit of the diff is the review
 step). Rows marked unresolved in the fixtures abort the re-pin loudly.
 
 ## Acceptance (M21a)
