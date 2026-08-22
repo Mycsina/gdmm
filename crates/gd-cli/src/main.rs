@@ -27,26 +27,6 @@ struct Cli {
 #[derive(Subcommand)]
 #[allow(clippy::large_enum_variant)]
 enum Command {
-    /// Parse game databases and print a census of the data.
-    Census,
-    /// Build the typed model (class trees, items, devotions) and report.
-    Index,
-    /// Data provenance + schema-coverage report: skill-template support,
-    /// stat-field support, and failed-normalization records.
-    Coverage,
-    /// Evaluate a demo build end-to-end (validation harness).
-    Check,
-    /// Reproduce a user-described character for validation against the
-    /// in-game sheet.
-    Validate {
-        /// Optional build spec to evaluate (imported saves, reranked
-        /// results). Without it, the bare acceptance character is reproduced.
-        #[arg(long)]
-        spec: Option<PathBuf>,
-        /// Stat roll mode under which the spec is evaluated.
-        #[arg(long)]
-        roll_mode: Option<String>,
-    },
     /// Evaluate an arbitrary build from a JSON spec file.
     Build {
         /// Path to a JSON build spec (see --help/README).
@@ -139,114 +119,12 @@ enum Command {
         #[arg(long)]
         main_skill: Option<String>,
     },
-    /// The archetype evaluator matrix (M5): evaluate every fixture build,
-    /// print the locked regression table, and verify each row against its
-    /// reference capture. A later evaluator change that moves a row fails
-    /// the regression test.
-    Archetypes {
-        /// Fixture directory (default: <repo>/fixtures/archetypes).
-        #[arg(long)]
-        fixtures: Option<PathBuf>,
-    },
-    /// The live-data fixture maintenance commands (update robustness).
-    ///
-    /// `gdmm fixtures repin` regenerates EVERY locked live-data row against
-    /// the installed game build — the archetype regression rows, the census
-    /// counts, and the capture-manifest fingerprint/version pins — writes
-    /// the old-pinned vs new-value diff to fixtures/repin-diff.md, and (with
-    /// `--yes`) applies the changes. The commit of the diff is the human
-    /// review step. Rows marked unresolved in the fixtures are refused and
-    /// abort the run.
-    Fixtures {
-        #[command(subcommand)]
-        cmd: FixturesCommand,
-    },
-    /// Collect the M20 roll corpus: every jittered stat on every equipped
-    /// item of the given saves, each pinned by the M1 data fingerprint and
-    /// carrying its data-defined roll range, plus the held-out distribution
-    /// fit. With no save paths, every save in the auto-discovered CrossOver
-    /// bottle is scanned.
-    RollCorpus {
-        /// Save files (player.gdc) to import (default: the bottle's saves).
-        #[arg(value_name = "save")]
-        saves: Vec<PathBuf>,
-        /// Print the full per-triple listing in addition to the summary.
-        #[arg(long)]
-        report: bool,
-    },
-    /// M21a: compare a capture manifest's per-state model terms against the
-    /// owner-recorded game values (docs/capture-protocol.md). For each state
-    /// the save is imported, the ledger runs, and the per-term table renders
-    /// with `game-derived` filled ONLY from the manifest's recorded values —
-    /// unsupplied fields stay "pending", never inferred. The manifest must
-    /// be schema gdmm-capture-set-v1, the fingerprint must match the loaded
-    /// data, and every state must carry the state-discipline fields.
-    CompareCapture {
-        /// Path to the capture manifest (gdmm-capture-set-v1).
-        manifest: PathBuf,
-        /// Stat roll mode: nominal, min, max, conservative-<percent>, or
-        /// imported (M20 seed reconstruction from each state's save seeds).
-        #[arg(long, default_value = "nominal")]
-        roll_mode: String,
-    },
-    /// M21a: ingest a manifest's `rolls_observed` into the roll corpus:
-    /// every observation is attached to the matching corpus triple (same
-    /// canonical slot/stat, range within half a unit of the data range) as
-    /// `roll: Some(value)`, and the corpus stats report. Unmatched or
-    /// ambiguous observations fail the run — nothing is dropped silently.
-    /// With >= 100 observed rolls the four-question analysis (uniformity,
-    /// quantization, same-item cross-stat correlation, seed-dependence)
-    /// runs and writes the verdict document.
-    CaptureRolls {
-        /// Path to the capture manifest (gdmm-capture-set-v1).
-        manifest: PathBuf,
-        /// Verdict document path (written only when >= 100 observed rolls
-        /// exist; with fewer the run reports the shortfall instead).
-        #[arg(long, default_value = "docs/roll-analysis-verdict.md")]
-        verdict: PathBuf,
-    },
-    /// M21a: regenerate the mechanics/confidence matrix
-    /// (docs/mechanics-matrix.md): one row per mechanic, with the source of
-    /// truth per column (data rule / unit test / in-game capture). Data-rule
-    /// cells come from the M1 coverage audit, unit-test cells from the
-    /// repo's test names, and capture cells stay "pending capture" until the
-    /// M21a campaign fills them.
-    MechanicsMatrix {
-        /// Output path (default: docs/mechanics-matrix.md).
-        #[arg(long, default_value = "docs/mechanics-matrix.md")]
-        output: PathBuf,
-    },
-    /// Walk Grim Dawn save files block by block and print the version/block
-    /// dump (M21a): per save the header version, expansion bitset, archive
-    /// version, and per block its kind, version, declared size, content
-    /// offsets, and the decryption-state checksum verdict. With no save
-    /// paths, every save in the auto-discovered CrossOver bottle is dumped.
-    DumpSave {
-        /// Save files (player.gdc) to dump (default: the bottle's saves).
-        #[arg(value_name = "save")]
-        saves: Vec<PathBuf>,
-    },
-    /// M21a corpus preservation: copy the ORIGINAL current-format
-    /// (v11-layout) player.gdc files into <out>/v11-corpus/<character>/
-    /// and write one decoded summary JSON per save (per-slot items, seeds,
-    /// affixes, reroll counters, block versions — written from the parsed
-    /// character and the block dump, independent of any serializer) plus a
-    /// README. With no save paths, every save in the auto-discovered
-    /// CrossOver bottle is collected.
-    V11Corpus {
-        /// Output directory; the corpus lands in <out>/v11-corpus/.
-        out: PathBuf,
-        /// Save files (player.gdc) to collect (default: the bottle's
-        /// saves).
-        #[arg(value_name = "save")]
-        saves: Vec<PathBuf>,
-    },
     /// Print a devotion construction/respec sequence for a build spec's
     /// final devotion layout: an ordered allocation order from zero points
     /// (or from `--from-layout`) in which every prefix is legal under the
     /// shared DevotionRules, with star names, point costs, and running
     /// affinity. Unreachable layouts get a blocking-affinity report.
-    Path {
+    Respec {
         /// Path to a JSON build spec whose devotion layout is the target.
         spec: PathBuf,
         /// Path to a JSON build spec whose devotion layout is the starting
@@ -254,29 +132,6 @@ enum Command {
         /// respec sequence is emitted instead of a pure construction.
         #[arg(long)]
         from_layout: Option<PathBuf>,
-    },
-    /// Print the damage ledger of a build's main skill: every damage term
-    /// with its source chain (record path + field + level/stack count), in
-    /// the official order (base -> modifiers -> conversion -> % bonuses).
-    /// Every line is attributable; the ledger must reconcile with the
-    /// evaluator exactly (no residual terms).
-    Ledger {
-        /// Path to a JSON build spec (see --help/README).
-        spec: PathBuf,
-        /// Second spec for a controlled diff: one input changed, every
-        /// ledger line's delta printed and checked for attribution.
-        #[arg(long)]
-        diff: Option<PathBuf>,
-        /// Stat roll mode: nominal, min, max, conservative-<percent>, or
-        /// imported (M20 seed reconstruction for specs carrying roll seeds).
-        #[arg(long, default_value = "nominal")]
-        roll_mode: String,
-        /// Run the 12 Grenado tooltip-audit experiments (naked rank sweep,
-        /// % damage, conversions, item skill modifiers, % total damage, crit
-        /// damage, Spirit/Cunning, cooldown/cast speed, direct vs DoT,
-        /// weapon damage, life leech, multiple item modifiers).
-        #[arg(long)]
-        experiments: bool,
     },
     /// Answer `why is <stat> <value>?` for one folded stat of a build spec:
     /// every source (character base, gear piece + affix, set tier, skill at
@@ -746,6 +601,184 @@ enum Command {
         #[arg(long, default_value_t = 80.0)]
         min_resist: f32,
     },
+    /// M18: render a Pareto archive file (`search --front`) as a table or
+    /// CSV over a dimension subset. Reads the file only — no game data
+    /// needed.
+    Front {
+        /// Path to the archive JSON written by `search --archive`.
+        path: PathBuf,
+        /// Comma-separated dimension subset to render (default: all of
+        /// dps, clear, survival, burst, energy, buttons, apm, farm).
+        #[arg(long)]
+        dimensions: Option<String>,
+        /// Output format: table (default) or csv.
+        #[arg(long, default_value = "table")]
+        format: String,
+    },
+    /// Maintenance, benchmark, and corpus commands (not part of the
+    /// user-facing build/search workflow).
+    Dev {
+        #[command(subcommand)]
+        command: DevCommand,
+    },
+}
+
+/// The `gdmm dev` group: data maintenance, corpora, benchmarks, and the
+/// differential-mutation harness.
+#[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
+enum DevCommand {
+    /// Parse game databases and print a census of the data.
+    Census,
+    /// Build the typed model (class trees, items, devotions) and report.
+    Index,
+    /// Data provenance + schema-coverage report: skill-template support,
+    /// stat-field support, and failed-normalization records.
+    Coverage,
+    /// Evaluate a demo build end-to-end (validation harness).
+    Check,
+    /// Reproduce a user-described character for validation against the
+    /// in-game sheet.
+    Validate {
+        /// Optional build spec to evaluate (imported saves, reranked
+        /// results). Without it, the bare acceptance character is reproduced.
+        #[arg(long)]
+        spec: Option<PathBuf>,
+        /// Stat roll mode under which the spec is evaluated.
+        #[arg(long)]
+        roll_mode: Option<String>,
+    },
+    /// The archetype evaluator matrix (M5): evaluate every fixture build,
+    /// print the locked regression table, and verify each row against its
+    /// reference capture. A later evaluator change that moves a row fails
+    /// the regression test.
+    Archetypes {
+        /// Fixture directory (default: <repo>/fixtures/archetypes).
+        #[arg(long)]
+        fixtures: Option<PathBuf>,
+    },
+    /// Regenerate every locked live-data fixture against the installed game
+    /// build: the archetype regression rows, the census counts, and the
+    /// capture-manifest fingerprint/version pins. Writes the old-pinned vs
+    /// new-value diff to fixtures/repin-diff.md, then applies the changes
+    /// with `--yes` (or an interactive confirm). Rows marked unresolved in
+    /// the fixtures abort the run loudly. The commit of the diff is the
+    /// human review step.
+    Repin {
+        /// Apply the re-pin after writing the diff (non-interactive).
+        #[arg(long)]
+        yes: bool,
+        /// Only write fixtures/repin-diff.md; change nothing.
+        #[arg(long)]
+        plan: bool,
+        /// Re-pin even when the installed build is already pinned (repairs
+        /// fixtures that drifted from the registry).
+        #[arg(long)]
+        force: bool,
+    },
+    /// Collect the M20 roll corpus: every jittered stat on every equipped
+    /// item of the given saves, each pinned by the M1 data fingerprint and
+    /// carrying its data-defined roll range, plus the held-out distribution
+    /// fit. With no save paths, every save in the auto-discovered CrossOver
+    /// bottle is scanned.
+    RollCorpus {
+        /// Save files (player.gdc) to import (default: the bottle's saves).
+        #[arg(value_name = "save")]
+        saves: Vec<PathBuf>,
+        /// Print the full per-triple listing in addition to the summary.
+        #[arg(long)]
+        report: bool,
+    },
+    /// M21a: compare a capture manifest's per-state model terms against the
+    /// owner-recorded game values (docs/capture-protocol.md). For each state
+    /// the save is imported, the ledger runs, and the per-term table renders
+    /// with `game-derived` filled ONLY from the manifest's recorded values —
+    /// unsupplied fields stay "pending", never inferred. The manifest must
+    /// be schema gdmm-capture-set-v1, the fingerprint must match the loaded
+    /// data, and every state must carry the state-discipline fields.
+    CompareCapture {
+        /// Path to the capture manifest (gdmm-capture-set-v1).
+        manifest: PathBuf,
+        /// Stat roll mode: nominal, min, max, conservative-<percent>, or
+        /// imported (M20 seed reconstruction from each state's save seeds).
+        #[arg(long, default_value = "nominal")]
+        roll_mode: String,
+    },
+    /// M21a: ingest a manifest's `rolls_observed` into the roll corpus:
+    /// every observation is attached to the matching corpus triple (same
+    /// canonical slot/stat, range within half a unit of the data range) as
+    /// `roll: Some(value)`, and the corpus stats report. Unmatched or
+    /// ambiguous observations fail the run — nothing is dropped silently.
+    /// With >= 100 observed rolls the four-question analysis (uniformity,
+    /// quantization, same-item cross-stat correlation, seed-dependence)
+    /// runs and writes the verdict document.
+    CaptureRolls {
+        /// Path to the capture manifest (gdmm-capture-set-v1).
+        manifest: PathBuf,
+        /// Verdict document path (written only when >= 100 observed rolls
+        /// exist; with fewer the run reports the shortfall instead).
+        #[arg(long, default_value = "docs/roll-analysis-verdict.md")]
+        verdict: PathBuf,
+    },
+    /// M21a: regenerate the mechanics/confidence matrix
+    /// (docs/mechanics-matrix.md): one row per mechanic, with the source of
+    /// truth per column (data rule / unit test / in-game capture). Data-rule
+    /// cells come from the M1 coverage audit, unit-test cells from the
+    /// repo's test names, and capture cells stay "pending capture" until the
+    /// M21a campaign fills them.
+    MechanicsMatrix {
+        /// Output path (default: docs/mechanics-matrix.md).
+        #[arg(long, default_value = "docs/mechanics-matrix.md")]
+        output: PathBuf,
+    },
+    /// Walk Grim Dawn save files block by block and print the version/block
+    /// dump (M21a): per save the header version, expansion bitset, archive
+    /// version, and per block its kind, version, declared size, content
+    /// offsets, and the decryption-state checksum verdict. With no save
+    /// paths, every save in the auto-discovered CrossOver bottle is dumped.
+    DumpSave {
+        /// Save files (player.gdc) to dump (default: the bottle's saves).
+        #[arg(value_name = "save")]
+        saves: Vec<PathBuf>,
+    },
+    /// M21a corpus preservation: copy the ORIGINAL current-format
+    /// (v11-layout) player.gdc files into <out>/v11-corpus/<character>/
+    /// and write one decoded summary JSON per save (per-slot items, seeds,
+    /// affixes, reroll counters, block versions — written from the parsed
+    /// character and the block dump, independent of any serializer) plus a
+    /// README. With no save paths, every save in the auto-discovered
+    /// CrossOver bottle is collected.
+    V11Corpus {
+        /// Output directory; the corpus lands in <out>/v11-corpus/.
+        out: PathBuf,
+        /// Save files (player.gdc) to collect (default: the bottle's
+        /// saves).
+        #[arg(value_name = "save")]
+        saves: Vec<PathBuf>,
+    },
+    /// Print the damage ledger of a build's main skill: every damage term
+    /// with its source chain (record path + field + level/stack count), in
+    /// the official order (base -> modifiers -> conversion -> % bonuses).
+    /// Every line is attributable; the ledger must reconcile with the
+    /// evaluator exactly (no residual terms).
+    Ledger {
+        /// Path to a JSON build spec (see --help/README).
+        spec: PathBuf,
+        /// Second spec for a controlled diff: one input changed, every
+        /// ledger line's delta printed and checked for attribution.
+        #[arg(long)]
+        diff: Option<PathBuf>,
+        /// Stat roll mode: nominal, min, max, conservative-<percent>, or
+        /// imported (M20 seed reconstruction for specs carrying roll seeds).
+        #[arg(long, default_value = "nominal")]
+        roll_mode: String,
+        /// Run the 12 Grenado tooltip-audit experiments (naked rank sweep,
+        /// % damage, conversions, item skill modifiers, % total damage, crit
+        /// damage, Spirit/Cunning, cooldown/cast speed, direct vs DoT,
+        /// weapon damage, life leech, multiple item modifiers).
+        #[arg(long)]
+        experiments: bool,
+    },
     /// M21f: the differential mutation harness. Parses the build spec, runs
     /// the eight mutation classes (replace one item, remove one component,
     /// change one augment, move one skill point, remove one devotion, change
@@ -770,20 +803,6 @@ enum Command {
         /// Deterministic generation seed.
         #[arg(long, default_value_t = 42)]
         seed: u64,
-    },
-    /// M18: render a Pareto archive file (`search --archive`) as a table or
-    /// CSV over a dimension subset. Reads the file only — no game data
-    /// needed.
-    Archive {
-        /// Path to the archive JSON written by `search --archive`.
-        path: PathBuf,
-        /// Comma-separated dimension subset to render (default: all of
-        /// dps, clear, survival, burst, energy, buttons, apm, farm).
-        #[arg(long)]
-        dimensions: Option<String>,
-        /// Output format: table (default) or csv.
-        #[arg(long, default_value = "table")]
-        format: String,
     },
     /// M9: the search benchmark harness. Runs the current search pipeline on
     /// the instance library (restricted synthetic instances with exhaustive
@@ -887,29 +906,6 @@ enum StudyCommand {
     Hash {
         /// Path to the instance JSON file.
         path: PathBuf,
-    },
-}
-
-#[derive(Subcommand)]
-enum FixturesCommand {
-    /// Regenerate every locked live-data fixture against the installed game
-    /// build: the archetype regression rows, the census counts, and the
-    /// capture-manifest fingerprint/version pins. Writes the old-pinned vs
-    /// new-value diff to fixtures/repin-diff.md, then applies the changes
-    /// with `--yes` (or an interactive confirm). Rows marked unresolved in
-    /// the fixtures abort the run loudly. The commit of the diff is the
-    /// human review step.
-    Repin {
-        /// Apply the re-pin after writing the diff (non-interactive).
-        #[arg(long)]
-        yes: bool,
-        /// Only write fixtures/repin-diff.md; change nothing.
-        #[arg(long)]
-        plan: bool,
-        /// Re-pin even when the installed build is already pinned (repairs
-        /// fixtures that drifted from the registry).
-        #[arg(long)]
-        force: bool,
     },
 }
 
@@ -2055,10 +2051,13 @@ fn main() -> Result<()> {
     // it. Same for the study-hash helper, which only parses an instance
     // file. Every other command resolves the install.
     let game_dir = match &cli.cmd {
-        Command::Archive { .. } => cli.game_dir.clone().unwrap_or_default(),
-        Command::Study {
-            command: Some(StudyCommand::Hash { .. }),
-            ..
+        Command::Front { .. } => cli.game_dir.clone().unwrap_or_default(),
+        Command::Dev {
+            command:
+                DevCommand::Study {
+                    command: Some(StudyCommand::Hash { .. }),
+                    ..
+                },
         } => cli.game_dir.clone().unwrap_or_default(),
         Command::Completions { .. } | Command::Guide { .. } => {
             cli.game_dir.clone().unwrap_or_default()
@@ -2090,41 +2089,7 @@ fn main() -> Result<()> {
             },
             None => print!("{}", gd_cli::guide::overview()),
         },
-        Command::Census => census(&game_dir)?,
-        Command::Index => {
-            let t = std::time::Instant::now();
-            let store = gd_model::store::load_store(&game_dir)?;
-            print!("{}", store.provenance.render());
-            let report = gd_model::census::report(&store);
-            println!("model built in {:.1}s", t.elapsed().as_secs_f64());
-            print!("{report}");
-            let problems = gd_model::census::validate(&store);
-            println!("\n== validation ==");
-            for p in problems.iter().take(20) {
-                println!("  {p}");
-            }
-            println!("{} problems", problems.len());
-        }
-        Command::Coverage => coverage(&game_dir)?,
-        Command::Check => check(&game_dir)?,
-        Command::Validate { spec, roll_mode } => match (spec, roll_mode) {
-            (Some(spec), mode) => evaluate_spec_file(
-                &game_dir,
-                &spec,
-                parse_roll_mode(mode.as_deref())?,
-                None,
-                None,
-            )?,
-            (None, Some(mode)) => {
-                if parse_roll_mode(Some(&mode))? != gd_model::rolls::RollMode::Nominal {
-                    bail!(
-                        "--roll-mode needs --spec; the bare validation character has no gear rolls"
-                    );
-                }
-                validate(&game_dir)?;
-            }
-            (None, None) => validate(&game_dir)?,
-        },
+        Command::Dev { command } => dev_dispatch(command, &game_dir)?,
         Command::Build {
             spec,
             roll_mode,
@@ -2175,33 +2140,6 @@ fn main() -> Result<()> {
             &frontier_axis,
             &change_cost,
         )?,
-        Command::Archetypes { fixtures } => {
-            let dir = match fixtures {
-                Some(d) => d,
-                None => archetypes::fixtures_dir()?,
-            };
-            let problems = archetypes::run_archetypes(&game_dir, &dir)?;
-            if !problems.is_empty() {
-                bail!("archetype regression failed:\n  {}", problems.join("\n  "));
-            }
-        }
-        Command::Fixtures { cmd } => match cmd {
-            FixturesCommand::Repin { yes, plan, force } => {
-                fixtures_repin(&game_dir, yes, plan, force)?
-            }
-        },
-        Command::Ledger {
-            spec,
-            diff,
-            roll_mode,
-            experiments,
-        } => ledger(
-            &game_dir,
-            &spec,
-            diff.as_deref(),
-            parse_roll_mode(Some(&roll_mode))?,
-            experiments,
-        )?,
         Command::Why { spec, stat } => why_stat(&game_dir, &spec, &stat)?,
         Command::Explain {
             spec,
@@ -2235,18 +2173,7 @@ fn main() -> Result<()> {
             output,
             main_skill,
         } => import_save(&game_dir, &save, output.as_deref(), main_skill.as_deref())?,
-        Command::RollCorpus { saves, report } => roll_corpus(&game_dir, &saves, report)?,
-        Command::CompareCapture {
-            manifest,
-            roll_mode,
-        } => compare_capture(&game_dir, &manifest, parse_roll_mode(Some(&roll_mode))?)?,
-        Command::CaptureRolls { manifest, verdict } => {
-            capture_rolls_from_manifest(&game_dir, &manifest, &verdict)?
-        }
-        Command::MechanicsMatrix { output } => mechanics_matrix(&game_dir, &output)?,
-        Command::DumpSave { saves } => dump_saves(&game_dir, &saves)?,
-        Command::V11Corpus { saves, out } => v11_corpus(&game_dir, &saves, &out)?,
-        Command::Path { spec, from_layout } => {
+        Command::Respec { spec, from_layout } => {
             devotion_path(&game_dir, &spec, from_layout.as_deref())?
         }
         Command::Tooltip {
@@ -2501,7 +2428,96 @@ fn main() -> Result<()> {
             enemy_resists.as_deref(),
             min_resist,
         )?,
-        Command::Mutate {
+        Command::Front {
+            path,
+            dimensions,
+            format,
+        } => {
+            print!(
+                "{}",
+                render_archive_command(&path, dimensions.as_deref(), &format)?
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Dispatch the `gdmm dev` group: data maintenance, corpora, benchmarks,
+/// and the differential-mutation harness.
+fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
+    match command {
+        DevCommand::Census => census(&game_dir)?,
+        DevCommand::Index => {
+            let t = std::time::Instant::now();
+            let store = gd_model::store::load_store(&game_dir)?;
+            print!("{}", store.provenance.render());
+            let report = gd_model::census::report(&store);
+            println!("model built in {:.1}s", t.elapsed().as_secs_f64());
+            print!("{report}");
+            let problems = gd_model::census::validate(&store);
+            println!("\n== validation ==");
+            for p in problems.iter().take(20) {
+                println!("  {p}");
+            }
+            println!("{} problems", problems.len());
+        }
+        DevCommand::Coverage => coverage(&game_dir)?,
+        DevCommand::Check => check(&game_dir)?,
+        DevCommand::Validate { spec, roll_mode } => match (spec, roll_mode) {
+            (Some(spec), mode) => evaluate_spec_file(
+                &game_dir,
+                &spec,
+                parse_roll_mode(mode.as_deref())?,
+                None,
+                None,
+            )?,
+            (None, Some(mode)) => {
+                if parse_roll_mode(Some(&mode))? != gd_model::rolls::RollMode::Nominal {
+                    bail!(
+                        "--roll-mode needs --spec; the bare validation character has no gear rolls"
+                    );
+                }
+                validate(&game_dir)?;
+            }
+            (None, None) => validate(&game_dir)?,
+        },
+        DevCommand::Archetypes { fixtures } => {
+            let dir = match fixtures {
+                Some(d) => d,
+                None => archetypes::fixtures_dir()?,
+            };
+            let problems = archetypes::run_archetypes(&game_dir, &dir)?;
+            if !problems.is_empty() {
+                bail!("archetype regression failed:\n  {}", problems.join("\n  "));
+            }
+        }
+        DevCommand::Repin { yes, plan, force } => {
+            fixtures_repin(&game_dir, yes, plan, force)?
+        }
+        DevCommand::RollCorpus { saves, report } => roll_corpus(&game_dir, &saves, report)?,
+        DevCommand::CompareCapture {
+            manifest,
+            roll_mode,
+        } => compare_capture(&game_dir, &manifest, parse_roll_mode(Some(&roll_mode))?)?,
+        DevCommand::CaptureRolls { manifest, verdict } => {
+            capture_rolls_from_manifest(&game_dir, &manifest, &verdict)?
+        }
+        DevCommand::MechanicsMatrix { output } => mechanics_matrix(&game_dir, &output)?,
+        DevCommand::DumpSave { saves } => dump_saves(&game_dir, &saves)?,
+        DevCommand::V11Corpus { saves, out } => v11_corpus(&game_dir, &saves, &out)?,
+        DevCommand::Ledger {
+            spec,
+            diff,
+            roll_mode,
+            experiments,
+        } => ledger(
+            &game_dir,
+            &spec,
+            diff.as_deref(),
+            parse_roll_mode(Some(&roll_mode))?,
+            experiments,
+        )?,
+        DevCommand::Mutate {
             spec,
             mutations,
             out,
@@ -2539,17 +2555,7 @@ fn main() -> Result<()> {
                 report.summary.strict_violations
             );
         }
-        Command::Archive {
-            path,
-            dimensions,
-            format,
-        } => {
-            print!(
-                "{}",
-                render_archive_command(&path, dimensions.as_deref(), &format)?
-            );
-        }
-        Command::Bench {
+        DevCommand::Bench {
             instance,
             all,
             seconds,
@@ -2577,7 +2583,7 @@ fn main() -> Result<()> {
                 report_failures,
             )?;
         }
-        Command::Study {
+        DevCommand::Study {
             instance,
             budgets,
             seeds,
