@@ -595,7 +595,7 @@ enum Command {
         #[arg(long, default_value_t = 80.0)]
         min_resist: f32,
     },
-    /// Render a Pareto archive file (`search --front`) as a table or
+    /// Render a front file (`search --front` or `improve --front`) as a table or
     /// CSV over a dimension subset. Reads the file only — no game data
     /// needed.
     Front {
