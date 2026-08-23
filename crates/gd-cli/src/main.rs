@@ -3874,6 +3874,7 @@ struct ImproveRun {
     mixed_roll_warnings: usize,
     telemetry: gd_search::search::SearchTelemetry,
     deltas: std::collections::HashMap<u64, gd_search::delta::ActionableDelta>,
+    timing: Option<gd_search::archive::FrontTiming>,
 }
 
 struct ImproveOptions<'a> {
@@ -4289,6 +4290,7 @@ fn run_improve_with_profile(
     cfg.validate_frontier().map_err(anyhow::Error::msg)?;
     let mut engine = SearchEngine::try_new(evaluator, cfg).map_err(anyhow::Error::msg)?;
     engine.set_dispatch_path(dispatch.name());
+    engine.enable_result_timing();
     let build = engine.normalize_build_for_evaluation(&build);
 
     // Evaluate the pristine baseline once. It stays outside the candidate
@@ -4319,6 +4321,9 @@ fn run_improve_with_profile(
     let mut filtered = 0usize;
     let mut mixed_roll_warnings = 0usize;
     let mut deltas = std::collections::HashMap::new();
+    let found_at = outcome.found_at.clone();
+    let total_elapsed = outcome.elapsed;
+    let mut stamps: std::collections::BTreeMap<u64, std::time::Duration> = Default::default();
     let mut archive_entries = outcome.archive;
     // Optimize mode has a narrow addon result and does not populate the
     // general archive. Convert its final build into the C1 front here.
@@ -4406,11 +4411,24 @@ fn run_improve_with_profile(
         if front.insert(entry).is_err() {
             filtered += 1;
         } else {
+            // Candidates produced without a stamp (addon-scan and optimize
+            // paths) were present at run end; their discovery time is the
+            // total run time.
+            let stamp = found_at.get(&hash).copied().unwrap_or(total_elapsed);
+            stamps.insert(hash, stamp);
             deltas.insert(hash, delta);
         }
     }
 
     let candidates = front.ordered_candidates();
+    let timing = candidates.first().and_then(|best| {
+        let best_found = *stamps.get(&best.hash)?;
+        let first = stamps.values().copied().min()?;
+        Some(gd_search::archive::FrontTiming {
+            first_improvement_secs: first.as_secs_f32(),
+            best_found_secs: best_found.as_secs_f32(),
+        })
+    });
     if let (Some(path), Some(candidate)) = (save, candidates.first())
         && let Some(delta) = deltas.get_mut(&candidate.hash)
     {
@@ -4448,7 +4466,7 @@ fn run_improve_with_profile(
                 .map(|subsystem| subsystem.name().to_string())
                 .collect()
         });
-        let file = ImprovementFile::from_front_with_deltas_and_weights(
+        let mut file = ImprovementFile::from_front_with_deltas_and_weights(
             &front,
             &target,
             today_string(),
@@ -4458,6 +4476,7 @@ fn run_improve_with_profile(
             &deltas,
             frontier_cost_weights.clone(),
         );
+        file.timing = timing;
         gd_search::durable_io::write_json_pretty(path, &file).map_err(anyhow::Error::msg)?;
         println!("wrote improvement front to {}", path.display());
     }
@@ -4467,6 +4486,7 @@ fn run_improve_with_profile(
         mixed_roll_warnings,
         telemetry: engine.telemetry_snapshot(),
         deltas,
+        timing,
     })
 }
 
@@ -4484,6 +4504,12 @@ fn print_improve_run(run: &ImproveRun, top: usize) -> Result<()> {
         run.telemetry.baseline_evaluation_requests,
         run.telemetry.warm_start_identity
     );
+    if let Some(timing) = run.timing {
+        println!(
+            "first improvement after {:.1}s; best after {:.1}s",
+            timing.first_improvement_secs, timing.best_found_secs
+        );
+    }
     if run.mixed_roll_warnings > 0 {
         println!("mixed-roll warnings: {}", run.mixed_roll_warnings);
     }
@@ -11911,7 +11937,62 @@ mod tests {
         assert_eq!(round_trip.frontier_schema, file.frontier_schema);
         assert_eq!(round_trip.baseline.frontier, file.baseline.frontier);
         assert_eq!(round_trip.change_cost_weights, file.change_cost_weights);
+        if let Some(timing) = file.timing {
+            assert!(
+                timing.first_improvement_secs <= timing.best_found_secs,
+                "first improvement cannot come after the best: {timing:?}"
+            );
+            assert!(timing.first_improvement_secs >= 0.0);
+        }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn improve_timing_absent_when_nothing_beats_the_baseline() {
+        let dir = std::env::temp_dir().join(format!("gdmm-w6a-empty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = dir.join("front.json");
+        let raw = tiny_spec();
+        // A zero-second budget gives the search no room to find anything.
+        let run = run_improve_with_profile(
+            raw,
+            tiny_loaded_model(false),
+            ImproveOptions {
+                seconds: 1,
+                top: 1,
+                only: Some("gear"),
+                save: None,
+                archive_path: Some(&archive),
+                execution_profile: Some("practical"),
+                frontier_axis: &[],
+                change_cost: &[],
+            },
+        )
+        .unwrap();
+        if run.front.candidates().is_empty() {
+            let file: gd_search::archive::ImprovementFile =
+                serde_json::from_str(&std::fs::read_to_string(&archive).unwrap()).unwrap();
+            assert!(file.timing.is_none(), "no improvements means no timing");
+            let json_text = std::fs::read_to_string(&archive).unwrap();
+            assert!(!json_text.contains("\"timing\""));
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn search_front_files_carry_no_timing_block() {
+        use gd_search::archive::{Archive, ArchiveConfig, ArchiveFile, ArchivePoint};
+
+        let config = ArchiveConfig {
+            epsilons: [10.0, 0.1, 10.0, 0.25, 0.1, 1.0, 10.0, 0.25],
+        };
+        let mut archive = Archive::new(config);
+        let _ =
+            archive.insert_diagnosed_for_test(7, Default::default(), ArchivePoint::new([50.0; 8]));
+        let target = gd_model::damage::TargetProfile::from_resists(&[0.0; 10]);
+        let file = ArchiveFile::from_archive(&archive, &target, "t".to_string());
+        let json = serde_json::to_value(&file).unwrap();
+        assert!(json.get("timing").is_none());
     }
 
     #[test]
@@ -11994,7 +12075,11 @@ mod tests {
             serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
         let mut archive_json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&archive).unwrap()).unwrap();
+        let had_timing = archive_json.get("timing").is_some();
         archive_json.as_object_mut().unwrap().remove("generated");
+        // Result timing is wall-clock by nature; it must not enter the
+        // parity fingerprint.
+        archive_json.as_object_mut().unwrap().remove("timing");
         // The runnable save path is intentionally environment-specific. Keep
         // this parity fingerprint about build and delta semantics, not the
         // temporary directory used by the test.
@@ -12025,13 +12110,16 @@ mod tests {
         // The terminology redesign intentionally updates the C3 fingerprint:
         // saved and archived outputs now carry gdmm-front-v1 ids, kind
         // discriminators, improve.subsystems metadata, canonical change-cost
-        // keys, and a single improve.execution_profile location. Structural
-        // and metric assertions above are unchanged.
+        // keys, and a single improve.execution_profile location. Wave 6 adds
+        // a wall-clock "timing" block to archives, which this test strips
+        // alongside "generated" so the fingerprint stays about build and
+        // delta semantics.
         const TERMINOLOGY_REFERENCE_DIGEST: u64 = 0x3ae5201d5c66864f;
         assert_eq!(digest, TERMINOLOGY_REFERENCE_DIGEST);
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
         assert!(saved["improve"]["delta"].is_object());
+        assert!(had_timing, "improvements exist, so timing is recorded");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

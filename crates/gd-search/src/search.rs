@@ -459,6 +459,10 @@ pub struct SearchEngine<'a> {
     /// Counters for acceptance callers. These count evaluation requests,
     /// including requests served by the evaluator cache.
     pub telemetry: std::sync::Arc<std::sync::Mutex<SearchTelemetry>>,
+    /// When set, every successful archive insertion records its wall-clock
+    /// offset in `SearchOutcome::found_at`. Improve enables this to report
+    /// time-to-first-improvement and time-to-current-best.
+    timing_start: Option<Instant>,
     /// One merged policy for this run. Legacy lock flags are absorbed once
     /// at construction; hot paths borrow this value and never clone it.
     compiled_policy: Option<gd_model::build_policy::CompiledBuildPolicy>,
@@ -687,6 +691,11 @@ pub struct SearchOutcome {
     /// imported build when no result was returned. Policy failures stay
     /// separate from game constraint deficits.
     pub policy_report: Option<gd_model::build_policy::PolicyReport>,
+    /// Per-candidate wall-clock offsets from run start, recorded when
+    /// result timing is enabled and the candidate enters the archive (or,
+    /// in subsystem mode, when its exact phase completes). Hashes missing
+    /// from this map were produced without a stamp.
+    pub found_at: std::collections::BTreeMap<u64, Duration>,
 }
 
 /// M22 optimize-mode report: the spec build's baseline evaluation, the final
@@ -954,6 +963,7 @@ impl<'a> SearchEngine<'a> {
             ev,
             cfg,
             telemetry: std::sync::Arc::new(std::sync::Mutex::new(SearchTelemetry::default())),
+            timing_start: None,
             compiled_policy,
             rng: StdRng::seed_from_u64(0),
             approx_weights,
@@ -2563,6 +2573,12 @@ impl<'a> SearchEngine<'a> {
     /// The top-level search entry. Dispatches to the coordinate phase
     /// pipeline (the pre-M13 architecture, default), the M13 ALNS loop, or
     /// the M22 optimize mode according to `cfg.search_mode`.
+    /// Enable per-candidate result timing. Off by default; improve turns
+    /// this on to report time-to-first-improvement and time-to-best.
+    pub fn enable_result_timing(&mut self) {
+        self.timing_start = Some(Instant::now());
+    }
+
     pub fn run(&mut self, items: &ItemDb) -> SearchOutcome {
         match self.cfg.search_mode {
             SearchMode::Coordinate => self.run_coordinate(items),
@@ -2611,6 +2627,7 @@ impl<'a> SearchEngine<'a> {
         let valid = report.feasible && self.policy_is_valid(&build);
         let build_result = out.result.clone();
         let policy_report = self.policy_report(&build);
+        let final_hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&build));
         SearchOutcome {
             builds: if valid {
                 vec![(self.objective(&out), build, build_result)]
@@ -2631,6 +2648,11 @@ impl<'a> SearchEngine<'a> {
             optimize: None,
             rejection: None,
             policy_report,
+            found_at: if valid {
+                std::iter::once((final_hash, start.elapsed())).collect()
+            } else {
+                Default::default()
+            },
         }
     }
 
@@ -2705,6 +2727,7 @@ impl<'a> SearchEngine<'a> {
                 optimize: None,
                 rejection: Some(reasons.join("; ")),
                 policy_report,
+                found_at: Default::default(),
             };
         }
         if debug {
@@ -2881,6 +2904,7 @@ impl<'a> SearchEngine<'a> {
                 optimize: None,
                 rejection: Some(reasons),
                 policy_report,
+                found_at: Default::default(),
             };
         }
         if debug {
@@ -2972,6 +2996,7 @@ impl<'a> SearchEngine<'a> {
             }),
             rejection: None,
             policy_report,
+            found_at: Default::default(),
         }
     }
 
@@ -3056,6 +3081,7 @@ impl<'a> SearchEngine<'a> {
         // M18: the epsilon-dominance archive over the restart-final feasible
         // builds (insertion after every completed restart, i.e. the search
         // result pipeline's per-iteration hook).
+        let mut found_at: std::collections::BTreeMap<u64, Duration> = Default::default();
         let mut archive: Option<crate::archive::Archive> =
             self.cfg.archive.as_ref().map(|config| {
                 crate::archive::Archive::new_with_schema(config.clone(), self.cfg.frontier_schema)
@@ -3148,13 +3174,16 @@ impl<'a> SearchEngine<'a> {
                 {
                     let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&build));
                     if let Ok(point) = self.archive_point(&build, &out) {
-                        self.insert_valid_archive_candidate(
+                        if self.insert_valid_archive_candidate(
                             &validator,
                             a,
                             hash,
                             build.clone(),
                             point,
-                        );
+                        ) && let Some(t0) = self.timing_start
+                        {
+                            found_at.insert(hash, t0.elapsed());
+                        }
                     } else if self.cfg.frontier_schema.is_some() {
                         eprintln!("candidate rejected: frontier projection is unavailable");
                     }
@@ -3164,6 +3193,10 @@ impl<'a> SearchEngine<'a> {
                         .iter()
                         .any(|(_, b, _, _, _, _, _, _)| builds_equal(b, &build))
                 {
+                    if let Some(t0) = self.timing_start {
+                        let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&build));
+                        found_at.entry(hash).or_insert_with(|| t0.elapsed());
+                    }
                     // The build's gear is the last executed gear pass's
                     // output; its per-slot runner-up table is that same
                     // pass's retention.
@@ -3248,6 +3281,7 @@ impl<'a> SearchEngine<'a> {
             optimize: None,
             rejection: None,
             policy_report,
+            found_at,
         }
     }
 
@@ -3325,6 +3359,7 @@ impl<'a> SearchEngine<'a> {
         // M18: the epsilon-dominance archive over the restart-final feasible
         // builds (the same insertion hook the coordinate pipeline uses, so
         // the ALNS chain's finals are archived identically).
+        let mut found_at: std::collections::BTreeMap<u64, Duration> = Default::default();
         let mut archive: Option<crate::archive::Archive> =
             self.cfg.archive.as_ref().map(|config| {
                 crate::archive::Archive::new_with_schema(config.clone(), self.cfg.frontier_schema)
@@ -3748,13 +3783,16 @@ impl<'a> SearchEngine<'a> {
                 } else if let Some(a) = archive.as_mut() {
                     let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&best));
                     if let Ok(point) = self.archive_point(&best, &out) {
-                        self.insert_valid_archive_candidate(
+                        if self.insert_valid_archive_candidate(
                             &validator,
                             a,
                             hash,
                             best.clone(),
                             point,
-                        );
+                        ) && let Some(t0) = self.timing_start
+                        {
+                            found_at.insert(hash, t0.elapsed());
+                        }
                     } else if self.cfg.frontier_schema.is_some() {
                         eprintln!("candidate rejected: frontier projection is unavailable");
                     }
@@ -3766,6 +3804,10 @@ impl<'a> SearchEngine<'a> {
                     .iter()
                     .any(|(_, b, _, _, _, _, _, _)| builds_equal(b, &best))
             {
+                if let Some(t0) = self.timing_start {
+                    let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&best));
+                    found_at.entry(hash).or_insert_with(|| t0.elapsed());
+                }
                 let runner_ups = self.runner_ups.clone();
                 top.push((
                     r,
@@ -3861,6 +3903,7 @@ impl<'a> SearchEngine<'a> {
             optimize: None,
             rejection: None,
             policy_report,
+            found_at,
         }
     }
 
