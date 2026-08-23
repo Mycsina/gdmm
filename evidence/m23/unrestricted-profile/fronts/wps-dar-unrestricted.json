@@ -1,0 +1,262 @@
+{
+  "format": "gdmm-front-v1",
+  "kind": "improvement",
+  "version": 1,
+  "dimensions": [
+    "dps",
+    "clear",
+    "survival",
+    "burst",
+    "energy",
+    "buttons",
+    "apm",
+    "farm"
+  ],
+  "epsilons": {
+    "apm": 10.0,
+    "burst": 0.25,
+    "buttons": 1.0,
+    "clear": 0.05,
+    "dps": 500.0,
+    "energy": 0.1,
+    "farm": 0.25,
+    "survival": 3.0
+  },
+  "target": {
+    "resists": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "da": 0.0,
+    "armor": 0.0,
+    "absorption": 0.0,
+    "freeze_eligible": false
+  },
+  "generated": "2026-08-23",
+  "frontier_schema": {
+    "axes": [
+      {
+        "metric": "practical_dps",
+        "maximize": true,
+        "epsilon": 500.0
+      },
+      {
+        "metric": "survival",
+        "maximize": true,
+        "epsilon": 3.0
+      },
+      {
+        "metric": "change_cost",
+        "maximize": false,
+        "epsilon": 1.0
+      },
+      {
+        "metric": "dps",
+        "maximize": true,
+        "epsilon": 1.0
+      }
+    ],
+    "len": 3
+  },
+  "change_cost_weights": {
+    "gear": 10.0,
+    "component": 1.0,
+    "augment": 0.5,
+    "skill": 0.1,
+    "devotion": 0.2,
+    "button": 5.0,
+    "attribute": 0.0,
+    "constellation": 0.0
+  },
+  "source": {
+    "created_for_build": "1.3.0.5",
+    "gt_build": "WpsDar",
+    "gt_url": "https://www.grimtools.com/calc/ZP4mw3JZ",
+    "level": 100
+  },
+  "baseline": {
+    "hash": "60aa2664dec1dbc0",
+    "build": {
+      "attributes": [
+        95,
+        0,
+        14
+      ],
+      "classes": [
+        2,
+        4
+      ],
+      "devotion_points_spent": 0,
+      "devotion_stars": [],
+      "devotions": [],
+      "enemy_absorption": 0.0,
+      "enemy_armor": 0.0,
+      "enemy_da": 0.0,
+      "enemy_resists": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "gear": {
+        "Amulet": {
+          "augment": "records/items/enchants/b32a_enchant.dbr",
+          "component": "records/items/materia/compa_vengefulwraith.dbr",
+          "item": "records/items/faction/accessories/necklaces/f207a_necklace.dbr"
+        },
+        "Chest": {
+          "augment": "records/items/enchants/c205a_enchant.dbr",
+          "component": "records/items/materia/compb_livingarmor.dbr",
+          "item": "records/items/upgraded/geartorso/c033_torso.dbr"
+        },
+        "Feet": {
+          "augment": "records/items/enchants/c202a_enchant.dbr",
+          "component": "records/items/materia/compa_ugdenbogleather.dbr",
+          "item": "records/items/gearfeet/d207_feet.dbr"
+        },
+        "Hands": {
+          "augment": "records/items/enchants/c202a_enchant.dbr",
+          "component": "records/items/materia/compa_ugdenbogleather.dbr",
+          "item": "records/items/gearhands/d108_hands.dbr"
+        },
+        "Head": {
+          "augment": "records/items/enchants/c205a_enchant.dbr",
+          "component": "records/items/materia/compb_livingarmor.dbr",
+          "item": "records/items/gearhead/c208_head.dbr"
+        },
+        "Legs": {
+          "augment": "records/items/enchants/c205a_enchant.dbr",
+          "component": "records/items/materia/compa_spellscorchedplating.dbr",
+          "item": "records/items/gearlegs/d204_legs.dbr"
+        },
+        "Main Hand": {
+          "augment": "records/items/enchants/b301a_enchant.dbr",
+          "component": "records/items/materia/compa_sealnight.dbr",
+          "item": "records/items/upgraded/gearweapons/swords1h/d007_sword.dbr"
+        },
+        "Medal": {
+          "augment": "records/items/enchants/runes/c214_rune.dbr",
+          "component": "records/items/materia/compa_vengefulwraith.dbr",
+          "item": "records/items/gearaccessories/medals/c206_medal.dbr"
+        },
+        "Relic": {
+          "item": "records/items/gearrelic/d003_relic.dbr"
+        },
+        "Ring 1": {
+          "augment": "records/items/enchants/b32a_enchant.dbr",
+          "component": "records/items/materia/compa_bloodiedcrystal.dbr",
+          "item": "records/items/upgraded/gearaccessories/rings/d016_ring.dbr"
+        },
+        "Ring 2": {
+          "augment": "records/items/enchants/b32a_enchant.dbr",
+          "component": "records/items/materia/compa_bloodiedcrystal.dbr",
+          "item": "records/items/upgraded/gearaccessories/rings/d015_ring.dbr"
+        },
+        "Shoulders": {
+          "augment": "records/items/enchants/c206a_enchant.dbr",
+          "component": "records/items/materia/compb_livingarmor.dbr",
+          "item": "records/items/gearshoulders/d206_shoulder.dbr"
+        },
+        "Waist": {
+          "augment": "records/items/enchants/c202a_enchant.dbr",
+          "component": "records/items/materia/compa_spellscorchedplating.dbr",
+          "item": "records/items/gearaccessories/waist/d208_waist.dbr"
+        }
+      },
+      "main_skill": "records/skills/playerclass04/wpattack0.dbr",
+      "mastery": [
+        50,
+        50
+      ],
+      "skills": {
+        "records/skills/playerclass02/blastshield1.dbr": 12,
+        "records/skills/playerclass02/blastshield2.dbr": 1,
+        "records/skills/playerclass02/grenado1.dbr": 1,
+        "records/skills/playerclass02/grenado2.dbr": 1,
+        "records/skills/playerclass02/grenado3.dbr": 1,
+        "records/skills/playerclass02/passive1.dbr": 1,
+        "records/skills/playerclass02/vindictiveflame1.dbr": 1,
+        "records/skills/playerclass02/vindictiveflame2.dbr": 1,
+        "records/skills/playerclass04/eviscerate1.dbr": 16,
+        "records/skills/playerclass04/eviscerate2.dbr": 12,
+        "records/skills/playerclass04/nightbladeenchant1.dbr": 12,
+        "records/skills/playerclass04/nightbladeenchant1b.dbr": 1,
+        "records/skills/playerclass04/nightbladeenchant2.dbr": 1,
+        "records/skills/playerclass04/nightbladeenchant3.dbr": 1,
+        "records/skills/playerclass04/passive1.dbr": 3,
+        "records/skills/playerclass04/passive2.dbr": 12,
+        "records/skills/playerclass04/ringofsteel.dbr": 16,
+        "records/skills/playerclass04/ringofsteel_mod0.dbr": 1,
+        "records/skills/playerclass04/ringofsteel_mod1.dbr": 1,
+        "records/skills/playerclass04/shadowstrike.dbr": 16,
+        "records/skills/playerclass04/shadowstrike_mod2.dbr": 1,
+        "records/skills/playerclass04/summon_bladespirit.dbr": 1,
+        "records/skills/playerclass04/veilofshadows1.dbr": 1,
+        "records/skills/playerclass04/veilofshadows2.dbr": 10,
+        "records/skills/playerclass04/wpattack0.dbr": 16,
+        "records/skills/playerclass04/wpattack2.dbr": 1,
+        "records/skills/playerclass04/wpattack3.dbr": 1,
+        "records/skills/playerclass04/wpattack5.dbr": 8
+      },
+      "weapon_swap": "single"
+    },
+    "scores": {
+      "apm": 216.71304,
+      "burst": 0.60213923,
+      "buttons": 7.0,
+      "clear": 0.0,
+      "dps": 35143.473,
+      "energy": -0.6892282,
+      "farm": 0.0,
+      "survival": 22.011475
+    },
+    "frontier": {
+      "schema": {
+        "axes": [
+          {
+            "metric": "practical_dps",
+            "maximize": true,
+            "epsilon": 500.0
+          },
+          {
+            "metric": "survival",
+            "maximize": true,
+            "epsilon": 3.0
+          },
+          {
+            "metric": "change_cost",
+            "maximize": false,
+            "epsilon": 1.0
+          },
+          {
+            "metric": "dps",
+            "maximize": true,
+            "epsilon": 1.0
+          }
+        ],
+        "len": 3
+      },
+      "values": [
+        35143.473,
+        22.011475,
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "improvements": []
+}

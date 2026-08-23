@@ -1,0 +1,936 @@
+{
+  "format": "gdmm-front-v1",
+  "kind": "improvement",
+  "version": 1,
+  "dimensions": [
+    "dps",
+    "clear",
+    "survival",
+    "burst",
+    "energy",
+    "buttons",
+    "apm",
+    "farm"
+  ],
+  "epsilons": {
+    "apm": 10.0,
+    "burst": 0.25,
+    "buttons": 1.0,
+    "clear": 0.05,
+    "dps": 500.0,
+    "energy": 0.1,
+    "farm": 0.25,
+    "survival": 3.0
+  },
+  "target": {
+    "resists": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "da": 0.0,
+    "armor": 0.0,
+    "absorption": 0.0,
+    "freeze_eligible": false
+  },
+  "generated": "2026-08-23",
+  "frontier_schema": {
+    "axes": [
+      {
+        "metric": "practical_dps",
+        "maximize": true,
+        "epsilon": 500.0
+      },
+      {
+        "metric": "survival",
+        "maximize": true,
+        "epsilon": 3.0
+      },
+      {
+        "metric": "change_cost",
+        "maximize": false,
+        "epsilon": 1.0
+      },
+      {
+        "metric": "dps",
+        "maximize": true,
+        "epsilon": 1.0
+      }
+    ],
+    "len": 3
+  },
+  "change_cost_weights": {
+    "gear": 10.0,
+    "component": 1.0,
+    "augment": 0.5,
+    "skill": 0.1,
+    "devotion": 0.2,
+    "button": 5.0,
+    "attribute": 0.0,
+    "constellation": 0.0
+  },
+  "source": {
+    "created_for_build": "1.2.1.6",
+    "gt_build": "Dot",
+    "gt_url": "https://www.grimtools.com/calc/2jBk8Oq2",
+    "level": 100
+  },
+  "timing": {
+    "first_improvement_secs": 307.24457,
+    "best_found_secs": 307.24457
+  },
+  "baseline": {
+    "hash": "08dfaeef37b920f4",
+    "build": {
+      "attributes": [
+        60,
+        16,
+        30
+      ],
+      "classes": [
+        4,
+        5
+      ],
+      "devotion_points_spent": 0,
+      "devotion_stars": [],
+      "devotions": [],
+      "enemy_absorption": 0.0,
+      "enemy_armor": 0.0,
+      "enemy_da": 0.0,
+      "enemy_resists": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "gear": {
+        "Amulet": {
+          "augment": "records/items/enchants/b111a_enchant.dbr",
+          "component": "records/items/materia/compb_sealannihilation.dbr",
+          "item": "records/items/gearaccessories/necklaces/d120_necklace.dbr"
+        },
+        "Chest": {
+          "augment": "records/items/enchants/c03a_enchant.dbr",
+          "component": "records/items/materia/compb_chainsofoleron.dbr",
+          "item": "records/items/geartorso/d108_torso.dbr"
+        },
+        "Feet": {
+          "augment": "records/items/enchants/c201a_enchant.dbr",
+          "component": "records/items/materia/compb_markofmogdrogen.dbr",
+          "item": "records/items/gearfeet/d109_feet.dbr"
+        },
+        "Hands": {
+          "augment": "records/items/enchants/c201a_enchant.dbr",
+          "component": "records/items/materia/compb_unholyinscription.dbr",
+          "item": "records/items/gearhands/d111_hands.dbr"
+        },
+        "Head": {
+          "augment": "records/items/enchants/c03a_enchant.dbr",
+          "component": "records/items/materia/compb_arcanediamond.dbr",
+          "item": "records/items/gearhead/d118_head.dbr"
+        },
+        "Legs": {
+          "augment": "records/items/enchants/c205a_enchant.dbr",
+          "component": "records/items/materia/compa_enchantedearth.dbr",
+          "item": "records/items/gearlegs/b001e_legs.dbr",
+          "prefix": "records/items/lootaffixes/prefix/ad021a_res_elemental_05.dbr",
+          "suffix": "records/items/lootaffixes/suffix/b_ar041_ar_f.dbr"
+        },
+        "Main Hand": {
+          "augment": "records/items/enchants/b103a_enchant.dbr",
+          "component": "records/items/materia/compa_coldstone.dbr",
+          "item": "records/items/gearweapons/blunt1h/b005f_blunt.dbr",
+          "prefix": "records/items/lootaffixes/prefix/b_wpn023_melee1h_g.dbr",
+          "suffix": "records/items/lootaffixes/suffix/a029c_off_dmg%cold_07_we.dbr"
+        },
+        "Medal": {
+          "augment": "records/items/enchants/runes/d212_rune.dbr",
+          "component": "records/items/materia/compb_arcanespark.dbr",
+          "item": "records/items/upgraded/gearaccessories/medals/d009_medal.dbr"
+        },
+        "Relic": {
+          "item": "records/items/gearrelic/d003_relic.dbr",
+          "relic_bonus": "records/items/lootaffixes/completionrelics/anight_11a.dbr"
+        },
+        "Ring 1": {
+          "augment": "records/items/enchants/b111a_enchant.dbr",
+          "component": "records/items/materia/compa_bloodiedcrystal.dbr",
+          "item": "records/items/upgraded/gearaccessories/rings/d008_ring.dbr"
+        },
+        "Ring 2": {
+          "augment": "records/items/enchants/b111a_enchant.dbr",
+          "component": "records/items/materia/compa_bloodiedcrystal.dbr",
+          "item": "records/items/gearaccessories/rings/b004e_ring.dbr",
+          "prefix": "records/items/lootaffixes/prefix/ad009b_res_piercepoison_06.dbr",
+          "suffix": "records/items/lootaffixes/suffix/b_ar052_je_f.dbr"
+        },
+        "Shoulders": {
+          "augment": "records/items/enchants/c201a_enchant.dbr",
+          "component": "records/items/materia/compa_enchantedearth.dbr",
+          "item": "records/items/gearshoulders/d116_shoulder.dbr"
+        },
+        "Waist": {
+          "augment": "records/items/enchants/c201a_enchant.dbr",
+          "component": "records/items/materia/compa_ugdenbogleather.dbr",
+          "item": "records/items/upgraded/gearaccessories/waist/d014_waist.dbr"
+        }
+      },
+      "main_skill": "records/skills/playerclass05/chillingsurge2.dbr",
+      "mastery": [
+        50,
+        50
+      ],
+      "skills": {
+        "records/skills/playerclass04/nightbladeenchant1.dbr": 12,
+        "records/skills/playerclass04/nightbladeenchant1b.dbr": 1,
+        "records/skills/playerclass04/nightbladeenchant2.dbr": 1,
+        "records/skills/playerclass04/nightbladeenchant3.dbr": 12,
+        "records/skills/playerclass04/passive1.dbr": 1,
+        "records/skills/playerclass04/passive2.dbr": 1,
+        "records/skills/playerclass04/passive3.dbr": 1,
+        "records/skills/playerclass04/shadowstrike.dbr": 1,
+        "records/skills/playerclass04/shadowstrike_mod1.dbr": 1,
+        "records/skills/playerclass04/shadowstrike_mod2.dbr": 2,
+        "records/skills/playerclass04/summon_bladespirit.dbr": 1,
+        "records/skills/playerclass04/veilofshadows1.dbr": 1,
+        "records/skills/playerclass04/veilofshadows2.dbr": 10,
+        "records/skills/playerclass04/wpattack0.dbr": 1,
+        "records/skills/playerclass04/wpattack1.dbr": 1,
+        "records/skills/playerclass04/wpattack2.dbr": 1,
+        "records/skills/playerclass04/wpattack3.dbr": 1,
+        "records/skills/playerclass04/wpattack5.dbr": 1,
+        "records/skills/playerclass05/arcaneshield.dbr": 1,
+        "records/skills/playerclass05/chillingsurge.dbr": 5,
+        "records/skills/playerclass05/chillingsurge2.dbr": 12,
+        "records/skills/playerclass05/elementalinfusion1.dbr": 1,
+        "records/skills/playerclass05/elementalinfusion2.dbr": 12,
+        "records/skills/playerclass05/elementalinfusion3.dbr": 12,
+        "records/skills/playerclass05/mindovermatter2.dbr": 12,
+        "records/skills/playerclass05/nullification.dbr": 1,
+        "records/skills/playerclass05/passive01.dbr": 10,
+        "records/skills/playerclass05/passive02.dbr": 1,
+        "records/skills/playerclass05/passive03.dbr": 1,
+        "records/skills/playerclass05/passive04.dbr": 1,
+        "records/skills/playerclass05/skyshard1.dbr": 1,
+        "records/skills/playerclass05/skyshard2.dbr": 10,
+        "records/skills/playerclass05/skyshard3.dbr": 1,
+        "records/skills/playerclass05/sphereofprotection1.dbr": 12,
+        "records/skills/playerclass05/sphereofprotection2.dbr": 3
+      },
+      "weapon_swap": "single"
+    },
+    "scores": {
+      "apm": 81.39285,
+      "burst": 0.9345903,
+      "buttons": 5.0,
+      "clear": 0.0,
+      "dps": 29225.662,
+      "energy": 0.11256432,
+      "farm": 2.1100001,
+      "survival": 300.0
+    },
+    "frontier": {
+      "schema": {
+        "axes": [
+          {
+            "metric": "practical_dps",
+            "maximize": true,
+            "epsilon": 500.0
+          },
+          {
+            "metric": "survival",
+            "maximize": true,
+            "epsilon": 3.0
+          },
+          {
+            "metric": "change_cost",
+            "maximize": false,
+            "epsilon": 1.0
+          },
+          {
+            "metric": "dps",
+            "maximize": true,
+            "epsilon": 1.0
+          }
+        ],
+        "len": 3
+      },
+      "values": [
+        29225.662,
+        300.0,
+        0.0,
+        0.0
+      ]
+    }
+  },
+  "improvements": [
+    {
+      "hash": "3e86f74cb440dc63",
+      "build": {
+        "attributes": [
+          60,
+          16,
+          30
+        ],
+        "classes": [
+          4,
+          5
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "augment": "records/items/enchants/b128a_enchant.dbr",
+            "component": "records/items/materia/compb_arcanelens.dbr",
+            "item": "records/items/gearaccessories/necklaces/b100_necklace_sahdina.dbr"
+          },
+          "Chest": {
+            "augment": "records/items/enchants/c202a_enchant.dbr",
+            "component": "records/items/materia/compb_kilriansoul.dbr",
+            "item": "records/items/upgraded/geartorso/c012_torso.dbr"
+          },
+          "Feet": {
+            "augment": "records/items/enchants/c209a_enchant.dbr",
+            "component": "records/items/materia/compa_bladedplating.dbr",
+            "item": "records/items/upgraded/gearfeet/c016_feet.dbr"
+          },
+          "Hands": {
+            "augment": "records/items/enchants/c209a_enchant.dbr",
+            "component": "records/items/materia/compb_spellwoventhreads.dbr",
+            "item": "records/items/upgraded/gearhands/c009_hands.dbr"
+          },
+          "Head": {
+            "augment": "records/items/enchants/c209a_enchant.dbr",
+            "component": "records/items/materia/compb_livingarmor.dbr",
+            "item": "records/items/gearhead/c048_head.dbr"
+          },
+          "Legs": {
+            "augment": "records/items/enchants/c209a_enchant.dbr",
+            "component": "records/items/materia/compa_bladedplating.dbr",
+            "item": "records/items/upgraded/gearlegs/c022_legs.dbr"
+          },
+          "Main Hand": {
+            "augment": "records/items/enchants/b06a_enchant.dbr",
+            "component": "records/items/materia/compa_sealblades.dbr",
+            "item": "records/items/gearweapons/melee2h/d106_sword2h.dbr"
+          },
+          "Medal": {
+            "augment": "records/items/enchants/runes/c225_rune.dbr",
+            "component": "records/items/materia/compb_lodestone.dbr",
+            "item": "records/items/gearaccessories/medals/b300_medal.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/c008_relic.dbr"
+          },
+          "Ring 1": {
+            "augment": "records/items/enchants/b128a_enchant.dbr",
+            "component": "records/items/materia/compa_markofillusions.dbr",
+            "item": "records/items/upgraded/gearaccessories/rings/c011_ring.dbr"
+          },
+          "Ring 2": {
+            "augment": "records/items/enchants/b128a_enchant.dbr",
+            "component": "records/items/materia/compa_markofillusions.dbr",
+            "item": "records/items/faction/accessories/rings/f104a_ring.dbr"
+          },
+          "Shoulders": {
+            "augment": "records/items/enchants/c209a_enchant.dbr",
+            "component": "records/items/materia/compb_livingarmor.dbr",
+            "item": "records/items/gearshoulders/b102e_shoulder.dbr"
+          },
+          "Waist": {
+            "augment": "records/items/enchants/c209a_enchant.dbr",
+            "component": "records/items/materia/compa_bladedplating.dbr",
+            "item": "records/items/upgraded/gearaccessories/waist/d006_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass05/chillingsurge2.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass04/nightbladeenchant1.dbr": 12,
+          "records/skills/playerclass04/nightbladeenchant1b.dbr": 1,
+          "records/skills/playerclass04/nightbladeenchant2.dbr": 1,
+          "records/skills/playerclass04/nightbladeenchant3.dbr": 12,
+          "records/skills/playerclass04/passive1.dbr": 1,
+          "records/skills/playerclass04/passive2.dbr": 1,
+          "records/skills/playerclass04/passive3.dbr": 1,
+          "records/skills/playerclass04/phantomblade_mod0.dbr": 1,
+          "records/skills/playerclass04/ringofsteel_mod0.dbr": 1,
+          "records/skills/playerclass04/shadowstrike.dbr": 1,
+          "records/skills/playerclass04/shadowstrike_mod1.dbr": 1,
+          "records/skills/playerclass04/shadowstrike_mod2.dbr": 2,
+          "records/skills/playerclass04/summon_bladespirit.dbr": 1,
+          "records/skills/playerclass04/veilofshadows1.dbr": 1,
+          "records/skills/playerclass04/veilofshadows2.dbr": 10,
+          "records/skills/playerclass04/wpattack0.dbr": 1,
+          "records/skills/playerclass04/wpattack1.dbr": 1,
+          "records/skills/playerclass04/wpattack2.dbr": 1,
+          "records/skills/playerclass04/wpattack3.dbr": 1,
+          "records/skills/playerclass04/wpattack5.dbr": 1,
+          "records/skills/playerclass05/aetherray1b.dbr": 1,
+          "records/skills/playerclass05/arcaneshield.dbr": 1,
+          "records/skills/playerclass05/chillingsurge.dbr": 5,
+          "records/skills/playerclass05/chillingsurge2.dbr": 12,
+          "records/skills/playerclass05/elementalinfusion1.dbr": 1,
+          "records/skills/playerclass05/elementalinfusion2.dbr": 12,
+          "records/skills/playerclass05/elementalinfusion3.dbr": 12,
+          "records/skills/playerclass05/mindovermatter2.dbr": 12,
+          "records/skills/playerclass05/nullification.dbr": 1,
+          "records/skills/playerclass05/passive01.dbr": 10,
+          "records/skills/playerclass05/passive02.dbr": 1,
+          "records/skills/playerclass05/passive03.dbr": 1,
+          "records/skills/playerclass05/passive04.dbr": 1,
+          "records/skills/playerclass05/razorwind1b.dbr": 1,
+          "records/skills/playerclass05/skyshard1.dbr": 1,
+          "records/skills/playerclass05/skyshard2.dbr": 10,
+          "records/skills/playerclass05/skyshard3.dbr": 1,
+          "records/skills/playerclass05/sphereofprotection1.dbr": 12,
+          "records/skills/playerclass05/sphereofprotection2.dbr": 3
+        },
+        "weapon_swap": "single"
+      },
+      "scores": {
+        "apm": 89.47619,
+        "burst": 0.8299812,
+        "buttons": 5.0,
+        "clear": 0.0,
+        "dps": 73251.555,
+        "energy": 0.31502527,
+        "farm": 0.0,
+        "survival": 39.434887
+      },
+      "delta": {
+        "current_hash": "08dfaeef37b920f4",
+        "candidate_hash": "3e86f74cb440dc63",
+        "structural": {
+          "skills": [
+            {
+              "path": "skill.records/skills/playerclass04/phantomblade_mod0.dbr",
+              "current": "none",
+              "candidate": "1"
+            },
+            {
+              "path": "skill.records/skills/playerclass04/ringofsteel_mod0.dbr",
+              "current": "none",
+              "candidate": "1"
+            },
+            {
+              "path": "skill.records/skills/playerclass05/aetherray1b.dbr",
+              "current": "none",
+              "candidate": "1"
+            },
+            {
+              "path": "skill.records/skills/playerclass05/razorwind1b.dbr",
+              "current": "none",
+              "candidate": "1"
+            }
+          ],
+          "devotions": [],
+          "gear_base": [
+            {
+              "path": "slot.Head",
+              "current": "records/items/gearhead/d118_head.dbr",
+              "candidate": "records/items/gearhead/c048_head.dbr"
+            },
+            {
+              "path": "slot.Shoulders",
+              "current": "records/items/gearshoulders/d116_shoulder.dbr",
+              "candidate": "records/items/gearshoulders/b102e_shoulder.dbr"
+            },
+            {
+              "path": "slot.Chest",
+              "current": "records/items/geartorso/d108_torso.dbr",
+              "candidate": "records/items/upgraded/geartorso/c012_torso.dbr"
+            },
+            {
+              "path": "slot.Hands",
+              "current": "records/items/gearhands/d111_hands.dbr",
+              "candidate": "records/items/upgraded/gearhands/c009_hands.dbr"
+            },
+            {
+              "path": "slot.Legs",
+              "current": "records/items/gearlegs/b001e_legs.dbr",
+              "candidate": "records/items/upgraded/gearlegs/c022_legs.dbr"
+            },
+            {
+              "path": "slot.Waist",
+              "current": "records/items/upgraded/gearaccessories/waist/d014_waist.dbr",
+              "candidate": "records/items/upgraded/gearaccessories/waist/d006_waist.dbr"
+            },
+            {
+              "path": "slot.Feet",
+              "current": "records/items/gearfeet/d109_feet.dbr",
+              "candidate": "records/items/upgraded/gearfeet/c016_feet.dbr"
+            },
+            {
+              "path": "slot.Amulet",
+              "current": "records/items/gearaccessories/necklaces/d120_necklace.dbr",
+              "candidate": "records/items/gearaccessories/necklaces/b100_necklace_sahdina.dbr"
+            },
+            {
+              "path": "slot.Medal",
+              "current": "records/items/upgraded/gearaccessories/medals/d009_medal.dbr",
+              "candidate": "records/items/gearaccessories/medals/b300_medal.dbr"
+            },
+            {
+              "path": "slot.Ring 1",
+              "current": "records/items/upgraded/gearaccessories/rings/d008_ring.dbr",
+              "candidate": "records/items/upgraded/gearaccessories/rings/c011_ring.dbr"
+            },
+            {
+              "path": "slot.Ring 2",
+              "current": "records/items/gearaccessories/rings/b004e_ring.dbr",
+              "candidate": "records/items/faction/accessories/rings/f104a_ring.dbr"
+            },
+            {
+              "path": "slot.Main Hand",
+              "current": "records/items/gearweapons/blunt1h/b005f_blunt.dbr",
+              "candidate": "records/items/gearweapons/melee2h/d106_sword2h.dbr"
+            },
+            {
+              "path": "slot.Relic",
+              "current": "records/items/gearrelic/d003_relic.dbr",
+              "candidate": "records/items/gearrelic/c008_relic.dbr"
+            },
+            {
+              "path": "relic_bonus",
+              "current": "records/items/lootaffixes/completionrelics/anight_11a.dbr",
+              "candidate": "none"
+            }
+          ],
+          "gear_affixes": [
+            {
+              "path": "prefix.Legs",
+              "current": "records/items/lootaffixes/prefix/ad021a_res_elemental_05.dbr",
+              "candidate": "none"
+            },
+            {
+              "path": "prefix.Ring 2",
+              "current": "records/items/lootaffixes/prefix/ad009b_res_piercepoison_06.dbr",
+              "candidate": "none"
+            },
+            {
+              "path": "prefix.Main Hand",
+              "current": "records/items/lootaffixes/prefix/b_wpn023_melee1h_g.dbr",
+              "candidate": "none"
+            },
+            {
+              "path": "suffix.Legs",
+              "current": "records/items/lootaffixes/suffix/b_ar041_ar_f.dbr",
+              "candidate": "none"
+            },
+            {
+              "path": "suffix.Ring 2",
+              "current": "records/items/lootaffixes/suffix/b_ar052_je_f.dbr",
+              "candidate": "none"
+            },
+            {
+              "path": "suffix.Main Hand",
+              "current": "records/items/lootaffixes/suffix/a029c_off_dmg%cold_07_we.dbr",
+              "candidate": "none"
+            }
+          ],
+          "components": [
+            {
+              "path": "slot.Head",
+              "current": "records/items/materia/compb_arcanediamond.dbr",
+              "candidate": "records/items/materia/compb_livingarmor.dbr"
+            },
+            {
+              "path": "slot.Shoulders",
+              "current": "records/items/materia/compa_enchantedearth.dbr",
+              "candidate": "records/items/materia/compb_livingarmor.dbr"
+            },
+            {
+              "path": "slot.Chest",
+              "current": "records/items/materia/compb_chainsofoleron.dbr",
+              "candidate": "records/items/materia/compb_kilriansoul.dbr"
+            },
+            {
+              "path": "slot.Hands",
+              "current": "records/items/materia/compb_unholyinscription.dbr",
+              "candidate": "records/items/materia/compb_spellwoventhreads.dbr"
+            },
+            {
+              "path": "slot.Legs",
+              "current": "records/items/materia/compa_enchantedearth.dbr",
+              "candidate": "records/items/materia/compa_bladedplating.dbr"
+            },
+            {
+              "path": "slot.Waist",
+              "current": "records/items/materia/compa_ugdenbogleather.dbr",
+              "candidate": "records/items/materia/compa_bladedplating.dbr"
+            },
+            {
+              "path": "slot.Feet",
+              "current": "records/items/materia/compb_markofmogdrogen.dbr",
+              "candidate": "records/items/materia/compa_bladedplating.dbr"
+            },
+            {
+              "path": "slot.Amulet",
+              "current": "records/items/materia/compb_sealannihilation.dbr",
+              "candidate": "records/items/materia/compb_arcanelens.dbr"
+            },
+            {
+              "path": "slot.Medal",
+              "current": "records/items/materia/compb_arcanespark.dbr",
+              "candidate": "records/items/materia/compb_lodestone.dbr"
+            },
+            {
+              "path": "slot.Ring 1",
+              "current": "records/items/materia/compa_bloodiedcrystal.dbr",
+              "candidate": "records/items/materia/compa_markofillusions.dbr"
+            },
+            {
+              "path": "slot.Ring 2",
+              "current": "records/items/materia/compa_bloodiedcrystal.dbr",
+              "candidate": "records/items/materia/compa_markofillusions.dbr"
+            },
+            {
+              "path": "slot.Main Hand",
+              "current": "records/items/materia/compa_coldstone.dbr",
+              "candidate": "records/items/materia/compa_sealblades.dbr"
+            }
+          ],
+          "augments": [
+            {
+              "path": "slot.Head",
+              "current": "records/items/enchants/c03a_enchant.dbr",
+              "candidate": "records/items/enchants/c209a_enchant.dbr"
+            },
+            {
+              "path": "slot.Shoulders",
+              "current": "records/items/enchants/c201a_enchant.dbr",
+              "candidate": "records/items/enchants/c209a_enchant.dbr"
+            },
+            {
+              "path": "slot.Chest",
+              "current": "records/items/enchants/c03a_enchant.dbr",
+              "candidate": "records/items/enchants/c202a_enchant.dbr"
+            },
+            {
+              "path": "slot.Hands",
+              "current": "records/items/enchants/c201a_enchant.dbr",
+              "candidate": "records/items/enchants/c209a_enchant.dbr"
+            },
+            {
+              "path": "slot.Legs",
+              "current": "records/items/enchants/c205a_enchant.dbr",
+              "candidate": "records/items/enchants/c209a_enchant.dbr"
+            },
+            {
+              "path": "slot.Waist",
+              "current": "records/items/enchants/c201a_enchant.dbr",
+              "candidate": "records/items/enchants/c209a_enchant.dbr"
+            },
+            {
+              "path": "slot.Feet",
+              "current": "records/items/enchants/c201a_enchant.dbr",
+              "candidate": "records/items/enchants/c209a_enchant.dbr"
+            },
+            {
+              "path": "slot.Amulet",
+              "current": "records/items/enchants/b111a_enchant.dbr",
+              "candidate": "records/items/enchants/b128a_enchant.dbr"
+            },
+            {
+              "path": "slot.Medal",
+              "current": "records/items/enchants/runes/d212_rune.dbr",
+              "candidate": "records/items/enchants/runes/c225_rune.dbr"
+            },
+            {
+              "path": "slot.Ring 1",
+              "current": "records/items/enchants/b111a_enchant.dbr",
+              "candidate": "records/items/enchants/b128a_enchant.dbr"
+            },
+            {
+              "path": "slot.Ring 2",
+              "current": "records/items/enchants/b111a_enchant.dbr",
+              "candidate": "records/items/enchants/b128a_enchant.dbr"
+            },
+            {
+              "path": "slot.Main Hand",
+              "current": "records/items/enchants/b103a_enchant.dbr",
+              "candidate": "records/items/enchants/b06a_enchant.dbr"
+            }
+          ],
+          "attributes": [],
+          "rotation": {
+            "changed": false,
+            "current_config": {
+              "duration_seconds": 30.0,
+              "max_actions_per_minute": 90.0,
+              "movement_uptime_loss": 0.15,
+              "movement_pause_seconds": 1.0,
+              "priority": [],
+              "execution_profile": {
+                "duration_seconds": 30.0,
+                "movement_loss": 0.15,
+                "max_apm": 90.0,
+                "ready_delay_seconds": 0.1,
+                "cooldown_utilization": 0.75,
+                "starting_state": "Fresh",
+                "isolated_main_skill": false
+              }
+            },
+            "candidate_config": {
+              "duration_seconds": 30.0,
+              "max_actions_per_minute": 90.0,
+              "movement_uptime_loss": 0.15,
+              "movement_pause_seconds": 1.0,
+              "priority": [],
+              "execution_profile": {
+                "duration_seconds": 30.0,
+                "movement_loss": 0.15,
+                "max_apm": 90.0,
+                "ready_delay_seconds": 0.1,
+                "cooldown_utilization": 0.75,
+                "starting_state": "Fresh",
+                "isolated_main_skill": false
+              }
+            },
+            "button_skills": []
+          }
+        },
+        "metrics": {
+          "dps": {
+            "current": 29225.662,
+            "candidate": 73251.555,
+            "delta": 44025.89,
+            "higher_is_better": true
+          },
+          "practical_dps": {
+            "current": 29225.662,
+            "candidate": 73251.555,
+            "delta": 44025.89,
+            "higher_is_better": true
+          },
+          "clear": {
+            "current": 0.0,
+            "candidate": 0.0,
+            "delta": 0.0,
+            "higher_is_better": true
+          },
+          "survival": {
+            "current": 300.0,
+            "candidate": 39.434887,
+            "delta": -260.56512,
+            "higher_is_better": true
+          },
+          "burst": {
+            "current": 0.9345903,
+            "candidate": 0.8299812,
+            "delta": -0.10460907,
+            "higher_is_better": true
+          },
+          "energy": {
+            "current": 0.11256432,
+            "candidate": 0.31502527,
+            "delta": 0.20246094,
+            "higher_is_better": true
+          },
+          "buttons": {
+            "current": 5.0,
+            "candidate": 5.0,
+            "delta": 0.0,
+            "higher_is_better": false
+          },
+          "apm": {
+            "current": 81.39285,
+            "candidate": 89.47619,
+            "delta": 8.083336,
+            "higher_is_better": false
+          },
+          "farm_burden": {
+            "current": 2.1100001,
+            "candidate": 0.0,
+            "delta": -2.1100001,
+            "higher_is_better": false
+          },
+          "practical_dps_note": "measured with the practical execution profile"
+        },
+        "change_cost": {
+          "vector": {
+            "gear_base_changes": 13,
+            "component_changes": 12,
+            "augment_changes": 12,
+            "skill_points_moved": 4,
+            "attribute_points_moved": 0,
+            "devotion_stars_different": 0,
+            "constellations_different": 0,
+            "added_buttons": 0
+          },
+          "total": null,
+          "note": "B3 defines the vector only; no weighted total is reported"
+        },
+        "confidence": {
+          "absolute": "unsupported",
+          "baseline_absolute": "unsupported",
+          "relative": "unsupported",
+          "flags": [
+            {
+              "side": "candidate",
+              "record": "records/skills/itemskills/componentskills/compb_kilrianflame.dbr",
+              "mechanic": "auto-cast proc (when hit)",
+              "relevance": "headline",
+              "confidence": "unsupported",
+              "reason": "when hit trigger: no modeled stream — the rotation simulates the player's casts only (incoming-hit/block/kill/threshold events are not scheduled)"
+            },
+            {
+              "side": "candidate",
+              "record": "records/skills/itemskills/componentskills/compb_staticcharge.dbr",
+              "mechanic": "auto-cast proc (when hit)",
+              "relevance": "headline",
+              "confidence": "unsupported",
+              "reason": "when hit trigger: no modeled stream — the rotation simulates the player's casts only (incoming-hit/block/kill/threshold events are not scheduled)"
+            },
+            {
+              "side": "candidate",
+              "record": "records/skills/itemskills/item_howlingwind.dbr",
+              "mechanic": "auto-cast proc (when hit)",
+              "relevance": "headline",
+              "confidence": "unsupported",
+              "reason": "when hit trigger: no modeled stream — the rotation simulates the player's casts only (incoming-hit/block/kill/threshold events are not scheduled)"
+            },
+            {
+              "side": "candidate",
+              "record": "records/skills/playerclass05/chillingsurge2.dbr",
+              "mechanic": "damage pool skill-side bonus term",
+              "relevance": "headline",
+              "confidence": "approximate",
+              "reason": "The game adds the skill-side base + |base| x bonus/100 term to the character pool; the model evaluates bonus = 0. The capture for the term's source record field is open."
+            },
+            {
+              "side": "candidate",
+              "record": "survival model",
+              "mechanic": "life / DA / armor magnitudes",
+              "relevance": "supporting",
+              "confidence": "approximate",
+              "reason": "Evaluator-only magnitudes; never validated by an in-game capture."
+            },
+            {
+              "side": "current",
+              "record": "records/skills/itemskills/legendary/item_eternalhaunt.dbr",
+              "mechanic": "auto-cast proc (on attack)",
+              "relevance": "headline",
+              "confidence": "unsupported",
+              "reason": "on attack trigger: no modeled stream — the rotation simulates the player's casts only (incoming-hit/block/kill/threshold events are not scheduled)"
+            },
+            {
+              "side": "current",
+              "record": "records/skills/itemskillsgdx1/componentskills/compb_annihilation.dbr",
+              "mechanic": "auto-cast proc (on critical attack)",
+              "relevance": "headline",
+              "confidence": "unsupported",
+              "reason": "on critical attack trigger: no modeled stream — the rotation simulates the player's casts only (incoming-hit/block/kill/threshold events are not scheduled)"
+            },
+            {
+              "side": "current",
+              "record": "records/skills/playerclass05/chillingsurge2.dbr",
+              "mechanic": "damage pool skill-side bonus term",
+              "relevance": "headline",
+              "confidence": "approximate",
+              "reason": "The game adds the skill-side base + |base| x bonus/100 term to the character pool; the model evaluates bonus = 0. The capture for the term's source record field is open."
+            },
+            {
+              "side": "current",
+              "record": "survival model",
+              "mechanic": "life / DA / armor magnitudes",
+              "relevance": "supporting",
+              "confidence": "approximate",
+              "reason": "Evaluator-only magnitudes; never validated by an in-game capture."
+            }
+          ],
+          "baseline_verdicts": [
+            "FLAGGED: depends on an approximate mechanism — damage pool skill-side bonus term (headline relevance): The game adds the skill-side base + |base| x bonus/100 term to the character pool; the model evaluates bonus = 0. The capture for the term's source record field is open.",
+            "BLOCKED: depends on an unsupported mechanism — auto-cast proc (on attack) (headline relevance): on attack trigger: no modeled stream — the rotation simulates the player's casts only (incoming-hit/block/kill/threshold events are not scheduled)",
+            "BLOCKED: depends on an unsupported mechanism — auto-cast proc (on critical attack) (headline relevance): on critical attack trigger: no modeled stream — the rotation simulates the player's casts only (incoming-hit/block/kill/threshold events are not scheduled)",
+            "FLAGGED: depends on an approximate mechanism — life / DA / armor magnitudes (supporting relevance): Evaluator-only magnitudes; never validated by an in-game capture."
+          ],
+          "candidate_verdicts": [
+            "FLAGGED: depends on an approximate mechanism — damage pool skill-side bonus term (headline relevance): The game adds the skill-side base + |base| x bonus/100 term to the character pool; the model evaluates bonus = 0. The capture for the term's source record field is open.",
+            "BLOCKED: depends on an unsupported mechanism — auto-cast proc (when hit) (headline relevance): when hit trigger: no modeled stream — the rotation simulates the player's casts only (incoming-hit/block/kill/threshold events are not scheduled)",
+            "BLOCKED: depends on an unsupported mechanism — auto-cast proc (when hit) (headline relevance): when hit trigger: no modeled stream — the rotation simulates the player's casts only (incoming-hit/block/kill/threshold events are not scheduled)",
+            "BLOCKED: depends on an unsupported mechanism — auto-cast proc (when hit) (headline relevance): when hit trigger: no modeled stream — the rotation simulates the player's casts only (incoming-hit/block/kill/threshold events are not scheduled)",
+            "FLAGGED: depends on an approximate mechanism — life / DA / armor magnitudes (supporting relevance): Evaluator-only magnitudes; never validated by an in-game capture."
+          ],
+          "relative_verdicts": [
+            "BLOCKED: depends on an unsupported mechanism — auto-cast proc (on attack) (headline relevance): on attack trigger: no modeled stream — the rotation simulates the player's casts only (incoming-hit/block/kill/threshold events are not scheduled)",
+            "BLOCKED: depends on an unsupported mechanism — auto-cast proc (on critical attack) (headline relevance): on critical attack trigger: no modeled stream — the rotation simulates the player's casts only (incoming-hit/block/kill/threshold events are not scheduled)",
+            "BLOCKED: depends on an unsupported mechanism — auto-cast proc (when hit) (headline relevance): when hit trigger: no modeled stream — the rotation simulates the player's casts only (incoming-hit/block/kill/threshold events are not scheduled)",
+            "BLOCKED: depends on an unsupported mechanism — auto-cast proc (when hit) (headline relevance): when hit trigger: no modeled stream — the rotation simulates the player's casts only (incoming-hit/block/kill/threshold events are not scheduled)",
+            "BLOCKED: depends on an unsupported mechanism — auto-cast proc (when hit) (headline relevance): when hit trigger: no modeled stream — the rotation simulates the player's casts only (incoming-hit/block/kill/threshold events are not scheduled)"
+          ]
+        },
+        "explain": {
+          "command": "candidate 3e86f74cb440dc63; save first, then run: gdmm explain <saved-path>",
+          "note": "Save this candidate first. Then run gdmm explain <saved-path> for causal DPS details. The compact survival, energy, and farm values are comparisons, not causal explanations."
+        }
+      },
+      "frontier": {
+        "schema": {
+          "axes": [
+            {
+              "metric": "practical_dps",
+              "maximize": true,
+              "epsilon": 500.0
+            },
+            {
+              "metric": "survival",
+              "maximize": true,
+              "epsilon": 3.0
+            },
+            {
+              "metric": "change_cost",
+              "maximize": false,
+              "epsilon": 1.0
+            },
+            {
+              "metric": "dps",
+              "maximize": true,
+              "epsilon": 1.0
+            }
+          ],
+          "len": 3
+        },
+        "values": [
+          73251.555,
+          39.434887,
+          153.4,
+          0.0
+        ]
+      }
+    }
+  ]
+}

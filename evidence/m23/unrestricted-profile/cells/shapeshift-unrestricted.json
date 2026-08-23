@@ -1,0 +1,27 @@
+{
+  "build": "shapeshift",
+  "mode": "unrestricted",
+  "seconds": 300,
+  "baseline_dps": 18439.818,
+  "best_dps": 49938.97,
+  "gain_dps": 31499.15,
+  "front_size": 1,
+  "filtered": 0,
+  "first_improvement_secs": 302.03177,
+  "best_found_secs": 302.03177,
+  "change_cost_total": null,
+  "change_vector": {
+    "gear_base_changes": 13,
+    "component_changes": 12,
+    "augment_changes": 8,
+    "skill_points_moved": 1,
+    "attribute_points_moved": 0,
+    "devotion_stars_different": 0,
+    "constellations_different": 0,
+    "added_buttons": 0
+  },
+  "confidence": "unsupported",
+  "evals": 566399,
+  "cache_hit_rate": 0.03957801,
+  "first_feasible_secs": 301.9245
+}

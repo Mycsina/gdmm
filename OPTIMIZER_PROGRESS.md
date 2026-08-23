@@ -3,6 +3,26 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-23 — M23 W6.5: unrestricted search profile
+
+W6.5 profiles the six unrestricted cells that stayed empty at 60 seconds.
+At 300 seconds, three of them found improvements (+60.2%, +170.8%,
++150.6%); warder, wps-dar, and channeler-aar stayed empty. Throughput ran
+at 1,500 to 2,400 evaluations per second. A 25-second `sample` capture
+puts about 48% of on-CPU work in hash computation and key equality
+(SipHash plus two `hash_one` sites and `memcmp`), another 28% in
+`mastery_bonus`, `gear_skill_bonus`, and `set_piece_counts` re-walks, and
+about 3% in formatting on hot paths. The M12 cache hit rate during these
+runs was 3.7% to 4.0%.
+
+No evaluator output, feasible set, ranking, archive membership, or search
+coverage changed. The campaign harness records evaluation count, cache
+hit rate, and first-feasible time per cell, and `dev campaign --ulzuin`
+now accepts an explicit `false`. Deliverable:
+`evidence/m23/unrestricted-profile.md`, with P1 (hot-path hashing), P2
+(bonus-table snapshots), and P3 (late first-feasible on warm starts) as
+the follow-up order before Wave 7 stage budgets are set.
+
 ## 2026-08-23 — M23 Wave 6: acceptance campaign and result timing
 
 W6-A adds result timing. When improve enables it, the search engine stamps
