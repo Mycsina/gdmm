@@ -9,15 +9,14 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Build name -> instance file under `data/instances/`.
+/// Real imported builds (name -> spec path under the repository root).
+/// The data/instances skeletons carry no invested points, so improve has
+/// nothing to move; the acceptance campaign needs genuine character specs.
 const BUILD_INSTANCES: &[(&str, &str)] = &[
-    ("grenado", "grenado-real.json"),
-    ("wps-dar", "dar-real.json"),
-    ("channeler-aar", "aar-real.json"),
-    ("pet", "pet-real.json"),
-    ("dot", "dot-real.json"),
-    ("retaliation-rata", "retal-real.json"),
-    ("shapeshift", "shapeshift-real.json"),
+    ("grenado-sorcerer", "fixtures/acceptance/sorcerer_ZP4m7YGZ.json"),
+    ("dervish", "fixtures/gt-builds/Dervish.json"),
+    ("warder", "fixtures/gt-builds/Warder.json"),
+    ("zealot", "fixtures/gt-builds/Zealot.json"),
 ];
 
 /// Restriction modes. Gear budgets use the spec policy; subsystem modes use
@@ -145,7 +144,7 @@ pub(crate) fn run(config: &CampaignConfig) -> Result<()> {
             .iter()
             .find(|(name, _)| *name == build)
             .expect("build name from the same table");
-        let spec_path = repo_root().join("data").join("instances").join(file_name);
+        let spec_path = repo_root().join(file_name);
         let raw: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(&spec_path)
                 .with_context(|| format!("read {}", spec_path.display()))?,
@@ -184,12 +183,12 @@ fn apply_mode(raw: &serde_json::Value, mode: &str) -> Result<(serde_json::Value,
             let budget = if mode == "gear-1" { 1 } else { 2 };
             let object = spec
                 .as_object_mut()
-                .context("instance spec must be a JSON object")?;
+                .context("build spec must be a JSON object")?;
             let policy = object
                 .entry("policy")
                 .or_insert_with(|| serde_json::json!({}));
             policy["change_budgets"] = serde_json::json!({ "max_gear_base_changes": budget });
-            None
+            Some("gear".to_string())
         }
         other => {
             let named = match other {
@@ -285,9 +284,9 @@ fn run_cell(
 /// 0, 1, 14, and 15. The charge breakpoints must appear as discrete gains.
 pub(crate) fn run_ulzuin_comparison(config: &CampaignConfig) -> Result<Vec<UlzuinRow>> {
     let spec_path = repo_root()
-        .join("data")
-        .join("instances")
-        .join("grenado-real.json");
+        .join("fixtures")
+        .join("acceptance")
+        .join("sorcerer_ZP4m7YGZ.json");
     let raw: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(&spec_path)
             .with_context(|| format!("read {}", spec_path.display()))?,
