@@ -57,7 +57,7 @@ fn search_diverse_populates_the_archive_and_reports_views_live_data() {
         "2",
         "--hv-dims",
         "farm,dps",
-        "--archive",
+        "--front",
         tmp.to_str().expect("tmp path"),
     ]);
     let stdout = String::from_utf8_lossy(&out.stdout);

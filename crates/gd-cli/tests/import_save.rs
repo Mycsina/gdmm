@@ -284,6 +284,7 @@ fn validate_accepts_an_imported_spec_with_roll_mode_live_data() {
     let tmp = std::env::temp_dir().join(format!("gdmm-val-{}.json", std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec(&spec).unwrap()).unwrap();
     let out = run(&[
+        "dev",
         "validate",
         "--spec",
         tmp.to_str().unwrap(),

@@ -49,6 +49,7 @@ fn dump_save_reports_versions_and_block_versions_live_data() {
         return;
     };
     let stdout = run(&[
+        "dev",
         "dump-save",
         fixture("import/sorcerer_v11_fixture.gdc").to_str().unwrap(),
     ]);
@@ -86,6 +87,7 @@ fn dump_save_reports_v4_era_versions_live_data() {
         return;
     };
     let stdout = run(&[
+        "dev",
         "dump-save",
         fixture("import/sorcerer_fixture.gdc").to_str().unwrap(),
     ]);
@@ -113,6 +115,7 @@ fn v11_corpus_copies_originals_and_writes_summaries_live_data() {
     let out = std::env::temp_dir().join(format!("gdmm-v11-corpus-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&out);
     let stdout = run(&[
+        "dev",
         "v11-corpus",
         out.to_str().unwrap(),
         fixture("import/sorcerer_v11_fixture.gdc").to_str().unwrap(),
