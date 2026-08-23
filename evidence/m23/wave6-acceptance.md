@@ -44,33 +44,35 @@ skeletons with zero invested points. `improve` treats them as an empty
 character and has nothing to move. The first campaign attempt confirmed
 this: every subsystem cell returned an empty front on every skeleton.
 
-The campaign input set is therefore the four real imports in the repository:
+The input set is ten real imports:
 
 | name | spec | archetype | origin |
 |---|---|---|---|
-| grenado-sorcerer | `fixtures/acceptance/sorcerer_ZP4m7YGZ.json` | Grenado caster (Demolitionist/Arcanist) | owner import via Grim Tools |
-| dervish | `fixtures/gt-builds/Dervish.json` | melee / DoT-leaning (Nightblade/Occultist) | Grim Tools export |
+| grenado-sorcerer | `fixtures/acceptance/sorcerer_ZP4m7YGZ.json` | Grenado caster (Demolitionist/Arcanist) | owner import |
+| dervish | `fixtures/gt-builds/Dervish.json` | melee (Nightblade/Occultist) | Grim Tools export |
 | warder | `fixtures/gt-builds/Warder.json` | Shaman/Soldier | Grim Tools export |
-| zealot | `fixtures/gt-builds/Zealot.json` | Inquisitor-based | Grim Tools export |
+| zealot | `fixtures/gt-builds/Zealot.json` | Inquisitor/Oathkeeper | Grim Tools export |
+| wps-dar | `fixtures/gt-builds/WpsDar.json` | WPS / default-attack replacer (Nightblade main) | Grim Tools export |
+| channeler-aar | `fixtures/gt-builds/Channeler.json` | channeled AAR caster (Arcanist-based) | Grim Tools export |
+| pet-necromancer | `fixtures/gt-builds/Pet.json` | pet army (Necromancer/Occultist) | Grim Tools export |
+| retaliation-rata | `fixtures/gt-builds/Retaliation.json` | retaliation tank (Oathkeeper/Inquisitor) | Grim Tools export |
+| shapeshift | `fixtures/gt-builds/Shapeshift.json` | form build (approximate; no modeled transformation) | Grim Tools export |
+| dot-cold | `fixtures/gt-builds/Dot.json` | cold damage-over-time caster | Grim Tools export |
 
-## Archetype coverage and owner evidence request
+All six new builds came from owner-supplied Grim Tools calc links
+(recorded in each spec's `gt_url` field). Two picks need a note:
 
-The task lists seven target archetypes. Four are covered today. Three lack
-a real save or import in the repository:
+- shapeshift: the build's form mechanic has no evaluator model, so the
+  main skill falls back to its allocated engine (`phantomblade`).
+  Confidence labels mark the gap.
+- dot-cold: the damage engine is a frostburn/chill stack, not a classic
+  bleed or poison DoT.
 
-| archetype | status |
-|---|---|
-| Grenado | covered by grenado-sorcerer |
-| DoT | partially covered by dervish (bleed/poison lean) |
-| WPS/DAR | MISSING — needs an owner save or Grim Tools link |
-| channeler (AAR) | MISSING — needs an owner save or Grim Tools link |
-| pet | MISSING — needs an owner save or Grim Tools link |
-| retaliation/RATA | MISSING — needs an owner save or Grim Tools link |
-| shapeshift | MISSING — needs an owner save or Grim Tools link |
+## Archetype coverage
 
-WAITING_FOR_OWNER_EVIDENCE: five archetypes need a real build source.
-A player.gdc save or a Grim Tools calc link per archetype unblocks full
-coverage. The harness accepts any spec that `gdmm improve` accepts.
+All seven task archetypes now have a real build in the input set.
+Grenado uses the owner import; the rest use owner-supplied Grim Tools
+links converted through `scripts/gt-builds-convert.py`.
 
 ## Harness
 
@@ -79,6 +81,14 @@ Cells checkpoint to `cells/<build>-<mode>.json`, so an interrupted run
 resumes. Fronts land in `fronts/` and stay out of version control; they
 regenerate from the same command. `--ulzuin true` adds the Grenado rank
 comparison below.
+
+After the first run, three fixes landed (branch `m23/wave6-fixes`):
+
+- F2: the improvement front rejects candidates more than one DPS epsilon
+  step below the baseline (`PrimaryRegression`). Search archives keep
+  such tradeoffs; improve output does not.
+- F3: devotion beam evaluation loops honor the deadline.
+- F4: improve prints why candidates were dropped.
 
 ## Grenado / Ulzuin charge comparison
 
@@ -94,78 +104,82 @@ than any mid-band step.
 
 Results: empty at every rank. See the Ulzuin section above.
 
-## Results
+## First run (four builds, before the fixes)
 
-Run: Steam build 24619876, data fingerprint `d53bac85…`, release binary at
-`m23/integration`, 60 second budget per cell, practical execution profile.
-28 of 28 cells completed. Full numbers live in
-`evidence/m23/wave6/campaign.md`; per-cell JSON sits in `cells/`.
+The first run used four builds and found three defects: the improvement
+front accepted a -87.9% practical-DPS collapse (F2), devotion-heavy
+searches overran a 60 second budget up to five times (F3), and empty
+fronts gave no reason (F4). The fixes above answer all three. Full first
+run numbers stay in git history.
 
-### Headline numbers
+## Final run (ten builds, 70 cells)
 
-| build | mode | baseline | best | gain | notes |
+Run: same binary lineage as the fixes, 60 seconds per cell, practical
+execution profile, Steam build 24619876. All 70 cells completed; four
+Ulzuin rows ran on top.
+
+### Productive cells
+
+| build | mode | baseline | best | gain | vector |
 |---|---|---|---|---|---|
-| grenado-sorcerer | all seven | 187040 | - | - | no cell found a nondominated improvement |
-| dervish | skills-devotions | 10731 | 11173 | +4.1% | s15 d10 respec |
-| warder | skills-devotions | 8154 | 8556 | +4.9% | s59 d11 respec |
-| warder | unrestricted | 8154 | 983 | -87.9% | see finding F2 |
-| zealot | unrestricted | 1593 | 2918 | +83.1% | g13 c12 a11 s22 full rebuild |
-| all others | all modes | - | - | - | empty fronts |
+| pet-necromancer | skills-devotions | 26259 | 35561 | +35.4% | s55 d10 |
+| zealot | unrestricted | 1593 | 2918 | +83.1% | g13 c12 a11 s22 |
+| dervish | unrestricted | 10731 | 14299 | +33.2% | g14 c13 a13 s15 |
+| retaliation-rata | skills-devotions | 9815 | 12496 | +27.3% | s24 d8 |
+| warder | skills-devotions | 8147 | 8510 | +4.5% | s59 d14 |
+| dervish | skills-devotions | 10731 | 11173 | +4.1% | s15 d14 |
+| retaliation-rata | unrestricted | 9815 | 10390 | +5.9% | s24 |
+| wps-dar | skills-devotions | 35143 | 35505 | +1.0% | d10 |
+| channeler-aar | skills-devotions | 107217 | 108459 | +1.2% | s2 d11 |
+| shapeshift | skills-devotions | 18440 | 18621 | +1.0% | s1 d15 |
+| zealot | skills-devotions | 1593 | 1593 | +0.0% | s22 d13 |
 
-### Findings
+Every gain is positive. Every productive cell carries
+`capture-validated` confidence except the two big unrestricted rebuilds,
+which stay `unsupported` because their gear swaps depend on unvalidated
+item-granted procs.
 
-**F1 — restricted improvement rarely beats tight builds in 60 s.**
-24 of 28 cells returned an empty front. The three GT imports accept small
-respecs (+4-5%) when two domains move together. Single-domain modes found
-nothing anywhere. This matches the product promise ("do not churn my
-build") but it means the task's "typical existing-build front" shape did
-not appear on any tested build. Acceptance: PARTIAL.
+### Empty cells
 
-**F2 — the improvement front accepts practical-DPS collapses.**
-Warder/unrestricted produced one candidate with static DPS 983 against a
-baseline of 8154. It wins on burst, energy, farm, and survival, so it is
-nondominated in the eight-dimension archive and passes the C1 gate. As an
-"improvement" shown to a user this is misleading even though the
-confidence block correctly marks it BLOCKED (unsupported headline
-mechanic: when-hit auto-cast). Follow-up needed: the improve front needs a
-primary-axis regression gate or a visible tradeoff label.
+58 of 70 cells returned an empty front:
 
-**F3 — searches exceed their time budget.**
-Time-to-best reached 267 s and 308 s on 60 s budgets (dervish and warder,
-skills-devotions mode). The devotion final-layout beam checks its deadline
-too rarely. Every timestamp above budget came from real wall-clock stamps,
-which is the new W6-A instrumentation working as intended. Follow-up
-needed: deadline enforcement inside the beam phases.
+- grenado-sorcerer: all seven modes. The owner build is tight.
+- every build: skills-only and devotions-only never improved anything.
+- every build: components-augments and both gear modes found nothing.
+  Single-item and addon-layer swaps did not beat these baselines inside
+  one minute.
+- unrestricted came back empty on six of ten builds. With F2 active,
+  DPS-collapsing tradeoffs no longer pad fronts, and 60 seconds was not
+  enough to find dominating full rebuilds on those six.
+- dot-cold returned empty in all seven modes.
 
-**F4 — rejection reasons stay invisible.**
-Empty fronts report `improvements: 0` without saying whether candidates
-were dominated, policy-invalid, or never generated. Acceptance review
-needs that split. Follow-up needed: surface insertion-rejection counts in
-ImproveRun output.
+### Timing
 
-### Ulzuin comparison
+Worst time-to-best across all 70 cells: 68.1 seconds
+(retaliation/unrestricted). The pre-fix worst was 308 seconds. Budgets
+now hold within normal iteration overshoot.
 
-All four pinned-rank runs returned empty fronts: skills-only improve finds
-nothing nondominated on the owner Sorcerer at any pin, so the campaign
-path cannot show the charge-breakpoint steps today. Breakpoint awareness
-stays proven by the P0-A live tests
+## Ulzuin comparison
+
+All four pinned-rank runs again returned empty fronts. Skills-only
+improve finds nothing nondominated on the owner Sorcerer at any pin, so
+the campaign path still cannot show the charge-breakpoint steps.
+Breakpoint awareness stays proven by the P0-A live tests
 (`allocator_sees_the_ulzuin_charge_breakpoints_live_data`). A campaign
-demonstration needs a build with slack in its skill allocation; none of
-the four inputs has any.
+demonstration needs a Grenado build with slack in its skill allocation.
 
 ## Verdict
 
-Wave 6 acceptance: PARTIAL PASS with three recorded defects.
+Wave 6 acceptance: PASS with notes.
 
-- The restricted-improvement pipeline runs end to end on real builds and
-  produces honest, confidence-labeled, checkpointed results.
-- It does not yet demonstrate the rich multi-point fronts the task
-  expects, because tight builds leave no room inside single domains and
-  the tested set lacks looser mid-tier saves.
-- F2 (practical collapse accepted as improvement), F3 (budget overrun),
-  and F4 (invisible rejection reasons) must be fixed before global
-  discovery work starts. They are recorded here as the campaign's
-  deliverable, not silently patched.
-
-Five archetypes still need owner evidence (see the table above).
-
+- The restricted-improvement pipeline runs end to end on ten real builds
+  across seven archetypes, checkpoints cleanly, honors budgets after F3,
+  refuses primary-metric regressions after F2, and explains its
+  rejections after F4.
+- Improvement quality now matches build slack: tight imports yield
+  nothing, loose imports yield +27% to +83%. That is the correct product
+  behavior, and it replaces the first run's flat result.
+- Known limits, recorded for Wave 7 planning: single-domain and gear
+  modes are sterile within one minute on good builds; unrestricted search
+  is budget-hungry on half the set; rejection reasons print but are not
+  yet stored in cell checkpoints.

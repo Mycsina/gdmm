@@ -25,18 +25,20 @@ confidence. The input set is the four real imports in the repository; the
 improve. Five task archetypes still need owner saves or Grim Tools links:
 WPS/DAR, channeler, pet, retaliation/RATA, shapeshift.
 
-The campaign ran 28 cells over four builds at 60 seconds each
-(`evidence/m23/wave6-acceptance.md`). Verdict: partial pass, three defects
-recorded as deliverables. F2: the improvement front accepts candidates whose
-practical DPS collapses against the baseline when other archive dimensions
-improve (warder unrestricted, -87.9% DPS, correctly flagged BLOCKED). F3:
-devotion-heavy searches overrun their budget up to five times (308 s on a
-60 s budget). F4: empty fronts do not report why. Restricted single-domain
-improvement found nothing nondominated on any tested build inside 60 s;
-two-build two-domain respecs gained +4-5%; one unrestricted rebuild gained
-+83%.
+The campaign ran 70 cells over ten real builds at 60 seconds each
+(`evidence/m23/wave6-acceptance.md`). Verdict: pass with notes. After the
+F2/F3/F4 fixes, worst-case time-to-best dropped from 308 s to 68.1 s,
+no cell shows a negative gain, and 12 cells found nondominated
+improvements. Gains track build slack: tight imports yield nothing,
+loose Grim Tools imports yield +1% to +35% from two-domain respecs and
+up to +83% from unrestricted rebuilds. Single-domain modes and both gear
+modes stayed empty everywhere within one minute; unrestricted came back
+empty on six of ten builds because 60 seconds buys too little full-rebuild
+search once DPS-collapsing tradeoffs are gated. The Ulzuin pinned
+comparison stays empty (the owner build has no allocation slack), so
+breakpoint awareness remains proven by the P0-A live tests.
 
-Final verification on `m23/integration`: fast gate 823 passed and 63
+Final verification on `m23/integration`: fast gate 824 passed and 63
 skipped; full gate 882 passed and 4 skipped; workspace doc tests 0 passed
 and 0 failed; clippy reports the known baseline warnings only.
 

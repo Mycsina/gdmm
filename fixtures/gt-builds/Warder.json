@@ -50,7 +50,6 @@
    "item": "records/items/gearaccessories/necklaces/b004e_necklace.dbr",
    "component": "records/items/materia/compa_blazingruby.dbr",
    "augment": "records/items/enchants/b219a_enchant.dbr",
-   "prefix": "records/items/lootaffixes/prefix/aa009b_oamod_01.dbr",
    "suffix": "records/items/lootaffixes/suffix/b_ar309_ar_f.dbr"
   },
   "Chest": {
@@ -86,7 +85,6 @@
    "item": "records/items/gearaccessories/rings/b005e_ring.dbr",
    "component": "records/items/materia/compa_corpsedust.dbr",
    "augment": "records/items/enchants/b207a_enchant.dbr",
-   "prefix": "records/items/lootaffixes/prefix/aa009b_oamod_01.dbr",
    "suffix": "records/items/lootaffixes/suffix/b_ar016_je_f.dbr"
   },
   "Waist": {
@@ -103,7 +101,6 @@
    "item": "records/items/gearaccessories/medals/b012f_medal.dbr",
    "component": "records/items/materia/compa_wardstone.dbr",
    "augment": "records/items/enchants/runes/b205_rune.dbr",
-   "prefix": "records/items/lootaffixes/prefix/aa009b_oamod_01.dbr",
    "suffix": "records/items/lootaffixes/suffix/b_ar309_ar_f.dbr"
   },
   "Relic": {

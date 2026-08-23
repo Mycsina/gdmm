@@ -7,8 +7,8 @@
   "gain_dps": 1324.57,
   "front_size": 1,
   "filtered": 0,
-  "first_improvement_secs": 66.1361,
-  "best_found_secs": 66.1361,
+  "first_improvement_secs": 63.775894,
+  "best_found_secs": 63.775894,
   "change_cost_total": null,
   "change_vector": {
     "gear_base_changes": 13,

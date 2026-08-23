@@ -2,7 +2,7 @@
   "build": "warder",
   "mode": "skills",
   "seconds": 60,
-  "baseline_dps": 8153.6514,
+  "baseline_dps": 8146.518,
   "best_dps": null,
   "gain_dps": null,
   "front_size": 0,

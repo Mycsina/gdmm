@@ -1,0 +1,24 @@
+{
+  "build": "wps-dar",
+  "mode": "skills-devotions",
+  "seconds": 60,
+  "baseline_dps": 35143.473,
+  "best_dps": 35505.383,
+  "gain_dps": 361.91016,
+  "front_size": 1,
+  "filtered": 0,
+  "first_improvement_secs": 60.086376,
+  "best_found_secs": 60.086376,
+  "change_cost_total": null,
+  "change_vector": {
+    "gear_base_changes": 0,
+    "component_changes": 0,
+    "augment_changes": 0,
+    "skill_points_moved": 0,
+    "attribute_points_moved": 0,
+    "devotion_stars_different": 10,
+    "constellations_different": 3,
+    "added_buttons": 0
+  },
+  "confidence": "capture-validated"
+}

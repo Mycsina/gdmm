@@ -1,0 +1,24 @@
+{
+  "build": "channeler-aar",
+  "mode": "skills-devotions",
+  "seconds": 60,
+  "baseline_dps": 107217.23,
+  "best_dps": 108459.195,
+  "gain_dps": 1241.9688,
+  "front_size": 1,
+  "filtered": 0,
+  "first_improvement_secs": 60.04829,
+  "best_found_secs": 60.04829,
+  "change_cost_total": null,
+  "change_vector": {
+    "gear_base_changes": 0,
+    "component_changes": 0,
+    "augment_changes": 0,
+    "skill_points_moved": 2,
+    "attribute_points_moved": 0,
+    "devotion_stars_different": 11,
+    "constellations_different": 4,
+    "added_buttons": 0
+  },
+  "confidence": "capture-validated"
+}

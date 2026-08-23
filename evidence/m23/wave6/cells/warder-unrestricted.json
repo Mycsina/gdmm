@@ -2,23 +2,14 @@
   "build": "warder",
   "mode": "unrestricted",
   "seconds": 60,
-  "baseline_dps": 8153.6514,
-  "best_dps": 982.8368,
-  "gain_dps": -7170.8145,
-  "front_size": 1,
-  "filtered": 0,
-  "first_improvement_secs": 61.67574,
-  "best_found_secs": 61.67574,
+  "baseline_dps": 8146.518,
+  "best_dps": null,
+  "gain_dps": null,
+  "front_size": 0,
+  "filtered": 1,
+  "first_improvement_secs": null,
+  "best_found_secs": null,
   "change_cost_total": null,
-  "change_vector": {
-    "gear_base_changes": 13,
-    "component_changes": 12,
-    "augment_changes": 12,
-    "skill_points_moved": 59,
-    "attribute_points_moved": 0,
-    "devotion_stars_different": 0,
-    "constellations_different": 0,
-    "added_buttons": 1
-  },
-  "confidence": "unsupported"
+  "change_vector": null,
+  "confidence": null
 }

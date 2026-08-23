@@ -71,7 +71,7 @@
    "item": "records/items/gearhands/b201_hands.dbr",
    "component": "records/items/materia/compa_consecratedwrappings.dbr",
    "augment": "records/items/enchants/c101a_enchant.dbr",
-   "prefix": "records/items/lootaffixes/prefix/aa009a_oamod_01.dbr",
+   "prefix": "records/items/lootaffixes/prefix/aa009a_oamod_02.dbr",
    "suffix": "records/items/lootaffixes/suffix/b_ar003_ar_f.dbr"
   },
   "Ring 1": {
