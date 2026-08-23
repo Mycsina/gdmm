@@ -1460,8 +1460,20 @@ pub struct ImprovementFile {
     /// User policy copied from the input spec.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<serde_json::Value>,
+    /// Wall-clock discovery times for this run, present only when result
+    /// timing was enabled and at least one improvement was found.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<FrontTiming>,
     pub baseline: ArchiveBuildJson,
     pub improvements: Vec<ArchiveBuildJson>,
+}
+
+/// Time-to-first-improvement and time-to-current-best, in seconds from
+/// search start. Derived from per-candidate archive-insertion stamps.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FrontTiming {
+    pub first_improvement_secs: f32,
+    pub best_found_secs: f32,
 }
 
 impl ImprovementFile {
@@ -1551,6 +1563,7 @@ impl ImprovementFile {
             preset,
             source,
             policy,
+            timing: None,
             baseline: json(&front.baseline),
             improvements,
         }
