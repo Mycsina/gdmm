@@ -10,6 +10,7 @@ use gd_data::{arc, arz, tags};
 use gd_search::ablation::{DevotionAblation, MasteryAblation, SkillAblation, SlotAblation};
 
 mod archetypes;
+pub(crate) mod campaign;
 #[cfg(test)]
 mod fuzz;
 mod mutate;
@@ -669,6 +670,30 @@ enum DevCommand {
         /// fixtures that drifted from the registry).
         #[arg(long)]
         force: bool,
+    },
+    /// The Wave 6 restricted-optimization acceptance campaign: run the real
+    /// archetype builds through improve in every restriction mode and write
+    /// per-cell reports plus a markdown summary. Cells checkpoint, so an
+    /// interrupted run resumes where it stopped.
+    Campaign {
+        /// Per-cell search budget in seconds.
+        #[arg(long, default_value = "60")]
+        seconds: u64,
+        /// Output directory for checkpoints and the markdown summary.
+        #[arg(long, default_value = "evidence/m23/wave6")]
+        out: PathBuf,
+        /// Comma-separated build filter (default: all). Names: grenado,
+        /// wps-dar, channeler-aar, pet, dot, retaliation-rata, shapeshift.
+        #[arg(long, value_delimiter = ',')]
+        builds: Vec<String>,
+        /// Comma-separated mode filter (default: all). Names: skills,
+        /// devotions, skills-devotions, components-augments, gear-1, gear-2,
+        /// unrestricted.
+        #[arg(long, value_delimiter = ',')]
+        modes: Vec<String>,
+        /// Also run the Grenado Ulzuin rank 0/1/14/15 comparison.
+        #[arg(long, default_value = "true")]
+        ulzuin: bool,
     },
     /// Collect the roll corpus: every jittered stat on every equipped
     /// item of the given saves, each pinned by the data fingerprint and
@@ -2440,6 +2465,31 @@ fn main() -> Result<()> {
 /// and the differential-mutation harness.
 fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
     match command {
+        DevCommand::Campaign {
+            seconds,
+            out,
+            builds,
+            modes,
+            ulzuin,
+        } => {
+            let config = campaign::CampaignConfig {
+                game_dir: game_dir.to_path_buf(),
+                out_dir: out,
+                seconds,
+                builds,
+                modes,
+            };
+            campaign::run(&config)?;
+            if ulzuin {
+                let rows = campaign::run_ulzuin_comparison(&config)?;
+                for row in rows {
+                    println!(
+                        "ulzuin pinned rank {}: best practical dps {:?}, front {}",
+                        row.pinned_rank, row.best_practical_dps, row.front_size
+                    );
+                }
+            }
+        }
         DevCommand::Census => census(game_dir)?,
         DevCommand::Index => {
             let t = std::time::Instant::now();
