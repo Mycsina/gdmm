@@ -692,7 +692,7 @@ enum DevCommand {
         #[arg(long, value_delimiter = ',')]
         modes: Vec<String>,
         /// Also run the Grenado Ulzuin rank 0/1/14/15 comparison.
-        #[arg(long, default_value = "true")]
+        #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
         ulzuin: bool,
     },
     /// Collect the roll corpus: every jittered stat on every equipped
