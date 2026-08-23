@@ -1,15 +1,27 @@
 {
   "build": "pet-necromancer",
   "mode": "unrestricted",
-  "seconds": 60,
+  "seconds": 300,
   "baseline_dps": 26258.676,
-  "best_dps": null,
-  "gain_dps": null,
-  "front_size": 0,
-  "filtered": 1,
-  "first_improvement_secs": null,
-  "best_found_secs": null,
+  "best_dps": 42064.207,
+  "gain_dps": 15805.531,
+  "front_size": 1,
+  "filtered": 0,
+  "first_improvement_secs": 301.74875,
+  "best_found_secs": 301.74875,
   "change_cost_total": null,
-  "change_vector": null,
-  "confidence": null
+  "change_vector": {
+    "gear_base_changes": 14,
+    "component_changes": 12,
+    "augment_changes": 13,
+    "skill_points_moved": 55,
+    "attribute_points_moved": 0,
+    "devotion_stars_different": 0,
+    "constellations_different": 0,
+    "added_buttons": 2
+  },
+  "confidence": "unsupported",
+  "evals": 1184138,
+  "cache_hit_rate": 0.03997557,
+  "first_feasible_secs": 301.70856
 }

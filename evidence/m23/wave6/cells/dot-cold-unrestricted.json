@@ -1,15 +1,27 @@
 {
   "build": "dot-cold",
   "mode": "unrestricted",
-  "seconds": 60,
+  "seconds": 300,
   "baseline_dps": 29225.662,
-  "best_dps": null,
-  "gain_dps": null,
-  "front_size": 0,
-  "filtered": 1,
-  "first_improvement_secs": null,
-  "best_found_secs": null,
+  "best_dps": 90021.41,
+  "gain_dps": 60795.742,
+  "front_size": 1,
+  "filtered": 0,
+  "first_improvement_secs": 300.07678,
+  "best_found_secs": 300.07678,
   "change_cost_total": null,
-  "change_vector": null,
-  "confidence": null
+  "change_vector": {
+    "gear_base_changes": 13,
+    "component_changes": 12,
+    "augment_changes": 12,
+    "skill_points_moved": 16,
+    "attribute_points_moved": 0,
+    "devotion_stars_different": 23,
+    "constellations_different": 6,
+    "added_buttons": 0
+  },
+  "confidence": "unsupported",
+  "evals": 723894,
+  "cache_hit_rate": 0.039661087,
+  "first_feasible_secs": 300.02533
 }
