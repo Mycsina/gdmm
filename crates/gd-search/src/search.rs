@@ -6303,12 +6303,19 @@ impl<'a> SearchEngine<'a> {
             if Instant::now() >= deadline {
                 break;
             }
-            next.sort_by(|a, b| {
-                let ra = self.rank(&self.eval(&a.0));
-                let rb = self.rank(&self.eval(&b.0));
-                rb.partial_cmp(&ra).unwrap()
-            });
-            next.truncate(self.cfg.beam_width);
+            let mut scored: Vec<((u8, f32, f32, f32), (Build, [f32; 5], u32))> = Vec::new();
+            for entry in next {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                let rank = self.rank(&self.eval(&entry.0));
+                scored.push((rank, entry));
+            }
+            scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
+            let mut ranked_next: Vec<(Build, [f32; 5], u32)> =
+                scored.into_iter().map(|(_, entry)| entry).collect();
+            ranked_next.truncate(self.cfg.beam_width);
+            let next = ranked_next;
             if next.is_empty() {
                 break;
             }
@@ -6490,6 +6497,9 @@ impl<'a> SearchEngine<'a> {
             let kept = self.dominate_prune(cands);
             let mut ranked: Vec<(RankKey, DevotionState)> = Vec::with_capacity(kept.len());
             for state in kept {
+                if Instant::now() >= deadline {
+                    break;
+                }
                 *evals += 1;
                 let r = self.rank(&self.eval(&state.build));
                 ranked.push((r, state));

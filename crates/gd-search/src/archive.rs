@@ -671,6 +671,10 @@ pub enum ImprovementRejection {
     BaselineCell,
     /// The baseline epsilon cell dominates the candidate cell.
     BaselineDominated,
+    /// The candidate's primary metric (DPS) sits more than one epsilon
+    /// step below the baseline. Such a tradeoff is a search result, not an
+    /// improvement of the user's build.
+    PrimaryRegression,
     /// The archive rejected the candidate after baseline filtering.
     Archive(ArchiveRejection),
 }
@@ -748,6 +752,10 @@ impl ImprovementFront {
             .cell_dominates(&self.baseline.point, &candidate.point)
         {
             return Err(ImprovementRejection::BaselineDominated);
+        }
+        let dps_epsilon = self.archive.config.epsilon(crate::archive::Dimension::Dps);
+        if candidate.point.dps() < self.baseline.point.dps() - dps_epsilon {
+            return Err(ImprovementRejection::PrimaryRegression);
         }
         self.archive
             .insert_diagnosed(candidate.hash, candidate.build, candidate.point)
@@ -3598,5 +3606,38 @@ mod tests {
             ))
         );
         assert_eq!(front.entries().len(), 2);
+    }
+
+    #[test]
+    fn improvement_front_rejects_a_primary_regression() {
+        let baseline = ArchiveEntry {
+            hash: 11,
+            build: Build::default(),
+            point: point([10000.0, 10.0, 10.0, 1.0, 1.0, 2.0, 20.0, 1.0]),
+        };
+        let mut front = ImprovementFront::new(ArchiveConfig::default(), baseline);
+        // Far worse DPS, better everywhere else: nondominated in the
+        // archive, but a regression on the primary metric. The improve
+        // product must not present it as an improvement of the build.
+        let collapse = ArchiveEntry {
+            hash: 12,
+            build: Build::default(),
+            point: point([100.0, 20.0, 20.0, 5.0, 5.0, 0.0, 0.0, 0.0]),
+        };
+        assert_eq!(
+            front.insert(collapse),
+            Err(ImprovementRejection::PrimaryRegression)
+        );
+        assert_eq!(front.len(), 0);
+        // Within one epsilon step of the baseline stays acceptable.
+        let near = ArchiveEntry {
+            hash: 13,
+            build: Build::default(),
+            point: point([9600.0, 20.0, 20.0, 5.0, 5.0, 0.0, 0.0, 0.0]),
+        };
+        front
+            .insert(near)
+            .expect("a tradeoff inside the dps epsilon is not a regression");
+        assert_eq!(front.len(), 1);
     }
 }

@@ -20,6 +20,12 @@ const BUILD_INSTANCES: &[(&str, &str)] = &[
     ("dervish", "fixtures/gt-builds/Dervish.json"),
     ("warder", "fixtures/gt-builds/Warder.json"),
     ("zealot", "fixtures/gt-builds/Zealot.json"),
+    ("wps-dar", "fixtures/gt-builds/WpsDar.json"),
+    ("channeler-aar", "fixtures/gt-builds/Channeler.json"),
+    ("pet-necromancer", "fixtures/gt-builds/Pet.json"),
+    ("retaliation-rata", "fixtures/gt-builds/Retaliation.json"),
+    ("shapeshift", "fixtures/gt-builds/Shapeshift.json"),
+    ("dot-cold", "fixtures/gt-builds/Dot.json"),
 ];
 
 /// Restriction modes. Gear budgets use the spec policy; subsystem modes use
