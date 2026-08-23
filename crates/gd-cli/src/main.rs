@@ -3965,6 +3965,10 @@ struct ImproveRun {
     filtered: usize,
     mixed_roll_warnings: usize,
     rejections: RejectionCounts,
+    evals: u64,
+    cache_hits: u64,
+    cache_requests: u64,
+    first_feasible_secs: Option<f32>,
     telemetry: gd_search::search::SearchTelemetry,
     deltas: std::collections::HashMap<u64, gd_search::delta::ActionableDelta>,
     timing: Option<gd_search::archive::FrontTiming>,
@@ -4595,10 +4599,14 @@ fn run_improve_with_profile(
         front,
         filtered,
         mixed_roll_warnings,
+        rejections,
+        evals: outcome.evals,
+        cache_hits: outcome.cache_stats.total_hits(),
+        cache_requests: outcome.cache_stats.total_requests(),
+        first_feasible_secs: outcome.first_feasible.map(|d| d.as_secs_f32()),
         telemetry: engine.telemetry_snapshot(),
         deltas,
         timing,
-        rejections,
     })
 }
 
