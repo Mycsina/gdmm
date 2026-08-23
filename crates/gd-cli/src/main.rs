@@ -4825,7 +4825,7 @@ fn search(
     };
 
     // M18: the archive is enabled when the front is requested explicitly
-    // (--archive, --preset) or by the balanced objective's selection.
+    // (--front, --preset) or by the balanced objective's selection.
     let eps_overrides = ArchiveConfig::parse_overrides(archive_eps).map_err(anyhow::Error::msg)?;
     let archive_config = ArchiveConfig::default()
         .with_overrides(&eps_overrides)
@@ -5771,7 +5771,7 @@ fn search(
 /// the parallel scalarized chains into one shared archive, then reports the
 /// three archive views (as-discovered, after offline epsilon-compaction,
 /// preset-selected-from-archive) and the hypervolume against the fixed
-/// reference, writes the compacted front to `--archive`, and writes the
+/// reference, writes the compacted front to `--front`, and writes the
 /// preset-selected headline build as a spec to `--save` (the same spec
 /// shape the scalar search saves).
 fn parse_hv_dimensions(raw: &str) -> Result<Vec<gd_search::archive::Dimension>> {
