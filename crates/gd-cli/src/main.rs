@@ -599,7 +599,7 @@ enum Command {
     /// CSV over a dimension subset. Reads the file only — no game data
     /// needed.
     Front {
-        /// Path to the archive JSON written by `search --archive`.
+        /// Path to the front file written by `search --front` or `improve --front`.
         path: PathBuf,
         /// Comma-separated dimension subset to render (default: all of
         /// dps, clear, survival, burst, energy, buttons, apm, farm).

@@ -114,7 +114,7 @@ cargo run -- improve path/to/build.json --seconds 60 --top 3
 # Print a devotion construction/respec sequence for a build spec's final
 # devotion layout (every prefix legal, star names, costs, running affinity);
 # unreachable layouts get a blocking-affinity report
-cargo run -- path path/to/build.json
+cargo run -- respec path/to/build.json
 cargo run -- respec fixtures/devotion-layout-A.json --from-layout fixtures/devotion-layout-B.json
 ```
 

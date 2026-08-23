@@ -138,7 +138,7 @@ impl CaptureManifest {
             || !self.game_fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
         {
             problems.push(format!(
-                "manifest.game_fingerprint must be the 64-hex M1 data fingerprint (got {:?})",
+                "manifest.game_fingerprint must be the 64-hex data fingerprint (got {:?})",
                 self.game_fingerprint
             ));
         }

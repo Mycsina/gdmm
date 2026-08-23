@@ -77,8 +77,8 @@ Primary character: the level-100 Sorcerer (acceptance fixture basis).
 ## Comparison flow (run by the tooling)
 
 1. `gdmm import-save captures/<char>/<state>/player.gdc` → spec with rolls.
-2. `gdmm ledger <spec>` → model terms (zero internal residual by contract).
-3. `gdmm compare-capture <manifest.json>` → per-term table:
+2. `gdmm dev ledger <spec>` → model terms (zero internal residual by contract).
+3. `gdmm dev compare-capture <manifest.json>` → per-term table:
 
 ```
 term                              model       game-derived       difference

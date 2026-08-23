@@ -580,15 +580,15 @@ impl ChangeCostWeights {
                 ));
             }
             match canonical {
-                "gear" | "gear_replacement" | "gear-replacement" => out.gear_replacement = value,
-                "component" | "components" => out.component = value,
-                "augment" | "augments" => out.augment = value,
-                "skill" | "skill_point" | "skill-point" => out.skill_point = value,
-                "devotion" | "devotion_star" | "devotion-star" => out.devotion_star = value,
-                "button" | "new_button" | "new-button" => out.new_button = value,
+                "gear" => out.gear_replacement = value,
+                "component" => out.component = value,
+                "augment" => out.augment = value,
+                "skill" => out.skill_point = value,
+                "devotion" => out.devotion_star = value,
+                "button" => out.new_button = value,
                 "mastery" => out.mastery = Some(value),
-                "attribute" | "attributes" => out.attribute = value,
-                "constellation" | "constellations" => out.constellation = value,
+                "attribute" => out.attribute = value,
+                "constellation" => out.constellation = value,
                 _ => unreachable!("canonical change-cost name was validated"),
             }
         }

@@ -597,10 +597,10 @@ impl ArchiveConfig {
         let mut out = Vec::new();
         for item in list {
             let (name, value) = item.split_once('=').ok_or_else(|| {
-                format!("--archive-eps entries must be \"dim=value\", got {item:?}")
+                format!("--front-step entries must be \"dim=value\", got {item:?}")
             })?;
             let value: f32 = value.trim().parse().map_err(|_| {
-                format!("--archive-eps value for {name:?} must be a number, got {value:?}")
+                format!("--front-step value for {name:?} must be a number, got {value:?}")
             })?;
             out.push((name.trim().to_string(), value));
         }

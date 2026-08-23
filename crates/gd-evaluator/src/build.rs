@@ -5667,7 +5667,7 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
         m.ground_targeted_count
     );
     println!(
-        "estimated_apm {:.1}  buff maintenance (min duration/cooldown) {:.0}%  legacy --actives count {}",
+        "estimated_apm {:.1}  buff maintenance (min duration/cooldown) {:.0}%  legacy button count {}",
         m.estimated_apm,
         m.buff_uptime_min * 100.0,
         m.legacy_active_count

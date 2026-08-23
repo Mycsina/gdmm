@@ -231,7 +231,7 @@ claim. The other paths keep their current bounded solver guarantees.
 
 Addon results enter the C1 improvement front. Imported roll seeds remain on
 unchanged records. Changed records use nominal values after normalization.
-Save output keeps source fields and adds `improve.only` for a selected preset.
+Save output keeps source fields and adds `improve.subsystems` for a selected preset.
 Archive output keeps source, target, policy, roll metadata, and the selector.
 
 The C2 correction pass used focused tests. It did not claim a full live CLI
@@ -1102,7 +1102,7 @@ The differential mutation harness and the fuzz corpus. The harness lives at
 
 ### Semantics
 
-The harness (`gdmm mutate`) applies the eight mutation classes to a build:
+The harness (`gdmm dev mutate`) applies the eight mutation classes to a build:
 replace one item, remove one component, change one augment, move one skill
 point, remove one devotion, change one proc binding, toggle one buff, and
 change one target profile. For each mutation it reports the predicted
@@ -1149,7 +1149,7 @@ READY.
 
 Every real-data load records the SHA-256 of each loaded `.arz` and `.arc`,
 the executable identity when available, the detected expansion set, and a
-stable data fingerprint. `gdmm coverage` reports supported, parsed,
+stable data fingerprint. `gdmm dev coverage` reports supported, parsed,
 partially-supported, ignored, unsupported, and unclassified fields. Explicitly
 unsupported fields remain visible debt; unclassified fields fail the
 development audit.

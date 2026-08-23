@@ -152,7 +152,7 @@ pub fn print_report(rot: &RotationReport) {
     );
     let pet_total: f32 = rot.pet_dps.first().copied().unwrap_or(0.0);
     if pet_total > 0.0 {
-        println!("pets (M5 model; summon uptime is M17): {pet_total:.0} DPS");
+        println!("pets (model; summon uptime is approximated): {pet_total:.0} DPS");
     }
     println!("action log ({} actions):", rot.actions.len());
     let mut dry = false;

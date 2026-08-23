@@ -1,4 +1,4 @@
-//! M21f: the build-level fuzz harness (fixed-seed corpus in the suite,
+//! The build-level fuzz harness (fixed-seed corpus in the suite,
 //! `GDMM_FUZZ_ITERS`-gated extended corpus).
 //!
 //! Random but legal builds (per-slot item/addon pools, the M8 allocator's
@@ -895,7 +895,7 @@ pub fn check_equip_order(
 }
 
 /// Whether the build allocates points in any skill that is a modifier of an
-/// allocated sheet skill (the class of build that exhibited the M21f
+/// allocated sheet skill (the class of build that exhibited the original
 /// `ledger::fold_sources` modifier-level provenance defect, pinned by
 /// `fuzz_pinned_ledger_provenance_modifier_level` and fixed by mirroring the
 /// full-build modifier allocations of permanent sheet skills).
