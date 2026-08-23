@@ -1,0 +1,15 @@
+{
+  "build": "warder",
+  "mode": "gear-2",
+  "seconds": 60,
+  "baseline_dps": 8153.6514,
+  "best_dps": null,
+  "gain_dps": null,
+  "front_size": 0,
+  "filtered": 0,
+  "first_improvement_secs": null,
+  "best_found_secs": null,
+  "change_cost_total": null,
+  "change_vector": null,
+  "confidence": null
+}

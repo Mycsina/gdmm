@@ -3,6 +3,43 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-23 — M23 Wave 6: acceptance campaign and result timing
+
+W6-A adds result timing. When improve enables it, the search engine stamps
+each restart-final candidate's wall-clock offset at top admission. The
+improvement front file gains an optional `timing` block
+(`first_improvement_secs`, `best_found_secs`) in `gdmm-front-v1` files with
+kind `improvement`, and improve prints one plain timing line. Search output
+files carry no timing block. Evaluator output, feasible sets, ranking, and
+cache identity are unchanged; `EVALUATOR_SEMANTIC_VERSION` stays v2 and
+`BENCH_FINGERPRINT` is unchanged.
+
+W6-B adds `gdmm dev campaign`: the restricted-optimization acceptance
+harness from tasks/m23.md section 10. It runs real imported builds through
+improve in seven restriction modes (subsystem presets, gear budgets of one
+and two via spec policy plus `--only gear`, unrestricted), checkpoints every
+cell to JSON, and writes a markdown summary. Cells record baseline, best
+candidate, front size, both timing stamps, the change vector, and
+confidence. The input set is the four real imports in the repository; the
+`data/instances` skeletons carry no invested points and are unusable for
+improve. Five task archetypes still need owner saves or Grim Tools links:
+WPS/DAR, channeler, pet, retaliation/RATA, shapeshift.
+
+The campaign ran 28 cells over four builds at 60 seconds each
+(`evidence/m23/wave6-acceptance.md`). Verdict: partial pass, three defects
+recorded as deliverables. F2: the improvement front accepts candidates whose
+practical DPS collapses against the baseline when other archive dimensions
+improve (warder unrestricted, -87.9% DPS, correctly flagged BLOCKED). F3:
+devotion-heavy searches overrun their budget up to five times (308 s on a
+60 s budget). F4: empty fronts do not report why. Restricted single-domain
+improvement found nothing nondominated on any tested build inside 60 s;
+two-build two-domain respecs gained +4-5%; one unrestricted rebuild gained
++83%.
+
+Final verification on `m23/integration`: fast gate 823 passed and 63
+skipped; full gate 882 passed and 4 skipped; workspace doc tests 0 passed
+and 0 failed; clippy reports the known baseline warnings only.
+
 ## 2026-08-23 — M23 CLI terminology redesign
 
 The command-line surface was redesigned as a breaking change with no backward

@@ -3,3 +3,6 @@
 /.metrics
 *.profraw
 /results
+
+# Wave 6 campaign fronts regenerate from gdmm dev campaign
+evidence/m23/wave6/fronts/

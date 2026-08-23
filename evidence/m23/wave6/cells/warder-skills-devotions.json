@@ -1,0 +1,24 @@
+{
+  "build": "warder",
+  "mode": "skills-devotions",
+  "seconds": 60,
+  "baseline_dps": 8153.6514,
+  "best_dps": 8556.276,
+  "gain_dps": 402.625,
+  "front_size": 1,
+  "filtered": 0,
+  "first_improvement_secs": 308.41904,
+  "best_found_secs": 308.41904,
+  "change_cost_total": null,
+  "change_vector": {
+    "gear_base_changes": 0,
+    "component_changes": 0,
+    "augment_changes": 0,
+    "skill_points_moved": 59,
+    "attribute_points_moved": 0,
+    "devotion_stars_different": 11,
+    "constellations_different": 3,
+    "added_buttons": 0
+  },
+  "confidence": "capture-validated"
+}

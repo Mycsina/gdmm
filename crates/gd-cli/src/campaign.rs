@@ -13,7 +13,10 @@ use std::path::{Path, PathBuf};
 /// The data/instances skeletons carry no invested points, so improve has
 /// nothing to move; the acceptance campaign needs genuine character specs.
 const BUILD_INSTANCES: &[(&str, &str)] = &[
-    ("grenado-sorcerer", "fixtures/acceptance/sorcerer_ZP4m7YGZ.json"),
+    (
+        "grenado-sorcerer",
+        "fixtures/acceptance/sorcerer_ZP4m7YGZ.json",
+    ),
     ("dervish", "fixtures/gt-builds/Dervish.json"),
     ("warder", "fixtures/gt-builds/Warder.json"),
     ("zealot", "fixtures/gt-builds/Zealot.json"),
