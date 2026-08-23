@@ -3,6 +3,48 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-23 — M23 CLI terminology redesign
+
+The command-line surface was redesigned as a breaking change with no backward
+aliases. Maintenance, benchmark, corpus, and capture commands now live under
+`gdmm dev`; the player surface keeps `import-save`, `build`, `improve`,
+`optimize`, `search`, `explain`, `why`, `respec` (formerly `path`), `tooltip`,
+`rerank`, `resolve`, `map-tags`, `front` (formerly `archive`), `guide`, and
+`completions`. `search`/`improve` write fronts with `--front`, select
+projections with comma-separated `--axes`, and expose front capacity,
+checkpointing, and journaling through `--front-*` flags. The deprecated
+`--actives` flag is removed. Roll modes parse exactly `nominal`, `min`,
+`max`, `conservative-N`, and `imported`. Change-cost names accept exactly
+`gear`, `component`, `augment`, `skill`, `devotion`, `button`, `mastery`,
+`attribute`, and `constellation`.
+
+Product JSON changed with format-id bumps. Front files are now
+`"format": "gdmm-front-v1"` with a required `kind` of `improvement` or
+`search`; the render dispatch rejects unknown kinds by name. Saved improve
+metadata uses `improve.subsystems` (formerly `improve.only`) and carries the
+execution profile only inside the improve block; specs written by earlier
+versions do not reload. `change_cost` spec keys use the canonical names.
+`data/instances/*`, study/capture/registry schemas, and metric slugs are
+unchanged, so benchmark instances and the Wave 6 campaign inputs stay valid.
+
+No evaluator output, feasible set, ranking, archive membership, or search
+coverage changed: this is a spelling and serialization redesign.
+`EVALUATOR_SEMANTIC_VERSION` remains v2 and `BENCH_FINGERPRINT` is unchanged.
+The improve save/archive parity digest was re-pinned from
+`0xb36f8a08c0a465b0` to `0x3ae5201d5c66864f` because the saved files now
+carry the new ids and keys; structural and metric assertions in that test are
+unchanged. Milestone tags, module paths, letter-code verdicts, and
+owner-specific references were removed from all user-visible strings.
+
+Final verification passed on the branch: fast gate 821 passed and 63
+skipped; full gate 880 passed (11 slow) and 4 skipped; workspace doc tests
+0 passed and 0 failed; `cargo fmt --check` clean. Workspace clippy reports
+the known baseline warnings only; the too-many-arguments warning moved from
+72 to 71 parameters where the removed flag deleted one parameter. README,
+TESTING.md, docs/user-guide.md, docs/current-search-architecture.md, and
+docs/capture-protocol.md were updated to the new spellings;
+scripts/gt-builds-convert.py keeps working (`build`, `map-tags` unchanged).
+
 ## Current identity decisions
 
 - `EVALUATOR_SEMANTIC_VERSION` is **v2**. A1 changed evaluator output for the
