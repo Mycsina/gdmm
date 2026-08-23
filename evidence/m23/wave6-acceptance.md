@@ -163,10 +163,19 @@ now hold within normal iteration overshoot.
 
 All four pinned-rank runs again returned empty fronts. Skills-only
 improve finds nothing nondominated on the owner Sorcerer at any pin, so
-the campaign path still cannot show the charge-breakpoint steps.
-Breakpoint awareness stays proven by the P0-A live tests
-(`allocator_sees_the_ulzuin_charge_breakpoints_live_data`). A campaign
-demonstration needs a Grenado build with slack in its skill allocation.
+the campaign path still cannot show the charge-breakpoint steps. This is
+an allocation-slack limit of that build, not a gap in breakpoint
+knowledge. Breakpoint awareness stays proven in the knowledge base:
+
+- decoded level table and raw record fields:
+  `evidence/m23/ulzuin-charge-audit.md`
+- evaluator curve and 5x marginal rule:
+  `crates/gd-evaluator/src/build.rs` (`charge_pool_pinned_points_and_authored_breakpoints_live_data`)
+- rotation scheduler curve: `crates/gd-rotation/src/lib.rs`
+  (`scheduler_charge_pool_follows_the_dependency_breakpoints_live_data`)
+- allocator buys rank 1 and reaches effective rank 15:
+  `crates/gd-cli/src/main.rs`
+  (`allocator_sees_the_ulzuin_charge_breakpoints_live_data`)
 
 ## Verdict
 
