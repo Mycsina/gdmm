@@ -5667,7 +5667,7 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
         m.ground_targeted_count
     );
     println!(
-        "estimated_apm {:.1}  buff maintenance (min duration/cooldown) {:.0}%  legacy --actives count {}",
+        "estimated_apm {:.1}  buff maintenance (min duration/cooldown) {:.0}%  legacy button count {}",
         m.estimated_apm,
         m.buff_uptime_min * 100.0,
         m.legacy_active_count
@@ -5733,7 +5733,7 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
             );
         }
     }
-    println!("== granted skills (M23-A1) ==");
+    println!("== granted skills ==");
     if result.grants.is_empty() {
         println!("  none (no item-granted skills equipped)");
     }

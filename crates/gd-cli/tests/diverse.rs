@@ -57,7 +57,7 @@ fn search_diverse_populates_the_archive_and_reports_views_live_data() {
         "2",
         "--hv-dims",
         "farm,dps",
-        "--archive",
+        "--front",
         tmp.to_str().expect("tmp path"),
     ]);
     let stdout = String::from_utf8_lossy(&out.stdout);
@@ -86,20 +86,20 @@ fn search_diverse_populates_the_archive_and_reports_views_live_data() {
     );
     assert!(
         std::fs::read_to_string(&tmp)
-            .expect("archive file written")
-            .contains("gdmm-pareto-archive"),
-        "the compacted front file is a Pareto archive"
+            .expect("front file written")
+            .contains("gdmm-front-v1"),
+        "the compacted front file is a search front"
     );
     // The render command consumes the written file without the game data.
     let render = run(&[
-        "archive",
+        "front",
         tmp.to_str().expect("tmp"),
         "--dimensions",
         "dps,survival,clear",
     ]);
     assert!(
         render.status.success(),
-        "gdmm archive render failed: {}",
+        "gdmm front render failed: {}",
         String::from_utf8_lossy(&render.stderr)
     );
     assert!(

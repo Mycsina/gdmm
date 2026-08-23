@@ -495,17 +495,17 @@ pub struct ChangeCounts {
 /// default preference. A finite value enables them and charges once.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChangeCostWeights {
-    #[serde(default = "default_gear_weight")]
+    #[serde(rename = "gear", default = "default_gear_weight")]
     pub gear_replacement: f32,
     #[serde(default = "default_component_weight")]
     pub component: f32,
     #[serde(default = "default_augment_weight")]
     pub augment: f32,
-    #[serde(default = "default_skill_weight")]
+    #[serde(rename = "skill", default = "default_skill_weight")]
     pub skill_point: f32,
-    #[serde(default = "default_devotion_weight")]
+    #[serde(rename = "devotion", default = "default_devotion_weight")]
     pub devotion_star: f32,
-    #[serde(default = "default_button_weight")]
+    #[serde(rename = "button", default = "default_button_weight")]
     pub new_button: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mastery: Option<f32>,
@@ -580,15 +580,15 @@ impl ChangeCostWeights {
                 ));
             }
             match canonical {
-                "gear" | "gear_replacement" | "gear-replacement" => out.gear_replacement = value,
-                "component" | "components" => out.component = value,
-                "augment" | "augments" => out.augment = value,
-                "skill" | "skill_point" | "skill-point" => out.skill_point = value,
-                "devotion" | "devotion_star" | "devotion-star" => out.devotion_star = value,
-                "button" | "new_button" | "new-button" => out.new_button = value,
+                "gear" => out.gear_replacement = value,
+                "component" => out.component = value,
+                "augment" => out.augment = value,
+                "skill" => out.skill_point = value,
+                "devotion" => out.devotion_star = value,
+                "button" => out.new_button = value,
                 "mastery" => out.mastery = Some(value),
-                "attribute" | "attributes" => out.attribute = value,
-                "constellation" | "constellations" => out.constellation = value,
+                "attribute" => out.attribute = value,
+                "constellation" => out.constellation = value,
                 _ => unreachable!("canonical change-cost name was validated"),
             }
         }
@@ -617,15 +617,15 @@ impl ChangeCostWeights {
 
 fn canonical_change_cost_name(name: &str) -> Option<&'static str> {
     match name.trim().to_ascii_lowercase().as_str() {
-        "gear" | "gear_replacement" | "gear-replacement" => Some("gear"),
-        "component" | "components" => Some("component"),
-        "augment" | "augments" => Some("augment"),
-        "skill" | "skill_point" | "skill-point" => Some("skill"),
-        "devotion" | "devotion_star" | "devotion-star" => Some("devotion"),
-        "button" | "new_button" | "new-button" => Some("button"),
+        "gear" => Some("gear"),
+        "component" => Some("component"),
+        "augment" => Some("augment"),
+        "skill" => Some("skill"),
+        "devotion" => Some("devotion"),
+        "button" => Some("button"),
         "mastery" => Some("mastery"),
-        "attribute" | "attributes" => Some("attribute"),
-        "constellation" | "constellations" => Some("constellation"),
+        "attribute" => Some("attribute"),
+        "constellation" => Some("constellation"),
         _ => None,
     }
 }

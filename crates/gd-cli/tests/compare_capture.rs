@@ -65,6 +65,7 @@ fn compare_capture_renders_the_protocol_table_with_pending_game_values_live_data
         return;
     };
     let stdout = run(&[
+        "dev",
         "compare-capture",
         fixture("captures/sorcerer-lvl100/manifest.json")
             .to_str()
@@ -187,7 +188,7 @@ fn compare_capture_rejects_malformed_manifests_live_data() {
         let tmp =
             std::env::temp_dir().join(format!("gdmm-cmp-{}-{}.json", label, std::process::id()));
         std::fs::write(&tmp, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
-        let (ok, stdout, stderr) = run_status(&["compare-capture", tmp.to_str().unwrap()]);
+        let (ok, stdout, stderr) = run_status(&["dev", "compare-capture", tmp.to_str().unwrap()]);
         assert!(!ok, "{label}: must fail");
         let both = format!("{stdout}\n{stderr}");
         assert!(
@@ -211,6 +212,7 @@ fn capture_rolls_ingests_observed_rolls_and_reports_insufficiency_live_data() {
         return;
     };
     let stdout = run(&[
+        "dev",
         "capture-rolls",
         fixture("captures/sorcerer-lvl100/manifest-rolls.json")
             .to_str()
@@ -257,7 +259,7 @@ fn capture_rolls_rejects_unmatched_observations_live_data() {
     );
     let tmp = std::env::temp_dir().join(format!("gdmm-rolls-{}.json", std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec_pretty(&manifest).unwrap()).unwrap();
-    let (ok, stdout, stderr) = run_status(&["capture-rolls", tmp.to_str().unwrap()]);
+    let (ok, stdout, stderr) = run_status(&["dev", "capture-rolls", tmp.to_str().unwrap()]);
     assert!(!ok, "unmatched observation must fail");
     let both = format!("{stdout}\n{stderr}");
     assert!(
@@ -276,13 +278,15 @@ fn mechanics_matrix_regenerates_the_document_live_data() {
         return;
     };
     let out = std::env::temp_dir().join(format!("gdmm-matrix-{}.md", std::process::id()));
-    let stdout = run(&["mechanics-matrix", "--output", out.to_str().unwrap()]);
+    let stdout = run(&["dev", "mechanics-matrix", "--output", out.to_str().unwrap()]);
     assert!(stdout.contains("mechanics matrix written to"));
     let doc = std::fs::read_to_string(&out).unwrap();
-    assert!(doc.contains("# Mechanics / confidence matrix (M21a)"));
+    assert!(doc.contains("# Mechanics / confidence matrix"));
     assert!(doc.contains("pending capture"));
     assert!(doc.contains("raw skill damage per level"));
-    assert!(doc.contains("data rule (M1)"));
+    assert!(
+        doc.contains("| mechanic | data rule | unit test | archetype fixture | in-game capture |")
+    );
     assert!(doc.contains("unit test"));
     std::fs::remove_file(&out).ok();
 }

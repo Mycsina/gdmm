@@ -45,7 +45,7 @@ fn archetype_regression_table_is_locked_live_data() {
     let out = Command::new(bin())
         .args(["--game-dir"])
         .arg(&game_dir)
-        .args(["archetypes", "--fixtures"])
+        .args(["dev", "archetypes", "--fixtures"])
         .arg(&fixtures)
         .output()
         .expect("gdmm archetypes runs");

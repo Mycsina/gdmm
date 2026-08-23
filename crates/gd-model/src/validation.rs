@@ -887,8 +887,8 @@ impl<'a> BuildValidator<'a> {
         vec![violation(
             Severity::Warning,
             ViolationCode::WeaponSwapUnsupported,
-            "the spec declares a secondary weapon set, which the model does not model (M8 \
-             stance: weapon swap is unsupported); the build is evaluated with the primary \
+            "the spec declares a secondary weapon set, which the model does not model \
+             (weapon swap is unsupported); the build is evaluated with the primary \
              weapon set only"
                 .to_string(),
         )]

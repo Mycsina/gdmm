@@ -597,10 +597,10 @@ impl ArchiveConfig {
         let mut out = Vec::new();
         for item in list {
             let (name, value) = item.split_once('=').ok_or_else(|| {
-                format!("--archive-eps entries must be \"dim=value\", got {item:?}")
+                format!("--front-step entries must be \"dim=value\", got {item:?}")
             })?;
             let value: f32 = value.trim().parse().map_err(|_| {
-                format!("--archive-eps value for {name:?} must be a number, got {value:?}")
+                format!("--front-step value for {name:?} must be a number, got {value:?}")
             })?;
             out.push((name.trim().to_string(), value));
         }
@@ -1364,9 +1364,18 @@ pub fn archive_point(
 /// The archive file format: the full front plus the evaluation context (the
 /// epsilon grid and the target the builds were scored against), so the file
 /// is self-contained for `gdmm archive` rendering.
+/// Which writer produced a `gdmm-front-v1` file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrontFileKind {
+    Improvement,
+    Search,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ArchiveFile {
     pub format: String,
+    pub kind: FrontFileKind,
     pub version: u32,
     /// The canonical dimension order (the archive's `scores` maps use these
     /// names).
@@ -1432,6 +1441,7 @@ pub struct ArchiveBuildJson {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImprovementFile {
     pub format: String,
+    pub kind: FrontFileKind,
     pub version: u32,
     pub dimensions: Vec<String>,
     pub epsilons: std::collections::BTreeMap<String, f32>,
@@ -1529,7 +1539,8 @@ impl ImprovementFile {
         };
         let improvements: Vec<_> = front.ordered_candidates().iter().map(json).collect();
         Self {
-            format: "gdmm-improvement-front".to_string(),
+            format: "gdmm-front-v1".to_string(),
+            kind: FrontFileKind::Improvement,
             version: 1,
             dimensions: DIMENSIONS.map(|d| d.name().to_string()).to_vec(),
             epsilons,
@@ -1846,7 +1857,8 @@ impl ArchiveFile {
                 .then_with(|| a.hash.cmp(&b.hash))
         });
         Self {
-            format: "gdmm-pareto-archive".to_string(),
+            format: "gdmm-front-v1".to_string(),
+            kind: FrontFileKind::Search,
             version: 1,
             dimensions: DIMENSIONS.map(|d| d.name().to_string()).to_vec(),
             epsilons,
@@ -1861,8 +1873,11 @@ impl ArchiveFile {
     /// return the requested dimension subset in the request order (default:
     /// the file's full order).
     pub fn dimensions(&self, requested: Option<&str>) -> Result<Vec<Dimension>, String> {
-        if self.format != "gdmm-pareto-archive" {
-            return Err(format!("not a gdmm archive file: format {:?}", self.format));
+        if self.format != "gdmm-front-v1" || self.kind != FrontFileKind::Search {
+            return Err(format!(
+                "not a search front file: format {:?}, kind {:?}; expected gdmm-front-v1 with kind \"search\"",
+                self.format, self.kind
+            ));
         }
         if self.version != 1 {
             return Err(format!("unsupported archive version {}", self.version));
@@ -2665,7 +2680,8 @@ mod tests {
                 .starts_with("build,hash,dps")
         );
         let old_literal = serde_json::json!({
-            "format": "gdmm-improvement-front",
+            "format": "gdmm-front-v1",
+            "kind": "improvement",
             "version": 1,
             "dimensions": ["dps", "clear", "survival", "burst", "energy", "buttons", "apm", "farm"],
             "epsilons": {
@@ -3208,7 +3224,8 @@ mod tests {
         let file = ArchiveFile::from_archive(&a, &target, "test".to_string());
         let json = serde_json::to_string_pretty(&file).expect("serialize");
         let back: ArchiveFile = serde_json::from_str(&json).expect("deserialize");
-        assert_eq!(back.format, "gdmm-pareto-archive");
+        assert_eq!(back.format, "gdmm-front-v1");
+        assert_eq!(back.kind, FrontFileKind::Search);
         assert_eq!(back.version, 1);
         assert_eq!(back.builds.len(), a.len());
         for b in &back.builds {

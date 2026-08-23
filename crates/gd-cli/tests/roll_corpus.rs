@@ -48,6 +48,7 @@ fn roll_corpus_reports_the_fixture_corpus_pinned_to_the_data_fingerprint_live_da
         return;
     };
     let stdout = run(&[
+        "dev",
         "roll-corpus",
         fixture("import/sorcerer_fixture.gdc").to_str().unwrap(),
     ]);
@@ -84,8 +85,8 @@ fn roll_corpus_reports_the_fixture_corpus_pinned_to_the_data_fingerprint_live_da
         "jitter census prints"
     );
     assert!(
-        stdout.contains("verdict: (b) not enough evidence; staying on M11 modes"),
-        "verdict is (b) with no observed rolls"
+        stdout.contains("verdict: not enough evidence; staying with data-defined roll ranges"),
+        "verdict explains the missing observations"
     );
 }
 
@@ -96,6 +97,7 @@ fn roll_corpus_report_flag_lists_every_triple_live_data() {
         return;
     };
     let stdout = run(&[
+        "dev",
         "roll-corpus",
         "--report",
         fixture("import/sorcerer_fixture.gdc").to_str().unwrap(),
@@ -125,7 +127,7 @@ fn roll_corpus_scans_the_bottle_saves_when_no_paths_are_given_live_data() {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
     };
-    let stdout = run(&["roll-corpus"]);
+    let stdout = run(&["dev", "roll-corpus"]);
     // Every bottle save parses since M21a (both the v4- and the v11-layout
     // inventories); each is either imported (jittered stats reported) or
     // loudly rejected, never silently dropped.
@@ -148,7 +150,10 @@ fn roll_corpus_scans_the_bottle_saves_when_no_paths_are_given_live_data() {
         "the corpus over the bottle saves is non-empty: {total_line}"
     );
     assert!(stdout.contains("observed rolls: 0"));
-    assert!(stdout.contains("verdict: (b)"));
+    assert!(
+        stdout.contains("verdict: not enough evidence"),
+        "verdict names the evidence shortfall"
+    );
 }
 
 #[test]
@@ -158,7 +163,10 @@ fn roll_corpus_reports_unreadable_saves_instead_of_aborting_live_data() {
         return;
     };
     let missing = std::env::temp_dir().join(format!("gdmm-nosuch-{}.gdc", std::process::id()));
-    let stdout = run(&["roll-corpus", missing.to_str().unwrap()]);
+    let stdout = run(&["dev", "roll-corpus", missing.to_str().unwrap()]);
     assert!(stdout.contains("unreadable"), "unreadable save is reported");
-    assert!(stdout.contains("verdict: (b)"));
+    assert!(
+        stdout.contains("verdict: not enough evidence"),
+        "verdict names the evidence shortfall"
+    );
 }

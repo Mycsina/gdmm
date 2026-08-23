@@ -4,7 +4,7 @@ Usage: swift scripts/ocr.swift <image.png>
 
 Reads the text of a Grim Dawn screenshot via the macOS Vision framework
 (VNRecognizeTextRequest, accurate level, no language correction). Used by the
-M22 calibration tasks to transcribe character sheets and item tooltips into
+calibration tasks to transcribe character sheets and item tooltips into
 capture manifests. The transcription is the durable artifact; raw screenshots
 stay under /Volumes/Projects/gd/captures/ (referenced by path).
 

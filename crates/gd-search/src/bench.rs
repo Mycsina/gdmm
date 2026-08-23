@@ -779,7 +779,7 @@ pub fn archive_front_instance() -> Instance {
     instance(
         "restricted-r10-archive",
         Family::Restricted,
-        "tiny M18 archive-front tradeoff space (two damage skills, life/regen toggles; \
+        "tiny front tradeoff space (two damage skills, life/regen toggles; \
          the known epsilon-front is computable by enumeration)",
         [1, 2],
         "main",
@@ -1768,7 +1768,7 @@ fn archetype_grenado() -> Instance {
     instance(
         "archetype-grenado",
         Family::Archetype,
-        "M5 grenado shape, reduced: zero-WD cooldown caster (2.5 s)",
+        "grenado shape, reduced: zero-WD cooldown caster (2.5 s)",
         [1, 2],
         "grenado",
         12,
@@ -1861,7 +1861,7 @@ fn archetype_spam() -> Instance {
     instance(
         "archetype-spam",
         Family::Archetype,
-        "M5 spam shape, reduced: cast-time-limited caster (0.5 s)",
+        "spam shape, reduced: cast-time-limited caster (0.5 s)",
         [1, 2],
         "panetti",
         12,
@@ -1950,7 +1950,7 @@ fn archetype_aar() -> Instance {
     instance(
         "archetype-aar",
         Family::Archetype,
-        "M5 AAR shape, reduced: channeled, 0.25 s tick",
+        "AAR shape, reduced: channeled, 0.25 s tick",
         [1, 2],
         "aar",
         12,
@@ -2041,7 +2041,7 @@ fn archetype_wps() -> Instance {
     instance(
         "archetype-wps",
         Family::Archetype,
-        "M5 WPS shape, reduced: default-attack replacer + 3 x 50% WPS (renormalized)",
+        "WPS shape, reduced: default-attack replacer + 3 x 50% WPS (renormalized)",
         [1, 2],
         "wps_main",
         12,
@@ -2131,7 +2131,7 @@ fn archetype_dar() -> Instance {
     instance(
         "archetype-dar",
         Family::Archetype,
-        "M5 DAR shape, reduced: default-attack replacer + 2 x 60% WPS (renormalized 50/50)",
+        "DAR shape, reduced: default-attack replacer + 2 x 60% WPS (renormalized 50/50)",
         [1, 2],
         "dar",
         12,
@@ -2229,7 +2229,7 @@ fn archetype_dot() -> Instance {
     instance(
         "archetype-dot",
         Family::Archetype,
-        "M5 DoT shape, reduced: direct hit + per-source DoT (saturation)",
+        "DoT shape, reduced: direct hit + per-source DoT (saturation)",
         [1, 2],
         "swarm",
         12,
@@ -2322,7 +2322,7 @@ fn archetype_pet() -> Instance {
     instance(
         "archetype-pet",
         Family::Archetype,
-        "M5 pet shape, reduced: pet-scaling summon (player stats never enter the pet base)",
+        "pet shape, reduced: pet-scaling summon (player stats never enter the pet base)",
         [1, 2],
         "thorn",
         12,
@@ -2417,7 +2417,7 @@ fn archetype_retaliation() -> Instance {
     instance(
         "archetype-retaliation",
         Family::Archetype,
-        "M5 retaliation shape, reduced: RATA path (retaliation pools x % retaliation only)",
+        "retaliation shape, reduced: RATA path (retaliation pools x % retaliation only)",
         [1, 2],
         "counter",
         12,
@@ -2499,7 +2499,7 @@ fn archetype_shapeshift() -> Instance {
     instance(
         "archetype-shapeshift",
         Family::Archetype,
-        "M5 shapeshift shape, reduced: form-granted attack main, leveled by the form",
+        "shapeshift shape, reduced: form-granted attack main, leveled by the form",
         [1, 2],
         "claw",
         12,
@@ -4042,7 +4042,7 @@ mod tests {
         assert_eq!(
             stats.operators.len(),
             6 + 11,
-            "six destroys + eleven repairs (M21c adds farmability_repair)"
+            "six destroys + eleven repairs (adds farmability_repair)"
         );
         assert!(stats.initializations_started > 0);
         assert!(stats.initializations_completed > 0);

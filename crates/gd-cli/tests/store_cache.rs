@@ -85,7 +85,7 @@ fn cache_file_is_served_healed_and_bypassable_live_data() {
     let cache = base.join("cache");
     std::fs::create_dir_all(&cache).unwrap();
     let t = std::time::Instant::now();
-    let cold = run(&cache, false, &["coverage"]);
+    let cold = run(&cache, false, &["dev", "coverage"]);
     let cold_secs = t.elapsed().as_secs_f64();
     assert!(
         cold.status.success(),
@@ -113,7 +113,7 @@ fn cache_file_is_served_healed_and_bypassable_live_data() {
 
     // 2. Warm: served from the cache with a byte-identical report.
     let t = std::time::Instant::now();
-    let warm = run(&cache, false, &["coverage"]);
+    let warm = run(&cache, false, &["dev", "coverage"]);
     let warm_secs = t.elapsed().as_secs_f64();
     assert!(
         warm.status.success(),
@@ -150,7 +150,7 @@ fn cache_file_is_served_healed_and_bypassable_live_data() {
     ] {
         let file = files[0].clone();
         corrupt(&file);
-        let out = run(&cache, false, &["coverage"]);
+        let out = run(&cache, false, &["dev", "coverage"]);
         assert!(
             out.status.success(),
             "{label} cache file must fall back to a fresh parse without error:\n{}",
@@ -166,7 +166,7 @@ fn cache_file_is_served_healed_and_bypassable_live_data() {
             cold_stdout,
             "the {label} fallback must re-parse to the identical report"
         );
-        let healed = run(&cache, false, &["coverage"]);
+        let healed = run(&cache, false, &["dev", "coverage"]);
         assert!(
             String::from_utf8_lossy(&healed.stderr).contains("cache hit"),
             "the {label} fallback must heal the cache file"
@@ -176,7 +176,7 @@ fn cache_file_is_served_healed_and_bypassable_live_data() {
     // 4. Bypass: GDMM_NO_CACHE=1 neither reads nor writes.
     let nocache = base.join("nocache");
     std::fs::create_dir_all(&nocache).unwrap();
-    let out = run(&nocache, true, &["coverage"]);
+    let out = run(&nocache, true, &["dev", "coverage"]);
     assert!(
         out.status.success(),
         "GDMM_NO_CACHE=1 coverage failed:\n{}",
@@ -199,7 +199,11 @@ fn cache_file_is_served_healed_and_bypassable_live_data() {
     std::fs::create_dir_all(&arch).unwrap();
     let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/archetypes");
     let fixtures_arg = fixtures.to_str().unwrap();
-    let first = run(&arch, false, &["archetypes", "--fixtures", fixtures_arg]);
+    let first = run(
+        &arch,
+        false,
+        &["dev", "archetypes", "--fixtures", fixtures_arg],
+    );
     assert!(
         first.status.success(),
         "archetypes run failed:\n{}",
@@ -223,7 +227,11 @@ fn cache_file_is_served_healed_and_bypassable_live_data() {
             "fixture {row} missing from the archetype table:\n{first_out}"
         );
     }
-    let second = run(&arch, false, &["archetypes", "--fixtures", fixtures_arg]);
+    let second = run(
+        &arch,
+        false,
+        &["dev", "archetypes", "--fixtures", fixtures_arg],
+    );
     assert!(
         second.status.success(),
         "warm archetypes run failed:\n{}",

@@ -114,14 +114,14 @@ cargo run -- improve path/to/build.json --seconds 60 --top 3
 # Print a devotion construction/respec sequence for a build spec's final
 # devotion layout (every prefix legal, star names, costs, running affinity);
 # unreachable layouts get a blocking-affinity report
-cargo run -- path path/to/build.json
-cargo run -- path fixtures/devotion-layout-A.json --from-layout fixtures/devotion-layout-B.json
+cargo run -- respec path/to/build.json
+cargo run -- respec fixtures/devotion-layout-A.json --from-layout fixtures/devotion-layout-B.json
 ```
 
 The `improve` command reports each result as `Current -> Candidate`. It shows
-structural changes, metric deltas, the B3 change-count vector, and confidence
+structural changes, metric deltas, the change-count vector, and confidence
 verdicts. Unsupported mechanics are shown as `BLOCKED`; approximate mechanics
-are shown as `FLAGGED`, with the reason. C3 reports practical DPS from a
+are shown as `FLAGGED`, with the reason. Practical DPS comes from a separate
 post-search practical-profile evaluation. Static DPS stays static DPS. Use
 `gdmm explain` for detailed DPS reasoning. When `--save` is used, the report
 gives a runnable explain command for the saved candidate.
@@ -217,7 +217,7 @@ best build as a JSON spec), `--enemy-da <N>`, `--enemy-armor <N>`, and
 Build constraints are configured with
 `--difficulty normal|elite|ultimate|ascendant` (default `ascendant`),
 `--min-resist <N>` (default `80`), `--min-overcap <N>`,
-`--max-overcap <N>`, `--actives <min>-<max>`,
+`--max-overcap <N>`, `--max-rotation-buttons <N>`,
 `--min-life <N>`, `--min-da <N>`, `--min-armor <N>`,
 `--min-absorption <N>`, and `--max-energy-deficit <N>`. Life, DA, armor,
 absorption, overcap, and sustain default to disabled (`0`, or unset for energy)
@@ -230,10 +230,10 @@ the same 9 types as `--min-overcap`, so gear cannot waste its resistance
 budget and components/augments carry the required overcap instead. Note that
 a tight ceiling can make the feasible region a narrow ridge the per-slot
 gear beam cannot always reach; start with a wide ceiling (e.g. `90`) and
-tighten it once the build's overcap is visible. `--actives <min>-<max>`
-limits the number of allocated active skills (press-to-cast skills,
+tighten it once the build's overcap is visible. `--max-rotation-buttons <N>`
+limits the number of allocated rotation buttons (press-to-cast skills,
 default-attack replacers, and toggled buffs; modifiers, passives, and procs
-do not count). The search refuses to plant points in actives beyond the
+do not count). The search refuses to plant points in buttons beyond the
 ceiling, strips them when over, and reports the count on every build.
 
 The optimizer treats legality and user-selected survivability requirements as
