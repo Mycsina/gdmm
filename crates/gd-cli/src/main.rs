@@ -3917,11 +3917,54 @@ fn effective_improve_execution_profile(explicit: Option<&str>) -> Option<&str> {
     explicit.or(Some("practical"))
 }
 
+#[derive(Debug, Default)]
+struct RejectionCounts {
+    dominated: usize,
+    baseline_cell: usize,
+    primary_regression: usize,
+    policy: usize,
+    archive: usize,
+}
+
+impl RejectionCounts {
+    fn is_empty(&self) -> bool {
+        self.dominated == 0
+            && self.baseline_cell == 0
+            && self.primary_regression == 0
+            && self.policy == 0
+            && self.archive == 0
+    }
+
+    fn describe(&self) -> String {
+        let mut parts = Vec::new();
+        if self.dominated > 0 {
+            parts.push(format!("{} dominated by baseline", self.dominated));
+        }
+        if self.primary_regression > 0 {
+            parts.push(format!(
+                "{} worse on the primary metric",
+                self.primary_regression
+            ));
+        }
+        if self.baseline_cell > 0 {
+            parts.push(format!("{} inside the baseline cell", self.baseline_cell));
+        }
+        if self.policy > 0 {
+            parts.push(format!("{} policy-invalid", self.policy));
+        }
+        if self.archive > 0 {
+            parts.push(format!("{} archive-rejected", self.archive));
+        }
+        parts.join(", ")
+    }
+}
+
 #[derive(Debug)]
 struct ImproveRun {
     front: gd_search::archive::ImprovementFront,
     filtered: usize,
     mixed_roll_warnings: usize,
+    rejections: RejectionCounts,
     telemetry: gd_search::search::SearchTelemetry,
     deltas: std::collections::HashMap<u64, gd_search::delta::ActionableDelta>,
     timing: Option<gd_search::archive::FrontTiming>,
@@ -4374,6 +4417,7 @@ fn run_improve_with_profile(
     let found_at = outcome.found_at.clone();
     let total_elapsed = outcome.elapsed;
     let mut stamps: std::collections::BTreeMap<u64, std::time::Duration> = Default::default();
+    let mut rejections = RejectionCounts::default();
     let mut archive_entries = outcome.archive;
     // Optimize mode has a narrow addon result and does not populate the
     // general archive. Convert its final build into the C1 front here.
@@ -4407,6 +4451,7 @@ fn run_improve_with_profile(
             .is_some_and(|report| !report.is_ok())
         {
             filtered += 1;
+            rejections.policy += 1;
             continue;
         }
         let changed_roll_slots = changed_roll_slots(&build, &candidate);
@@ -4458,15 +4503,31 @@ fn run_improve_with_profile(
             Some(practical),
         );
         let hash = entry.hash;
-        if front.insert(entry).is_err() {
-            filtered += 1;
-        } else {
-            // Candidates produced without a stamp (addon-scan and optimize
-            // paths) were present at run end; their discovery time is the
-            // total run time.
-            let stamp = found_at.get(&hash).copied().unwrap_or(total_elapsed);
-            stamps.insert(hash, stamp);
-            deltas.insert(hash, delta);
+        match front.insert(entry) {
+            Err(gd_search::archive::ImprovementRejection::BaselineDominated) => {
+                filtered += 1;
+                rejections.dominated += 1;
+            }
+            Err(gd_search::archive::ImprovementRejection::PrimaryRegression) => {
+                filtered += 1;
+                rejections.primary_regression += 1;
+            }
+            Err(gd_search::archive::ImprovementRejection::BaselineCell) => {
+                filtered += 1;
+                rejections.baseline_cell += 1;
+            }
+            Err(_) => {
+                filtered += 1;
+                rejections.archive += 1;
+            }
+            Ok(()) => {
+                // Candidates produced without a stamp (addon-scan and
+                // optimize paths) were present at run end; their discovery
+                // time is the total run time.
+                let stamp = found_at.get(&hash).copied().unwrap_or(total_elapsed);
+                stamps.insert(hash, stamp);
+                deltas.insert(hash, delta);
+            }
         }
     }
 
@@ -4537,6 +4598,7 @@ fn run_improve_with_profile(
         telemetry: engine.telemetry_snapshot(),
         deltas,
         timing,
+        rejections,
     })
 }
 
@@ -4548,6 +4610,11 @@ fn print_improve_run(run: &ImproveRun, top: usize) -> Result<()> {
         candidates.len(),
         run.filtered
     );
+    if candidates.is_empty() && !run.rejections.is_empty() {
+        println!("no improvement found: {}", run.rejections.describe());
+    } else if !run.rejections.is_empty() {
+        println!("rejected: {}", run.rejections.describe());
+    }
     println!(
         "telemetry: dispatch {:?}  baseline evaluation requests {}  warm-start identity {:?}",
         run.telemetry.dispatch_path,
