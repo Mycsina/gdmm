@@ -63,6 +63,9 @@ pub(crate) struct CellReport {
     pub change_cost_total: Option<u32>,
     pub change_vector: Option<gd_model::build_policy::ChangeCounts>,
     pub confidence: Option<String>,
+    pub evals: u64,
+    pub cache_hit_rate: Option<f32>,
+    pub first_feasible_secs: Option<f32>,
 }
 
 impl CellReport {
@@ -256,6 +259,13 @@ fn run_cell(
         change_cost_total: None,
         change_vector: None,
         confidence: None,
+        evals: run.evals,
+        cache_hit_rate: if run.cache_requests > 0 {
+            Some(run.cache_hits as f32 / run.cache_requests as f32)
+        } else {
+            None
+        },
+        first_feasible_secs: run.first_feasible_secs,
     };
     if let Some(best) = candidates.first() {
         // The practical metric is authoritative when present; static DPS is
