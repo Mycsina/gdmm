@@ -916,6 +916,14 @@ enum DevCommand {
         #[command(subcommand)]
         command: Option<StudyCommand>,
     },
+    /// Generate the build skeletons (Wave 7 F1): every unordered mastery
+    /// pair crossed with its offensive engine candidates, classified from
+    /// the parsed skill templates. Writes format gdmm-skeletons-v1.
+    Skeletons {
+        /// Output path (default: stdout).
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1862,6 +1870,26 @@ fn patch_fixture_json(
     Ok(patched)
 }
 
+/// The Wave 7 skeleton discovery: generate the plausible build skeletons
+/// over the loaded class trees and write them as gdmm-skeletons-v1 JSON
+/// (default stdout).
+fn skeletons(game_dir: &Path, out: Option<&Path>) -> Result<()> {
+    let store = gd_model::store::load_store(game_dir)?;
+    let mut vocab = gd_model::vocab::StatVocab::new();
+    let trees = gd_model::skills::class_trees(&store, &mut vocab);
+    let file = gd_model::skeleton::SkeletonFile::new(gd_model::skeleton::generate_skeletons(
+        &trees, &vocab,
+    ));
+    let json = serde_json::to_string_pretty(&file)?;
+    match out {
+        Some(path) => {
+            std::fs::write(path, json).with_context(|| format!("writing {}", path.display()))?
+        }
+        None => println!("{json}"),
+    }
+    Ok(())
+}
+
 /// Data provenance + schema coverage: skill-template support per template,
 /// stat-field support per field, and records that failed normalization.
 fn coverage(game_dir: &Path) -> Result<()> {
@@ -2490,6 +2518,7 @@ fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
                 }
             }
         }
+        DevCommand::Skeletons { out } => skeletons(game_dir, out.as_deref())?,
         DevCommand::Census => census(game_dir)?,
         DevCommand::Index => {
             let t = std::time::Instant::now();
