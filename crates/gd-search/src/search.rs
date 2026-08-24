@@ -6367,7 +6367,7 @@ impl<'a> SearchEngine<'a> {
             if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
-            let mut scored: Vec<((u8, f32, f32, f32), (Build, [f32; 5], u32))> = Vec::new();
+            let mut scored: Vec<(RankKey, (Build, [f32; 5], u32))> = Vec::new();
             for entry in next {
                 if Instant::now() >= deadline || self.out_of_budget() {
                     break;
