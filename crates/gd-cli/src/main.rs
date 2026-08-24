@@ -813,6 +813,10 @@ enum DevCommand {
         /// Comma-separated skeleton filter by index (default: all).
         #[arg(long, value_delimiter = ',')]
         limit: Vec<usize>,
+        /// Lift the F4 confidence gate: unsupported-confidence cells rank
+        /// by DPS instead of last. Labels stay visible either way.
+        #[arg(long)]
+        allow_approximate: bool,
     },
     /// Collect the roll corpus: every jittered stat on every equipped
     /// item of the given saves, each pinned by the data fingerprint and
@@ -2653,11 +2657,11 @@ fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
             seconds,
             out,
             limit,
+            allow_approximate,
         } => {
             let config = funnel::FunnelConfig {
                 game_dir: game_dir.to_path_buf(),
                 out_dir: out,
-                skeletons_path: skeletons,
                 sweep_evals,
                 survivor_evals,
                 final_evals,
@@ -2665,8 +2669,9 @@ fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
                 top_finalists,
                 seconds,
                 limit: (!limit.is_empty()).then_some(limit),
+                allow_approximate,
             };
-            funnel::run(&config)?;
+            funnel::run(&config, &skeletons)?;
         }
         DevCommand::Census => census(game_dir)?,
         DevCommand::Index => {

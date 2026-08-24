@@ -3,6 +3,30 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-24 — M23 Wave 7 F4: confidence gate in funnel ranking
+
+Discovery-funnel ranking (stage-1 survivor promotion, stage-3 finalist
+promotion, and the final table) now orders by the rank key
+`(demoted_flag, dps)` where `demoted` marks cells whose absolute
+confidence label is `unsupported`. Previously the funnel ranked purely by
+DPS, so a build resting on an unsupported mechanic could present itself
+as the best discovery without any signal that its headline claim rests on
+unmodeled behavior — exactly the case F4 exists for, because discovery
+has no owner-supplied baseline to expose the gap.
+
+`approximate` labels are visible but not demoted, per the tasks wording.
+`--allow-approximate` (on `dev funnel`, and on `gdmm discover`) lifts the
+gate: unsupported cells rank by DPS again; labels stay in the summary
+either way, and the stage-3 table gained a confidence column so flags
+survive past stage 1. Cells with no feasible build carry an empty label
+and keep natural last place at 0 DPS.
+
+Evaluator output and feasible set unchanged; only presentation order of
+funnel results and survivor/finalist selection can differ when an
+unsupported cell would otherwise outrank trusted ones. Unit tests pin
+the ordering (`funnel::tests`); no fixture repin needed — locked
+archetype rows never pass through the funnel.
+
 ## 2026-08-24 — M23 W6.5: profile fixes N1-N3 merged
 
 The end-to-end profile named three costs; fixes are merged and verified
