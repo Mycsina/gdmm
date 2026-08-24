@@ -240,6 +240,7 @@ fn run_cell(
             execution_profile: Some("practical"),
             frontier_axis: &[],
             change_cost: &[],
+            budget_evals: None,
         },
     )?;
 
@@ -342,6 +343,7 @@ pub(crate) fn run_ulzuin_comparison(config: &CampaignConfig) -> Result<Vec<Ulzui
                 execution_profile: Some("practical"),
                 frontier_axis: &[],
                 change_cost: &[],
+                budget_evals: None,
             },
         )?;
         let candidates = run.front.ordered_candidates();

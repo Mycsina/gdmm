@@ -1429,6 +1429,7 @@ fn run_chain(
     let cfg = SearchConfig {
         classes: base.classes,
         main_skill: base.main_skill.clone(),
+        budget_evals: None,
         objective: Objective::Diverse(scalar),
         baseline: base.baseline,
         constraints: base.constraints.clone(),

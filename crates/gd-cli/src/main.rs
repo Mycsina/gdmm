@@ -2439,8 +2439,8 @@ fn main() -> Result<()> {
                 &balanced_weight,
                 &split_axes(axes.as_deref()),
                 &change_cost,
-                chains,
                 workers,
+                chains,
                 front_cap,
                 front_evicted_cap,
                 front_checkpoint_secs,
@@ -3719,6 +3719,7 @@ fn optimize(
     let cfg = SearchConfig {
         classes: build.classes,
         main_skill,
+        budget_evals: None,
         objective: Objective::Dps,
         baseline: gd_search::search::Baseline::default(),
         constraints,
@@ -3941,6 +3942,7 @@ fn improve(
             execution_profile,
             frontier_axis,
             change_cost,
+            budget_evals: None,
         },
     )?;
     print_improve_run(&run, top)?;
@@ -4017,6 +4019,7 @@ struct ImproveOptions<'a> {
     execution_profile: Option<&'a str>,
     frontier_axis: &'a [String],
     change_cost: &'a [String],
+    budget_evals: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4239,6 +4242,7 @@ fn run_improve(
             execution_profile: None,
             frontier_axis: &[],
             change_cost: &[],
+            budget_evals: None,
         },
     )
 }
@@ -4261,6 +4265,7 @@ fn run_improve_with_profile(
         execution_profile,
         frontier_axis,
         change_cost,
+        budget_evals,
     } = options;
     if seconds == 0 {
         bail!("improve budget must be at least one second");
@@ -4371,6 +4376,7 @@ fn run_improve_with_profile(
     let cfg = SearchConfig {
         classes: build.classes,
         main_skill: Some(main_skill.clone()),
+        budget_evals: None,
         objective: Objective::Dps,
         baseline: gd_search::search::Baseline::default(),
         constraints: gd_evaluator::quality::BuildConstraints::default(),
@@ -4867,8 +4873,8 @@ fn search(
     balanced_weight: &[String],
     frontier_axis: &[String],
     change_cost: &[String],
-    chains: usize,
     workers: Option<usize>,
+    chains: usize,
     archive_max_entries: usize,
     archive_evicted_cap: usize,
     archive_interval: u64,
@@ -5255,6 +5261,7 @@ fn search(
     let cfg = SearchConfig {
         classes: [c1, c2],
         main_skill: main_skill.clone(),
+        budget_evals: None,
         objective: objective_enum.clone(),
         baseline,
         constraints,
@@ -8700,6 +8707,7 @@ fn explain(
     let mut cfg = SearchConfig {
         classes: build.classes,
         main_skill: main_skill.clone(),
+        budget_evals: None,
         objective: Objective::Dps,
         enemy_resist: target.resists,
         enemy_da: target.da,
@@ -12010,6 +12018,7 @@ mod tests {
                 execution_profile: profile,
                 frontier_axis: &[],
                 change_cost: &[],
+                budget_evals: None,
             },
         )
         .unwrap();
@@ -12054,6 +12063,7 @@ mod tests {
                 execution_profile: Some("practical"),
                 frontier_axis: &axes,
                 change_cost: &overrides,
+                budget_evals: None,
             },
         )
         .unwrap();
@@ -12125,6 +12135,7 @@ mod tests {
                 execution_profile: Some("practical"),
                 frontier_axis: &[],
                 change_cost: &[],
+                budget_evals: None,
             },
         )
         .unwrap();
@@ -12752,6 +12763,7 @@ mod tests {
                 execution_profile: Some("relaxed"),
                 frontier_axis: &[],
                 change_cost: &[],
+                budget_evals: None,
             },
         )
         .unwrap();
@@ -12794,6 +12806,7 @@ mod tests {
                 execution_profile: Some("practical"),
                 frontier_axis: &[],
                 change_cost: &[],
+                budget_evals: None,
             },
         )
         .unwrap();
