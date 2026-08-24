@@ -3,6 +3,27 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-24 — M23 Wave 7 F3: `gdmm discover`
+
+New player-facing command composing existing pieces: skeleton generation
+(F1) + filters + the staged funnel (F2). `funnel::run` split into the
+file-loading entry (`dev funnel`, behavior unchanged) and a shared
+`funnel_over(config, model, skeletons)` code path that `discover` calls
+with its filtered in-memory list — no second funnel implementation.
+Filters are only what parsed data supports today: `--style
+attacker|caster|channel|pet`, `--no-pets`, `--class-pair <id,id>`.
+Damage-type and button-limit flags are deliberately absent until
+discovery results carry those metrics. The command prints how many of
+the generated skeletons matched, writes the filtered candidate list to
+`discovered-skeletons.json`, and records the filters in the funnel.md
+preamble.
+
+No evaluator output, feasible-set, or ranking change beyond F4's gate;
+discovery is a restricted configuration of the same search machinery.
+Live smoke on the installed game build: `--style channel --no-pets`
+matched 18 of 513 generated skeletons, all channel-style, tiny budgets,
+full three-stage flow into funnel.md.
+
 ## 2026-08-24 — M23 Wave 7 F4: confidence gate in funnel ranking
 
 Discovery-funnel ranking (stage-1 survivor promotion, stage-3 finalist
