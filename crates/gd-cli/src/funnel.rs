@@ -34,6 +34,9 @@ pub(crate) struct FunnelConfig {
     /// DPS like any other; either way the label stays visible in the
     /// summary.
     pub allow_approximate: bool,
+    /// Optional markdown lines written right after the funnel.md title
+    /// (`discover` records its filters and match count there).
+    pub preamble: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -323,8 +326,9 @@ fn write_summary(
     stage3: &[(usize, FunnelCell)],
     stage4: &[(usize, FunnelCell)],
 ) -> Result<()> {
-    let mut text = String::from(
-        "# Wave 7 discovery funnel\n\n## Stage 4 finals\n\n\
+    let preamble = config.preamble.as_deref().unwrap_or("");
+    let mut text = format!(
+        "# Wave 7 discovery funnel\n\n{preamble}## Stage 4 finals\n\n\
          | pair | main skill | dps | survival | confidence |\n|---|---|---|---|---|\n",
     );
     for (_, cell) in stage4 {
