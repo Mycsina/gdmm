@@ -337,24 +337,49 @@ mod tests {
         assert_eq!(style([3, 7], "cadence.dbr"), Playstyle::Attacker);
         assert_eq!(style([3, 7], "devastation.dbr"), Playstyle::Caster);
 
-        // Deduplication: the shared pet record yields one skeleton per pair.
-        let raven_count = skeletons
+        // Deduplication: the shared pet record yields ONE skeleton for the
+        // pair listing it twice, and one per pair that sees it once through
+        // either tree.
+        let ravens: Vec<&BuildSkeleton> = skeletons
             .iter()
             .filter(|s| s.main_skill.ends_with("raven1.dbr"))
-            .count();
-        assert_eq!(raven_count, 1, "one skeleton per (pair, main_skill)");
+            .collect();
+        assert_eq!(
+            ravens.len(),
+            3,
+            "one skeleton per (pair, main_skill); the cross-tree dupe collapses"
+        );
+        assert_eq!(
+            ravens.iter().filter(|s| s.mastery_pair == [3, 7]).count(),
+            1,
+            "the pet shared by both trees deduplicates within the pair"
+        );
 
-        // Excluded families produce nothing; the toggle-only pair has no
-        // engine at all.
+        // Excluded families produce nothing.
         assert!(!skeletons.iter().any(|s| s.main_skill.ends_with("passive")));
         assert!(!skeletons.iter().any(|s| s.main_skill.ends_with("aura")));
         assert!(!skeletons.iter().any(|s| s.main_skill.ends_with("mod1")));
         assert!(!skeletons.iter().any(|s| s.main_skill.ends_with("leap")));
-        assert!(
-            !skeletons
+
+        // A toggle-only tree contributes no engine of its own: its pairs
+        // carry exactly the other tree's engines.
+        for pair in [[3_u8, 9], [7, 9]] {
+            let in_pair: Vec<&BuildSkeleton> = skeletons
                 .iter()
-                .any(|s| s.mastery_pair == [3, 9] || s.mastery_pair == [7, 9])
-        );
+                .filter(|s| s.mastery_pair == pair)
+                .collect();
+            assert_eq!(
+                in_pair.len(),
+                3,
+                "{pair:?} carries the other tree's engines"
+            );
+            assert!(
+                in_pair.iter().all(|s| !s.main_skill.ends_with("ward")),
+                "the toggle-only tree lists no engine"
+            );
+        }
+        // Total: 5 engines on (3, 7), 3 on each toggle-only pair.
+        assert_eq!(skeletons.len(), 11);
 
         // Output is deterministic: sorted by pair then path.
         let mut sorted = skeletons.clone();
