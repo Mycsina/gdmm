@@ -204,6 +204,10 @@ pub struct SearchConfig {
     pub classes: [u8; 2],
     /// Path of the main skill (damage source).
     pub main_skill: Option<String>,
+    /// Hard stop once the engine's own evaluation counter reaches this
+    /// value. `None` keeps pure wall-clock termination. The funnel stages
+    /// set it so a stage means a fixed amount of search work.
+    pub budget_evals: Option<u64>,
     pub objective: Objective,
     /// Baseline used by the `Balanced` objective (ignored otherwise).
     pub baseline: Baseline,
@@ -377,6 +381,7 @@ impl Default for SearchConfig {
         Self {
             classes: [1, 2],
             main_skill: None,
+            budget_evals: None,
             objective: Objective::Dps,
             baseline: Baseline::default(),
             constraints: BuildConstraints::default(),
@@ -463,6 +468,9 @@ pub struct SearchEngine<'a> {
     /// offset in `SearchOutcome::found_at`. Improve enables this to report
     /// time-to-first-improvement and time-to-current-best.
     timing_start: Option<Instant>,
+    /// Engine-wide evaluation counter. `budget_evals` stops every run mode
+    /// once this reaches the configured value.
+    evals_used: std::sync::atomic::AtomicU64,
     /// One merged policy for this run. Legacy lock flags are absorbed once
     /// at construction; hot paths borrow this value and never clone it.
     compiled_policy: Option<gd_model::build_policy::CompiledBuildPolicy>,
@@ -964,6 +972,7 @@ impl<'a> SearchEngine<'a> {
             cfg,
             telemetry: std::sync::Arc::new(std::sync::Mutex::new(SearchTelemetry::default())),
             timing_start: None,
+            evals_used: std::sync::atomic::AtomicU64::new(0),
             compiled_policy,
             rng: StdRng::seed_from_u64(0),
             approx_weights,
@@ -1680,6 +1689,8 @@ impl<'a> SearchEngine<'a> {
     /// M16 stream is deterministic per build, so the M12 cache hash
     /// covers both arms.
     fn eval(&self, build: &Build) -> EvalOutcome {
+        self.evals_used
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let normalized = self
             .cfg
             .preserve_initial_build
@@ -2579,6 +2590,19 @@ impl<'a> SearchEngine<'a> {
         self.timing_start = Some(Instant::now());
     }
 
+    /// Evaluations performed by this engine since construction.
+    pub fn evals_used(&self) -> u64 {
+        self.evals_used.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// True when `budget_evals` is set and reached. Wall-clock deadlines
+    /// stay independent; both limits apply.
+    fn out_of_budget(&self) -> bool {
+        self.cfg
+            .budget_evals
+            .is_some_and(|b| self.evals_used() >= b)
+    }
+
     pub fn run(&mut self, items: &ItemDb) -> SearchOutcome {
         match self.cfg.search_mode {
             SearchMode::Coordinate => self.run_coordinate(items),
@@ -2608,7 +2632,7 @@ impl<'a> SearchEngine<'a> {
             .expect("subsystem mode requires selected phases")
             .to_vec();
         for subsystem in selected {
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             match subsystem {
@@ -2758,7 +2782,7 @@ impl<'a> SearchEngine<'a> {
             .unwrap_or(deadline);
         let mut rounds = 0u32;
         loop {
-            if Instant::now() >= descent_deadline {
+            if Instant::now() >= descent_deadline || self.out_of_budget() {
                 break;
             }
             let picks: Vec<(Slot, Option<String>, Option<String>)> = {
@@ -2920,7 +2944,7 @@ impl<'a> SearchEngine<'a> {
         // change reverted (one eval per change, skipped past the deadline).
         let mut marginal = build.clone();
         for change in &mut changes {
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             match change.kind {
@@ -3090,7 +3114,7 @@ impl<'a> SearchEngine<'a> {
         let mut restart = 0u32;
         let debug = gd_evaluator::build::dbg_enabled();
         let policy_baseline = self.policy_baseline_seed();
-        while Instant::now() < deadline {
+        while Instant::now() < deadline && !self.out_of_budget() {
             let mut build = if restart == 0 {
                 policy_baseline
                     .clone()
@@ -3379,6 +3403,8 @@ impl<'a> SearchEngine<'a> {
 
         let mut restart = 0u32;
         'restarts: while Instant::now() < deadline
+            && !self.out_of_budget()
+            && !self.out_of_budget()
             && !diverse_stop
                 .as_ref()
                 .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
@@ -3536,6 +3562,7 @@ impl<'a> SearchEngine<'a> {
             }
             let search_start = Instant::now();
             while Instant::now() < deadline
+                && !self.out_of_budget()
                 && ctl.stats().iterations < Self::MAX_ALNS_ITERATIONS_PER_RESTART
                 && !diverse_stop
                     .as_ref()
@@ -3969,7 +3996,7 @@ impl<'a> SearchEngine<'a> {
         evals: &mut u64,
         deadline: Instant,
     ) {
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline || self.out_of_budget() {
             return;
         }
         let sink = self
@@ -4425,7 +4452,7 @@ impl<'a> SearchEngine<'a> {
         evals: &mut u64,
         deadline: Instant,
     ) {
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline || self.out_of_budget() {
             return;
         }
         let out = self.eval(build);
@@ -4477,7 +4504,7 @@ impl<'a> SearchEngine<'a> {
         let n = 4.min(scored.len());
         let eval_count = std::sync::atomic::AtomicU64::new(0);
         for (_, s) in &scored[..n] {
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             let original = self.effective_policy().map(|_| build.clone());
@@ -4553,7 +4580,10 @@ impl<'a> SearchEngine<'a> {
         let budget = self.skill_budget();
         let mut used = 0u64;
         loop {
-            if Instant::now() >= deadline || used >= Self::GREEDY_EVAL_BUDGET {
+            if Instant::now() >= deadline
+                || self.out_of_budget()
+                || used >= Self::GREEDY_EVAL_BUDGET
+            {
                 break;
             }
             let spent: u32 = u32::from(build.mastery[0])
@@ -4629,7 +4659,7 @@ impl<'a> SearchEngine<'a> {
     /// re-allocate with the exact allocator, whose constraint-first ranking
     /// enforces the energy verdicts (sustained/burst/recovery/reserve).
     fn repair_energy(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline || self.out_of_budget() {
             return;
         }
         let original = self.effective_policy().map(|_| build.clone());
@@ -4668,7 +4698,7 @@ impl<'a> SearchEngine<'a> {
     /// skill) and planting the required movement skill, then re-allocate
     /// with the exact allocator.
     fn repair_button_burden(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline || self.out_of_budget() {
             return;
         }
         let original = self.effective_policy().map(|_| build.clone());
@@ -4746,7 +4776,7 @@ impl<'a> SearchEngine<'a> {
         evals: &mut u64,
         deadline: Instant,
     ) -> crate::oracle::OracleProposalResult {
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline || self.out_of_budget() {
             return crate::oracle::OracleProposalResult::not_triggered();
         }
         let original = self.effective_policy().map(|_| build.clone());
@@ -4795,7 +4825,7 @@ impl<'a> SearchEngine<'a> {
     /// entirely). The chain's own evaluation and acceptance decide whether
     /// the candidate sticks.
     fn repair_farmability(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline || self.out_of_budget() {
             return;
         }
         let original = self.effective_policy().map(|_| build.clone());
@@ -4828,7 +4858,7 @@ impl<'a> SearchEngine<'a> {
         let n = 2.min(scored.len());
         let eval_count = std::sync::atomic::AtomicU64::new(0);
         for (_, s) in &scored[..n] {
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             let (prefix, suffix) = self.pick_affix_farm_best(*s, build, &eval_count, deadline);
@@ -4934,7 +4964,7 @@ impl<'a> SearchEngine<'a> {
         };
         let mut best: Option<(f32, RankKey, Option<u32>, Option<u32>)> = None;
         for (prefix, suffix) in affix_pairs(&prefix_pool, &suffix_pool) {
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             if let Some(id) = prefix {
@@ -5022,19 +5052,19 @@ impl<'a> SearchEngine<'a> {
         let mut gear_done = false;
         for pass in 0..3 {
             self.pass_index = pass as u8;
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             self.skills_exact(build, evals, deadline);
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             self.devotions_beam(build, evals, deadline);
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             self.attributes_exact(build, evals, deadline);
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             self.gear_beam(build, pools, evals, deadline);
@@ -5045,17 +5075,17 @@ impl<'a> SearchEngine<'a> {
                     start.elapsed().as_secs_f64()
                 );
             }
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             self.set_repair(build, pools, items, evals, deadline);
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             // Affixes depend on the final items, so they are picked after
             // the beam and set_repair, never during the item scan.
             self.pick_affixes(build, evals, deadline);
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             self.spend_remaining(build);
@@ -5307,7 +5337,7 @@ impl<'a> SearchEngine<'a> {
         )];
 
         for (slot_idx, slot) in SLOTS.iter().enumerate() {
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             let raw_pool = &pools.items[slot_idx];
@@ -5421,7 +5451,8 @@ impl<'a> SearchEngine<'a> {
                         // Periodically check the wall clock so the scan stops at
                         // a fine granularity; per-item checks would otherwise be
                         // pure overhead relative to the (cheap) atomic read.
-                        if item_idx & 255 == 0 && Instant::now() >= deadline {
+                        if item_idx & 255 == 0 && Instant::now() >= deadline || self.out_of_budget()
+                        {
                             stop.store(true, std::sync::atomic::Ordering::Relaxed);
                             break;
                         }
@@ -5671,7 +5702,7 @@ impl<'a> SearchEngine<'a> {
             .par_iter()
             .enumerate()
             .filter_map(|(slot_idx, slot)| {
-                if Instant::now() >= deadline {
+                if Instant::now() >= deadline || self.out_of_budget() {
                     return None;
                 }
                 let best = self.pick_addon_best(
@@ -5843,13 +5874,13 @@ impl<'a> SearchEngine<'a> {
         let locals: Vec<Option<(RankKey, usize, usize)>> = tasks
             .par_iter()
             .map(|(ai, range)| {
-                if Instant::now() >= deadline {
+                if Instant::now() >= deadline || self.out_of_budget() {
                     return None;
                 }
                 let mut cand = base.clone();
                 let mut local: Option<(RankKey, usize, usize)> = None;
                 for ci in range.clone() {
-                    if Instant::now() >= deadline {
+                    if Instant::now() >= deadline || self.out_of_budget() {
                         break;
                     }
                     if !augment_frozen {
@@ -5921,7 +5952,7 @@ impl<'a> SearchEngine<'a> {
             .par_iter()
             .enumerate()
             .filter_map(|(_, slot)| {
-                if Instant::now() >= deadline {
+                if Instant::now() >= deadline || self.out_of_budget() {
                     return None;
                 }
                 if self.slot_gear_fixed(build, *slot) {
@@ -5941,7 +5972,7 @@ impl<'a> SearchEngine<'a> {
                 None => build.gear.suffix.remove(&slot),
             };
         }
-        if Instant::now() < deadline {
+        if Instant::now() < deadline && !self.out_of_budget() {
             match self.pick_relic_bonus(build, &eval_count, deadline) {
                 Some(path) => build.gear.relic_bonus = Some(path),
                 None => build.gear.relic_bonus = None,
@@ -6033,7 +6064,7 @@ impl<'a> SearchEngine<'a> {
         let mut best_rank: Option<RankKey> = None;
         let mut best: (Option<u32>, Option<u32>) = (None, None);
         for (prefix, suffix) in affix_pairs(&prefix_pool, &suffix_pool) {
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             if let Some(id) = prefix {
@@ -6115,7 +6146,7 @@ impl<'a> SearchEngine<'a> {
         let mut best: Option<String> = None;
         let mut best_rank = self.rank(&self.eval(&cand));
         for leaf in candidates {
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             cand.gear.relic_bonus = Some(leaf.clone());
@@ -6139,7 +6170,7 @@ impl<'a> SearchEngine<'a> {
     /// Replaces the retired skill simulated annealer.
     fn skills_exact(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
         self.telemetry.lock().unwrap().skills_phase_calls += 1;
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline || self.out_of_budget() {
             return;
         }
         let original = build.clone();
@@ -6202,7 +6233,7 @@ impl<'a> SearchEngine<'a> {
     /// attribute annealer.
     fn attributes_exact(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
         self.telemetry.lock().unwrap().attributes_phase_calls += 1;
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline || self.out_of_budget() {
             return;
         }
         let original = build.clone();
@@ -6269,16 +6300,16 @@ impl<'a> SearchEngine<'a> {
         // Each round adds at least one star, so the point budget bounds the
         // number of rounds; we stop as soon as no constellation fits.
         'round: for _round in 0..max_pts {
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             let mut next: Vec<(Build, [f32; 5], u32)> = Vec::new();
             for (b, aff, pts) in &beam {
-                if Instant::now() >= deadline {
+                if Instant::now() >= deadline || self.out_of_budget() {
                     break 'round;
                 }
                 for path in &self.devotion_paths {
-                    if Instant::now() >= deadline {
+                    if Instant::now() >= deadline || self.out_of_budget() {
                         break 'round;
                     }
                     let stars = self.devotion_cost[path];
@@ -6333,12 +6364,12 @@ impl<'a> SearchEngine<'a> {
                     next.push((cand, aff2, pts + stars));
                 }
             }
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
-            let mut scored: Vec<((u8, f32, f32, f32), (Build, [f32; 5], u32))> = Vec::new();
+            let mut scored: Vec<(RankKey, (Build, [f32; 5], u32))> = Vec::new();
             for entry in next {
-                if Instant::now() >= deadline {
+                if Instant::now() >= deadline || self.out_of_budget() {
                     break;
                 }
                 let rank = self.rank(&self.eval(&entry.0));
@@ -6390,7 +6421,7 @@ impl<'a> SearchEngine<'a> {
         const MAX_ROUNDS: u32 = 8;
         const STALL_LIMIT: u32 = 2;
         const PHASE2_BEAM: usize = 16;
-        if Instant::now() >= deadline {
+        if Instant::now() >= deadline || self.out_of_budget() {
             return;
         }
         let budget = self.devotion_rules.budget;
@@ -6423,12 +6454,12 @@ impl<'a> SearchEngine<'a> {
         let mut beam = vec![seed_state];
         let mut stall = 0u32;
         for _round in 0..MAX_ROUNDS {
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             let mut cands: Vec<DevotionState> = Vec::new();
             for state in &beam {
-                if Instant::now() >= deadline {
+                if Instant::now() >= deadline || self.out_of_budget() {
                     break;
                 }
                 // Adds: any constellation that fits and keeps the layout
@@ -6524,13 +6555,13 @@ impl<'a> SearchEngine<'a> {
                     }
                 }
             }
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             let kept = self.dominate_prune(cands);
             let mut ranked: Vec<(RankKey, DevotionState)> = Vec::with_capacity(kept.len());
             for state in kept {
-                if Instant::now() >= deadline {
+                if Instant::now() >= deadline || self.out_of_budget() {
                     break;
                 }
                 *evals += 1;
@@ -6675,7 +6706,7 @@ impl<'a> SearchEngine<'a> {
         // For each set with members, find which slots they occupy and try
         // equipping missing members.
         for (set, members) in set_counts {
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             let set_rec = self.ev.sets.get(set);
@@ -7567,6 +7598,72 @@ mod tests {
             hash: None,
             lock_violations: Vec::new(),
         }
+    }
+
+    #[test]
+    fn budget_evals_stops_the_search_early() {
+        let mut vocab = StatVocab::new();
+        let flat_min = vocab.intern("offensivePhysicalMin");
+        let flat_max = vocab.intern("offensivePhysicalMax");
+        let mk = |path: &str| Skill {
+            path: path.to_string(),
+            type_name: "Skill_Targeted".to_string(),
+            name: path.to_string(),
+            max_level: 10,
+            ultimate: 12,
+            level_stats: vec![vec![(flat_min, 50.0), (flat_max, 50.0)]],
+            ..empty_skill()
+        };
+        let trees = [
+            ClassTree {
+                id: 1,
+                name: "A".to_string(),
+                mastery: empty_skill(),
+                skills: vec![mk("records/skills/a/s1.dbr"), mk("records/skills/a/s2.dbr")],
+            },
+            ClassTree {
+                id: 2,
+                name: "B".to_string(),
+                mastery: empty_skill(),
+                skills: vec![mk("records/skills/b/s1.dbr")],
+            },
+        ];
+        let sets = HashMap::new();
+        let items = empty_db();
+        let cfg = SearchConfig {
+            classes: [1, 2],
+            main_skill: Some("records/skills/a/s1.dbr".to_string()),
+            budget_evals: Some(30),
+            timeout: std::time::Duration::from_secs(180),
+            seed: 5,
+            search_mode: SearchMode::Alns,
+            ..SearchConfig::default()
+        };
+        let mut engine =
+            SearchEngine::try_new(evaluator(&trees, &vocab, &sets, &items), cfg).unwrap();
+        let started = Instant::now();
+        let outcome = engine.run(&items);
+        let elapsed = started.elapsed();
+        // Granularity floor: the ALNS initialisation block is atomic
+        // between checks, so a fresh run may exceed a tiny budget by one
+        // init sweep. Funnel stages start at 50k evaluations, where this
+        // slack is proportionally small.
+        assert!(
+            engine.evals_used() <= 30 + 25_000,
+            "overshoot must stay within one init block, got {}",
+            engine.evals_used()
+        );
+        assert!(
+            elapsed < std::time::Duration::from_secs(60),
+            "a tiny evaluation budget must not consume the wall-clock timeout"
+        );
+        // ALNS termination granularity is per iteration; coordinate mode
+        // is coarser (one full restart between checks).
+        assert!(
+            outcome.evals <= 30 + 25_000,
+            "outcome evals must stay within one init block of the budget, got {}",
+            outcome.evals
+        );
     }
 
     #[test]

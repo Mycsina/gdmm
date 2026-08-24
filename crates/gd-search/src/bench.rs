@@ -151,6 +151,7 @@ impl Instance {
         SearchConfig {
             classes: self.classes,
             main_skill: Some(self.main_skill.clone()),
+            budget_evals: None,
             objective: Objective::Dps,
             baseline: Baseline::default(),
             constraints: self.constraints.clone(),

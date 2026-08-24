@@ -11,6 +11,93 @@ use gd_search::ablation::{DevotionAblation, MasteryAblation, SkillAblation, Slot
 
 mod archetypes;
 pub(crate) mod campaign;
+pub(crate) mod funnel;
+
+/// Evaluator over an already-loaded model, for harnesses that drive the
+/// search engine directly.
+pub(crate) fn evaluator_for(model: &LoadedModel) -> Result<gd_evaluator::build::Evaluator<'_>> {
+    let data_fingerprint = gd_evaluator::hashes::hash_str(0, &model.store.provenance.fingerprint());
+    let mut ev = gd_evaluator::build::Evaluator {
+        trees: &model.trees,
+        items: &model.items,
+        vocab: &model.vocab,
+        constellations: &model.devotions.constellations,
+        star_stats: &model.devotions.star_stats,
+        affinity: &model.devotions.affinity,
+        devotion_names: &model.devotions.names,
+        procs: &model.devotions.procs,
+        sets: &model.items.sets,
+        skill_index: Default::default(),
+        item_sets: Default::default(),
+        refs: Default::default(),
+        sheet_refs: gd_model::charsheet::sheet_refs(&model.vocab),
+        roll_mode: gd_model::rolls::RollMode::Nominal,
+        imported_slot_rolls: Default::default(),
+        data_fingerprint,
+        hash_values: std::collections::HashMap::new(),
+        cache: Default::default(),
+    };
+    ev.build_index();
+    Ok(ev)
+}
+
+/// Search configuration for one discovery skeleton: fixed mastery pair
+/// via policy, locked main skill, practical rotation, evaluation budget.
+pub(crate) fn search_config_for_skeleton(
+    _model: &LoadedModel,
+    classes: [u8; 2],
+    main_skill: &str,
+    policy: gd_model::build_policy::CompiledBuildPolicy,
+    budget_evals: u64,
+    seed: u64,
+    seconds: Option<std::time::Duration>,
+    rotation: gd_rotation::RotationConfig,
+) -> gd_search::search::SearchConfig {
+    gd_search::search::SearchConfig {
+        classes,
+        main_skill: Some(main_skill.to_string()),
+        budget_evals: Some(budget_evals),
+        objective: gd_search::search::Objective::Dps,
+        baseline: Default::default(),
+        constraints: Default::default(),
+        level: 100,
+        enemy_resist: [0.0; gd_model::damage::N_TYPES],
+        enemy_da: 3000.0,
+        enemy_armor: 4000.0,
+        enemy_absorption: 100.0,
+        enemy_freeze_eligible: false,
+        enemy_pack_size: 1.0,
+        enemy_pack_radius: 6.0,
+        beam_width: 64,
+        timeout: seconds.unwrap_or(std::time::Duration::from_secs(3600)),
+        top_n: 1,
+        seed,
+        roll_mode: gd_model::rolls::RollMode::Nominal,
+        skill_budget: None,
+        attribute_budget: None,
+        devotion_budget: None,
+        rotation: Some(rotation),
+        execution_profiles: Vec::new(),
+        execution_aggregation: None,
+        execution_primary_target: None,
+        execution_primary: None,
+        execution_floor: None,
+        archive: Some(Default::default()),
+        frontier_schema: None,
+        search_mode: gd_search::alns::SearchMode::Alns,
+        policy: Some(policy),
+        initial_build: None,
+        preserve_initial_build: false,
+        init_budget_seconds: None,
+        locked_items: Vec::new(),
+        item_pool: None,
+        improve_subsystems: None,
+        diverse: None,
+        frontier_baseline: None,
+        frontier_cost_weights: None,
+    }
+}
+
 #[cfg(test)]
 mod fuzz;
 mod mutate;
@@ -694,6 +781,38 @@ enum DevCommand {
         /// Also run the Grenado Ulzuin rank 0/1/14/15 comparison.
         #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
         ulzuin: bool,
+    },
+    /// Wave 7 staged discovery funnel: sweep generated build skeletons
+    /// under evaluation-count budgets, prune, and rerun survivors at
+    /// deeper budgets into a global front.
+    Funnel {
+        /// Skeleton file (gdmm-skeletons-v1), from `gdmm dev skeletons --out`.
+        #[arg(long)]
+        skeletons: PathBuf,
+        /// Stage 1 budget per skeleton, in evaluations.
+        #[arg(long, default_value = "50000")]
+        sweep_evals: u64,
+        /// Stage 3 budget per survivor, in evaluations.
+        #[arg(long, default_value = "250000")]
+        survivor_evals: u64,
+        /// Stage 4 budget per finalist, in evaluations.
+        #[arg(long, default_value = "1000000")]
+        final_evals: u64,
+        /// Survivors promoted out of stage 1.
+        #[arg(long, default_value = "12")]
+        top_survivors: usize,
+        /// Finalists promoted out of stage 3.
+        #[arg(long, default_value = "6")]
+        top_finalists: usize,
+        /// Optional wall-clock cap per cell, on top of the eval budget.
+        #[arg(long)]
+        seconds: Option<u64>,
+        /// Output directory (cells, specs, fronts, funnel.md).
+        #[arg(long, default_value = "evidence/m23/wave7")]
+        out: PathBuf,
+        /// Comma-separated skeleton filter by index (default: all).
+        #[arg(long, value_delimiter = ',')]
+        limit: Vec<usize>,
     },
     /// Collect the roll corpus: every jittered stat on every equipped
     /// item of the given saves, each pinned by the data fingerprint and
@@ -2439,8 +2558,8 @@ fn main() -> Result<()> {
                 &balanced_weight,
                 &split_axes(axes.as_deref()),
                 &change_cost,
-                chains,
                 workers,
+                chains,
                 front_cap,
                 front_evicted_cap,
                 front_checkpoint_secs,
@@ -2524,6 +2643,31 @@ fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
             }
         }
         DevCommand::Skeletons { out } => skeletons(game_dir, out.as_deref())?,
+        DevCommand::Funnel {
+            skeletons,
+            sweep_evals,
+            survivor_evals,
+            final_evals,
+            top_survivors,
+            top_finalists,
+            seconds,
+            out,
+            limit,
+        } => {
+            let config = funnel::FunnelConfig {
+                game_dir: game_dir.to_path_buf(),
+                out_dir: out,
+                skeletons_path: skeletons,
+                sweep_evals,
+                survivor_evals,
+                final_evals,
+                top_survivors,
+                top_finalists,
+                seconds,
+                limit: (!limit.is_empty()).then_some(limit),
+            };
+            funnel::run(&config)?;
+        }
         DevCommand::Census => census(game_dir)?,
         DevCommand::Index => {
             let t = std::time::Instant::now();
@@ -3719,6 +3863,7 @@ fn optimize(
     let cfg = SearchConfig {
         classes: build.classes,
         main_skill,
+        budget_evals: None,
         objective: Objective::Dps,
         baseline: gd_search::search::Baseline::default(),
         constraints,
@@ -3941,6 +4086,7 @@ fn improve(
             execution_profile,
             frontier_axis,
             change_cost,
+            budget_evals: None,
         },
     )?;
     print_improve_run(&run, top)?;
@@ -4017,6 +4163,7 @@ struct ImproveOptions<'a> {
     execution_profile: Option<&'a str>,
     frontier_axis: &'a [String],
     change_cost: &'a [String],
+    budget_evals: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4239,6 +4386,7 @@ fn run_improve(
             execution_profile: None,
             frontier_axis: &[],
             change_cost: &[],
+            budget_evals: None,
         },
     )
 }
@@ -4261,6 +4409,7 @@ fn run_improve_with_profile(
         execution_profile,
         frontier_axis,
         change_cost,
+        budget_evals,
     } = options;
     if seconds == 0 {
         bail!("improve budget must be at least one second");
@@ -4371,6 +4520,7 @@ fn run_improve_with_profile(
     let cfg = SearchConfig {
         classes: build.classes,
         main_skill: Some(main_skill.clone()),
+        budget_evals,
         objective: Objective::Dps,
         baseline: gd_search::search::Baseline::default(),
         constraints: gd_evaluator::quality::BuildConstraints::default(),
@@ -4867,8 +5017,8 @@ fn search(
     balanced_weight: &[String],
     frontier_axis: &[String],
     change_cost: &[String],
-    chains: usize,
     workers: Option<usize>,
+    chains: usize,
     archive_max_entries: usize,
     archive_evicted_cap: usize,
     archive_interval: u64,
@@ -5255,6 +5405,7 @@ fn search(
     let cfg = SearchConfig {
         classes: [c1, c2],
         main_skill: main_skill.clone(),
+        budget_evals: None,
         objective: objective_enum.clone(),
         baseline,
         constraints,
@@ -8700,6 +8851,7 @@ fn explain(
     let mut cfg = SearchConfig {
         classes: build.classes,
         main_skill: main_skill.clone(),
+        budget_evals: None,
         objective: Objective::Dps,
         enemy_resist: target.resists,
         enemy_da: target.da,
@@ -12010,6 +12162,7 @@ mod tests {
                 execution_profile: profile,
                 frontier_axis: &[],
                 change_cost: &[],
+                budget_evals: None,
             },
         )
         .unwrap();
@@ -12054,6 +12207,7 @@ mod tests {
                 execution_profile: Some("practical"),
                 frontier_axis: &axes,
                 change_cost: &overrides,
+                budget_evals: None,
             },
         )
         .unwrap();
@@ -12125,6 +12279,7 @@ mod tests {
                 execution_profile: Some("practical"),
                 frontier_axis: &[],
                 change_cost: &[],
+                budget_evals: None,
             },
         )
         .unwrap();
@@ -12752,6 +12907,7 @@ mod tests {
                 execution_profile: Some("relaxed"),
                 frontier_axis: &[],
                 change_cost: &[],
+                budget_evals: None,
             },
         )
         .unwrap();
@@ -12794,6 +12950,7 @@ mod tests {
                 execution_profile: Some("practical"),
                 frontier_axis: &[],
                 change_cost: &[],
+                budget_evals: None,
             },
         )
         .unwrap();

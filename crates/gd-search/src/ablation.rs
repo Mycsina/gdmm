@@ -1908,6 +1908,7 @@ mod tests {
         let cfg_s = crate::search::SearchConfig {
             classes: [2, 5],
             main_skill: Some("skills/main.dbr".to_string()),
+            budget_evals: None,
             ..Default::default()
         };
         let engine = crate::search::SearchEngine::new(ev, cfg_s);

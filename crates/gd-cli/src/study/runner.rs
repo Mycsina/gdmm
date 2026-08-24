@@ -600,6 +600,7 @@ fn build_search_config(
     Ok(SearchConfig {
         classes,
         main_skill,
+        budget_evals: None,
         objective: Objective::Dps,
         baseline: gd_search::search::Baseline::default(),
         constraints,

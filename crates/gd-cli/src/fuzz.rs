@@ -1043,6 +1043,7 @@ pub fn check_explain_ablations(
     let mut search_cfg = SearchConfig {
         classes: build.classes,
         main_skill: main.clone(),
+        budget_evals: None,
         objective: gd_search::search::Objective::Dps,
         enemy_resist: target.resists,
         enemy_da: target.da,
@@ -1108,6 +1109,7 @@ pub fn check_search_output_validates(
     let cfg = SearchConfig {
         classes,
         main_skill: main_skill.map(str::to_string),
+        budget_evals: None,
         objective: gd_search::search::Objective::Dps,
         timeout: std::time::Duration::from_secs(seconds),
         seed,
