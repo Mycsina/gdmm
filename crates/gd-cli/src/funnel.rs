@@ -222,13 +222,20 @@ fn demoted(demote_unsupported: bool, confidence: &str) -> bool {
     demote_unsupported && confidence == "unsupported"
 }
 
-/// Rank cells by the F4 rank key: undemoted cells first, then by
-/// descending DPS. Stable, so equal keys keep their input order.
+/// Rank cells by the F4 rank key: non-empty results first, undemoted
+/// before demoted within that group, then descending DPS. Stable, so
+/// equal keys keep their input order.
 fn rank_cells(cells: &[(usize, FunnelCell)], demote_unsupported: bool) -> Vec<(usize, FunnelCell)> {
     let mut sorted = cells.to_vec();
     sorted.sort_by(|(_, a), (_, b)| {
-        demoted(demote_unsupported, &a.confidence)
-            .cmp(&demoted(demote_unsupported, &b.confidence))
+        let empty_a = a.dps <= 0.0 && a.confidence.is_empty();
+        let empty_b = b.dps <= 0.0 && b.confidence.is_empty();
+        empty_a
+            .cmp(&empty_b)
+            .then(
+                demoted(demote_unsupported, &a.confidence)
+                    .cmp(&demoted(demote_unsupported, &b.confidence)),
+            )
             .then(
                 b.dps
                     .partial_cmp(&a.dps)
@@ -443,5 +450,21 @@ mod tests {
         let cells = vec![(0, cell("", 0.0)), (1, cell("modeled", 10.0))];
         let ranked = rank_cells(&cells, true);
         assert_eq!(labels(&ranked), ["modeled", ""]);
+    }
+    #[test]
+    fn empty_cells_rank_last_even_above_demotion() {
+        let cells = vec![
+            (0, cell("unsupported", 199_148.0)),
+            (1, cell("", 0.0)),
+            (2, cell("approximate", 41_799.0)),
+        ];
+        let ranked = rank_cells(&cells, true);
+        let names: Vec<String> = ranked.into_iter().map(|(_, c)| c.main_skill).collect();
+        assert!(names[0].contains("approximate-41799") || names[2].contains("unsupported-199148"));
+        // The empty cell is always last.
+        assert!(
+            names[2].contains("skill--0"),
+            "empty cell ranks last: {names:?}"
+        );
     }
 }
