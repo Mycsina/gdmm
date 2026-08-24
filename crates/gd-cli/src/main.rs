@@ -1180,8 +1180,13 @@ pub(crate) fn load_model_with_cache(
     );
     #[cfg(debug_assertions)]
     gd_model::audit::reject_unknown(&store).map_err(anyhow::Error::msg)?;
+    // The release-mode field audit is a dev-audit report (the same data the
+    // `coverage` command prints), not a product-load step; opt in with
+    // GDMM_AUDIT_FIELDS.
     #[cfg(not(debug_assertions))]
-    warn_unknown_fields(&store);
+    if std::env::var("GDMM_AUDIT_FIELDS").is_ok() {
+        warn_unknown_fields(&store);
+    }
     Ok(LoadedModel {
         store,
         vocab,

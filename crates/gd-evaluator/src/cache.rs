@@ -46,14 +46,15 @@
 //! lookup; hits are the subset served without recomputation. The M9 harness
 //! reads them as `SearchOutcome::cache_hits`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use crate::build::BuildResult;
 use crate::hashes::BuildSig;
 use crate::ledger::DamageLedger;
-use gd_model::items::Slot;
+use gd_model::build_spec::SlotRollSeeds;
+use gd_model::items::{SLOTS, Slot};
 use gd_model::rolls::RollMode;
 use gd_model::vocab::SparseStat;
 
@@ -266,6 +267,83 @@ struct LedgerEntry {
     identity: EvalIdentity,
 }
 
+/// Exact-input key of the imported-roll reconstruction memo: every slot's
+/// equipped base/prefix/suffix paths in canonical `SLOTS` order plus the
+/// full seed table. Compared exactly (never hashed), so a hit is
+/// definitionally the same reconstruction.
+///
+/// Merged per-slot rolled values, keyed by vocab index — the shape
+/// [`crate::build::Evaluator::imported_slot_rolls`] carries.
+pub type SlotRollValues = HashMap<Slot, HashMap<u16, f32>>;
+
+type RollsMemoEntry = (ImportedRollsKey, Option<Arc<SlotRollValues>>);
+
+#[derive(Clone)]
+pub struct ImportedRollsKey {
+    slots: Vec<EquippedPaths>,
+    seeds: BTreeMap<String, SlotRollSeeds>,
+}
+
+#[derive(Clone)]
+struct EquippedPaths {
+    slot: Slot,
+    base: Option<String>,
+    prefix: Option<String>,
+    suffix: Option<String>,
+}
+
+impl ImportedRollsKey {
+    fn capture(
+        gear_items: &HashMap<Slot, String>,
+        prefix: &HashMap<Slot, String>,
+        suffix: &HashMap<Slot, String>,
+        seeds: &BTreeMap<String, SlotRollSeeds>,
+    ) -> Self {
+        Self {
+            slots: SLOTS
+                .iter()
+                .map(|slot| EquippedPaths {
+                    slot: *slot,
+                    base: gear_items.get(slot).cloned(),
+                    prefix: prefix.get(slot).cloned(),
+                    suffix: suffix.get(slot).cloned(),
+                })
+                .collect(),
+            seeds: seeds.clone(),
+        }
+    }
+
+    fn matches(
+        &self,
+        gear_items: &HashMap<Slot, String>,
+        prefix: &HashMap<Slot, String>,
+        suffix: &HashMap<Slot, String>,
+        seeds: &BTreeMap<String, SlotRollSeeds>,
+    ) -> bool {
+        self.seeds == *seeds
+            && self.slots.iter().all(|paths| {
+                paths.slot_is(
+                    gear_items.get(&paths.slot),
+                    prefix.get(&paths.slot),
+                    suffix.get(&paths.slot),
+                )
+            })
+    }
+}
+
+impl EquippedPaths {
+    fn slot_is(
+        &self,
+        base: Option<&String>,
+        prefix: Option<&String>,
+        suffix: Option<&String>,
+    ) -> bool {
+        self.base.as_deref() == base.map(String::as_str)
+            && self.prefix.as_deref() == prefix.map(String::as_str)
+            && self.suffix.as_deref() == suffix.map(String::as_str)
+    }
+}
+
 /// The evaluation cache of one [`crate::build::Evaluator`]. Defaults to
 /// enabled with the search-sized capacities; `EvalCache::disabled()` pins a
 /// request-free cache for the exhaustive solver, whose candidates never
@@ -275,6 +353,7 @@ pub struct EvalCache {
     fold: RwLock<FifoMap<FoldKey, FoldEntry>>,
     score: RwLock<FifoMap<ScoreKey, ScoreEntry>>,
     ledger: RwLock<FifoMap<LedgerKey, LedgerEntry>>,
+    rolls: RwLock<Option<RollsMemoEntry>>,
     counters: CacheCounters,
 }
 
@@ -291,6 +370,7 @@ impl EvalCache {
             fold: RwLock::new(FifoMap::new(fold_cap)),
             score: RwLock::new(FifoMap::new(score_cap)),
             ledger: RwLock::new(FifoMap::new(ledger_cap)),
+            rolls: RwLock::new(None),
             counters: CacheCounters::default(),
         }
     }
@@ -316,6 +396,7 @@ impl EvalCache {
         self.score.write().unwrap().order.clear();
         self.ledger.write().unwrap().map.clear();
         self.ledger.write().unwrap().order.clear();
+        *self.rolls.write().unwrap() = None;
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -333,6 +414,40 @@ impl EvalCache {
             ledger_hits: c.ledger_hits.load(Ordering::Relaxed),
             evictions: c.evictions.load(Ordering::Relaxed),
         }
+    }
+
+    /// Imported-roll reconstruction memo: the merged per-slot stat maps are
+    /// pure in the equipped base/prefix/suffix paths and the seed table, but
+    /// reconstruction scans every item-db pool per equipped slot, so a
+    /// roll-mode session re-paid that scan on each of thousands of
+    /// candidate evaluations. Single-entry: gear changes (ALNS moves) simply
+    /// miss once and replace it. Verified exactly against the live maps
+    /// (never a hash), so a hit is definitionally the same reconstruction.
+    pub fn rolls_get_or(
+        &self,
+        gear_items: &HashMap<Slot, String>,
+        prefix: &HashMap<Slot, String>,
+        suffix: &HashMap<Slot, String>,
+        seeds: &BTreeMap<String, SlotRollSeeds>,
+        compute: impl FnOnce() -> Option<Arc<SlotRollValues>>,
+    ) -> Option<Arc<SlotRollValues>> {
+        if !self.enabled {
+            return compute();
+        }
+        {
+            let guard = self.rolls.read().unwrap();
+            if let Some((key, value)) = guard.as_ref()
+                && key.matches(gear_items, prefix, suffix, seeds)
+            {
+                return value.clone();
+            }
+        }
+        let value = compute();
+        *self.rolls.write().unwrap() = Some((
+            ImportedRollsKey::capture(gear_items, prefix, suffix, seeds),
+            value.clone(),
+        ));
+        value
     }
 
     /// Whole-build evaluation memo: return the cached results when the same

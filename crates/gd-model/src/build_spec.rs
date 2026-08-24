@@ -141,8 +141,20 @@ pub fn imported_slot_rolls(
 /// Resolve a record path in one of the item database pools (exact path or
 /// path-suffix match, mirroring the CLI's path resolution).
 fn find_item<'a>(db: &'a [crate::items::Item], path: &'a str) -> Option<&'a crate::items::Item> {
-    db.iter()
-        .find(move |i| i.path == path || i.path.ends_with(&format!("/{path}.dbr")))
+    db.iter().find(|i| {
+        i.path == path
+            || match i.path.strip_suffix(".dbr") {
+                // `/{path}.dbr` suffix match without formatting a needle per
+                // record: the scan runs per equipped slot on every candidate
+                // evaluation.
+                Some(head) => {
+                    head.len() > path.len()
+                        && head.ends_with(path)
+                        && head.as_bytes()[head.len() - path.len() - 1] == b'/'
+                }
+                None => false,
+            }
+    })
 }
 
 /// The M20 seed engine's input list for one item record: every numeric

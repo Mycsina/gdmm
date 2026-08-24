@@ -5791,8 +5791,7 @@ impl<'a> SearchEngine<'a> {
         if !component_frozen {
             cand.gear.component.remove(&slot);
         }
-        let mut best_rank: Option<RankKey> = None;
-        let mut best: (Option<usize>, Option<usize>) = (None, None);
+        let base = cand;
         let aug_choices: Vec<Option<usize>> = if augment_frozen {
             fixed_augment
                 .as_ref()
@@ -5823,38 +5822,72 @@ impl<'a> SearchEngine<'a> {
                 .chain([None])
                 .collect()
         };
-        for aug in &aug_choices {
-            for comp in &comp_choices {
+        // The aug×comp grid scans as index-ordered chunks: one scratch
+        // candidate per chunk, local best per chunk, then a merge in task
+        // (i-major, j-minor) order. The merge reproduces the serial scan's
+        // first-strictly-better acceptance exactly, so the chosen addons are
+        // identical while the chunks fill the worker pool the outer
+        // per-slot round used to starve (the optimize-mode descent profile
+        // showed most workers asleep on the heaviest single-slot task).
+        const ADDON_SCAN_CHUNK: usize = 64;
+        use rayon::prelude::*;
+        let mut tasks: Vec<(usize, std::ops::Range<usize>)> = Vec::new();
+        for (ai, _) in aug_choices.iter().enumerate() {
+            let mut start = 0;
+            while start < comp_choices.len() {
+                let end = (start + ADDON_SCAN_CHUNK).min(comp_choices.len());
+                tasks.push((ai, start..end));
+                start = end;
+            }
+        }
+        let locals: Vec<Option<(RankKey, usize, usize)>> = tasks
+            .par_iter()
+            .map(|(ai, range)| {
                 if Instant::now() >= deadline {
-                    break;
+                    return None;
                 }
-                if !augment_frozen {
-                    cand.gear.augment.remove(&slot);
+                let mut cand = base.clone();
+                let mut local: Option<(RankKey, usize, usize)> = None;
+                for ci in range.clone() {
+                    if Instant::now() >= deadline {
+                        break;
+                    }
+                    if !augment_frozen {
+                        cand.gear.augment.remove(&slot);
+                    }
+                    if !component_frozen {
+                        cand.gear.component.remove(&slot);
+                    }
+                    if let Some(path) = aug_choices[*ai]
+                        .and_then(|i| self.ev.items.augments.get(i))
+                        .map(|a| a.path.clone())
+                    {
+                        cand.gear.augment.insert(slot, path);
+                    }
+                    if let Some(path) = comp_choices[ci]
+                        .and_then(|i| self.ev.items.components.get(i))
+                        .map(|c| c.path.clone())
+                    {
+                        cand.gear.component.insert(slot, path);
+                    }
+                    evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if !self.policy_is_valid(&cand) {
+                        continue;
+                    }
+                    let rank = self.rank(&self.eval(&cand));
+                    if local.as_ref().is_none_or(|(current, _, _)| rank > *current) {
+                        local = Some((rank, *ai, ci));
+                    }
                 }
-                if !component_frozen {
-                    cand.gear.component.remove(&slot);
-                }
-                if let Some(path) = (*aug)
-                    .and_then(|i| self.ev.items.augments.get(i))
-                    .map(|a| a.path.clone())
-                {
-                    cand.gear.augment.insert(slot, path);
-                }
-                if let Some(path) = (*comp)
-                    .and_then(|i| self.ev.items.components.get(i))
-                    .map(|c| c.path.clone())
-                {
-                    cand.gear.component.insert(slot, path);
-                }
-                evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                if !self.policy_is_valid(&cand) {
-                    continue;
-                }
-                let rank = self.rank(&self.eval(&cand));
-                if best_rank.is_none_or(|current| rank > current) {
-                    best_rank = Some(rank);
-                    best = (*aug, *comp);
-                }
+                local
+            })
+            .collect();
+        let mut best_rank: Option<RankKey> = None;
+        let mut best: (Option<usize>, Option<usize>) = (None, None);
+        for (rank, ai, ci) in locals.into_iter().flatten() {
+            if best_rank.is_none_or(|current| rank > current) {
+                best_rank = Some(rank);
+                best = (aug_choices[ai], comp_choices[ci]);
             }
         }
         let augment = if augment_frozen {
