@@ -18,6 +18,7 @@ pub mod rollengine;
 pub mod rolls;
 pub mod rotation_report;
 pub mod save;
+pub mod skeleton;
 pub mod skills;
 pub mod store;
 pub mod store_cache;
