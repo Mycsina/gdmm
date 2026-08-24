@@ -126,3 +126,14 @@ wall-clock guess:
 Update after the fixes above: measured ceiling moved to ~2,400-3,900
 evals/s. Stage budgets in evaluations stay the plan; re-measure after P1
 (P2-style state reuse for warder/wps-dar/channeler-aar) lands.
+
+## Gear-mode retest after the N fixes (2026-08-24)
+
+With imported-roll evaluation roughly ten times cheaper, gear-1 and
+gear-2 cells on dervish, pet-necromancer, and zealot still returned
+empty fronts at 60 seconds. Speed was never the gear-mode blocker: the
+single-swap neighborhood does not produce a nondominated candidate for
+well-geared baselines inside a minute. Gear advice needs its own design
+work (targeted swap scoring against the owner's stash, not generic ALNS
+with a tiny budget). Recorded as a standalone follow-up, separate from
+Wave 7 discovery.
