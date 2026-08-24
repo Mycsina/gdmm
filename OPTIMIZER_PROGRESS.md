@@ -3,6 +3,28 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-24 — M23 W6.5: profile fixes N1-N3 merged
+
+The end-to-end profile named three costs; fixes are merged and verified
+on this machine:
+
+- N1: imported slot rolls reconstruct once per build instead of rescanning
+  the item database per candidate evaluation. Skills-only improve on the
+  owner Sorcerer: wall 67.8 s -> 7.2 s, output rows bit-identical.
+- N2: optimize addon grid scan chunked so descent rounds fill the worker
+  pool. Convergence wall 9.7 s -> about 3 s at equal evaluations;
+  budget-bound runs gain about 22% evaluations.
+- N3: release field-audit warnings opt-in via `GDMM_AUDIT_FIELDS`.
+  Default improve startup prints none.
+
+Search coverage changes: none. Termination timing shifts inside the same
+budgets; locked archetype rows stay bit-identical; fast gate 826 passed
+and 64 skipped. Follow-up recorded from the same work: gear-restricted
+modes stay empty even with cheap evaluations — single-swap neighborhoods
+do not beat well-geared baselines in one minute. Gear advice needs
+targeted swap design against the owner's stash; tracked separately from
+discovery.
+
 ## 2026-08-23 — M23 W6.5: unrestricted search profile
 
 W6.5 profiles the six unrestricted cells that stayed empty at 60 seconds.
