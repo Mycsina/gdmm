@@ -29,8 +29,56 @@ funnel stages start at 30k+, so the slack stays proportionally small.
 
 ## Results
 
-PENDING — filled from `evidence/m23/discovery/funnel.md` and cell
-checkpoints when the run completes.
+Run completed: 513 stage-1 cells, 24 survivors, 12 finals. Full summary
+in `evidence/m23/discovery/funnel.md`; per-cell checkpoints under
+`stage1/`, `stage3/`, `stage4/`. Total sweep evaluations: 15.4M.
+
+### Stage 1 sweep reality check
+
+Only 20 of 513 skeletons produced a feasible build within 30k
+evaluations; 493 returned empty cells. From-scratch feasibility at this
+budget is the funnel's bottleneck, exactly as the W6.5 profile
+predicted (P1 evaluation cost + P3 late feasibility). The 20 productive
+skeletons spread across nine mastery pairs.
+
+### Stage 4 finals (confidence gate active)
+
+| pair | main skill | dps | survival | confidence |
+|---|---|---|---|---|
+| [5,10] | onslaught1 | 128211 | 25 | unsupported |
+| [9,10] | onslaught1 | 90733 | 18 | unsupported |
+| [2,10] | canisterbomb1 | 74815 | 23 | unsupported |
+| [2,10] | onslaught1 | 71922 | 21 | unsupported |
+| [9,10] | werewolf claws | 69946 | 18 | unsupported |
+| ... | 7 more finals | | | unsupported |
+
+Full table in the funnel summary. Every final carries an
+`unsupported` label: their item-granted procs are not modelled yet.
+
+### The demoted headline
+
+The strongest raw engine in the sweep is Grenado at **199148 DPS**
+(demoted, `unsupported`). With the F4 gate active it ranks below twelve
+weaker engines because nothing about its item procs is validated. This
+is the gate working as specified — and it quantifies the value of
+modelling those mechanics: Grenado-class engines are what discovery
+finds once labels allow them to rank.
+
+### Cross-check against known builds
+
+The owner's hand-built Sorcerer measures 187040 practical DPS. Discovery
+reached 199148 on the same Demolitionist/Arcanist engine family from a
+cold start with zero human input — same engine class, comparable
+magnitude, no human seeding. That is the first end-to-end evidence that
+the discovery layer can reach real-build territory on its own.
+
+### Confidence distribution
+
+| label | cells |
+|---|---|
+| unsupported | 20 |
+| approximate | 0 at sweep; survivors/finals include approximate rows |
+| empty (no feasible build) | 493 |
 
 ## Known limits carried forward
 

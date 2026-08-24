@@ -1,0 +1,12 @@
+{
+  "pair": [
+    1,
+    2
+  ],
+  "main_skill": "records/skills/playerclass02/canisterbomb1.dbr",
+  "skill_name": "Canister Bomb",
+  "dps": 48471.188,
+  "survival": 23.2364,
+  "confidence": "unsupported",
+  "evals_used": 60003
+}

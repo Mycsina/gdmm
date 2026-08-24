@@ -1,0 +1,12 @@
+{
+  "pair": [
+    4,
+    9
+  ],
+  "main_skill": "records/skills/playerclass04/eviscerate1.dbr",
+  "skill_name": "Amarasta's Blade Burst",
+  "dps": 27530.77,
+  "survival": 23.967867,
+  "confidence": "unsupported",
+  "evals_used": 30002
+}

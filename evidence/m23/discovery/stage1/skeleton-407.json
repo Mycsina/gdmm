@@ -1,0 +1,12 @@
+{
+  "pair": [
+    6,
+    8
+  ],
+  "main_skill": "records/skills/playerclass06/savagery1.dbr",
+  "skill_name": "Savagery",
+  "dps": 0.0,
+  "survival": 0.0,
+  "confidence": "",
+  "evals_used": 30000
+}

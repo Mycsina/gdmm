@@ -1,0 +1,12 @@
+{
+  "pair": [
+    6,
+    10
+  ],
+  "main_skill": "records/skills/playerclass06/stormtotem01.dbr",
+  "skill_name": "Storm Totem",
+  "dps": 26092.395,
+  "survival": 19.574196,
+  "confidence": "unsupported",
+  "evals_used": 60002
+}

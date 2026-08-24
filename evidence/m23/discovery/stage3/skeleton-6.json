@@ -1,0 +1,12 @@
+{
+  "pair": [
+    1,
+    2
+  ],
+  "main_skill": "records/skills/playerclass02/grenado1.dbr",
+  "skill_name": "Grenado",
+  "dps": 199130.78,
+  "survival": 22.1266,
+  "confidence": "unsupported",
+  "evals_used": 60002
+}

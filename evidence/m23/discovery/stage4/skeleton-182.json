@@ -1,0 +1,12 @@
+{
+  "pair": [
+    2,
+    10
+  ],
+  "main_skill": "records/skills/playerclass10/werewolf1_skill01_claws.dbr",
+  "skill_name": "Feral Claws",
+  "dps": 69872.15,
+  "survival": 18.769363,
+  "confidence": "unsupported",
+  "evals_used": 120002
+}

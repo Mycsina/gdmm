@@ -1,0 +1,12 @@
+{
+  "pair": [
+    6,
+    10
+  ],
+  "main_skill": "records/skills/playerclass06/squall1.dbr",
+  "skill_name": "Wind Devil",
+  "dps": 23354.15,
+  "survival": 21.333506,
+  "confidence": "unsupported",
+  "evals_used": 60002
+}

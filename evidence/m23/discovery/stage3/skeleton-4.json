@@ -1,0 +1,12 @@
+{
+  "pair": [
+    1,
+    2
+  ],
+  "main_skill": "records/skills/playerclass02/flamestrike1.dbr",
+  "skill_name": "Fire Strike",
+  "dps": 63076.266,
+  "survival": 29.508402,
+  "confidence": "unsupported",
+  "evals_used": 60002
+}

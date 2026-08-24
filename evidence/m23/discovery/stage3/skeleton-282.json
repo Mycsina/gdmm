@@ -1,0 +1,12 @@
+{
+  "pair": [
+    4,
+    6
+  ],
+  "main_skill": "records/skills/playerclass04/bladetrap1.dbr",
+  "skill_name": "Blade Trap",
+  "dps": 47032.348,
+  "survival": 26.8713,
+  "confidence": "unsupported",
+  "evals_used": 60002
+}

@@ -1,0 +1,12 @@
+{
+  "pair": [
+    1,
+    2
+  ],
+  "main_skill": "records/skills/playerclass02/flashbang1.dbr",
+  "skill_name": "Flashbang",
+  "dps": 39732.945,
+  "survival": 46.85575,
+  "confidence": "unsupported",
+  "evals_used": 60002
+}

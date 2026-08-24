@@ -1,0 +1,12 @@
+{
+  "pair": [
+    2,
+    10
+  ],
+  "main_skill": "records/skills/playerclass02/mortartrap1.dbr",
+  "skill_name": "Mortar Trap",
+  "dps": 32828.625,
+  "survival": 24.15085,
+  "confidence": "unsupported",
+  "evals_used": 30002
+}

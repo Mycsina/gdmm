@@ -1,0 +1,12 @@
+{
+  "pair": [
+    3,
+    5
+  ],
+  "main_skill": "records/skills/playerclass03/evileye1.dbr",
+  "skill_name": "Dreeg's Evil Eye",
+  "dps": 0.0,
+  "survival": 0.0,
+  "confidence": "",
+  "evals_used": 30000
+}

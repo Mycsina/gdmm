@@ -1,0 +1,12 @@
+{
+  "pair": [
+    5,
+    7
+  ],
+  "main_skill": "records/skills/playerclass07/purifyingflame1.dbr",
+  "skill_name": "Flames of Ignaffar",
+  "dps": 0.0,
+  "survival": 0.0,
+  "confidence": "",
+  "evals_used": 30000
+}

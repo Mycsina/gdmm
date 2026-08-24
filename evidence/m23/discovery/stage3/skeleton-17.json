@@ -1,0 +1,12 @@
+{
+  "pair": [
+    1,
+    3
+  ],
+  "main_skill": "records/skills/playerclass03/summon_hellhound1.dbr",
+  "skill_name": "Summon Hellhound",
+  "dps": 35670.723,
+  "survival": 112.994896,
+  "confidence": "unsupported",
+  "evals_used": 60002
+}

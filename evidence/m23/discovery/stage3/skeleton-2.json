@@ -1,0 +1,12 @@
+{
+  "pair": [
+    1,
+    2
+  ],
+  "main_skill": "records/skills/playerclass02/blackwater1.dbr",
+  "skill_name": "Blackwater Cocktail",
+  "dps": 56677.297,
+  "survival": 16.428122,
+  "confidence": "unsupported",
+  "evals_used": 60002
+}

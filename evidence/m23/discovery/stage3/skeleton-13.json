@@ -1,0 +1,12 @@
+{
+  "pair": [
+    1,
+    3
+  ],
+  "main_skill": "records/skills/playerclass03/doombolt1.dbr",
+  "skill_name": "Doom Bolt",
+  "dps": 80601.08,
+  "survival": 41.355442,
+  "confidence": "unsupported",
+  "evals_used": 60002
+}

@@ -1,0 +1,12 @@
+{
+  "pair": [
+    4,
+    10
+  ],
+  "main_skill": "records/skills/playerclass04/ringofsteel.dbr",
+  "skill_name": "Ring of Steel",
+  "dps": 48436.04,
+  "survival": 52.55746,
+  "confidence": "unsupported",
+  "evals_used": 60002
+}

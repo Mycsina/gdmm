@@ -1,0 +1,12 @@
+{
+  "pair": [
+    6,
+    10
+  ],
+  "main_skill": "records/skills/playerclass06/summon_manticore1.dbr",
+  "skill_name": "Conjure Primal Spirit",
+  "dps": 32346.68,
+  "survival": 23.357225,
+  "confidence": "unsupported",
+  "evals_used": 60002
+}

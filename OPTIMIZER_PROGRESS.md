@@ -48,6 +48,32 @@ unsupported cell would otherwise outrank trusted ones. Unit tests pin
 the ordering (`funnel::tests`); no fixture repin needed — locked
 archetype rows never pass through the funnel.
 
+## 2026-08-24 — M23 Wave 7: discovery shipped (F1-F4) and acceptance run
+
+F1-F4 are merged: the data-driven skeleton generator (513 skeletons over
+45 mastery pairs), the staged funnel with evaluation-count budgets
+(50k/250k/1M defaults, warm-started survivors, resumable checkpoints),
+`gdmm discover` with playstyle/pair filters, and the confidence gate
+(`unsupported` ranks below validated; `--allow-approximate` overrides).
+`SearchConfig.budget_evals` stops every run mode at a fixed evaluation
+count; ALNS init blocks are the atomic granularity unit.
+
+The acceptance run swept all 513 skeletons at 30k evaluations (15.4M
+total), promoted 24 survivors at 60k, and finished 12 finalists at
+120k. 20 skeletons produced feasible builds; the finals table is led by
+Onslaught engines (128k DPS) with every row honestly labelled
+`unsupported`. The strongest raw engine in the sweep — Grenado at
+199148 DPS on the owner's own mastery pair — is demoted by the F4 gate,
+which quantifies what modelling item-proc mechanics would unlock. As a
+cross-check, discovery reached real-build territory (199k vs the owner's
+hand-built 187k practical on the same engine family) from zero human
+seeding.
+
+Gear-restricted improve modes remain empty after the N-fix speedups;
+they need targeted swap design against the owner's stash rather than
+generic ALNS neighborhoods. Recorded as follow-up alongside the P1/P2
+hashing and snapshot work.
+
 ## 2026-08-24 — M23 W6.5: profile fixes N1-N3 merged
 
 The end-to-end profile named three costs; fixes are merged and verified

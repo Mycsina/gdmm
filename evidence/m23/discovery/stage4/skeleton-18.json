@@ -1,0 +1,12 @@
+{
+  "pair": [
+    1,
+    3
+  ],
+  "main_skill": "records/skills/playerclass03/summon_raven1.dbr",
+  "skill_name": "Summon Familiar",
+  "dps": 32657.506,
+  "survival": 76.59845,
+  "confidence": "approximate",
+  "evals_used": 120002
+}
