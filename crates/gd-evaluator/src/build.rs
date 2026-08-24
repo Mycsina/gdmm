@@ -241,17 +241,23 @@ impl<'a> Evaluator<'a> {
         item: &'b Item,
         build: &Build,
     ) -> std::borrow::Cow<'b, [SparseStat]> {
-        if self.roll_mode == gd_model::rolls::RollMode::Imported
-            && !build.rolls.is_empty()
-            && let Ok(maps) =
-                gd_model::build_spec::imported_slot_rolls(self.items, self.vocab, build)
-            && let Some(map) = maps.get(&slot)
-        {
-            let mut stats: Vec<SparseStat> = map.iter().map(|(&i, &v)| (i, v)).collect();
-            stats.sort_unstable_by_key(|&(i, _)| i);
-            return std::borrow::Cow::Owned(stats);
-        }
         if self.roll_mode == gd_model::rolls::RollMode::Imported && !build.rolls.is_empty() {
+            if let Some(maps) = self.cache.rolls_get_or(
+                &build.gear.items,
+                &build.gear.prefix,
+                &build.gear.suffix,
+                &build.rolls,
+                || {
+                    gd_model::build_spec::imported_slot_rolls(self.items, self.vocab, build)
+                        .ok()
+                        .map(Arc::new)
+                },
+            ) && let Some(map) = maps.get(&slot)
+            {
+                let mut stats: Vec<SparseStat> = map.iter().map(|(&i, &v)| (i, v)).collect();
+                stats.sort_unstable_by_key(|&(i, _)| i);
+                return std::borrow::Cow::Owned(stats);
+            }
             return std::borrow::Cow::Borrowed(&item.stats);
         }
         self.slot_flat_stats(slot, item)
