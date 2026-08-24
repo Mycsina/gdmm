@@ -11,6 +11,7 @@ use gd_search::ablation::{DevotionAblation, MasteryAblation, SkillAblation, Slot
 
 mod archetypes;
 pub(crate) mod campaign;
+pub(crate) mod discover;
 pub(crate) mod funnel;
 
 /// Evaluator over an already-loaded model, for harnesses that drive the
@@ -683,6 +684,48 @@ enum Command {
         #[arg(long, default_value_t = 80.0)]
         min_resist: f32,
     },
+    /// Discover new builds over every generated skeleton (Wave 7 F3):
+    /// generate the plausible build shapes from the loaded skill data,
+    /// filter them, and run the staged discovery funnel on what matched.
+    /// Damage-type and button-limit filters arrive after discovery
+    /// results carry those metrics.
+    Discover {
+        /// Filter by engine playstyle: attacker, caster, channel, or pet.
+        #[arg(long)]
+        style: Option<discover::StyleFilter>,
+        /// Exclude pet-playstyle skeletons.
+        #[arg(long)]
+        no_pets: bool,
+        /// Restrict to one mastery pair: two comma-separated class ids,
+        /// e.g. 1,7.
+        #[arg(long, value_delimiter = ',')]
+        class_pair: Vec<u8>,
+        /// Stage 1 budget per skeleton, in evaluations.
+        #[arg(long, default_value = "50000")]
+        sweep_evals: u64,
+        /// Stage 3 budget per survivor, in evaluations.
+        #[arg(long, default_value = "250000")]
+        survivor_evals: u64,
+        /// Stage 4 budget per finalist, in evaluations.
+        #[arg(long, default_value = "1000000")]
+        final_evals: u64,
+        /// Survivors promoted out of stage 1.
+        #[arg(long, default_value = "12")]
+        top_survivors: usize,
+        /// Finalists promoted out of stage 3.
+        #[arg(long, default_value = "6")]
+        top_finalists: usize,
+        /// Optional wall-clock cap per cell, on top of the eval budget.
+        #[arg(long)]
+        seconds: Option<u64>,
+        /// Output directory (matched skeletons, cells, funnel.md).
+        #[arg(long, default_value = "evidence/m23/discovery")]
+        out: PathBuf,
+        /// Lift the F4 confidence gate: unsupported-confidence candidates
+        /// rank by DPS instead of last. Labels stay visible either way.
+        #[arg(long)]
+        allow_approximate: bool,
+    },
     /// Render a front file (`search --front` or `improve --front`) as a table or
     /// CSV over a dimension subset. Reads the file only — no game data
     /// needed.
@@ -813,6 +856,10 @@ enum DevCommand {
         /// Comma-separated skeleton filter by index (default: all).
         #[arg(long, value_delimiter = ',')]
         limit: Vec<usize>,
+        /// Lift the F4 confidence gate: unsupported-confidence cells rank
+        /// by DPS instead of last. Labels stay visible either way.
+        #[arg(long)]
+        allow_approximate: bool,
     },
     /// Collect the roll corpus: every jittered stat on every equipped
     /// item of the given saves, each pinned by the data fingerprint and
@@ -2599,6 +2646,35 @@ fn main() -> Result<()> {
             enemy_resists.as_deref(),
             min_resist,
         )?,
+        Command::Discover {
+            style,
+            no_pets,
+            class_pair,
+            sweep_evals,
+            survivor_evals,
+            final_evals,
+            top_survivors,
+            top_finalists,
+            seconds,
+            out,
+            allow_approximate,
+        } => {
+            let config = discover::DiscoverConfig {
+                game_dir,
+                out_dir: out,
+                style,
+                no_pets,
+                class_pair: discover::parse_class_pair(&class_pair)?,
+                sweep_evals,
+                survivor_evals,
+                final_evals,
+                top_survivors,
+                top_finalists,
+                seconds,
+                allow_approximate,
+            };
+            discover::run(&config)?;
+        }
         Command::Front {
             path,
             dimensions,
@@ -2653,11 +2729,11 @@ fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
             seconds,
             out,
             limit,
+            allow_approximate,
         } => {
             let config = funnel::FunnelConfig {
                 game_dir: game_dir.to_path_buf(),
                 out_dir: out,
-                skeletons_path: skeletons,
                 sweep_evals,
                 survivor_evals,
                 final_evals,
@@ -2665,8 +2741,10 @@ fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
                 top_finalists,
                 seconds,
                 limit: (!limit.is_empty()).then_some(limit),
+                allow_approximate,
+                preamble: None,
             };
-            funnel::run(&config)?;
+            funnel::run(&config, &skeletons)?;
         }
         DevCommand::Census => census(game_dir)?,
         DevCommand::Index => {

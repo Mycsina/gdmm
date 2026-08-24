@@ -3,6 +3,12 @@
 //! ALNS search with fixed masteries, a locked main skill, and an
 //! evaluation-count budget. Cells checkpoint to disk, so an interrupted
 //! run resumes where it stopped.
+//!
+//! Wave 7 F4 adds the confidence gate to every ranking decision
+//! (survivor promotion, finalist promotion, and the final table): a cell
+//! whose absolute confidence label is `unsupported` cannot rank above
+//! validated or modelled cells unless `--allow-approximate` lifts the
+//! gate. Labels stay visible in the summary either way.
 
 use crate::{LoadedModel, load_model};
 use anyhow::{Context, Result, bail};
@@ -13,15 +19,24 @@ use std::time::Duration;
 pub(crate) struct FunnelConfig {
     pub game_dir: PathBuf,
     pub out_dir: PathBuf,
-    pub skeletons_path: PathBuf,
     pub sweep_evals: u64,
     pub survivor_evals: u64,
     pub final_evals: u64,
     pub top_survivors: usize,
     pub top_finalists: usize,
     pub seconds: Option<u64>,
-    /// Skeleton indices to run (default: all).
+    /// Skeleton indices to run (default: all). Only `dev funnel` reads a
+    /// skeleton file, so only that entry point sets this.
     pub limit: Option<Vec<usize>>,
+    /// Wave 7 F4 confidence gate: when false (the default), a cell whose
+    /// absolute confidence label is `unsupported` cannot rank above
+    /// validated or modelled cells. When true, unsupported cells rank by
+    /// DPS like any other; either way the label stays visible in the
+    /// summary.
+    pub allow_approximate: bool,
+    /// Optional markdown lines written right after the funnel.md title
+    /// (`discover` records its filters and match count there).
+    pub preamble: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -198,18 +213,33 @@ fn checkpoint_cell(path: &Path, cell: &FunnelCell) -> Result<()> {
     Ok(())
 }
 
-fn rank_cells(cells: &[(usize, FunnelCell)]) -> Vec<(usize, FunnelCell)> {
+/// The Wave 7 F4 confidence gate as a rank key: `(demoted, dps)`. A cell
+/// whose absolute confidence label is `unsupported` is demoted below every
+/// trusted (capture-validated / rule-validated / modelled) cell when the
+/// gate is active; `approximate` labels stay in place, ranked by DPS like
+/// any other cell. With `demote_unsupported` false, ordering is DPS only.
+fn demoted(demote_unsupported: bool, confidence: &str) -> bool {
+    demote_unsupported && confidence == "unsupported"
+}
+
+/// Rank cells by the F4 rank key: undemoted cells first, then by
+/// descending DPS. Stable, so equal keys keep their input order.
+fn rank_cells(cells: &[(usize, FunnelCell)], demote_unsupported: bool) -> Vec<(usize, FunnelCell)> {
     let mut sorted = cells.to_vec();
     sorted.sort_by(|(_, a), (_, b)| {
-        b.dps
-            .partial_cmp(&a.dps)
-            .unwrap_or(std::cmp::Ordering::Equal)
+        demoted(demote_unsupported, &a.confidence)
+            .cmp(&demoted(demote_unsupported, &b.confidence))
+            .then(
+                b.dps
+                    .partial_cmp(&a.dps)
+                    .unwrap_or(std::cmp::Ordering::Equal),
+            )
     });
     sorted
 }
 
-pub(crate) fn run(config: &FunnelConfig) -> Result<()> {
-    let mut skeletons = load_skeletons(&config.skeletons_path)?;
+pub(crate) fn run(config: &FunnelConfig, skeletons_path: &Path) -> Result<()> {
+    let mut skeletons = load_skeletons(skeletons_path)?;
     if let Some(indices) = &config.limit {
         let mut kept = Vec::new();
         for &i in indices {
@@ -220,23 +250,34 @@ pub(crate) fn run(config: &FunnelConfig) -> Result<()> {
         }
         skeletons = kept;
     }
+    let model = load_model(&config.game_dir)?;
+    funnel_over(config, &model, skeletons)
+}
+
+/// The staged funnel over an in-memory skeleton list: the single code path
+/// behind `gdmm dev funnel` and `gdmm discover`.
+pub(crate) fn funnel_over(
+    config: &FunnelConfig,
+    model: &LoadedModel,
+    skeletons: Vec<gd_model::skeleton::BuildSkeleton>,
+) -> Result<()> {
     if skeletons.is_empty() {
         bail!("no skeletons to run");
     }
     std::fs::create_dir_all(config.out_dir.join("cells"))?;
+    let demote_unsupported = !config.allow_approximate;
 
     println!(
         "stage 1: sweep, {} skeletons x {} evals",
         skeletons.len(),
         config.sweep_evals
     );
-    let model = load_model(&config.game_dir)?;
     let mut stage1 = Vec::new();
     for idx in 0..skeletons.len() {
-        let cell = load_or_run_cell(config, &model, &skeletons, idx, "stage1")?;
+        let cell = load_or_run_cell(config, model, &skeletons, idx, "stage1")?;
         stage1.push((idx, cell));
     }
-    let survivors_ranked = rank_cells(&stage1);
+    let survivors_ranked = rank_cells(&stage1, demote_unsupported);
     let survivor_indices: Vec<usize> = survivors_ranked
         .iter()
         .take(config.top_survivors)
@@ -251,10 +292,10 @@ pub(crate) fn run(config: &FunnelConfig) -> Result<()> {
     );
     let mut stage3 = Vec::new();
     for &idx in &survivor_indices {
-        let cell = load_or_run_cell(config, &model, &skeletons, idx, "stage3")?;
+        let cell = load_or_run_cell(config, model, &skeletons, idx, "stage3")?;
         stage3.push((idx, cell));
     }
-    let finalists_ranked = rank_cells(&stage3);
+    let finalists_ranked = rank_cells(&stage3, demote_unsupported);
     let finalist_indices: Vec<usize> = finalists_ranked
         .iter()
         .take(config.top_finalists)
@@ -269,11 +310,13 @@ pub(crate) fn run(config: &FunnelConfig) -> Result<()> {
     );
     let mut stage4 = Vec::new();
     for &idx in &finalist_indices {
-        let cell = load_or_run_cell(config, &model, &skeletons, idx, "stage4")?;
+        let cell = load_or_run_cell(config, model, &skeletons, idx, "stage4")?;
         stage4.push((idx, cell));
     }
-
-    write_summary(config, &stage1, &stage3, &stage4)?;
+    // The final table obeys the same confidence gate as every promotion:
+    // the summary is ranked by the F4 rank key, not by stage-3 order.
+    let finals_ranked = rank_cells(&stage4, demote_unsupported);
+    write_summary(config, &stage1, &stage3, &finals_ranked)?;
     Ok(())
 }
 
@@ -283,8 +326,9 @@ fn write_summary(
     stage3: &[(usize, FunnelCell)],
     stage4: &[(usize, FunnelCell)],
 ) -> Result<()> {
-    let mut text = String::from(
-        "# Wave 7 discovery funnel\n\n## Stage 4 finals\n\n\
+    let preamble = config.preamble.as_deref().unwrap_or("");
+    let mut text = format!(
+        "# Wave 7 discovery funnel\n\n{preamble}## Stage 4 finals\n\n\
          | pair | main skill | dps | survival | confidence |\n|---|---|---|---|---|\n",
     );
     for (_, cell) in stage4 {
@@ -293,14 +337,111 @@ fn write_summary(
             cell.pair[0], cell.pair[1], cell.main_skill, cell.dps, cell.survival, cell.confidence
         ));
     }
-    text.push_str("\n## Stage 3 survivors\n\n| pair | main skill | dps |\n|---|---|---|\n");
+    // The confidence column keeps approximate/unsupported labels visible
+    // at the survivor boundary too (F4: visibly flagged everywhere).
+    text.push_str(
+        "\n## Stage 3 survivors\n\n| pair | main skill | dps | confidence |\n|---|---|---|---|\n",
+    );
     for (_, cell) in stage3 {
         text.push_str(&format!(
-            "| [{}, {}] | {} | {:.0} |\n",
-            cell.pair[0], cell.pair[1], cell.main_skill, cell.dps
+            "| [{}, {}] | {} | {:.0} | {} |\n",
+            cell.pair[0], cell.pair[1], cell.main_skill, cell.dps, cell.confidence
         ));
     }
     text.push_str(&format!("\nStage 1 swept {} skeletons.\n", stage1.len()));
     std::fs::write(config.out_dir.join("funnel.md"), text)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cell(confidence: &str, dps: f32) -> FunnelCell {
+        FunnelCell {
+            pair: [1, 2],
+            main_skill: format!("skill-{confidence}-{dps}"),
+            skill_name: String::new(),
+            dps,
+            survival: 0.0,
+            confidence: confidence.to_string(),
+            evals_used: 1,
+        }
+    }
+
+    fn labels(ranked: &[(usize, FunnelCell)]) -> Vec<&str> {
+        ranked.iter().map(|(_, c)| c.confidence.as_str()).collect()
+    }
+
+    /// The core F4 rule: an unsupported headline cannot outrank a
+    /// capture-validated row, no matter how much higher its DPS is.
+    #[test]
+    fn unsupported_demotes_below_validated() {
+        let cells = vec![
+            (0, cell("unsupported", 900.0)),
+            (1, cell("capture-validated", 100.0)),
+        ];
+        let ranked = rank_cells(&cells, true);
+        assert_eq!(labels(&ranked), ["capture-validated", "unsupported"]);
+    }
+
+    /// Approximate stays in place: it is visible, not demoted, so it
+    /// keeps the top spot it earned on DPS.
+    #[test]
+    fn approximate_stays_in_place() {
+        let cells = vec![
+            (0, cell("approximate", 300.0)),
+            (1, cell("capture-validated", 100.0)),
+            (2, cell("modeled", 200.0)),
+        ];
+        let ranked = rank_cells(&cells, true);
+        assert_eq!(
+            labels(&ranked),
+            ["approximate", "modeled", "capture-validated"]
+        );
+    }
+
+    /// --allow-approximate lifts the gate: unsupported ranks by DPS and
+    /// only its label marks it.
+    #[test]
+    fn gate_off_ranks_purely_by_dps() {
+        let cells = vec![
+            (0, cell("unsupported", 900.0)),
+            (1, cell("capture-validated", 100.0)),
+        ];
+        let ranked = rank_cells(&cells, false);
+        assert_eq!(labels(&ranked), ["unsupported", "capture-validated"]);
+    }
+
+    /// Within a demotion class the order is descending DPS; every trusted
+    /// label (modelled included) beats unsupported.
+    #[test]
+    fn within_class_order_is_dps_and_all_trusted_beat_unsupported() {
+        let cells = vec![
+            (0, cell("rule-validated", 50.0)),
+            (1, cell("unsupported", 800.0)),
+            (2, cell("modeled", 150.0)),
+            (3, cell("capture-validated", 20.0)),
+        ];
+        let ranked = rank_cells(&cells, true);
+        assert_eq!(
+            labels(&ranked),
+            [
+                "modeled",
+                "rule-validated",
+                "capture-validated",
+                "unsupported"
+            ]
+        );
+    }
+
+    /// Cells with no feasible build carry an empty label; they keep DPS
+    /// ordering (0.0) inside the undemoted class, which naturally drops
+    /// them below any productive row without special-casing.
+    #[test]
+    fn empty_label_is_not_demoted() {
+        let cells = vec![(0, cell("", 0.0)), (1, cell("modeled", 10.0))];
+        let ranked = rank_cells(&cells, true);
+        assert_eq!(labels(&ranked), ["modeled", ""]);
+    }
 }

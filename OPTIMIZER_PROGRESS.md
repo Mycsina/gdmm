@@ -3,6 +3,51 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-24 — M23 Wave 7 F3: `gdmm discover`
+
+New player-facing command composing existing pieces: skeleton generation
+(F1) + filters + the staged funnel (F2). `funnel::run` split into the
+file-loading entry (`dev funnel`, behavior unchanged) and a shared
+`funnel_over(config, model, skeletons)` code path that `discover` calls
+with its filtered in-memory list — no second funnel implementation.
+Filters are only what parsed data supports today: `--style
+attacker|caster|channel|pet`, `--no-pets`, `--class-pair <id,id>`.
+Damage-type and button-limit flags are deliberately absent until
+discovery results carry those metrics. The command prints how many of
+the generated skeletons matched, writes the filtered candidate list to
+`discovered-skeletons.json`, and records the filters in the funnel.md
+preamble.
+
+No evaluator output, feasible-set, or ranking change beyond F4's gate;
+discovery is a restricted configuration of the same search machinery.
+Live smoke on the installed game build: `--style channel --no-pets`
+matched 18 of 513 generated skeletons, all channel-style, tiny budgets,
+full three-stage flow into funnel.md.
+
+## 2026-08-24 — M23 Wave 7 F4: confidence gate in funnel ranking
+
+Discovery-funnel ranking (stage-1 survivor promotion, stage-3 finalist
+promotion, and the final table) now orders by the rank key
+`(demoted_flag, dps)` where `demoted` marks cells whose absolute
+confidence label is `unsupported`. Previously the funnel ranked purely by
+DPS, so a build resting on an unsupported mechanic could present itself
+as the best discovery without any signal that its headline claim rests on
+unmodeled behavior — exactly the case F4 exists for, because discovery
+has no owner-supplied baseline to expose the gap.
+
+`approximate` labels are visible but not demoted, per the tasks wording.
+`--allow-approximate` (on `dev funnel`, and on `gdmm discover`) lifts the
+gate: unsupported cells rank by DPS again; labels stay in the summary
+either way, and the stage-3 table gained a confidence column so flags
+survive past stage 1. Cells with no feasible build carry an empty label
+and keep natural last place at 0 DPS.
+
+Evaluator output and feasible set unchanged; only presentation order of
+funnel results and survivor/finalist selection can differ when an
+unsupported cell would otherwise outrank trusted ones. Unit tests pin
+the ordering (`funnel::tests`); no fixture repin needed — locked
+archetype rows never pass through the funnel.
+
 ## 2026-08-24 — M23 W6.5: profile fixes N1-N3 merged
 
 The end-to-end profile named three costs; fixes are merged and verified

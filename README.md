@@ -252,6 +252,33 @@ Ascendant mode retains these Ultimate player-resistance penalties; its enemy
 scaling and encounter modifiers are not represented by the difficulty enum and
 must be handled by the target profile and explicit build constraints.
 
+### `discover` — find promising builds without picking a class first
+
+Generate every plausible build shape (mastery pair plus engine skill) from the
+game's own skill data, filter it, and run the staged discovery funnel over what
+matched. Results land in `funnel.md`, ranked with the confidence gate: a build
+whose headline mechanic is unsupported cannot rank above validated or modelled
+builds unless you pass `--allow-approximate`; confidence labels stay visible
+either way.
+
+```sh
+# Channel-style engines, never pets, tiny budgets for a first look
+cargo run -- discover --style channel --no-pets \
+  --sweep-evals 30000 --survivor-evals 30000 --final-evals 40000 \
+  --top-survivors 2 --top-finalists 2
+
+# One mastery pair only (Soldier=1, Nightblade=4)
+cargo run -- discover --class-pair 1,4 --seconds 30
+```
+
+Filters: `--style attacker|caster|channel|pet` and `--no-pets` come from the
+parsed skill data; `--class-pair <id,id>` restricts the mastery pair. Budgets
+(`--sweep-evals`, `--survivor-evals`, `--final-evals`, `--top-survivors`,
+`--top-finalists`, `--seconds`) match `dev funnel`. The command prints how many
+of the generated skeletons matched, writes the filtered list to
+`discovered-skeletons.json`, and the full summary to `funnel.md`. Damage-type
+and button-limit filters arrive after discovery results carry those metrics.
+
 ## Optimization progression
 
 Correct build semantics come before throughput tuning. If profiling later
