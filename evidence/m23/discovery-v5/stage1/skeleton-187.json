@@ -1,0 +1,12 @@
+{
+  "pair": [
+    3,
+    4
+  ],
+  "main_skill": "records/skills/playerclass03/pox1.dbr",
+  "skill_name": "Bloody Pox",
+  "dps": 15376.719,
+  "survival": 16.499807,
+  "confidence": "approximate",
+  "evals_used": 30002
+}

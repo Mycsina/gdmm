@@ -1,0 +1,12 @@
+{
+  "pair": [
+    4,
+    5
+  ],
+  "main_skill": "records/skills/playerclass04/phantomblade.dbr",
+  "skill_name": "Phantasmal Blades",
+  "dps": 114802.14,
+  "survival": 300.0,
+  "confidence": "approximate",
+  "evals_used": 60002
+}

@@ -1,0 +1,12 @@
+{
+  "pair": [
+    4,
+    9
+  ],
+  "main_skill": "records/skills/playerclass04/summon_bladespirit.dbr",
+  "skill_name": "Blade Spirit",
+  "dps": 86017.67,
+  "survival": 300.0,
+  "confidence": "approximate",
+  "evals_used": 60002
+}

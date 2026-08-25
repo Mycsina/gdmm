@@ -1,0 +1,12 @@
+{
+  "pair": [
+    1,
+    5
+  ],
+  "main_skill": "records/skills/playerclass01/bladearc1.dbr",
+  "skill_name": "Blade Arc",
+  "dps": 164284.25,
+  "survival": 300.0,
+  "confidence": "unsupported",
+  "evals_used": 60002
+}

@@ -1,0 +1,19 @@
+{
+  "pair": [
+    5,
+    8
+  ],
+  "main_skill": "records/skills/playerclass08/ravenousearth1.dbr",
+  "skill_name": "Ravenous Earth",
+  "dps": 0.0,
+  "survival": 0.0,
+  "confidence": "",
+  "evals_used": 30000,
+  "rejections": [
+    {
+      "reason": "no-restart-final",
+      "count": 1,
+      "detail": "budget of 30000 evals expired before any search restart completed; 0 candidates generated, 0 constraint-infeasible"
+    }
+  ]
+}

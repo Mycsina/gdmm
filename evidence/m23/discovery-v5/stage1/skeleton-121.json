@@ -1,0 +1,12 @@
+{
+  "pair": [
+    2,
+    6
+  ],
+  "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+  "skill_name": "Devouring Swarm",
+  "dps": 22999.281,
+  "survival": 300.0,
+  "confidence": "approximate",
+  "evals_used": 30002
+}

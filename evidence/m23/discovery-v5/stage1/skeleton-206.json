@@ -1,0 +1,12 @@
+{
+  "pair": [
+    3,
+    5
+  ],
+  "main_skill": "records/skills/playerclass05/skyshard1.dbr",
+  "skill_name": "Trozan's Sky Shard",
+  "dps": 39250.223,
+  "survival": 8.535942,
+  "confidence": "approximate",
+  "evals_used": 30002
+}

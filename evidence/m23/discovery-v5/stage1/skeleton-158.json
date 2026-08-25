@@ -1,0 +1,12 @@
+{
+  "pair": [
+    2,
+    8
+  ],
+  "main_skill": "records/skills/playerclass08/summon_blightbeast1.dbr",
+  "skill_name": "Summon Blight Fiend",
+  "dps": 29069.121,
+  "survival": 11.492571,
+  "confidence": "unsupported",
+  "evals_used": 30002
+}

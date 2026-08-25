@@ -1,0 +1,12 @@
+{
+  "pair": [
+    2,
+    10
+  ],
+  "main_skill": "records/skills/playerclass10/onslaught1.dbr",
+  "skill_name": "Onslaught",
+  "dps": 82717.11,
+  "survival": 14.672877,
+  "confidence": "approximate",
+  "evals_used": 120002
+}

@@ -1,0 +1,12 @@
+{
+  "pair": [
+    1,
+    2
+  ],
+  "main_skill": "records/skills/playerclass02/stunjacks1.dbr",
+  "skill_name": "Stun Jacks",
+  "dps": 12646.941,
+  "survival": 45.682858,
+  "confidence": "approximate",
+  "evals_used": 30002
+}

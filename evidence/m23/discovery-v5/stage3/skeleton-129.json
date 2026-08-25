@@ -1,0 +1,12 @@
+{
+  "pair": [
+    2,
+    6
+  ],
+  "main_skill": "records/skills/playerclass06/totem1.dbr",
+  "skill_name": "Wendigo Totem",
+  "dps": 35713.84,
+  "survival": 21.21736,
+  "confidence": "unsupported",
+  "evals_used": 60002
+}

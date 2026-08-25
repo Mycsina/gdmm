@@ -1,0 +1,12 @@
+{
+  "pair": [
+    1,
+    2
+  ],
+  "main_skill": "records/skills/playerclass01/cadence1.dbr",
+  "skill_name": "Cadence",
+  "dps": 43512.824,
+  "survival": 300.0,
+  "confidence": "approximate",
+  "evals_used": 30002
+}

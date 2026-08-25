@@ -1,0 +1,5648 @@
+{
+  "format": "gdmm-skeletons-v1",
+  "skeletons": [
+    {
+      "mastery_pair": [
+        1,
+        2
+      ],
+      "main_skill": "records/skills/playerclass01/bladearc1.dbr",
+      "skill_name": "Blade Arc",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        2
+      ],
+      "main_skill": "records/skills/playerclass01/cadence1.dbr",
+      "skill_name": "Cadence",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        2
+      ],
+      "main_skill": "records/skills/playerclass02/blackwater1.dbr",
+      "skill_name": "Blackwater Cocktail",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        2
+      ],
+      "main_skill": "records/skills/playerclass02/canisterbomb1.dbr",
+      "skill_name": "Canister Bomb",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        1,
+        2
+      ],
+      "main_skill": "records/skills/playerclass02/flamestrike1.dbr",
+      "skill_name": "Fire Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        2
+      ],
+      "main_skill": "records/skills/playerclass02/flashbang1.dbr",
+      "skill_name": "Flashbang",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        2
+      ],
+      "main_skill": "records/skills/playerclass02/grenado1.dbr",
+      "skill_name": "Grenado",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        1,
+        2
+      ],
+      "main_skill": "records/skills/playerclass02/mortartrap1.dbr",
+      "skill_name": "Mortar Trap",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        2
+      ],
+      "main_skill": "records/skills/playerclass02/stunjacks1.dbr",
+      "skill_name": "Stun Jacks",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        1,
+        2
+      ],
+      "main_skill": "records/skills/playerclass02/thermitemines1.dbr",
+      "skill_name": "Thermite Mine",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        3
+      ],
+      "main_skill": "records/skills/playerclass01/bladearc1.dbr",
+      "skill_name": "Blade Arc",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        3
+      ],
+      "main_skill": "records/skills/playerclass01/cadence1.dbr",
+      "skill_name": "Cadence",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        3
+      ],
+      "main_skill": "records/skills/playerclass03/curse1.dbr",
+      "skill_name": "Curse of Frailty",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        3
+      ],
+      "main_skill": "records/skills/playerclass03/doombolt1.dbr",
+      "skill_name": "Doom Bolt",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        3
+      ],
+      "main_skill": "records/skills/playerclass03/evileye1.dbr",
+      "skill_name": "Dreeg's Evil Eye",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        3
+      ],
+      "main_skill": "records/skills/playerclass03/pox1.dbr",
+      "skill_name": "Bloody Pox",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        3
+      ],
+      "main_skill": "records/skills/playerclass03/sigilofdestruction1.dbr",
+      "skill_name": "Sigil of Consumption",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        3
+      ],
+      "main_skill": "records/skills/playerclass03/summon_hellhound1.dbr",
+      "skill_name": "Summon Hellhound",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        3
+      ],
+      "main_skill": "records/skills/playerclass03/summon_raven1.dbr",
+      "skill_name": "Summon Familiar",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        4
+      ],
+      "main_skill": "records/skills/playerclass01/bladearc1.dbr",
+      "skill_name": "Blade Arc",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        4
+      ],
+      "main_skill": "records/skills/playerclass01/cadence1.dbr",
+      "skill_name": "Cadence",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        4
+      ],
+      "main_skill": "records/skills/playerclass04/bladetrap1.dbr",
+      "skill_name": "Blade Trap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        4
+      ],
+      "main_skill": "records/skills/playerclass04/eviscerate1.dbr",
+      "skill_name": "Amarasta's Blade Burst",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        4
+      ],
+      "main_skill": "records/skills/playerclass04/phantomblade.dbr",
+      "skill_name": "Phantasmal Blades",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        4
+      ],
+      "main_skill": "records/skills/playerclass04/ringofsteel.dbr",
+      "skill_name": "Ring of Steel",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        4
+      ],
+      "main_skill": "records/skills/playerclass04/summon_bladespirit.dbr",
+      "skill_name": "Blade Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        5
+      ],
+      "main_skill": "records/skills/playerclass01/bladearc1.dbr",
+      "skill_name": "Blade Arc",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        5
+      ],
+      "main_skill": "records/skills/playerclass01/cadence1.dbr",
+      "skill_name": "Cadence",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+      "skill_name": "Albrecht's Aether Ray",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/arcanemissile.dbr",
+      "skill_name": "Panetti's Replicating Missile",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/razorwind1.dbr",
+      "skill_name": "Callidor's Tempest",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/skyshard1.dbr",
+      "skill_name": "Trozan's Sky Shard",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        6
+      ],
+      "main_skill": "records/skills/playerclass01/bladearc1.dbr",
+      "skill_name": "Blade Arc",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        6
+      ],
+      "main_skill": "records/skills/playerclass01/cadence1.dbr",
+      "skill_name": "Cadence",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+      "skill_name": "Devouring Swarm",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/graspingvines1.dbr",
+      "skill_name": "Grasping Vines",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/savagery1.dbr",
+      "skill_name": "Savagery",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/savagestrike1.dbr",
+      "skill_name": "Primal Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/squall1.dbr",
+      "skill_name": "Wind Devil",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/stormtotem01.dbr",
+      "skill_name": "Storm Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
+      "skill_name": "Summon Briarthorn",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/summon_manticore1.dbr",
+      "skill_name": "Conjure Primal Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/totem1.dbr",
+      "skill_name": "Wendigo Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        7
+      ],
+      "main_skill": "records/skills/playerclass01/bladearc1.dbr",
+      "skill_name": "Blade Arc",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        7
+      ],
+      "main_skill": "records/skills/playerclass01/cadence1.dbr",
+      "skill_name": "Cadence",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/arcaneseal1.dbr",
+      "skill_name": "Inquisitor Seal",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/concussiverune1.dbr",
+      "skill_name": "Rune of Kalastor",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/icerune.dbr",
+      "skill_name": "Rune of Hagarrad",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/lightningnet1.dbr",
+      "skill_name": "Storm Box of Elgoloth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/purifyingflame1.dbr",
+      "skill_name": "Flames of Ignaffar",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/voiceofcommand1.dbr",
+      "skill_name": "Horn of Gandarr",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/wordofpain1.dbr",
+      "skill_name": "Word of Pain",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        8
+      ],
+      "main_skill": "records/skills/playerclass01/bladearc1.dbr",
+      "skill_name": "Blade Arc",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        8
+      ],
+      "main_skill": "records/skills/playerclass01/cadence1.dbr",
+      "skill_name": "Cadence",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/illomen1.dbr",
+      "skill_name": "Ill Omen",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/lifetap1.dbr",
+      "skill_name": "Drain Essence",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/ravenousearth1.dbr",
+      "skill_name": "Ravenous Earth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/reapspirit1.dbr",
+      "skill_name": "Reap Spirit",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/soulsiphon1.dbr",
+      "skill_name": "Siphon Souls",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/summon_blightbeast1.dbr",
+      "skill_name": "Summon Blight Fiend",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/summon_skeleton1.dbr",
+      "skill_name": "Raise Skeletons",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        9
+      ],
+      "main_skill": "records/skills/playerclass01/bladearc1.dbr",
+      "skill_name": "Blade Arc",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        9
+      ],
+      "main_skill": "records/skills/playerclass01/cadence1.dbr",
+      "skill_name": "Cadence",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/aegis1.dbr",
+      "skill_name": "Aegis of Menhir",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        1,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/judgment1.dbr",
+      "skill_name": "Judgment",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/righteousfervor1.dbr",
+      "skill_name": "Righteous Fervor",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/summon_celestialguardian1.dbr",
+      "skill_name": "Summon Guardian of Empyrion",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        10
+      ],
+      "main_skill": "records/skills/playerclass01/bladearc1.dbr",
+      "skill_name": "Blade Arc",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        10
+      ],
+      "main_skill": "records/skills/playerclass01/cadence1.dbr",
+      "skill_name": "Cadence",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/onslaught1.dbr",
+      "skill_name": "Onslaught",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/wereraven1_skill02_icering.dbr",
+      "skill_name": "Cold Snap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/werewolf1_skill01_claws.dbr",
+      "skill_name": "Feral Claws",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        1,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/windsofasterkarn1.dbr",
+      "skill_name": "Winds of Asterkarn",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        3
+      ],
+      "main_skill": "records/skills/playerclass02/blackwater1.dbr",
+      "skill_name": "Blackwater Cocktail",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        3
+      ],
+      "main_skill": "records/skills/playerclass02/canisterbomb1.dbr",
+      "skill_name": "Canister Bomb",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        3
+      ],
+      "main_skill": "records/skills/playerclass02/flamestrike1.dbr",
+      "skill_name": "Fire Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        3
+      ],
+      "main_skill": "records/skills/playerclass02/flashbang1.dbr",
+      "skill_name": "Flashbang",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        3
+      ],
+      "main_skill": "records/skills/playerclass02/grenado1.dbr",
+      "skill_name": "Grenado",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        3
+      ],
+      "main_skill": "records/skills/playerclass02/mortartrap1.dbr",
+      "skill_name": "Mortar Trap",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        3
+      ],
+      "main_skill": "records/skills/playerclass02/stunjacks1.dbr",
+      "skill_name": "Stun Jacks",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        3
+      ],
+      "main_skill": "records/skills/playerclass02/thermitemines1.dbr",
+      "skill_name": "Thermite Mine",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        3
+      ],
+      "main_skill": "records/skills/playerclass03/curse1.dbr",
+      "skill_name": "Curse of Frailty",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        3
+      ],
+      "main_skill": "records/skills/playerclass03/doombolt1.dbr",
+      "skill_name": "Doom Bolt",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        3
+      ],
+      "main_skill": "records/skills/playerclass03/evileye1.dbr",
+      "skill_name": "Dreeg's Evil Eye",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        3
+      ],
+      "main_skill": "records/skills/playerclass03/pox1.dbr",
+      "skill_name": "Bloody Pox",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        3
+      ],
+      "main_skill": "records/skills/playerclass03/sigilofdestruction1.dbr",
+      "skill_name": "Sigil of Consumption",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        3
+      ],
+      "main_skill": "records/skills/playerclass03/summon_hellhound1.dbr",
+      "skill_name": "Summon Hellhound",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        3
+      ],
+      "main_skill": "records/skills/playerclass03/summon_raven1.dbr",
+      "skill_name": "Summon Familiar",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        4
+      ],
+      "main_skill": "records/skills/playerclass02/blackwater1.dbr",
+      "skill_name": "Blackwater Cocktail",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        4
+      ],
+      "main_skill": "records/skills/playerclass02/canisterbomb1.dbr",
+      "skill_name": "Canister Bomb",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        4
+      ],
+      "main_skill": "records/skills/playerclass02/flamestrike1.dbr",
+      "skill_name": "Fire Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        4
+      ],
+      "main_skill": "records/skills/playerclass02/flashbang1.dbr",
+      "skill_name": "Flashbang",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        4
+      ],
+      "main_skill": "records/skills/playerclass02/grenado1.dbr",
+      "skill_name": "Grenado",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        4
+      ],
+      "main_skill": "records/skills/playerclass02/mortartrap1.dbr",
+      "skill_name": "Mortar Trap",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        4
+      ],
+      "main_skill": "records/skills/playerclass02/stunjacks1.dbr",
+      "skill_name": "Stun Jacks",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        4
+      ],
+      "main_skill": "records/skills/playerclass02/thermitemines1.dbr",
+      "skill_name": "Thermite Mine",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        4
+      ],
+      "main_skill": "records/skills/playerclass04/bladetrap1.dbr",
+      "skill_name": "Blade Trap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        4
+      ],
+      "main_skill": "records/skills/playerclass04/eviscerate1.dbr",
+      "skill_name": "Amarasta's Blade Burst",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        4
+      ],
+      "main_skill": "records/skills/playerclass04/phantomblade.dbr",
+      "skill_name": "Phantasmal Blades",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        4
+      ],
+      "main_skill": "records/skills/playerclass04/ringofsteel.dbr",
+      "skill_name": "Ring of Steel",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        4
+      ],
+      "main_skill": "records/skills/playerclass04/summon_bladespirit.dbr",
+      "skill_name": "Blade Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        5
+      ],
+      "main_skill": "records/skills/playerclass02/blackwater1.dbr",
+      "skill_name": "Blackwater Cocktail",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        5
+      ],
+      "main_skill": "records/skills/playerclass02/canisterbomb1.dbr",
+      "skill_name": "Canister Bomb",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        5
+      ],
+      "main_skill": "records/skills/playerclass02/flamestrike1.dbr",
+      "skill_name": "Fire Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        5
+      ],
+      "main_skill": "records/skills/playerclass02/flashbang1.dbr",
+      "skill_name": "Flashbang",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        5
+      ],
+      "main_skill": "records/skills/playerclass02/grenado1.dbr",
+      "skill_name": "Grenado",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        5
+      ],
+      "main_skill": "records/skills/playerclass02/mortartrap1.dbr",
+      "skill_name": "Mortar Trap",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        5
+      ],
+      "main_skill": "records/skills/playerclass02/stunjacks1.dbr",
+      "skill_name": "Stun Jacks",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        5
+      ],
+      "main_skill": "records/skills/playerclass02/thermitemines1.dbr",
+      "skill_name": "Thermite Mine",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+      "skill_name": "Albrecht's Aether Ray",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/arcanemissile.dbr",
+      "skill_name": "Panetti's Replicating Missile",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/razorwind1.dbr",
+      "skill_name": "Callidor's Tempest",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/skyshard1.dbr",
+      "skill_name": "Trozan's Sky Shard",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass02/blackwater1.dbr",
+      "skill_name": "Blackwater Cocktail",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass02/canisterbomb1.dbr",
+      "skill_name": "Canister Bomb",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass02/flamestrike1.dbr",
+      "skill_name": "Fire Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass02/flashbang1.dbr",
+      "skill_name": "Flashbang",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass02/grenado1.dbr",
+      "skill_name": "Grenado",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass02/mortartrap1.dbr",
+      "skill_name": "Mortar Trap",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass02/stunjacks1.dbr",
+      "skill_name": "Stun Jacks",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass02/thermitemines1.dbr",
+      "skill_name": "Thermite Mine",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+      "skill_name": "Devouring Swarm",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/graspingvines1.dbr",
+      "skill_name": "Grasping Vines",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/savagery1.dbr",
+      "skill_name": "Savagery",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/savagestrike1.dbr",
+      "skill_name": "Primal Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/squall1.dbr",
+      "skill_name": "Wind Devil",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/stormtotem01.dbr",
+      "skill_name": "Storm Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
+      "skill_name": "Summon Briarthorn",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/summon_manticore1.dbr",
+      "skill_name": "Conjure Primal Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/totem1.dbr",
+      "skill_name": "Wendigo Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        7
+      ],
+      "main_skill": "records/skills/playerclass02/blackwater1.dbr",
+      "skill_name": "Blackwater Cocktail",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        7
+      ],
+      "main_skill": "records/skills/playerclass02/canisterbomb1.dbr",
+      "skill_name": "Canister Bomb",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        7
+      ],
+      "main_skill": "records/skills/playerclass02/flamestrike1.dbr",
+      "skill_name": "Fire Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        7
+      ],
+      "main_skill": "records/skills/playerclass02/flashbang1.dbr",
+      "skill_name": "Flashbang",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        7
+      ],
+      "main_skill": "records/skills/playerclass02/grenado1.dbr",
+      "skill_name": "Grenado",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        7
+      ],
+      "main_skill": "records/skills/playerclass02/mortartrap1.dbr",
+      "skill_name": "Mortar Trap",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        7
+      ],
+      "main_skill": "records/skills/playerclass02/stunjacks1.dbr",
+      "skill_name": "Stun Jacks",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        7
+      ],
+      "main_skill": "records/skills/playerclass02/thermitemines1.dbr",
+      "skill_name": "Thermite Mine",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/arcaneseal1.dbr",
+      "skill_name": "Inquisitor Seal",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/concussiverune1.dbr",
+      "skill_name": "Rune of Kalastor",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/icerune.dbr",
+      "skill_name": "Rune of Hagarrad",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/lightningnet1.dbr",
+      "skill_name": "Storm Box of Elgoloth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/purifyingflame1.dbr",
+      "skill_name": "Flames of Ignaffar",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/voiceofcommand1.dbr",
+      "skill_name": "Horn of Gandarr",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/wordofpain1.dbr",
+      "skill_name": "Word of Pain",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        8
+      ],
+      "main_skill": "records/skills/playerclass02/blackwater1.dbr",
+      "skill_name": "Blackwater Cocktail",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        8
+      ],
+      "main_skill": "records/skills/playerclass02/canisterbomb1.dbr",
+      "skill_name": "Canister Bomb",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        8
+      ],
+      "main_skill": "records/skills/playerclass02/flamestrike1.dbr",
+      "skill_name": "Fire Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        8
+      ],
+      "main_skill": "records/skills/playerclass02/flashbang1.dbr",
+      "skill_name": "Flashbang",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        8
+      ],
+      "main_skill": "records/skills/playerclass02/grenado1.dbr",
+      "skill_name": "Grenado",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        8
+      ],
+      "main_skill": "records/skills/playerclass02/mortartrap1.dbr",
+      "skill_name": "Mortar Trap",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        8
+      ],
+      "main_skill": "records/skills/playerclass02/stunjacks1.dbr",
+      "skill_name": "Stun Jacks",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        8
+      ],
+      "main_skill": "records/skills/playerclass02/thermitemines1.dbr",
+      "skill_name": "Thermite Mine",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/illomen1.dbr",
+      "skill_name": "Ill Omen",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/lifetap1.dbr",
+      "skill_name": "Drain Essence",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/ravenousearth1.dbr",
+      "skill_name": "Ravenous Earth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/reapspirit1.dbr",
+      "skill_name": "Reap Spirit",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/soulsiphon1.dbr",
+      "skill_name": "Siphon Souls",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/summon_blightbeast1.dbr",
+      "skill_name": "Summon Blight Fiend",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/summon_skeleton1.dbr",
+      "skill_name": "Raise Skeletons",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        9
+      ],
+      "main_skill": "records/skills/playerclass02/blackwater1.dbr",
+      "skill_name": "Blackwater Cocktail",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        9
+      ],
+      "main_skill": "records/skills/playerclass02/canisterbomb1.dbr",
+      "skill_name": "Canister Bomb",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        9
+      ],
+      "main_skill": "records/skills/playerclass02/flamestrike1.dbr",
+      "skill_name": "Fire Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        9
+      ],
+      "main_skill": "records/skills/playerclass02/flashbang1.dbr",
+      "skill_name": "Flashbang",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        9
+      ],
+      "main_skill": "records/skills/playerclass02/grenado1.dbr",
+      "skill_name": "Grenado",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        9
+      ],
+      "main_skill": "records/skills/playerclass02/mortartrap1.dbr",
+      "skill_name": "Mortar Trap",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        9
+      ],
+      "main_skill": "records/skills/playerclass02/stunjacks1.dbr",
+      "skill_name": "Stun Jacks",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        9
+      ],
+      "main_skill": "records/skills/playerclass02/thermitemines1.dbr",
+      "skill_name": "Thermite Mine",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/aegis1.dbr",
+      "skill_name": "Aegis of Menhir",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/judgment1.dbr",
+      "skill_name": "Judgment",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/righteousfervor1.dbr",
+      "skill_name": "Righteous Fervor",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/summon_celestialguardian1.dbr",
+      "skill_name": "Summon Guardian of Empyrion",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        10
+      ],
+      "main_skill": "records/skills/playerclass02/blackwater1.dbr",
+      "skill_name": "Blackwater Cocktail",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        10
+      ],
+      "main_skill": "records/skills/playerclass02/canisterbomb1.dbr",
+      "skill_name": "Canister Bomb",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        10
+      ],
+      "main_skill": "records/skills/playerclass02/flamestrike1.dbr",
+      "skill_name": "Fire Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        10
+      ],
+      "main_skill": "records/skills/playerclass02/flashbang1.dbr",
+      "skill_name": "Flashbang",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        10
+      ],
+      "main_skill": "records/skills/playerclass02/grenado1.dbr",
+      "skill_name": "Grenado",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        10
+      ],
+      "main_skill": "records/skills/playerclass02/mortartrap1.dbr",
+      "skill_name": "Mortar Trap",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        10
+      ],
+      "main_skill": "records/skills/playerclass02/stunjacks1.dbr",
+      "skill_name": "Stun Jacks",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        2,
+        10
+      ],
+      "main_skill": "records/skills/playerclass02/thermitemines1.dbr",
+      "skill_name": "Thermite Mine",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/onslaught1.dbr",
+      "skill_name": "Onslaught",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/wereraven1_skill02_icering.dbr",
+      "skill_name": "Cold Snap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/werewolf1_skill01_claws.dbr",
+      "skill_name": "Feral Claws",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        2,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/windsofasterkarn1.dbr",
+      "skill_name": "Winds of Asterkarn",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        4
+      ],
+      "main_skill": "records/skills/playerclass03/curse1.dbr",
+      "skill_name": "Curse of Frailty",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        4
+      ],
+      "main_skill": "records/skills/playerclass03/doombolt1.dbr",
+      "skill_name": "Doom Bolt",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        4
+      ],
+      "main_skill": "records/skills/playerclass03/evileye1.dbr",
+      "skill_name": "Dreeg's Evil Eye",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        4
+      ],
+      "main_skill": "records/skills/playerclass03/pox1.dbr",
+      "skill_name": "Bloody Pox",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        4
+      ],
+      "main_skill": "records/skills/playerclass03/sigilofdestruction1.dbr",
+      "skill_name": "Sigil of Consumption",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        4
+      ],
+      "main_skill": "records/skills/playerclass03/summon_hellhound1.dbr",
+      "skill_name": "Summon Hellhound",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        4
+      ],
+      "main_skill": "records/skills/playerclass03/summon_raven1.dbr",
+      "skill_name": "Summon Familiar",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        4
+      ],
+      "main_skill": "records/skills/playerclass04/bladetrap1.dbr",
+      "skill_name": "Blade Trap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        4
+      ],
+      "main_skill": "records/skills/playerclass04/eviscerate1.dbr",
+      "skill_name": "Amarasta's Blade Burst",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        4
+      ],
+      "main_skill": "records/skills/playerclass04/phantomblade.dbr",
+      "skill_name": "Phantasmal Blades",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        4
+      ],
+      "main_skill": "records/skills/playerclass04/ringofsteel.dbr",
+      "skill_name": "Ring of Steel",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        4
+      ],
+      "main_skill": "records/skills/playerclass04/summon_bladespirit.dbr",
+      "skill_name": "Blade Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        5
+      ],
+      "main_skill": "records/skills/playerclass03/curse1.dbr",
+      "skill_name": "Curse of Frailty",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        5
+      ],
+      "main_skill": "records/skills/playerclass03/doombolt1.dbr",
+      "skill_name": "Doom Bolt",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        5
+      ],
+      "main_skill": "records/skills/playerclass03/evileye1.dbr",
+      "skill_name": "Dreeg's Evil Eye",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        5
+      ],
+      "main_skill": "records/skills/playerclass03/pox1.dbr",
+      "skill_name": "Bloody Pox",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        5
+      ],
+      "main_skill": "records/skills/playerclass03/sigilofdestruction1.dbr",
+      "skill_name": "Sigil of Consumption",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        5
+      ],
+      "main_skill": "records/skills/playerclass03/summon_hellhound1.dbr",
+      "skill_name": "Summon Hellhound",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        5
+      ],
+      "main_skill": "records/skills/playerclass03/summon_raven1.dbr",
+      "skill_name": "Summon Familiar",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+      "skill_name": "Albrecht's Aether Ray",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/arcanemissile.dbr",
+      "skill_name": "Panetti's Replicating Missile",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/razorwind1.dbr",
+      "skill_name": "Callidor's Tempest",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/skyshard1.dbr",
+      "skill_name": "Trozan's Sky Shard",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        6
+      ],
+      "main_skill": "records/skills/playerclass03/curse1.dbr",
+      "skill_name": "Curse of Frailty",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        6
+      ],
+      "main_skill": "records/skills/playerclass03/doombolt1.dbr",
+      "skill_name": "Doom Bolt",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        6
+      ],
+      "main_skill": "records/skills/playerclass03/evileye1.dbr",
+      "skill_name": "Dreeg's Evil Eye",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        6
+      ],
+      "main_skill": "records/skills/playerclass03/pox1.dbr",
+      "skill_name": "Bloody Pox",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        6
+      ],
+      "main_skill": "records/skills/playerclass03/sigilofdestruction1.dbr",
+      "skill_name": "Sigil of Consumption",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        6
+      ],
+      "main_skill": "records/skills/playerclass03/summon_hellhound1.dbr",
+      "skill_name": "Summon Hellhound",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        6
+      ],
+      "main_skill": "records/skills/playerclass03/summon_raven1.dbr",
+      "skill_name": "Summon Familiar",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+      "skill_name": "Devouring Swarm",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/graspingvines1.dbr",
+      "skill_name": "Grasping Vines",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/savagery1.dbr",
+      "skill_name": "Savagery",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/savagestrike1.dbr",
+      "skill_name": "Primal Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/squall1.dbr",
+      "skill_name": "Wind Devil",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/stormtotem01.dbr",
+      "skill_name": "Storm Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
+      "skill_name": "Summon Briarthorn",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/summon_manticore1.dbr",
+      "skill_name": "Conjure Primal Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/totem1.dbr",
+      "skill_name": "Wendigo Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        7
+      ],
+      "main_skill": "records/skills/playerclass03/curse1.dbr",
+      "skill_name": "Curse of Frailty",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        7
+      ],
+      "main_skill": "records/skills/playerclass03/doombolt1.dbr",
+      "skill_name": "Doom Bolt",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        7
+      ],
+      "main_skill": "records/skills/playerclass03/evileye1.dbr",
+      "skill_name": "Dreeg's Evil Eye",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        7
+      ],
+      "main_skill": "records/skills/playerclass03/pox1.dbr",
+      "skill_name": "Bloody Pox",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        7
+      ],
+      "main_skill": "records/skills/playerclass03/sigilofdestruction1.dbr",
+      "skill_name": "Sigil of Consumption",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        7
+      ],
+      "main_skill": "records/skills/playerclass03/summon_hellhound1.dbr",
+      "skill_name": "Summon Hellhound",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        7
+      ],
+      "main_skill": "records/skills/playerclass03/summon_raven1.dbr",
+      "skill_name": "Summon Familiar",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/arcaneseal1.dbr",
+      "skill_name": "Inquisitor Seal",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/concussiverune1.dbr",
+      "skill_name": "Rune of Kalastor",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/icerune.dbr",
+      "skill_name": "Rune of Hagarrad",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/lightningnet1.dbr",
+      "skill_name": "Storm Box of Elgoloth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/purifyingflame1.dbr",
+      "skill_name": "Flames of Ignaffar",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/voiceofcommand1.dbr",
+      "skill_name": "Horn of Gandarr",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/wordofpain1.dbr",
+      "skill_name": "Word of Pain",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        8
+      ],
+      "main_skill": "records/skills/playerclass03/curse1.dbr",
+      "skill_name": "Curse of Frailty",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        8
+      ],
+      "main_skill": "records/skills/playerclass03/doombolt1.dbr",
+      "skill_name": "Doom Bolt",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        8
+      ],
+      "main_skill": "records/skills/playerclass03/evileye1.dbr",
+      "skill_name": "Dreeg's Evil Eye",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        8
+      ],
+      "main_skill": "records/skills/playerclass03/pox1.dbr",
+      "skill_name": "Bloody Pox",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        8
+      ],
+      "main_skill": "records/skills/playerclass03/sigilofdestruction1.dbr",
+      "skill_name": "Sigil of Consumption",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        8
+      ],
+      "main_skill": "records/skills/playerclass03/summon_hellhound1.dbr",
+      "skill_name": "Summon Hellhound",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        8
+      ],
+      "main_skill": "records/skills/playerclass03/summon_raven1.dbr",
+      "skill_name": "Summon Familiar",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/illomen1.dbr",
+      "skill_name": "Ill Omen",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/lifetap1.dbr",
+      "skill_name": "Drain Essence",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/ravenousearth1.dbr",
+      "skill_name": "Ravenous Earth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/reapspirit1.dbr",
+      "skill_name": "Reap Spirit",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/soulsiphon1.dbr",
+      "skill_name": "Siphon Souls",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/summon_blightbeast1.dbr",
+      "skill_name": "Summon Blight Fiend",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/summon_skeleton1.dbr",
+      "skill_name": "Raise Skeletons",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        9
+      ],
+      "main_skill": "records/skills/playerclass03/curse1.dbr",
+      "skill_name": "Curse of Frailty",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        9
+      ],
+      "main_skill": "records/skills/playerclass03/doombolt1.dbr",
+      "skill_name": "Doom Bolt",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        9
+      ],
+      "main_skill": "records/skills/playerclass03/evileye1.dbr",
+      "skill_name": "Dreeg's Evil Eye",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        9
+      ],
+      "main_skill": "records/skills/playerclass03/pox1.dbr",
+      "skill_name": "Bloody Pox",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        9
+      ],
+      "main_skill": "records/skills/playerclass03/sigilofdestruction1.dbr",
+      "skill_name": "Sigil of Consumption",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        9
+      ],
+      "main_skill": "records/skills/playerclass03/summon_hellhound1.dbr",
+      "skill_name": "Summon Hellhound",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        9
+      ],
+      "main_skill": "records/skills/playerclass03/summon_raven1.dbr",
+      "skill_name": "Summon Familiar",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/aegis1.dbr",
+      "skill_name": "Aegis of Menhir",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        3,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/judgment1.dbr",
+      "skill_name": "Judgment",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/righteousfervor1.dbr",
+      "skill_name": "Righteous Fervor",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/summon_celestialguardian1.dbr",
+      "skill_name": "Summon Guardian of Empyrion",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        10
+      ],
+      "main_skill": "records/skills/playerclass03/curse1.dbr",
+      "skill_name": "Curse of Frailty",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        10
+      ],
+      "main_skill": "records/skills/playerclass03/doombolt1.dbr",
+      "skill_name": "Doom Bolt",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        10
+      ],
+      "main_skill": "records/skills/playerclass03/evileye1.dbr",
+      "skill_name": "Dreeg's Evil Eye",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        10
+      ],
+      "main_skill": "records/skills/playerclass03/pox1.dbr",
+      "skill_name": "Bloody Pox",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        10
+      ],
+      "main_skill": "records/skills/playerclass03/sigilofdestruction1.dbr",
+      "skill_name": "Sigil of Consumption",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        10
+      ],
+      "main_skill": "records/skills/playerclass03/summon_hellhound1.dbr",
+      "skill_name": "Summon Hellhound",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        10
+      ],
+      "main_skill": "records/skills/playerclass03/summon_raven1.dbr",
+      "skill_name": "Summon Familiar",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/onslaught1.dbr",
+      "skill_name": "Onslaught",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/wereraven1_skill02_icering.dbr",
+      "skill_name": "Cold Snap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/werewolf1_skill01_claws.dbr",
+      "skill_name": "Feral Claws",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        3,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/windsofasterkarn1.dbr",
+      "skill_name": "Winds of Asterkarn",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        5
+      ],
+      "main_skill": "records/skills/playerclass04/bladetrap1.dbr",
+      "skill_name": "Blade Trap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        5
+      ],
+      "main_skill": "records/skills/playerclass04/eviscerate1.dbr",
+      "skill_name": "Amarasta's Blade Burst",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        5
+      ],
+      "main_skill": "records/skills/playerclass04/phantomblade.dbr",
+      "skill_name": "Phantasmal Blades",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        5
+      ],
+      "main_skill": "records/skills/playerclass04/ringofsteel.dbr",
+      "skill_name": "Ring of Steel",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        5
+      ],
+      "main_skill": "records/skills/playerclass04/summon_bladespirit.dbr",
+      "skill_name": "Blade Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+      "skill_name": "Albrecht's Aether Ray",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/arcanemissile.dbr",
+      "skill_name": "Panetti's Replicating Missile",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/razorwind1.dbr",
+      "skill_name": "Callidor's Tempest",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/skyshard1.dbr",
+      "skill_name": "Trozan's Sky Shard",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        6
+      ],
+      "main_skill": "records/skills/playerclass04/bladetrap1.dbr",
+      "skill_name": "Blade Trap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        6
+      ],
+      "main_skill": "records/skills/playerclass04/eviscerate1.dbr",
+      "skill_name": "Amarasta's Blade Burst",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        6
+      ],
+      "main_skill": "records/skills/playerclass04/phantomblade.dbr",
+      "skill_name": "Phantasmal Blades",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        6
+      ],
+      "main_skill": "records/skills/playerclass04/ringofsteel.dbr",
+      "skill_name": "Ring of Steel",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        6
+      ],
+      "main_skill": "records/skills/playerclass04/summon_bladespirit.dbr",
+      "skill_name": "Blade Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+      "skill_name": "Devouring Swarm",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/graspingvines1.dbr",
+      "skill_name": "Grasping Vines",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/savagery1.dbr",
+      "skill_name": "Savagery",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/savagestrike1.dbr",
+      "skill_name": "Primal Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/squall1.dbr",
+      "skill_name": "Wind Devil",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/stormtotem01.dbr",
+      "skill_name": "Storm Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
+      "skill_name": "Summon Briarthorn",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/summon_manticore1.dbr",
+      "skill_name": "Conjure Primal Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/totem1.dbr",
+      "skill_name": "Wendigo Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        7
+      ],
+      "main_skill": "records/skills/playerclass04/bladetrap1.dbr",
+      "skill_name": "Blade Trap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        7
+      ],
+      "main_skill": "records/skills/playerclass04/eviscerate1.dbr",
+      "skill_name": "Amarasta's Blade Burst",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        7
+      ],
+      "main_skill": "records/skills/playerclass04/phantomblade.dbr",
+      "skill_name": "Phantasmal Blades",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        7
+      ],
+      "main_skill": "records/skills/playerclass04/ringofsteel.dbr",
+      "skill_name": "Ring of Steel",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        7
+      ],
+      "main_skill": "records/skills/playerclass04/summon_bladespirit.dbr",
+      "skill_name": "Blade Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/arcaneseal1.dbr",
+      "skill_name": "Inquisitor Seal",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/concussiverune1.dbr",
+      "skill_name": "Rune of Kalastor",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/icerune.dbr",
+      "skill_name": "Rune of Hagarrad",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/lightningnet1.dbr",
+      "skill_name": "Storm Box of Elgoloth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/purifyingflame1.dbr",
+      "skill_name": "Flames of Ignaffar",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/voiceofcommand1.dbr",
+      "skill_name": "Horn of Gandarr",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/wordofpain1.dbr",
+      "skill_name": "Word of Pain",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        8
+      ],
+      "main_skill": "records/skills/playerclass04/bladetrap1.dbr",
+      "skill_name": "Blade Trap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        8
+      ],
+      "main_skill": "records/skills/playerclass04/eviscerate1.dbr",
+      "skill_name": "Amarasta's Blade Burst",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        8
+      ],
+      "main_skill": "records/skills/playerclass04/phantomblade.dbr",
+      "skill_name": "Phantasmal Blades",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        8
+      ],
+      "main_skill": "records/skills/playerclass04/ringofsteel.dbr",
+      "skill_name": "Ring of Steel",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        8
+      ],
+      "main_skill": "records/skills/playerclass04/summon_bladespirit.dbr",
+      "skill_name": "Blade Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/illomen1.dbr",
+      "skill_name": "Ill Omen",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/lifetap1.dbr",
+      "skill_name": "Drain Essence",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/ravenousearth1.dbr",
+      "skill_name": "Ravenous Earth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/reapspirit1.dbr",
+      "skill_name": "Reap Spirit",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/soulsiphon1.dbr",
+      "skill_name": "Siphon Souls",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/summon_blightbeast1.dbr",
+      "skill_name": "Summon Blight Fiend",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/summon_skeleton1.dbr",
+      "skill_name": "Raise Skeletons",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        9
+      ],
+      "main_skill": "records/skills/playerclass04/bladetrap1.dbr",
+      "skill_name": "Blade Trap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        9
+      ],
+      "main_skill": "records/skills/playerclass04/eviscerate1.dbr",
+      "skill_name": "Amarasta's Blade Burst",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        9
+      ],
+      "main_skill": "records/skills/playerclass04/phantomblade.dbr",
+      "skill_name": "Phantasmal Blades",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        9
+      ],
+      "main_skill": "records/skills/playerclass04/ringofsteel.dbr",
+      "skill_name": "Ring of Steel",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        9
+      ],
+      "main_skill": "records/skills/playerclass04/summon_bladespirit.dbr",
+      "skill_name": "Blade Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/aegis1.dbr",
+      "skill_name": "Aegis of Menhir",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        4,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/judgment1.dbr",
+      "skill_name": "Judgment",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/righteousfervor1.dbr",
+      "skill_name": "Righteous Fervor",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/summon_celestialguardian1.dbr",
+      "skill_name": "Summon Guardian of Empyrion",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        10
+      ],
+      "main_skill": "records/skills/playerclass04/bladetrap1.dbr",
+      "skill_name": "Blade Trap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        10
+      ],
+      "main_skill": "records/skills/playerclass04/eviscerate1.dbr",
+      "skill_name": "Amarasta's Blade Burst",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        10
+      ],
+      "main_skill": "records/skills/playerclass04/phantomblade.dbr",
+      "skill_name": "Phantasmal Blades",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        10
+      ],
+      "main_skill": "records/skills/playerclass04/ringofsteel.dbr",
+      "skill_name": "Ring of Steel",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        10
+      ],
+      "main_skill": "records/skills/playerclass04/summon_bladespirit.dbr",
+      "skill_name": "Blade Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/onslaught1.dbr",
+      "skill_name": "Onslaught",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/wereraven1_skill02_icering.dbr",
+      "skill_name": "Cold Snap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/werewolf1_skill01_claws.dbr",
+      "skill_name": "Feral Claws",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        4,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/windsofasterkarn1.dbr",
+      "skill_name": "Winds of Asterkarn",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        6
+      ],
+      "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+      "skill_name": "Albrecht's Aether Ray",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        6
+      ],
+      "main_skill": "records/skills/playerclass05/arcanemissile.dbr",
+      "skill_name": "Panetti's Replicating Missile",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        6
+      ],
+      "main_skill": "records/skills/playerclass05/razorwind1.dbr",
+      "skill_name": "Callidor's Tempest",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        6
+      ],
+      "main_skill": "records/skills/playerclass05/skyshard1.dbr",
+      "skill_name": "Trozan's Sky Shard",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+      "skill_name": "Devouring Swarm",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/graspingvines1.dbr",
+      "skill_name": "Grasping Vines",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/savagery1.dbr",
+      "skill_name": "Savagery",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/savagestrike1.dbr",
+      "skill_name": "Primal Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/squall1.dbr",
+      "skill_name": "Wind Devil",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/stormtotem01.dbr",
+      "skill_name": "Storm Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
+      "skill_name": "Summon Briarthorn",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/summon_manticore1.dbr",
+      "skill_name": "Conjure Primal Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/totem1.dbr",
+      "skill_name": "Wendigo Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        7
+      ],
+      "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+      "skill_name": "Albrecht's Aether Ray",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        7
+      ],
+      "main_skill": "records/skills/playerclass05/arcanemissile.dbr",
+      "skill_name": "Panetti's Replicating Missile",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        7
+      ],
+      "main_skill": "records/skills/playerclass05/razorwind1.dbr",
+      "skill_name": "Callidor's Tempest",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        7
+      ],
+      "main_skill": "records/skills/playerclass05/skyshard1.dbr",
+      "skill_name": "Trozan's Sky Shard",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/arcaneseal1.dbr",
+      "skill_name": "Inquisitor Seal",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/concussiverune1.dbr",
+      "skill_name": "Rune of Kalastor",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/icerune.dbr",
+      "skill_name": "Rune of Hagarrad",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/lightningnet1.dbr",
+      "skill_name": "Storm Box of Elgoloth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/purifyingflame1.dbr",
+      "skill_name": "Flames of Ignaffar",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/voiceofcommand1.dbr",
+      "skill_name": "Horn of Gandarr",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/wordofpain1.dbr",
+      "skill_name": "Word of Pain",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        8
+      ],
+      "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+      "skill_name": "Albrecht's Aether Ray",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        8
+      ],
+      "main_skill": "records/skills/playerclass05/arcanemissile.dbr",
+      "skill_name": "Panetti's Replicating Missile",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        8
+      ],
+      "main_skill": "records/skills/playerclass05/razorwind1.dbr",
+      "skill_name": "Callidor's Tempest",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        8
+      ],
+      "main_skill": "records/skills/playerclass05/skyshard1.dbr",
+      "skill_name": "Trozan's Sky Shard",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/illomen1.dbr",
+      "skill_name": "Ill Omen",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/lifetap1.dbr",
+      "skill_name": "Drain Essence",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/ravenousearth1.dbr",
+      "skill_name": "Ravenous Earth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/reapspirit1.dbr",
+      "skill_name": "Reap Spirit",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/soulsiphon1.dbr",
+      "skill_name": "Siphon Souls",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/summon_blightbeast1.dbr",
+      "skill_name": "Summon Blight Fiend",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/summon_skeleton1.dbr",
+      "skill_name": "Raise Skeletons",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        9
+      ],
+      "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+      "skill_name": "Albrecht's Aether Ray",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        9
+      ],
+      "main_skill": "records/skills/playerclass05/arcanemissile.dbr",
+      "skill_name": "Panetti's Replicating Missile",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        9
+      ],
+      "main_skill": "records/skills/playerclass05/razorwind1.dbr",
+      "skill_name": "Callidor's Tempest",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        9
+      ],
+      "main_skill": "records/skills/playerclass05/skyshard1.dbr",
+      "skill_name": "Trozan's Sky Shard",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/aegis1.dbr",
+      "skill_name": "Aegis of Menhir",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        5,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/judgment1.dbr",
+      "skill_name": "Judgment",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/righteousfervor1.dbr",
+      "skill_name": "Righteous Fervor",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/summon_celestialguardian1.dbr",
+      "skill_name": "Summon Guardian of Empyrion",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        10
+      ],
+      "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+      "skill_name": "Albrecht's Aether Ray",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        10
+      ],
+      "main_skill": "records/skills/playerclass05/arcanemissile.dbr",
+      "skill_name": "Panetti's Replicating Missile",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        10
+      ],
+      "main_skill": "records/skills/playerclass05/razorwind1.dbr",
+      "skill_name": "Callidor's Tempest",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        10
+      ],
+      "main_skill": "records/skills/playerclass05/skyshard1.dbr",
+      "skill_name": "Trozan's Sky Shard",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/onslaught1.dbr",
+      "skill_name": "Onslaught",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/wereraven1_skill02_icering.dbr",
+      "skill_name": "Cold Snap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/werewolf1_skill01_claws.dbr",
+      "skill_name": "Feral Claws",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        5,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/windsofasterkarn1.dbr",
+      "skill_name": "Winds of Asterkarn",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        7
+      ],
+      "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+      "skill_name": "Devouring Swarm",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        7
+      ],
+      "main_skill": "records/skills/playerclass06/graspingvines1.dbr",
+      "skill_name": "Grasping Vines",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        7
+      ],
+      "main_skill": "records/skills/playerclass06/savagery1.dbr",
+      "skill_name": "Savagery",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        7
+      ],
+      "main_skill": "records/skills/playerclass06/savagestrike1.dbr",
+      "skill_name": "Primal Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        7
+      ],
+      "main_skill": "records/skills/playerclass06/squall1.dbr",
+      "skill_name": "Wind Devil",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        7
+      ],
+      "main_skill": "records/skills/playerclass06/stormtotem01.dbr",
+      "skill_name": "Storm Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        7
+      ],
+      "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
+      "skill_name": "Summon Briarthorn",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        7
+      ],
+      "main_skill": "records/skills/playerclass06/summon_manticore1.dbr",
+      "skill_name": "Conjure Primal Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        7
+      ],
+      "main_skill": "records/skills/playerclass06/totem1.dbr",
+      "skill_name": "Wendigo Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/arcaneseal1.dbr",
+      "skill_name": "Inquisitor Seal",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/concussiverune1.dbr",
+      "skill_name": "Rune of Kalastor",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/icerune.dbr",
+      "skill_name": "Rune of Hagarrad",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/lightningnet1.dbr",
+      "skill_name": "Storm Box of Elgoloth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/purifyingflame1.dbr",
+      "skill_name": "Flames of Ignaffar",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/voiceofcommand1.dbr",
+      "skill_name": "Horn of Gandarr",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        7
+      ],
+      "main_skill": "records/skills/playerclass07/wordofpain1.dbr",
+      "skill_name": "Word of Pain",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        8
+      ],
+      "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+      "skill_name": "Devouring Swarm",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        8
+      ],
+      "main_skill": "records/skills/playerclass06/graspingvines1.dbr",
+      "skill_name": "Grasping Vines",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        8
+      ],
+      "main_skill": "records/skills/playerclass06/savagery1.dbr",
+      "skill_name": "Savagery",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        8
+      ],
+      "main_skill": "records/skills/playerclass06/savagestrike1.dbr",
+      "skill_name": "Primal Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        8
+      ],
+      "main_skill": "records/skills/playerclass06/squall1.dbr",
+      "skill_name": "Wind Devil",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        8
+      ],
+      "main_skill": "records/skills/playerclass06/stormtotem01.dbr",
+      "skill_name": "Storm Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        8
+      ],
+      "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
+      "skill_name": "Summon Briarthorn",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        8
+      ],
+      "main_skill": "records/skills/playerclass06/summon_manticore1.dbr",
+      "skill_name": "Conjure Primal Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        8
+      ],
+      "main_skill": "records/skills/playerclass06/totem1.dbr",
+      "skill_name": "Wendigo Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/illomen1.dbr",
+      "skill_name": "Ill Omen",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/lifetap1.dbr",
+      "skill_name": "Drain Essence",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/ravenousearth1.dbr",
+      "skill_name": "Ravenous Earth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/reapspirit1.dbr",
+      "skill_name": "Reap Spirit",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/soulsiphon1.dbr",
+      "skill_name": "Siphon Souls",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/summon_blightbeast1.dbr",
+      "skill_name": "Summon Blight Fiend",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/summon_skeleton1.dbr",
+      "skill_name": "Raise Skeletons",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        9
+      ],
+      "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+      "skill_name": "Devouring Swarm",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        9
+      ],
+      "main_skill": "records/skills/playerclass06/graspingvines1.dbr",
+      "skill_name": "Grasping Vines",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        9
+      ],
+      "main_skill": "records/skills/playerclass06/savagery1.dbr",
+      "skill_name": "Savagery",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        9
+      ],
+      "main_skill": "records/skills/playerclass06/savagestrike1.dbr",
+      "skill_name": "Primal Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        9
+      ],
+      "main_skill": "records/skills/playerclass06/squall1.dbr",
+      "skill_name": "Wind Devil",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        9
+      ],
+      "main_skill": "records/skills/playerclass06/stormtotem01.dbr",
+      "skill_name": "Storm Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        9
+      ],
+      "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
+      "skill_name": "Summon Briarthorn",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        9
+      ],
+      "main_skill": "records/skills/playerclass06/summon_manticore1.dbr",
+      "skill_name": "Conjure Primal Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        9
+      ],
+      "main_skill": "records/skills/playerclass06/totem1.dbr",
+      "skill_name": "Wendigo Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/aegis1.dbr",
+      "skill_name": "Aegis of Menhir",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        6,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/judgment1.dbr",
+      "skill_name": "Judgment",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/righteousfervor1.dbr",
+      "skill_name": "Righteous Fervor",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/summon_celestialguardian1.dbr",
+      "skill_name": "Summon Guardian of Empyrion",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        10
+      ],
+      "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+      "skill_name": "Devouring Swarm",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        10
+      ],
+      "main_skill": "records/skills/playerclass06/graspingvines1.dbr",
+      "skill_name": "Grasping Vines",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        10
+      ],
+      "main_skill": "records/skills/playerclass06/savagery1.dbr",
+      "skill_name": "Savagery",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        10
+      ],
+      "main_skill": "records/skills/playerclass06/savagestrike1.dbr",
+      "skill_name": "Primal Strike",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        10
+      ],
+      "main_skill": "records/skills/playerclass06/squall1.dbr",
+      "skill_name": "Wind Devil",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        10
+      ],
+      "main_skill": "records/skills/playerclass06/stormtotem01.dbr",
+      "skill_name": "Storm Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        10
+      ],
+      "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
+      "skill_name": "Summon Briarthorn",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        10
+      ],
+      "main_skill": "records/skills/playerclass06/summon_manticore1.dbr",
+      "skill_name": "Conjure Primal Spirit",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        10
+      ],
+      "main_skill": "records/skills/playerclass06/totem1.dbr",
+      "skill_name": "Wendigo Totem",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/onslaught1.dbr",
+      "skill_name": "Onslaught",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/wereraven1_skill02_icering.dbr",
+      "skill_name": "Cold Snap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/werewolf1_skill01_claws.dbr",
+      "skill_name": "Feral Claws",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        6,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/windsofasterkarn1.dbr",
+      "skill_name": "Winds of Asterkarn",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        8
+      ],
+      "main_skill": "records/skills/playerclass07/arcaneseal1.dbr",
+      "skill_name": "Inquisitor Seal",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        8
+      ],
+      "main_skill": "records/skills/playerclass07/concussiverune1.dbr",
+      "skill_name": "Rune of Kalastor",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        8
+      ],
+      "main_skill": "records/skills/playerclass07/icerune.dbr",
+      "skill_name": "Rune of Hagarrad",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        8
+      ],
+      "main_skill": "records/skills/playerclass07/lightningnet1.dbr",
+      "skill_name": "Storm Box of Elgoloth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        8
+      ],
+      "main_skill": "records/skills/playerclass07/purifyingflame1.dbr",
+      "skill_name": "Flames of Ignaffar",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        8
+      ],
+      "main_skill": "records/skills/playerclass07/voiceofcommand1.dbr",
+      "skill_name": "Horn of Gandarr",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        8
+      ],
+      "main_skill": "records/skills/playerclass07/wordofpain1.dbr",
+      "skill_name": "Word of Pain",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/illomen1.dbr",
+      "skill_name": "Ill Omen",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/lifetap1.dbr",
+      "skill_name": "Drain Essence",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/ravenousearth1.dbr",
+      "skill_name": "Ravenous Earth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/reapspirit1.dbr",
+      "skill_name": "Reap Spirit",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/soulsiphon1.dbr",
+      "skill_name": "Siphon Souls",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/summon_blightbeast1.dbr",
+      "skill_name": "Summon Blight Fiend",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        8
+      ],
+      "main_skill": "records/skills/playerclass08/summon_skeleton1.dbr",
+      "skill_name": "Raise Skeletons",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        9
+      ],
+      "main_skill": "records/skills/playerclass07/arcaneseal1.dbr",
+      "skill_name": "Inquisitor Seal",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        9
+      ],
+      "main_skill": "records/skills/playerclass07/concussiverune1.dbr",
+      "skill_name": "Rune of Kalastor",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        9
+      ],
+      "main_skill": "records/skills/playerclass07/icerune.dbr",
+      "skill_name": "Rune of Hagarrad",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        9
+      ],
+      "main_skill": "records/skills/playerclass07/lightningnet1.dbr",
+      "skill_name": "Storm Box of Elgoloth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        9
+      ],
+      "main_skill": "records/skills/playerclass07/purifyingflame1.dbr",
+      "skill_name": "Flames of Ignaffar",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        9
+      ],
+      "main_skill": "records/skills/playerclass07/voiceofcommand1.dbr",
+      "skill_name": "Horn of Gandarr",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        9
+      ],
+      "main_skill": "records/skills/playerclass07/wordofpain1.dbr",
+      "skill_name": "Word of Pain",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/aegis1.dbr",
+      "skill_name": "Aegis of Menhir",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        7,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/judgment1.dbr",
+      "skill_name": "Judgment",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/righteousfervor1.dbr",
+      "skill_name": "Righteous Fervor",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/summon_celestialguardian1.dbr",
+      "skill_name": "Summon Guardian of Empyrion",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        10
+      ],
+      "main_skill": "records/skills/playerclass07/arcaneseal1.dbr",
+      "skill_name": "Inquisitor Seal",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        10
+      ],
+      "main_skill": "records/skills/playerclass07/concussiverune1.dbr",
+      "skill_name": "Rune of Kalastor",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        10
+      ],
+      "main_skill": "records/skills/playerclass07/icerune.dbr",
+      "skill_name": "Rune of Hagarrad",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        10
+      ],
+      "main_skill": "records/skills/playerclass07/lightningnet1.dbr",
+      "skill_name": "Storm Box of Elgoloth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        10
+      ],
+      "main_skill": "records/skills/playerclass07/purifyingflame1.dbr",
+      "skill_name": "Flames of Ignaffar",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        10
+      ],
+      "main_skill": "records/skills/playerclass07/voiceofcommand1.dbr",
+      "skill_name": "Horn of Gandarr",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        10
+      ],
+      "main_skill": "records/skills/playerclass07/wordofpain1.dbr",
+      "skill_name": "Word of Pain",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/onslaught1.dbr",
+      "skill_name": "Onslaught",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/wereraven1_skill02_icering.dbr",
+      "skill_name": "Cold Snap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/werewolf1_skill01_claws.dbr",
+      "skill_name": "Feral Claws",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        7,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/windsofasterkarn1.dbr",
+      "skill_name": "Winds of Asterkarn",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        9
+      ],
+      "main_skill": "records/skills/playerclass08/illomen1.dbr",
+      "skill_name": "Ill Omen",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        9
+      ],
+      "main_skill": "records/skills/playerclass08/lifetap1.dbr",
+      "skill_name": "Drain Essence",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        9
+      ],
+      "main_skill": "records/skills/playerclass08/ravenousearth1.dbr",
+      "skill_name": "Ravenous Earth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        9
+      ],
+      "main_skill": "records/skills/playerclass08/reapspirit1.dbr",
+      "skill_name": "Reap Spirit",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        9
+      ],
+      "main_skill": "records/skills/playerclass08/soulsiphon1.dbr",
+      "skill_name": "Siphon Souls",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        9
+      ],
+      "main_skill": "records/skills/playerclass08/summon_blightbeast1.dbr",
+      "skill_name": "Summon Blight Fiend",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        9
+      ],
+      "main_skill": "records/skills/playerclass08/summon_skeleton1.dbr",
+      "skill_name": "Raise Skeletons",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/aegis1.dbr",
+      "skill_name": "Aegis of Menhir",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        8,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/judgment1.dbr",
+      "skill_name": "Judgment",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/righteousfervor1.dbr",
+      "skill_name": "Righteous Fervor",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        9
+      ],
+      "main_skill": "records/skills/playerclass09/summon_celestialguardian1.dbr",
+      "skill_name": "Summon Guardian of Empyrion",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        10
+      ],
+      "main_skill": "records/skills/playerclass08/illomen1.dbr",
+      "skill_name": "Ill Omen",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        10
+      ],
+      "main_skill": "records/skills/playerclass08/lifetap1.dbr",
+      "skill_name": "Drain Essence",
+      "playstyle": "channel",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        10
+      ],
+      "main_skill": "records/skills/playerclass08/ravenousearth1.dbr",
+      "skill_name": "Ravenous Earth",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        10
+      ],
+      "main_skill": "records/skills/playerclass08/reapspirit1.dbr",
+      "skill_name": "Reap Spirit",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        10
+      ],
+      "main_skill": "records/skills/playerclass08/soulsiphon1.dbr",
+      "skill_name": "Siphon Souls",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        10
+      ],
+      "main_skill": "records/skills/playerclass08/summon_blightbeast1.dbr",
+      "skill_name": "Summon Blight Fiend",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        10
+      ],
+      "main_skill": "records/skills/playerclass08/summon_skeleton1.dbr",
+      "skill_name": "Raise Skeletons",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/onslaught1.dbr",
+      "skill_name": "Onslaught",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/wereraven1_skill02_icering.dbr",
+      "skill_name": "Cold Snap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/werewolf1_skill01_claws.dbr",
+      "skill_name": "Feral Claws",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        8,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/windsofasterkarn1.dbr",
+      "skill_name": "Winds of Asterkarn",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        9,
+        10
+      ],
+      "main_skill": "records/skills/playerclass09/aegis1.dbr",
+      "skill_name": "Aegis of Menhir",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": "cooldown charges"
+    },
+    {
+      "mastery_pair": [
+        9,
+        10
+      ],
+      "main_skill": "records/skills/playerclass09/judgment1.dbr",
+      "skill_name": "Judgment",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        9,
+        10
+      ],
+      "main_skill": "records/skills/playerclass09/righteousfervor1.dbr",
+      "skill_name": "Righteous Fervor",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        9,
+        10
+      ],
+      "main_skill": "records/skills/playerclass09/summon_celestialguardian1.dbr",
+      "skill_name": "Summon Guardian of Empyrion",
+      "playstyle": "pet",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        9,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/onslaught1.dbr",
+      "skill_name": "Onslaught",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        9,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/wereraven1_skill02_icering.dbr",
+      "skill_name": "Cold Snap",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        9,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/werewolf1_skill01_claws.dbr",
+      "skill_name": "Feral Claws",
+      "playstyle": "attacker",
+      "weapon_requirement": "unknown",
+      "notes": null
+    },
+    {
+      "mastery_pair": [
+        9,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/windsofasterkarn1.dbr",
+      "skill_name": "Winds of Asterkarn",
+      "playstyle": "caster",
+      "weapon_requirement": "unknown",
+      "notes": null
+    }
+  ]
+}

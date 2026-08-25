@@ -1,0 +1,12 @@
+{
+  "pair": [
+    5,
+    7
+  ],
+  "main_skill": "records/skills/playerclass05/arcanemissile.dbr",
+  "skill_name": "Panetti's Replicating Missile",
+  "dps": 165363.88,
+  "survival": 7.4118414,
+  "confidence": "approximate",
+  "evals_used": 120002
+}

@@ -90,3 +90,42 @@ the discovery layer can reach real-build territory on its own.
   gate-setting change.
 - Weapon requirements are `unknown` on every skeleton until weapon-mode
   fields are parsed onto skills.
+
+## Re-run at EVALUATOR_SEMANTIC_VERSION v5 (2026-08-25, mechanics waves)
+
+Full re-run over all 513 skeletons with the mechanics waves active:
+trigger-stream credit in search scoring, uptime-weighted payload folds,
+pet model, timed-buff corrections, field triage, DoT pressure, CC
+exclusion. Evidence: `discovery-v5/`.
+
+| metric | v4-era run | v5 run |
+|---|---|---|
+| feasible at 30k sweep | 20 / 513 | **33 / 513** |
+| distinct pairs among feasible | 9 | **19** |
+| finals labelled `approximate` | 0 of 12 | **11 of 12** |
+| finals labelled `unsupported` | all leaders | 1 of 12 |
+
+Top finals (full table in `discovery-v5/funnel.md`):
+
+| pair | main skill | dps | survival | confidence |
+|---|---|---|---|---|
+| [5,7] | arcanemissile | 165364 | 7 | approximate |
+| [5,10] | onslaught1 | 117178 | 300 (capped) | approximate |
+| [4,5] | bladetrap1 | 100615 | 300 | approximate |
+| [5,6] | squall1 | 91776 | 105 | approximate |
+| [1,2] | cadence1 | 82050 | 300 | approximate |
+
+Reading:
+
+- The confidence wall fell: where every v4 finalist carried
+  `unsupported`, eleven of twelve v5 finalists are `approximate` — the
+  model now explains what its own numbers are made of.
+- Balanced winners surfaced. The v4 table was DPS-only ordering; the v5
+  gate plus survival pressure put Onslaught/Cadence/Bladetrap engines
+  with capped survival at the top instead of raw-DPS spikes.
+- Sweep feasibility rose 20 -> 33 and pair diversity 9 -> 19: trigger
+  streams and payload folds make more skeletons viable at low budgets.
+- One known issue visible: a stage-3 survivor at 206k DPS
+  (mortartrap) produced nothing feasible in its stage-4 rerun
+  (`validator-invalid`) — the P3 late-feasibility granularity issue,
+  now clearly labeled by the rejection persistence work.
