@@ -815,6 +815,9 @@ pub const KNOWN_UNSUPPORTED: &[&str] = &[
     // (the family #2 leftover surfaced verbatim on term rows); attack-skill
     // fumble riders have no path into the survival attacker-CC channel;
     // retaliation slow-of-type riders are DoT-style retaliation pools.
+    // The global chance companion of the consumed retaliation
+    // slow-attack-speed family has unverified modifier semantics.
+    "retaliationSlowAttackSpeedGlobal",
     "offensiveManaBurnDrainMin",
     "offensivePercentCurrentLifeMin",
     "offensiveProjectileFumbleDurationMin",
@@ -1040,12 +1043,13 @@ impl FieldSupport {
 /// counterpart (`offensive{X}`) before the read check, mirroring the item
 /// extractor.
 ///
-/// Disposition history (M23 mech-defense): the per-type crowd-control
+/// Disposition history: the per-type crowd-control
 /// resists `defensiveStun/Freeze/Knockdown/Trap/Petrify/Sleep` moved from
 /// unclassified to Supported by joining the model read set (family 9), and
 /// `characterEnergyAbsorptionPercent` moved out of [`KNOWN_UNSUPPORTED`]
-/// into the read set as a survival defense input (family 10) — the explicit
-/// unsupported-debt list is empty since then.
+/// into the read set as a survival defense input (family 10). M23 fields
+/// family 11 then populated [`KNOWN_UNSUPPORTED`] with the inspected
+/// declined clusters and closed every other unclassified pair.
 pub fn classify_field(name: &str, is_read: impl Fn(&str) -> bool) -> FieldSupport {
     let translated = name
         .strip_prefix("offensiveBase")

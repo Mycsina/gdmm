@@ -107,6 +107,12 @@ pub fn eval_read_set() -> BTreeSet<String> {
         // M23 fields family 11 truth fix: the pet TTL field feeds the pet
         // uptime model (skills.rs lifespan array, family 3 wave 1c).
         "spawnObjectsTimeToLive",
+        // M23 fields family 11: gear retaliation slow-attack-speed riders
+        // feed the survival attacker-CC channel (gd-survival cb_refs and
+        // the synthesized gear-retaliation-slow breaker).
+        "retaliationSlowAttackSpeedMin",
+        "retaliationSlowAttackSpeedDurationMin",
+        "retaliationSlowAttackSpeedChance",
         "onHitActivationChance",
         "skillChargeLevel",
         "skillChargeDuration",
@@ -893,11 +899,12 @@ mod tests {
     }
 
     /// The contract states come straight out of the classifier: consumed,
-    /// deliberately ignored, and unclassified (fall-through — no disposition
-    /// exists). The fourth state, explicitly unsupported, is currently
-    /// unreachable through real data because [`KNOWN_UNSUPPORTED`] is empty
-    /// since M23 mech-defense (family 10); the mechanism remains for future
-    /// explicit debt.
+    /// deliberately ignored, explicitly unsupported (known debt), and
+    /// unclassified (fall-through — no disposition exists). The Unsupported
+    /// state was unreachable through real data while [`KNOWN_UNSUPPORTED`]
+    /// stayed empty (families 10); M23 fields family 11 populated it with
+    /// the inspected-and-declined clusters, so the state is now exercised
+    /// with a real debt entry.
     #[test]
     fn classify_field_returns_each_contract_state() {
         let read = eval_read_set();
@@ -914,7 +921,13 @@ mod tests {
             classify_field("characterEnergyAbsorptionPercent", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Supported
         );
-        assert!(gd_data::coverage::KNOWN_UNSUPPORTED.is_empty());
+        // Family 11: the debt list is populated; a listed field classifies
+        // Unsupported even when nothing reads it.
+        assert!(!gd_data::coverage::KNOWN_UNSUPPORTED.is_empty());
+        assert_eq!(
+            classify_field("refreshCooldownTrigger", |n| read.contains(n)),
+            gd_data::coverage::FieldSupport::Unsupported
+        );
         assert_eq!(
             classify_field("defensiveStunMax", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Unclassified
