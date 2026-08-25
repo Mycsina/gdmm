@@ -97,6 +97,12 @@ did not touch hashes.rs. Until then:
   fails on exactly this row until re-pinned after the bump.
 - All other archetype rows (aar, dar, dot, grenado, retaliation,
   rotation, shapeshift, spam, wps) verified unchanged against their pins.
+- Full-profile tests failing on exactly that pin (both resolve with the
+  bump + re-pin): gd-cli::archetypes
+  archetype_regression_table_is_locked_live_data, and gd-cli::store_cache
+  cache_file_is_served_healed_and_bypassable_live_data (it runs
+  `dev archetypes` as its probe). Every other live-data test passes:
+  56 of 57 in the full profile's live-data set.
 - `gdmm dev repin` refuses to run while the installed build matches its
   registry pin, so the fixture patch belongs to the wave-bump commit that
   also lands the semantic-version change.
