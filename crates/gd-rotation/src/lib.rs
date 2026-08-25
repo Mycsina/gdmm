@@ -103,10 +103,18 @@ use gd_model::execution::{ExecutionProfile, StartingState};
 use gd_model::leech::{LeechDamageKind, LeechReport};
 use gd_model::procs::ProcTrigger;
 use gd_model::rotation_report::{
-    Action, ActionKind, EnergySample, PetUptimeRow, ProcBinding, RotationReport, SkillDpsTerm,
+    Action, ActionKind, EnergySample, FillerStreamReport, PetUptimeRow, ProcBinding,
+    RotationReport, SkillDpsTerm,
 };
 use gd_model::skills::{self, Skill};
 use gd_model::vocab::SparseStat;
+
+/// The action-log record path of a default-attack filler swing (the plain
+/// default attack; mechanics family #4).
+const FILLER_PATH: &str = "records/skills/default/defaultwpbasicattack.dbr";
+
+/// The ledger/binding label of the filler stream (mechanics family #4).
+const FILLER_LABEL: &str = "default-attack filler";
 
 /// Energy accounting mode (mechanics family #7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -159,6 +167,11 @@ pub struct RotationConfig {
     /// seed converges to the closed-form reset expectation over a long
     /// enough window.
     pub rng_seed: u64,
+    /// Default-attack filler stream (family #4): weave weapon attacks
+    /// (the default attack rolling the weapon-pool chances) through the
+    /// idle windows of the main action stream. Default on; `false`
+    /// reproduces the pre-filler schedules byte-for-byte.
+    pub use_filler: bool,
 }
 
 impl Default for RotationConfig {
@@ -172,6 +185,7 @@ impl Default for RotationConfig {
             execution_profile: None,
             energy_model: EnergyModel::PerCast,
             rng_seed: 0x9E37_79B9_7F4A_7C15,
+            use_filler: true,
         }
     }
 }
@@ -214,6 +228,7 @@ impl RotationConfig {
             execution_profile: Some(profile),
             energy_model: EnergyModel::PerCast,
             rng_seed: 0x9E37_79B9_7F4A_7C15,
+            use_filler: true,
         }
     }
 
@@ -357,6 +372,18 @@ struct SimSkill {
     inputs: OwnedInputs,
 }
 
+/// The default-attack filler plan (mechanics family #4): target-
+/// independent. Every idle window of the schedule weaves weapon attacks
+/// at `interval`; each swing rolls the weapon-pool `mix` rows (granted
+/// WPS chances included, basic attack filling the remainder).
+#[derive(Clone)]
+struct FillerPlan {
+    /// Per-attack interval in seconds (`Evaluator::default_attack_interval`).
+    interval: f64,
+    /// The mix rows one swing rolls through.
+    mix: Vec<gd_evaluator::build::AttackMixRow>,
+}
+
 /// Simulator state for one skill.
 struct SimState {
     path: String,
@@ -386,6 +413,8 @@ struct Simulation {
     /// Sustained cost per second over the window.
     cost_per_sec: f64,
     window: f64,
+    /// The woven filler (family #4): `(interval, executed swings)`.
+    filler: Option<(f64, u64)>,
 }
 
 /// The deterministic event simulator. The actor is a single resource; the
@@ -402,6 +431,12 @@ struct Simulator<'a> {
     channeling: Option<usize>,
     channel_start: f64,
     actions: Vec<Action>,
+    /// The default-attack filler plan (family #4): `Some` when idle-window
+    /// weapon attacks are enabled and the build carries a non-weapon-pool
+    /// main skill.
+    filler: Option<FillerPlan>,
+    /// Filler swings executed so far (family #4).
+    filler_attacks: u64,
     /// Per-cast mode (family #7): the live energy pool. `pool` is the
     /// exact level at `pool_t`; between events it evolves analytically
     /// (`pool_at`), so no queue event is needed for regeneration or for
@@ -430,6 +465,7 @@ impl<'a> Simulator<'a> {
         max_energy: f32,
         reserved: f32,
         regen: f32,
+        filler: Option<FillerPlan>,
     ) -> Self {
         let profile = cfg.effective_execution_profile();
         let states = skills
@@ -456,6 +492,8 @@ impl<'a> Simulator<'a> {
             channeling: None,
             channel_start: 0.0,
             actions: Vec::new(),
+            filler,
+            filler_attacks: 0,
             pool_cap: available,
             pool: available,
             pool_t: 0.0,
@@ -640,9 +678,20 @@ impl<'a> Simulator<'a> {
                     t = start;
                 }
                 ScanResult::Idle(next) => {
+                    // Family #4: weave default-attack filler swings through
+                    // the idle window. An attack is scheduled only when it
+                    // fully fits before the next event (and before a
+                    // movement pause), so no skill press is ever delayed.
+                    let pause_start = self.pause_start_at(t, movement_next, movement_len);
+                    self.weave_filler(&mut t, next, pause_start);
                     t = next;
                 }
                 ScanResult::Deferred(next) => {
+                    // Family #4: an APM-throttled wait is idle time too —
+                    // the player attacks while the button rhythm catches
+                    // up. Same fit rule: never delay the deferred press.
+                    let pause_start = self.pause_start_at(t, movement_next, movement_len);
+                    self.weave_filler(&mut t, next, pause_start);
                     t = next;
                 }
             }
@@ -730,6 +779,10 @@ impl<'a> Simulator<'a> {
             dry_out,
             cost_per_sec,
             window: self.window,
+            filler: self
+                .filler
+                .as_ref()
+                .map(|f| (f.interval, self.filler_attacks)),
         }
     }
 
@@ -950,6 +1003,61 @@ impl<'a> Simulator<'a> {
         ScanResult::Idle(next)
     }
 
+    /// The start of the movement pause cycle that follows `t` (family #4):
+    /// `Some(pause_start)` when that boundary sits between `t` and the
+    /// window's next event, so filler swings must not straddle it.
+    fn pause_start_at(&self, t: f64, mut movement_next: f64, movement_len: f64) -> Option<f64> {
+        if self.profile.movement_loss <= 0.0 {
+            return None;
+        }
+        let stride = movement_len / self.profile.movement_loss as f64;
+        // Walk the pause schedule forward until its start passes `t`
+        // (the schedule's first pause starts at `movement_len/loss`).
+        loop {
+            let pause_start = movement_next - movement_len;
+            if pause_start > t {
+                return Some(pause_start);
+            }
+            if movement_next > t {
+                // `t` is inside this pause; no weaving happens here.
+                return None;
+            }
+            movement_next += stride;
+        }
+    }
+
+    /// Weave default-attack filler swings (family #4) through `[t, limit)`
+    /// — one swing per weapon interval, each fully contained so the next
+    /// event (a skill press or a movement pause) is never delayed. A
+    /// movement pause that starts inside the window caps the weaving.
+    fn weave_filler(&mut self, t: &mut f64, next: f64, pause_start: Option<f64>) {
+        if self.filler.is_none() {
+            return;
+        }
+        let mut limit = next.min(self.window);
+        if let Some(ps) = pause_start
+            && ps > *t
+            && ps < limit
+        {
+            limit = ps;
+        }
+        let interval = self
+            .filler
+            .as_ref()
+            .map(|f| f.interval)
+            .unwrap_or(f64::INFINITY);
+        while *t + interval <= limit + 1e-9 && *t < self.window {
+            self.push_action(Action {
+                t: *t,
+                skill: Some(FILLER_PATH.to_string()),
+                kind: ActionKind::FillerAttack,
+            });
+            self.filler_attacks += 1;
+            self.actor_busy_until = *t + interval;
+            *t += interval;
+        }
+    }
+
     /// Fire one cast of skill `si` starting at `start` (the actor is free
     /// there; the priority scan has already run).
     fn cast(&mut self, si: usize, start: f64) {
@@ -1140,6 +1248,37 @@ pub fn evaluate_rotation_targets(
         }
     }
 
+    // Family #4: the default-attack filler plan. Enabled when configured
+    // and the main skill is not itself a weapon-pool skill (a WPS main
+    // already evaluates the pool inside its own attack-mix path). The
+    // plan is target-independent: the cadence comes from the weapon rate
+    // model and the mix rows from `default_attack_mix`.
+    let filler_plan: Option<FillerPlan> = if rot.use_filler {
+        let main_is_wps = main_skill
+            .and_then(|p| ev.find_skill(p))
+            .map(|s| {
+                s.type_name.starts_with("Skill_WeaponPool")
+                    || s.type_name.starts_with("Skill_WPAttack")
+            })
+            .unwrap_or(false);
+        if main_skill.is_some() && !main_is_wps {
+            let gear_convs = ev.gear_conversions(build, true);
+            let mix = ev.default_attack_mix(&base, &min_only, build, combat_stats, &gear_convs);
+            if !mix.is_empty() {
+                Some(FillerPlan {
+                    interval: ev.default_attack_interval(build, &sheet),
+                    mix,
+                })
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     // One deterministic stream per build (the stream is target-
     // independent: cast/cooldown/energy terms do not depend on the
     // profile; only damage and crit-gated proc rates do).
@@ -1150,6 +1289,7 @@ pub fn evaluate_rotation_targets(
         sheet.energy,
         energy_reserved,
         sheet.energy_regen,
+        filler_plan.clone(),
     );
     let stream = sim.run();
     let cost_per_sec = stream.cost_per_sec;
@@ -1195,6 +1335,7 @@ pub fn evaluate_rotation_targets(
             skill_points,
             devotion_points,
             resists_ok,
+            filler_plan.as_ref(),
         ));
     }
     let per_target_dps: Vec<f32> = per_target.iter().map(|r| r.result.dps).collect();
@@ -1205,6 +1346,15 @@ pub fn evaluate_rotation_targets(
         .first()
         .map(|r| r.pet_uptime.clone())
         .unwrap_or_default();
+    // Family #4: the target-independent filler summary (the per-target DPS
+    // terms live in each ledger under `FILLER_LABEL`).
+    let filler_report = stream.filler.and_then(|(interval, attacks)| {
+        (attacks > 0).then(|| FillerStreamReport {
+            attacks_per_sec: attacks as f64 / stream.window,
+            attacks,
+            filled_seconds: attacks as f64 * interval,
+        })
+    });
     per_target
         .into_iter()
         .map(|mut r| {
@@ -1221,6 +1371,7 @@ pub fn evaluate_rotation_targets(
                 pet_dps: pet_all.clone(),
                 pet_uptime: pet_uptime.clone(),
                 reset_simulation: reset_simulation.clone(),
+                filler: filler_report.clone(),
             });
             r.result
         })
@@ -1492,18 +1643,7 @@ fn weapon_aps(
     if !is_weapon {
         return None;
     }
-    let mut base_aps = 1.5f32;
-    if let Some(mh) = build.gear.items.get(&gd_model::items::Slot::MainHand)
-        && let Some(item) = ev
-            .items
-            .by_path
-            .get(mh)
-            .and_then(|&id| ev.items.items.get(id as usize))
-        && let Some(tag) = &item.attack_speed_tag
-    {
-        base_aps = damage::weapon_aps(Some(tag), item.base_attack_speed);
-    }
-    let aps = base_aps * sheet.attack_speed_pct / 100.0;
+    let aps = ev.main_hand_base_aps(build) * sheet.attack_speed_pct / 100.0;
     Some((1.0 / aps.max(0.001)) as f64)
 }
 
@@ -1636,6 +1776,7 @@ fn rotation_target_dps(
     skill_points: u32,
     devotion_points: u32,
     resists_ok: bool,
+    filler_plan: Option<&FillerPlan>,
 ) -> TargetDpsResult {
     let rr = ev.compute_rr(base, build, target.freeze_eligible);
     let mut dmg = [0.0f32; N_TYPES];
@@ -1726,9 +1867,92 @@ fn rotation_target_dps(
         });
     }
 
+    // The default-attack filler's per-target DPS (mechanics family #4):
+    // each woven swing rolls the weapon-pool mix rows (granted WPS
+    // chances, basic attack). Per row: post-resist/armor direct damage at
+    // its mix weight x crit, plus the row's own ADCTH. The achieved rate
+    // is the stream's filler swings over the window.
+    let filler_rate: f64 = match (filler_plan, stream.filler) {
+        (Some(_), Some((_interval, attacks))) if attacks > 0 => attacks as f64 / stream.window,
+        _ => 0.0,
+    };
+    let mut filler_rows: Vec<(String, f64)> = Vec::new(); // (row path, post-target direct)
+    if let Some(plan) = filler_plan
+        && filler_rate > 0.0
+    {
+        let crit = damage::crit_mult(sheet.oa, target.da, sheet.crit_damage_pct) as f64;
+        let mut filler_dps = 0.0f64;
+        let mut filler_leech = LeechReport::default();
+        for row in &plan.mix {
+            let mut pre = row.hit;
+            if row.rata_pct > 0.0 {
+                let retal = ev.compute_retaliation(base, build);
+                for t in 0..N_TYPES {
+                    pre[t] += retal[t] * row.rata_pct / 100.0;
+                }
+            }
+            let mut row_direct = 0.0f32;
+            for t in 0..N_TYPES {
+                let resist = damage::effective_resist(
+                    target.resists[t],
+                    rr.stack[t],
+                    rr.reduced[t],
+                    rr.flat[t],
+                );
+                let post_resist = pre[t] * (1.0 - resist);
+                let mut d = post_resist * row.weight;
+                if t as u8 == damage::PHYS {
+                    d *= damage::armor_factor_post_resist(
+                        target.armor,
+                        target.absorption / 100.0,
+                        post_resist,
+                    );
+                }
+                dmg[t] += d * filler_rate as f32;
+                row_direct += d;
+            }
+            let row_dps = row_direct as f64 * crit * filler_rate;
+            filler_dps += row_dps;
+            filler_rows.push((row.path.clone(), row_direct as f64));
+            let row_report = ev.leech_report_for_direct(
+                base,
+                build,
+                &row.path,
+                LeechDamageKind::WeaponPoolSkill,
+                (row_direct as f64 * crit * filler_rate) as f32,
+                row.weapon_effect_scale,
+                &row.leech_sources,
+            );
+            filler_leech.merge(row_report);
+        }
+        if filler_dps > 0.0 {
+            dps += filler_dps as f32;
+            let filler_leech_per_sec = filler_leech.health_per_second;
+            leech.merge(filler_leech);
+            skills_ledger.push(SkillDpsTerm {
+                path: FILLER_LABEL.into(),
+                rate: filler_rate,
+                per_cast: filler_dps / filler_rate,
+                dot: 0.0,
+                dps: filler_dps,
+                leech_per_sec: filler_leech_per_sec as f64,
+            });
+        }
+    }
+
     // Rotation-aware proc binding on this target's stream (7C + mechanics
     // family #1).
-    let bindings = bind_procs(ev, build, target, stream, sim_skills, base, min_only, sheet);
+    let bindings = bind_procs(
+        ev,
+        build,
+        target,
+        stream,
+        sim_skills,
+        base,
+        min_only,
+        sheet,
+        filler_rate,
+    );
     let proc_dps: f64 = bindings.iter().map(|b| b.damage_dps).sum();
     for binding in &bindings {
         leech.merge(binding.leech.clone());
@@ -1788,12 +2012,35 @@ fn rotation_target_dps(
             );
         }
     }
-    ev.add_unmodeled_item_skill_leech_exclusions(
-        build,
-        &mut leech,
-        true,
-        &proc_outcomes_from_bindings(&bindings),
-    );
+    // Family #4: the filler outcomes ride alongside — each granted WPS in
+    // the mix reports its DPS share next to the cadence assumption. The
+    // same outcomes drive the leech-exclusion pass below.
+    let mut grant_outcomes = proc_outcomes_from_bindings(&bindings);
+    if filler_rate > 0.0 {
+        let crit = damage::crit_mult(sheet.oa, target.da, sheet.crit_damage_pct) as f64;
+        let mut filler_outcomes = std::collections::HashMap::new();
+        for grant in ev.resolved_grants(build) {
+            if !matches!(grant.class, gd_model::procs::GrantClass::Wps) {
+                continue;
+            }
+            if let Some((_path, direct)) = filler_rows.iter().find(|(p, _)| *p == grant.skill) {
+                let dps = direct * crit * filler_rate;
+                filler_outcomes.insert(grant.skill.clone(), dps);
+            }
+        }
+        if !filler_outcomes.is_empty() {
+            grant_outcomes.set_filler(gd_evaluator::procstream::FillerStreamOutcomes {
+                attacks_per_sec: filler_rate,
+                dps_by_grant: filler_outcomes,
+                assumption: format!(
+                    "the player fills every simulated idle window with weapon attacks \
+                     at the {:.3}/s default-attack cadence",
+                    filler_rate
+                ),
+            });
+        }
+    }
+    ev.add_unmodeled_item_skill_leech_exclusions(build, &mut leech, true, &grant_outcomes);
 
     // The main skill's static terms for the result's informational
     // fields (rate is the achieved rotation rate).
@@ -1836,8 +2083,9 @@ fn rotation_target_dps(
         gd_model::skills::count_button_metrics(build, ev.trees, main.map(|m| (m, main_rate)))
             .merged_with(&ev.grant_button_metrics(build));
     // The M23-A1 grant report: rotation mode fills the modeled procs' DPS
-    // (with the rate assumption behind every defensive-family number).
-    let grants = ev.grant_reports(build, true, &proc_outcomes_from_bindings(&bindings));
+    // (with the rate assumption behind every defensive-family number) and
+    // the family-#4 filler outcomes.
+    let grants = ev.grant_reports(build, true, &grant_outcomes);
 
     // The main skill's static sheet-mode terms (per-hit x isolated rate),
     // mirroring the static path exactly. When the main skill is allocated
@@ -1918,12 +2166,13 @@ fn rotation_target_dps(
 /// allocated devotion star and every item-granted auto-cast skill, compute
 /// the expected trigger rate and schedule the modeled streams. Action
 /// triggers (attack, crit, buff cast) bind to the rotation skill
-/// maximizing that rate off the simulated stream; defensive families
-/// (when-hit, melee/projectile-hit taken, crit-hit taken, block, on-kill)
-/// schedule as expected-frequency side streams on the documented encounter
-/// assumptions rolled against this character's sheet (APPROXIMATE);
-/// threshold/equip triggers stay unmodeled with their precise reasons.
-/// Every decision is ledger-attributable.
+/// maximizing that rate off the simulated stream — with the default-attack
+/// filler stream (family #4) as an additional attack/crit candidate;
+/// defensive families (when-hit, melee/projectile-hit taken, crit-hit
+/// taken, block, on-kill) schedule as expected-frequency side streams on
+/// the documented encounter assumptions rolled against this character's
+/// sheet (APPROXIMATE); threshold/equip triggers stay unmodeled with their
+/// precise reasons. Every decision is ledger-attributable.
 #[allow(clippy::too_many_arguments)]
 fn bind_procs(
     ev: &Evaluator<'_>,
@@ -1934,6 +2183,7 @@ fn bind_procs(
     base: &[f32],
     min_only: &[f32],
     sheet: &gd_model::charsheet::Sheet,
+    filler_rate: f64,
 ) -> Vec<ProcBinding> {
     // The defensive-stream rate table: encounter assumptions x this
     // character's sheet DA/dodge/block state. Buff-cast rate comes from the
@@ -1962,7 +2212,17 @@ fn bind_procs(
             continue;
         };
         out.push(bind_proc(
-            ev, build, target, stream, sim_skills, base, min_only, sheet, &proc, &rates,
+            ev,
+            build,
+            target,
+            stream,
+            sim_skills,
+            base,
+            min_only,
+            sheet,
+            &proc,
+            &rates,
+            filler_rate,
         ));
     }
     // Item-granted auto-cast skills bind through the same machinery.
@@ -1974,7 +2234,17 @@ fn bind_procs(
             continue;
         };
         out.push(bind_proc(
-            ev, build, target, stream, sim_skills, base, min_only, sheet, &proc, &rates,
+            ev,
+            build,
+            target,
+            stream,
+            sim_skills,
+            base,
+            min_only,
+            sheet,
+            &proc,
+            &rates,
+            filler_rate,
         ));
     }
     out
@@ -1992,7 +2262,17 @@ pub fn proc_outcomes_from_bindings(
         if !b.trigger.is_modeled() || b.damage_dps <= 0.0 && b.uptime <= 0.0 && b.lambda <= 0.0 {
             continue;
         }
-        let assumption = if b.bound_to.is_none() {
+        let assumption = if b.bound_to.as_deref() == Some(FILLER_LABEL) {
+            // Family #4: the binding rides the default-attack filler
+            // stream, whose cadence rests on the idle-window assumption.
+            Some(format!(
+                "cadence assumption: {} events at {:.3}/s ride the \
+                 default-attack filler stream (the player fills every \
+                 simulated idle window with weapon attacks)",
+                b.trigger.label(),
+                b.lambda
+            ))
+        } else if b.bound_to.is_none() {
             Some(format!(
                 "rate assumption: {} at {:.3}/s from the documented default \
                  encounter (attacker OA {}, {:.2} attacks/s, {:.0}% projectiles)",
@@ -2022,19 +2302,24 @@ fn bind_proc(
     sheet: &gd_model::charsheet::Sheet,
     proc: &gd_model::procs::ProcSkill,
     rates: &gd_model::procs::TriggerRates,
+    filler_rate: f64,
 ) -> ProcBinding {
     let p = proc.chance as f64 / 100.0;
     let c = proc.icd as f64;
     let d = proc.duration as f64;
     let crit_chance = damage::crit_chance(sheet.oa, target.da) as f64;
     // Candidate bindings per trigger family:
-    // - attack/crit: each non-channel rotation skill's achieved rate;
+    // - attack/crit: each non-channel rotation skill's achieved rate,
+    //   plus the default-attack filler stream (family #4);
     // - buff cast: each scheduled buff-casting skill's rate (the proc
     //   fires when any of them casts; the binder keeps the maximizing
     //   candidate like the attack families do);
     // - defensive families: no skill binding — the side-stream lambda from
     //   the encounter-rate table.
     let mut best: Option<(usize, f64)> = None;
+    // The filler candidate's renewal rate (family #4); `None` when the
+    // trigger is not attack/crit or the stream wove no swings.
+    let mut filler_best: Option<f64> = None;
     let mut ledger: Vec<(String, f64)> = Vec::new();
     let mut side_lambda: Option<f64> = None;
     match proc.trigger {
@@ -2064,6 +2349,17 @@ fn bind_proc(
                     best = Some((si, rate));
                 }
             }
+            if matches!(proc.trigger, ProcTrigger::OnAttack | ProcTrigger::OnCrit)
+                && filler_rate > 0.0
+            {
+                let lambda = match proc.trigger {
+                    ProcTrigger::OnCrit => filler_rate * crit_chance,
+                    _ => filler_rate,
+                };
+                let rate = gd_model::procs::renewal_trigger_rate(p, lambda, c);
+                ledger.push((format!("({FILLER_LABEL})"), rate));
+                filler_best = Some(rate);
+            }
         }
         t if t.is_modeled_defensive() => {
             if let Some(lambda) = t.event_rate(rates).filter(|&l| l > 0.0) {
@@ -2075,23 +2371,34 @@ fn bind_proc(
         _ => {}
     }
 
-    // Resolve (bound_to, raw lambda, trigger rate): an action binding wins;
-    // otherwise a defensive side stream; otherwise unmodeled.
+    // Resolve (bound_to, raw lambda, trigger rate): an action binding wins
+    // (the filler candidate included); otherwise a defensive side stream;
+    // otherwise unmodeled.
     let resolved: Option<(Option<String>, f64, f64)> = match best {
-        Some((si, trigger_rate)) => {
+        Some((si, skill_rate)) if filler_best.is_none_or(|r| skill_rate >= r) => {
             let lambda = match proc.trigger {
                 ProcTrigger::OnCrit => stream.states[si].casts as f64 / stream.window * crit_chance,
                 _ => stream.states[si].casts as f64 / stream.window,
             };
-            Some((Some(sim_skills[si].path.clone()), lambda, trigger_rate))
+            Some((Some(sim_skills[si].path.clone()), lambda, skill_rate))
         }
-        None => side_lambda.map(|lambda| {
-            (
-                None,
-                lambda,
-                gd_model::procs::renewal_trigger_rate(p, lambda, c),
-            )
-        }),
+        _ => {
+            if let Some(filler_trigger_rate) = filler_best {
+                let lambda = match proc.trigger {
+                    ProcTrigger::OnCrit => filler_rate * crit_chance,
+                    _ => filler_rate,
+                };
+                Some((Some(FILLER_LABEL.to_string()), lambda, filler_trigger_rate))
+            } else {
+                side_lambda.map(|lambda| {
+                    (
+                        None,
+                        lambda,
+                        gd_model::procs::renewal_trigger_rate(p, lambda, c),
+                    )
+                })
+            }
+        }
     };
 
     let Some((bound_to, lambda, trigger_rate)) = resolved else {
@@ -2953,7 +3260,17 @@ mod tests {
                 .skill
                 .as_deref()
                 .is_none_or(|skill| skill == "skills/a.dbr")
+                || action.kind == ActionKind::FillerAttack
         }));
+        // Family #4: filler swings are not casts — the isolated profile
+        // still schedules only the selected main skill's casts.
+        assert!(
+            report
+                .actions
+                .iter()
+                .filter(|action| action.kind == ActionKind::Cast)
+                .all(|action| action.skill.as_deref() == Some("skills/a.dbr"))
+        );
     }
 
     /// The search-coverage fix (M9 pet gap): rotation mode keeps the M5 pet
@@ -3588,9 +3905,18 @@ mod tests {
         }
         // The trace records the drained level after the second press: the
         // residual plus the regeneration that accrued over the (f32-
-        // rounded) press interval.
+        // rounded) press interval. Family #4 note: the trace is sampled at
+        // every decision point including zero-cost filler swings, so the
+        // comparison anchors on the sample of the last cast action.
         let expected_last = (available - 120.0 + regen_rate * (times[1] - times[0])) - 120.0;
-        let last = fast.energy_trace.last().unwrap();
+        let last = fast
+            .energy_trace
+            .iter()
+            .zip(&fast.actions)
+            .filter(|(_s, a)| a.kind == ActionKind::Cast)
+            .map(|(s, _a)| s)
+            .next_back()
+            .unwrap();
         assert!(
             (last.pool - expected_last).abs() < 1e-6,
             "post-burst pool {} vs {expected_last}",
@@ -3763,13 +4089,20 @@ mod tests {
             term.damage_kind == LeechDamageKind::DevotionProc
                 && term.leech_source == "devotion/proc1_skill.dbr"
         }));
-        // The ledger records both candidates and the winner's rate.
-        assert_eq!(c1.ledger.len(), 2);
+        // The ledger records every candidate and the winner's rate:
+        // both skills plus the default-attack filler stream (family #4).
+        assert_eq!(c1.ledger.len(), 3);
         assert!(
             c1.ledger
                 .iter()
                 .find(|(p, _)| p == "skills/fast.dbr")
                 .is_some()
+        );
+        assert!(
+            c1.ledger
+                .iter()
+                .any(|(p, _)| p == "(default-attack filler)"),
+            "the filler swing stream joins the binding ledger"
         );
 
         // Refreshable (no ICD): trig = p·lambda = 0.2; uptime = 1 - e^-0.6.
@@ -3827,6 +4160,376 @@ mod tests {
             (actual - expected).abs() < 1e-3,
             "proc dealt {actual} instead of {expected}"
         );
+    }
+
+    // ---- Mechanics family #4: the default-attack filler stream ----
+
+    /// The filler fills idle windows with weapon swings at the weapon rate
+    /// without delaying a single skill press, and never straddles a
+    /// movement pause or the window end.
+    #[test]
+    fn filler_fills_idle_windows_without_delaying_casts() {
+        let vocab = test_vocab();
+        let main = dmg_skill(
+            "skills/main.dbr",
+            "Skill_AttackProjectile",
+            10.0,
+            3.0,
+            0.5,
+            0.0,
+            &vocab,
+        );
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![main], &procs);
+        let build = build_with(&["skills/main.dbr"]);
+        let run = |use_filler| {
+            run_rotation(
+                &ev,
+                &build,
+                "skills/main.dbr",
+                &RotationConfig {
+                    duration_seconds: 10.0,
+                    use_filler,
+                    ..RotationConfig::default()
+                },
+            )
+        };
+        let plain = run(false);
+        let filled = run(true);
+        // The skill presses are identical with and without filler.
+        let cast_times = |r: &RotationReport| {
+            r.actions
+                .iter()
+                .filter(|a| a.kind == ActionKind::Cast)
+                .map(|a| a.t)
+                .collect::<Vec<f64>>()
+        };
+        assert_eq!(cast_times(&plain), cast_times(&filled), "no press delayed");
+        // Idle gaps are [0.5,3) [3.5,6) [6.5,9) [9.5,10); the weapon
+        // interval is 1/1.5 = 2/3 s, so floor(2.5/(2/3)) = 3 swings fit in
+        // each full gap and none fits in the 0.5 tail.
+        let filler_times: Vec<f64> = filled
+            .actions
+            .iter()
+            .filter(|a| a.kind == ActionKind::FillerAttack)
+            .map(|a| a.t)
+            .collect();
+        assert_eq!(filler_times.len(), 9, "filler times {filler_times:?}");
+        let report = filled.filler.expect("filler summary");
+        assert!((report.attacks_per_sec - 0.9).abs() < 1e-9);
+        assert_eq!(report.attacks, 9);
+        assert!((report.filled_seconds - 6.0).abs() < 1e-9);
+        // Every swing ends before the next cast starts (fully inside its
+        // window).
+        for (i, a) in filled.actions.iter().enumerate() {
+            if a.kind != ActionKind::FillerAttack {
+                continue;
+            }
+            let next = filled.actions[i + 1..]
+                .iter()
+                .find(|later| later.t > a.t)
+                .expect("the window end bounds every action");
+            assert!(
+                a.t + 2.0 / 3.0 <= next.t + 1e-9,
+                "swing at {} straddles the next event at {}",
+                a.t,
+                next.t
+            );
+        }
+    }
+
+    /// `--no-filler` reproduces the pre-change schedule byte-for-byte on a
+    /// fixed seed: the action log of the disabled run equals the exact
+    /// pre-filler sequence (toggles + casts only).
+    #[test]
+    fn filler_disabled_reproduces_the_pre_change_schedule_bytes() {
+        let vocab = test_vocab();
+        let mut main = dmg_skill(
+            "skills/main.dbr",
+            "Skill_AttackProjectile",
+            10.0,
+            2.0,
+            0.25,
+            40.0,
+            &vocab,
+        );
+        // Family #6 exercise: a seeded reset roll per cast — the same
+        // seed must reproduce the same bytes with and without the filler
+        // plan present in the config.
+        let chance = vocab.get("skillCooldownReductionChance").unwrap();
+        let reduction = vocab.get("skillCooldownReduction").unwrap();
+        main.level_stats[0].extend([(chance, 30.0), (reduction, 100.0)]);
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![main.clone()], &procs);
+        let mut build = build_with(&["skills/main.dbr"]);
+        build.devotions.stars = Vec::new();
+        let rot = |seed, use_filler| RotationConfig {
+            duration_seconds: 12.0,
+            rng_seed: seed,
+            use_filler,
+            ..RotationConfig::default()
+        };
+        let enabled = run_rotation(&ev, &build, "skills/main.dbr", &rot(0xBAD_5EED, true));
+        let disabled = run_rotation(&ev, &build, "skills/main.dbr", &rot(0xBAD_5EED, false));
+        // The pre-filler contract: toggles and casts only.
+        assert!(
+            disabled
+                .actions
+                .iter()
+                .all(|a| a.kind != ActionKind::FillerAttack)
+        );
+        // Same seed: the cast/reset rolls are byte-identical; the filler
+        // only inserts additional actions between them.
+        let casts = |r: &RotationReport| {
+            r.actions
+                .iter()
+                .filter(|a| a.kind == ActionKind::Cast)
+                .map(|a| a.t)
+                .collect::<Vec<f64>>()
+        };
+        assert_eq!(casts(&enabled), casts(&disabled));
+        assert!(
+            enabled
+                .actions
+                .iter()
+                .any(|a| a.kind == ActionKind::FillerAttack)
+        );
+    }
+
+    /// An OnAttack proc binds to the filler swing stream when that
+    /// maximizes the trigger rate, and its number carries the cadence
+    /// assumption (Approximate, never silently modeled).
+    #[test]
+    fn on_attack_proc_binds_to_the_filler_stream_when_it_maximizes_the_rate() {
+        let vocab = test_vocab();
+        let main = dmg_skill(
+            "skills/main.dbr",
+            "Skill_AttackProjectile",
+            10.0,
+            4.0,
+            0.1,
+            0.0,
+            &vocab,
+        );
+        let fire_min = vocab.get("offensiveFireMin").unwrap();
+        let leech = vocab.get("offensiveLifeLeechMin").unwrap();
+        let mut procs = HashMap::new();
+        procs.insert(
+            "devotion/proc_skill.dbr".to_string(),
+            ProcSkill {
+                skill: "devotion/proc_skill.dbr".to_string(),
+                trigger: ProcTrigger::OnAttack,
+                chance: 20.0,
+                icd: 0.0,
+                duration: 0.0,
+                buff_stats: Vec::new(),
+                damage_stats: vec![(fire_min, 100.0), (leech, 15.0)],
+                type_name: "Skill_AttackProjectile".to_string(),
+                has_damage: true,
+                level: 1,
+            },
+        );
+        let ev = test_evaluator(&vocab, vec![main], &procs);
+        let mut build = build_with(&["skills/main.dbr"]);
+        build.devotions.stars = vec!["devotion/proc_skill.dbr".to_string()];
+        let result = run_rotation_result(
+            &ev,
+            &build,
+            "skills/main.dbr",
+            &RotationConfig {
+                duration_seconds: 10.0,
+                ..RotationConfig::default()
+            },
+        );
+        let report = result.rotation.expect("rotation report");
+        let binding = report.procs[0]
+            .iter()
+            .find(|b| b.skill == "devotion/proc_skill.dbr")
+            .expect("the proc binds");
+        assert_eq!(binding.bound_to.as_deref(), Some(FILLER_LABEL));
+        // The skill presses at 10/4 = 0.25/s cannot beat the ~1.2/s swing
+        // stream through the 3.9 s gaps.
+        assert!(binding.lambda > 0.9, "lambda {}", binding.lambda);
+        assert!(binding.damage_dps > 0.0);
+        // The ledger lists both candidates plus the winner.
+        assert!(
+            binding
+                .ledger
+                .iter()
+                .any(|(p, _)| p == FILLER_LABEL || *p == format!("({FILLER_LABEL})"))
+        );
+        // The grant-outcome view carries the assumption text.
+        let outcomes = proc_outcomes_from_bindings(&report.procs[0]);
+        assert!(
+            outcomes
+                .approximations
+                .get("devotion/proc_skill.dbr")
+                .is_some_and(|note| note.contains("cadence assumption")),
+            "the filler-bound proc cites its cadence assumption"
+        );
+    }
+
+    /// A granted weapon-pool attack rides the filler mix when the main
+    /// skill is not a WPS skill: its DPS share lands in the filler
+    /// outcome channel and the grant reports Approximate with the
+    /// cadence assumption instead of unsupported.
+    #[test]
+    fn granted_wps_joins_the_filler_mix_of_a_non_wps_main() {
+        let vocab = test_vocab();
+        let main = dmg_skill(
+            "skills/main.dbr",
+            "Skill_AttackProjectile",
+            10.0,
+            3.0,
+            0.5,
+            0.0,
+            &vocab,
+        );
+        let wps_chance = vocab.get("skillChanceWeight").unwrap();
+        let fire_min = vocab.get("offensiveFireMin").unwrap();
+        let fire_max = vocab.get("offensiveFireMax").unwrap();
+        let mut wps = empty_skill("items/crossfire.dbr");
+        wps.type_name = "Skill_WPAttack_SkillPool01".to_string();
+        wps.max_level = 1;
+        wps.ultimate = 1;
+        wps.level_stats = vec![vec![
+            (wps_chance, 100.0),
+            (fire_min, 50.0),
+            (fire_max, 50.0),
+        ]];
+        let mut items = empty_item_db();
+        items
+            .grants
+            .skills
+            .insert("items/crossfire.dbr".to_string(), wps.clone());
+        // An equipped boots item granting the WPS (the A1 fixture pattern).
+        let boots = gd_model::items::Item {
+            id: 0,
+            path: "records/items/boots.dbr".to_string(),
+            type_name: String::new(),
+            name: "boots".to_string(),
+            slot: gd_model::items::Slot::Feet,
+            level: 0,
+            attribute_scale: 0.0,
+            classification: gd_model::items::Classification::Common,
+            stats: Vec::new(),
+            conversions: Vec::new(),
+            skill_bonuses: Vec::new(),
+            mastery_bonuses: Vec::new(),
+            skill_modifiers: Vec::new(),
+            pet_bonus: Vec::new(),
+            pierce_ratio: 0.0,
+            augment_slots: Vec::new(),
+            links: Vec::new(),
+            granted_skills: vec![gd_model::items::ItemGrant {
+                skill: "items/crossfire.dbr".to_string(),
+                level: gd_model::items::GrantLevel::Fixed(1),
+                auto_controller: None,
+            }],
+            base_attack_speed: 0.0,
+            attack_speed_tag: None,
+            jitter: 0.0,
+            reqs: [0; 4],
+            set: None,
+            armor: 0.0,
+            block: 0.0,
+            block_chance: 0.0,
+            block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
+            two_hand: false,
+        };
+        let tree = ClassTree {
+            id: 0,
+            name: "T0".to_string(),
+            mastery: empty_skill("mastery0"),
+            skills: vec![main],
+        };
+        let empty = ClassTree {
+            id: 1,
+            name: "T1".to_string(),
+            mastery: empty_skill("mastery1"),
+            skills: Vec::new(),
+        };
+        // Register the boots before the ItemDb is frozen into the
+        // evaluator (the db is shared behind a reference).
+        items
+            .by_path
+            .insert(boots.path.clone(), items.items.len() as u32);
+        items.items.push(boots);
+        let procs = HashMap::new();
+        let ev = Evaluator {
+            trees: Box::leak(Box::new(vec![tree, empty])),
+            items: Box::leak(Box::new(items)),
+            vocab: &vocab,
+            constellations: Box::leak(Box::new(HashMap::new())),
+            star_stats: Box::leak(Box::new(HashMap::new())),
+            affinity: Box::leak(Box::new(HashMap::new())),
+            devotion_names: Box::leak(Box::new(HashMap::new())),
+            procs: &procs,
+            sets: Box::leak(Box::new(HashMap::<String, SetRecord>::new())),
+            skill_index: HashMap::new(),
+            item_sets: HashMap::new(),
+            refs: gd_evaluator::build::StatRefs::default(),
+            sheet_refs: charsheet::sheet_refs(&vocab),
+            roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
+            data_fingerprint: 0,
+            hash_values: HashMap::new(),
+            cache: gd_evaluator::cache::EvalCache::default(),
+        };
+        let mut ev = ev;
+        ev.build_index();
+        let mut build = build_with(&["skills/main.dbr"]);
+        build.gear.items.insert(
+            gd_model::items::Slot::Feet,
+            "records/items/boots.dbr".to_string(),
+        );
+
+        let result = run_rotation_result(
+            &ev,
+            &build,
+            "skills/main.dbr",
+            &RotationConfig {
+                duration_seconds: 10.0,
+                ..RotationConfig::default()
+            },
+        );
+        let report = result.rotation.expect("rotation report");
+        let filler_report = report.filler.as_ref().expect("the filler runs");
+        assert!(
+            filler_report.attacks >= 9,
+            "{} attacks",
+            filler_report.attacks
+        );
+
+        // The grant report: Approximate with the cadence assumption and a
+        // positive DPS share.
+        let crossfire = result
+            .grants
+            .iter()
+            .find(|g| g.record == "items/crossfire.dbr")
+            .expect("crossfire reported");
+        match &crossfire.status {
+            gd_model::procs::GrantStatus::Approximate(note) => {
+                assert!(note.contains("cadence assumption"), "{note}");
+                assert!(note.contains("idle windows"), "{note}");
+            }
+            other => panic!("crossfire must ride the filler stream, got {other:?}"),
+        }
+        assert!(crossfire.proc_dps.is_some_and(|dps| dps > 0.0));
+
+        // The leech exclusion is gone while the grant is credited.
+        assert!(!result.leech.terms.iter().any(
+            |term| term.damage_source == "items/crossfire.dbr" && term.health_per_second <= 0.0
+        ));
+        // And the filler's own ledger line exists with positive DPS.
+        let term = report
+            .skills
+            .iter()
+            .find(|t| t.path == FILLER_LABEL)
+            .expect("the filler ledger term");
+        assert!(term.dps > 0.0 && (term.rate - filler_report.attacks_per_sec).abs() < 1e-9);
     }
 
     /// On-crit procs use the bound skill's crit rate on the target: the

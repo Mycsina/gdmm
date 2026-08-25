@@ -33,6 +33,28 @@ pub enum ActionKind {
     Toggle,
     /// The energy pool hit zero (the M6 dry-out time).
     DryOut,
+    /// A default-attack filler swing in an idle window (mechanics family
+    /// #4): one weapon attack at the weapon-rate cadence that rolls the
+    /// weapon-pool chances (granted WPS included). `skill` carries the
+    /// filler's basic-attack record path.
+    FillerAttack,
+}
+
+/// The default-attack filler stream of one schedule (mechanics family #4):
+/// the idle-window attacks woven between the scheduled skills. Target
+/// independent; the per-target DPS terms live in the skills ledger under
+/// the `"default-attack filler"` path.
+#[derive(Debug, Clone)]
+pub struct FillerStreamReport {
+    /// The filler's attack cadence: one attack every `weapon_aps` interval
+    /// (the main-hand attack speed scaled by the sheet's % attack speed).
+    pub attacks_per_sec: f64,
+    /// Filler attacks executed inside the window.
+    pub attacks: u64,
+    /// Idle-window seconds the filler filled (the sum of the windows it
+    /// was scheduled into; diagnostic — the attacks never straddle a
+    /// window boundary).
+    pub filled_seconds: f64,
 }
 
 /// One point of the energy trace: the M6 integral pool at a decision point.
@@ -171,6 +193,10 @@ pub struct RotationReport {
     /// per-cast reset rolls' achieved mean interval next to the
     /// closed-form expectation. Empty without reset passives.
     pub reset_simulation: Vec<ResetRateRow>,
+    /// The default-attack filler stream (mechanics family #4): present
+    /// when the schedule wove idle-window weapon attacks (`use_filler`
+    /// and a non-weapon-pool main); `None` otherwise.
+    pub filler: Option<FillerStreamReport>,
 }
 
 /// A pet's summon-uptime factor and where it came from.
@@ -252,7 +278,20 @@ pub fn print_report(rot: &RotationReport) {
                 dry = true;
                 println!("  t={:>7.3}s  energy dry-out", a.t);
             }
+            ActionKind::FillerAttack => {
+                println!(
+                    "  t={:>7.3}s  default attack {}",
+                    a.t,
+                    a.skill.as_deref().unwrap_or("basic")
+                );
+            }
         }
+    }
+    if let Some(filler) = &rot.filler {
+        println!(
+            "filler stream (family #4): {} attacks at {:.3}/s across {:.2}s of idle windows",
+            filler.attacks, filler.attacks_per_sec, filler.filled_seconds
+        );
     }
     println!("per-skill ledger:");
     for term in &rot.skills {

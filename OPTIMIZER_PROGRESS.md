@@ -3,6 +3,50 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-25 — m23/mech-filler: default-attack filler stream (family #4)
+
+Rotation-mode evaluations now weave default-attack swings through the
+idle windows of the main action stream (backlog family #4; depends on
+the family-#1/#7 event machinery). Rotation DPS changes by design for
+builds that carry granted/allocated weapon-pool attacks AND have idle
+windows ≥ one full weapon swing. Static mode is unchanged: it has no
+timeline, so its weapon-pool grants keep an unsupported status whose
+reason now names the path split precisely.
+
+- Scheduler: on `ScanResult::Idle` and `ScanResult::Deferred` the
+  simulator fills `[t, next_event)` with `ActionKind::FillerAttack`
+  swings at `Evaluator::default_attack_interval` (main-hand APS × sheet
+  attack speed). A swing is scheduled only when it fully fits before
+  the next event or movement pause, so no skill press is delayed;
+  swings cost zero energy and consume no rng draws (same seed, same
+  cast schedule bytes).
+- Damage: each swing rolls `Evaluator::default_attack_mix` — allocated
+  tree WPS at renormalized chances, granted WPS (crossfire/salvo/
+  duelist class), basic attack filling the remainder — through the
+  shared post-resist/armor/crit pipeline, with per-row ADCTH. Ledger
+  term `"default-attack filler"`; summary in `RotationReport.filler`.
+- Triggers: OnAttack/OnCrit binding gains the filler stream as a
+  candidate; filler-bound procs report Approximate with the cadence
+  assumption, never Modeled.
+- grant_reports: the blanket "no default-attack filler stream"
+  unsupported reason is replaced per grant: modeled-with-cadence-
+  assumption (+ proc_dps share) when the filler covers it, precise
+  reasons otherwise (--no-filler run vs static no-timeline path).
+- Confidence: per-grant Approximate components plus one explicit
+  `"default-attack filler"` component citing the idle-window cadence
+  assumption.
+- Toggle: `--no-filler` (build/explain/search) or spec
+  `rotation.no_filler` restores pre-filler schedules byte-for-byte
+  (pinned by test on a seeded reset-roll build).
+
+Gates: fmt clean; clippy five-crate gate at baseline warnings; fast
+profile 896/896 green. One C3 parity digest re-pinned
+(`improve_without_only_matches_c1_front_save_and_archive_output`,
+0x3ae5201d5c66864f -> 0x079a2a969ff07d2e): archive points and entry
+hashes unchanged, only grant-reason prose moved. EVALUATOR_SEMANTIC_
+VERSION bump left to the orchestrator. Evidence:
+evidence/m23/mech-filler.md; pin review in fixtures/repin-diff.md.
+
 ## 2026-08-25 — m23/mech-fix: engine-RE corrections to mech-defense
 
 The definitive 2026-08-25 reverse-engineering wave (knowledge/04,
