@@ -4586,7 +4586,35 @@ impl<'a> Evaluator<'a> {
     /// pet's attack and innate stats at the summon level plus the
     /// `petBonusName` stats of every equipped piece. Player stats never
     /// enter the pet base and pet-bonus stats never enter the player base.
+    ///
+    /// Summon uptime uses the documented static default cadence; the
+    /// rotation path passes its ledger cadence through
+    /// [`Evaluator::pet_dps_with_cadence`] instead.
     pub fn pet_dps(&self, build: &Build, target: &TargetProfile, rr: &RrTerms) -> Vec<PetDps> {
+        self.pet_dps_inner(build, target, rr, None)
+    }
+
+    /// [`Evaluator::pet_dps`] with the rotation ledger's resummon cadence:
+    /// `cadence[path]` is the summon skill's achieved casts-per-second in
+    /// the simulated window. A temporary pet's uptime then derives from the
+    /// actual resummon cadence instead of the static default assumption.
+    pub fn pet_dps_with_cadence(
+        &self,
+        build: &Build,
+        target: &TargetProfile,
+        rr: &RrTerms,
+        cadence: &HashMap<String, f64>,
+    ) -> Vec<PetDps> {
+        self.pet_dps_inner(build, target, rr, Some(cadence))
+    }
+
+    fn pet_dps_inner(
+        &self,
+        build: &Build,
+        target: &TargetProfile,
+        rr: &RrTerms,
+        cadence: Option<&HashMap<String, f64>>,
+    ) -> Vec<PetDps> {
         let mut out = Vec::new();
         for tree in self.trees {
             for summon in &tree.skills {
@@ -4668,12 +4696,53 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 let r = &self.refs;
+                // `% Offensive Ability` granted to the pet (pet pool).
+                let oa_mod = self
+                    .vocab
+                    .get("characterOffensiveAbilityModifier")
+                    .unwrap_or(u16::MAX);
                 let at = |idx: u16| {
                     if idx == u16::MAX {
                         0.0
                     } else {
                         pet_base[idx as usize]
                     }
+                };
+                // Pet attack speed (mechanics backlog family 3): the same
+                // stat fields the player sheet uses, read out of the pet's
+                // own pool (innate growth + equipped pet-bonus records; 83
+                // of 903 pet-bonus records carry
+                // `characterAttackSpeedModifier`). The percentage rule and
+                // the cap constant are the capture-validated player ones;
+                // pets share the engine's speed pipeline. Assumption: the
+                // 200% cap applies to pets too (no contradicting data).
+                let speed_cap = gd_model::charsheet::ATTACK_SPEED_CAP_PERCENT
+                    + at(self.sheet_refs.atk_speed_max_mod);
+                let attack_speed_pct = (100.0 + at(r.atk_speed) + at(r.total_speed)).min(speed_cap);
+                let base_rate = damage::base_aps(
+                    pet.attack_speed_tag
+                        .as_deref()
+                        .unwrap_or("CharacterAttackSpeedAverage"),
+                );
+                let rate = base_rate * attack_speed_pct / 100.0;
+                // Pet crit: pet monster records carry `criticalHitSound` and
+                // 83 pet-bonus records carry `offensiveCritDamageModifier`,
+                // so pets roll the engine's shared OA-vs-DA crit table.
+                // Base OA comes from the bio equation `(charLevel*A)+B`
+                // (fail-closed to 0 when the shape differs); % OA and % crit
+                // damage come from the pet pool. The crit multiplier uses
+                // the player-validated tiers; not capture-validated on a
+                // pet, so this term is Modeled confidence.
+                // Assumption: DoTs crit like direct hits here, mirroring the
+                // player DPS pipeline's convention.
+                let oa = pet.base_oa.map_or(0.0, |(a, b)| a * level as f32 + b) + at(oa_mod);
+                // No derivable OA at all -> no crit roll either: fail closed
+                // to a neutral multiplier instead of inventing the low-PTH
+                // reduced-damage band for an unknown value.
+                let crit = if oa > 0.0 {
+                    damage::crit_mult(oa, target.da, at(r.crit_dmg))
+                } else {
+                    1.0
                 };
                 let mut pct = [0.0f32; N_TYPES];
                 for (t, slot) in pct.iter_mut().enumerate() {
@@ -4693,11 +4762,6 @@ impl<'a> Evaluator<'a> {
                     }
                     *slot = (mn + if mx > 0.0 { mx } else { mn }) * 0.5;
                 }
-                let rate = damage::base_aps(
-                    pet.attack_speed_tag
-                        .as_deref()
-                        .unwrap_or("CharacterAttackSpeedAverage"),
-                );
                 let mut hit = [0.0f32; N_TYPES];
                 let mut dot = [0.0f32; N_TYPES];
                 for t in 0..N_TYPES {
@@ -4717,7 +4781,7 @@ impl<'a> Evaluator<'a> {
                             post_resist,
                         );
                     }
-                    hit[t] = d;
+                    hit[t] = d * crit;
                     if r.dot_min[t] != u16::MAX || r.dot_max[t] != u16::MAX {
                         let mut mn = 0.0f32;
                         let mut mx = 0.0f32;
@@ -4735,19 +4799,67 @@ impl<'a> Evaluator<'a> {
                             let per_second = (mn + if mx > 0.0 { mx } else { mn })
                                 * 0.5
                                 * (1.0 + (pct[t] + global).max(0.0) / 100.0);
-                            dot[t] = per_second * (1.0 - resist) * (rate * duration).min(1.0);
+                            dot[t] =
+                                per_second * (1.0 - resist) * (rate * duration).min(1.0) * crit;
                         }
                     }
                 }
-                let dps: f32 = hit.iter().sum::<f32>() * rate + dot.iter().sum::<f32>();
+                // Summon uptime (mechanics backlog family 3). Permanent pets
+                // (no authored `spawnObjectsTimeToLive`) are always up —
+                // data-backed, not an approximation. A temporary pet is up
+                // `min(1, lifespan / recast interval)` of the time: the
+                // rotation ledger's achieved cast rate when one ran, else
+                // the static default cadence `max(cooldown, cast time)` (the
+                // fastest sustainable resummon; raw cooldown without CDR is
+                // the conservative direction, and recast energy cost is
+                // ignored).
+                let (uptime, uptime_source) = match pet.ttl_seconds {
+                    None => (1.0, gd_model::skills::UptimeSource::Permanent),
+                    Some(ttl) => {
+                        let ledger_rate = cadence
+                            .and_then(|c| c.get(&summon.path))
+                            .copied()
+                            .filter(|&rate| rate > 0.0);
+                        match ledger_rate {
+                            Some(casts_per_sec) => (
+                                (ttl / (casts_per_sec as f32).recip()).min(1.0),
+                                gd_model::skills::UptimeSource::RotationLedger,
+                            ),
+                            None => {
+                                let stats = self.skill_at(summon, level);
+                                let cooldown = stats
+                                    .iter()
+                                    .filter(|(i, _)| *i == r.cooldown)
+                                    .map(|(_, v)| *v)
+                                    .sum::<f32>();
+                                let cast = if summon.cast_time_default > 0.0 {
+                                    summon.cast_time_default
+                                } else {
+                                    summon.cast_time_seconds
+                                };
+                                let interval = cooldown.max(cast).max(0.001);
+                                (
+                                    (ttl / interval).min(1.0),
+                                    gd_model::skills::UptimeSource::StaticCadence,
+                                )
+                            }
+                        }
+                    }
+                };
+                let dps: f32 = (hit.iter().sum::<f32>() * rate + dot.iter().sum::<f32>()) * uptime;
                 out.push(PetDps {
                     name: summon.name.clone(),
                     path: summon.path.clone(),
                     level,
                     rate,
+                    attack_speed_pct,
+                    oa,
+                    crit,
                     hit,
                     dot,
                     dps,
+                    uptime,
+                    uptime_source,
                     pet_bonus_sources: bonus_sources,
                 });
             }
@@ -5366,19 +5478,35 @@ pub struct RetaliationAttack {
 }
 
 /// A pet-scaling pet's modeled DPS: its attack at the summon level, its own
-/// % bonuses (innate growth + equipped pet-bonus records), and its attack
-/// rate. Player stats never enter the pet base.
+/// % bonuses (innate growth + equipped pet-bonus records), its attack rate
+/// (pet-pool attack-speed modifiers applied), the pet crit roll, and the
+/// summon uptime factor. Player stats never enter the pet base.
 #[derive(Debug, Clone)]
 pub struct PetDps {
     pub name: String,
     pub path: String,
     pub level: u8,
     pub rate: f32,
-    /// Post-resist per-type per-hit damage.
+    /// The pet's effective attack-speed percentage (100 + pet-pool
+    /// modifiers, capped) that scales the tag's base rate.
+    pub attack_speed_pct: f32,
+    /// The pet's offensive ability (bio growth + pet-pool % OA) used for
+    /// the crit roll against the target's DA.
+    pub oa: f32,
+    /// Expected damage multiplier of the pet's OA-vs-DA crit roll
+    /// (`damage::crit_mult`), 1.0 when the pet has no derivable OA.
+    pub crit: f32,
+    /// Post-resist per-type per-hit damage, crit multiplier applied.
     pub hit: [f32; N_TYPES],
-    /// Post-resist per-second DoT per type.
+    /// Post-resist per-second DoT per type, crit multiplier and DoT
+    /// saturation applied.
     pub dot: [f32; N_TYPES],
+    /// `(hit x rate + dot) x uptime`.
     pub dps: f32,
+    /// Fraction of the fight window a copy of this pet is alive.
+    pub uptime: f32,
+    /// How `uptime` was derived.
+    pub uptime_source: gd_model::skills::UptimeSource,
     /// Number of equipped pet-bonus records folded into the pet base.
     pub pet_bonus_sources: usize,
 }
@@ -5611,9 +5739,10 @@ pub struct BuildResult {
 
 impl BuildResult {
     /// The search-visible total DPS: the build's own DPS (main skill, or the
-    /// rotation stream in M16 mode) plus the pet-scaling pets' DPS (M5
-    /// model; summon uptime is M17). The pets term stays a separate field so
-    /// the M4 ledger reconciles against the main-skill DPS exactly.
+    /// rotation stream in M16 mode) plus the pet-scaling pets' DPS (M5 model
+    /// with attack speed, crit, and uptime from M23 mechanics family 3). The
+    /// pets term stays a separate field so the M4 ledger reconciles against
+    /// the main-skill DPS exactly.
     pub fn dps_total(&self) -> f32 {
         self.dps + self.pets.iter().map(|p| p.dps).sum::<f32>()
     }
@@ -5758,13 +5887,18 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
     );
     for pet in &result.pets {
         println!(
-            "pet {} @{}: {:.1} per hit x {:.3}/s + dot {:.1}/s = {:.0} dps ({} pet-bonus sources)",
+            "pet {} @{}: {:.1} per hit x {:.3}/s ({:.0}% atk speed, OA {:.0}, crit x{:.2}) + dot {:.1}/s = {:.0} dps x uptime {:.2} ({}) ({} pet-bonus sources)",
             pet.name,
             pet.level,
             pet.hit.iter().sum::<f32>(),
             pet.rate,
+            pet.attack_speed_pct,
+            pet.oa,
+            pet.crit,
             pet.dot.iter().sum::<f32>(),
             pet.dps,
+            pet.uptime,
+            pet.uptime_source.label(),
             pet.pet_bonus_sources
         );
     }
@@ -9054,6 +9188,8 @@ mod tests {
             innate: None,
             attack_speed_tag: None,
             pet_type: "Pet".to_string(),
+            ttl_seconds: None,
+            base_oa: None,
         });
         let trees = [ClassTree {
             id: 0,
@@ -9195,6 +9331,8 @@ mod tests {
             innate: Some(Box::new(innate)),
             attack_speed_tag: Some("CharacterAttackSpeedAverage".to_string()),
             pet_type: "Pet".to_string(),
+            ttl_seconds: None,
+            base_oa: None,
         });
         let trees = [ClassTree {
             id: 0,
@@ -9237,6 +9375,232 @@ mod tests {
         );
         assert!((pet.dps - 1317.42).abs() < 1e-2, "pet dps {}", pet.dps);
         assert_eq!(pet.pet_bonus_sources, 1);
+    }
+
+    #[test]
+    fn pet_attack_speed_modifiers_scale_the_pet_rate() {
+        // Gear pet bonuses carry `characterAttackSpeedModifier` (83 of 903
+        // pet-bonus records); the pet rate must consume them like the
+        // player sheet does, under the same cap.
+        let mut vocab = StatVocab::new();
+        let phys_min = vocab.intern("offensivePhysicalMin");
+        let phys_max = vocab.intern("offensivePhysicalMax");
+        let atk_speed = vocab.intern("characterAttackSpeedModifier");
+        let mut attack = skill_with(
+            "skills/pet_attack.dbr",
+            "Skill_Passive",
+            vec![(phys_min, 100.0), (phys_max, 100.0)],
+        );
+        attack.max_level = 1;
+        attack.ultimate = 1;
+        let mut summon = skill_with("skills/summon.dbr", "Skill_SpawnPet", Vec::new());
+        summon.max_level = 1;
+        summon.ultimate = 1;
+        summon.pet_spawn = Some(gd_model::skills::PetSpawn {
+            attack: Box::new(attack),
+            innate: None,
+            attack_speed_tag: Some("CharacterAttackSpeedAverage".to_string()),
+            pet_type: "Pet".to_string(),
+            ttl_seconds: None,
+            base_oa: None,
+        });
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![summon],
+        }];
+        let mut ring = item("gear/ring.dbr", Slot::Ring1, Vec::new());
+        ring.pet_bonus = vec![(atk_speed, 50.0)];
+        let mut items = empty_items();
+        items.items.push(ring);
+        items.by_path.insert("gear/ring.dbr".to_string(), 0);
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build
+            .skills
+            .points
+            .insert("skills/summon.dbr".to_string(), 1);
+        build
+            .gear
+            .items
+            .insert(Slot::Ring1, "gear/ring.dbr".to_string());
+        let target = TargetProfile::default();
+        let cfg = CharConfig::from_allocations(100, [0; 3], [0, 0]);
+        let res = ev.evaluate_target(&build, Some("skills/summon.dbr"), &target, &cfg);
+        assert_eq!(res.pets.len(), 1);
+        let pet = &res.pets[0];
+        // 100 + 50 pet-side % attack speed -> 1.5 APS x 1.5.
+        assert!((pet.rate - 2.25).abs() < 1e-4, "rate {}", pet.rate);
+        assert!(
+            (pet.attack_speed_pct - 150.0).abs() < 1e-3,
+            "pct {}",
+            pet.attack_speed_pct
+        );
+
+        // The 200% engine cap bounds the percentage like the player sheet.
+        let mut ring = item("gear/ring.dbr", Slot::Ring1, Vec::new());
+        ring.pet_bonus = vec![(atk_speed, 500.0)];
+        let mut items = empty_items();
+        items.items.push(ring);
+        items.by_path.insert("gear/ring.dbr".to_string(), 0);
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let res = ev.evaluate_target(&build, Some("skills/summon.dbr"), &target, &cfg);
+        assert!(
+            (res.pets[0].attack_speed_pct - 200.0).abs() < 1e-3,
+            "capped pct {}",
+            res.pets[0].attack_speed_pct
+        );
+    }
+
+    #[test]
+    fn pet_crit_uses_the_bio_oa_and_pet_crit_damage() {
+        // Pets roll the shared OA-vs-DA crit table (criticalHitSound on the
+        // monster record; `offensiveCritDamageModifier` in 83 pet-bonus
+        // records). Base OA grows by the bio equation; a pet with no
+        // derivable OA keeps uncritted damage (fail closed).
+        let mut vocab = StatVocab::new();
+        let phys_min = vocab.intern("offensivePhysicalMin");
+        let phys_max = vocab.intern("offensivePhysicalMax");
+        let crit_dmg = vocab.intern("offensiveCritDamageModifier");
+        let mut attack = skill_with(
+            "skills/pet_attack.dbr",
+            "Skill_Passive",
+            vec![(phys_min, 100.0), (phys_max, 100.0)],
+        );
+        attack.max_level = 16;
+        attack.ultimate = 26;
+        let mut summon = skill_with("skills/summon.dbr", "Skill_TargetedSpawnPet", Vec::new());
+        summon.max_level = 16;
+        summon.ultimate = 26;
+        // Wraith-shaped bio growth: OA at level L is 6.5*L + 50.
+        summon.pet_spawn = Some(gd_model::skills::PetSpawn {
+            attack: Box::new(attack),
+            innate: None,
+            attack_speed_tag: Some("CharacterAttackSpeedAverage".to_string()),
+            pet_type: "Pet".to_string(),
+            ttl_seconds: None,
+            base_oa: Some((6.5, 50.0)),
+        });
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![summon],
+        }];
+        let mut ring = item("gear/ring.dbr", Slot::Ring1, Vec::new());
+        ring.pet_bonus = vec![(crit_dmg, 40.0)];
+        let mut items = empty_items();
+        items.items.push(ring);
+        items.by_path.insert("gear/ring.dbr".to_string(), 0);
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build
+            .skills
+            .points
+            .insert("skills/summon.dbr".to_string(), 16);
+        build
+            .gear
+            .items
+            .insert(Slot::Ring1, "gear/ring.dbr".to_string());
+        let target = TargetProfile::default();
+        let cfg = CharConfig::from_allocations(100, [0; 3], [0, 0]);
+        let res = ev.evaluate_target(&build, Some("skills/summon.dbr"), &target, &cfg);
+        assert_eq!(res.pets.len(), 1);
+        let pet = &res.pets[0];
+        let oa = 6.5 * 16.0 + 50.0;
+        assert!((pet.oa - oa).abs() < 1e-3, "oa {}", pet.oa);
+        let expected_crit = damage::crit_mult(oa, target.da, 40.0);
+        assert!(expected_crit > 1.0, "sanity: level-16 pet crits vs DA 0");
+        assert!((pet.crit - expected_crit).abs() < 1e-5, "crit {}", pet.crit);
+        // The reported DPS is exactly the uncritted terms times the roll.
+        let uncritted =
+            (pet.hit.iter().sum::<f32>() * pet.rate + pet.dot.iter().sum::<f32>()) / expected_crit;
+        assert!(
+            ((uncritted * expected_crit) - pet.dps).abs() < 1e-2,
+            "dps {}",
+            pet.dps
+        );
+    }
+
+    #[test]
+    fn temporary_pet_uptime_derives_from_ttl_and_cadence() {
+        // spawnObjectsTimeToLive authors the lifespan (manticore: TTL 20 s
+        // on a 45 s cooldown; stormtotem: TTL 14 s on a ~4.5 s cooldown).
+        // Permanent summons stay uptime-1.0 by data, not assumption.
+        let mut vocab = StatVocab::new();
+        let phys_min = vocab.intern("offensivePhysicalMin");
+        let phys_max = vocab.intern("offensivePhysicalMax");
+        let cooldown = vocab.intern("skillCooldownTime");
+        let mut attack = skill_with(
+            "skills/pet_attack.dbr",
+            "Skill_Passive",
+            vec![(phys_min, 100.0), (phys_max, 100.0)],
+        );
+        attack.max_level = 1;
+        attack.ultimate = 1;
+        let mut summon = skill_with(
+            "skills/summon_manticore.dbr",
+            "Skill_TargetedSpawnPet",
+            vec![(cooldown, 45.0)],
+        );
+        summon.max_level = 1;
+        summon.ultimate = 1;
+        summon.cast_time_seconds = 0.0;
+        summon.pet_spawn = Some(gd_model::skills::PetSpawn {
+            attack: Box::new(attack),
+            innate: None,
+            attack_speed_tag: Some("CharacterAttackSpeedAverage".to_string()),
+            pet_type: "Pet".to_string(),
+            ttl_seconds: Some(20.0),
+            base_oa: None,
+        });
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![summon],
+        }];
+        let sets = HashMap::new();
+        let items = empty_items();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build
+            .skills
+            .points
+            .insert("skills/summon_manticore.dbr".to_string(), 1);
+        let target = TargetProfile::default();
+        let rr = RrTerms {
+            stack: [0.0; N_TYPES],
+            reduced: [0.0; N_TYPES],
+            flat: [0.0; N_TYPES],
+        };
+        // Static default cadence: max(cooldown, cast time) = 45 s.
+        let pets = ev.pet_dps(&build, &target, &rr);
+        assert_eq!(pets.len(), 1);
+        assert!((pets[0].uptime - 20.0 / 45.0).abs() < 1e-4);
+        assert_eq!(
+            pets[0].uptime_source,
+            gd_model::skills::UptimeSource::StaticCadence
+        );
+        // The rotation ledger's achieved cadence replaces the default:
+        // recasting every 10 s covers the whole 20 s lifespan.
+        let mut cadence = HashMap::new();
+        cadence.insert("skills/summon_manticore.dbr".to_string(), 0.1_f64);
+        let pets = ev.pet_dps_with_cadence(&build, &target, &rr, &cadence);
+        assert!((pets[0].uptime - 1.0).abs() < 1e-4);
+        assert_eq!(
+            pets[0].uptime_source,
+            gd_model::skills::UptimeSource::RotationLedger
+        );
+        // A slower stream than the lifespan scales the uptime linearly:
+        // one cast per 40 s keeps the pet alive half of each interval.
+        let mut cadence = HashMap::new();
+        cadence.insert("skills/summon_manticore.dbr".to_string(), 1.0 / 40.0);
+        let pets = ev.pet_dps_with_cadence(&build, &target, &rr, &cadence);
+        assert!((pets[0].uptime - 20.0 / 40.0).abs() < 1e-4);
     }
 
     #[test]

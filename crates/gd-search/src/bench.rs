@@ -2283,6 +2283,8 @@ fn archetype_pet() -> Instance {
         innate: Some(Box::new(pet_innate)),
         attack_speed_tag: None,
         pet_type: "Pet".to_string(),
+        ttl_seconds: None,
+        base_oa: None,
     });
     let support: Vec<Skill> = (0..8)
         .map(|i| {

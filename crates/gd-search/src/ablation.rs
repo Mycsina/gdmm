@@ -2225,6 +2225,119 @@ mod tests {
         );
     }
 
+    /// M23 mechanics family 3: every modeled pet term gets an explicit
+    /// confidence component. Permanent summons (no authored lifespan) keep
+    /// uptime RuleValidated; a temporary summon under the static default
+    /// cadence is Approximate because the real resummon cadence depends on
+    /// play.
+    #[test]
+    fn pet_terms_get_explicit_confidence_components() {
+        let (mut vocab, mut trees, items, mut build, cfg) = fixture();
+        let phys_min = vocab.intern("offensivePhysicalMin");
+        let mut attack = empty_skill();
+        attack.path = "skills/pet_attack.dbr".to_string();
+        attack.type_name = "Skill_Passive".to_string();
+        attack.max_level = 1;
+        attack.ultimate = 1;
+        attack.level_stats = vec![vec![(phys_min, 100.0)]];
+        let mut summon = empty_skill();
+        summon.path = "skills/summon.dbr".to_string();
+        summon.type_name = "Skill_TargetedSpawnPet".to_string();
+        summon.name = "Summon".to_string();
+        summon.max_level = 1;
+        summon.ultimate = 1;
+        // Permanent pet: no authored spawnObjectsTimeToLive.
+        summon.pet_spawn = Some(gd_model::skills::PetSpawn {
+            attack: Box::new(attack),
+            innate: None,
+            attack_speed_tag: Some("CharacterAttackSpeedAverage".to_string()),
+            pet_type: "Pet".to_string(),
+            ttl_seconds: None,
+            base_oa: None,
+        });
+        trees[0].skills.push(summon);
+        build
+            .skills
+            .points
+            .insert("skills/summon.dbr".to_string(), 1);
+
+        let ev = evaluator(&trees, &vocab, &items);
+        let result = ev.evaluate_target(
+            &build,
+            Some("skills/main.dbr"),
+            &TargetProfile::default(),
+            &cfg,
+        );
+        assert!(!result.pets.is_empty(), "the summon must model a pet");
+        let comps = build_confidence_components(&ev, &build, Some("skills/main.dbr"), &result);
+        let speed = comps
+            .iter()
+            .find(|c| c.record == "pets" && c.mechanic == "pet attack speed")
+            .expect("pet attack speed classified");
+        assert_eq!(speed.confidence, Confidence::RuleValidated);
+        let crit = comps
+            .iter()
+            .find(|c| c.record == "pets" && c.mechanic == "pet crit roll")
+            .expect("pet crit classified");
+        assert_eq!(crit.confidence, Confidence::Modeled);
+        let uptime = comps
+            .iter()
+            .find(|c| c.record == "pets" && c.mechanic == "pet summon uptime")
+            .expect("pet uptime classified");
+        assert_eq!(uptime.confidence, Confidence::RuleValidated);
+        assert!(uptime.reason.contains("permanent by data"));
+    }
+
+    /// The temporary-summon variant of the uptime classification: under the
+    /// static default cadence the report is honest about the
+    /// approximation.
+    #[test]
+    fn temporary_pet_uptime_is_classified_approximate() {
+        let (mut vocab, mut trees, items, mut build, cfg) = fixture();
+        let phys_min = vocab.intern("offensivePhysicalMin");
+        let cooldown = vocab.intern("skillCooldownTime");
+        let mut temp_attack = empty_skill();
+        temp_attack.path = "skills/pet_attack2.dbr".to_string();
+        temp_attack.type_name = "Skill_Passive".to_string();
+        temp_attack.max_level = 1;
+        temp_attack.ultimate = 1;
+        temp_attack.level_stats = vec![vec![(phys_min, 100.0)]];
+        let mut temp = empty_skill();
+        temp.path = "skills/temp_summon.dbr".to_string();
+        temp.type_name = "Skill_TargetedSpawnPet".to_string();
+        temp.name = "Temp".to_string();
+        temp.max_level = 1;
+        temp.ultimate = 1;
+        temp.level_stats = vec![vec![(cooldown, 45.0)]];
+        temp.pet_spawn = Some(gd_model::skills::PetSpawn {
+            attack: Box::new(temp_attack),
+            innate: None,
+            attack_speed_tag: Some("CharacterAttackSpeedAverage".to_string()),
+            pet_type: "Pet".to_string(),
+            ttl_seconds: Some(20.0),
+            base_oa: None,
+        });
+        trees[0].skills.push(temp);
+        build
+            .skills
+            .points
+            .insert("skills/temp_summon.dbr".to_string(), 1);
+        let ev = evaluator(&trees, &vocab, &items);
+        let result = ev.evaluate_target(
+            &build,
+            Some("skills/main.dbr"),
+            &TargetProfile::default(),
+            &cfg,
+        );
+        let comps = build_confidence_components(&ev, &build, Some("skills/main.dbr"), &result);
+        let uptime = comps
+            .iter()
+            .find(|c| c.record == "pets" && c.mechanic == "pet summon uptime")
+            .expect("pet uptime classified");
+        assert_eq!(uptime.confidence, Confidence::Approximate);
+        assert!(uptime.reason.contains("static default cadence"));
+    }
+
     /// M23-A3 live-data acceptance on the owner's imported build (the
     /// acceptance fixture, the same character as the 2026-08-13 save):
     /// the classification matches the evidence — the charge count sits on
