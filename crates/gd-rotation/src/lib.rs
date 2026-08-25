@@ -682,33 +682,16 @@ impl<'a> Simulator<'a> {
                     // the idle window. An attack is scheduled only when it
                     // fully fits before the next event (and before a
                     // movement pause), so no skill press is ever delayed.
-                    if self.filler.is_some() {
-                        let mut limit = next.min(self.window);
-                        if self.profile.movement_loss > 0.0 {
-                            let pause_start = movement_next - movement_len;
-                            if pause_start > t && pause_start < limit {
-                                limit = pause_start;
-                            }
-                        }
-                        let interval = self
-                            .filler
-                            .as_ref()
-                            .map(|f| f.interval)
-                            .unwrap_or(f64::INFINITY);
-                        while t + interval <= limit + 1e-9 && t < self.window {
-                            self.push_action(Action {
-                                t,
-                                skill: Some(FILLER_PATH.to_string()),
-                                kind: ActionKind::FillerAttack,
-                            });
-                            self.filler_attacks += 1;
-                            self.actor_busy_until = t + interval;
-                            t += interval;
-                        }
-                    }
+                    let pause_start = self.pause_start_at(t, movement_next, movement_len);
+                    self.weave_filler(&mut t, next, pause_start);
                     t = next;
                 }
                 ScanResult::Deferred(next) => {
+                    // Family #4: an APM-throttled wait is idle time too —
+                    // the player attacks while the button rhythm catches
+                    // up. Same fit rule: never delay the deferred press.
+                    let pause_start = self.pause_start_at(t, movement_next, movement_len);
+                    self.weave_filler(&mut t, next, pause_start);
                     t = next;
                 }
             }
@@ -1018,6 +1001,61 @@ impl<'a> Simulator<'a> {
             }
         }
         ScanResult::Idle(next)
+    }
+
+    /// The start of the movement pause cycle that follows `t` (family #4):
+    /// `Some(pause_start)` when that boundary sits between `t` and the
+    /// window's next event, so filler swings must not straddle it.
+    fn pause_start_at(&self, t: f64, mut movement_next: f64, movement_len: f64) -> Option<f64> {
+        if self.profile.movement_loss <= 0.0 {
+            return None;
+        }
+        let stride = movement_len / self.profile.movement_loss as f64;
+        // Walk the pause schedule forward until its start passes `t`
+        // (the schedule's first pause starts at `movement_len/loss`).
+        loop {
+            let pause_start = movement_next - movement_len;
+            if pause_start > t {
+                return Some(pause_start);
+            }
+            if movement_next > t {
+                // `t` is inside this pause; no weaving happens here.
+                return None;
+            }
+            movement_next += stride;
+        }
+    }
+
+    /// Weave default-attack filler swings (family #4) through `[t, limit)`
+    /// — one swing per weapon interval, each fully contained so the next
+    /// event (a skill press or a movement pause) is never delayed. A
+    /// movement pause that starts inside the window caps the weaving.
+    fn weave_filler(&mut self, t: &mut f64, next: f64, pause_start: Option<f64>) {
+        if self.filler.is_none() {
+            return;
+        }
+        let mut limit = next.min(self.window);
+        if let Some(ps) = pause_start
+            && ps > *t
+            && ps < limit
+        {
+            limit = ps;
+        }
+        let interval = self
+            .filler
+            .as_ref()
+            .map(|f| f.interval)
+            .unwrap_or(f64::INFINITY);
+        while *t + interval <= limit + 1e-9 && *t < self.window {
+            self.push_action(Action {
+                t: *t,
+                skill: Some(FILLER_PATH.to_string()),
+                kind: ActionKind::FillerAttack,
+            });
+            self.filler_attacks += 1;
+            self.actor_busy_until = *t + interval;
+            *t += interval;
+        }
     }
 
     /// Fire one cast of skill `si` starting at `start` (the actor is free
@@ -1835,9 +1873,7 @@ fn rotation_target_dps(
     // its mix weight x crit, plus the row's own ADCTH. The achieved rate
     // is the stream's filler swings over the window.
     let filler_rate: f64 = match (filler_plan, stream.filler) {
-        (Some(_), Some((_interval, attacks))) if attacks > 0 => {
-            attacks as f64 / stream.window
-        }
+        (Some(_), Some((_interval, attacks))) if attacks > 0 => attacks as f64 / stream.window,
         _ => 0.0,
     };
     let mut filler_rows: Vec<(String, f64)> = Vec::new(); // (row path, post-target direct)
@@ -1857,8 +1893,12 @@ fn rotation_target_dps(
             }
             let mut row_direct = 0.0f32;
             for t in 0..N_TYPES {
-                let resist =
-                    damage::effective_resist(target.resists[t], rr.stack[t], rr.reduced[t], rr.flat[t]);
+                let resist = damage::effective_resist(
+                    target.resists[t],
+                    rr.stack[t],
+                    rr.reduced[t],
+                    rr.flat[t],
+                );
                 let post_resist = pre[t] * (1.0 - resist);
                 let mut d = post_resist * row.weight;
                 if t as u8 == damage::PHYS {
@@ -2172,7 +2212,16 @@ fn bind_procs(
             continue;
         };
         out.push(bind_proc(
-            ev, build, target, stream, sim_skills, base, min_only, sheet, &proc, &rates,
+            ev,
+            build,
+            target,
+            stream,
+            sim_skills,
+            base,
+            min_only,
+            sheet,
+            &proc,
+            &rates,
             filler_rate,
         ));
     }
@@ -2185,7 +2234,16 @@ fn bind_procs(
             continue;
         };
         out.push(bind_proc(
-            ev, build, target, stream, sim_skills, base, min_only, sheet, &proc, &rates,
+            ev,
+            build,
+            target,
+            stream,
+            sim_skills,
+            base,
+            min_only,
+            sheet,
+            &proc,
+            &rates,
             filler_rate,
         ));
     }
@@ -3206,11 +3264,13 @@ mod tests {
         }));
         // Family #4: filler swings are not casts — the isolated profile
         // still schedules only the selected main skill's casts.
-        assert!(report
-            .actions
-            .iter()
-            .filter(|action| action.kind == ActionKind::Cast)
-            .all(|action| action.skill.as_deref() == Some("skills/a.dbr")));
+        assert!(
+            report
+                .actions
+                .iter()
+                .filter(|action| action.kind == ActionKind::Cast)
+                .all(|action| action.skill.as_deref() == Some("skills/a.dbr"))
+        );
     }
 
     /// The search-coverage fix (M9 pet gap): rotation mode keeps the M5 pet
@@ -3855,7 +3915,7 @@ mod tests {
             .zip(&fast.actions)
             .filter(|(_s, a)| a.kind == ActionKind::Cast)
             .map(|(s, _a)| s)
-            .last()
+            .next_back()
             .unwrap();
         assert!(
             (last.pool - expected_last).abs() < 1e-6,
@@ -4212,10 +4272,12 @@ mod tests {
         let enabled = run_rotation(&ev, &build, "skills/main.dbr", &rot(0xBAD_5EED, true));
         let disabled = run_rotation(&ev, &build, "skills/main.dbr", &rot(0xBAD_5EED, false));
         // The pre-filler contract: toggles and casts only.
-        assert!(disabled
-            .actions
-            .iter()
-            .all(|a| a.kind != ActionKind::FillerAttack));
+        assert!(
+            disabled
+                .actions
+                .iter()
+                .all(|a| a.kind != ActionKind::FillerAttack)
+        );
         // Same seed: the cast/reset rolls are byte-identical; the filler
         // only inserts additional actions between them.
         let casts = |r: &RotationReport| {
@@ -4226,10 +4288,12 @@ mod tests {
                 .collect::<Vec<f64>>()
         };
         assert_eq!(casts(&enabled), casts(&disabled));
-        assert!(enabled
-            .actions
-            .iter()
-            .any(|a| a.kind == ActionKind::FillerAttack));
+        assert!(
+            enabled
+                .actions
+                .iter()
+                .any(|a| a.kind == ActionKind::FillerAttack)
+        );
     }
 
     /// An OnAttack proc binds to the filler swing stream when that
@@ -4288,8 +4352,12 @@ mod tests {
         assert!(binding.lambda > 0.9, "lambda {}", binding.lambda);
         assert!(binding.damage_dps > 0.0);
         // The ledger lists both candidates plus the winner.
-        assert!(binding.ledger.iter().any(|(p, _)| p == FILLER_LABEL
-            || *p == format!("({FILLER_LABEL})")));
+        assert!(
+            binding
+                .ledger
+                .iter()
+                .any(|(p, _)| p == FILLER_LABEL || *p == format!("({FILLER_LABEL})"))
+        );
         // The grant-outcome view carries the assumption text.
         let outcomes = proc_outcomes_from_bindings(&report.procs[0]);
         assert!(
@@ -4335,7 +4403,7 @@ mod tests {
             .skills
             .insert("items/crossfire.dbr".to_string(), wps.clone());
         // An equipped boots item granting the WPS (the A1 fixture pattern).
-        let mut boots = gd_model::items::Item {
+        let boots = gd_model::items::Item {
             id: 0,
             path: "records/items/boots.dbr".to_string(),
             type_name: String::new(),
@@ -4413,10 +4481,10 @@ mod tests {
         let mut ev = ev;
         ev.build_index();
         let mut build = build_with(&["skills/main.dbr"]);
-        build
-            .gear
-            .items
-            .insert(gd_model::items::Slot::Feet, "records/items/boots.dbr".to_string());
+        build.gear.items.insert(
+            gd_model::items::Slot::Feet,
+            "records/items/boots.dbr".to_string(),
+        );
 
         let result = run_rotation_result(
             &ev,
@@ -4429,7 +4497,11 @@ mod tests {
         );
         let report = result.rotation.expect("rotation report");
         let filler_report = report.filler.as_ref().expect("the filler runs");
-        assert!(filler_report.attacks >= 9, "{} attacks", filler_report.attacks);
+        assert!(
+            filler_report.attacks >= 9,
+            "{} attacks",
+            filler_report.attacks
+        );
 
         // The grant report: Approximate with the cadence assumption and a
         // positive DPS share.
@@ -4449,8 +4521,7 @@ mod tests {
 
         // The leech exclusion is gone while the grant is credited.
         assert!(!result.leech.terms.iter().any(
-            |term| term.damage_source == "items/crossfire.dbr"
-                && term.health_per_second <= 0.0
+            |term| term.damage_source == "items/crossfire.dbr" && term.health_per_second <= 0.0
         ));
         // And the filler's own ledger line exists with positive DPS.
         let term = report

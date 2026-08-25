@@ -4,6 +4,47 @@ installed build: steam-build-24619876
 data fingerprint: d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d
 pinned builds before: steam-build-24512838, steam-build-24619876
 
+## 2026-08-25 — M23 mech-filler (family #4): one C3 parity digest moved, no archetype pin
+
+The default-attack filler stream (rotation mode) changes evaluation
+output by design for builds with idle windows + weapon-pool grants.
+Locked fixture pins did not move: all archetype rows, bench optima and
+the acceptance sheet re-verified green in the fast profile (896/896) —
+the synthetic archetype fixtures either carry no WPS grants or no idle
+windows ≥ one weapon swing. One pin moved:
+
+- gd-cli `improve_without_only_matches_c1_front_save_and_archive_output`:
+  TERMINOLOGY_REFERENCE_DIGEST 0x3ae5201d5c66864f -> 0x079a2a969ff07d2e.
+  Cause: reporting prose only. The static-mode weapon-pool grant reason
+  changed ("fires on default weapon attacks; static evaluation has no
+  timeline, so there is no default-attack filler stream on this path;
+  rotation mode schedules it") and rotation explain output can carry
+  the filler ledger line + per-grant cadence notes. The test's archive
+  points (`1540.996…`, `14896.297…`) and entry hashes
+  (`03a949e703131e9c`, `40f9f748f18ada77`) are asserted UNCHANGED in
+  the same test — ranking is untouched; only grant-reason text entered
+  the canonical JSON.
+
+Live-data before/after on the owner crossfire/salvo/duelist carrier
+(fixtures/acceptance/sorcerer_ZP4m7YGZ, Grenado main): rotation-perfect
+window unchanged at 413312 DPS (no idle windows ≥ one swing — the
+charge-pool stream packs itself, so nothing moves and the grants keep
+precise unsupported reasons). Under the relaxed profile the same build
+moves 108452 -> 121613 rotation DPS (+12.1%): 18 filler swings at
+0.600/s across 7.86 s of idle windows contribute an 11099.8-DPS
+"default-attack filler" ledger term, Crossfire/Salvo/Duelist join as
+Approximate mix shares (2397.5/2397.5/3030.9 DPS + player ADCTH), and
+the OnAttack/OnCrit devotion streams re-bind to the filler cadence.
+`--no-filler` reproduces the pre-filler numbers byte-for-byte on the
+same seed (unit-pinned). The wave still needs one
+EVALUATOR_SEMANTIC_VERSION bump (not applied by the family agent).
+
+Known non-pins: the two `addon_search_*` search.rs tests fail when the
+suite runs at default thread count on this loaded machine and pass at
+<= 4 threads; verified identical failure at base integration@4a8d55e
+(wall-clock deadline in `pick_addon_best`), pre-existing flake, not a
+mech-fix regression.
+
 ## 2026-08-25 — m23/mech-fix RE corrections: no pin moved
 
 The mech-defense corrections (energy absorption demoted to report-only

@@ -1189,7 +1189,6 @@ fn rotation_config(
         .and_then(|value| value.get("no_filler"))
         .and_then(serde_json::Value::as_bool)
         .unwrap_or(false);
-    cfg.use_filler = !(spec_no_filler || no_filler);
     let spec_profile = spec
         .and_then(|value| value.get("improve"))
         .and_then(|value| value.get("execution_profile"))
@@ -1207,6 +1206,9 @@ fn rotation_config(
         })?;
         cfg = gd_rotation::RotationConfig::for_profile(profile);
     }
+    // Applied after the possible `for_profile` replacement above, which
+    // resets every field to the preset defaults.
+    cfg.use_filler = !(spec_no_filler || no_filler);
     if let Some(spec) = spec {
         let Some(block) = spec.get("rotation") else {
             return finish_rotation_config(cfg, seconds, mapm, movement);
@@ -12139,10 +12141,9 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(!no_filler_spec.use_filler);
-        let no_filler_flag =
-            rotation_config(true, None, None, None, None, None, true)
-                .unwrap()
-                .unwrap();
+        let no_filler_flag = rotation_config(true, None, None, None, None, None, true)
+            .unwrap()
+            .unwrap();
         assert!(!no_filler_flag.use_filler);
 
         let (profiles, aggregation) =
@@ -12781,7 +12782,14 @@ mod tests {
         // a wall-clock "timing" block to archives, which this test strips
         // alongside "generated" so the fingerprint stays about build and
         // delta semantics.
-        const TERMINOLOGY_REFERENCE_DIGEST: u64 = 0x3ae5201d5c66864f;
+        // Mechanics family #4 updates it again: the static-mode weapon-pool
+        // grant reason text changed ("static evaluation has no timeline,
+        // so there is no default-attack filler stream on this path") and
+        // rotation-mode explain output carries the filler ledger line and
+        // per-grant cadence notes. Archive points and entry hashes are
+        // unchanged (asserted above); only reporting prose moved. See
+        // fixtures/repin-diff.md.
+        const TERMINOLOGY_REFERENCE_DIGEST: u64 = 0x079a_2a96_9ff0_7d2e;
         assert_eq!(digest, TERMINOLOGY_REFERENCE_DIGEST);
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();

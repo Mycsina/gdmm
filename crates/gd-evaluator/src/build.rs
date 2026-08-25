@@ -991,7 +991,8 @@ impl<'a> Evaluator<'a> {
         } else if filler_ran {
             "fires on default weapon attacks; its record resolved with no \
              authored weapon-pool chance, so it cannot join the \
-             default-attack filler stream".to_string()
+             default-attack filler stream"
+                .to_string()
         } else {
             "fires on default weapon attacks; this evaluation scheduled no \
              default-attack filler stream (--no-filler disables it)"
@@ -2136,50 +2137,48 @@ impl<'a> Evaluator<'a> {
                             }
                         }
                     }
-                GrantClass::Wps => {
-                    // A weapon-pool main already evaluates the whole pool
-                    // (grants included) inside the attack-mix path.
-                    if main_is_wps {
-                        return GrantReport {
-                            record: grant.skill.clone(),
-                            source: grant.source.clone(),
-                            level: grant.level,
-                            mechanic,
-                            relevance,
-                            status: gd_model::procs::GrantStatus::Evaluated,
-                            proc_dps: None,
-                        };
-                    }
-                    let reason = match &outcomes.filler {
-                        // Mechanics family #4: the filler stream rolls the
-                        // weapon-pool chances on every idle-window swing;
-                        // grants in the mix report their share next to the
-                        // cadence assumption that produced it.
-                        Some(filler) => match filler.dps_by_grant.get(&grant.skill) {
-                            Some(dps) => {
-                                return GrantReport {
-                                    record: grant.skill.clone(),
-                                    source: grant.source.clone(),
-                                    level: grant.level,
-                                    mechanic,
-                                    relevance,
-                                    status: gd_model::procs::GrantStatus::Approximate(
-                                        format!(
+                    GrantClass::Wps => {
+                        // A weapon-pool main already evaluates the whole pool
+                        // (grants included) inside the attack-mix path.
+                        if main_is_wps {
+                            return GrantReport {
+                                record: grant.skill.clone(),
+                                source: grant.source.clone(),
+                                level: grant.level,
+                                mechanic,
+                                relevance,
+                                status: gd_model::procs::GrantStatus::Evaluated,
+                                proc_dps: None,
+                            };
+                        }
+                        let reason = match &outcomes.filler {
+                            // Mechanics family #4: the filler stream rolls the
+                            // weapon-pool chances on every idle-window swing;
+                            // grants in the mix report their share next to the
+                            // cadence assumption that produced it.
+                            Some(filler) => match filler.dps_by_grant.get(&grant.skill) {
+                                Some(dps) => {
+                                    return GrantReport {
+                                        record: grant.skill.clone(),
+                                        source: grant.source.clone(),
+                                        level: grant.level,
+                                        mechanic,
+                                        relevance,
+                                        status: gd_model::procs::GrantStatus::Approximate(format!(
                                             "cadence assumption: {:.3} default attacks/s \
                                              across the simulated idle windows; each swing \
                                              rolls the weapon-pool chances ({})",
                                             filler.attacks_per_sec, filler.assumption
-                                        ),
-                                    ),
-                                    proc_dps: (*dps > 0.0).then_some(*dps as f32),
-                                };
-                            }
-                            None => Self::wps_unsupported_reason(false, true),
-                        },
-                        None => Self::wps_unsupported_reason(rotation, false),
-                    };
-                    gd_model::procs::GrantStatus::Unsupported(reason)
-                }
+                                        )),
+                                        proc_dps: (*dps > 0.0).then_some(*dps as f32),
+                                    };
+                                }
+                                None => Self::wps_unsupported_reason(false, true),
+                            },
+                            None => Self::wps_unsupported_reason(rotation, false),
+                        };
+                        gd_model::procs::GrantStatus::Unsupported(reason)
+                    }
                     GrantClass::Toggle | GrantClass::Passive | GrantClass::Pressable => {
                         gd_model::procs::GrantStatus::Evaluated
                     }
