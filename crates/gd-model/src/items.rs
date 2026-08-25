@@ -906,7 +906,31 @@ fn pet_bonus_stats(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Vec<Sp
     else {
         return Vec::new();
     };
-    let Some(bonus_rec) = store.get(path) else {
+    let mut bonus_rec = store.get(path);
+    // Items point `petBonusName` at a `SkillSecondary_PetModifier` LINK
+    // node whose own stat arrays are empty; the actual bonus stats live on
+    // the pet-side skill the node modifies (`petSkillName`, e.g.
+    // medal_d109_summonblightfiend -> modifier_medal_d109_blightbeast,
+    // steam-build-24619876). Follow that one hop; anything else resolves
+    // directly as before.
+    if let Some(node) = bonus_rec
+        && node.type_name == "SkillSecondary_PetModifier"
+    {
+        let target = node
+            .fields
+            .iter()
+            .find(|f| f.name == "petSkillName")
+            .and_then(|f| {
+                f.values.iter().find_map(|v| match v {
+                    FieldValue::Str(s) => Some(s.as_str()),
+                    _ => None,
+                })
+            });
+        if let Some(target) = target {
+            bonus_rec = store.get(target).or(bonus_rec);
+        }
+    }
+    let Some(bonus_rec) = bonus_rec else {
         return Vec::new();
     };
     let (stats, _, _, _, _) = extract_stats(bonus_rec, store, vocab);
@@ -2403,6 +2427,49 @@ mod tests {
             parse_errors: 0,
             provenance: Default::default(),
         }
+    }
+
+    #[test]
+    fn pet_bonus_resolves_through_the_petmodifier_link_node() {
+        // Items point `petBonusName` at a SkillSecondary_PetModifier link
+        // node whose own arrays are empty; the bonus stats live one hop
+        // away on the pet-side skill (steam-build-24619876,
+        // medal_d109_summonblightfiend -> modifier_medal_d109_blightbeast).
+        let medal = record(
+            "records/items/test_medal.dbr",
+            "ArmorJewelry_Medal",
+            vec![string_field(
+                "petBonusName",
+                "records/skills/test_petmodifier.dbr",
+            )],
+        );
+        let node = record(
+            "records/skills/test_petmodifier.dbr",
+            "SkillSecondary_PetModifier",
+            vec![string_field(
+                "petSkillName",
+                "records/skills/test_petskill.dbr",
+            )],
+        );
+        let petskill = record(
+            "records/skills/test_petskill.dbr",
+            "Skill_Passive",
+            vec![field("offensiveDamageMultModifier", &[15.0])],
+        );
+        let store = store_with(vec![medal, node, petskill]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let item = parse_item(
+            store.get("records/items/test_medal.dbr").unwrap(),
+            &store,
+            &mut vocab,
+        )
+        .unwrap();
+        let dmg = vocab.get("offensiveDamageMultModifier").unwrap();
+        assert!(
+            item.pet_bonus.iter().any(|&(i, v)| i == dmg && v == 15.0),
+            "pet bonus must resolve through the link node: {:?}",
+            item.pet_bonus
+        );
     }
 
     #[test]

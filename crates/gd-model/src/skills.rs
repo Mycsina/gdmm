@@ -877,6 +877,22 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
         implementation = next;
         chain.push(next);
     }
+    // `SkillSecondary_PetModifier` tree nodes are pure link records: the
+    // allocatable stat arrays live on the pet-side skill the node modifies
+    // (`petSkillName`, e.g. summon_hellhound2_petmodifier ->
+    // petskill_hellhound_fireclaw, steam-build-24619876). Resolve that
+    // record as the implementation exactly like the buff wrappers above;
+    // the node's own type name stays the public identity so audit
+    // classification is unchanged. The petSkillName link itself is kept in
+    // `links`: the pet model matches nodes to summons through it.
+    if implementation.type_name == "SkillSecondary_PetModifier"
+        && let Some(target) = string_values(implementation, "petSkillName").first()
+        && seen.insert(target)
+        && let Some(next) = store.get(target)
+    {
+        implementation = next;
+        chain.push(next);
+    }
 
     let metadata = |name| {
         chain
@@ -1567,6 +1583,67 @@ mod tests {
             type_name: type_name.to_string(),
             fields,
         }
+    }
+
+    #[test]
+    fn pet_modifier_nodes_resolve_their_pet_skill_implementation() {
+        // `SkillSecondary_PetModifier` tree nodes are pure link records;
+        // the allocatable stat arrays and tree metadata live on the
+        // pet-side skill the node modifies (steam-build-24619876,
+        // summon_hellhound2_petmodifier -> petskill_hellhound_fireclaw).
+        // The node's own type name stays the public identity.
+        let node = record(
+            "records/skills/playerclass03/summon_hellhound2_petmodifier.dbr",
+            "SkillSecondary_PetModifier",
+            vec![field(
+                "petSkillName",
+                vec![FieldValue::Str(
+                    "records/skills/playerclass03/pets/petskill_fireclaw.dbr".to_string(),
+                )],
+            )],
+        );
+        let petskill = record(
+            "records/skills/playerclass03/pets/petskill_fireclaw.dbr",
+            "Skill_AttackWeapon",
+            vec![
+                field("skillMaxLevel", vec![FieldValue::Float(12.0)]),
+                field("skillTier", vec![FieldValue::Float(5.0)]),
+                field(
+                    "offensiveFireMin",
+                    vec![FieldValue::Float(36.0), FieldValue::Float(57.0)],
+                ),
+            ],
+        );
+        let store = Store {
+            records: HashMap::from([
+                (node.path.clone(), node.clone()),
+                (petskill.path.clone(), petskill),
+            ]),
+            tags: HashMap::new(),
+            anim_durations: HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = StatVocab::new();
+        let skill = parse_skill(&node, &store, &mut vocab);
+        assert_eq!(skill.type_name, "SkillSecondary_PetModifier");
+        assert_eq!(skill.max_level, 12);
+        assert_eq!(skill.tier, 5);
+        let fire = vocab.get("offensiveFireMin").unwrap();
+        assert!(
+            skill.level_stats[0]
+                .iter()
+                .any(|&(i, v)| i == fire && v == 36.0)
+                && skill.level_stats[1]
+                    .iter()
+                    .any(|&(i, v)| i == fire && v == 57.0),
+            "the pet-side arrays must become the node's level stats: {:?}",
+            skill.level_stats
+        );
+        // The link stays in `links`: the pet model matches modifier nodes
+        // to their summon through it.
+        assert!(skill.links.iter().any(|(f, _)| f == "petSkillName"));
     }
 
     #[test]
