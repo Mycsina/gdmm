@@ -1446,7 +1446,7 @@ fn rotation_target_dps(
         // The pets term stays out of `dps` (the rotation stream DPS) so
         // `BuildResult::dps_total` folds it exactly like the static
         // mode: `dps + sum(pets)`. The ledger entry keeps the term
-        // attributable (M4); summon uptime is M17.
+        // attributable (M4); uptime provenance rides in `pet_uptime`.
         skills_ledger.push(SkillDpsTerm {
             path: "pets (M5 model)".into(),
             rate: 0.0,

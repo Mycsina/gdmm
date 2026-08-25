@@ -5704,9 +5704,10 @@ pub struct BuildResult {
 
 impl BuildResult {
     /// The search-visible total DPS: the build's own DPS (main skill, or the
-    /// rotation stream in M16 mode) plus the pet-scaling pets' DPS (M5
-    /// model; summon uptime is M17). The pets term stays a separate field so
-    /// the M4 ledger reconciles against the main-skill DPS exactly.
+    /// rotation stream in M16 mode) plus the pet-scaling pets' DPS (M5 model
+    /// with attack speed, crit, and uptime from M23 mechanics family 3). The
+    /// pets term stays a separate field so the M4 ledger reconciles against
+    /// the main-skill DPS exactly.
     pub fn dps_total(&self) -> f32 {
         self.dps + self.pets.iter().map(|p| p.dps).sum::<f32>()
     }
