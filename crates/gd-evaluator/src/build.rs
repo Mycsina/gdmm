@@ -1458,11 +1458,20 @@ impl<'a> Evaluator<'a> {
         if !build.devotions.stars.is_empty() {
             for star in &build.devotions.stars {
                 // Devotion UI records use an `_skill` suffix for the proc
-                // payload attached to an allocated star. The payload's stats
-                // are conditional on that proc being active and therefore do
-                // not belong on the passive, no-procs sheet. Other nodes in
-                // the constellation remain separate star records and retain
-                // their unconditional passive stats.
+                // payload attached to an allocated star. Those stats are
+                // CONDITIONAL on the proc firing, so they never fold here
+                // unconditionally. Mechanics family #2 lifts the old blanket
+                // silence instead of the skip itself: every modeled proc's
+                // payload now reaches the combat base through
+                // `procstream::fold_proc_payloads`, weighted by its §8.1
+                // uptime (`static_buff_fold` in static mode, ledger uptimes
+                // in rotation mode); folding them here too would double
+                // count. Unmodeled triggers (LowHealth/LowMana/OnEquip/
+                // Other) stay excluded everywhere and surface their precise
+                // reason on the report rows instead of silence. Verified:
+                // no `_skill.dbr` star reachable through a constellation
+                // lacks a parsed proc, so this skip never drops passive
+                // stats.
                 if star.ends_with("_skill.dbr") {
                     continue;
                 }
@@ -1517,6 +1526,9 @@ impl<'a> Evaluator<'a> {
 
         let mut points = 0u32;
         for c in &build.devotions.constellations {
+            // See the exact-star branch above: `_skill.dbr` payloads are
+            // owned by the uptime-weighted fold (mechanics family #2), never
+            // folded unconditionally here.
             let stars = self.constellations.get(c);
             let stars = match stars {
                 Some(s) => s,

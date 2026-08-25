@@ -4,6 +4,18 @@ installed build: steam-build-24619876
 data fingerprint: d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d
 pinned builds before: steam-build-24512838, steam-build-24619876
 
+## 2026-08-25 — M23 mech-fold (family #2): no pin moved
+
+Uptime-weighted proc buff/debuff folds change evaluator outputs only for
+builds whose modeled procs carry stat windows. The locked fixture set
+(archetype rows, bench optima, acceptance sheet) allocates no such proc:
+fast profile 899/899 green with every fixture row identical — nothing to
+re-pin. A devotion-proc-heavy demo spec (Tempest + Ulzaad + Behemoth
+carrier) moved by design: static DPS 4920 -> 4990, rotation DPS
+7138 -> 7251; ledger residual stays 0.000000
+(evidence/m23/mech-fold.md §3). EVALUATOR_SEMANTIC_VERSION bump remains
+pending for the wave (orchestrator applies at merge).
+
 ## 2026-08-25 — m23/mech-fix RE corrections: no pin moved
 
 The mech-defense corrections (energy absorption demoted to report-only

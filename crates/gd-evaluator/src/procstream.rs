@@ -846,7 +846,8 @@ impl Evaluator<'_> {
                             // NEGATIVE weighted debuff, exactly like the
                             // pet-debuff overlay, so compute_rr's existing
                             // negative-value branch consumes it.
-                            if v < 0.0 && r.resists[t] != u16::MAX
+                            if v < 0.0
+                                && r.resists[t] != u16::MAX
                                 && let Some(dst) = rr_stack_idx(t as u8)
                             {
                                 term_stats.push((dst, v * w));

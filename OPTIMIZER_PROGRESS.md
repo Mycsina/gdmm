@@ -3,6 +3,26 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-25 — M23 mech-fold: uptime-weighted proc buff/debuff payloads
+
+Family #2 of the mechanics backlog (evidence/m23/mechanics-backlog.md).
+Proc-carried stat payloads no longer contribute zero: every modeled
+trigger stream folds its payload into the combat base weighted by the
+§8.1 uptime of its authored window. Player buffs (+% damage, OA,
+speed, regen) join the pools; enemy `-X% defensive{Type}` debuffs route
+through dedicated per-type slots consumed by `compute_rr`'s existing
+stack-family rule. Dedupe against the rotation's per-trigger payload
+application is by construction: attack-bearing payloads exclude exactly
+the damage-pool fields from the fold. Static mode weights at documented
+default uptimes; rotation mode at ledger uptimes; both report provenance
+rows and confidence components (Modeled for ledger-driven folds,
+Approximate for assumption-driven ones). fold_devotions keeps skipping
+`_skill.dbr` in the unconditional pass — now delegated to the weighted
+fold, with unmodeled triggers excluded everywhere and reasons surfaced.
+Ledger parity verified (residual 0 on a proc-heavy carrier); locked
+fixtures carry no stat-window procs so no pin moved. Full detail:
+evidence/m23/mech-fold.md.
+
 ## 2026-08-25 — m23/mech-fix: engine-RE corrections to mech-defense
 
 The definitive 2026-08-25 reverse-engineering wave (knowledge/04,
