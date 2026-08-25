@@ -271,6 +271,29 @@ pub struct ProcStreamOutcomes {
     /// Granted-skill record path -> the documented rate assumption behind
     /// its number (present = APPROXIMATE, absent + DPS present = Modeled).
     pub approximations: HashMap<String, String>,
+    /// The default-attack filler stream (mechanics family #4): present
+    /// when the evaluation scheduled idle-window weapon attacks whose
+    /// swings roll the weapon-pool chances. `None` on paths without a
+    /// timeline (static mode) or when the filler is disabled.
+    pub filler: Option<FillerStreamOutcomes>,
+}
+
+/// The scheduler's default-attack filler accounting for the weapon-pool
+/// grants (mechanics family #4): each granted WPS's share of the filler
+/// mix's DPS at the achieved cadence, next to the cadence assumption that
+/// drives it.
+#[derive(Debug, Clone)]
+pub struct FillerStreamOutcomes {
+    /// Achieved filler cadence on the simulated stream (attacks/s).
+    pub attacks_per_sec: f64,
+    /// Granted WPS record path -> its mix-weighted direct DPS share of
+    /// the filler stream (post-target, post-crit). Allocated tree WPS
+    /// skills and the basic attack are not grants; their shares stay out
+    /// of this map (they surface through the rotation ledger term).
+    pub dps_by_grant: HashMap<String, f64>,
+    /// The documented cadence assumption text (cited by every report row
+    /// and confidence component built from this stream).
+    pub assumption: String,
 }
 
 impl ProcStreamOutcomes {
@@ -286,6 +309,11 @@ impl ProcStreamOutcomes {
         if let Some(text) = assumption {
             self.approximations.insert(skill.to_string(), text);
         }
+    }
+
+    /// Attach the default-attack filler accounting (mechanics family #4).
+    pub fn set_filler(&mut self, filler: FillerStreamOutcomes) {
+        self.filler = Some(filler);
     }
 }
 

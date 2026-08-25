@@ -951,10 +951,18 @@ impl<'a> Evaluator<'a> {
                     report.add_exclusion(&grant.skill, LeechDamageKind::Unknown, 0.0, reason);
                 }
                 GrantClass::Wps => {
-                    let reason = "weapon-pool attack: fires on default weapon attacks; the \
-                                  model has no default-attack filler stream for non-WPS mains \
-                                  (Wave-4 scheduler work); no player ADCTH credited"
-                        .to_string();
+                    // Mechanics family #4: when the filler stream rolled
+                    // this grant's pool chance, its direct damage (and
+                    // player ADCTH) is already credited through the mix
+                    // rows; only the uncredited cases keep an exclusion.
+                    let credited = outcomes
+                        .filler
+                        .as_ref()
+                        .is_some_and(|f| f.dps_by_grant.contains_key(&grant.skill));
+                    if credited {
+                        continue;
+                    }
+                    let reason = Self::wps_unsupported_reason(rotation, outcomes.filler.is_some());
                     report.add_exclusion(&grant.skill, LeechDamageKind::Unknown, 0.0, reason);
                 }
                 GrantClass::LowHealthBuff => {
@@ -966,6 +974,28 @@ impl<'a> Evaluator<'a> {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// The precise reason a weapon-pool grant is not credited on this
+    /// path (mechanics family #4). `rotation` distinguishes the timeline
+    /// modes; `filler_ran` marks a rotation evaluation that scheduled no
+    /// filler (disabled or no idle windows) yet still cannot credit the
+    /// grant — e.g. its record resolved without an authored pool chance.
+    pub fn wps_unsupported_reason(rotation: bool, filler_ran: bool) -> String {
+        if !rotation {
+            "fires on default weapon attacks; static evaluation has no \
+             timeline, so there is no default-attack filler stream on \
+             this path; rotation mode schedules it"
+                .to_string()
+        } else if filler_ran {
+            "fires on default weapon attacks; its record resolved with no \
+             authored weapon-pool chance, so it cannot join the \
+             default-attack filler stream".to_string()
+        } else {
+            "fires on default weapon attacks; this evaluation scheduled no \
+             default-attack filler stream (--no-filler disables it)"
+                .to_string()
         }
     }
 
@@ -2106,18 +2136,50 @@ impl<'a> Evaluator<'a> {
                             }
                         }
                     }
-                    GrantClass::Wps => {
-                        if main_is_wps {
-                            gd_model::procs::GrantStatus::Evaluated
-                        } else {
-                            gd_model::procs::GrantStatus::Unsupported(
-                                "fires on default weapon attacks; the model has no \
-                                 default-attack filler stream for non-WPS mains (Wave-4 \
-                                 scheduler work)"
-                                    .to_string(),
-                            )
-                        }
+                GrantClass::Wps => {
+                    // A weapon-pool main already evaluates the whole pool
+                    // (grants included) inside the attack-mix path.
+                    if main_is_wps {
+                        return GrantReport {
+                            record: grant.skill.clone(),
+                            source: grant.source.clone(),
+                            level: grant.level,
+                            mechanic,
+                            relevance,
+                            status: gd_model::procs::GrantStatus::Evaluated,
+                            proc_dps: None,
+                        };
                     }
+                    let reason = match &outcomes.filler {
+                        // Mechanics family #4: the filler stream rolls the
+                        // weapon-pool chances on every idle-window swing;
+                        // grants in the mix report their share next to the
+                        // cadence assumption that produced it.
+                        Some(filler) => match filler.dps_by_grant.get(&grant.skill) {
+                            Some(dps) => {
+                                return GrantReport {
+                                    record: grant.skill.clone(),
+                                    source: grant.source.clone(),
+                                    level: grant.level,
+                                    mechanic,
+                                    relevance,
+                                    status: gd_model::procs::GrantStatus::Approximate(
+                                        format!(
+                                            "cadence assumption: {:.3} default attacks/s \
+                                             across the simulated idle windows; each swing \
+                                             rolls the weapon-pool chances ({})",
+                                            filler.attacks_per_sec, filler.assumption
+                                        ),
+                                    ),
+                                    proc_dps: (*dps > 0.0).then_some(*dps as f32),
+                                };
+                            }
+                            None => Self::wps_unsupported_reason(false, true),
+                        },
+                        None => Self::wps_unsupported_reason(rotation, false),
+                    };
+                    gd_model::procs::GrantStatus::Unsupported(reason)
+                }
                     GrantClass::Toggle | GrantClass::Passive | GrantClass::Pressable => {
                         gd_model::procs::GrantStatus::Evaluated
                     }
@@ -4549,6 +4611,49 @@ impl<'a> Evaluator<'a> {
             });
         }
         rows
+    }
+
+    /// The default-attack filler mix (mechanics family #4): the weapon-pool
+    /// rows that a non-weapon-pool main's idle-window attacks roll through —
+    /// every allocated class-tree WPS at its renormalized chance, every
+    /// granted WPS, and the plain default attack filling the remainder.
+    /// Identical machinery to a weapon-pool main's attack mix, evaluated
+    /// against the synthetic basic attack.
+    pub fn default_attack_mix(
+        &self,
+        base: &[f32],
+        min_only: &[f32],
+        build: &Build,
+        combat_stats: &[SparseStat],
+        gear_convs: &[(u8, u8, f32)],
+    ) -> Vec<AttackMixRow> {
+        let basic = self.default_attack_skill();
+        self.compute_attack_mix(base, min_only, build, &basic, combat_stats, gear_convs, 1)
+    }
+
+    /// The equipped main hand's base attacks-per-second from its speed tag
+    /// (1.5 when no tagged main hand is equipped).
+    pub fn main_hand_base_aps(&self, build: &Build) -> f32 {
+        if let Some(mh) = build.gear.items.get(&Slot::MainHand)
+            && let Some(item) = self
+                .items
+                .by_path
+                .get(mh)
+                .and_then(|&id| self.items.items.get(id as usize))
+            && let Some(tag) = &item.attack_speed_tag
+        {
+            damage::weapon_aps(Some(tag), item.base_attack_speed)
+        } else {
+            1.5
+        }
+    }
+
+    /// The default-attack cadence (mechanics family #4): one attack every
+    /// `1 / (main-hand APS x sheet % attack speed)` seconds — the same
+    /// weapon-rate model the scheduler applies to weapon-pool skills.
+    pub fn default_attack_interval(&self, build: &Build, sheet: &Sheet) -> f64 {
+        let aps = self.main_hand_base_aps(build) * sheet.attack_speed_pct / 100.0;
+        1.0 / aps.max(0.001) as f64
     }
 
     /// Allocated on-hit retaliation attacks (e.g. Counterstrike): skills

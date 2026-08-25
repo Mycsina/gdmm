@@ -618,6 +618,42 @@ pub fn build_confidence_components(
         ));
     }
 
+    // Default-attack filler stream (mechanics backlog family 4). The WPS
+    // grants riding it already surface per grant as Approximate above; the
+    // filler's own DPS term (the basic-attack share plus any allocated
+    // tree-WPS share) gets an explicit component so a candidate that gains
+    // DPS from idle-window weapon attacks cannot rank as fully validated.
+    if let Some(rotation) = &result.rotation
+        && let Some(filler) = &rotation.filler
+    {
+        let term = rotation
+            .skills
+            .iter()
+            .find(|t| t.path == "default-attack filler");
+        let dps = term.map(|t| t.dps).unwrap_or(0.0);
+        if dps > 0.0 {
+            let relevance = if dps > f64::from(result.dps * 0.1) {
+                Relevance::Headline
+            } else {
+                Relevance::Supporting
+            };
+            components.push(ComponentConfidence::new(
+                "default-attack filler",
+                "idle-window default attacks",
+                relevance,
+                Confidence::Approximate,
+                format!(
+                    "Cadence assumption: {:.3} default attacks/s across the simulated \
+                     idle windows ({} attacks); the player is assumed to fill every gap \
+                     with weapon attacks at the weapon rate. Real play fills less when \
+                     moving or repositioning. --no-filler reproduces the pre-filler \
+                     evaluation.",
+                    filler.attacks_per_sec, filler.attacks
+                ),
+            ));
+        }
+    }
+
     // Pet model (mechanics backlog family 3). Every modeled pet term gets
     // an explicit component so a pet-dependent delta cannot hide behind
     // unclassified assumptions. Relevance is headline when the pets carry
