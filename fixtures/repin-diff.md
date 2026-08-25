@@ -23,3 +23,13 @@ that carry the newly consumed fields.
 + steam-build-24619876 retaliation [cadence] retal_dps: 1250.4
 
 archetype rows: re-evaluated against the installed build, no value changes
+
+## 2026-08-25 — wave bump v2→v3: pet model corrections (m23/mech-pets)
+
+Two rows in fixtures/archetypes/pet.json moved, both [thorned-horror]
+pet_dps/dps: 1317.400 -> 1450.520 (+10.1%). Cause: pet crit now rolls
+the shared OA-vs-DA table (OA 152 from the linear bio equation; innate
++33% crit damage at level 16 gives x1.10103; 1317.42 x 1.10103 =
+1450.52). All other archetype rows verified unchanged. Evidence:
+mech-pets final report, pet-300 campaign deltas, OPTIMIZER_PROGRESS
+2026-08-25 entry.

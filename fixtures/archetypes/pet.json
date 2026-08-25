@@ -52,9 +52,9 @@
    "per_hit": 0.0,
    "rate": 0.056,
    "dot_dps": 0.0,
-   "pet_dps": 1317.4,
+   "pet_dps": 1450.520,
    "retal_dps": 0.0,
-   "dps": 1317.4
+   "dps": 1450.520
   }
  },
  "expected_by_build": {
@@ -63,9 +63,9 @@
     "per_hit": 0.0,
     "rate": 0.056,
     "dot_dps": 0.0,
-    "pet_dps": 1317.4,
+    "pet_dps": 1450.520,
     "retal_dps": 0.0,
-    "dps": 1317.4
+    "dps": 1450.520
    }
   }
  },
