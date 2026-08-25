@@ -128,6 +128,10 @@ pub struct StatRefs {
     pub retal_mult: u16,
     /// `retaliationGlobalChance`: chance to retaliate on any incoming hit.
     pub retal_global_chance: u16,
+    /// Family-#5 routing table: chance-field vocab index -> the paired
+    /// modifier field and its affected damage types. Built once from the
+    /// vocabulary; a data set without chance fields yields an empty map.
+    pub chance_routes: HashMap<u16, ChanceRoute>,
     /// Weapon-pool skill chance weight (`skillChanceWeight`), the displayed
     /// % chance of a WPS per basic attack.
     pub wps_chance: u16,
@@ -212,6 +216,57 @@ pub struct Evaluator<'a> {
 /// `Skill::is_charge_skill`).
 pub fn charge_skill_cost(base_skill_cost: f32, base_cooldown: f32) -> f32 {
     base_skill_cost / base_cooldown.max(0.001)
+}
+
+/// The routing rule of one chance field (mechanics family #5): a
+/// non-zero `offensive{Type}ModifierChance` entry gates its paired modifier
+/// into the engine's skill-side Modifier stream — a separate stage that
+/// multiplies the skill-side Value stream by (1 + sum/100) instead of
+/// folding into one additive pool.
+#[derive(Debug, Clone)]
+pub struct ChanceRoute {
+    /// The paired `offensive{Type}Modifier` vocab index.
+    pub modifier: u16,
+    /// Affected damage types. The elemental chance field carries all three
+    /// of fire/cold/lightning (the same fold rule as the bare elemental
+    /// percent).
+    pub types: Vec<u8>,
+}
+
+/// The routing plan [`Evaluator::bonus_routing`] derives for one stat
+/// slice: which entries are chance-gated (and into which damage types) and
+/// which are chance machinery to skip when scanning the Modifier stream.
+#[derive(Debug, Default)]
+pub(crate) struct BonusRouting {
+    /// `(modifier vocab index, affected damage types)` per gated modifier
+    /// present in the slice.
+    pub routed: Vec<(u16, Vec<u8>)>,
+    /// Chance-field indices present in the slice.
+    pub machinery: Vec<u16>,
+}
+
+impl BonusRouting {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.routed.is_empty() && self.machinery.is_empty()
+    }
+
+    /// The affected types of a chance-gated modifier entry.
+    pub(crate) fn target(&self, idx: u16) -> Option<&[u8]> {
+        self.routed
+            .iter()
+            .find(|(m, _)| *m == idx)
+            .map(|(_, types)| types.as_slice())
+    }
+
+    /// Whether one stat entry of this slice belongs to the family-#5
+    /// Modifier stream: a chance-gated modifier value (routed to the
+    /// skill-side bonus stage) or the chance machinery itself. Stream
+    /// entries never fold into the character pools — the engine's char
+    /// accumulator only carries always-on stats, which is why the game
+    /// sheet excludes Reckless Tempest's star while sibling stars fold.
+    pub(crate) fn is_stream_entry(&self, idx: u16) -> bool {
+        self.machinery.contains(&idx) || self.target(idx).is_some()
+    }
 }
 
 impl<'a> Evaluator<'a> {
@@ -478,6 +533,7 @@ impl<'a> Evaluator<'a> {
             resists: [0; N_TYPES],
             resists_mod: [0; N_TYPES],
             max_resists: [0; N_TYPES],
+            chance_routes: HashMap::new(),
             rr_pct: Vec::new(),
             rr_reduced: Vec::new(),
             rr_flat: Vec::new(),
@@ -549,6 +605,33 @@ impl<'a> Evaluator<'a> {
             refs.retal_min[t] = i(&format!("retaliation{tn}Min"));
             refs.retal_max[t] = i(&format!("retaliation{tn}Max"));
             refs.retal_pct[t] = i(&format!("retaliation{tn}Modifier"));
+        }
+        // Mechanics family #5: map every `offensive{Type}ModifierChance`
+        // field (plus the elemental variant) onto its paired modifier and
+        // the synthetic bonus slots. Folders consult this table to route
+        // chance-gated percent modifiers out of the character pool.
+        for t in 0..N_TYPES {
+            let tn = damage::field_name(t as u8);
+            if let Some(chance) = self.vocab.get(&format!("offensive{tn}ModifierChance")) {
+                refs.chance_routes.insert(
+                    chance,
+                    ChanceRoute {
+                        modifier: refs.pct[t],
+                        types: vec![t as u8],
+                    },
+                );
+            }
+        }
+        if let Some(ele_chance) = self.vocab.get("offensiveElementalModifierChance")
+            && let Some(ele_pct) = self.vocab.get("offensiveElementalModifier")
+        {
+            refs.chance_routes.insert(
+                ele_chance,
+                ChanceRoute {
+                    modifier: ele_pct,
+                    types: vec![damage::FIRE, damage::COLD, damage::LIGHTNING],
+                },
+            );
         }
         // RR stat names map to damage types, split across Grim Dawn's three
         // resistance-reduction families:
@@ -1151,13 +1234,155 @@ impl<'a> Evaluator<'a> {
             || skill.type_name.starts_with("Skill_OnHit")
     }
 
+    /// The build's active exclusive skill (the exclusive with the most
+    /// points; ties go to the first tree): only its stats are on, every
+    /// other learned exclusive is toggled off. Shared by the sheet fold and
+    /// the family-#5 player-wide bonus scan so both see the same set of
+    /// active records.
+    pub fn active_exclusive_path(&self, build: &Build) -> Option<&'a str> {
+        let mut active: Option<&str> = None;
+        let mut best_pts = 0u8;
+        for class in &build.classes {
+            let tree = self.tree(*class);
+            for skill in &tree.skills {
+                if !skill.exclusive {
+                    continue;
+                }
+                if let Some(&pts) = build.skills.points.get(&skill.path)
+                    && pts > best_pts
+                {
+                    best_pts = pts;
+                    active = Some(&skill.path);
+                }
+            }
+        }
+        active
+    }
+
     /// Fold only unconditional, always-on skill contributions into the
     /// character sheet and retain active combat payloads in a typed side
     /// channel for the DPS evaluator.
     ///
     /// Main-skill and modifier records are evaluated locally by
     /// [`main_skill_dps`](Self::main_skill_dps). Triggered passives and active
-    /// skills therefore cannot leak attack/cast speed, OA, defenses, or other
+    /// Mechanics family #5: the chance-gating decisions for one level-stat
+    /// slice. Every `offensive{Type}Modifier` entry whose slice pairs a
+    /// NON-ZERO `offensive{Type}ModifierChance` maps to its routing rule
+    /// (the synthetic `__skillBonus{Type}` slots); the slice's chance
+    /// entries themselves are listed for skipping. Per-level indexing and
+    /// the len-1 clamp already happened upstream (`skill_at`), so value and
+    /// chance coexist in this slice exactly when the level gates them.
+    /// Empty when the data set has no chance fields or the slice pairs
+    /// none — the common case, keeping every fold on its existing path.
+    pub(crate) fn bonus_routing(&self, stats: &[SparseStat]) -> BonusRouting {
+        let mut routing = BonusRouting::default();
+        if self.refs.chance_routes.is_empty() {
+            return routing;
+        }
+        for &(i, v) in stats {
+            match self.refs.chance_routes.get(&i) {
+                // The gate only exists when the level's chance is non-zero.
+                Some(route) if v != 0.0 => {
+                    routing.routed.push((route.modifier, route.types.clone()))
+                }
+                Some(_) => routing.machinery.push(i),
+                None => {}
+            }
+        }
+        routing
+    }
+
+    /// Family #5 Modifier stream from the PLAYER-WIDE sources: allocated
+    /// devotion stars (Reckless Tempest tier2_13e is the data's only star
+    /// instance), permanent sheet toggles/passives and their linked buff
+    /// records (Stormcaller of the Heavens), and granted toggles/passives
+    /// (Heart of the Winter King). Every damaging skill sees these — the
+    /// engine's damage-modifier accumulator collects them per damage event.
+    /// Proc-payload stars (`*_skill.dbr`) are excluded here: their payloads'
+    /// own gated modifiers stage the payload hits through `proc_inputs`.
+    /// Skill-chain-local sources (Savagery's transmuter) are scanned in
+    /// [`Self::collect_skill_inputs`] per skill.
+    pub(crate) fn player_wide_skill_bonus(&self, build: &Build) -> [f32; N_TYPES] {
+        let mut bonus = [0.0; N_TYPES];
+        if self.refs.chance_routes.is_empty() {
+            return bonus;
+        }
+        let scan = |slice: &[SparseStat], bonus: &mut [f32; N_TYPES]| {
+            let routing = self.bonus_routing(slice);
+            if routing.is_empty() {
+                return;
+            }
+            for &(i, v) in slice {
+                if let Some(types) = routing.target(i) {
+                    for &t in types {
+                        bonus[t as usize] += v;
+                    }
+                }
+            }
+        };
+        // Devotion stars, both layout representations.
+        let mut stars: Vec<&str> = build.devotions.stars.iter().map(String::as_str).collect();
+        for c in &build.devotions.constellations {
+            if let Some(ss) = self.constellations.get(c) {
+                stars.extend(ss.iter().map(String::as_str));
+            }
+        }
+        for star in &stars {
+            if star.ends_with("_skill.dbr") {
+                continue;
+            }
+            if let Some(stats) = self.star_stats.get(*star) {
+                scan(stats, &mut bonus);
+            }
+        }
+        // Permanent sheet skills (toggles/passives) and their buff payloads.
+        // The active-exclusive rule mirrors the sheet fold exactly: a
+        // learned-but-inactive exclusive is toggled off, so none of its
+        // stats (chance-gated modifiers included) are live.
+        let active_exclusive = self.active_exclusive_path(build);
+        for skill in self.trees.iter().flat_map(|t| &t.skills) {
+            let Some(&pts) = build.skills.points.get(&skill.path) else {
+                continue;
+            };
+            if pts == 0 || !Self::is_permanent_sheet_skill(skill) {
+                continue;
+            }
+            if skill.exclusive && active_exclusive != Some(skill.path.as_str()) {
+                continue;
+            }
+            let level = (pts + self.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
+            let stats = self.skill_at(skill, level);
+            scan(stats, &mut bonus);
+            for (field, target) in &skill.links {
+                if field == "buffSkillName"
+                    && let Some(buff) = self.find_skill(target)
+                {
+                    let buff_level =
+                        (level + self.gear_skill_bonus(build, target)).min(buff.ultimate);
+                    scan(self.skill_at(buff, buff_level), &mut bonus);
+                }
+            }
+        }
+        // Granted toggles/passives fold into the base like natives, so their
+        // chance-gated modifiers join the stream the same way.
+        for grant in self.resolved_grants(build) {
+            if !grant.class.folds_into_base() {
+                continue;
+            }
+            let Some(skill) = self.items.grants.skill(&grant.skill) else {
+                continue;
+            };
+            let idx = (grant.level as usize)
+                .saturating_sub(1)
+                .min(skill.level_stats.len().saturating_sub(1));
+            if let Some(stats) = skill.level_stats.get(idx) {
+                scan(stats, &mut bonus);
+            }
+        }
+        bonus
+    }
+
+    /// Skills therefore cannot leak attack/cast speed, OA, defenses, or other
     /// local fields into the idle character sheet.
     pub fn fold_skills_scoped(
         &self,
@@ -1168,24 +1393,8 @@ impl<'a> Evaluator<'a> {
         let mut combat = Vec::new();
         let mut spent = 0u32;
         // Exclusive skills are mutually exclusive in-game: only one may be
-        // toggled on, so only its stats count. The one with the most points
-        // is treated as the active exclusive (ties go to the first tree).
-        let mut active_exclusive: Option<&str> = None;
-        let mut best_exclusive_pts = 0u8;
-        for class in &build.classes {
-            let tree = self.tree(*class);
-            for skill in &tree.skills {
-                if !skill.exclusive {
-                    continue;
-                }
-                if let Some(&pts) = build.skills.points.get(&skill.path)
-                    && pts > best_exclusive_pts
-                {
-                    best_exclusive_pts = pts;
-                    active_exclusive = Some(&skill.path);
-                }
-            }
-        }
+        // toggled on, so only its stats count (ties go to the first tree).
+        let active_exclusive = self.active_exclusive_path(build);
         for (ci, class) in build.classes.iter().enumerate() {
             let tree = self.tree(*class);
             let m = build.mastery[ci];
@@ -1227,6 +1436,11 @@ impl<'a> Evaluator<'a> {
                 let level = (pts + self.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
                 let stats = self.skill_at(skill, level);
                 let sheet_skill = Self::is_permanent_sheet_skill(skill);
+                // Family #5: chance-gated modifier values of a permanent
+                // sheet skill act only through the skill-side bonus stage
+                // (`player_wide_skill_bonus`); they never fold into the
+                // character pools.
+                let routing = self.bonus_routing(stats);
                 if crate::build::dbg_enabled() {
                     let life: f32 = stats
                         .iter()
@@ -1278,6 +1492,12 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 for &(i, v) in stats {
+                    // Family #5 Modifier-stream entries stay out of the
+                    // character pools (the engine's char accumulator only
+                    // carries always-on stats).
+                    if !routing.is_empty() && routing.is_stream_entry(i) {
+                        continue;
+                    }
                     if crate::build::dbg_enabled()
                         && (i
                             == self
@@ -1355,7 +1575,14 @@ impl<'a> Evaluator<'a> {
                         let buff_level =
                             (level + self.gear_skill_bonus(build, target)).min(buff.ultimate);
                         let bstats = self.skill_at(buff, buff_level);
+                        let brouting = self.bonus_routing(bstats);
                         for &(i, v) in bstats {
+                            // Family #5: the buff's chance-gated modifier
+                            // values stage through the bonus stream instead
+                            // of the character pools.
+                            if !brouting.is_empty() && brouting.is_stream_entry(i) {
+                                continue;
+                            }
                             if i == self.refs.cooldown
                                 || i == self.refs.mana_cost
                                 || i == self.refs.cooldown_reduction_modifier
@@ -1431,6 +1658,11 @@ impl<'a> Evaluator<'a> {
                     continue;
                 }
                 if let Some(stats) = self.star_stats.get(star) {
+                    // Family #5: a star's chance-gated modifier values (the
+                    // Reckless Tempest idiom) act only through the skill-side
+                    // bonus stage; the game sheet excludes them from the
+                    // character pools while bare sibling stars fold.
+                    let routing = self.bonus_routing(stats);
                     if crate::build::dbg_enabled() {
                         let mut line = format!("DEBUG star {star} [");
                         for (i, v) in stats {
@@ -1460,6 +1692,9 @@ impl<'a> Evaluator<'a> {
                         }
                     }
                     for &(i, v) in stats {
+                        if !routing.is_empty() && routing.is_stream_entry(i) {
+                            continue;
+                        }
                         if crate::build::dbg_enabled()
                             && i == self.vocab.get("characterLifeRegen").unwrap_or(u16::MAX)
                         {
@@ -1495,6 +1730,8 @@ impl<'a> Evaluator<'a> {
                     continue;
                 }
                 if let Some(stats) = self.star_stats.get(star) {
+                    // Family #5: see the exact-star branch above.
+                    let routing = self.bonus_routing(stats);
                     if crate::build::dbg_enabled() {
                         let mut line = format!("DEBUG star {star} [");
                         for (i, v) in stats {
@@ -1516,6 +1753,12 @@ impl<'a> Evaluator<'a> {
                         }
                     }
                     for &(i, v) in stats {
+                        // Family #5: see the exact-star branch above —
+                        // chance-gated modifier values stay out of the
+                        // character pools.
+                        if !routing.is_empty() && routing.is_stream_entry(i) {
+                            continue;
+                        }
                         if crate::build::dbg_enabled()
                             && i == self.vocab.get("characterLifeRegen").unwrap_or(u16::MAX)
                         {
@@ -1672,7 +1915,14 @@ impl<'a> Evaluator<'a> {
                 .saturating_sub(1)
                 .min(skill.level_stats.len().saturating_sub(1));
             let stats = skill.level_stats.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+            // Family #5: a granted toggle/passive's chance-gated modifier
+            // values stage through the bonus stream (`player_wide_skill_bonus`
+            // scans the same records), never into the character pools.
+            let routing = self.bonus_routing(stats);
             for &(i, v) in stats {
+                if !routing.is_empty() && routing.is_stream_entry(i) {
+                    continue;
+                }
                 base[i as usize] += v;
             }
             self.accumulate_min_only(min_only, stats, None);
@@ -3344,6 +3594,14 @@ impl<'a> Evaluator<'a> {
         let r = &self.refs;
         let stats = &inputs.stats;
         let terms = inputs.terms;
+        // Family #5 Modifier stream: the chance-gated percent modifiers. The
+        // engine's skill-attribute accumulator has ONE generic Damage slot
+        // (SkillAttributeType 0), so the tooltip/sheet identity stages the
+        // CROSS-TYPE sum: |ΣValue| x (1 + ΣModifier/100). The per-hit math
+        // keeps the typed routing (a lightning gate multiplies only the
+        // lightning term).
+        let bonus = inputs.bonus;
+        let bonus_scalar = 1.0 + bonus.iter().sum::<f32>() / 100.0;
         // Skill-side flat pools (pooled per source in `collect_skill_inputs`,
         // where a Min-only fixed-damage source counts in both the min and the
         // max side). Single-value flat is added outright.
@@ -3754,10 +4012,12 @@ impl<'a> Evaluator<'a> {
         // pool formula's `|base| + |base|·bonus/100`), so the sheet-mode
         // line applies `terms_total` cross-type in `main_skill_dps_inner`.
         // The damage-math multiplier per type (character pools + the
-        // skill-side terms applied per type).
+        // skill-side terms applied per type, each type's term staged by its
+        // own chance gate).
         let mut combat_mult = [1.0f32; N_TYPES];
         for t in 0..N_TYPES {
-            let mult = 1.0 + (pct[t] + global_pct + terms[t].abs()) / 100.0;
+            let mult =
+                1.0 + (pct[t] + global_pct + terms[t].abs() * (1.0 + bonus[t] / 100.0)) / 100.0;
             combat_mult[t] = mult;
             hit[t] *= mult;
             hit_min[t] *= mult;
@@ -3795,7 +4055,9 @@ impl<'a> Evaluator<'a> {
                 }
             }
             println!(
-                "] global_pct {global_pct:.2}  pre-pct hit [{hit0}]",
+                "] global_pct {global_pct:.2}  bonus [{b:?}]  terms_total {terms_total:.1}  pre-pct hit [{hit0}]",
+                b = bonus,
+                terms_total = terms.iter().map(|v| v.abs()).sum::<f32>() * bonus_scalar,
                 hit0 = {
                     let mut s = String::new();
                     for t in 0..N_TYPES {
@@ -3833,7 +4095,10 @@ impl<'a> Evaluator<'a> {
             }
             println!("DEBUG dps hit post-pct [{s}]");
         }
-        let terms_total: f32 = terms.iter().map(|v| v.abs()).sum();
+        // The tooltip-semantics skill-side total: the single generic Damage
+        // attribute of the engine's skill-attribute accumulator — the summed
+        // Value stream staged once by the summed Modifier stream.
+        let terms_total: f32 = terms.iter().map(|v| v.abs()).sum::<f32>() * bonus_scalar;
         let mut tooltip_mult = [1.0f32; N_TYPES];
         let mut tooltip_hit = [0.0f32; N_TYPES];
         for t in 0..N_TYPES {
@@ -3851,6 +4116,7 @@ impl<'a> Evaluator<'a> {
             pct,
             global_pct,
             terms,
+            bonus,
             terms_total,
             pre_pct,
             hit,
@@ -5142,6 +5408,7 @@ impl<'a> Evaluator<'a> {
         // Form): their flat/%-fields apply to this skill's damage only.
         let main_skill_stats: &'b [SparseStat] = self.skill_at(skill, level);
         let mut stats: Vec<SparseStat> = main_skill_stats.to_vec();
+        let mut term_slices: Vec<&[SparseStat]> = vec![main_skill_stats];
         let mut leech_sources = Vec::new();
         self.push_leech_source(&mut leech_sources, skill.path.clone(), main_skill_stats);
         let mut dot_sources: Vec<(String, Vec<SparseStat>)> =
@@ -5159,6 +5426,7 @@ impl<'a> Evaluator<'a> {
             if let Some(m) = self.find_skill(mod_path) {
                 let level = (*pts + self.gear_skill_bonus(build, mod_path)).min(m.ultimate);
                 stats.extend_from_slice(self.skill_at(m, level));
+                term_slices.push(self.skill_at(m, level));
                 skill_conversions.extend(m.conversions.iter().copied());
                 dot_sources.push((m.path.clone(), self.skill_at(m, level).to_vec()));
                 self.push_leech_source(&mut leech_sources, m.path.clone(), self.skill_at(m, level));
@@ -5192,6 +5460,7 @@ impl<'a> Evaluator<'a> {
                 }
                 let mlevel = (mpts + self.gear_skill_bonus(build, mod_path)).min(m.ultimate);
                 stats.extend_from_slice(self.skill_at(m, mlevel));
+                term_slices.push(self.skill_at(m, mlevel));
                 skill_conversions.extend(m.conversions.iter().copied());
                 dot_sources.push((m.path.clone(), self.skill_at(m, mlevel).to_vec()));
                 self.push_leech_source(
@@ -5201,39 +5470,63 @@ impl<'a> Evaluator<'a> {
                 );
             }
         }
-        // Skill-side pool terms — the game's pool formula (decompiled
-        // `SkillAttributeAccumulator::GetValue` / `Skill::GetTotalSkillAttribute`,
-        // tails verified at 0x180508ae0 / 0x18047c3d0 / 0x1803b84b0):
-        //     pool_total[type] = character[type] + |base[type]|
-        //                        + |base[type]| * bonus[type] / 100
-        // `base` holds the skill's own per-type % modifiers (the skill
-        // attribute "Val" entries: High Impact's offensivePhysicalModifier,
-        // Shattering Blast's offensiveFireModifier, ...); `bonus` holds the
-        // "Mod" entries, whose record source is not yet established (open
-        // question 10-1; candidate decomposition against the game tooltip
-        // 44.8x vs sheet 27.07x needs bonus ~254.8 at base 350+178 — no known
-        // stat matches), so the model currently evaluates bonus = 0.
+        // Skill-side pool terms — the game's pool formula (KB 04,
+        // SkillAttributeStore wave 2026-08-25):
+        //     pool_total[type] = char(type) + |Value[type]|
+        //                        x (1 + Modifier[type]/100)
+        // `terms` holds the Value stream: the skill chain's own per-type %
+        // modifiers (High Impact's offensivePhysicalModifier, Shattering
+        // Blast's offensiveFireModifier, ...). `bonus` holds the Modifier
+        // stream: percent modifiers authored WITH a non-zero
+        // `{field}ModifierChance` (Reckless Tempest tier2_13e +250%
+        // lightning @30% is the only devotion star instance;
+        // Stormcaller/Savagery carry the player-tree instances). Pairing is
+        // per record at the effective level: value and chance arrays index
+        // identically (`skill_at` clamps min(level-1, len-1)), so both
+        // coexist in one level-stat slice exactly when the level gates.
         // Item-skill-modifier % stats are already folded into the character
-        // pool (the scratch overlay below) and are deliberately excluded here.
+        // pool (the scratch overlay below) and are deliberately excluded
+        // here.
         let mut terms = [0.0; N_TYPES];
-        for &(i, v) in &stats {
-            for t in 0..N_TYPES {
-                if self.refs.pct[t] != u16::MAX && i == self.refs.pct[t] {
-                    terms[t] += v;
+        let mut bonus = [0.0; N_TYPES];
+        for slice in &term_slices {
+            let routing = self.bonus_routing(slice);
+            for &(i, v) in slice.iter() {
+                // A chance-gated modifier belongs to the Modifier stream,
+                // never the Value stream.
+                if !routing.is_empty() && routing.machinery.contains(&i) {
+                    continue;
+                }
+                if let Some(types) = routing.target(i) {
+                    for &t in types {
+                        bonus[t as usize] += v;
+                    }
+                    continue;
+                }
+                for t in 0..N_TYPES {
+                    if self.refs.pct[t] != u16::MAX && i == self.refs.pct[t] {
+                        terms[t] += v;
+                    }
                 }
             }
-        }
-        // A skill record can carry its own "% Elemental Damage"; fold it into
-        // fire/cold/lightning exactly like the character side does below.
-        if let Some(ele) = self.vocab.get("offensiveElementalModifier") {
-            let v = stats
-                .iter()
-                .filter(|(i, _)| *i == ele)
-                .map(|(_, v)| v)
-                .sum::<f32>();
-            if v != 0.0 {
-                for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
-                    terms[t as usize] += v;
+            // A skill record can carry its own "% Elemental Damage"; fold it
+            // into fire/cold/lightning exactly like the character side does
+            // below. A chance-gated elemental modifier was already routed to
+            // the three bonus slots by the pass above.
+            let ele_pct = self.vocab.get("offensiveElementalModifier");
+            if let Some(ele) = ele_pct {
+                let gated = routing.target(ele).is_some();
+                if !gated {
+                    let v = slice
+                        .iter()
+                        .filter(|(i, _)| *i == ele)
+                        .map(|(_, v)| v)
+                        .sum::<f32>();
+                    if v != 0.0 {
+                        for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
+                            terms[t as usize] += v;
+                        }
+                    }
                 }
             }
         }
@@ -5360,11 +5653,22 @@ impl<'a> Evaluator<'a> {
                 &modifier.stats,
             );
         }
+        // Family #5: join the player-wide Modifier stream (devotion stars,
+        // permanent toggles/passives and their linked buffs, granted
+        // toggles/passives). The character pools keep every authored value
+        // exactly as before (the engine's char(type) read is additive); the
+        // stage multiplies the skill-side Value stream by (1 + sum/100) on
+        // top.
+        let player_wide = self.player_wide_skill_bonus(build);
+        for t in 0..N_TYPES {
+            bonus[t] += player_wide[t];
+        }
         SkillInputs {
             level,
             main_skill_stats,
             stats,
             terms,
+            bonus,
             skill_conversions,
             item_modifiers,
             leech_sources,
@@ -5455,6 +5759,13 @@ pub struct SkillInputs<'a> {
     pub stats: Vec<SparseStat>,
     /// Skill-side per-type % terms (skill + tree modifiers only).
     pub terms: [f32; N_TYPES],
+    /// Family #5 Modifier stream: chance-gated percent modifiers
+    /// (`offensive{X}Modifier` authored with a non-zero
+    /// `{field}ModifierChance`) reachable by this skill — its own chain's
+    /// slices plus every player-wide source the folds routed onto the
+    /// synthetic bonus slots. The skill-side stage multiplies the Value
+    /// stream by (1 + bonus/100).
+    pub bonus: [f32; N_TYPES],
     pub skill_conversions: Vec<(u8, u8, f32)>,
     pub item_modifiers: Vec<&'a ItemSkillModifier>,
     /// Skill-local ADCTH sources, retained separately so targeted item
@@ -5516,6 +5827,12 @@ pub struct HitResult {
     pub global_pct: f32,
     /// Skill-side per-type % terms (skill + tree modifiers only).
     pub terms: [f32; N_TYPES],
+    /// Family #5 Modifier stream per type: the chance-gated percent
+    /// modifiers (`offensive{X}Modifier` paired with a non-zero
+    /// `{field}ModifierChance`). The tooltip identity stages
+    /// Σ|terms| x (1 + Σbonus/100); the per-hit math stages each type's term
+    /// by its own bonus.
+    pub bonus: [f32; N_TYPES],
     /// The skill-side terms summed across types (the game's
     /// `GetTotalSkillAttribute(0=Damage)`): the tooltip/sheet-mode
     /// multiplier applies this cross-type, the damage math per-type.

@@ -345,34 +345,135 @@ fn main_skill<'a>(
     main_skill.and_then(|p| ev.find_skill(p))
 }
 
-/// Whether the main skill's own authored percent terms are nonempty: the
-/// game adds the skill-side term `|base| x bonus/100` on top of the
-/// character-side pool, and the model evaluates `bonus = 0`. With no
-/// skill-side percent terms the term is trivially zero, so the residual
-/// does not exist. The main skill's tree modifiers fold into its hit, so
-/// their percent terms count too (Grenado's own percent terms live in its
-/// modifier records, not in the base record).
-fn skill_has_pool_percent_terms(
-    skill: &gd_model::skills::Skill,
-    ev: &crate::build::Evaluator,
-) -> bool {
-    let has_terms = |s: &gd_model::skills::Skill| {
-        s.level_stats.iter().flatten().any(|&(idx, v)| {
-            v.abs() > 1e-6 && {
-                let n = ev.vocab.name(idx);
-                (n.starts_with("offensive") && n.ends_with("Modifier"))
-                    || n == "totalDamageModifier"
-            }
-        })
-    };
-    if has_terms(skill) {
-        return true;
+/// Family #5: every authored chance-gated modifier source this build's
+/// evaluation routes into the skill-side bonus stage, as
+/// `(record path, detail)` pairs. Mirrors `player_wide_skill_bonus` (stars,
+/// permanent sheet skills + their buff payloads, granted toggles/passives)
+/// plus the main skill chain's own tree modifiers (Savagery's transmuter).
+fn chance_gated_carriers(
+    ev: &crate::build::Evaluator<'_>,
+    build: &crate::build::Build,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    if ev.refs.chance_routes.is_empty() {
+        return out;
     }
-    skill
-        .modifiers
-        .iter()
-        .filter_map(|path| ev.find_skill(path))
-        .any(has_terms)
+    let mut check = |path: &str, slice: &[gd_model::vocab::SparseStat]| {
+        let routing = ev.bonus_routing(slice);
+        if routing.is_empty() {
+            return;
+        }
+        let mut types: Vec<String> = Vec::new();
+        for (_, tt) in &routing.routed {
+            for &t in tt {
+                types.push(gd_model::damage::type_name(t).to_string());
+            }
+        }
+        types.dedup();
+        out.push((path.to_string(), format!("({})", types.join(", "))));
+    };
+    // Devotion stars, both layout representations.
+    let mut stars: Vec<&str> = build.devotions.stars.iter().map(String::as_str).collect();
+    for c in &build.devotions.constellations {
+        if let Some(ss) = ev.constellations.get(c) {
+            stars.extend(ss.iter().map(String::as_str));
+        }
+    }
+    for star in &stars {
+        if star.ends_with("_skill.dbr") {
+            continue;
+        }
+        if let Some(stats) = ev.star_stats.get(*star) {
+            check(star, stats);
+        }
+    }
+    // Permanent sheet skills (toggles/passives) and their buff payloads.
+    // The active-exclusive rule mirrors the fold and the player-wide scan:
+    // a learned-but-inactive exclusive carries no live stats.
+    let active_exclusive = ev.active_exclusive_path(build);
+    for skill in ev.trees.iter().flat_map(|t| &t.skills) {
+        let Some(&pts) = build.skills.points.get(&skill.path) else {
+            continue;
+        };
+        if pts == 0 || !crate::build::Evaluator::is_permanent_sheet_skill(skill) {
+            continue;
+        }
+        if skill.exclusive && active_exclusive != Some(skill.path.as_str()) {
+            continue;
+        }
+        let level = (pts + ev.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
+        check(&skill.path.clone(), ev.skill_at(skill, level));
+        for (field, target) in &skill.links {
+            if field == "buffSkillName"
+                && let Some(buff) = ev.find_skill(target)
+            {
+                let buff_level = (level + ev.gear_skill_bonus(build, target)).min(buff.ultimate);
+                check(target, ev.skill_at(buff, buff_level));
+            }
+        }
+    }
+    // Granted toggles/passives.
+    for grant in ev.resolved_grants(build) {
+        if !grant.class.folds_into_base() {
+            continue;
+        }
+        let Some(skill) = ev.items.grants.skill(&grant.skill) else {
+            continue;
+        };
+        let idx = (grant.level as usize)
+            .saturating_sub(1)
+            .min(skill.level_stats.len().saturating_sub(1));
+        if let Some(stats) = skill.level_stats.get(idx) {
+            check(&grant.skill.clone(), stats);
+        }
+    }
+    out
+}
+
+/// The family-#5 carriers on the main skill's own chain: the skill and each
+/// allocated tree modifier at their effective levels.
+fn main_chain_carriers(
+    ev: &crate::build::Evaluator<'_>,
+    build: &crate::build::Build,
+    skill: &gd_model::skills::Skill,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut check = |path: &str, slice: &[gd_model::vocab::SparseStat]| {
+        let routing = ev.bonus_routing(slice);
+        if routing.is_empty() {
+            return;
+        }
+        let mut types: Vec<String> = Vec::new();
+        for (_, tt) in &routing.routed {
+            for &t in tt {
+                types.push(gd_model::damage::type_name(t).to_string());
+            }
+        }
+        types.dedup();
+        out.push((path.to_string(), format!("({})", types.join(", "))));
+    };
+    // The chain's effective levels mirror `collect_skill_inputs` (points +
+    // gear bonus, capped at ultimate), so a carrier gated only outside the
+    // evaluated level is not flagged.
+    let skill_pts = build.skills.points.get(&skill.path).copied().unwrap_or(0);
+    let skill_level = (skill_pts + ev.gear_skill_bonus(build, &skill.path))
+        .min(skill.ultimate)
+        .max(1);
+    check(&skill.path.clone(), ev.skill_at(skill, skill_level));
+    for mod_path in &skill.modifiers {
+        let pts = build.skills.points.get(mod_path).copied().unwrap_or(0);
+        if pts == 0 && ev.gear_skill_bonus(build, mod_path) == 0 {
+            continue;
+        }
+        let Some(m) = ev.find_skill(mod_path) else {
+            continue;
+        };
+        let level = (pts + ev.gear_skill_bonus(build, mod_path))
+            .min(m.ultimate)
+            .max(1);
+        check(mod_path, ev.skill_at(m, level));
+    }
+    out
 }
 
 /// Whether the allocated Tempest star (tier2_13e, the star the game's
@@ -484,17 +585,6 @@ pub fn build_confidence_components(
 
     // Main-skill damage pool terms (sheet and combat share the pools).
     if let Some(skill) = main_skill(ev, main_skill_path) {
-        if skill_has_pool_percent_terms(skill, ev) {
-            components.push(ComponentConfidence::new(
-                skill.path.clone(),
-                "damage pool skill-side bonus term",
-                Relevance::Headline,
-                Confidence::Approximate,
-                "The game adds the skill-side base + |base| x bonus/100 term to the \
-                 character pool; the model evaluates bonus = 0. The capture for the \
-                 term's source record field is open.",
-            ));
-        }
         let pinned = charge_breakpoint_pinned(ev, build, &skill.path);
         let (level, reason) = if pinned {
             (
@@ -530,6 +620,33 @@ pub fn build_confidence_components(
         ));
     }
 
+    // Family #5, the chance-gated skill-side Modifier stream: implemented
+    // (structure confirmed statically — KB 04 SkillAttributeStore wave), so
+    // each authored carrier is a Modeled per-source component; the owner
+    // captures that would pin the magnitude stay explicit in the wording.
+    let mut carriers = chance_gated_carriers(ev, build);
+    if let Some(skill) = main_skill(ev, main_skill_path) {
+        carriers.extend(main_chain_carriers(ev, build, skill));
+    }
+    for (source, note) in carriers {
+        components.push(ComponentConfidence::new(
+            source,
+            "chance-gated skill-side bonus stage",
+            Relevance::Headline,
+            Confidence::Modeled,
+            format!(
+                "routes into the skill-side bonus stage (multiplies the \
+                 skill's own percent terms by 1 + sum/100); structure \
+                 confirmed statically, the magnitude capture is still open{}",
+                if note.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {}", note)
+                }
+            ),
+        ));
+    }
+
     // The Tempest star exclusion (the game's sheet omits the star).
     if let Some(star) = tempest_star_allocated(ev, build) {
         components.push(ComponentConfidence::new(
@@ -537,8 +654,10 @@ pub fn build_confidence_components(
             "damage pool: the game sheet excludes this star",
             Relevance::Headline,
             Confidence::Approximate,
-            "The star's +250% lightning folds into the pool; the game's sheet \
-             excludes it. The capture to confirm the game behavior is open.",
+            "The star's +250% lightning @30% routes into the skill-side bonus \
+             stage; the game sheet excludes it from the displayed pool while \
+             the DPS identity stages it multiplicatively. The capture to \
+             confirm the split is open.",
         ));
     }
 

@@ -105,7 +105,22 @@ pub fn proc_inputs<'a>(ev: &'a Evaluator<'_>, proc: &'a ProcSkill) -> (SkillInpu
     }
     // The proc's own % terms (its pct fields and elemental modifier).
     let mut terms = [0.0f32; N_TYPES];
+    // Family #5: a payload pairing offensive{X}Modifier with a non-zero
+    // {field}ModifierChance stages its own per-trigger hit through the
+    // Modifier stream. Per-trigger semantics: no uptime weighting here (the
+    // DPS aggregation applies the trigger rate).
+    let mut bonus = [0.0f32; N_TYPES];
+    let routing = ev.bonus_routing(&proc.damage_stats);
     for &(i, v) in &proc.damage_stats {
+        if let Some(types) = routing.target(i) {
+            for &t in types {
+                bonus[t as usize] += v;
+            }
+            continue;
+        }
+        if routing.machinery.contains(&i) {
+            continue;
+        }
         for t in 0..N_TYPES {
             if r.pct[t] != u16::MAX && i == r.pct[t] {
                 terms[t] += v;
@@ -119,8 +134,12 @@ pub fn proc_inputs<'a>(ev: &'a Evaluator<'_>, proc: &'a ProcSkill) -> (SkillInpu
             .filter(|(i, _)| *i == ele)
             .map(|(_, v)| *v)
             .sum();
-        for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
-            terms[t as usize] += v;
+        // A gated elemental modifier was already staged per entry by the
+        // scan above; only the bare case folds into the terms here.
+        if routing.target(ele).is_none() {
+            for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
+                terms[t as usize] += v;
+            }
         }
     }
     let inputs = SkillInputs {
@@ -128,6 +147,7 @@ pub fn proc_inputs<'a>(ev: &'a Evaluator<'_>, proc: &'a ProcSkill) -> (SkillInpu
         main_skill_stats: &proc.damage_stats,
         stats: proc.damage_stats.clone(),
         terms,
+        bonus,
         skill_conversions: Vec::new(),
         item_modifiers: Vec::new(),
         leech_sources: {
