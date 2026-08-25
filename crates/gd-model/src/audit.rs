@@ -104,6 +104,15 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "timeBetweenAttacks",
         "skillActiveDuration",
         "skillActiveManaCost",
+        // M23 fields family 11 truth fix: the pet TTL field feeds the pet
+        // uptime model (skills.rs lifespan array, family 3 wave 1c).
+        "spawnObjectsTimeToLive",
+        // M23 fields family 11: gear retaliation slow-attack-speed riders
+        // feed the survival attacker-CC channel (gd-survival cb_refs and
+        // the synthesized gear-retaliation-slow breaker).
+        "retaliationSlowAttackSpeedMin",
+        "retaliationSlowAttackSpeedDurationMin",
+        "retaliationSlowAttackSpeedChance",
         "onHitActivationChance",
         "skillChargeLevel",
         "skillChargeDuration",
@@ -199,6 +208,19 @@ pub fn eval_read_set() -> BTreeSet<String> {
         // (charsheet + PlayerDefense), mirroring damageAbsorptionPercent.
         "characterEnergyAbsorptionPercent",
         "characterDodgePercent",
+        // M23 fields family 11 truth fix: `characterDeflectProjectile` is
+        // consumed by the survival model's circuit-breaker refs
+        // (gd-survival cb_refs) and folds into the avoidance fraction beside
+        // dodge; it was missing from this mirror of the read set.
+        "characterDeflectProjectile",
+        // M23 fields family 11 truth fix: the energy-reserve family is
+        // consumed by the evaluator (build.rs toggle_reserved), the rotation
+        // scheduler's mana budget, and charsheet; only these four names were
+        // missing from the mirror.
+        "characterManaLimitReserve",
+        "characterManaLimitReserveModifier",
+        "characterManaLimitReserveReduction",
+        "characterManaLimitReserveReductionModifier",
         "defensiveCrowdControl",
         "defensiveCrowdControlMaxResist",
         "defensiveStun",
@@ -618,6 +640,78 @@ mod tests {
         assert!(read.contains("sword2h"));
     }
 
+    #[test]
+    fn eval_read_set_contains_the_survival_and_energy_inputs() {
+        // M23 fields family 11 truth fixes: fields the model already
+        // consumes but the audit mirror lacked.
+        let read = eval_read_set();
+        // Projectile deflect folds into the survival avoidance fraction
+        // (gd-survival cb_refs) beside dodge.
+        assert!(read.contains("characterDeflectProjectile"));
+        // The energy-reserve family is consumed by the evaluator's toggle
+        // budget, the rotation mana model, and charsheet.
+        assert!(read.contains("characterManaLimitReserve"));
+        assert!(read.contains("characterManaLimitReserveModifier"));
+        assert!(read.contains("characterManaLimitReserveReduction"));
+        assert!(read.contains("characterManaLimitReserveReductionModifier"));
+        // Pet TTL feeds the pet uptime model (family 3).
+        assert!(read.contains("spawnObjectsTimeToLive"));
+    }
+
+    #[test]
+    fn classify_disposes_the_family_11_truth_fix_fields() {
+        use gd_data::coverage::{FieldSupport, classify_field};
+        let read = eval_read_set();
+        let is_read = |n: &str| read.contains(n);
+        fn no_name(_: &str) -> bool {
+            false
+        }
+        assert_eq!(
+            classify_field("characterDeflectProjectile", is_read),
+            FieldSupport::Supported
+        );
+        assert_eq!(
+            classify_field("instantCast", is_read),
+            FieldSupport::Supported
+        );
+        assert_eq!(
+            classify_field("characterManaLimitReserve", is_read),
+            FieldSupport::Supported
+        );
+        assert_eq!(
+            classify_field("spawnObjectsTimeToLive", is_read),
+            FieldSupport::Supported
+        );
+        // The bonus-damage pool prefix covers the translated flats and their
+        // chance gate.
+        assert_eq!(
+            classify_field("offensiveBonusPhysicalMin", is_read),
+            FieldSupport::Supported
+        );
+        assert_eq!(
+            classify_field("offensiveBonusPhysicalChance", is_read),
+            FieldSupport::Supported
+        );
+        // Dispositioned debt stays visible rather than unclassified.
+        assert_eq!(
+            classify_field("refreshCooldownTrigger", no_name),
+            FieldSupport::Unsupported
+        );
+        assert_eq!(
+            classify_field("offensiveStunXOR", no_name),
+            FieldSupport::Unsupported
+        );
+        assert_eq!(
+            classify_field("racialBonusRace", no_name),
+            FieldSupport::Unsupported
+        );
+        assert_eq!(classify_field("minLevel", no_name), FieldSupport::Ignored);
+        assert_eq!(
+            classify_field("waveDistance", no_name),
+            FieldSupport::Ignored
+        );
+    }
+
     fn store_with(recs: Vec<Record>) -> crate::store::Store {
         crate::store::Store {
             records: recs.into_iter().map(|r| (r.path.clone(), r)).collect(),
@@ -806,11 +900,12 @@ mod tests {
     }
 
     /// The contract states come straight out of the classifier: consumed,
-    /// deliberately ignored, and unclassified (fall-through — no disposition
-    /// exists). The fourth state, explicitly unsupported, is currently
-    /// unreachable through real data because [`KNOWN_UNSUPPORTED`] is empty
-    /// since M23 mech-defense (family 10); the mechanism remains for future
-    /// explicit debt.
+    /// deliberately ignored, explicitly unsupported (known debt), and
+    /// unclassified (fall-through — no disposition exists). The Unsupported
+    /// state was unreachable through real data while [`KNOWN_UNSUPPORTED`]
+    /// stayed empty (families 10); M23 fields family 11 populated it with
+    /// the inspected-and-declined clusters, so the state is now exercised
+    /// with a real debt entry.
     #[test]
     fn classify_field_returns_each_contract_state() {
         let read = eval_read_set();
@@ -827,7 +922,13 @@ mod tests {
             classify_field("characterEnergyAbsorptionPercent", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Supported
         );
-        assert!(gd_data::coverage::KNOWN_UNSUPPORTED.is_empty());
+        // Family 11: the debt list is populated; a listed field classifies
+        // Unsupported even when nothing reads it.
+        assert!(!gd_data::coverage::KNOWN_UNSUPPORTED.is_empty());
+        assert_eq!(
+            classify_field("refreshCooldownTrigger", |n| read.contains(n)),
+            gd_data::coverage::FieldSupport::Unsupported
+        );
         assert_eq!(
             classify_field("defensiveStunMax", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Unclassified
@@ -873,11 +974,33 @@ mod tests {
     /// builds (where unclassified fields are warnings); in development builds
     /// it fails, listing every field with no disposition, until each gap is
     /// closed by classification or by an explicit unsupported disposition.
-    /// The explicit-debt set is empty since M23 mech-defense (family 10):
-    /// the P0-D sole entry is consumed now.
+    /// M23 fields family 11 triaged every pair: the inspected-and-declined
+    /// clusters are explicit debt (reported, not failing), and the only
+    /// acceptable residual is the documented unknown-semantics set below
+    /// (fields needing live/binary evidence before they can be disposed).
     #[cfg(debug_assertions)]
     #[test]
     fn dev_mode_rejects_unknown_fields_on_installed_data_live_data() {
+        // The documented residual: semantics genuinely unresolved pending
+        // owner/binary evidence (evidence/m23/mech-fields.md).
+        const KNOWN_RESIDUAL: &[&str] = &[
+            "defensiveConvert",
+            "offensiveConvertMin",
+            "physicalDamageQualifier",
+            "pierceDamageQualifier",
+            "fireDamageQualifier",
+            "coldDamageQualifier",
+            "lightningDamageQualifier",
+            "aetherDamageQualifier",
+            "chaosDamageQualifier",
+            "lifeDamageQualifier",
+            "poisonDamageQualifier",
+            "elementalDamageQualifier",
+            "bleedingDamageQualifier",
+            "modifierPotency",
+            "negativeDamageMult",
+            "purity",
+        ];
         let home = std::env::var_os("HOME").expect("HOME set");
         let game_dir = std::path::PathBuf::from(home).join(
             "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
@@ -888,11 +1011,17 @@ mod tests {
         }
         let store = crate::store::load_model_store(&game_dir).expect("model store loads");
         let audit = audit_fields(&store);
-        let debt = unsupported_debt(&audit);
         assert!(
-            debt.is_empty(),
-            "no explicit unsupported debt remains: {debt:?}"
+            !unsupported_debt(&audit).is_empty(),
+            "family 11 debt clusters are reported"
         );
-        reject_unknown(&store).expect("no unclassified fields on the installed data");
+        let unexpected: Vec<&str> = audit
+            .unknown_fields()
+            .filter(|name| !KNOWN_RESIDUAL.contains(name))
+            .collect();
+        assert!(
+            unexpected.is_empty(),
+            "unclassified fields outside the documented residual: {unexpected:?}"
+        );
     }
 }

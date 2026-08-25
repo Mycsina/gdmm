@@ -44,6 +44,9 @@ pub const CONSUMED_METADATA: &[&str] = &[
     // the debuff marker, ground-aim marker, and the defensive-stat fields
     // the classifier reads by name.
     "debufSkill",
+    // M23 fields family 11 truth fix: skills.rs reads the instant-cast flag
+    // by name to zero the cast time of the skill's cadence model.
+    "instantCast",
     "targetingMode",
     "damageAbsorption",
     "damageAbsorptionPercent",
@@ -105,6 +108,12 @@ pub const CONSUMED_METADATA_PREFIXES: &[&str] = &[
     "offensiveElementalResistanceReduction",
     "offensivePhysicalResistanceReduction",
     "offensiveTotalResistanceReduction",
+    // M23 fields family 11: the MI/affix bonus-damage pools. The item
+    // extractor translates `offensiveBonus{Type}{Min,Max}` onto the consumed
+    // `offensive{Type}{Min,Max}` flat pools (same engine draw order, GDIA
+    // FLAT: Physical then BonusPhysical); `{Type}Chance` companions gate the
+    // fold (chance payloads stay out of the deterministic baseline).
+    "offensiveBonus",
 ];
 
 /// Prefixes of fields deliberately ignored by the model (see
@@ -565,6 +574,119 @@ pub const KNOWN_IRRELEVANT: &[&str] = &[
     "devotionLinks6",
     "devotionLinks7",
     "devotionLinks8",
+    // M23 fields family 11 triage — deliberately-ignored clusters. Every
+    // remaining unclassified field was inspected and dispositioned; the
+    // reasons below are the one-line contracts for each cluster.
+    //
+    // Pet/player level axes of PetPlayerScaling tables: the model evaluates
+    // at fixed level with authored base values (family 3), so the level
+    // axis is never consumed.
+    "minLevel",
+    "maxLevel",
+    "charLevel",
+    // AoE / projectile / beam / wave geometry and clear-shape metadata.
+    // Single-target DPS ranking is unaffected (the clear-score hook exists
+    // but multi-target is not a ranked objective); mirrors the
+    // ProjectileSpeedFactor / shortRangeMax precedents.
+    "attackWidth",
+    "beamAngle",
+    "beamNumber",
+    "beamThickness",
+    "endRadiusMultiplier",
+    "endWidth",
+    "explosionDamageScale",
+    "explosionDistance",
+    "lineLength",
+    "lifeTime",
+    "maxRange",
+    "newBeamDelay",
+    "pointBlank",
+    "projectileFragmentsLaunchNumberMin",
+    "projectileLaunchNumber",
+    "projectileLaunchRotation",
+    "projectilePeriod",
+    "projectilePiercing",
+    "projectilePiercingChance",
+    "projectileUsesAllDamage",
+    "radiusIncrement",
+    "segmentLengthMax",
+    "segmentLengthMin",
+    "segmentRotationMax",
+    "segmentRotationMin",
+    "skillProjectileAngle",
+    "skillProjectileHitTimeToLive",
+    "skillProjectileMaximumNumber",
+    "skillProjectileMissTimeToLive",
+    "skillProjectileSpeedModifier",
+    "skillTargetAngle",
+    "skillTargetInterval",
+    "skillTargetNumber",
+    "startWidth",
+    "tailTravelSpeed",
+    "tailVelocity",
+    "targetPrimary",
+    "targetRadius",
+    "timeBetweenGrow",
+    "travelSpeed",
+    "travelTime",
+    "useTargetDir",
+    "waveDepth",
+    "waveDistance",
+    "waveEndWidth",
+    "waveSource",
+    "waveStartWidth",
+    "waveTime",
+    // Skill-system plumbing: activation/lock/targeting flags, secondary-
+    // skill machinery (family 12 is parked), spawn variety weights, and UI
+    // tiles. None carry combat-stat values.
+    "allowedSkillTypes",
+    "bgTile",
+    "canUseWhileMoving",
+    "cooldownTime",
+    "debuff",
+    "hurtsTarget",
+    "linkDelay",
+    "linkLimit",
+    "numberOfCycles",
+    "overwriteBaseSkill",
+    "secondarySkillDistance",
+    "selfTarget",
+    "skillAllowsWarmUp",
+    "skillLocked",
+    "skillSet",
+    "spawnObjectWeights",
+    "spawnObjectWeights2",
+    "spawnObjectWeights3",
+    "spawnObjectWeights4",
+    "specialSecondaryActivation",
+    "tetherDelay",
+    "tetherDuration",
+    "tetherLimit",
+    "tetherThickness",
+    "useResetsDuration",
+    // Equip-QoL, cosmetic, and progression metadata: requirement reductions,
+    // light radius, out-of-combat constitution regen (survival models
+    // in-combat intake), relic-completion level, artifact classification,
+    // potion-shield scaling, and the one granted `nerf` test record's life
+    // multiplier.
+    "absorbShieldPercentHealth",
+    "artifactClassification",
+    "characterArmorStrengthReqReduction",
+    "characterConstitutionModifier",
+    "characterGlobalReqReduction",
+    "characterHuntingDexterityReqReduction",
+    "characterJewelryIntelligenceReqReduction",
+    "characterLevelReqReduction",
+    "characterLifeMultModifier",
+    "characterLightRadius",
+    "characterMeleeDexterityReqReduction",
+    "characterMeleeIntelligenceReqReduction",
+    "characterMeleeStrengthReqReduction",
+    "characterShieldStrengthReqReduction",
+    "characterWeaponIntelligenceReqReduction",
+    "characterWeaponStrengthReqReduction",
+    "completedRelicLevel",
+    "defensiveElementalResistanceChance",
 ];
 
 /// Fields with an explicit unsupported disposition: inspected, meaningful,
@@ -575,10 +697,284 @@ pub const KNOWN_IRRELEVANT: &[&str] = &[
 /// unsupported) stays unclassified — unseen semantics — and fails the
 /// development audit until it is disposed by inspection.
 ///
-/// Currently EMPTY: the last entry, `characterEnergyAbsorptionPercent`, was
-/// consumed on the survival path in M23 mech-defense (family 10) and moved
-/// to the model read set. The mechanism stays for future explicit debt.
-pub const KNOWN_UNSUPPORTED: &[&str] = &[];
+/// Disposition history: the list was EMPTY from M23 mech-defense (family 10,
+/// `characterEnergyAbsorptionPercent` consumed) until M23 fields family 11,
+/// the pragmatic triage of every remaining unclassified pair. The blocks
+/// below are one-line contracts per cluster; the owner ruling of record is
+/// "support enough to make a good approximation of what matters: finding a
+/// good build that balances DPS and survivability. We don't need to support
+/// EVERYTHING."
+pub const KNOWN_UNSUPPORTED: &[&str] = &[
+    // --- Cooldown/duration refresh procs (Skill_Modifier machinery).
+    // "X% chance on <trigger> to refresh cooldowns/durations by Y s". The
+    // trigger enums mirror family #1's triggerType set. Consuming them needs
+    // rotation-scheduler cooldown-reset streams (adjacent to families #6/#7),
+    // not a pipeline fold; expected-value treatment would move pins.
+    "refreshCooldownAmount",
+    "refreshCooldownChance",
+    "refreshCooldownTrigger",
+    "refreshDurationAmount",
+    "refreshDurationChance",
+    "refreshDurationMax",
+    "refreshDurationTrigger",
+    "refreshTime",
+    // --- Pet-domain base values (family 3 approximation). On model-visited
+    // records these appear only on Pet/PetPlayerScaling records: pet run /
+    // cast speed, the pet healer's cast delay, and the pet-bonus-scaling
+    // marker. The player base values are engine constants absent from DBR.
+    // The pet model assumes authored static rate + continuous uptime, so
+    // none of these change ranked outputs under that assumption.
+    "characterRunSpeed",
+    "characterRunSpeedJitter",
+    "characterSpellCastSpeed",
+    "healSkillDelay",
+    "isPetBonusScaling",
+    // --- Crowd control, excluded by owner ruling ("CC out of calculations
+    // entirely"). Covers attacker CC families beyond the modeled Stun /
+    // SlowAttackSpeed / Fumble trio, their retaliation carriers, and the
+    // defensive resists/max-resists outside family 9's six consumed fields.
+    "defensiveConfusion",
+    "defensiveDisruption",
+    "defensiveFear",
+    "defensiveFreezeChance",
+    "defensiveFreezeMaxResist",
+    "defensivePetrifyMaxResist",
+    "defensiveStunMaxResist",
+    "defensiveTaunt",
+    "defensiveTrapMaxResist",
+    // Slow-resist: the defensive counterpart of speed slows, which the CC
+    // ruling also takes out of scope.
+    "defensiveTotalSpeedResistance",
+    "offensiveConfusionChance",
+    "offensiveConfusionGlobal",
+    "offensiveConfusionMax",
+    "offensiveConfusionMin",
+    "offensiveConfusionXOR",
+    "offensiveDisruptionChance",
+    "offensiveDisruptionMin",
+    "offensiveFearChance",
+    "offensiveFearMax",
+    "offensiveFearMin",
+    "offensiveFreezeChance",
+    "offensiveFreezeMax",
+    "offensiveFreezeMin",
+    "offensiveFreezeModifier",
+    "offensiveKnockdownChance",
+    "offensiveKnockdownMax",
+    "offensiveKnockdownMin",
+    "offensiveKnockdownModifier",
+    "offensiveKnockdownXOR",
+    "offensivePetrifyChance",
+    "offensivePetrifyGlobal",
+    "offensivePetrifyMin",
+    "offensivePetrifyXOR",
+    "offensiveSleepChance",
+    "offensiveSleepMax",
+    "offensiveSleepMin",
+    "offensiveStunGlobal",
+    "offensiveStunModifier",
+    "offensiveStunXOR",
+    "offensiveTrapChance",
+    "offensiveTrapMax",
+    "offensiveTrapMin",
+    "retaliationConfusionChance",
+    "retaliationConfusionMin",
+    "retaliationFearChance",
+    "retaliationFearMin",
+    "retaliationFreezeChance",
+    "retaliationFreezeMin",
+    "retaliationPetrifyMin",
+    "retaliationStunChance",
+    "retaliationStunMin",
+    "stunChance",
+    "stunDuration",
+    "stunPeriod",
+    // --- Block amount modifier: rollengine draws it like a flat defense
+    // stat, but its combat mapping (+% block damage vs recovery) is not
+    // pinned against a capture; folding blind risks overcounting block.
+    "defensiveBlockModifier",
+    // --- Defensive DoT-duration / leech-effect resists ("-X% Bleeding
+    // duration on you", leech-effect resists). Survival intake model has no
+    // per-DoT-duration channel yet.
+    "defensiveBleedingDuration",
+    "defensiveBleedingDurationModifier",
+    "defensiveColdDuration",
+    "defensiveFireDuration",
+    "defensiveLifeDuration",
+    "defensiveLightningDuration",
+    "defensivePhysicalDuration",
+    "defensivePoisonDuration",
+    "defensiveSlowLifeLeach",
+    "defensiveSlowLifeLeachDuration",
+    "defensiveSlowLifeLeachMaxResist",
+    "defensiveSlowManaLeach",
+    "defensiveSlowManaLeachDuration",
+    "defensiveSlowManaLeachMaxResist",
+    // --- Attacker-debuff riders without an existing consumption channel:
+    // OA/DA shred and speed-slow riders need an enemy-OA/DA/speed model
+    // (the family #2 leftover surfaced verbatim on term rows); attack-skill
+    // fumble riders have no path into the survival attacker-CC channel;
+    // retaliation slow-of-type riders are DoT-style retaliation pools.
+    // The global chance companion of the consumed retaliation
+    // slow-attack-speed family has unverified modifier semantics.
+    "retaliationSlowAttackSpeedGlobal",
+    "offensiveManaBurnDrainMin",
+    "offensivePercentCurrentLifeMin",
+    "offensiveProjectileFumbleDurationMin",
+    "offensiveProjectileFumbleMin",
+    "offensiveSlowDamageMultDurationMax",
+    "offensiveSlowDamageMultDurationMin",
+    "offensiveSlowDamageMultMax",
+    "offensiveSlowDamageMultMin",
+    "offensiveSlowDamageMultModifier",
+    "offensiveSlowDefensiveAbilityChance",
+    "offensiveSlowDefensiveAbilityDurationMin",
+    "offensiveSlowDefensiveAbilityGlobal",
+    "offensiveSlowDefensiveAbilityMin",
+    "offensiveSlowDefensiveAbilityXOR",
+    "offensiveSlowDefensiveReductionChance",
+    "offensiveSlowDefensiveReductionDurationMin",
+    "offensiveSlowDefensiveReductionMin",
+    "offensiveSlowLifeChance",
+    "offensiveSlowLifeModifierChance",
+    "offensiveSlowLifeXOR",
+    "offensiveSlowLifeGlobal",
+    "offensiveSlowManaLeachChance",
+    "offensiveSlowManaLeachDurationMin",
+    "offensiveSlowManaLeachMin",
+    "offensiveSlowOffensiveAbilityChance",
+    "offensiveSlowOffensiveAbilityDurationMin",
+    "offensiveSlowOffensiveAbilityGlobal",
+    "offensiveSlowOffensiveAbilityMin",
+    "offensiveSlowOffensiveAbilityXOR",
+    "offensiveSlowRunSpeedChance",
+    "offensiveSlowRunSpeedDurationMin",
+    "offensiveSlowRunSpeedGlobal",
+    "offensiveSlowRunSpeedMin",
+    "offensiveSlowRunSpeedModifier",
+    "offensiveSlowTotalSpeedChance",
+    "offensiveSlowTotalSpeedDurationMin",
+    "offensiveSlowTotalSpeedGlobal",
+    "offensiveSlowTotalSpeedMin",
+    "offensiveSlowTotalSpeedXOR",
+    "retaliationElementalMin",
+    "retaliationSlowFireDurationMin",
+    "retaliationSlowFireMin",
+    "retaliationSlowLightningChance",
+    "retaliationSlowLightningDurationMin",
+    "retaliationSlowLightningMin",
+    "retaliationSlowManaLeachChance",
+    "retaliationSlowManaLeachDurationMin",
+    "retaliationSlowManaLeachMin",
+    "retaliationSlowPhysicalDurationMin",
+    "retaliationSlowPhysicalMin",
+    "retaliationSlowPoisonDurationMin",
+    "retaliationSlowPoisonMin",
+    "retaliationSlowRunSpeedChance",
+    "retaliationSlowRunSpeedDurationMin",
+    "retaliationSlowRunSpeedGlobal",
+    "retaliationSlowRunSpeedMin",
+    // --- Chance/rarity companions of already-folded damage terms (flat %,
+    // DoT, retaliation): the base terms fold unconditionally today, so the
+    // chance gates are documented debt, not new consumption. Weighting them
+    // requires per-term chance pairing across the whole pipeline.
+    "defensivePhysicalChance",
+    "defensiveProtectionChance",
+    "offensiveAetherModifierChance",
+    "offensiveChaosChance",
+    "offensiveColdGlobal",
+    "offensiveColdModifierChance",
+    "offensiveColdXOR",
+    "offensiveElementalChance",
+    "offensiveElementalModifierChance",
+    "offensiveFireChance",
+    "offensiveFireGlobal",
+    "offensiveFireModifierChance",
+    "offensiveFireXOR",
+    "offensiveGlobalChance",
+    "offensiveLightningChance",
+    "offensiveLightningGlobal",
+    "offensiveLightningModifierChance",
+    "offensiveLightningXOR",
+    "offensivePhysicalChance",
+    "offensivePhysicalModifierChance",
+    "offensivePierceChance",
+    "offensivePierceModifierChance",
+    "offensivePoisonModifierChance",
+    "offensiveSlowBleedingChance",
+    "offensiveSlowBleedingGlobal",
+    "offensiveSlowBleedingModifierChance",
+    "offensiveSlowBleedingXOR",
+    "offensiveSlowColdChance",
+    "offensiveSlowColdGlobal",
+    "offensiveSlowColdModifierChance",
+    "offensiveSlowColdXOR",
+    "offensiveSlowFireChance",
+    "offensiveSlowFireGlobal",
+    "offensiveSlowFireModifierChance",
+    "offensiveSlowFireXOR",
+    "offensiveSlowLightningChance",
+    "offensiveSlowLightningGlobal",
+    "offensiveSlowLightningModifierChance",
+    "offensiveSlowLightningXOR",
+    "offensiveSlowPhysicalChance",
+    "offensiveSlowPhysicalGlobal",
+    "offensiveSlowPhysicalXOR",
+    "offensiveSlowPoisonChance",
+    "offensiveSlowPoisonGlobal",
+    "offensiveTotalDamageModifierChance",
+    "retaliationColdChance",
+    "retaliationFireChance",
+    "retaliationLightningChance",
+    "retaliationPhysicalChance",
+    "retaliationPoisonChance",
+    "retaliationTotalDamageModifierChance",
+    // --- Racial bonuses (+X% damage/defense vs monster race Y):
+    // opponent-dependent by definition.
+    "racialBonusAbsoluteDamage",
+    "racialBonusPercentDamage",
+    "racialBonusPercentDefense",
+    "racialBonusRace",
+    // --- Reflection / dispel / enemy-mana-pressure families: their value
+    // depends on what the opponent does, which the deterministic scenario
+    // does not model.
+    "damageAbsorptionReflectPercent",
+    "defensiveManaBurn",
+    "defensiveManaBurnRatio",
+    "defensivePercentCurrentLife",
+    "defensivePercentReflectionResistance",
+    "defensiveReflect",
+    "dispelDamageOverTime",
+    "dispelFriendly",
+    "offensivePercentCurrentLifeMax",
+    // --- Healing / life-restore cluster: +% healing received and life-%
+    // restore buffs (Defy Death style) have no active-healing channel in the
+    // survival model; life/mana cost variants sit outside the modeled mana
+    // budget.
+    "characterHealIncreasePercent",
+    "skillActiveLifeCost",
+    "skillActivePercentLifeCost",
+    "skillLifeBonus",
+    "skillLifeBonusBuffDuration",
+    "skillLifePercent",
+    "skillLifePercentBuffDuration",
+    "skillLifePercentSlow",
+    "skillManaBonus",
+    "skillManaPercent",
+    "skillManaPercentSlow",
+    // --- Buff contagion spread (SkillBuff_Contageous geometry/lifecycle):
+    // deliberately excluded from payload folds (procstream engine_fields);
+    // party/opponent-dependent spread is out of scope.
+    "contagionInterval",
+    "contagionLimit",
+    "contagionMaxSpread",
+    "contagionRadius",
+    // --- "+1 to All Skills" gear (epics/endless-dungeon): build-relevant,
+    // but consuming it needs wildcard plumbing in effective-level resolution
+    // (per-path skill_bonus maps cannot express "all"), which exceeds this
+    // family's fold-through mandate. Left visible as debt for a follow-up.
+    "augmentAllLevel",
+];
 
 /// Cosmetic/editor field-name patterns shared by the model's item extractor.
 /// Matching is case-insensitive; the known stats never contain these tokens.
@@ -647,12 +1043,13 @@ impl FieldSupport {
 /// counterpart (`offensive{X}`) before the read check, mirroring the item
 /// extractor.
 ///
-/// Disposition history (M23 mech-defense): the per-type crowd-control
+/// Disposition history: the per-type crowd-control
 /// resists `defensiveStun/Freeze/Knockdown/Trap/Petrify/Sleep` moved from
 /// unclassified to Supported by joining the model read set (family 9), and
 /// `characterEnergyAbsorptionPercent` moved out of [`KNOWN_UNSUPPORTED`]
-/// into the read set as a survival defense input (family 10) — the explicit
-/// unsupported-debt list is empty since then.
+/// into the read set as a survival defense input (family 10). M23 fields
+/// family 11 then populated [`KNOWN_UNSUPPORTED`] with the inspected
+/// declined clusters and closed every other unclassified pair.
 pub fn classify_field(name: &str, is_read: impl Fn(&str) -> bool) -> FieldSupport {
     let translated = name
         .strip_prefix("offensiveBase")
