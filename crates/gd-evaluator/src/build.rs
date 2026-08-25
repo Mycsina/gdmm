@@ -22,7 +22,7 @@ use gd_model::clear::{self as clear_model, ClearMeta, ClearScore};
 use gd_model::damage::{self, N_TYPES, TargetProfile};
 use gd_model::items::{self, Item, ItemDb, ItemGrant, ItemSkillModifier, SLOTS, Slot};
 use gd_model::leech::{LeechApplication, LeechDamageKind, LeechReport};
-use gd_model::procs::{self, GrantClass, GrantReport, ProcSkill, ResolvedGrant};
+use gd_model::procs::{self, GrantClass, GrantReport, ProcSkill, ProcTrigger, ResolvedGrant};
 use gd_model::skills::{ClassTree, Skill};
 use gd_model::vocab::{SparseStat, StatVocab};
 
@@ -907,48 +907,20 @@ impl<'a> Evaluator<'a> {
         report
     }
 
-    /// Full static evaluation does not schedule devotion proc triggers.
-    /// Retain those allocated damage sources as explicit zero-healing terms
-    /// in user-facing reports; the allocator's hot path omits zero-only
-    /// reporting terms but uses the identical positive-healing contract.
-    pub(crate) fn add_static_proc_leech_exclusions(&self, build: &Build, report: &mut LeechReport) {
-        let allocated_stars: Vec<&String> = if build.devotions.stars.is_empty() {
-            build
-                .devotions
-                .constellations
-                .iter()
-                .filter_map(|c| self.constellations.get(c))
-                .flatten()
-                .collect()
-        } else {
-            build.devotions.stars.iter().collect()
-        };
-        for star in allocated_stars {
-            if self.procs.get(star).is_some_and(|proc| proc.has_damage) {
-                report.add_exclusion(
-                    star,
-                    LeechDamageKind::Unknown,
-                    0.0,
-                    "static evaluation does not schedule devotion proc triggers; use rotation evaluation",
-                );
-            }
-        }
-    }
-
-    /// Item-granted skills that carry direct damage but are NOT evaluated on
-    /// this path get explicit zero-healing leech terms (M23-A1): the game
-    /// sheet excludes granted skills, so static mode excludes every auto-cast
-    /// proc; rotation mode excludes only the procs the binder could not bind
-    /// (defensive triggers) and the WPS grants with no default-attack
-    /// stream. `rotation` selects the mode; `bound` carries the proc skill
-    /// paths the rotation binder evaluated (empty in static mode).
-    #[allow(clippy::too_many_arguments)]
+    /// Item-granted skills that carry direct damage but are NOT evaluated
+    /// on this path get explicit zero-healing leech terms (M23-A1): the
+    /// game sheet excludes granted skills, so static mode excludes every
+    /// auto-cast proc the trigger-stream scheduler did not model; rotation
+    /// mode excludes only the procs outside the modeled streams and the
+    /// WPS grants with no default-attack stream. `rotation` selects the
+    /// mode; `outcomes` carries the scheduler's modeled grants (static
+    /// mode passes what `static_trigger_stream` produced).
     pub fn add_unmodeled_item_skill_leech_exclusions(
         &self,
         build: &Build,
         report: &mut LeechReport,
         rotation: bool,
-        bound: &std::collections::HashSet<String>,
+        outcomes: &crate::procstream::ProcStreamOutcomes,
     ) {
         for grant in self.resolved_grants(build) {
             let has_damage = self
@@ -960,19 +932,21 @@ impl<'a> Evaluator<'a> {
                 .unwrap_or(false);
             match grant.class {
                 GrantClass::AutoProc if has_damage => {
-                    if rotation && bound.contains(&grant.skill) {
+                    if outcomes.dps.contains_key(&grant.skill) {
                         continue;
                     }
-                    let reason = if rotation {
+                    let trigger = grant.trigger.unwrap_or(ProcTrigger::Other);
+                    let reason = if !rotation && trigger == ProcTrigger::OnCastBuff {
+                        "on-buff-cast trigger: static evaluation schedules no buff \
+                         casts; no player ADCTH credited"
+                            .to_string()
+                    } else if let Some(why) = trigger.unsupported_reason() {
+                        format!("{why}; no player ADCTH credited")
+                    } else {
                         format!(
-                            "{} trigger: no modeled stream — the rotation simulates the \
-                             player's casts only; no player ADCTH credited",
+                            "{} trigger: no scheduled stream; no player ADCTH credited",
                             grant.trigger.map(|t| t.label()).unwrap_or("unparsed")
                         )
-                    } else {
-                        "auto-cast proc: static evaluation does not schedule proc triggers \
-                         (the game sheet excludes granted skills); use rotation evaluation"
-                            .to_string()
                     };
                     report.add_exclusion(&grant.skill, LeechDamageKind::Unknown, 0.0, reason);
                 }
@@ -2011,15 +1985,17 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    /// The per-grant user report (M23-A1 acceptance): record, mechanic,
-    /// expected relevance, and either the evaluated state or the explicit
-    /// unsupported reason. `bound_dps` maps proc skill paths to their
-    /// rotation-bound DPS in rotation mode; empty in static mode.
+    /// The per-grant user report (M23-A1 + mechanics family #1): record,
+    /// mechanic, expected relevance, and the evaluated state — evaluated,
+    /// approximate with the documented rate assumption, or unsupported
+    /// with the precise reason. `outcomes` carries the trigger-stream
+    /// scheduler's numbers for the auto-cast grants (empty when none were
+    /// scheduled).
     pub fn grant_reports(
         &self,
         build: &Build,
         rotation: bool,
-        bound_dps: &HashMap<String, f32>,
+        outcomes: &crate::procstream::ProcStreamOutcomes,
     ) -> Vec<GrantReport> {
         let main_is_wps = build
             .main_skill
@@ -2076,31 +2052,65 @@ impl<'a> Evaluator<'a> {
                 };
                 let reason = match grant.class {
                     GrantClass::AutoProc => {
-                        if rotation {
-                            if bound_dps.contains_key(&grant.skill) {
-                                None
-                            } else {
-                                Some(format!(
-                                    "{} trigger: no modeled stream — the rotation simulates \
-                                     the player's casts only (incoming-hit/block/kill/threshold \
-                                     events are not scheduled)",
-                                    grant.trigger.map(|t| t.label()).unwrap_or("unparsed")
-                                ))
+                        // The trigger-stream scheduler decides: a modeled
+                        // stream reports its DPS (with the rate assumption
+                        // when one drives the number), everything else its
+                        // precise gap.
+                        let trigger = grant.trigger.unwrap_or(ProcTrigger::Other);
+                        let grant_has_damage = self
+                            .items
+                            .grants
+                            .damage_flags
+                            .get(&grant.skill)
+                            .copied()
+                            .unwrap_or(false);
+                        match outcomes.dps.get(&grant.skill).copied() {
+                            Some(dps) => {
+                                let status = match outcomes.approximations.get(&grant.skill) {
+                                    Some(note) => {
+                                        gd_model::procs::GrantStatus::Approximate(note.clone())
+                                    }
+                                    None => gd_model::procs::GrantStatus::Evaluated,
+                                };
+                                return GrantReport {
+                                    record: grant.skill.clone(),
+                                    source: grant.source.clone(),
+                                    level: grant.level,
+                                    mechanic,
+                                    relevance,
+                                    status,
+                                    proc_dps: (dps > 0.0 && grant_has_damage).then_some(dps as f32),
+                                };
                             }
-                        } else {
-                            Some(
-                                "static evaluation does not schedule proc triggers (the game \
-                                 sheet excludes granted skills); rotation evaluation binds \
-                                 attack/crit triggers"
-                                    .to_string(),
-                            )
+                            None => {
+                                let reason = if !rotation && trigger == ProcTrigger::OnCastBuff {
+                                    "on-buff-cast trigger: static evaluation schedules \
+                                     no buff casts; rotation mode binds the buff-cast \
+                                     stream"
+                                        .to_string()
+                                } else {
+                                    trigger
+                                        .unsupported_reason()
+                                        .map(str::to_string)
+                                        .unwrap_or_else(|| {
+                                            format!(
+                                                "{} trigger: no scheduled stream",
+                                                grant
+                                                    .trigger
+                                                    .map(|t| t.label())
+                                                    .unwrap_or("unparsed")
+                                            )
+                                        })
+                                };
+                                gd_model::procs::GrantStatus::Unsupported(reason)
+                            }
                         }
                     }
                     GrantClass::Wps => {
                         if main_is_wps {
-                            None
+                            gd_model::procs::GrantStatus::Evaluated
                         } else {
-                            Some(
+                            gd_model::procs::GrantStatus::Unsupported(
                                 "fires on default weapon attacks; the model has no \
                                  default-attack filler stream for non-WPS mains (Wave-4 \
                                  scheduler work)"
@@ -2108,25 +2118,30 @@ impl<'a> Evaluator<'a> {
                             )
                         }
                     }
-                    GrantClass::Toggle | GrantClass::Passive => None,
-                    GrantClass::Pressable => None,
-                    GrantClass::LowHealthBuff => None,
-                    GrantClass::Other => {
-                        Some("no native-equivalent class; stats not folded".to_string())
+                    GrantClass::Toggle | GrantClass::Passive | GrantClass::Pressable => {
+                        gd_model::procs::GrantStatus::Evaluated
                     }
+                    GrantClass::LowHealthBuff => gd_model::procs::GrantStatus::Evaluated,
+                    GrantClass::Other => gd_model::procs::GrantStatus::Unsupported(
+                        "no native-equivalent class; stats not folded".to_string(),
+                    ),
                 };
                 // The duration-buff schedule parity has no unsupported state:
                 // the fold already counts the buff always-on and the rotation
                 // schedules it like the native castables list.
-                let reason = if duration_buff { None } else { reason };
+                let status = if duration_buff {
+                    gd_model::procs::GrantStatus::Evaluated
+                } else {
+                    reason
+                };
                 GrantReport {
                     record: grant.skill.clone(),
                     source: grant.source.clone(),
                     level: grant.level,
                     mechanic,
                     relevance,
-                    reason,
-                    proc_dps: bound_dps.get(&grant.skill).copied(),
+                    status,
+                    proc_dps: None,
                 }
             })
             .collect()
@@ -2767,7 +2782,6 @@ impl<'a> Evaluator<'a> {
             + self.grant_active_count(build);
         let mut sheet = sheet;
         self.apply_attack_speed_display(&mut sheet, build);
-        let grant_reports = self.grant_reports(build, false, &HashMap::new());
 
         let skill = main_skill.and_then(|p| self.find_skill(p));
         targets
@@ -2841,13 +2855,28 @@ impl<'a> Evaluator<'a> {
                         "pet damage heals the pet, not the player",
                     );
                 }
-                self.add_static_proc_leech_exclusions(build, &mut leech);
+                // M23 mechanics family #1: static evaluation schedules the
+                // modeled auto-cast trigger streams (attack triggers on the
+                // main skill's isolated rate; defensive triggers on the
+                // documented encounter assumptions). Every assumption-driven
+                // term is reported APPROXIMATE through the grant reports.
+                let (proc_dps, proc_outcomes) = self.static_trigger_stream(
+                    build,
+                    target,
+                    &base,
+                    &min_only,
+                    &sheet,
+                    rate.unwrap_or(0.0),
+                    &mut leech,
+                );
+                let dps = dps + proc_dps as f32;
                 self.add_unmodeled_item_skill_leech_exclusions(
                     build,
                     &mut leech,
                     false,
-                    &std::collections::HashSet::new(),
+                    &proc_outcomes,
                 );
+                let grant_reports = self.grant_reports(build, false, &proc_outcomes);
                 BuildResult {
                     sheet: sheet.clone(),
                     dps,
@@ -5943,10 +5972,18 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
         println!("  none (no item-granted skills equipped)");
     }
     for g in &result.grants {
-        let state = match (&g.reason, g.proc_dps) {
-            (Some(reason), _) => format!("unsupported: {reason}"),
-            (None, Some(dps)) => format!("evaluated: bound proc DPS {dps:.1}"),
-            (None, None) => "evaluated".to_string(),
+        let state = match &g.status {
+            gd_model::procs::GrantStatus::Evaluated => match g.proc_dps {
+                Some(dps) => format!("evaluated: trigger-stream DPS {dps:.1}"),
+                None => "evaluated".to_string(),
+            },
+            gd_model::procs::GrantStatus::Approximate(note) => match g.proc_dps {
+                Some(dps) => format!("approximate: trigger-stream DPS {dps:.1} ({note})"),
+                None => format!("evaluated (approximate: {note})"),
+            },
+            gd_model::procs::GrantStatus::Unsupported(reason) => {
+                format!("unsupported: {reason}")
+            }
         };
         println!(
             "  record {}  level {}  source {}\n    mechanic: {}  relevance: {}\n    state: {state}",
@@ -5996,6 +6033,7 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::procstream::ProcStreamOutcomes;
     use gd_model::items::{Classification, Item, ItemDb, SetRecord, Slot};
     use gd_model::skills::{ClassTree, Skill};
     use gd_model::vocab::StatVocab;
@@ -9813,19 +9851,20 @@ mod tests {
             &TargetProfile::default(),
             &CharConfig::default(),
         );
-        assert!(result.leech.terms.iter().any(|term| {
-            term.damage_source == "skills/item_proc.dbr"
-                && term.damage_kind == LeechDamageKind::Unknown
-                && term.application == LeechApplication::Ineligible
-                && term.health_per_second == 0.0
-                && term.reason.as_deref().is_some_and(|r| {
-                    r.contains("static evaluation does not schedule proc triggers")
-                })
+        assert!(result.leech.terms.iter().all(|term| {
+            term.damage_source != "skills/item_proc.dbr"
+                || term.health_per_second == 0.0
+                || term.damage_kind != LeechDamageKind::Unknown
         }));
+        // The modeled on-attack stream is evaluated in static mode now, as
+        // an explicit isolated-rate approximation.
         assert!(result.grants.iter().any(|g| {
             g.record == "skills/item_proc.dbr"
                 && g.mechanic.contains("auto-cast proc")
-                && g.reason.is_some()
+                && matches!(
+                    g.status,
+                    gd_model::procs::GrantStatus::Approximate(ref note) if note.contains("static approximation")
+                )
         }));
     }
 
@@ -10328,12 +10367,12 @@ mod tests {
             "granted toggle folds its % damage"
         );
         assert_eq!(ev.toggle_reserved(&build, &base), 300.0);
-        let report = ev.grant_reports(&build, false, &HashMap::new());
+        let report = ev.grant_reports(&build, false, &ProcStreamOutcomes::none());
         assert_eq!(report.len(), 1);
         assert!(
-            report[0].reason.is_none(),
+            matches!(report[0].status, gd_model::procs::GrantStatus::Evaluated),
             "toggles are evaluated: {:?}",
-            report[0].reason
+            report[0].status
         );
         assert!(report[0].mechanic.contains("toggled buff"));
     }
@@ -10391,12 +10430,12 @@ mod tests {
             result.dps > 0.0,
             "the WPS main with a granted WPS deals damage"
         );
-        let report = ev.grant_reports(&build, false, &HashMap::new());
+        let report = ev.grant_reports(&build, false, &ProcStreamOutcomes::none());
         assert_eq!(report.len(), 1);
         assert!(
-            report[0].reason.is_none(),
+            matches!(report[0].status, gd_model::procs::GrantStatus::Evaluated),
             "a granted WPS under a WPS main is evaluated: {:?}",
-            report[0].reason
+            report[0].status
         );
         assert!(report[0].mechanic.contains("weapon-pool attack"));
     }
@@ -10551,12 +10590,13 @@ mod tests {
 
     #[test]
     fn grant_reports_mark_unbindable_procs_unsupported_in_both_modes() {
-        let vocab = StatVocab::new();
+        let mut vocab = StatVocab::new();
+        let fire = vocab.intern("offensiveFireMin");
         let sets = HashMap::new();
         let trees = [tree0()];
         let mut items = empty_items();
         let when_hit = "skills/item_whenhit.dbr";
-        let mut proc = skill_with(when_hit, "Skill_AttackProjectile", Vec::new());
+        let mut proc = skill_with(when_hit, "Skill_AttackProjectile", vec![(fire, 100.0)]);
         proc.max_level = 1;
         proc.ultimate = 1;
         items.grants.skills.insert(when_hit.to_string(), proc);
@@ -10578,7 +10618,7 @@ mod tests {
         // A second slot grants an attack-triggered proc; the rotation binds
         // it and the report carries its DPS.
         let on_attack = "skills/item_onattack.dbr";
-        let mut proc = skill_with(on_attack, "Skill_AttackProjectile", Vec::new());
+        let mut proc = skill_with(on_attack, "Skill_AttackProjectile", vec![(fire, 100.0)]);
         proc.max_level = 1;
         proc.ultimate = 1;
         items.grants.skills.insert(on_attack.to_string(), proc);
@@ -10604,41 +10644,66 @@ mod tests {
         let mut build = Build::default();
         build.gear.items.insert(Slot::Legs, item_path);
         build.gear.items.insert(Slot::Hands, item2_path);
-        // Static mode: every auto-cast proc is explicitly unsupported (the
-        // game sheet excludes granted skills) with the reason text.
-        let static_report = ev.grant_reports(&build, false, &HashMap::new());
-        assert_eq!(static_report.len(), 2);
-        assert!(static_report.iter().all(|g| {
-            g.reason
-                .as_deref()
-                .is_some_and(|r| r.contains("static evaluation does not schedule proc triggers"))
-        }));
-        let hit_report = static_report
+        // Static mode: both trigger streams are now scheduled by
+        // `evaluate_target` itself — the when-hit stream from the documented
+        // encounter assumption rolled against the sheet, the attack stream
+        // from the main skill's isolated rate (zero here: no main skill is
+        // evaluated) — so both rows report their approximate state instead
+        // of blanket unsupported.
+        let result = ev.evaluate_target(
+            &build,
+            None,
+            &TargetProfile::default(),
+            &CharConfig::default(),
+        );
+        assert_eq!(result.grants.len(), 2);
+        let hit_report = result
+            .grants
             .iter()
             .find(|g| g.record == when_hit)
             .expect("the when-hit grant is reported");
         assert!(hit_report.mechanic.contains("when hit"));
-        // Rotation mode: a when-hit trigger has no cast stream, so it stays
-        // explicitly unsupported even though rotation evaluation runs.
-        let bound = HashMap::from([(on_attack.to_string(), 1234.5)]);
-        let rotation_report = ev.grant_reports(&build, true, &bound);
-        let hit_report = rotation_report
+        match &hit_report.status {
+            gd_model::procs::GrantStatus::Approximate(note) => {
+                assert!(
+                    note.contains("encounter"),
+                    "the when-hit number rides on the encounter assumption: {note}"
+                );
+                assert!(
+                    hit_report.proc_dps.is_some_and(|d| d > 0.0),
+                    "the defensive stream does not depend on a cast rate"
+                );
+            }
+            other => panic!("when-hit proc must be approximate-with-numbers: {other:?}"),
+        }
+        let attack_report = result
+            .grants
             .iter()
-            .find(|g| g.record == when_hit)
-            .expect("the when-hit grant is reported");
-        assert!(
-            hit_report
-                .reason
-                .as_deref()
-                .is_some_and(|r| { r.contains("when hit trigger: no modeled stream") })
-        );
-        assert!(hit_report.proc_dps.is_none());
-        // A bound attack-triggered proc reports its evaluated DPS instead.
+            .find(|g| g.record == on_attack)
+            .expect("the on-attack grant is reported");
+        match &attack_report.status {
+            gd_model::procs::GrantStatus::Approximate(note) => {
+                assert!(note.contains("isolated rate"), "{note}");
+            }
+            other => panic!("static on-attack proc must be approximate: {other:?}"),
+        }
+        // Rotation mode: a hand-built outcome table feeds the report; a
+        // ledger-bound attack proc reports Evaluated with its DPS.
+        let mut outcomes = ProcStreamOutcomes::none();
+        outcomes.insert(on_attack, 1234.5, None);
+        let rotation_report = ev.grant_reports(&build, true, &outcomes);
         let attack_report = rotation_report
             .iter()
             .find(|g| g.record == on_attack)
             .expect("the on-attack grant is reported");
-        assert!(attack_report.reason.is_none(), "bound procs are evaluated");
+        assert!(
+            matches!(
+                attack_report.status,
+                gd_model::procs::GrantStatus::Evaluated
+            ),
+            "a ledger-bound proc is evaluated outright: {:?}",
+            attack_report.status
+        );
         assert_eq!(attack_report.proc_dps, Some(1234.5));
     }
 

@@ -8,4 +8,5 @@ pub mod delta;
 pub mod ensemble;
 pub mod hashes;
 pub mod ledger;
+pub mod procstream;
 pub mod quality;

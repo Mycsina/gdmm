@@ -245,10 +245,11 @@ pub fn print_report(rot: &RotationReport) {
             rot.procs.len()
         );
         for b in table {
-            let bound = b
-                .bound_to
-                .as_deref()
-                .unwrap_or("(unbound: defensive/incoming trigger)");
+            let bound = match &b.bound_to {
+                Some(p) => p.clone(),
+                None if b.trigger.is_modeled() => "(defensive encounter stream)".to_string(),
+                None => "(unmodeled trigger)".to_string(),
+            };
             println!(
                 "  {:<44} {:>9?} p {:.0}% icd {:.1}s dur {:.1}s -> {}  lambda {:.3}/s  trig {:.4}/s  uptime {:.3} ({})  dps {:.2}  leech {:.2}/s",
                 b.skill,

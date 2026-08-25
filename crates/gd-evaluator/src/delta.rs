@@ -472,14 +472,27 @@ impl<'a> BuildDelta<'a> {
                         "pet damage heals the pet, not the player",
                     );
                 }
-                self.ev
-                    .add_static_proc_leech_exclusions(&self.build, &mut leech);
+                // M23 mechanics family #1: the incremental path mirrors the
+                // static fold's trigger-stream scheduling exactly (same
+                // helper, same assumptions).
+                let main_rate = rate.unwrap_or(0.0);
+                let (proc_dps, proc_outcomes) = self.ev.static_trigger_stream(
+                    &self.build,
+                    target,
+                    &base,
+                    &min_only,
+                    &sheet,
+                    main_rate,
+                    &mut leech,
+                );
+                let dps = dps + proc_dps as f32;
                 self.ev.add_unmodeled_item_skill_leech_exclusions(
                     &self.build,
                     &mut leech,
                     false,
-                    &std::collections::HashSet::new(),
+                    &proc_outcomes,
                 );
+                let grant_reports = self.ev.grant_reports(&self.build, false, &proc_outcomes);
                 // Mirror the static path's metrics block (M-A): the main
                 // button pair carries this target's rate.
                 let metrics = gd_model::skills::count_button_metrics(
@@ -518,11 +531,7 @@ impl<'a> BuildDelta<'a> {
                     clear: main_skill_clear,
                     rotation: None,
                     leech,
-                    grants: self.ev.grant_reports(
-                        &self.build,
-                        false,
-                        &std::collections::HashMap::new(),
-                    ),
+                    grants: grant_reports,
                 }
             })
             .collect()
