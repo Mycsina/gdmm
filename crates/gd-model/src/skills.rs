@@ -240,6 +240,16 @@ pub enum UptimeSource {
     StaticCadence,
 }
 
+impl UptimeSource {
+    pub fn label(self) -> &'static str {
+        match self {
+            UptimeSource::Permanent => "permanent",
+            UptimeSource::RotationLedger => "rotation cadence",
+            UptimeSource::StaticCadence => "static default cadence",
+        }
+    }
+}
+
 /// Whether a skill is an "active" skill under the DEPRECATED classifier:
 /// one the player presses (attack/cast skills, default-attack replacers) or
 /// toggles on (buffs/exclusives). Superseded by [`button_class`] (M-A);
@@ -1194,13 +1204,13 @@ fn pet_spawn_chain(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option
     let base_oa = string_values(monster, "characterAttributeEquations")
         .into_iter()
         .next()
-        .and_then(|bio_path| store.get(&bio_path))
+        .and_then(|bio_path| store.get(bio_path))
         .and_then(|bio| {
             string_values(bio, "characterOffensiveAbility")
                 .into_iter()
                 .next()
         })
-        .and_then(|eq| parse_char_level_equation(&eq));
+        .and_then(parse_char_level_equation);
     let mut attack = None;
     let mut innate = None;
     let mut attack_rec_tag = None;
