@@ -505,3 +505,34 @@ Release benchmarks recorded weighted selection at 42,000 ns median. Exact
 hypervolume measured 0.081 ms in 2D, 0.609 ms in 3D, and 9.337 ms in 4D.
 The strict audit debt remains 30,062 unclassified record-field pairs across
 335 fields. It did not prevent the final nextest full gate.
+
+## 2026-08-25 — M23 mechanics families 15 + 13: weapon speed tags, DoT refresh semantics
+
+Family 15 (weapon tags VeryFast/VerySlow): `base_aps` keeps every constant.
+The VerySlow factor 0.94 rests on one contradictory 2026-08-01 sheet reading
+and nothing in the repo supports replacing it, so changing it would fit noise,
+not evidence. The vague TODO is replaced by the precise validating observation
+per tag (sheet Attack Speed % = 100 x (factor + record offset) with zero
+attack-speed bonuses) plus live-data reachability facts: both extreme tags are
+populated on hundreds of player weapons (VeryFast x222 / VerySlow x189 in the
+root database), so "VeryFast is uncraftable" only blocks the measurement, not
+the occurrence. Equipped VeryFast/VerySlow weapons now carry a `Modeled`
+confidence component naming the missing observation; metadata only.
+
+Family 13 (static-mode DoT stacking/refresh): study confirmed static mode, the
+sheet ledger, the rotation scheduler, and proc stars all evaluate through one
+engine (`build.rs::compute_dot`); its saturation factor `min(1, rate x
+duration)` is the closed form of the ledger's refresh process. Mirroring the
+ledger therefore forces no numeric change: no fixture pins moved and no
+EVALUATOR_SEMANTIC_VERSION bump is required for this family. The formula is
+now documented inline next to `compute_dot` (refresh derivation, cross-source
+independence, single-window-per-source as the only concurrency cap, per-caller
+rate provenance) and pinned by direct unit tests. One genuine divergence was
+closed: the sheet ledger lacked compute_dot's -100% duration-modifier clamp
+and could produce negative sustained damage on a beyond--100% modifier; it now
+matches, guarded by a regression test verified to fail on the old code.
+
+The Grenado anchor (game anchor 160,642, sheet-mode residual documented in
+evidence/m23/a2-dps-fidelity.md) is unaffected by construction and stays green.
+No fixture re-pin or benchmark change was required.
+

@@ -8,6 +8,7 @@
 //! fails with the registry's actionable message (run `gdmm fixtures repin`),
 //! never with a confusing assertion diff, and never silently passes.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use gd_data::{arc, arz, provenance, registry, tags};
@@ -181,6 +182,68 @@ fn finds_game_content_records_live_data() {
                 }
             }
         }
+    }
+}
+
+/// The weapon speed tags VeryFast/VerySlow are reachable on many player
+/// weapons (M23 mechanics backlog family 15). The `base_aps` factors are
+/// validated per tag by sheet observation; this test pins the cheaper data
+/// fact that every tag occurs in the equipped-weapon pool at all, so a
+/// future evaluator change cannot dismiss either extreme tag as dead data.
+/// Counts are reported, not pinned: the registry owns exact per-build pins.
+#[test]
+fn weapon_speed_tags_reach_player_weapons_live_data() {
+    let Some(game) = game_dir() else {
+        eprintln!("SKIP: Grim Dawn not found under CrossOver");
+        return;
+    };
+    let known = [
+        "tagAttackSpeedVerySlow",
+        "tagAttackSpeedSlow",
+        "tagAttackSpeedAverage",
+        "tagAttackSpeedFast",
+        "tagAttackSpeedVeryFast",
+        "CharacterAttackSpeedVerySlow",
+        "CharacterAttackSpeedSlow",
+        "CharacterAttackSpeedAverage",
+        "CharacterAttackSpeedFast",
+        "CharacterAttackSpeedVeryFast",
+    ];
+    let raw = std::fs::read(game.join("database/database.arz")).unwrap();
+    let db = gd_data::arz::parse_arz(&raw).unwrap();
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    let mut examples: HashMap<&str, String> = HashMap::new();
+    for r in &db.records {
+        if !r.path.contains("/gearweapons/") {
+            continue;
+        }
+        let Some(f) = r
+            .fields
+            .iter()
+            .find(|f| f.name == "characterBaseAttackSpeedTag")
+        else {
+            continue;
+        };
+        for v in &f.values {
+            if let gd_data::record::FieldValue::Str(s) = v {
+                assert!(
+                    known.contains(&s.as_str()),
+                    "unexpected weapon speed tag {s} on {}",
+                    r.path
+                );
+                *counts.entry(s.as_str()).or_default() += 1;
+                examples.entry(s.as_str()).or_insert_with(|| r.path.clone());
+            }
+        }
+    }
+    for tag in ["tagAttackSpeedVeryFast", "tagAttackSpeedVerySlow"] {
+        let n = counts.get(tag).copied().unwrap_or(0);
+        assert!(
+            n > 100,
+            "{tag} must stay populated on player weapons (got {n}); \
+             if the game retired the tag, revisit damage::base_aps"
+        );
+        println!("{tag}: x{} e.g. {}", n, examples[tag]);
     }
 }
 

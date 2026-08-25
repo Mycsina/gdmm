@@ -4130,13 +4130,48 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Per-source DoT model. `offensiveSlow{Type}Min/Max` is damage per
-    /// second, `offensiveSlow{Type}DurationMin` (scaled by the global
-    /// `DurationModifier` percent) the duration of one application. Official
-    /// rule: DoTs from different sources stack independently and always deal
-    /// full damage; repeated applications from the same source refresh
-    /// instead of stacking, so a source's sustained contribution saturates
-    /// at `min(1, rate x duration)` of its per-second damage.
+    /// Per-source DoT model — the one shared engine behind the static
+    /// path, the sheet ledger, the rotation scheduler, and the devotion
+    /// proc stars. `offensiveSlow{Type}Min/Max` is damage per second,
+    /// `offensiveSlow{Type}DurationMin` (scaled by the global
+    /// `DurationModifier` percent) the duration of one application.
+    ///
+    /// # The formula (expected value, never a simulation)
+    ///
+    /// For every source `s` and damage type `t`:
+    ///
+    /// ```text
+    /// per_second(s,t) = (min_s + max(max_s, min_s)) / 2
+    ///                   * (1 + (global_pct(t) + source_pct(s,t)) / 100)
+    /// window(s,t)     = duration_s(t) * (1 + clamp(global_dur_mod, -100) / 100)
+    /// sustained(t)   += per_second(s,t) * min(1, rate * window(s,t)) * (1 - resist_t)
+    /// ```
+    ///
+    /// # Stacking / refresh semantics (mirrored from the rotation ledger)
+    ///
+    /// - Different sources stack independently and always deal full
+    ///   damage: `sustained` sums over `dot_sources`, each source capped
+    ///   only by its own saturation factor.
+    /// - Repeated applications from one source REFRESH instead of stack:
+    ///   an application resets that source's window to its full duration.
+    ///   Applications arrive every `1/rate` seconds, so the window is
+    ///   active for `min(window, 1/rate)` of each period and the source's
+    ///   steady-state mean is exactly `per_second * min(1, rate*window)`.
+    ///   The saturation factor IS the closed form of the refresh process:
+    ///   at `rate*window >= 1` the window never expires (full per-second
+    ///   damage), below 1 it scales linearly by the active fraction.
+    /// - Concurrency: the refresh rule caps each source at ONE active
+    ///   window; that is the only instance cap anywhere in the game rules
+    ///   this repo models — neither the data nor the ledger expresses any
+    ///   other concurrent-instance cap, so none is applied here.
+    ///
+    /// The `rate` provenance differs by caller and is the ONLY degree of
+    /// freedom: static mode passes the isolated main-skill rate, the
+    /// sheet ledger the same computed rate, the rotation scheduler each
+    /// skill's achieved stream application rate, proc stars their
+    /// achieved trigger rate. Because every path funnels through this
+    /// function, static mode is exact against the ledger by construction
+    /// (`gd-rotation`'s single-skill DoT equality gate pins it).
     ///
     /// Returns the per-type sustained DoT damage per second AFTER target
     /// resists (DoT is not mitigated by armor).
@@ -8650,6 +8685,204 @@ mod tests {
         let res = ev.evaluate_target(&build, Some(main_path), &target, &cfg);
         // 100/s (rate 1 x 2s = saturated) + 50/s x min(1, 1 x 0.5) = 25.
         assert!((res.dot_dps - 125.0).abs() < 0.5, "got {}", res.dot_dps);
+    }
+
+    /// A single bleeding DoT source: `min` damage per second over
+    /// `duration` seconds, handed to `compute_dot` directly so the test
+    /// controls the application rate. The vocab must have interned the
+    /// bleeding DoT fields (including the duration modifier) BEFORE the
+    /// evaluator was built, so `ev.refs` resolved them.
+    fn dot_case(
+        ev: &Evaluator<'_>,
+        dot_min: u16,
+        dot_dur: u16,
+        per_second: f32,
+        duration: f32,
+        rate: f32,
+        global_dur_mod_pct: f32,
+    ) -> f32 {
+        // The folded base carries only the global duration modifier.
+        let dur_mod = ev.refs.dot_duration_mod[damage::BLEEDING as usize];
+        assert_ne!(dur_mod, u16::MAX, "duration modifier must be interned");
+        let mut base = vec![0.0f32; ev.vocab.len()];
+        base[dur_mod as usize] = global_dur_mod_pct;
+        let inputs = SkillInputs {
+            level: 1,
+            main_skill_stats: &[],
+            stats: vec![],
+            terms: [0.0; N_TYPES],
+            skill_conversions: vec![],
+            item_modifiers: vec![],
+            leech_sources: vec![],
+            dot_sources: vec![(
+                "skills/dot.dbr".to_string(),
+                vec![(dot_min, per_second), (dot_dur, duration)],
+            )],
+            itemmod_flat_min: [0.0; N_TYPES],
+            itemmod_flat_max: [0.0; N_TYPES],
+            itemmod_flat_single: [0.0; N_TYPES],
+            mod_flat_min: [0.0; N_TYPES],
+            mod_flat_max: [0.0; N_TYPES],
+            mod_flat_single: [0.0; N_TYPES],
+            flat_min: [0.0; N_TYPES],
+            flat_max: [0.0; N_TYPES],
+            flat_single: [0.0; N_TYPES],
+        };
+        let rr = RrTerms {
+            stack: [0.0; N_TYPES],
+            reduced: [0.0; N_TYPES],
+            flat: [0.0; N_TYPES],
+        };
+        let target = TargetProfile::from_resists(&[0.0; N_TYPES]);
+        ev.compute_dot(&base, &inputs, rate, &target, &rr)[damage::BLEEDING as usize]
+    }
+
+    #[test]
+    fn dot_refresh_reset_saturates_at_the_full_per_second_window() {
+        // Applications every 1/rate s each reset the window to its full
+        // duration: once rate x duration >= 1 the window never expires and
+        // a longer duration adds nothing (refresh, not stacking).
+        let mut vocab = StatVocab::new();
+        let dot_min = vocab.intern("offensiveSlowBleedingMin");
+        let dot_dur = vocab.intern("offensiveSlowBleedingDurationMin");
+        // Interned before the evaluator so ev.refs resolves it.
+        vocab.intern("offensiveSlowBleedingDurationModifier");
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let items = empty_items();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+
+        let short = dot_case(&ev, dot_min, dot_dur, 100.0, 2.0, 1.0, 0.0);
+        let long = dot_case(&ev, dot_min, dot_dur, 100.0, 5.0, 1.0, 0.0);
+        assert!(
+            (short - 100.0).abs() < 1e-4 && (long - 100.0).abs() < 1e-4,
+            "both windows are permanently refreshed at rate 1: {short}, {long}"
+        );
+    }
+
+    #[test]
+    fn dot_saturation_scales_by_the_active_fraction_below_full_coverage() {
+        let mut vocab = StatVocab::new();
+        let dot_min = vocab.intern("offensiveSlowBleedingMin");
+        let dot_dur = vocab.intern("offensiveSlowBleedingDurationMin");
+        // Interned before the evaluator so ev.refs resolves it.
+        vocab.intern("offensiveSlowBleedingDurationModifier");
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let items = empty_items();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+
+        // rate 0.25 x 2s window = half active -> exactly half the
+        // per-second damage.
+        let half = dot_case(&ev, dot_min, dot_dur, 100.0, 2.0, 0.25, 0.0);
+        assert!((half - 50.0).abs() < 1e-4, "got {half}");
+
+        // +100% duration modifier doubles the window to full coverage.
+        let doubled = dot_case(&ev, dot_min, dot_dur, 100.0, 2.0, 0.25, 100.0);
+        assert!((doubled - 100.0).abs() < 1e-4, "got {doubled}");
+    }
+
+    #[test]
+    fn dot_concurrency_is_capped_at_one_refresh_window_per_source() {
+        // The refresh rule is the only instance cap: no application rate,
+        // however high, may push a source past its own per-second value.
+        let mut vocab = StatVocab::new();
+        let dot_min = vocab.intern("offensiveSlowBleedingMin");
+        let dot_dur = vocab.intern("offensiveSlowBleedingDurationMin");
+        // Interned before the evaluator so ev.refs resolves it.
+        vocab.intern("offensiveSlowBleedingDurationModifier");
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let items = empty_items();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+
+        for rate in [1.0f32, 3.0, 10.0, 1000.0] {
+            let dps = dot_case(&ev, dot_min, dot_dur, 100.0, 2.0, rate, 0.0);
+            assert!(
+                (dps - 100.0).abs() < 1e-4,
+                "rate {rate} produced {dps}: instances must never stack"
+            );
+        }
+    }
+
+    #[test]
+    fn same_family_dot_sources_stack_independently_without_a_shared_cap() {
+        // Two sources of the SAME damage type each hold their own refresh
+        // window: the total is the sum of the two independently saturated
+        // contributions, with no cross-source concurrency cap applied.
+        let mut vocab = StatVocab::new();
+        let dot_min = vocab.intern("offensiveSlowBleedingMin");
+        let dot_dur = vocab.intern("offensiveSlowBleedingDurationMin");
+        // Interned before the evaluator so ev.refs resolves it.
+        vocab.intern("offensiveSlowBleedingDurationModifier");
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let items = empty_items();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let rr = RrTerms {
+            stack: [0.0; N_TYPES],
+            reduced: [0.0; N_TYPES],
+            flat: [0.0; N_TYPES],
+        };
+        let target = TargetProfile::from_resists(&[0.0; N_TYPES]);
+        let base = vec![0.0f32; vocab.len()];
+        let inputs = SkillInputs {
+            level: 1,
+            main_skill_stats: &[],
+            stats: vec![],
+            terms: [0.0; N_TYPES],
+            skill_conversions: vec![],
+            item_modifiers: vec![],
+            leech_sources: vec![],
+            dot_sources: vec![
+                (
+                    "skills/dot_a.dbr".to_string(),
+                    vec![(dot_min, 100.0), (dot_dur, 2.0)],
+                ),
+                (
+                    "skills/dot_b.dbr".to_string(),
+                    vec![(dot_min, 50.0), (dot_dur, 0.5)],
+                ),
+            ],
+            itemmod_flat_min: [0.0; N_TYPES],
+            itemmod_flat_max: [0.0; N_TYPES],
+            itemmod_flat_single: [0.0; N_TYPES],
+            mod_flat_min: [0.0; N_TYPES],
+            mod_flat_max: [0.0; N_TYPES],
+            mod_flat_single: [0.0; N_TYPES],
+            flat_min: [0.0; N_TYPES],
+            flat_max: [0.0; N_TYPES],
+            flat_single: [0.0; N_TYPES],
+        };
+
+        let total = ev.compute_dot(&base, &inputs, 1.0, &target, &rr)[damage::BLEEDING as usize];
+        // Source A saturates fully (100) while source B sits at 50% of its
+        // window (25): independent windows, summed.
+        assert!((total - 125.0).abs() < 1e-4, "got {total}");
+    }
+
+    #[test]
+    fn dot_duration_modifier_of_minus_100_percent_or_worse_closes_the_window() {
+        let mut vocab = StatVocab::new();
+        let dot_min = vocab.intern("offensiveSlowBleedingMin");
+        let dot_dur = vocab.intern("offensiveSlowBleedingDurationMin");
+        // Interned before the evaluator so ev.refs resolves it.
+        vocab.intern("offensiveSlowBleedingDurationModifier");
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let items = empty_items();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+
+        let closed = dot_case(&ev, dot_min, dot_dur, 100.0, 2.0, 10.0, -100.0);
+        assert!(
+            (closed - 0.0).abs() < 1e-4,
+            "closed window must deal 0: {closed}"
+        );
+        let clamped = dot_case(&ev, dot_min, dot_dur, 100.0, 2.0, 10.0, -250.0);
+        assert!(
+            (clamped - 0.0).abs() < 1e-4 && clamped >= 0.0,
+            "a beyond--100% modifier clamps to a closed window, never negative: {clamped}"
+        );
     }
 
     #[test]

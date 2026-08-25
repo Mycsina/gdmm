@@ -314,7 +314,6 @@ pub fn armor_factor_post_resist(armor: f32, absorption: f32, post_resistance_hit
     1.0 - absorbed / post_resistance_hit
 }
 
-/// Base attacks-per-second for a weapon speed tag.
 /// Baseline attacks-per-second factor for a weapon speed tag.
 ///
 /// VALIDATED against the in-game sheet (user measurements, 2026-08-01):
@@ -326,13 +325,48 @@ pub fn armor_factor_post_resist(armor: f32, absorption: f32, post_resistance_hit
 ///   - a12_axe001 "Cleaver" (tagAttackSpeedAverage, offset -0.10):
 ///     AS% 90% -> 1.35 APS  => Average contributes 0.0
 ///   - 2H sword (offset -0.14): AS% 86%  => Slow contributes 0.0
-///   - 2H sword sheet (1.17) + tooltip (1.54): factor ~0.78 with
-///     VerySlow -0.16  => VerySlow contributes ~-0.06 (provisional; its AS%
-///     line read 86% instead of 78% - one of the readings was stale)
+///   - 2H sword (offset -0.16): sheet APS read 1.17 => factor 0.94 for
+///     VerySlow; the same session's AS% line for it read 86%, which does
+///     not fit ANY constant factor at offset -0.16 (it would fit factor
+///     1.00 only if that sword's true offset was -0.14). The two readings
+///     contradict each other and no second observation exists: 0.94 is
+///     provisional.
 ///
 /// The weapon tooltip shows sheet APS * 21/16 (constant, unexplained).
-/// TODO(validate): VeryFast and VerySlow tags are provisional (VeryFast is
-/// not craftable, so it cannot be measured this way).
+///
+/// # Reachability in the live data (ARZ scan of steam-build-24619876)
+///
+/// Both extreme tags are populated on many player weapons, so every tag
+/// below is reachable by evaluation even where it cannot be obtained for
+/// measurement: e.g. root database gearweapons records carry VeryFast x222
+/// (`records/items/gearweapons/swords1h/b000_sword.dbr`) and VerySlow x189
+/// (`records/items/gearweapons/guns2h/b008c_gun2h.dbr`); GDX1/GDX2/GDX3 are
+/// similar (VeryFast 171/155, VerySlow 163/117). Reproduce with
+/// `gd-data`'s `weapon_speed_tags_reach_player_weapons_live_data`.
+///
+/// Per-record offsets overlap between adjacent bins (Slow -0.08..-0.16 vs
+/// VerySlow -0.14..-0.24; VeryFast spans 0..+0.01), consistent with the
+/// tag being a display bucket over a continuously varying offset. Under
+/// that hypothesis every factor would be 1.00. That reading is NOT an
+/// observation, so the constants stay as measured until one is.
+///
+/// # What observation validates each tag
+///
+/// Equip one weapon of the tag with zero attack-speed bonuses on the
+/// character (no gear, skills, devotions) and read the sheet's
+/// "Attack Speed %". With record offset `o`, the sheet must equal
+/// `100 * (factor + o)`:
+///   - VeryFast: predicts `100 * (1.00 + o)`. Confirms factor 1.00;
+///     any other value names the real factor. Not craftable, so use a
+///     drop (e.g. the sword/dagger records above).
+///   - VerySlow: the single decisive test. `100 * (0.94 + o)` confirms
+///     the current 0.94; any other value names the real factor and
+///     retires the contradictory 2026-08-01 session.
+///   - Fast / Average / Slow are already validated at 1.00 (above); a
+///     re-read would only re-confirm them.
+///
+/// The same procedure with a pet's `CharacterAttackSpeed*` tag on an
+/// owning-weapon summon validates the mirrored pet constants.
 pub fn base_aps(tag: &str) -> f32 {
     match tag {
         "tagAttackSpeedVerySlow" => 1.5 * 0.94,
