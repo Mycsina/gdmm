@@ -1243,8 +1243,10 @@ mod tests {
         let bare = gd_model::charsheet::Sheet::default();
         assert!(cc_resist_join_component(&bare).is_none());
 
-        let mut generic = gd_model::charsheet::Sheet::default();
-        generic.cc_resist = 25.0;
+        let generic = gd_model::charsheet::Sheet {
+            cc_resist: 25.0,
+            ..Default::default()
+        };
         let component = cc_resist_join_component(&generic).expect("generic carrier");
         assert_eq!(component.mechanic, "crowd-control resist join");
         assert_eq!(component.relevance, Relevance::Supporting);
@@ -1252,16 +1254,32 @@ mod tests {
         assert!(component.reason.contains("OQ-CC-1"), "{}", component.reason);
 
         // Every per-type bucket triggers the flag too.
-        for setter in [
-            |s: &mut gd_model::charsheet::Sheet| s.cc_resist_stun = 30.0,
-            |s: &mut gd_model::charsheet::Sheet| s.cc_resist_freeze = 30.0,
-            |s: &mut gd_model::charsheet::Sheet| s.cc_resist_knockdown = 30.0,
-            |s: &mut gd_model::charsheet::Sheet| s.cc_resist_trap = 30.0,
-            |s: &mut gd_model::charsheet::Sheet| s.cc_resist_petrify = 30.0,
-            |s: &mut gd_model::charsheet::Sheet| s.cc_resist_sleep = 30.0,
+        for sheet in [
+            gd_model::charsheet::Sheet {
+                cc_resist_stun: 30.0,
+                ..Default::default()
+            },
+            gd_model::charsheet::Sheet {
+                cc_resist_freeze: 30.0,
+                ..Default::default()
+            },
+            gd_model::charsheet::Sheet {
+                cc_resist_knockdown: 30.0,
+                ..Default::default()
+            },
+            gd_model::charsheet::Sheet {
+                cc_resist_trap: 30.0,
+                ..Default::default()
+            },
+            gd_model::charsheet::Sheet {
+                cc_resist_petrify: 30.0,
+                ..Default::default()
+            },
+            gd_model::charsheet::Sheet {
+                cc_resist_sleep: 30.0,
+                ..Default::default()
+            },
         ] {
-            let mut sheet = gd_model::charsheet::Sheet::default();
-            setter(&mut sheet);
             assert!(
                 cc_resist_join_component(&sheet).is_some(),
                 "per-type carrier must be flagged"
