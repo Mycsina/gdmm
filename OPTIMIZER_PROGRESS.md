@@ -3,6 +3,37 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-25 — M23: rejection reasons persist into evidence checkpoints
+
+Rejection reasons used to print once and vanish: `improve` printed
+`run.rejections.describe()` at the end, optimize printed its single
+rejection string, and nothing landed in any checkpoint. Evidence files
+could not answer "why did this build get nothing" — critical for the
+discovery sweep where 493 of 513 stage-1 cells were silently empty.
+
+Rejection summaries are now persisted, small and capped:
+
+- `improve`: `RejectionCounts.summary()` emits one entry per nonzero
+  reason (`{reason, count, representative detail}`, most frequent first,
+  capped at 32). A persisted-only `projection` counter captures candidates
+  dropped by archive-point projection failures; `describe()` output is
+  byte-for-byte unchanged.
+- Campaign cell checkpoints carry a `"rejections"` key (empty array when
+  nothing was rejected; serde default keeps old checkpoints resumable).
+- Funnel cells gain an optional `rejections` field. Empty cells always
+  record their dominant reason from new production counters on the search
+  engine: restart finals attributed per failed gate (constraint-infeasible /
+  validator-invalid / policy-invalid), with fallbacks for feasible-but-
+  archiveless runs and budgets expiring before any restart finished.
+- funnel.md (both `dev funnel` and `gdmm discover`) adds per-stage lines:
+  "N cells produced nothing feasible; top reasons:" followed by one line
+  per top reason with distinct-cell counts.
+
+Search behavior is unchanged: the gd-search addition is bookkeeping read
+after `engine.run`, incremented once per completed restart after the same
+eligibility decision as before. No fixture repin; evaluator semantic
+identity untouched.
+
 ## 2026-08-24 — M23 Wave 7 F3: `gdmm discover`
 
 New player-facing command composing existing pieces: skeleton generation
