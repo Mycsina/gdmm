@@ -232,3 +232,16 @@ the shared OA-vs-DA table (OA 152 from the linear bio equation; innate
 1450.52). All other archetype rows verified unchanged. Evidence:
 mech-pets final report, pet-300 campaign deltas, OPTIMIZER_PROGRESS
 2026-08-25 entry.
+
+## 2026-08-25 — wave bump v4→v5: mechanics wave close (families 1,2,4,8,11,12 + #5)
+
+Families landed this window: trigger streams (#1), uptime-weighted
+payload folds (#2), WPS filler (#4), timed-buff static folds (#8),
+field triage (#11), secondary/pet-fired templates (#12), and the
+pool-bonus stage (#5, from RE verdicts). Family #11's own entry records
+"no pin moved"; filler re-pinned its C3 prose digest at merge time.
+Builds carrying chance-gated modifiers, duration buffs, modeled procs,
+or newly consumed fields move at this bump; the sorcerer acceptance
+anchor moves with the #5 correction (sheet pools reconcile to ±1 per
+type; the old -4.7% was two defects cancelling). Post-bump fixture
+re-run follows in the same commit series.
