@@ -469,6 +469,15 @@ impl<'a> BuildDelta<'a> {
                     Some((b, m)) => (b.as_slice(), m.as_slice()),
                     None => (&base, &min_only),
                 };
+                // Mirror the static path's combat-consistent stream sheet.
+                let combat_sheet_owned;
+                let combat_sheet: &gd_model::charsheet::Sheet = if combat_owned.is_some() {
+                    combat_sheet_owned =
+                        charsheet::compute_sheet_refs(combat_base_ref, &self.ev.sheet_refs);
+                    &combat_sheet_owned
+                } else {
+                    &sheet
+                };
                 let proc_buffs = self.ev.buff_fold_report(
                     &buff_fold,
                     false,
@@ -522,7 +531,7 @@ impl<'a> BuildDelta<'a> {
                     target,
                     combat_base_ref,
                     combat_min_ref,
-                    &sheet,
+                    combat_sheet,
                     main_rate,
                     &mut leech,
                 );

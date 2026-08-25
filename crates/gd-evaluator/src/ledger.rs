@@ -576,14 +576,13 @@ pub fn build_ledger(
         .ok_or_else(|| format!("main skill {skill_path} not indexed"))?;
     let mut lines: Vec<LedgerLine> = Vec::new();
     let mut scratch = Vec::new();
-    let (folded, folded_pool, folded_combat) = crate::build::fold_build_base(ev, build, cfg);
+    let (mut folded, mut folded_pool, folded_combat) =
+        crate::build::fold_build_base(ev, build, cfg);
     let combat_stats = if combat_stats.is_empty() {
         &folded_combat
     } else {
         combat_stats
     };
-    let inputs = ev.collect_skill_inputs(&folded, build, skill, combat_stats, &mut scratch);
-    let base = scratch.as_slice();
     let gear_convs_plain = ev.gear_conversions(build, include_set_bonuses);
     let gear_convs = gear_conversions_sourced(ev, build, include_set_bonuses);
     let mut plain_sorted: Vec<(u8, u8, u32)> = gear_convs_plain
@@ -599,6 +598,52 @@ pub fn build_ledger(
     if plain_sorted != sourced_sorted {
         return Err("ledger gear-conversion mirror diverges from the pipeline".to_string());
     }
+    let r = &ev.refs;
+    // ---- M23 mechanics family #2: the buff-weighted combat base ----
+    // Mirror `evaluate_targets_fold` exactly: a raw-base probe produces the
+    // isolated rate the fold's §8.1 uptimes ride on; when any modeled proc
+    // carries a stat window, every stage below runs on the weighted base.
+    let buff_fold = if ev.has_foldable_payloads(build) {
+        let probe_inputs =
+            ev.collect_skill_inputs(&folded, build, skill, combat_stats, &mut scratch);
+        let probe_base = scratch.as_slice();
+        let probe_sheet = gd_model::charsheet::compute_sheet_refs(probe_base, &ev.sheet_refs);
+        let global_cdr_probe = if r.cooldown_reduction == u16::MAX {
+            0.0
+        } else {
+            probe_base[r.cooldown_reduction as usize]
+        };
+        let probe_hr = ev.compute_hit(
+            probe_base,
+            &folded_pool,
+            &probe_inputs,
+            &gear_convs_plain,
+            build,
+            probe_inputs.level,
+            skill,
+        );
+        let probe_rate = ev.compute_rate(
+            &probe_sheet,
+            &probe_inputs.stats,
+            build,
+            skill,
+            probe_hr.is_weapon_skill,
+            probe_hr.base_aps,
+            global_cdr_probe,
+        );
+        let fold = ev.static_buff_fold(build, target, &probe_sheet, probe_rate.rate as f64);
+        if fold.has_stats() {
+            let (cb, cm) = fold.combat_vectors(&folded, &folded_pool);
+            folded = cb;
+            folded_pool = cm;
+        }
+        Some(fold)
+    } else {
+        None
+    };
+    let mut scratch_combat = Vec::new();
+    let inputs = ev.collect_skill_inputs(&folded, build, skill, combat_stats, &mut scratch_combat);
+    let base = scratch_combat.as_slice();
     let sheet = gd_model::charsheet::compute_sheet_refs(base, &ev.sheet_refs);
     let hr = ev.compute_hit(
         base,
@@ -610,7 +655,6 @@ pub fn build_ledger(
         skill,
     );
     let rr = ev.compute_rr(base, build, target.freeze_eligible);
-    let r = &ev.refs;
 
     // ---- base stage: flat damage terms ----
     let flat_of = |stats: &[SparseStat], t: u8| -> (f32, f32, f32) {
@@ -805,7 +849,28 @@ pub fn build_ledger(
     }
     // Global flat from fold sources (the weapon item's own flat enters via
     // the weapon pool and is excluded here).
-    let sources = fold_sources(ev, build, cfg);
+    let mut sources = fold_sources(ev, build, cfg);
+    // Family #2: each folded payload window is its own attributable source,
+    // so the pct/resist stages reconcile exactly against the weighted
+    // pipeline base (M4: per-source attribution sums to the full fold).
+    if let Some(fold) = &buff_fold {
+        for term in &fold.terms {
+            if term.stats.is_empty() {
+                continue;
+            }
+            let kind = match term.kind {
+                Some(crate::procstream::PayloadKind::PlayerBuff) => "player buff",
+                _ => "enemy debuff",
+            };
+            sources.push(SourceFold {
+                name: format!(
+                    "proc payload {} ({} window, uptime {:.3})",
+                    term.skill, kind, term.uptime
+                ),
+                stats: term.stats.clone(),
+            });
+        }
+    }
     let weapon_item = build
         .gear
         .items

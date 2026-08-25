@@ -1006,4 +1006,446 @@ impl Evaluator<'_> {
         let uptimes = self.static_proc_uptimes(build, target, sheet, main_rate);
         self.fold_proc_payloads(&uptimes)
     }
+
+    /// Cheap pre-check: does any modeled proc carry a foldable stat window?
+    /// Lets hot callers skip the fold probe entirely (the common build).
+    pub fn has_foldable_payloads(&self, build: &Build) -> bool {
+        let debuf = self.vocab.get("debufSkill").unwrap_or(u16::MAX);
+        self.modeled_procs(build)
+            .iter()
+            .any(|p| classify_payload(p, debuf).is_ok())
+    }
+}
+
+#[cfg(test)]
+mod buff_fold_tests {
+    use super::*;
+    use gd_model::procs::ProcTrigger;
+    use gd_model::skills::ClassTree;
+    use gd_model::vocab::StatVocab;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    /// The test vocab: every field name the fold machinery reads, leaked so
+    /// the evaluator's 'static borrow holds (each test leaks its own copy).
+    fn test_vocab() -> &'static StatVocab {
+        let v: &'static mut StatVocab = Box::leak(Box::new(StatVocab::default()));
+        for name in [
+            "debufSkill",
+            "offensivePhysicalReductionPercent",
+            "defensivePhysical",
+            "defensiveLife",
+            "offensiveLifeReductionPercent",
+            "offensivePhysicalMin",
+            "offensivePhysicalMax",
+            "offensivePhysicalModifier",
+            "offensiveLightningMin",
+            "offensiveLightningMax",
+            "offensiveLightningModifier",
+            "characterOffensiveAbility",
+            "characterTotalSpeedModifier",
+            "weaponDamagePct",
+        ] {
+            v.intern(name);
+        }
+        v
+    }
+
+    /// A minimal evaluator over the synthetic vocab, mirroring the build.rs
+    /// test harness (all borrowed state leaked for the 'static borrow).
+    fn harness(
+        vocab: &'static StatVocab,
+        procs: HashMap<String, ProcSkill>,
+        star_stats: HashMap<String, Vec<SparseStat>>,
+    ) -> Evaluator<'static> {
+        let trees: Vec<ClassTree> = vec![ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: test_skill("mastery"),
+            skills: Vec::new(),
+        }];
+        let mut ev = Evaluator {
+            trees: Box::leak(Box::new(trees)),
+            items: Box::leak(Box::new(empty_items())),
+            vocab,
+            constellations: Box::leak(Box::new(HashMap::<String, Vec<String>>::new())),
+            star_stats: Box::leak(Box::new(star_stats)),
+            affinity: Box::leak(Box::new(HashMap::<String, [(f32, f32); 5]>::new())),
+            devotion_names: Box::leak(Box::new(HashMap::<String, String>::new())),
+            procs: Box::leak(Box::new(procs)),
+            sets: Box::leak(Box::new(
+                HashMap::<String, gd_model::items::SetRecord>::new(),
+            )),
+            skill_index: HashMap::new(),
+            item_sets: HashMap::new(),
+            refs: crate::build::StatRefs::default(),
+            sheet_refs: gd_model::charsheet::SheetRefs::default(),
+            roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Arc::new(HashMap::new()),
+            data_fingerprint: 0,
+            hash_values: std::collections::HashMap::new(),
+            cache: Default::default(),
+        };
+        ev.build_index();
+        ev
+    }
+
+    fn test_skill(path: &str) -> Skill {
+        Skill {
+            path: path.to_string(),
+            type_name: "Skill_BuffSelfDuration".to_string(),
+            name: String::new(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 1,
+            ultimate: 1,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![Vec::new()],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
+            charge_level: 0,
+            pet_spawn: None,
+            granted_attack: None,
+            sub_skill: None,
+            name_tag: None,
+            clear_meta: gd_model::clear::ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
+            is_charge_skill: false,
+        }
+    }
+
+    fn empty_items() -> gd_model::items::ItemDb {
+        gd_model::items::ItemDb {
+            items: Vec::new(),
+            by_path: HashMap::new(),
+            augments: Vec::new(),
+            components: Vec::new(),
+            prefixes: Vec::new(),
+            suffixes: Vec::new(),
+            relic_bonuses: Vec::new(),
+            relic_bonus_tables: HashMap::new(),
+            by_slot: std::array::from_fn(|_| Vec::new()),
+            ascended_tables: HashMap::new(),
+            sets: HashMap::new(),
+            augment_by_path: HashMap::new(),
+            component_by_path: HashMap::new(),
+            affix_by_path: HashMap::new(),
+            grants: gd_model::procs::GrantDb::default(),
+            not_player_usable: std::collections::HashSet::new(),
+        }
+    }
+
+    fn proc_skill(
+        path: &str,
+        trigger: ProcTrigger,
+        chance: f32,
+        icd: f32,
+        duration: f32,
+        type_name: &str,
+        damage_stats: Vec<SparseStat>,
+        buff_stats: Vec<SparseStat>,
+        has_damage: bool,
+    ) -> ProcSkill {
+        ProcSkill {
+            skill: path.to_string(),
+            trigger,
+            chance,
+            icd,
+            duration,
+            buff_stats,
+            damage_stats,
+            type_name: type_name.to_string(),
+            has_damage,
+            level: 1,
+        }
+    }
+
+    fn value_of(stats: &[SparseStat], idx: u16) -> f32 {
+        stats
+            .iter()
+            .filter(|&&(i, _)| i == idx)
+            .map(|&(_, v)| v)
+            .sum()
+    }
+
+    const FORMULA: &str = "refreshable 1 - e^(-p*lambda*d)";
+
+    #[test]
+    fn player_buff_folds_at_zero_partial_and_full_uptime() {
+        let vocab = test_vocab();
+        let oa = vocab.get("characterOffensiveAbility").unwrap();
+        let ev = harness(vocab, HashMap::new(), HashMap::new());
+        let proc = proc_skill(
+            "records/skills/devotion/tier1_06e_skill.dbr",
+            ProcTrigger::OnAttack,
+            25.0,
+            6.0,
+            4.0,
+            "Skill_BuffSelfDuration",
+            vec![(oa, 25.0)],
+            Vec::new(),
+            false,
+        );
+        // Zero uptime: nothing folds, the term still reports honestly.
+        let zero = ev.fold_proc_payloads(&[(proc.clone(), 0.0, FORMULA)]);
+        assert!(!zero.has_stats());
+        assert_eq!(zero.terms.len(), 1);
+        assert!(zero.terms[0].stats.is_empty());
+        assert!(zero.terms[0].skipped_reason.is_none());
+        // Partial uptime: exactly half the payload.
+        let half = ev.fold_proc_payloads(&[(proc.clone(), 0.5, FORMULA)]);
+        assert!(half.has_stats());
+        assert!((value_of(&half.stats, oa) - 12.5).abs() < 1e-6);
+        // Full uptime: the authored payload.
+        let full = ev.fold_proc_payloads(&[(proc.clone(), 1.0, FORMULA)]);
+        assert!((value_of(&full.stats, oa) - 25.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn enemy_debuff_flows_through_the_stack_family_with_weighting() {
+        let vocab = test_vocab();
+        let debuf = vocab.get("debufSkill").unwrap();
+        let def_phys = vocab.get("defensivePhysical").unwrap();
+        let rr_phys = vocab.get("offensivePhysicalReductionPercent").unwrap();
+        let ev = harness(vocab, HashMap::new(), HashMap::new());
+        // Affliction-style record: enemy-targeted -8% physical resist window.
+        let proc = proc_skill(
+            "records/skills/devotion/tier1_08e_skill.dbr",
+            ProcTrigger::OnCrit,
+            100.0,
+            0.0,
+            3.0,
+            "SkillBuff_Debuf",
+            Vec::new(),
+            vec![(def_phys, -8.0), (debuf, 1.0)],
+            false,
+        );
+        let fold = ev.fold_proc_payloads(&[(proc, 0.5, FORMULA)]);
+        // The negative defensive value is translated onto the stack-family
+        // field at its weighted strength; the player resist index is never
+        // touched.
+        assert!((value_of(&fold.stats, rr_phys) - 4.0).abs() < 1e-6);
+        assert_eq!(value_of(&fold.stats, def_phys), 0.0);
+        // And compute_rr's family rules consume it as "-X% Resistance".
+        let mut base = vec![0.0f32; vocab.len()];
+        for &(i, v) in &fold.stats {
+            base[i as usize] += v;
+        }
+        let rr = ev.compute_rr(&base, &Build::default(), false);
+        assert!((rr.stack[damage::PHYS as usize] - 4.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn attack_bearing_payloads_never_double_count_their_damage_pool() {
+        let vocab = test_vocab();
+        let lmin = vocab.get("offensiveLightningMin").unwrap();
+        let lmax = vocab.get("offensiveLightningMax").unwrap();
+        let lpct = vocab.get("offensiveLightningModifier").unwrap();
+        let speed = vocab.get("characterTotalSpeedModifier").unwrap();
+        let wdp = vocab.get("weaponDamagePct").unwrap();
+        let ev = harness(vocab, HashMap::new(), HashMap::new());
+        // Tempest-style star: an on-crit strike whose record also carries a
+        // % damage modifier and a speed stat inside its buff window.
+        let proc = proc_skill(
+            "records/skills/devotion/tier2_13g_skill.dbr",
+            ProcTrigger::OnCrit,
+            100.0,
+            10.0,
+            6.0,
+            "Skill_BuffAttackRadiusLightning",
+            vec![
+                (lmin, 50.0),
+                (lmax, 80.0),
+                (wdp, 35.0),
+                (lpct, 40.0),
+                (speed, 3.0),
+            ],
+            Vec::new(),
+            true,
+        );
+        let fold = ev.fold_proc_payloads(&[(proc, 1.0, FORMULA)]);
+        // Per-trigger damage-pool fields stay exclusive to the pipeline.
+        assert_eq!(value_of(&fold.stats, lmin), 0.0);
+        assert_eq!(value_of(&fold.stats, lmax), 0.0);
+        assert_eq!(value_of(&fold.stats, wdp), 0.0);
+        // The conditional stats fold at their window weight.
+        assert!((value_of(&fold.stats, lpct) - 40.0).abs() < 1e-6);
+        assert!((value_of(&fold.stats, speed) - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pure_buff_procs_fold_their_flats_and_debuff_records_drop_the_rest() {
+        let vocab = test_vocab();
+        let debuf = vocab.get("debufSkill").unwrap();
+        let pmin = vocab.get("offensivePhysicalMin").unwrap();
+        let def_life = vocab.get("defensiveLife").unwrap();
+        let rr_life = vocab.get("offensiveLifeReductionPercent").unwrap();
+        let shred_oa = vocab.get("characterOffensiveAbility").unwrap();
+        let ev = harness(vocab, HashMap::new(), HashMap::new());
+        // A self-buff without an attack payload owns its flat damage grant:
+        // folding it into the global pool is correct, not double counting.
+        let buff = proc_skill(
+            "buff.dbr",
+            ProcTrigger::HitTakenMelee,
+            20.0,
+            30.0,
+            8.0,
+            "Skill_BuffSelfDuration",
+            vec![(pmin, 15.0)],
+            Vec::new(),
+            false,
+        );
+        let fold = ev.fold_proc_payloads(&[(buff, 1.0, FORMULA)]);
+        assert!((value_of(&fold.stats, pmin) - 15.0).abs() < 1e-6);
+        // An enemy debuff's non-RR fields (OA shred, damage riders) never
+        // reach the player base; only its resistance reduction survives.
+        let debuff_proc = proc_skill(
+            "debuf.dbr",
+            ProcTrigger::OnAttack,
+            20.0,
+            0.0,
+            5.0,
+            "SkillBuff_Debuf",
+            Vec::new(),
+            vec![
+                (shred_oa, -50.0),
+                (pmin, 125.0),
+                (def_life, -13.0),
+                (debuf, 1.0),
+            ],
+            false,
+        );
+        let fold = ev.fold_proc_payloads(&[(debuff_proc, 1.0, FORMULA)]);
+        assert_eq!(value_of(&fold.stats, shred_oa), 0.0);
+        assert_eq!(value_of(&fold.stats, pmin), 0.0);
+        assert!((value_of(&fold.stats, rr_life) - 13.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn instant_attack_templates_carry_no_stat_window() {
+        let vocab = test_vocab();
+        let pmin = vocab.get("offensivePhysicalMin").unwrap();
+        let ev = harness(vocab, HashMap::new(), HashMap::new());
+        let proc = proc_skill(
+            "strike.dbr",
+            ProcTrigger::OnAttack,
+            15.0,
+            0.0,
+            0.0,
+            "Skill_AttackProjectileAreaEffect",
+            vec![(pmin, 40.0)],
+            Vec::new(),
+            true,
+        );
+        let fold = ev.fold_proc_payloads(&[(proc, 0.9, FORMULA)]);
+        assert!(!fold.has_stats());
+        assert_eq!(fold.terms[0].kind, None);
+        assert!(
+            fold.terms[0]
+                .skipped_reason
+                .as_deref()
+                .unwrap_or_default()
+                .contains("instant damage proc")
+        );
+    }
+
+    #[test]
+    fn fold_devotions_keeps_skipping_star_records_the_weighted_fold_owns() {
+        let vocab = test_vocab();
+        let oa = vocab.get("characterOffensiveAbility").unwrap();
+        let star = "records/skills/devotion/tier1_06e_skill.dbr".to_string();
+        let mut procs = HashMap::new();
+        procs.insert(
+            star.clone(),
+            proc_skill(
+                &star,
+                ProcTrigger::OnAttack,
+                25.0,
+                6.0,
+                4.0,
+                "Skill_BuffSelfDuration",
+                vec![(oa, 25.0)],
+                Vec::new(),
+                false,
+            ),
+        );
+        let mut star_stats = HashMap::new();
+        star_stats.insert(star.clone(), vec![(oa, 25.0)]);
+        let ev = harness(vocab, procs, star_stats);
+        let mut build = Build::default();
+        build.devotions.stars.push(star.clone());
+        // The unconditional fold still skips the conditional star record...
+        let mut base = vec![0.0f32; vocab.len()];
+        ev.fold_devotions(&mut base, &mut [], &build);
+        assert_eq!(base[oa as usize], 0.0);
+        // ...and the weighted fold owns its stats instead.
+        let fold = ev.static_buff_fold(&build, &TargetProfile::default(), &Sheet::default(), 2.0);
+        assert!(fold.has_stats());
+        let expected = 25.0 * fold.terms[0].uptime as f32;
+        assert!((value_of(&fold.stats, oa) - expected).abs() < 1e-4);
+    }
+
+    #[test]
+    fn static_producer_schedules_modeled_triggers_only() {
+        let vocab = test_vocab();
+        let oa = vocab.get("characterOffensiveAbility").unwrap();
+        let mut procs = HashMap::new();
+        // OnAttack self-buff: modeled statically via the isolated rate.
+        procs.insert(
+            "onattack.dbr".to_string(),
+            proc_skill(
+                "onattack.dbr",
+                ProcTrigger::OnAttack,
+                100.0,
+                0.0,
+                10.0,
+                "Skill_BuffSelfDuration",
+                vec![(oa, 10.0)],
+                Vec::new(),
+                false,
+            ),
+        );
+        // LowHealth buff: unmodeled trigger, must never enter the fold with
+        // silence — it is absent entirely (its reason lives in the report).
+        procs.insert(
+            "lowhealth.dbr".to_string(),
+            proc_skill(
+                "lowhealth.dbr",
+                ProcTrigger::LowHealth,
+                100.0,
+                0.0,
+                5.0,
+                "Skill_BuffSelfDuration",
+                vec![(oa, 99.0)],
+                Vec::new(),
+                false,
+            ),
+        );
+        let ev = harness(vocab, procs, HashMap::new());
+        let mut build = Build::default();
+        // Allocate both stars (the exact-star representation drives
+        // `modeled_procs`).
+        build.devotions.stars.push("onattack.dbr".to_string());
+        build.devotions.stars.push("lowhealth.dbr".to_string());
+        let uptimes =
+            ev.static_proc_uptimes(&build, &TargetProfile::default(), &Sheet::default(), 2.0);
+        assert_eq!(uptimes.len(), 1);
+        assert_eq!(uptimes[0].0.skill, "onattack.dbr");
+        // Refreshable uptime at lambda 2/s, d 10 s: 1 - e^(-20) ~ 1.
+        let (_, up, _) = &uptimes[0];
+        assert!(*up > 0.999, "uptime {up}");
+        // The modeled_procs enumeration sees both stars, but only the
+        // modeled one produces uptime entries.
+        assert_eq!(ev.modeled_procs(&build).len(), 2);
+    }
 }

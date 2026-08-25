@@ -2853,6 +2853,16 @@ impl<'a> Evaluator<'a> {
                     Some((b, m)) => (b.as_slice(), m.as_slice()),
                     None => (&base, &min_only),
                 };
+                // The stream scheduler's crit/rate rolls read the same
+                // combat-consistent sheet the weighted pipeline sees.
+                let combat_sheet_owned;
+                let combat_sheet: &gd_model::charsheet::Sheet = if combat_owned.is_some() {
+                    combat_sheet_owned =
+                        charsheet::compute_sheet_refs(combat_base_ref, &self.sheet_refs);
+                    &combat_sheet_owned
+                } else {
+                    &sheet
+                };
                 let proc_buffs = self.buff_fold_report(
                     &buff_fold,
                     false,
@@ -2908,7 +2918,7 @@ impl<'a> Evaluator<'a> {
                     target,
                     combat_base_ref,
                     combat_min_ref,
-                    &sheet,
+                    combat_sheet,
                     rate.unwrap_or(0.0),
                     &mut leech,
                 );
@@ -6039,6 +6049,45 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
             "  record {}  level {}  source {}\n    mechanic: {}  relevance: {}\n    state: {state}",
             g.record, g.level, g.source, g.mechanic, g.relevance
         );
+    }
+    println!("== proc payload folds ==");
+    if result.proc_buffs.is_empty() {
+        println!("  none (no modeled proc carries a stat window)");
+    }
+    for t in &result.proc_buffs {
+        let kind = match t.kind {
+            Some(crate::procstream::PayloadKind::PlayerBuff) => "player buff",
+            Some(crate::procstream::PayloadKind::EnemyDebuff) => "enemy debuff",
+            None => "skipped",
+        };
+        let trust = if t.modeled { "modeled" } else { "approximate" };
+        match (&t.kind, &t.skipped_reason) {
+            (Some(_), _) if !t.stats.is_empty() => {
+                let stats: Vec<String> = t
+                    .stats
+                    .iter()
+                    .map(|(n, v)| format!("{n} {v:+.1}"))
+                    .collect();
+                println!(
+                    "  {} [{}] uptime {:.3} ({}) — {} [{trust}]\n    {}\n    {}",
+                    t.skill,
+                    t.trigger.label(),
+                    t.uptime,
+                    t.formula,
+                    kind,
+                    t.note,
+                    stats.join(", ")
+                );
+            }
+            _ => {
+                println!(
+                    "  {} [{}] not folded: {}",
+                    t.skill,
+                    t.trigger.label(),
+                    t.skipped_reason.as_deref().unwrap_or("no stat window")
+                );
+            }
+        }
     }
     // Energy budget: toggles reserve part of the pool; the rotation can burn
     // the rest (burst) before regen refills it (recovery). The verdicts here
