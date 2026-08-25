@@ -3,6 +3,53 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-25 — m23/mech-fix: engine-RE corrections to mech-defense
+
+The definitive 2026-08-25 reverse-engineering wave (knowledge/04,
+knowledge/12) contradicted parts of the merged family-9/10 model. This
+partially REVERTS the earlier mech-defense behavior; survival outputs
+change vs current integration for builds carrying the affected fields.
+DPS outputs, the feasible set, ranking, and all locked fixture pins are
+unchanged (fast profile re-verified green; see fixtures/repin-diff.md).
+
+- Energy absorption (Q4, CONFIRMED): generates energy only —
+  `TakeAttack` feeds `AddManaSlow`; `ApplyDamage -> SubtractLife` never
+  reads it. REMOVED the multiplicative incoming-hit reduction. The sheet
+  fold, Supported classification, and breaker-payload parity survive;
+  survival output now carries a REPORT-ONLY per-scenario income term
+  (landed × raw mean hit × pct). Builds with absorption take more
+  damage and rank lower on survival than before — intended.
+- Absorption clamp (Q5, SUPPORTED): no 100% ceiling exists in the
+  engine (Mirror of Ereoctes authors 200). The only implicit clamp died
+  with the removed mitigation factor; >100 sources now flow verbatim
+  everywhere (pinned by test).
+- Boss CC kinds (Q3, SUPPORTED): data census shows exactly ONE enemy
+  Knockdown instance game-wide; bosses stun via named skills. The
+  large-burst preset moved Knockdown -> Stun (census basis documented
+  inline); celestial stays Generic, others stay Stun. defensiveStun now
+  mitigates the large-burst stream; knockdown resists apply nowhere in
+  the preset library.
+- CC join (Q1): within-bucket additive stacking is CONFIRMED; the
+  generic-vs-per-type cross-bucket join remains UNKNOWN (OQ-CC-1). The
+  sum-with-cap model stands but is now VISIBLY flagged: a new
+  "crowd-control resist join" confidence component (Supporting /
+  Approximate, reason cites OQ-CC-1) attaches whenever a build carries
+  any CC resist.
+- CC caps (Q2, TENTATIVE): cap classes exist but binding semantics are
+  unknown and no default cap value is verified. The old unconditional
+  min(pool, cap) silently zeroed every CC resist when no cap was
+  authored (cap defaulted to 0). Now min(pool, cap) binds ONLY where
+  the build authors `defensiveCrowdControlMaxResist` > 0; otherwise the
+  pool runs uncapped (OQ-CC-2/OQ-CC-3 documented).
+- Bookkeeping: EVALUATOR_SEMANTIC_VERSION NOT bumped here (orchestrator
+  bumps at merge); one wave bump still pending. No pin re-pin needed;
+  two addon-search flakes under machine load are pre-existing at base
+  (fixtures/repin-diff.md documents the evidence).
+
+Survival magnitudes stay flagged approximate overall (stance unchanged);
+builds carrying CC resists or absorption now additionally carry the
+explicit join/assumption components above.
+
 ## 2026-08-25 — M23 mech-defense: per-type CC resists + energy absorption
 
 Families #9 and #10 of the mechanics backlog (evidence/m23/
