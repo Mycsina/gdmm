@@ -4,6 +4,22 @@ installed build: steam-build-24619876
 data fingerprint: d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d
 pinned builds before: steam-build-24512838, steam-build-24619876
 
+## 2026-08-25 — M23 mech-fields (family #11): no pin moved
+
+The unclassified-field triage consumed three stat families that change
+evaluator outputs only for builds carrying them: MI/affix bonus flat
+damage (`offensiveBonusPhysical{Min,Max}` → physical pool), and the gear
+retaliation slow-attack-speed rider (survival attacker-CC channel). The
+locked fixture set pins archetype rows, bench optima, and the acceptance
+sheet; none of those builds carries any of the newly consumed stats, so
+the fast profile re-ran green with every fixture row identical — nothing
+to re-pin. Live-data spot checks confirm the affected records are MI
+weapons / faction / upgraded gear, loot affixes, and shoulder/amulet
+retaliation bases outside the fixture gear lists. One
+EVALUATOR_SEMANTIC_VERSION bump remains pending for the wave (not
+applied by the family agent) because evaluator/survival results can
+differ for builds that carry the newly consumed fields.
+
 ## 2026-08-25 — M23 mech-filler (family #4): one C3 parity digest moved, no archetype pin
 
 The default-attack filler stream (rotation mode) changes evaluation
