@@ -1385,7 +1385,9 @@ fn pet_debuff_stats(
 /// Secondary attack-rider templates that deal their own payload once per
 /// parent activation. These attach to their main skill like tree modifiers
 /// and evaluate inside the parent's per-activation hit (mechanics backlog
-/// family 12). The `SkillSecondary_*` templates with a different engine
+/// family 12). Matched by exact type name: `SkillSecondary_AttackRadius`
+/// must not prefix-shadow `SkillSecondary_AttackRadiusLightning`, which is
+/// nonplayer-only. The `SkillSecondary_*` templates with a different engine
 /// cadence — projectile drops/orbits/tethers on authored repeat timers,
 /// fork-lightning and on-kill radius triggers, buff-carrying secondaries —
 /// deliberately do not attach: folding them once per activation would
@@ -1396,6 +1398,11 @@ pub const SECONDARY_RIDERS: &[&str] = &[
     "SkillSecondary_AttackProjectileAreaEffect",
     "SkillSecondary_AttackProjectileRing",
 ];
+
+/// Whether a parsed skill's template is a secondary attack rider.
+pub fn is_secondary_rider(type_name: &str) -> bool {
+    SECONDARY_RIDERS.contains(&type_name)
+}
 
 /// Candidate parent stems for a secondary rider file path: the plain stem,
 /// then the stem with a trailing `_mod<digits>` segment stripped
@@ -1484,9 +1491,7 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
             // Secondary riders never parent anything: they are leaves whose
             // own stem must not hijack a main slot from the real skill
             // (flamestrike2 must not become flamestrike1's rival).
-            let is_rider = SECONDARY_RIDERS
-                .iter()
-                .any(|p| skill.type_name.starts_with(p));
+            let is_rider = is_secondary_rider(&skill.type_name);
             if !is_mod && !is_rider {
                 mains.entry(stem(&skill.path)).or_insert(i);
             }
@@ -1513,10 +1518,7 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
         // is not a per-activation rider (drop/orbiting/tether repeats,
         // fork/on-kill triggers, buff uptimes) deliberately stay unattached.
         for i in 0..skills.len() {
-            if !SECONDARY_RIDERS
-                .iter()
-                .any(|p| skills[i].type_name.starts_with(p))
-            {
+            if !is_secondary_rider(&skills[i].type_name) {
                 continue;
             }
             let explicit = skills[i]
@@ -1550,7 +1552,7 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
             let Some(monster) = store
                 .get(&skills[i].path)
                 .and_then(|rec| string_values(rec, "spawnObjects").into_iter().next())
-                .and_then(|path| store.get(&path))
+                .and_then(|path| store.get(path))
             else {
                 continue;
             };

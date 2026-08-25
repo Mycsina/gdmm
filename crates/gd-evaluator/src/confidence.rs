@@ -770,10 +770,7 @@ pub fn build_confidence_components(
         let mut riders: Vec<(String, Confidence)> = Vec::new();
         for tree in ev.trees {
             for skill in &tree.skills {
-                if !gd_model::skills::SECONDARY_RIDERS
-                    .iter()
-                    .any(|p| skill.type_name.starts_with(p))
-                {
+                if !gd_model::skills::is_secondary_rider(&skill.type_name) {
                     continue;
                 }
                 let pts = build.skills.points.get(&skill.path).copied().unwrap_or(0);

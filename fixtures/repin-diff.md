@@ -4,6 +4,20 @@ installed build: steam-build-24619876
 data fingerprint: d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d
 pinned builds before: steam-build-24512838, steam-build-24619876
 
+## 2026-08-25 — M23 mech-secondary (family #12): no pin moved
+
+Secondary attack riders + pet-modifier folds change evaluator output only
+for builds allocating a `SkillSecondary_*` rider node (Explosive Strike,
+Nightfall, Torrent, Volcanic Stride, Fault Line) or tree/item pet-modifier
+bonuses. No locked fixture allocates any of these: fast profile 909/909
+green with every pin identical; the gd-cli live-data set is 40/40 including
+the archetype lock, the acceptance-fixture explain/confidence rows and both
+funnel smokes. The acceptance sorcerer's vindictiveflame2 (ForkLightning)
+stays deliberately unevaluated (rides the default-attack trigger stream,
+family #1 dependency). Census pins are per-ARZ record/string counts only —
+untouched. EVALUATOR_SEMANTIC_VERSION bump remains pending for the wave
+(orchestrator applies at merge).
+
 ## 2026-08-25 — M23 mech-filler (family #4): one C3 parity digest moved, no archetype pin
 
 The default-attack filler stream (rotation mode) changes evaluation
