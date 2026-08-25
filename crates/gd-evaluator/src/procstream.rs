@@ -735,6 +735,42 @@ impl Evaluator<'_> {
     pub fn fold_proc_payloads(&self, procs: &[(ProcSkill, f64, &'static str)]) -> BuffFold {
         let debuf_skill_idx = self.vocab.get("debufSkill").unwrap_or(u16::MAX);
         let r = &self.refs;
+        // The dedicated per-type proc-debuff slots (see
+        // `gd_model::procs::PROC_RR_FIELDS`): the fold translates enemy
+        // `-X% defensive{Type}` values onto them so the shared player base
+        // never mixes enemy resists into the player sheet, while
+        // `compute_rr`'s existing negative-value branch consumes them.
+        let rr_stack_idx =
+            |t: u8| -> Option<u16> { self.vocab.get(gd_model::procs::PROC_RR_FIELDS[t as usize]) };
+        // Engine-mechanics fields that describe the proc/buff machinery
+        // itself. They are interned like any field but never read from the
+        // base; folding them would only pollute provenance, so they stay out.
+        let engine_fields: std::collections::HashSet<u16> = [
+            "debufSkill",
+            "skillMaxLevel",
+            "skillUltimateLevel",
+            "skillActiveDuration",
+            "skillCooldownTime",
+            "instantCast",
+            "cameraShakeAmplitude",
+            "cameraShakeDurationSecs",
+            "skillTargetRadius",
+            "skillTargetNumber",
+            "skillTargetInterval",
+            "expansionTime",
+            "skillManaPercent",
+            "projectileExplosionRadius",
+            "skillProjectileMaximumNumber",
+            "pointBlank",
+            "ragDollAmplification",
+            "contagionInterval",
+            "contagionLimit",
+            "contagionMaxSpread",
+            "contagionRadius",
+        ]
+        .iter()
+        .filter_map(|&n| self.vocab.get(n))
+        .collect();
         // The per-trigger damage-pool fields the payload pipeline consumes:
         // excluded from attack-bearing payloads so a stat never enters both
         // the per-trigger pipeline and the uptime-weighted base.
@@ -753,12 +789,6 @@ impl Evaluator<'_> {
                 }
             }
             i == r.ele_flat_min || i == r.ele_flat_max
-        };
-        let rr_stack_idx = |t: u8| -> Option<u16> {
-            self.vocab.get(&format!(
-                "offensive{}ReductionPercent",
-                damage::field_name(t)
-            ))
         };
 
         let mut fold = BuffFold::default();
@@ -780,12 +810,17 @@ impl Evaluator<'_> {
             let mut term_stats: Vec<SparseStat> = Vec::new();
             match kind {
                 PayloadKind::PlayerBuff => {
-                    // All non-pool fields join the player base while active.
-                    // Pool fields only exist on attack-bearing payloads; a
-                    // pure stat proc's flats are the buff's own global grant.
+                    // All non-engine, non-pool fields join the player base
+                    // while active. Pool fields only exist on attack-bearing
+                    // payloads; a pure stat proc's flats are the buff's own
+                    // global grant.
                     let exclude_pool = proc.has_damage;
                     for &(i, v) in proc.damage_stats.iter().chain(proc.buff_stats.iter()) {
-                        if v == 0.0 || w == 0.0 || (exclude_pool && is_pool_field(i)) {
+                        if v == 0.0
+                            || w == 0.0
+                            || engine_fields.contains(&i)
+                            || (exclude_pool && is_pool_field(i))
+                        {
                             continue;
                         }
                         term_stats.push((i, v * w));
@@ -793,9 +828,9 @@ impl Evaluator<'_> {
                 }
                 PayloadKind::EnemyDebuff => {
                     // Only RR-mappable fields are consumed:
-                    // 1. negative defensive{Type} -> the "-X% Resistance"
-                    //    stack family at offensive{Type}ReductionPercent
-                    //    (the exact rule compute_rr applies to allocated
+                    // 1. negative defensive{Type} -> the dedicated per-type
+                    //    proc-debuff slot (the "-X% Resistance" stack family;
+                    //    the same rule compute_rr applies to allocated
                     //    skills' negatives), translated so enemy resists
                     //    never touch the player sheet;
                     // 2. exact-name rr-table fields, folded in place.
@@ -803,14 +838,18 @@ impl Evaluator<'_> {
                     // protection shred, damage riders) stays unmodeled with
                     // the reason surfaced on the term.
                     for &(i, v) in proc.damage_stats.iter().chain(proc.buff_stats.iter()) {
-                        if v == 0.0 || w == 0.0 {
+                        if v == 0.0 || w == 0.0 || engine_fields.contains(&i) {
                             continue;
                         }
                         if let Some(t) = r.resists.iter().position(|&idx| idx == i) {
-                            if v < 0.0
+                            // Keep the authored sign: the slot carries the
+                            // NEGATIVE weighted debuff, exactly like the
+                            // pet-debuff overlay, so compute_rr's existing
+                            // negative-value branch consumes it.
+                            if v < 0.0 && r.resists[t] != u16::MAX
                                 && let Some(dst) = rr_stack_idx(t as u8)
                             {
-                                term_stats.push((dst, -v * w));
+                                term_stats.push((dst, v * w));
                             }
                             continue;
                         }
@@ -1032,10 +1071,8 @@ mod buff_fold_tests {
         let v: &'static mut StatVocab = Box::leak(Box::new(StatVocab::default()));
         for name in [
             "debufSkill",
-            "offensivePhysicalReductionPercent",
             "defensivePhysical",
             "defensiveLife",
-            "offensiveLifeReductionPercent",
             "offensivePhysicalMin",
             "offensivePhysicalMax",
             "offensivePhysicalModifier",
@@ -1048,6 +1085,8 @@ mod buff_fold_tests {
         ] {
             v.intern(name);
         }
+        // The synthetic per-type proc-debuff slots.
+        gd_model::procs::ensure_proc_rr_fields(v);
         v
     }
 
@@ -1145,6 +1184,7 @@ mod buff_fold_tests {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn proc_skill(
         path: &str,
         trigger: ProcTrigger,
@@ -1216,7 +1256,10 @@ mod buff_fold_tests {
         let vocab = test_vocab();
         let debuf = vocab.get("debufSkill").unwrap();
         let def_phys = vocab.get("defensivePhysical").unwrap();
-        let rr_phys = vocab.get("offensivePhysicalReductionPercent").unwrap();
+        // The fold translates onto the dedicated per-type proc-debuff slot.
+        let rr_slot = vocab
+            .get(gd_model::procs::PROC_RR_FIELDS[damage::PHYS as usize])
+            .expect("proc RR slot interned");
         let ev = harness(vocab, HashMap::new(), HashMap::new());
         // Affliction-style record: enemy-targeted -8% physical resist window.
         let proc = proc_skill(
@@ -1231,12 +1274,13 @@ mod buff_fold_tests {
             false,
         );
         let fold = ev.fold_proc_payloads(&[(proc, 0.5, FORMULA)]);
-        // The negative defensive value is translated onto the stack-family
-        // field at its weighted strength; the player resist index is never
+        // The negative defensive value lands on the dedicated slot at its
+        // weighted (negative) strength; the player resist index is never
         // touched.
-        assert!((value_of(&fold.stats, rr_phys) - 4.0).abs() < 1e-6);
+        assert!((value_of(&fold.stats, rr_slot) - (-4.0)).abs() < 1e-6);
         assert_eq!(value_of(&fold.stats, def_phys), 0.0);
-        // And compute_rr's family rules consume it as "-X% Resistance".
+        // And compute_rr's existing negative-value branch consumes the slot
+        // as "-X% Resistance" on the enemy.
         let mut base = vec![0.0f32; vocab.len()];
         for &(i, v) in &fold.stats {
             base[i as usize] += v;
@@ -1289,7 +1333,9 @@ mod buff_fold_tests {
         let debuf = vocab.get("debufSkill").unwrap();
         let pmin = vocab.get("offensivePhysicalMin").unwrap();
         let def_life = vocab.get("defensiveLife").unwrap();
-        let rr_life = vocab.get("offensiveLifeReductionPercent").unwrap();
+        let rr_slot = vocab
+            .get(gd_model::procs::PROC_RR_FIELDS[damage::VITALITY as usize])
+            .expect("proc RR slot interned");
         let shred_oa = vocab.get("characterOffensiveAbility").unwrap();
         let ev = harness(vocab, HashMap::new(), HashMap::new());
         // A self-buff without an attack payload owns its flat damage grant:
@@ -1328,7 +1374,7 @@ mod buff_fold_tests {
         let fold = ev.fold_proc_payloads(&[(debuff_proc, 1.0, FORMULA)]);
         assert_eq!(value_of(&fold.stats, shred_oa), 0.0);
         assert_eq!(value_of(&fold.stats, pmin), 0.0);
-        assert!((value_of(&fold.stats, rr_life) - 13.0).abs() < 1e-6);
+        assert!((value_of(&fold.stats, rr_slot) - (-13.0)).abs() < 1e-6);
     }
 
     #[test]

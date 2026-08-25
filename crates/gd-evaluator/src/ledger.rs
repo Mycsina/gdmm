@@ -1253,6 +1253,22 @@ pub fn build_ledger(
                         value: v,
                     });
                 }
+                // Mechanics family #2: the proc-debuff slots route through
+                // `rr_debuff` (negative value -> stack RR), mirroring
+                // compute_rr's consumption.
+                if v < 0.0 && r.rr_debuff[idx as usize].contains(&(t as u8)) {
+                    lines.push(LedgerLine {
+                        stage: "resist",
+                        dmg_type: t as u8,
+                        key: format!("resist:stack:{}:{} (debuff slot)", t, source.name),
+                        source: format!(
+                            "{} enemy resist debuff ({})",
+                            source.name,
+                            ev.vocab.name(idx)
+                        ),
+                        value: -v,
+                    });
+                }
             }
         }
         for (path, &pts) in &build.skills.points {

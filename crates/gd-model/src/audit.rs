@@ -86,6 +86,18 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "offensiveElementalMax",
         "__petRrElemental",
         "__petRrAll",
+        // Mechanics family #2: per-type proc-debuff slots the uptime-weighted
+        // fold translates enemy `-X% defensive{Type}` values onto.
+        "__procRrPhysical",
+        "__procRrPierce",
+        "__procRrFire",
+        "__procRrCold",
+        "__procRrLightning",
+        "__procRrAether",
+        "__procRrChaos",
+        "__procRrLife",
+        "__procRrPoison",
+        "__procRrBleeding",
         // M5: DoT, retaliation, weapon-pool, channel, and form fields.
         "skillChanceWeight",
         "duration",

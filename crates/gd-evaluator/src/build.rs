@@ -614,6 +614,16 @@ impl<'a> Evaluator<'a> {
         if let Some(idx) = self.vocab.get("__petRrAll") {
             refs.rr_debuff[idx as usize] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
         }
+        // Mechanics family #2: the per-type proc-debuff slots the
+        // uptime-weighted fold translates enemy `-X% defensive{Type}` values
+        // onto (same consumption rule: negative value -> stack RR).
+        const SINGLE_TYPE: [&[u8]; N_TYPES] =
+            [&[0], &[1], &[2], &[3], &[4], &[5], &[6], &[7], &[8], &[9]];
+        for (t, slice) in SINGLE_TYPE.iter().enumerate() {
+            if let Some(idx) = self.vocab.get(gd_model::procs::PROC_RR_FIELDS[t]) {
+                refs.rr_debuff[idx as usize] = slice;
+            }
+        }
         self.refs = refs;
         self.sheet_refs = charsheet::sheet_refs(self.vocab);
     }
@@ -2833,14 +2843,13 @@ impl<'a> Evaluator<'a> {
                 let mut combat_owned: Option<(Vec<f32>, Vec<f32>)> = None;
                 if buff_fold.has_stats() {
                     combat_owned = Some(buff_fold.combat_vectors(&base, &min_only));
-                    if skill.is_some() {
-                        let (cb, cm) = combat_owned.as_ref().expect("just built");
+                    if let (Some(skill), Some((cb, cm))) = (skill, combat_owned.as_ref()) {
                         result = Some(self.main_skill_dps(
                             cb,
                             cm,
                             &sheet,
                             build,
-                            skill.expect("checked"),
+                            skill,
                             &skill_fold.combat_stats,
                             DpsContext {
                                 target,
