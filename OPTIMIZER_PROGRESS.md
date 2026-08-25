@@ -3,6 +3,28 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-25 — M23 scoreproc: closed-form proc credit inside search scoring
+
+The search score path (`score_target_inner`) now adds a closed-form
+trigger-stream DPS term so discovery rankings see proc-heavy engines
+(devotion stars, auto-cast item grants): the shared renewal trigger rate on
+the static scheduler's λ provenance, applied to the pooled payload scaled by
+the compute_hit % read, one crit roll, physical armor once, weapon-damage
+share riding the main hit's post-mitigation average, and compute_dot-rule
+DoT saturation. Per-build immutable plan memoized per thread (items/vocab
+pointers + build hash); empty-plan builds pay one emptiness check.
+
+Fold-path results are untouched and bit-identical: final/front numbers,
+locked fixture pins, and archetype rows did not move. Search rankings can
+shift by design for builds with modeled damage procs; `improve
+--no-proc-credit` restores pre-change scores bit-for-bit (default ON).
+Throughput unchanged within noise on the standard Sorcerer skills workload
+(median wall 3.44 s -> 3.22 s across three runs each way). Synthetic
+credit-vs-fold correlation r = 1.0000 over 20 builds; live-data probe on
+the owner Sorcerer shows +3476.81 score-path DPS (+1.9%). No
+EVALUATOR_SEMANTIC_VERSION bump. Deliverable:
+`evidence/m23/scoreproc-credit.md`.
+
 ## 2026-08-25 — M23 W6.5 P1/P2: gear bonus snapshots; stat lookups measured cold
 
 P2 landed: `Evaluator::gear_skill_bonus` now resolves every +skill-level

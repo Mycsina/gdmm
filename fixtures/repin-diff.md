@@ -4,6 +4,19 @@ installed build: steam-build-24619876
 data fingerprint: d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d
 pinned builds before: steam-build-24512838, steam-build-24619876
 
+## 2026-08-25 — M23 scoreproc (search-path proc credit): no pin moved
+
+The closed-form trigger-stream credit lands only inside the search score
+path (`score_target_inner`); the fold path that produces every locked
+fixture number is untouched, so archetype rows, bench optima, and the
+acceptance sheet re-verified identical (archetype table re-evaluated live;
+fast profile green except the pre-existing gear-swap data-audit failure
+and the load-flaky addon_search pair). Improve-derived search rankings may
+shift BY DESIGN for builds with modeled damage procs — discovery-only:
+the improve command's printed rows come from the fold path and did not
+move. Toggle `improve --no-proc-credit` restores pre-change scores
+bit-for-bit. Evidence: evidence/m23/scoreproc-credit.md.
+
 ## 2026-08-25 — M23 mech-filler (family #4): one C3 parity digest moved, no archetype pin
 
 The default-attack filler stream (rotation mode) changes evaluation
