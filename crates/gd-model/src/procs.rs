@@ -69,9 +69,85 @@ impl ProcTrigger {
     }
 
     /// Triggers that fire on the rotation's own cast stream (the scheduler
-    /// can bind them to the skill maximizing their expected rate).
+    /// can bind them to the skill maximizing their expected rate):
+    /// attacks, crits, and the player's own buff casts.
     pub fn is_bindable(self) -> bool {
-        matches!(self, ProcTrigger::OnAttack | ProcTrigger::OnCrit)
+        matches!(
+            self,
+            ProcTrigger::OnAttack | ProcTrigger::OnCrit | ProcTrigger::OnCastBuff
+        )
+    }
+
+    /// Defensive triggers the model schedules as expected-frequency side
+    /// streams (M23 mechanics family #1): the event rates come from the
+    /// documented encounter assumptions (`EncounterAssumptions`,
+    /// `TriggerRates`) combined with the character sheet's DA, dodge, and
+    /// shield-block state.
+    pub fn is_modeled_defensive(self) -> bool {
+        matches!(
+            self,
+            ProcTrigger::HitTaken
+                | ProcTrigger::HitTakenMelee
+                | ProcTrigger::HitTakenProjectile
+                | ProcTrigger::HitTakenCrit
+                | ProcTrigger::OnBlock
+                | ProcTrigger::OnKill
+        )
+    }
+
+    /// Whether the model schedules this trigger at all (action-stream
+    /// binding or defensive expected-frequency stream).
+    pub fn is_modeled(self) -> bool {
+        self.is_bindable() || self.is_modeled_defensive()
+    }
+
+    /// Why a trigger is NOT scheduled, precisely (M23-A1 contract: every
+    /// unsupported mechanic names its reason). `None` for modeled triggers.
+    ///
+    /// - LowHealth/LowMana need the fraction of combat time below the
+    ///   record's threshold; only the survival health simulation knows a
+    ///   health trajectory, and it is not threaded into the DPS paths.
+    /// - OnEquip fires once on equip: no combat stream exists to schedule.
+    /// - Other is an unclassifiable controller pattern.
+    pub fn unsupported_reason(self) -> Option<&'static str> {
+        match self {
+            ProcTrigger::LowHealth => Some(
+                "low-health threshold trigger: the model has no time-below-threshold \
+                 grounding (a health-trajectory distribution would be required; the \
+                 survival sim is not threaded into the DPS paths)",
+            ),
+            ProcTrigger::LowMana => Some(
+                "low-mana threshold trigger: the model has no mana-threshold-crossing \
+                 frequency grounding (energy is modeled as a pool verdict, not a \
+                 trajectory)",
+            ),
+            ProcTrigger::OnEquip => {
+                Some("on-equip one-shot trigger: fires once on equip, no combat stream")
+            }
+            ProcTrigger::Other => Some("unparsed trigger pattern"),
+            _ => None,
+        }
+    }
+
+    /// The raw trigger-event rate this family reads off a [`TriggerRates`]
+    /// table: `None` for triggers without a modeled stream.
+    pub fn event_rate(self, r: &TriggerRates) -> Option<f64> {
+        Some(match self {
+            ProcTrigger::OnAttack => r.attacks_per_sec,
+            ProcTrigger::OnCrit => r.attacks_per_sec * r.crit_fraction,
+            ProcTrigger::HitTaken => r.hits_taken_per_sec,
+            ProcTrigger::HitTakenMelee => r.hits_taken_per_sec * r.melee_hit_share,
+            ProcTrigger::HitTakenProjectile => r.hits_taken_per_sec * r.projectile_hit_share,
+            ProcTrigger::HitTakenCrit => r.hits_taken_per_sec * r.crit_taken_fraction,
+            ProcTrigger::OnBlock => r.blocks_per_sec,
+            ProcTrigger::OnKill => r.kills_per_sec,
+            // Action-bound triggers read per-skill rates off the stream, not
+            // the aggregate table; CastBuff uses the aggregate buff-cast
+            // rate when no per-skill candidates exist (static mode has no
+            // scheduled buff casts, so it stays unsupported there).
+            ProcTrigger::OnCastBuff => r.buff_casts_per_sec,
+            _ => return None,
+        })
     }
 
     /// The filename-convention fallback: `cast_@<target><trigger>_<chance>%.dbr`.
@@ -134,6 +210,154 @@ impl ProcTrigger {
             ProcTrigger::OnEquip => "on equip",
             ProcTrigger::Other => "unparsed trigger",
         }
+    }
+}
+
+/// The expected trigger-event rates of one combat instant, in events per
+/// second (M23 mechanics family #1). Attack-side rates come from the
+/// rotation ledger's achieved stream (rotation mode) or the main skill's
+/// isolated rate (static mode); defensive rates come from the documented
+/// encounter assumptions combined with the character sheet's DA, dodge,
+/// and shield-block state. Every field is an assumption carrier: the
+/// report layers name which fields drove a proc's number.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TriggerRates {
+    /// The player's attack/cast actions per second.
+    pub attacks_per_sec: f64,
+    /// Fraction of the player's landed hits that crit (0..1).
+    pub crit_fraction: f64,
+    /// Incoming landed hits on the player per second.
+    pub hits_taken_per_sec: f64,
+    /// Share of incoming landed hits in the melee band (non-projectile;
+    /// spells are folded here — the encounter model splits projectiles
+    /// from the rest, not melee from spells).
+    pub melee_hit_share: f64,
+    /// Share of incoming landed hits that are projectiles (0..1).
+    pub projectile_hit_share: f64,
+    /// Fraction of incoming landed hits that critically hit the player.
+    pub crit_taken_fraction: f64,
+    /// Blocks per second (recovery-limited).
+    pub blocks_per_sec: f64,
+    /// Kills per second.
+    pub kills_per_sec: f64,
+    /// The player's buff-skill casts per second (CastBuff triggers).
+    pub buff_casts_per_sec: f64,
+}
+
+/// The documented default encounter behind the DPS-path defensive trigger
+/// streams. This distills the M17 survival ensemble calibration (the
+/// `gd-survival` Scenario presets) into the single attacker profile the
+/// damage paths schedule against; the survival crate keeps its full six
+/// scenarios and remains the owner of that calibration. Evaluator-only
+/// numbers, never capture-validated — every proc scheduled on these
+/// assumptions is reported APPROXIMATE, never modeled.
+///
+/// Derivation: the midpoint of the sustained band's endpoints — trash-aoe
+/// (attacker OA 1500, 3.0 attacks/s) and sustained-boss (attacker OA 2200,
+/// 1.5 attacks/s); both carry projectile share 0.30. Kill cadence is the
+/// uniform-clear assumption: `pack_size / engagement_window` with the
+/// default 30 s engagement window (the default execution profile).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EncounterAssumptions {
+    /// Attacker offensive ability for the pth/crit rolls vs the player's DA.
+    pub attacker_oa: f32,
+    /// Attacker attacks per second before the OA/DA roll and dodge.
+    pub attacker_attacks_per_sec: f32,
+    /// Share of incoming attacks that are projectiles.
+    pub projectile_hit_share: f32,
+    /// Engagement window in seconds for the uniform-clear kill cadence.
+    pub engagement_window_seconds: f32,
+}
+
+impl Default for EncounterAssumptions {
+    fn default() -> Self {
+        Self {
+            attacker_oa: 1_850.0,
+            attacker_attacks_per_sec: 2.25,
+            projectile_hit_share: 0.30,
+            engagement_window_seconds: 30.0,
+        }
+    }
+}
+
+impl EncounterAssumptions {
+    /// Kills per second under the uniform-clear assumption: the pack dies
+    /// evenly across the engagement window (`pack_size <= 1` profiles still
+    /// clear their single target once per window).
+    pub fn kills_per_sec(&self, pack_size: f32) -> f64 {
+        pack_size.max(1.0) as f64 / self.engagement_window_seconds.max(1e-6) as f64
+    }
+
+    /// Expected landed hits on the player per second: the OA/DA roll enters
+    /// as an expectation and dodge as an avoidance fraction — the same
+    /// structure as gd-survival's `incoming_process` (which additionally
+    /// discounts attacker CC; the DPS paths have no CC timeline).
+    pub fn hits_taken_per_sec(&self, da: f32, dodge_pct: f32) -> f64 {
+        let hit_chance = (crate::damage::pth(self.attacker_oa, da) as f64 / 100.0).clamp(0.0, 1.0);
+        let avoid = (dodge_pct as f64 / 100.0).clamp(0.0, 1.0);
+        self.attacker_attacks_per_sec as f64 * hit_chance * (1.0 - avoid)
+    }
+
+    /// Expected blocks per second at the given landed-hit rate: the
+    /// recovery-limited renewal probability
+    /// `p / (1 + p · landed · recovery)` — algebraically identical to
+    /// gd-survival's `PlayerDefense::effective_block_probability` (that
+    /// crate sits above this one, so the formula is mirrored here and the
+    /// identity is pinned by unit tests on both sides).
+    pub fn blocks_per_sec(
+        &self,
+        landed_per_sec: f64,
+        block_chance_pct: f32,
+        block_recovery_reduction_pct: f32,
+        block_recovery_seconds: f32,
+    ) -> f64 {
+        if block_chance_pct <= 0.0 || block_recovery_seconds <= 0.0 {
+            return 0.0;
+        }
+        let p = (block_chance_pct / 100.0).clamp(0.0, 1.0) as f64;
+        let landed = landed_per_sec.max(0.0);
+        let recovery = (block_recovery_seconds.max(0.0)
+            * (1.0 - block_recovery_reduction_pct.clamp(0.0, 100.0) / 100.0))
+            as f64;
+        p / (1.0 + p * landed * recovery) * landed
+    }
+}
+
+/// Expected proc triggers per second under chance `p` (0..1), raw event
+/// rate `lambda` (per second), and internal cooldown `c` (seconds): the
+/// renewal rate `p·λ / (1 + p·λ·c)` — `p·λ` when there is no cooldown.
+/// This is the single shared copy of the §8.1 trigger-rate formula used by
+/// both the rotation binder and the static trigger streams.
+pub fn renewal_trigger_rate(p: f64, lambda: f64, icd: f64) -> f64 {
+    if lambda <= 0.0 || p <= 0.0 {
+        return 0.0;
+    }
+    let pl = p * lambda;
+    pl / (1.0 + pl * icd.max(0.0))
+}
+
+/// The uptime of a proc's buff window under the same stream: refreshable
+/// `1 - e^(-pλd)` without an internal cooldown, cooldown-limited
+/// `min(1, d/(c + 1/(pλ)))` with one, and no window at all for
+/// instantaneous procs. Returns the formula label and the uptime factor.
+pub fn proc_uptime(p: f64, lambda: f64, icd: f64, duration: f64) -> (&'static str, f64) {
+    if duration <= 0.0 {
+        return ("instant damage proc (no uptime)", 0.0);
+    }
+    let pl = p * lambda;
+    if pl <= 0.0 {
+        return ("no trigger events", 0.0);
+    }
+    if icd > 0.0 {
+        (
+            "cooldown min(1, d/(c + 1/(p*lambda)))",
+            (duration / (icd + 1.0 / pl)).min(1.0),
+        )
+    } else {
+        (
+            "refreshable 1 - e^(-p*lambda*d)",
+            1.0 - (-pl * duration).exp(),
+        )
     }
 }
 
@@ -461,6 +685,33 @@ pub struct ResolvedGrant {
     pub chance: f32,
 }
 
+/// The evaluated state of one granted skill in the report (M23-A1 +
+/// mechanics family #1): evaluated outright, evaluated on a documented
+/// rate assumption, or unsupported with the precise reason. The tri-state
+/// exists so an approximate trigger stream can never print as silently
+/// validated (confidence wiring downgrades it) nor as unsupported (its
+/// numbers are real).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GrantStatus {
+    /// Evaluated through the common machinery with no extra assumption.
+    Evaluated,
+    /// Evaluated on an expected-frequency assumption; the text names the
+    /// assumed rates and their provenance.
+    Approximate(String),
+    /// Not modeled; the text says precisely why.
+    Unsupported(String),
+}
+
+impl GrantStatus {
+    /// The reason text of the approximate/unsupported states.
+    pub fn note(&self) -> Option<&str> {
+        match self {
+            GrantStatus::Evaluated => None,
+            GrantStatus::Approximate(t) | GrantStatus::Unsupported(t) => Some(t),
+        }
+    }
+}
+
 /// The user-facing grant report entry: what the granted skill is, what it
 /// does, and whether the evaluator models it (with the unsupported reason).
 #[derive(Debug, Clone)]
@@ -472,8 +723,9 @@ pub struct GrantReport {
     /// Expected relevance: which combat streams the skill contributes
     /// (damage / rr-debuff / healing / buff / defensive / utility).
     pub relevance: String,
-    /// None = the skill is evaluated through the common machinery.
-    pub reason: Option<String>,
+    /// The evaluated state (evaluated / approximate-with-assumption /
+    /// unsupported-and-why).
+    pub status: GrantStatus,
     /// Rotation-mode bound proc DPS (AutoProc only).
     pub proc_dps: Option<f32>,
 }
@@ -673,5 +925,168 @@ mod tests {
         assert_eq!(level_value(&rec, "skillActiveDuration", 1), 3.0);
         assert_eq!(level_value(&rec, "skillActiveDuration", 2), 4.0);
         assert_eq!(level_value(&rec, "skillActiveDuration", 7), 4.0);
+    }
+
+    // ---- M23 mechanics family #1: trigger streams ----
+
+    fn rate_table() -> TriggerRates {
+        TriggerRates {
+            attacks_per_sec: 2.0,
+            crit_fraction: 0.25,
+            hits_taken_per_sec: 1.6,
+            melee_hit_share: 0.7,
+            projectile_hit_share: 0.3,
+            crit_taken_fraction: 0.1,
+            blocks_per_sec: 0.4,
+            kills_per_sec: 0.27,
+            buff_casts_per_sec: 0.1,
+        }
+    }
+
+    #[test]
+    fn every_defensive_family_reads_its_own_rate() {
+        let r = rate_table();
+        let at = |t: ProcTrigger| t.event_rate(&r).unwrap();
+        assert_eq!(at(ProcTrigger::HitTaken), 1.6);
+        assert!((at(ProcTrigger::HitTakenMelee) - 1.12).abs() < 1e-9);
+        assert!((at(ProcTrigger::HitTakenProjectile) - 0.48).abs() < 1e-9);
+        assert!((at(ProcTrigger::HitTakenCrit) - 0.16).abs() < 1e-9);
+        assert!((at(ProcTrigger::OnBlock) - 0.4).abs() < 1e-9);
+        assert!((at(ProcTrigger::OnKill) - 0.27).abs() < 1e-9);
+        // The shares partition the landed-hit stream.
+        assert!((r.melee_hit_share + r.projectile_hit_share - 1.0).abs() < 1e-9);
+        assert!(
+            (at(ProcTrigger::HitTakenMelee) + at(ProcTrigger::HitTakenProjectile)
+                - at(ProcTrigger::HitTaken))
+            .abs()
+                < 1e-9
+        );
+    }
+
+    #[test]
+    fn bindability_covers_action_and_defensive_families() {
+        let modeled = [
+            ProcTrigger::OnAttack,
+            ProcTrigger::OnCrit,
+            ProcTrigger::OnCastBuff,
+            ProcTrigger::HitTaken,
+            ProcTrigger::HitTakenMelee,
+            ProcTrigger::HitTakenProjectile,
+            ProcTrigger::HitTakenCrit,
+            ProcTrigger::OnBlock,
+            ProcTrigger::OnKill,
+        ];
+        for t in modeled {
+            assert!(t.is_modeled(), "{} must be modeled", t.label());
+            assert!(
+                t.unsupported_reason().is_none(),
+                "{} is modeled and must carry no unsupported reason",
+                t.label()
+            );
+        }
+        // Only action-stream triggers bind to rotation skills.
+        for t in [ProcTrigger::OnAttack, ProcTrigger::OnCrit] {
+            assert!(t.is_bindable());
+        }
+        assert!(ProcTrigger::OnCastBuff.is_bindable());
+        assert!(!ProcTrigger::HitTaken.is_bindable());
+        // Threshold/equip triggers stay unmodeled with precise reasons.
+        for t in [
+            ProcTrigger::LowHealth,
+            ProcTrigger::LowMana,
+            ProcTrigger::OnEquip,
+            ProcTrigger::Other,
+        ] {
+            assert!(!t.is_modeled(), "{} must stay unmodeled", t.label());
+            assert!(
+                t.unsupported_reason()
+                    .is_some_and(|r| r.len() > 20 && !r.contains("no modeled stream")),
+                "{} needs its own precise reason",
+                t.label()
+            );
+        }
+    }
+
+    #[test]
+    fn renewal_rate_respects_internal_cooldowns() {
+        // No icd: plain p·λ.
+        assert!((renewal_trigger_rate(0.2, 3.0, 0.0) - 0.6).abs() < 1e-9);
+        // With icd c: pλ/(1 + pλc). p=0.2, λ=3 → pλ=0.6, c=2.5:
+        // 0.6/(1+1.5)=0.24.
+        assert!((renewal_trigger_rate(0.2, 3.0, 2.5) - 0.24).abs() < 1e-9);
+        // A large icd caps the trigger rate near 1/c (the proc can never
+        // fire faster than its internal cooldown).
+        let capped = renewal_trigger_rate(1.0, 100.0, 10.0);
+        assert!((capped - 100.0 / (1.0 + 100.0 * 10.0)).abs() < 1e-9);
+        assert!(capped < 0.1);
+        // Zero events or zero chance never trigger.
+        assert_eq!(renewal_trigger_rate(0.5, 0.0, 1.0), 0.0);
+        assert_eq!(renewal_trigger_rate(0.0, 5.0, 1.0), 0.0);
+    }
+
+    #[test]
+    fn uptime_formulas_match_the_documented_shapes() {
+        // Instantaneous damage proc: no window.
+        let (label, up) = proc_uptime(0.5, 2.0, 1.0, 0.0);
+        assert_eq!(label, "instant damage proc (no uptime)");
+        assert_eq!(up, 0.0);
+        // Cooldown-limited: min(1, d/(c + 1/(pλ))). d=6, c=3, pλ=0.33..
+        let (_, up) = proc_uptime(0.33, 1.0, 3.0, 6.0);
+        assert!((up - (6.0 / (3.0 + 1.0 / 0.33))).abs() < 1e-9);
+        assert!(up <= 1.0);
+        // Refreshable without icd: 1 - e^(-pλd).
+        let (_, up) = proc_uptime(0.5, 2.0, 0.0, 6.0);
+        assert!((up - (1.0 - (-6.0f64).exp())).abs() < 1e-9);
+        // No events: zero uptime either way.
+        assert_eq!(proc_uptime(0.5, 0.0, 0.0, 6.0).1, 0.0);
+    }
+
+    #[test]
+    fn encounter_defaults_match_the_documented_derivation() {
+        let e = EncounterAssumptions::default();
+        // Midpoint of trash-aoe (1500 OA, 3.0/s) and sustained-boss
+        // (2200 OA, 1.5/s); projectile share of both presets.
+        assert_eq!(e.attacker_oa, 1850.0);
+        assert_eq!(e.attacker_attacks_per_sec, 2.25);
+        assert_eq!(e.projectile_hit_share, 0.30);
+        // Uniform-clear kill cadence: pack / window; single-target
+        // profiles still clear one enemy per window.
+        assert!((e.kills_per_sec(8.0) - 8.0 / 30.0).abs() < 1e-9);
+        assert!((e.kills_per_sec(1.0) - 1.0 / 30.0).abs() < 1e-9);
+        assert!((e.kills_per_sec(0.0) - 1.0 / 30.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn hits_taken_mirrors_the_survival_incoming_process_structure() {
+        let e = EncounterAssumptions::default();
+        // At equal OA/DA the pth table gives 90% hit chance; with no dodge
+        // the landed rate is attack_rate × 0.9.
+        let landed = e.hits_taken_per_sec(e.attacker_oa, 0.0);
+        assert!((landed - 2.25 * 0.9).abs() < 1e-9);
+        // Dodge removes its share linearly, like survival's avoidance
+        // fraction.
+        let dodged = e.hits_taken_per_sec(e.attacker_oa, 50.0);
+        assert!((dodged - landed * 0.5).abs() < 1e-9);
+        // An unreachable DA floors the hit chance (never negative).
+        assert!(e.hits_taken_per_sec(30_000.0, 0.0) >= 0.0);
+    }
+
+    #[test]
+    fn block_rate_matches_the_survival_renewal_formula() {
+        let e = EncounterAssumptions::default();
+        // Identity with PlayerDefense::effective_block_probability:
+        // p_eff = p/(1 + p·landed·recovery); blocks/s = p_eff × landed.
+        let landed = 2.0f64;
+        let p = (33.0f32 / 100.0) as f64;
+        let recovery = 1.5f32;
+        let expected = p / (1.0 + p * landed * recovery as f64) * landed;
+        let got = e.blocks_per_sec(landed, 33.0, 0.0, recovery);
+        assert!((got - expected).abs() < 1e-9);
+        // Recovery reduction shortens the lockout and raises the rate.
+        let reduced = e.blocks_per_sec(landed, 33.0, 50.0, recovery);
+        assert!(reduced > got);
+        // No shield (zero chance or zero authored recovery): no blocks.
+        assert_eq!(e.blocks_per_sec(landed, 0.0, 0.0, recovery), 0.0);
+        assert_eq!(e.blocks_per_sec(landed, 33.0, 0.0, 0.0), 0.0);
     }
 }
