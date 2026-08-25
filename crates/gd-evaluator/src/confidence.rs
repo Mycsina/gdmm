@@ -682,7 +682,51 @@ pub fn build_confidence_components(
         ));
     }
 
+    // Weapon speed tag factors (M23 mechanics backlog family 15). Fast,
+    // Average, and Slow are sheet-validated at 1.00; the two extreme tags
+    // carry provisional factors that one sheet observation each settles
+    // (the validating observation is documented on damage::base_aps).
+    // Metadata only: no evaluation output depends on this classification.
+    for (slot_name, slot) in [
+        ("main hand", gd_model::items::Slot::MainHand),
+        ("off hand", gd_model::items::Slot::OffHand),
+    ] {
+        let tag = build
+            .gear
+            .items
+            .get(&slot)
+            .and_then(|path| {
+                ev.items
+                    .by_path
+                    .get(path)
+                    .and_then(|&id| ev.items.items.get(id as usize))
+            })
+            .and_then(|item| item.attack_speed_tag.as_deref());
+        if tag.is_some_and(is_provisional_speed_tag) {
+            components.push(ComponentConfidence::new(
+                format!("equipped weapon ({slot_name})"),
+                "weapon speed tag factor",
+                Relevance::Headline,
+                Confidence::Modeled,
+                format!(
+                    "The {} base-APS factor is provisional: one contradictory \
+                     2026-08-01 sheet reading for VerySlow and none for VeryFast. \
+                     One sheet Attack-Speed observation on the equipped weapon \
+                     validates or replaces it.",
+                    tag.unwrap()
+                ),
+            ));
+        }
+    }
+
     components
+}
+
+/// Whether a `characterBaseAttackSpeedTag` value carries a provisional
+/// `base_aps` factor. Fast/Average/Slow (both name families) are
+/// sheet-validated at 1.00; the two extremes are not.
+fn is_provisional_speed_tag(tag: &str) -> bool {
+    tag.ends_with("VeryFast") || tag.ends_with("VerySlow")
 }
 
 /// The baseline-relative confidence of one candidate delta: pair the
@@ -1044,5 +1088,36 @@ mod tests {
         let rendered = report.render();
         assert!(rendered.contains("absolute approximate / relative capture-validated"));
         assert!(rendered.contains("pet summon uptime"));
+    }
+
+    #[test]
+    fn only_the_extreme_weapon_speed_tags_are_provisional() {
+        // Sheet-validated at factor 1.00 (2026-08-01 measurements).
+        for tag in [
+            "tagAttackSpeedSlow",
+            "tagAttackSpeedAverage",
+            "tagAttackSpeedFast",
+            "CharacterAttackSpeedSlow",
+            "CharacterAttackSpeedAverage",
+            "CharacterAttackSpeedFast",
+        ] {
+            assert!(
+                !is_provisional_speed_tag(tag),
+                "{tag} is validated and must not be marked provisional"
+            );
+        }
+        // Provisional factors awaiting one sheet observation each
+        // (damage::base_aps documents the validating observation).
+        for tag in [
+            "tagAttackSpeedVeryFast",
+            "tagAttackSpeedVerySlow",
+            "CharacterAttackSpeedVeryFast",
+            "CharacterAttackSpeedVerySlow",
+        ] {
+            assert!(
+                is_provisional_speed_tag(tag),
+                "{tag} carries a provisional factor and must be marked"
+            );
+        }
     }
 }
