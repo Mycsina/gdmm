@@ -1208,6 +1208,25 @@ fn rotation_config(
         if let Some(u) = block.get("movement_uptime_loss").and_then(|v| v.as_f64()) {
             cfg.movement_uptime_loss = u as f32;
         }
+        // Energy accounting mode (family #7): "per_cast" (the default)
+        // stutters at dry-out; "average_rate" reproduces the legacy M6
+        // integral contract byte-for-byte.
+        if let Some(m) = block.get("energy_model").and_then(|v| v.as_str()) {
+            cfg.energy_model = match m {
+                "per_cast" => gd_rotation::EnergyModel::PerCast,
+                "average_rate" => gd_rotation::EnergyModel::AverageRate,
+                other => {
+                    bail!(
+                        "rotation.energy_model {other:?} must be \"per_cast\" or \"average_rate\""
+                    )
+                }
+            };
+        }
+        // Seed for the stochastic passes (family #6 reset rolls). Same
+        // seed, same schedule bytes.
+        if let Some(seed) = block.get("rng_seed").and_then(|v| v.as_u64()) {
+            cfg.rng_seed = seed;
+        }
     }
     finish_rotation_config(cfg, seconds, mapm, movement)
 }
