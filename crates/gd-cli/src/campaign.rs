@@ -4,7 +4,7 @@
 //! baseline, best candidate, front size, timing, change cost, predicted
 //! gain, and confidence for every cell.
 
-use crate::{ImproveOptions, run_improve_with_profile};
+use crate::{ImproveOptions, RejectionReasonEntry, run_improve_with_profile};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -66,6 +66,11 @@ pub(crate) struct CellReport {
     pub evals: u64,
     pub cache_hit_rate: Option<f32>,
     pub first_feasible_secs: Option<f32>,
+    /// Why candidates were rejected (capped, most frequent first). Empty
+    /// when nothing was rejected; answers "why did this cell get nothing"
+    /// from the checkpoint alone.
+    #[serde(default)]
+    pub rejections: Vec<RejectionReasonEntry>,
 }
 
 impl CellReport {
@@ -243,13 +248,19 @@ fn run_cell(
             budget_evals: None,
         },
     )?;
+    Ok(report_from_run(build, mode, config.seconds, &run))
+}
 
+/// The cell checkpoint for one improve run: scores, timing, change cost,
+/// confidence, and the capped rejection-reason summary. Pure over the run
+/// so checkpoints are testable without game data.
+fn report_from_run(build: &str, mode: &str, seconds: u64, run: &crate::ImproveRun) -> CellReport {
     let candidates = run.front.ordered_candidates();
     let baseline_values = run.front.baseline.point.values;
     let mut report = CellReport {
         build: build.to_string(),
         mode: mode.to_string(),
-        seconds: config.seconds,
+        seconds,
         baseline_dps: Some(baseline_values[0]),
         best_dps: None,
         gain_dps: None,
@@ -267,6 +278,7 @@ fn run_cell(
             None
         },
         first_feasible_secs: run.first_feasible_secs,
+        rejections: run.rejections.summary(),
     };
     if let Some(best) = candidates.first() {
         // The practical metric is authoritative when present; static DPS is
@@ -297,7 +309,7 @@ fn run_cell(
         report.best_dps = None;
         report.gain_dps = None;
     }
-    Ok(report)
+    report
 }
 
 /// Four skills-only runs on the Grenado build with Ulzuin pinned at ranks
@@ -383,4 +395,140 @@ fn write_markdown(out_dir: &Path, reports: &[CellReport]) -> Result<()> {
     }
     std::fs::write(out_dir.join("campaign.md"), text)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{REJECTION_SUMMARY_CAP, RejectionCounts, ranked_rejection_entries};
+    use gd_search::archive::{ArchiveConfig, ArchiveEntry, ArchivePoint, ImprovementFront};
+    use std::collections::HashMap;
+
+    /// A synthetic improve run whose candidates were rejected: two
+    /// baseline-dominated, one policy-invalid with a captured violation.
+    fn rejected_run() -> crate::ImproveRun {
+        let baseline = ArchiveEntry {
+            hash: 1,
+            build: Default::default(),
+            point: ArchivePoint::new([100.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        };
+        crate::ImproveRun {
+            front: ImprovementFront::new(ArchiveConfig::default(), baseline),
+            filtered: 3,
+            mixed_roll_warnings: 0,
+            rejections: RejectionCounts {
+                dominated: 2,
+                policy: 1,
+                first_policy_detail: Some("skill X exceeds its pin".to_string()),
+                ..Default::default()
+            },
+            evals: 10,
+            cache_hits: 0,
+            cache_requests: 0,
+            first_feasible_secs: None,
+            telemetry: Default::default(),
+            deltas: HashMap::new(),
+            timing: None,
+        }
+    }
+
+    #[test]
+    fn rejected_improve_run_persists_reason_entries_into_cell_checkpoint() {
+        let report = report_from_run("grenado-sorcerer", "skills", 5, &rejected_run());
+        assert_eq!(report.filtered, 3);
+        let json = serde_json::to_string_pretty(&report).expect("cell serializes");
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let entries = value["rejections"].as_array().expect("rejections key");
+        assert_eq!(entries.len(), 2, "one entry per distinct reason");
+        // Most frequent first.
+        assert_eq!(entries[0]["reason"], "dominated");
+        assert_eq!(entries[0]["count"], 2);
+        assert_eq!(entries[1]["reason"], "policy");
+        assert_eq!(entries[1]["count"], 1);
+        assert_eq!(entries[1]["detail"], "skill X exceeds its pin");
+        // The checkpoint round-trips through the same type that reads it.
+        let back: CellReport = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.rejections, report.rejections);
+    }
+
+    #[test]
+    fn clean_improve_run_persists_an_empty_rejections_array() {
+        let report = report_from_run(
+            "dervish",
+            "skills",
+            5,
+            &crate::ImproveRun {
+                front: ImprovementFront::new(
+                    ArchiveConfig::default(),
+                    ArchiveEntry {
+                        hash: 1,
+                        build: Default::default(),
+                        point: ArchivePoint::new([0.0; 8]),
+                    },
+                ),
+                filtered: 0,
+                mixed_roll_warnings: 0,
+                rejections: RejectionCounts::default(),
+                evals: 0,
+                cache_hits: 0,
+                cache_requests: 0,
+                first_feasible_secs: None,
+                telemetry: Default::default(),
+                deltas: HashMap::new(),
+                timing: None,
+            },
+        );
+        let json = serde_json::to_string(&report).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&json).unwrap()["rejections"],
+            serde_json::json!([])
+        );
+    }
+
+    /// Checkpoints written before rejection persistence existed must still
+    /// resume (the `rejections` key defaults to empty on read).
+    #[test]
+    fn old_cell_checkpoints_without_rejections_still_deserialize() {
+        let old = r#"{
+            "build": "warder", "mode": "gear-1", "seconds": 60,
+            "baseline_dps": null, "best_dps": null, "gain_dps": null,
+            "front_size": 0, "filtered": 0,
+            "first_improvement_secs": null, "best_found_secs": null,
+            "change_cost_total": null, "change_vector": null,
+            "confidence": null, "evals": 12345, "cache_hit_rate": null,
+            "first_feasible_secs": null
+        }"#;
+        let report: CellReport = serde_json::from_str(old).unwrap();
+        assert!(report.rejections.is_empty());
+        assert_eq!(report.evals, 12345);
+    }
+
+    #[test]
+    fn rejection_summary_orders_by_count_and_caps_distinct_reasons() {
+        let mut counts = RejectionCounts::default();
+        counts.dominated = 3;
+        counts.archive = 9;
+        counts.baseline_cell = 1;
+        let entries = counts.summary();
+        let reasons: Vec<&str> = entries.iter().map(|e| e.reason.as_str()).collect();
+        assert_eq!(reasons, ["archive", "dominated", "baseline-cell"]);
+        assert!(entries.iter().all(|e| e.count > 0));
+        // Static explanations keep the checkpoint self-describing.
+        assert_eq!(
+            entries[1].detail.as_deref(),
+            Some("candidate's epsilon cell is dominated by the baseline cell")
+        );
+        // The cap holds under a synthetic flood of distinct reasons.
+        let flooded = (0..REJECTION_SUMMARY_CAP + 10)
+            .map(|i| crate::RejectionReasonEntry {
+                reason: format!("r{i}"),
+                count: i as u64,
+                detail: None,
+            })
+            .collect();
+        assert_eq!(
+            ranked_rejection_entries(flooded).len(),
+            REJECTION_SUMMARY_CAP
+        );
+    }
 }
