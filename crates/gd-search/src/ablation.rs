@@ -2096,21 +2096,23 @@ mod tests {
     /// only the data audit (dev gate / debt report / release warnings);
     /// A3 components are classified from the candidate's MECHANISMS — grants
     /// through the A1 report, the damage pool terms, the survival magnitudes.
-    /// So an evaluated candidate whose gear carries an explicitly-unsupported
-    /// field (characterEnergyAbsorptionPercent under the P0-D disposition)
-    /// still reports BLOCKED for unsupported grants and FLAGGED for the
-    /// approximate survival magnitudes; nothing in that pipeline can vanish
-    /// when the audit contract treats unsupported fields as debt.
+    /// So an evaluated candidate whose gear carries an audited defensive
+    /// field (characterEnergyAbsorptionPercent, consumed on the survival
+    /// path as of M23 mech-defense family 10) still reports BLOCKED for
+    /// unsupported grants and FLAGGED for the approximate survival
+    /// magnitudes; nothing in that pipeline can vanish when the audit
+    /// contract changes a field's disposition.
     #[test]
     fn unsupported_field_dispositions_do_not_silence_the_confidence_pipeline() {
-        // Field leg: the P0-D explicitly-unsupported disposition exists and
-        // is classified as debt, not as unclassified.
+        // Field leg: the former P0-D explicitly-unsupported disposition is
+        // now Supported (family 10 consumption); the disposition machinery,
+        // not the confidence pipeline, owns that classification.
         let read = gd_model::audit::eval_read_set();
         assert_eq!(
             gd_data::coverage::classify_field("characterEnergyAbsorptionPercent", |n| {
                 read.contains(n)
             }),
-            gd_data::coverage::FieldSupport::Unsupported
+            gd_data::coverage::FieldSupport::Supported
         );
         // Mechanics leg: an explicitly unsupported granted skill flows
         // through the A1 report into the confidence components.

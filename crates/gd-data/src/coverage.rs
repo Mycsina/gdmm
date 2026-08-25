@@ -574,14 +574,11 @@ pub const KNOWN_IRRELEVANT: &[&str] = &[
 /// the development tree. A field NOT listed anywhere (consumed, ignored, or
 /// unsupported) stays unclassified — unseen semantics — and fails the
 /// development audit until it is disposed by inspection.
-pub const KNOWN_UNSUPPORTED: &[&str] = &[
-    // Defensive mechanic on playerclass skills, player gear, affixes,
-    // components, and item skills (P0-D evidence,
-    // evidence/m23/p0d-dev-audit.md): the model does not consume it, and a
-    // defensive stat must not be silently accepted. Explicit unsupported
-    // disposition — tracked debt, not a development failure.
-    "characterEnergyAbsorptionPercent",
-];
+///
+/// Currently EMPTY: the last entry, `characterEnergyAbsorptionPercent`, was
+/// consumed on the survival path in M23 mech-defense (family 10) and moved
+/// to the model read set. The mechanism stays for future explicit debt.
+pub const KNOWN_UNSUPPORTED: &[&str] = &[];
 
 /// Cosmetic/editor field-name patterns shared by the model's item extractor.
 /// Matching is case-insensitive; the known stats never contain these tokens.
@@ -649,6 +646,13 @@ impl FieldSupport {
 /// fields (`offensiveBase{X}`) are translated onto their consumed
 /// counterpart (`offensive{X}`) before the read check, mirroring the item
 /// extractor.
+///
+/// Disposition history (M23 mech-defense): the per-type crowd-control
+/// resists `defensiveStun/Freeze/Knockdown/Trap/Petrify/Sleep` moved from
+/// unclassified to Supported by joining the model read set (family 9), and
+/// `characterEnergyAbsorptionPercent` moved out of [`KNOWN_UNSUPPORTED`]
+/// into the read set as a survival defense input (family 10) — the explicit
+/// unsupported-debt list is empty since then.
 pub fn classify_field(name: &str, is_read: impl Fn(&str) -> bool) -> FieldSupport {
     let translated = name
         .strip_prefix("offensiveBase")

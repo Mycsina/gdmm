@@ -175,15 +175,26 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "defensiveElementalResistance",
         "defensiveAllResistance",
         // M17 defense inputs (charsheet::sheet_refs): life leech, absorbed
-        // damage, dodge, crowd-control resistance, shield block.
+        // damage, dodge, crowd-control resistance, shield block. The
+        // per-type CC fields are folded beside the generic value since M23
+        // mech-defense (family 9).
         "offensiveLifeLeechMin",
         "offensiveLifeLeechMax",
         "offensiveLifeLeechChance",
         "damageAbsorption",
         "damageAbsorptionPercent",
+        // M23 mech-defense family 10: consumed as a survival defense input
+        // (charsheet + PlayerDefense), mirroring damageAbsorptionPercent.
+        "characterEnergyAbsorptionPercent",
         "characterDodgePercent",
         "defensiveCrowdControl",
         "defensiveCrowdControlMaxResist",
+        "defensiveStun",
+        "defensiveFreeze",
+        "defensiveKnockdown",
+        "defensiveTrap",
+        "defensivePetrify",
+        "defensiveSleep",
         "defensiveBlock",
         "defensiveBlockChance",
         "blockRecoveryTime",
@@ -675,7 +686,7 @@ mod tests {
     }
 
     #[test]
-    fn the_two_npcgear_fields_have_explicit_dispositions() {
+    fn npcgear_field_dispositions_after_mech_defense() {
         let read = eval_read_set();
         // Armor weight class is display metadata (armor appearance set);
         // deliberately ignored, like the mesh fields around it.
@@ -683,20 +694,45 @@ mod tests {
             classify_field("armorClassification", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Ignored
         );
-        // Energy absorption appears on playerclass skills and player gear;
-        // the model does not consume it. Explicit unsupported disposition
-        // (P0-D2): the audit reports it as known debt instead of failing the
-        // tree, and it must never be silently accepted.
+        // Energy absorption appeared on playerclass skills and player gear
+        // as explicit P0-D2 debt until M23 mech-defense (family 10) consumed
+        // it as a survival defense input mirroring damageAbsorptionPercent;
+        // it is supported through the model read set now.
         assert_eq!(
             classify_field("characterEnergyAbsorptionPercent", |n| read.contains(n)),
-            gd_data::coverage::FieldSupport::Unsupported
+            gd_data::coverage::FieldSupport::Supported
         );
     }
 
+    /// M23 mech-defense family 9: the six per-type crowd-control resists
+    /// (`defensiveStun` … `defensiveSleep`) fold beside the generic
+    /// `defensiveCrowdControl` value (charsheet::sheet_refs, survival
+    /// defense), so they are consumed — previously unclassified audit debt.
+    #[test]
+    fn per_type_crowd_control_fields_are_consumed() {
+        let read = eval_read_set();
+        for name in [
+            "defensiveStun",
+            "defensiveFreeze",
+            "defensiveKnockdown",
+            "defensiveTrap",
+            "defensivePetrify",
+            "defensiveSleep",
+        ] {
+            assert_eq!(
+                classify_field(name, |n| read.contains(n)),
+                gd_data::coverage::FieldSupport::Supported,
+                "{name}"
+            );
+        }
+    }
+
     /// The audit contract, one state at a time: consumed and deliberately
-    /// ignored fields pass; an explicitly unsupported field is reported as
-    /// debt but does not fail the audit; an unclassified field (no
-    /// disposition) fails by name.
+    /// ignored fields pass; an unclassified field (no disposition) fails by
+    /// name. The explicit-unsupported state is currently unreachable through
+    /// real data — [`KNOWN_UNSUPPORTED`] has been empty since M23
+    /// mech-defense consumed its only entry — so the debt report is asserted
+    /// empty rather than synthesized.
     #[test]
     fn the_audit_contract_maps_every_disposition_to_its_outcome() {
         // Consumed + deliberately ignored: OK.
@@ -710,8 +746,9 @@ mod tests {
         )]);
         assert!(reject_unknown(&pass).is_ok());
 
-        // Explicitly unsupported: reported as debt, audit OK.
-        let debt = store_with(vec![record(
+        // The formerly-debt field is consumed now: no unsupported debt, and
+        // the audit passes on a record carrying it.
+        let former_debt = store_with(vec![record(
             "records/skills/playerclass04/passive1.dbr",
             "Skill_Passive",
             vec![field(
@@ -719,13 +756,13 @@ mod tests {
                 vec![FieldValue::Float(25.0)],
             )],
         )]);
-        let debt_list = unsupported_debt(&audit_fields(&debt));
-        assert_eq!(debt_list.len(), 1);
-        assert_eq!(debt_list[0].0, "characterEnergyAbsorptionPercent");
-        assert_eq!(debt_list[0].1, 1);
-        assert!(debt_list[0].2[0].contains("passive1.dbr"));
-        assert_eq!(audit_fields(&debt).unknown_records.len(), 0);
-        assert!(reject_unknown(&debt).is_ok());
+        assert!(unsupported_debt(&audit_fields(&former_debt)).is_empty());
+        assert_eq!(
+            audit_fields(&former_debt).unknown_records.len(),
+            0,
+            "consumed, not unclassified"
+        );
+        assert!(reject_unknown(&former_debt).is_ok());
 
         // Unclassified: FAILURE, naming the field.
         let unclassified = store_with(vec![record(
@@ -740,9 +777,12 @@ mod tests {
         assert!(!err.contains("characterEnergyAbsorptionPercent"), "{err}");
     }
 
-    /// The four contract states come straight out of the classifier: consumed,
-    /// deliberately ignored, explicitly unsupported (listed), and
-    /// unclassified (fall-through — no disposition exists).
+    /// The contract states come straight out of the classifier: consumed,
+    /// deliberately ignored, and unclassified (fall-through — no disposition
+    /// exists). The fourth state, explicitly unsupported, is currently
+    /// unreachable through real data because [`KNOWN_UNSUPPORTED`] is empty
+    /// since M23 mech-defense (family 10); the mechanism remains for future
+    /// explicit debt.
     #[test]
     fn classify_field_returns_each_contract_state() {
         let read = eval_read_set();
@@ -754,10 +794,12 @@ mod tests {
             classify_field("physicsMass", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Ignored
         );
+        // Formerly the sole Unsupported entry; consumed as of family 10.
         assert_eq!(
             classify_field("characterEnergyAbsorptionPercent", |n| read.contains(n)),
-            gd_data::coverage::FieldSupport::Unsupported
+            gd_data::coverage::FieldSupport::Supported
         );
+        assert!(gd_data::coverage::KNOWN_UNSUPPORTED.is_empty());
         assert_eq!(
             classify_field("defensiveStunMax", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Unclassified
@@ -803,8 +845,8 @@ mod tests {
     /// builds (where unclassified fields are warnings); in development builds
     /// it fails, listing every field with no disposition, until each gap is
     /// closed by classification or by an explicit unsupported disposition.
-    /// Explicitly-unsupported fields are debt, asserted here to stay exactly
-    /// the P0-D disposition set (one field).
+    /// The explicit-debt set is empty since M23 mech-defense (family 10):
+    /// the P0-D sole entry is consumed now.
     #[cfg(debug_assertions)]
     #[test]
     fn dev_mode_rejects_unknown_fields_on_installed_data_live_data() {
@@ -819,12 +861,10 @@ mod tests {
         let store = crate::store::load_model_store(&game_dir).expect("model store loads");
         let audit = audit_fields(&store);
         let debt = unsupported_debt(&audit);
-        assert_eq!(
-            debt.len(),
-            1,
-            "exactly the P0-D explicit unsupported disposition"
+        assert!(
+            debt.is_empty(),
+            "no explicit unsupported debt remains: {debt:?}"
         );
-        assert_eq!(debt[0].0, "characterEnergyAbsorptionPercent");
         reject_unknown(&store).expect("no unclassified fields on the installed data");
     }
 }
