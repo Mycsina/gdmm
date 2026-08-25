@@ -21,6 +21,21 @@ suite runs at default thread count on this loaded machine and pass at
 <= 4 threads; verified identical failure at base integration@4a8d55e
 (wall-clock deadline in `pick_addon_best`), pre-existing flake, not a
 mech-fix regression.
+## 2026-08-25 — M23 mech-triggers (family #1): no archetype pin moved
+
+Static and rotation evaluation now schedule the modeled auto-cast
+trigger streams (family #1). The synthetic archetype fixtures allocate
+no damage-bearing devotion procs and no auto-cast item grants, so every
+archetype row re-evaluated identical (`gdmm dev archetypes` green after
+all family commits). The owner acceptance fixture (sorcerer_ZP4m7YGZ,
+rolls from fixtures/import/sorcerer_v11_fixture.gdc) moves by design:
+static DPS 245678 -> 262830, rotation DPS 404268 -> 413312; the
+stormfield and Stormcage Chain Lightning grant rows switch from blanket
+unsupported reasons to approximate trigger-stream DPS numbers with the
+documented encounter assumption inline. Not pinned anywhere; the wave
+still needs one EVALUATOR_SEMANTIC_VERSION bump (not applied by the
+family agent) because evaluator results change for builds carrying
+modeled procs.
 
 ## 2026-08-25 — M23 mech-defense (families #9/#10): no pin moved
 

@@ -542,9 +542,12 @@ pub fn build_confidence_components(
         ));
     }
 
-    // Granted skills: consume the A1 report entries. Every explicitly
-    // unsupported grant surfaces as an unsupported component with the A1
-    // reason verbatim; evaluated grants aggregate by class.
+    // Granted skills: consume the A1 report entries. Explicitly
+    // unsupported grants surface as unsupported components with the reason
+    // verbatim; approximate trigger streams (the encounter-rate
+    // assumptions behind defensive families and static attack triggers)
+    // surface per grant as Approximate so no rate assumption upgrades
+    // itself to modeled; evaluated grants aggregate by class.
     let mut evaluated_procs = 0usize;
     let mut evaluated_others = 0usize;
     let mut evaluated_headline = false;
@@ -554,17 +557,28 @@ pub fn build_confidence_components(
             .iter()
             .find(|g| g.skill == report.record)
             .map(|g| g.class);
-        match report.reason.as_deref() {
-            Some(reason) => {
+        match &report.status {
+            gd_model::procs::GrantStatus::Unsupported(reason) => {
                 components.push(ComponentConfidence::new(
                     report.record.clone(),
                     report.mechanic.clone(),
                     relevance_from_grant_tags(&report.relevance),
                     Confidence::Unsupported,
-                    reason,
+                    reason.clone(),
                 ));
             }
-            None => {
+            gd_model::procs::GrantStatus::Approximate(note) => {
+                evaluated_headline |=
+                    relevance_from_grant_tags(&report.relevance) == Relevance::Headline;
+                components.push(ComponentConfidence::new(
+                    report.record.clone(),
+                    report.mechanic.clone(),
+                    relevance_from_grant_tags(&report.relevance),
+                    Confidence::Approximate,
+                    note.clone(),
+                ));
+            }
+            gd_model::procs::GrantStatus::Evaluated => {
                 let relevance = relevance_from_grant_tags(&report.relevance);
                 if relevance == Relevance::Headline {
                     evaluated_headline = true;
@@ -677,6 +691,81 @@ pub fn build_confidence_components(
             level,
             reason,
         ));
+    }
+
+    // Devotion-star auto-cast procs do not appear in the grant reports;
+    // classify their modeled streams here so a star's contribution cannot
+    // hide behind unclassified rate assumptions (mechanics family #1).
+    // Attack/crit stars bound on the rotation ledger are Modeled; in
+    // static mode and for every defensive family the numbers ride on the
+    // documented encounter assumptions and are Approximate.
+    {
+        let allocated_stars: Vec<String> = if build.devotions.stars.is_empty() {
+            build
+                .devotions
+                .constellations
+                .iter()
+                .flat_map(|c| {
+                    ev.constellations
+                        .get(c)
+                        .map(|s| s.iter())
+                        .into_iter()
+                        .flatten()
+                })
+                .cloned()
+                .collect()
+        } else {
+            build.devotions.stars.clone()
+        };
+        let mut defensive_families: Vec<&str> = Vec::new();
+        let mut static_attack = false;
+        for star in &allocated_stars {
+            let Some(proc) = ev.procs.get(star) else {
+                continue;
+            };
+            if proc.trigger.is_modeled_defensive() {
+                let label = proc.trigger.label();
+                if !defensive_families.contains(&label) {
+                    defensive_families.push(label);
+                }
+            } else if proc.trigger.is_bindable() && result.rotation.is_none() {
+                static_attack = true;
+            }
+        }
+        if let [label] = defensive_families[..] {
+            components.push(ComponentConfidence::new(
+                "devotion stars",
+                format!("auto-cast trigger stream ({label})"),
+                Relevance::Supporting,
+                Confidence::Approximate,
+                "Expected-frequency scheduling on the documented default encounter \
+                 (attacker OA 1850, 2.25 attacks/s, 30% projectiles; evaluator-only \
+                 calibration, never capture-validated).",
+            ));
+        } else if defensive_families.len() > 1 {
+            components.push(ComponentConfidence::new(
+                "devotion stars",
+                format!(
+                    "auto-cast trigger streams ({})",
+                    defensive_families.join(", ")
+                ),
+                Relevance::Supporting,
+                Confidence::Approximate,
+                "Expected-frequency scheduling on the documented default encounter \
+                 (attacker OA 1850, 2.25 attacks/s, 30% projectiles; evaluator-only \
+                 calibration, never capture-validated).",
+            ));
+        }
+        if static_attack {
+            components.push(ComponentConfidence::new(
+                "devotion stars",
+                "auto-cast trigger stream (static isolated-rate assumption)",
+                Relevance::Supporting,
+                Confidence::Approximate,
+                "Static mode assumes the main skill's isolated cast rate as the \
+                 proc's attack stream; the achieved rotation stream can differ.",
+            ));
+        }
     }
 
     // Display fields: display-only diagnostics; every one cancels in a

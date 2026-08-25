@@ -72,12 +72,13 @@
 use std::collections::HashMap;
 
 use gd_evaluator::build::{BuildResult, DpsContext, Evaluator, LeechRateSource, SkillInputs};
+use gd_evaluator::procstream::{proc_dot_dps, proc_payload};
 use gd_model::build_spec::Build;
 use gd_model::charsheet::CharConfig;
 use gd_model::damage::{self, N_TYPES, TargetProfile};
 use gd_model::execution::{ExecutionProfile, StartingState};
 use gd_model::leech::{LeechDamageKind, LeechReport};
-use gd_model::procs::{ProcSkill, ProcTrigger};
+use gd_model::procs::ProcTrigger;
 use gd_model::rotation_report::{
     Action, ActionKind, EnergySample, PetUptimeRow, ProcBinding, RotationReport, SkillDpsTerm,
 };
@@ -728,42 +729,6 @@ enum ScanResult {
     Deferred(f64),
 }
 
-/// A minimal `Skill` for the proc hit pipeline (only `type_name` and
-/// `path` are read by `compute_hit` outside debug).
-fn dummy_skill(path: String, type_name: String) -> Skill {
-    Skill {
-        path,
-        type_name,
-        name: String::new(),
-        tier: 0,
-        mastery_req: 0,
-        max_level: 1,
-        ultimate: 1,
-        links: Vec::new(),
-        modifiers: Vec::new(),
-        conversions: Vec::new(),
-        level_stats: vec![Vec::new()],
-        pet_debuff: None,
-        exclusive: false,
-        rr_freezebound: false,
-        cast_time_seconds: 0.0,
-        cast_time_default: 0.0,
-        charge_level: 0,
-        pet_spawn: None,
-        granted_attack: None,
-        sub_skill: None,
-        name_tag: None,
-        clear_meta: gd_model::clear::ClearMeta::default(),
-        cooldown_seconds: 0.0,
-        mana_cost: 0.0,
-        duration_seconds: 0.0,
-        targeting_mode_point: false,
-        has_debuff_fields: false,
-        has_defensive_fields: false,
-        is_charge_skill: false,
-    }
-}
-
 pub fn evaluate_rotation_targets(
     ev: &Evaluator<'_>,
     build: &Build,
@@ -1403,7 +1368,8 @@ fn rotation_target_dps(
         });
     }
 
-    // Rotation-aware proc binding on this target's stream (7C).
+    // Rotation-aware proc binding on this target's stream (7C + mechanics
+    // family #1).
     let bindings = bind_procs(ev, build, target, stream, sim_skills, base, min_only, sheet);
     let proc_dps: f64 = bindings.iter().map(|b| b.damage_dps).sum();
     for binding in &bindings {
@@ -1412,7 +1378,7 @@ fn rotation_target_dps(
     if proc_dps > 0.0 {
         dps += proc_dps as f32;
         skills_ledger.push(SkillDpsTerm {
-            path: "devotion procs (bound)".into(),
+            path: "auto-cast trigger streams".into(),
             rate: 0.0,
             per_cast: 0.0,
             dot: 0.0,
@@ -1468,11 +1434,7 @@ fn rotation_target_dps(
         build,
         &mut leech,
         true,
-        &bindings
-            .iter()
-            .filter(|b| b.bound_to.is_some())
-            .map(|b| b.skill.clone())
-            .collect(),
+        &proc_outcomes_from_bindings(&bindings),
     );
 
     // The main skill's static terms for the result's informational
@@ -1515,13 +1477,9 @@ fn rotation_target_dps(
     let metrics =
         gd_model::skills::count_button_metrics(build, ev.trees, main.map(|m| (m, main_rate)))
             .merged_with(&ev.grant_button_metrics(build));
-    // The M23-A1 grant report: rotation mode fills the bound procs' DPS.
-    let bound_dps: HashMap<String, f32> = bindings
-        .iter()
-        .filter(|b| b.bound_to.is_some() && b.damage_dps > 0.0)
-        .map(|b| (b.skill.clone(), b.damage_dps as f32))
-        .collect();
-    let grants = ev.grant_reports(build, true, &bound_dps);
+    // The M23-A1 grant report: rotation mode fills the modeled procs' DPS
+    // (with the rate assumption behind every defensive-family number).
+    let grants = ev.grant_reports(build, true, &proc_outcomes_from_bindings(&bindings));
 
     // The main skill's static sheet-mode terms (per-hit x isolated rate),
     // mirroring the static path exactly. When the main skill is allocated
@@ -1598,12 +1556,17 @@ fn rotation_target_dps(
         pet_uptime,
     }
 }
-/// Rotation-aware proc binding (7C + M23-A1): for every allocated devotion
-/// star and every item-granted auto-cast skill, compute the expected trigger
-/// rate of binding it to each rotation skill from the action stream, and
-/// bind it to the skill maximizing that rate. The §8.1 uptime formulas are
-/// evaluated on the resulting stream values. Every decision is
-/// ledger-attributable.
+/// Rotation-aware proc binding (7C + M23 mechanics family #1): for every
+/// allocated devotion star and every item-granted auto-cast skill, compute
+/// the expected trigger rate and schedule the modeled streams. Action
+/// triggers (attack, crit, buff cast) bind to the rotation skill
+/// maximizing that rate off the simulated stream; defensive families
+/// (when-hit, melee/projectile-hit taken, crit-hit taken, block, on-kill)
+/// schedule as expected-frequency side streams on the documented encounter
+/// assumptions rolled against this character's sheet (APPROXIMATE);
+/// threshold/equip triggers stay unmodeled with their precise reasons.
+/// Every decision is ledger-attributable.
+#[allow(clippy::too_many_arguments)]
 fn bind_procs(
     ev: &Evaluator<'_>,
     build: &Build,
@@ -1614,6 +1577,10 @@ fn bind_procs(
     min_only: &[f32],
     sheet: &gd_model::charsheet::Sheet,
 ) -> Vec<ProcBinding> {
+    // The defensive-stream rate table: encounter assumptions x this
+    // character's sheet DA/dodge/block state. Buff-cast rate comes from the
+    // stream below (CastBuff is action-bound).
+    let rates = gd_evaluator::procstream::trigger_rates(sheet, target, 0.0, 0.0);
     let allocated_stars: Vec<String> = if build.devotions.stars.is_empty() {
         build
             .devotions
@@ -1637,7 +1604,7 @@ fn bind_procs(
             continue;
         };
         out.push(bind_proc(
-            ev, build, target, stream, sim_skills, base, min_only, sheet, &proc,
+            ev, build, target, stream, sim_skills, base, min_only, sheet, &proc, &rates,
         ));
     }
     // Item-granted auto-cast skills bind through the same machinery.
@@ -1649,8 +1616,38 @@ fn bind_procs(
             continue;
         };
         out.push(bind_proc(
-            ev, build, target, stream, sim_skills, base, min_only, sheet, &proc,
+            ev, build, target, stream, sim_skills, base, min_only, sheet, &proc, &rates,
         ));
+    }
+    out
+}
+
+/// The grant-report outcomes of one target's binding table: every modeled
+/// binding carries its DPS, and every defensive-family binding carries the
+/// rate assumption text that produced it.
+pub fn proc_outcomes_from_bindings(
+    bindings: &[ProcBinding],
+) -> gd_evaluator::procstream::ProcStreamOutcomes {
+    use gd_evaluator::procstream::ProcStreamOutcomes;
+    let mut out = ProcStreamOutcomes::none();
+    for b in bindings {
+        if !b.trigger.is_modeled() || b.damage_dps <= 0.0 && b.uptime <= 0.0 && b.lambda <= 0.0 {
+            continue;
+        }
+        let assumption = if b.bound_to.is_none() {
+            Some(format!(
+                "rate assumption: {} at {:.3}/s from the documented default \
+                 encounter (attacker OA {}, {:.2} attacks/s, {:.0}% projectiles)",
+                b.trigger.label(),
+                b.lambda,
+                gd_model::procs::EncounterAssumptions::default().attacker_oa,
+                gd_model::procs::EncounterAssumptions::default().attacker_attacks_per_sec,
+                gd_model::procs::EncounterAssumptions::default().projectile_hit_share * 100.0,
+            ))
+        } else {
+            None
+        };
+        out.insert(&b.skill.clone(), b.damage_dps, assumption);
     }
     out
 }
@@ -1666,286 +1663,151 @@ fn bind_proc(
     min_only: &[f32],
     sheet: &gd_model::charsheet::Sheet,
     proc: &gd_model::procs::ProcSkill,
+    rates: &gd_model::procs::TriggerRates,
 ) -> ProcBinding {
     let p = proc.chance as f64 / 100.0;
     let c = proc.icd as f64;
     let d = proc.duration as f64;
     let crit_chance = damage::crit_chance(sheet.oa, target.da) as f64;
-    // Raw per-second trigger rate of each candidate skill on the
-    // stream: attacks or crits per second. Defensive triggers
-    // (when-hit, on block, on kill, thresholds) have no cast stream.
+    // Candidate bindings per trigger family:
+    // - attack/crit: each non-channel rotation skill's achieved rate;
+    // - buff cast: each scheduled buff-casting skill's rate (the proc
+    //   fires when any of them casts; the binder keeps the maximizing
+    //   candidate like the attack families do);
+    // - defensive families: no skill binding — the side-stream lambda from
+    //   the encounter-rate table.
     let mut best: Option<(usize, f64)> = None;
     let mut ledger: Vec<(String, f64)> = Vec::new();
-    for (si, ss) in sim_skills.iter().enumerate() {
-        if ss.channel {
-            continue;
-        }
-        let state = &stream.states[si];
-        let casts = state.casts as f64 / stream.window;
-        let lambda = match proc.trigger {
-            ProcTrigger::OnAttack => casts,
-            ProcTrigger::OnCrit => casts * crit_chance,
-            _ => 0.0,
-        };
-        if lambda <= 0.0 {
-            continue;
-        }
-        let rate = p * lambda / (1.0 + p * lambda * c);
-        ledger.push((ss.path.clone(), rate));
-        if best.as_ref().is_none_or(|(_, r)| rate > *r) {
-            best = Some((si, rate));
-        }
-    }
-    match best {
-        Some((si, trigger_rate)) => {
-            let path = sim_skills[si].path.clone();
-            let raw_rate = stream.states[si].casts as f64 / stream.window;
-            let lambda = match proc.trigger {
-                ProcTrigger::OnAttack => raw_rate,
-                ProcTrigger::OnCrit => raw_rate * crit_chance,
-                _ => 0.0,
-            };
-            let (uptime_formula, uptime) = if d <= 0.0 {
-                ("instant damage proc (no uptime)", 0.0)
-            } else if c > 0.0 {
-                (
-                    "cooldown min(1, d/(c + 1/(p*lambda)))",
-                    (d / (c + 1.0 / (p * lambda))).min(1.0),
-                )
-            } else {
-                (
-                    "refreshable 1 - e^(-p*lambda*d)",
-                    1.0 - (-p * lambda * d).exp(),
-                )
-            };
-            let mut leech = LeechReport::default();
-            let damage_dps = if proc.has_damage {
-                let (per_trigger, weapon_effect_scale, local_sources) =
-                    proc_per_trigger(ev, build, target, base, min_only, sheet, proc);
-                let direct_dps = (trigger_rate * per_trigger) as f32;
-                leech = ev.leech_report_for_direct(
-                    base,
-                    build,
-                    &proc.skill,
-                    LeechDamageKind::DevotionProc,
-                    direct_dps,
-                    weapon_effect_scale,
-                    &local_sources,
-                );
-                let dot = proc_dot(ev, build, target, base, proc, trigger_rate) as f32;
-                if dot > 0.0 {
-                    leech.add_exclusion(
-                        &proc.skill,
-                        LeechDamageKind::DamageOverTime,
-                        dot,
-                        "damage over time cannot trigger ADCTH",
-                    );
+    let mut side_lambda: Option<f64> = None;
+    match proc.trigger {
+        ProcTrigger::OnAttack | ProcTrigger::OnCrit | ProcTrigger::OnCastBuff => {
+            for (si, ss) in sim_skills.iter().enumerate() {
+                if ss.channel {
+                    continue;
                 }
-                direct_dps as f64 + dot as f64
-            } else {
-                0.0
-            };
-            ProcBinding {
-                skill: proc.skill.clone(),
-                trigger: proc.trigger,
-                chance: proc.chance as f64,
-                icd: c,
-                duration: d,
-                bound_to: Some(path),
-                lambda,
-                trigger_rate,
-                uptime,
-                uptime_formula,
-                damage_dps,
-                leech,
-                ledger,
+                let is_buff_candidate =
+                    proc.trigger == ProcTrigger::OnCastBuff && ss.buff_duration > 0.0;
+                let is_attack_candidate =
+                    matches!(proc.trigger, ProcTrigger::OnAttack | ProcTrigger::OnCrit);
+                if !(is_attack_candidate || is_buff_candidate) {
+                    continue;
+                }
+                let casts = stream.states[si].casts as f64 / stream.window;
+                let lambda = match proc.trigger {
+                    ProcTrigger::OnCrit => casts * crit_chance,
+                    _ => casts,
+                };
+                if lambda <= 0.0 {
+                    continue;
+                }
+                let rate = gd_model::procs::renewal_trigger_rate(p, lambda, c);
+                ledger.push((ss.path.clone(), rate));
+                if best.as_ref().is_none_or(|(_, r)| rate > *r) {
+                    best = Some((si, rate));
+                }
             }
         }
-        None => {
-            let mut leech = LeechReport::default();
-            if proc.has_damage {
-                leech.add_exclusion(
-                    &proc.skill,
-                    LeechDamageKind::Unknown,
-                    0.0,
-                    format!(
-                        "{} trigger: no modeled stream — the rotation simulates the player's \
-                         casts only; no player ADCTH credited",
-                        proc.trigger.label()
-                    ),
-                );
-            }
-            ProcBinding {
-                skill: proc.skill.clone(),
-                trigger: proc.trigger,
-                chance: proc.chance as f64,
-                icd: c,
-                duration: d,
-                bound_to: None,
-                lambda: 0.0,
-                trigger_rate: 0.0,
-                uptime: 0.0,
-                uptime_formula: "no bindable stream (defensive trigger or no candidate)",
-                damage_dps: 0.0,
-                leech,
-                ledger,
+        t if t.is_modeled_defensive() => {
+            if let Some(lambda) = t.event_rate(rates).filter(|&l| l > 0.0) {
+                let rate = gd_model::procs::renewal_trigger_rate(p, lambda, c);
+                ledger.push((format!("(encounter stream: {})", t.label()), rate));
+                side_lambda = Some(lambda);
             }
         }
+        _ => {}
     }
-}
 
-/// Expected post-resist, post-crit damage of one proc trigger, computed
-/// with the evaluator's own hit pipeline (the star's level-1 stats, the
-/// character's % bonuses and gear conversions, target resists/armor).
-fn proc_per_trigger(
-    ev: &Evaluator<'_>,
-    build: &Build,
-    target: &TargetProfile,
-    base: &[f32],
-    min_only: &[f32],
-    sheet: &gd_model::charsheet::Sheet,
-    proc: &ProcSkill,
-) -> (f64, f32, Vec<LeechRateSource>) {
-    let (inputs, dummy) = proc_inputs(ev, proc);
-    let gear_convs = ev.gear_conversions(build, true);
-    let hit = ev.compute_hit(base, min_only, &inputs, &gear_convs, build, 1, &dummy);
-    let rr = ev.compute_rr(base, build, target.freeze_eligible);
-    let mut per_trigger = 0.0f64;
-    for t in 0..N_TYPES {
-        let resist =
-            damage::effective_resist(target.resists[t], rr.stack[t], rr.reduced[t], rr.flat[t]);
-        let post_resist = hit.hit[t] * (1.0 - resist);
-        let mut d = post_resist;
-        if t as u8 == damage::PHYS {
-            d *= damage::armor_factor_post_resist(
-                target.armor,
-                target.absorption / 100.0,
-                post_resist,
+    // Resolve (bound_to, raw lambda, trigger rate): an action binding wins;
+    // otherwise a defensive side stream; otherwise unmodeled.
+    let resolved: Option<(Option<String>, f64, f64)> = match best {
+        Some((si, trigger_rate)) => {
+            let lambda = match proc.trigger {
+                ProcTrigger::OnCrit => stream.states[si].casts as f64 / stream.window * crit_chance,
+                _ => stream.states[si].casts as f64 / stream.window,
+            };
+            Some((Some(sim_skills[si].path.clone()), lambda, trigger_rate))
+        }
+        None => side_lambda.map(|lambda| {
+            (
+                None,
+                lambda,
+                gd_model::procs::renewal_trigger_rate(p, lambda, c),
+            )
+        }),
+    };
+
+    let Some((bound_to, lambda, trigger_rate)) = resolved else {
+        let mut leech = LeechReport::default();
+        if proc.has_damage {
+            let reason = proc
+                .trigger
+                .unsupported_reason()
+                .map(str::to_string)
+                .unwrap_or_else(|| {
+                    format!("{} trigger: no scheduled stream", proc.trigger.label())
+                });
+            leech.add_exclusion(&proc.skill, LeechDamageKind::Unknown, 0.0, reason);
+        }
+        return ProcBinding {
+            skill: proc.skill.clone(),
+            trigger: proc.trigger,
+            chance: proc.chance as f64,
+            icd: c,
+            duration: d,
+            bound_to: None,
+            lambda: 0.0,
+            trigger_rate: 0.0,
+            uptime: 0.0,
+            uptime_formula: "no modeled stream for this trigger",
+            damage_dps: 0.0,
+            leech,
+            ledger,
+        };
+    };
+
+    let (uptime_formula, uptime) = gd_model::procs::proc_uptime(p, lambda, c, d);
+    let mut leech = LeechReport::default();
+    let damage_dps = if proc.has_damage && trigger_rate > 0.0 {
+        let (per_trigger, weapon_effect_scale, local_sources) =
+            proc_payload(ev, build, target, base, min_only, sheet, proc);
+        let direct_dps = (trigger_rate * per_trigger) as f32;
+        leech = ev.leech_report_for_direct(
+            base,
+            build,
+            &proc.skill,
+            LeechDamageKind::DevotionProc,
+            direct_dps,
+            weapon_effect_scale,
+            &local_sources,
+        );
+        let dot = proc_dot_dps(ev, build, target, base, proc, trigger_rate) as f32;
+        if dot > 0.0 {
+            leech.add_exclusion(
+                &proc.skill,
+                LeechDamageKind::DamageOverTime,
+                dot,
+                "damage over time cannot trigger ADCTH",
             );
         }
-        per_trigger += d as f64;
-    }
-    let crit = damage::crit_mult(sheet.oa, target.da, sheet.crit_damage_pct) as f64;
-    (
-        per_trigger * crit,
-        hit.weapon_effect_scale,
-        inputs.leech_sources,
-    )
-}
-
-/// The proc star's DoT per second at its achieved trigger rate
-/// (same-source saturation, mirroring `compute_dot`'s per-source rule).
-fn proc_dot(
-    ev: &Evaluator<'_>,
-    build: &Build,
-    target: &TargetProfile,
-    base: &[f32],
-    proc: &ProcSkill,
-    trigger_rate: f64,
-) -> f64 {
-    let (inputs, _) = proc_inputs(ev, proc);
-    let rr = ev.compute_rr(base, build, target.freeze_eligible);
-    ev.compute_dot(base, &inputs, trigger_rate as f32, target, &rr)
-        .iter()
-        .sum::<f32>() as f64
-}
-
-/// The star's `SkillInputs` (flat pools pooled per source, the star's
-/// own % terms, its DoT sources) plus a dummy `Skill` for
-/// `compute_hit`'s weapon/type detection.
-#[allow(clippy::needless_range_loop)]
-fn proc_inputs<'a>(ev: &'a Evaluator<'_>, proc: &'a ProcSkill) -> (SkillInputs<'a>, Skill) {
-    let r = &ev.refs;
-    let mut flat_min = [0.0f32; N_TYPES];
-    let mut flat_max = [0.0f32; N_TYPES];
-    let mut flat_single = [0.0f32; N_TYPES];
-    for t in 0..N_TYPES {
-        for &(i, v) in &proc.damage_stats {
-            if r.flat_min[t] != u16::MAX && i == r.flat_min[t] {
-                flat_min[t] += v;
-            } else if r.flat_max[t] != u16::MAX && i == r.flat_max[t] {
-                flat_max[t] += v;
-            } else if r.flat[t] != u16::MAX && i == r.flat[t] {
-                flat_single[t] += v;
-            }
-        }
-        if flat_max[t] <= 0.0 {
-            flat_max[t] = flat_min[t];
-        }
-    }
-    // Flat elemental damage splits 1/3 into fire/cold/lightning.
-    let at = |idx: u16| -> f32 {
-        if idx == u16::MAX {
-            0.0
-        } else {
-            proc.damage_stats
-                .iter()
-                .filter(|(i, _)| *i == idx)
-                .map(|(_, v)| *v)
-                .sum()
-        }
+        direct_dps as f64 + dot as f64
+    } else {
+        0.0
     };
-    for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
-        let t = t as usize;
-        let mn = at(r.ele_flat_min);
-        let mx = at(r.ele_flat_max).max(mn);
-        let sg = at(r.ele_flat);
-        flat_min[t] += (mn + sg) / 3.0;
-        flat_max[t] += (mx + sg) / 3.0;
-        flat_single[t] += sg / 3.0;
+    ProcBinding {
+        skill: proc.skill.clone(),
+        trigger: proc.trigger,
+        chance: proc.chance as f64,
+        icd: c,
+        duration: d,
+        bound_to,
+        lambda,
+        trigger_rate,
+        uptime,
+        uptime_formula,
+        damage_dps,
+        leech,
+        ledger,
     }
-    // The star's own % terms (its pct fields and elemental modifier).
-    let mut terms = [0.0f32; N_TYPES];
-    for &(i, v) in &proc.damage_stats {
-        for t in 0..N_TYPES {
-            if r.pct[t] != u16::MAX && i == r.pct[t] {
-                terms[t] += v;
-            }
-        }
-    }
-    if let Some(ele) = ev.vocab.get("offensiveElementalModifier") {
-        let v: f32 = proc
-            .damage_stats
-            .iter()
-            .filter(|(i, _)| *i == ele)
-            .map(|(_, v)| *v)
-            .sum();
-        for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
-            terms[t as usize] += v;
-        }
-    }
-    let inputs = SkillInputs {
-        level: 1,
-        main_skill_stats: &proc.damage_stats,
-        stats: proc.damage_stats.clone(),
-        terms,
-        skill_conversions: Vec::new(),
-        item_modifiers: Vec::new(),
-        leech_sources: {
-            let (pct, chance_pct) = ev.leech_rate_from_stats(&proc.damage_stats, 0.0);
-            if pct > 0.0 {
-                vec![LeechRateSource {
-                    source: proc.skill.clone(),
-                    pct,
-                    chance_pct,
-                }]
-            } else {
-                Vec::new()
-            }
-        },
-        dot_sources: vec![(proc.skill.clone(), proc.damage_stats.clone())],
-        itemmod_flat_min: [0.0; N_TYPES],
-        itemmod_flat_max: [0.0; N_TYPES],
-        itemmod_flat_single: [0.0; N_TYPES],
-        mod_flat_min: [0.0; N_TYPES],
-        mod_flat_max: [0.0; N_TYPES],
-        mod_flat_single: [0.0; N_TYPES],
-        flat_min,
-        flat_max,
-        flat_single,
-    };
-    let dummy = dummy_skill(proc.skill.clone(), proc.type_name.clone());
-    (inputs, dummy)
 }
 
 /// One target's rotation-mode intermediate result (the report fields are
@@ -1966,6 +1828,7 @@ mod tests {
     use gd_model::build_spec::Build;
     use gd_model::charsheet;
     use gd_model::items::{ItemDb, SetRecord};
+    use gd_model::procs::ProcSkill;
     use gd_model::skills::ClassTree;
     use gd_model::vocab::StatVocab;
     use std::collections::HashMap;
@@ -3070,10 +2933,13 @@ mod tests {
             &TargetProfile::default(),
             &CharConfig::default(),
         );
+        // Static mode schedules the modeled on-attack stream on the main
+        // skill's isolated rate now: the star's direct damage feeds
+        // source-aware leech instead of a zero exclusion term.
         assert!(static_result.leech.terms.iter().any(|term| {
             term.damage_source == "devotion/proc1_skill.dbr"
-                && term.damage_kind == LeechDamageKind::Unknown
-                && term.health_per_second == 0.0
+                && term.damage_kind == LeechDamageKind::DevotionProc
+                && term.health_per_second > 0.0
         }));
         let report = run_rotation(&ev, &build, "skills/fast.dbr", &rot);
         let table = &report.procs[0];
@@ -3162,7 +3028,7 @@ mod tests {
         target.armor = 400.0;
         target.absorption = 100.0;
 
-        let actual = proc_per_trigger(
+        let actual = gd_evaluator::procstream::proc_payload(
             &ev,
             &build,
             &target,
@@ -3231,6 +3097,185 @@ mod tests {
             b.lambda
         );
         assert!((b.trigger_rate - crit_chance).abs() < 1e-6);
+    }
+
+    // ---- M23 mechanics family #1: non-attack trigger streams ----
+
+    /// A when-hit star schedules as a defensive side stream: no skill is
+    /// bound, lambda is the documented encounter's landed-hit rate rolled
+    /// against this character's sheet, and the internal cooldown caps the
+    /// expected trigger rate below p·lambda.
+    #[test]
+    fn when_hit_star_schedules_the_defensive_side_stream() {
+        let vocab = test_vocab();
+        let main = dmg_skill(
+            "skills/main.dbr",
+            "Skill_AttackProjectile",
+            10.0,
+            1.0,
+            0.1,
+            0.0,
+            &vocab,
+        );
+        let fire_min = vocab.get("offensiveFireMin").unwrap();
+        let fire_max = vocab.get("offensiveFireMax").unwrap();
+        let mut procs = HashMap::new();
+        procs.insert(
+            "devotion/whenhit_skill.dbr".to_string(),
+            ProcSkill {
+                skill: "devotion/whenhit_skill.dbr".to_string(),
+                trigger: ProcTrigger::HitTaken,
+                chance: 20.0,
+                icd: 3.0,
+                duration: 0.0,
+                buff_stats: Vec::new(),
+                damage_stats: vec![(fire_min, 100.0), (fire_max, 100.0)],
+                type_name: "Skill_AttackProjectile".to_string(),
+                has_damage: true,
+                level: 1,
+            },
+        );
+        let ev = test_evaluator(&vocab, vec![main], &procs);
+        let mut build = build_with(&["skills/main.dbr"]);
+        build.devotions.stars = vec!["devotion/whenhit_skill.dbr".to_string()];
+        build.main_skill = Some("skills/main.dbr".to_string());
+        let report = run_rotation(&ev, &build, "skills/main.dbr", &RotationConfig::default());
+        let b = &report.procs[0][0];
+        assert_eq!(b.trigger, ProcTrigger::HitTaken);
+        assert!(
+            b.bound_to.is_none(),
+            "a defensive stream binds to no rotation skill"
+        );
+        // Lambda = encounter landed hits/s against this sheet (no dodge on
+        // the default fixture): attack_rate x pth(attacker_oa, DA).
+        let result =
+            run_rotation_result(&ev, &build, "skills/main.dbr", &RotationConfig::default());
+        let e = gd_model::procs::EncounterAssumptions::default();
+        let hits = e.hits_taken_per_sec(result.sheet.da, result.sheet.dodge_pct);
+        assert!((b.lambda - hits).abs() < 1e-9, "{} vs {hits}", b.lambda);
+        // The internal cooldown caps the rate: p*l/(1+p*l*3) < p*l.
+        let pl = 0.2 * hits;
+        assert!((b.trigger_rate - pl / (1.0 + pl * 3.0)).abs() < 1e-9);
+        assert!(b.trigger_rate < pl);
+        assert!(b.damage_dps > 0.0, "the payload is evaluated");
+    }
+
+    /// Block and kill stars read their own event rates off the rate table:
+    /// recovery-limited blocks per second and the uniform-clear kill
+    /// cadence — distinct streams, each with its ledger row.
+    #[test]
+    fn block_and_kill_stars_read_their_own_event_rates() {
+        let vocab = test_vocab();
+        let main = dmg_skill(
+            "skills/main.dbr",
+            "Skill_AttackProjectile",
+            10.0,
+            1.0,
+            0.1,
+            0.0,
+            &vocab,
+        );
+        let mut procs = HashMap::new();
+        for (name, trigger) in [
+            ("block", ProcTrigger::OnBlock),
+            ("kill", ProcTrigger::OnKill),
+        ] {
+            procs.insert(
+                format!("devotion/{name}_skill.dbr"),
+                ProcSkill {
+                    skill: format!("devotion/{name}_skill.dbr"),
+                    trigger,
+                    chance: 100.0,
+                    icd: 0.0,
+                    duration: 0.0,
+                    buff_stats: Vec::new(),
+                    damage_stats: Vec::new(),
+                    type_name: "Skill_BuffSelfDuration".to_string(),
+                    has_damage: false,
+                    level: 1,
+                },
+            );
+        }
+        let ev = test_evaluator(&vocab, vec![main], &procs);
+        let mut build = build_with(&["skills/main.dbr"]);
+        build.devotions.stars = vec![
+            "devotion/block_skill.dbr".to_string(),
+            "devotion/kill_skill.dbr".to_string(),
+        ];
+        build.main_skill = Some("skills/main.dbr".to_string());
+        let report = run_rotation(&ev, &build, "skills/main.dbr", &RotationConfig::default());
+        let table = &report.procs[0];
+        let block = table
+            .iter()
+            .find(|b| b.trigger == ProcTrigger::OnBlock)
+            .unwrap();
+        let kill = table
+            .iter()
+            .find(|b| b.trigger == ProcTrigger::OnKill)
+            .unwrap();
+        let e = gd_model::procs::EncounterAssumptions::default();
+        // No shield on the fixture: zero block chance means zero block
+        // events, so the stream is not scheduled at all (lambda 0, no
+        // fabricated numbers).
+        assert!((block.lambda - 0.0).abs() < 1e-9);
+        assert_eq!(block.trigger_rate, 0.0);
+        assert!(block.damage_dps == 0.0);
+        // Kills use the uniform-clear cadence over the default window.
+        assert!(
+            (kill.lambda - e.kills_per_sec(1.0)).abs() < 1e-9,
+            "kill lambda {}",
+            kill.lambda
+        );
+        // The ledger attributes the side stream to its encounter source.
+        assert!(
+            kill.ledger
+                .iter()
+                .any(|(p, _)| p.contains("encounter stream"))
+        );
+    }
+
+    /// A CastBuff proc binds to the scheduled buff-casting skill like an
+    /// attack proc binds to its attacker.
+    #[test]
+    fn cast_buff_proc_binds_the_scheduled_buff_cast() {
+        let vocab = test_vocab();
+        let mut buff = dmg_skill(
+            "skills/buff.dbr",
+            "Skill_BuffSelfDuration",
+            10.0,
+            2.0,
+            0.1,
+            0.0,
+            &vocab,
+        );
+        let dur = vocab.get("skillActiveDuration").unwrap();
+        buff.level_stats[0].push((dur, 4.0));
+        let mut procs = HashMap::new();
+        procs.insert(
+            "devotion/castbuff_skill.dbr".to_string(),
+            ProcSkill {
+                skill: "devotion/castbuff_skill.dbr".to_string(),
+                trigger: ProcTrigger::OnCastBuff,
+                chance: 50.0,
+                icd: 0.0,
+                duration: 0.0,
+                buff_stats: Vec::new(),
+                damage_stats: Vec::new(),
+                type_name: "Skill_BuffSelfDuration".to_string(),
+                has_damage: false,
+                level: 1,
+            },
+        );
+        let ev = test_evaluator(&vocab, vec![buff], &procs);
+        let mut build = build_with(&["skills/buff.dbr"]);
+        build.devotions.stars = vec!["devotion/castbuff_skill.dbr".to_string()];
+        build.main_skill = Some("skills/buff.dbr".to_string());
+        let report = run_rotation(&ev, &build, "skills/buff.dbr", &RotationConfig::default());
+        let b = &report.procs[0][0];
+        assert_eq!(b.bound_to.as_deref(), Some("skills/buff.dbr"));
+        // The buff recasts every 4s over the 30s window -> 8 casts.
+        assert!((b.lambda - 8.0 / 30.0).abs() < 1e-9, "lambda {}", b.lambda);
+        assert!((b.trigger_rate - 0.5 * b.lambda).abs() < 1e-9);
     }
 
     /// Movement interruption: with 50% uptime loss (1s pauses every 2s) a
@@ -3974,7 +4019,11 @@ mod tests {
             .iter()
             .find(|g| g.record == proc_path)
             .expect("the grant report names the proc");
-        assert!(report.reason.is_none(), "bound procs are evaluated");
+        assert!(
+            matches!(report.status, gd_model::procs::GrantStatus::Evaluated),
+            "bound procs are evaluated: {:?}",
+            report.status
+        );
         assert!(report.proc_dps.is_some_and(|d| d > 0.0));
     }
 

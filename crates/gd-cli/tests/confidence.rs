@@ -25,6 +25,22 @@ fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_gd-cli")
 }
 
+/// Run `gdmm build` (the full report printer: granted-skills rows with
+/// their evaluated state) with or without --rotation.
+fn build(game_dir: &Path, spec: &Path, rotation: bool) -> (bool, String) {
+    let mut args = vec!["--game-dir", game_dir.to_str().unwrap(), "build"];
+    if rotation {
+        args.push("--rotation");
+    }
+    args.push(spec.to_str().unwrap());
+    let out = Command::new(bin())
+        .args(&args)
+        .output()
+        .expect("gdmm build runs");
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    (out.status.success(), stdout)
+}
+
 fn explain(game_dir: &Path, spec: &Path, rotation: bool) -> (bool, String) {
     let mut args = vec!["--game-dir", game_dir.to_str().unwrap(), "explain"];
     if rotation {
@@ -114,8 +130,11 @@ fn owner_build_flags_every_unsupported_grant_live_data() {
     }
 }
 
-/// Rotation mode binds the attack/crit auto-cast procs, so they leave the
-/// flagged list; the when-hit procs and the WPS grants stay unsupported.
+/// Rotation mode schedules the modeled trigger streams (attack/crit
+/// bound on the ledger; when-hit procs on the documented encounter
+/// assumptions as approximate components), so only the genuinely
+/// unmodelable grants (the WPS attacks under a non-WPS main) stay in the
+/// unsupported list.
 #[test]
 fn rotation_explain_keeps_evaluated_procs_out_of_the_flagged_list_live_data() {
     let Some(game_dir) = game_dir() else {
@@ -125,7 +144,12 @@ fn rotation_explain_keeps_evaluated_procs_out_of_the_flagged_list_live_data() {
     let (ok, stdout) = explain(&game_dir, &acceptance_spec(), true);
     assert!(ok, "explain --rotation failed:\n{stdout}");
     let confidence_section = &stdout[stdout.find("== confidence ==").unwrap()..];
-    for record in UNSUPPORTED_GRANTS {
+    // The three weapon-pool attacks have no modeled stream in any mode.
+    for record in [
+        "records/skills/itemskills/legendary/item_barrelsmithcrossfire.dbr",
+        "records/skills/itemskills/legendary/item_barrelsmithsalvo.dbr",
+        "records/skills/itemskills/legendary/item_duelist.dbr",
+    ] {
         assert!(
             confidence_section.contains(record),
             "unsupported grant {record} must surface in rotation mode:\n{confidence_section}"
@@ -137,9 +161,73 @@ fn rotation_explain_keeps_evaluated_procs_out_of_the_flagged_list_live_data() {
             "evaluated proc {record} must not be flagged in rotation mode:\n{confidence_section}"
         );
     }
-    assert!(
-        confidence_section.contains("when hit trigger: no modeled stream"),
-        "{confidence_section}"
-    );
+    // The when-hit procs are scheduled now: their numbers ride on the
+    // documented encounter assumption, so they surface as APPROXIMATE,
+    // never as silently validated nor as unsupported.
+    for record in [
+        "records/skills/itemskills/legendary/item_lightningchain_01.dbr",
+        "records/skills/itemskillsgdx1/legendary/stormfield.dbr",
+    ] {
+        let row = confidence_section
+            .lines()
+            .find(|l| l.contains(record))
+            .unwrap_or_else(|| {
+                panic!(
+                    "the when-hit proc {record} must carry its stream state:\n{confidence_section}"
+                )
+            });
+        assert!(
+            row.contains("rate assumption"),
+            "when-hit proc {record} rides on the documented encounter assumption: {row}"
+        );
+        assert!(!row.contains("no modeled stream"), "{row}");
+    }
     assert!(stdout.contains("all consistent"));
+}
+
+/// The owner-fixture acceptance gate (mechanics family #1): the stormfield
+/// and Stormcage Chain Lightning rows print modeled/approximate numbers
+/// instead of the old unsupported reasons, in both modes.
+#[test]
+fn owner_fixture_when_hit_procs_print_numbers_live_data() {
+    let Some(game_dir) = game_dir() else {
+        eprintln!("SKIP: Grim Dawn not found under CrossOver");
+        return;
+    };
+    for rotation in [false, true] {
+        let (ok, stdout) = build(&game_dir, &acceptance_spec(), rotation);
+        assert!(ok, "build failed:\n{stdout}");
+        let granted = &stdout[stdout.find("== granted skills ==").unwrap()..];
+        assert!(
+            !granted.contains("static evaluation does not schedule proc triggers"),
+            "the blanket unsupported reason is gone:\n{granted}"
+        );
+        for record in [
+            "records/skills/itemskillsgdx1/legendary/stormfield.dbr",
+            "records/skills/itemskills/legendary/item_lightningchain_01.dbr",
+        ] {
+            assert!(
+                granted.contains(record),
+                "{record} must be reported (rotation={rotation}):\n{granted}"
+            );
+            // The row's own state line: approximate with a DPS number and
+            // the encounter-assumption note.
+            let state = granted
+                .lines()
+                .skip_while(|l| !l.contains(record))
+                .take(4)
+                .find(|l| l.contains("state:"))
+                .unwrap_or_else(|| {
+                    panic!("{record} has no state line (rotation={rotation}):\n{granted}")
+                });
+            assert!(
+                state.contains("approximate") && state.contains("DPS"),
+                "when-hit proc prints approximate DPS numbers (rotation={rotation}): {state}"
+            );
+            assert!(
+                !state.contains("unsupported"),
+                "no unsupported label may remain (rotation={rotation}): {state}"
+            );
+        }
+    }
 }

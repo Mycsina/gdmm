@@ -13409,22 +13409,24 @@ mod tests {
                 "headline grant {h} resolved from the owner's gear"
             );
         }
-        let static_reports = ev.grant_reports(&build, false, &std::collections::HashMap::new());
+        let static_reports = ev.grant_reports(
+            &build,
+            false,
+            &gd_evaluator::procstream::ProcStreamOutcomes::none(),
+        );
         assert_eq!(static_reports.len(), grants.len());
         // Acceptance: every report names record, mechanic, and expected
-        // relevance, and is either evaluated or explicitly unsupported.
+        // relevance, and carries an explicit state (evaluated / approximate
+        // / unsupported).
         for report in &static_reports {
             assert!(!report.record.is_empty());
             assert!(!report.mechanic.is_empty());
             assert!(!report.relevance.is_empty());
-            match report.reason.as_deref() {
-                Some(reason) => {
-                    assert!(!reason.is_empty(), "{}: reason text present", report.record);
-                }
-                None => {
+            match &report.status {
+                gd_model::procs::GrantStatus::Evaluated => {
                     // Evaluated classes: toggles, passives, pressables,
-                    // duration buffs, and low-health buffs (inactive at full
-                    // health — native-equivalent).
+                    // duration buffs, low-health buffs (native-equivalent),
+                    // and modeled trigger streams.
                     assert!(
                         report.proc_dps.is_some()
                             || report.mechanic.contains("toggled buff")
@@ -13436,34 +13438,37 @@ mod tests {
                         report.record
                     );
                 }
+                gd_model::procs::GrantStatus::Approximate(note)
+                | gd_model::procs::GrantStatus::Unsupported(note) => {
+                    assert!(!note.is_empty(), "{}: note text present", report.record);
+                }
             }
         }
-        // Rotation-mode acceptance: every attack/crit-triggered proc is
-        // evaluated (the rotation binds them); every remaining unsupported
-        // grant keeps an explicit reason.
-        let reports = ev.grant_reports(
-            &build,
-            true,
-            &std::collections::HashMap::from([
-                (
-                    "records/skills/itemskills/relics/relic_pyroclasm.dbr".to_string(),
-                    1234.5,
-                ),
-                (
-                    "records/skills/itemskills/item_lightningsphere.dbr".to_string(),
-                    6143.1,
-                ),
-            ]),
+        // Rotation-mode acceptance: the modeled auto-cast procs are
+        // evaluated (the binder schedules them); every remaining
+        // unsupported grant keeps an explicit reason.
+        let mut outcomes = gd_evaluator::procstream::ProcStreamOutcomes::none();
+        outcomes.insert(
+            "records/skills/itemskills/relics/relic_pyroclasm.dbr",
+            1234.5,
+            None,
         );
+        outcomes.insert(
+            "records/skills/itemskills/item_lightningsphere.dbr",
+            6143.1,
+            None,
+        );
+        let reports = ev.grant_reports(&build, true, &outcomes);
         let crossfire = reports
             .iter()
             .find(|g| g.record.contains("item_barrelsmithcrossfire"))
             .expect("crossfire is reported");
         assert!(
-            crossfire
-                .reason
-                .as_deref()
-                .is_some_and(|r| r.contains("default weapon attacks")),
+            matches!(
+                &crossfire.status,
+                gd_model::procs::GrantStatus::Unsupported(reason)
+                    if reason.contains("default weapon attacks")
+            ),
             "a WPS under a non-WPS main is explicitly unsupported"
         );
         let chain = reports
@@ -13471,18 +13476,16 @@ mod tests {
             .find(|g| g.record.contains("item_lightningchain_01"))
             .expect("stormcage chain lightning is reported");
         assert!(
-            chain
-                .reason
-                .as_deref()
-                .is_some_and(|r| r.contains("when hit trigger")),
-            "the when-hit proc is explicitly unsupported in rotation mode"
+            !matches!(&chain.status, gd_model::procs::GrantStatus::Unsupported(_)),
+            "the when-hit proc is scheduled by the binder now: {:?}",
+            chain.status
         );
         let sphere = reports
             .iter()
             .find(|g| g.record.contains("item_lightningsphere"))
             .expect("the lightning sphere proc is reported");
         assert!(
-            sphere.reason.is_none() && sphere.proc_dps.is_some(),
+            sphere.status == gd_model::procs::GrantStatus::Evaluated && sphere.proc_dps.is_some(),
             "an on-attack proc bound by the rotation reports its DPS"
         );
         eprintln!(
