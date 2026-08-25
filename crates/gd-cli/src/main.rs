@@ -13,6 +13,7 @@ mod archetypes;
 pub(crate) mod campaign;
 pub(crate) mod discover;
 pub(crate) mod funnel;
+mod gearswap;
 
 /// Evaluator over an already-loaded model, for harnesses that drive the
 /// search engine directly.
@@ -181,6 +182,37 @@ enum Command {
         /// Baseline change-cost weights as name=value (repeatable).
         #[arg(long = "change-cost")]
         change_cost: Vec<String>,
+    },
+    /// Deterministic per-slot gear-swap advice: for every equipped slot,
+    /// every legal base record from an owned-item pool (the GDIA export
+    /// written by scripts/gdia-export.py) is swapped into the build,
+    /// evaluated once with the practical execution profile, and restored.
+    /// No RNG, no time budget; the pairs pass sweeps top alternatives of
+    /// two slots at a time under an evaluation cap.
+    Swap {
+        /// Path to a JSON build spec.
+        spec: PathBuf,
+        /// Path to the owned-items pool JSON (gdia-export.py format).
+        #[arg(long)]
+        stash: PathBuf,
+        /// Also sweep the top-K × top-K grid across improving slot pairs.
+        #[arg(long)]
+        pairs: bool,
+        /// Alternatives per slot feeding --pairs (default 6).
+        #[arg(long, default_value_t = 6)]
+        pair_top: usize,
+        /// Evaluation cap for the --pairs pass (default 20000).
+        #[arg(long, default_value_t = 20000)]
+        max_evals: u64,
+        /// Alternatives listed per slot (default 3).
+        #[arg(long, default_value_t = 3)]
+        top: usize,
+        /// Named execution profile for scoring (default practical).
+        #[arg(long)]
+        execution_profile: Option<String>,
+        /// Write the JSON report to this path.
+        #[arg(long)]
+        save: Option<PathBuf>,
     },
     /// Re-score an existing build result (spec or search output) under
     /// another stat roll mode without re-running the search.
@@ -2360,6 +2392,33 @@ fn main() -> Result<()> {
             &split_axes(axes.as_deref()),
             &change_cost,
         )?,
+        Command::Swap {
+            spec,
+            stash,
+            pairs,
+            pair_top,
+            max_evals,
+            top,
+            execution_profile,
+            save,
+        } => {
+            let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&spec)?)
+                .with_context(|| format!("bad build spec {}", spec.display()))?;
+            let model = load_model(&game_dir)?;
+            let options = gearswap::SwapOptions {
+                stash_path: &stash,
+                execution_profile: execution_profile.as_deref(),
+                pairs,
+                pair_top,
+                max_evals,
+                top,
+            };
+            let report = gearswap::run_swap(&raw, model, &options)?;
+            print!("{}", gearswap::render_markdown(&report));
+            if let Some(path) = save {
+                gearswap::save_report(&report, &path)?;
+            }
+        }
         Command::Why { spec, stat } => why_stat(&game_dir, &spec, &stat)?,
         Command::Explain {
             spec,

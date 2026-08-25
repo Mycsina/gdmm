@@ -7307,8 +7307,9 @@ pub(crate) fn loadout_legal(items: &ItemDb, gear: &HashMap<Slot, String>) -> boo
 }
 
 /// Requirements are checked against the character and already-equipped
-/// prefix, before applying the candidate item's own stats.
-pub(crate) fn item_requirements_met(
+/// prefix, before applying the candidate item's own stats. Public so the
+/// M23 gear-swap advisor shares the beam's exact eligibility semantics.
+pub fn item_requirements_met(
     item: &gd_model::items::Item,
     base: &[f32],
     vocab: &gd_model::vocab::StatVocab,
