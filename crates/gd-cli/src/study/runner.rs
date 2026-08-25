@@ -539,6 +539,7 @@ fn rotation_config(declared: &RotationDefinition) -> RotationConfig {
         execution_profile: None,
         energy_model: EnergyModel::default(),
         rng_seed: 0x9E37_79B9_7F4A_7C15,
+        use_filler: true,
     }
 }
 

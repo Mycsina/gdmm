@@ -145,6 +145,11 @@ enum Command {
         /// Named execution profile for the rotation scheduler.
         #[arg(long)]
         execution_profile: Option<String>,
+        /// Disable the default-attack filler stream (family #4): idle
+        /// windows stay empty and granted weapon-pool attacks report
+        /// unsupported, reproducing pre-filler evaluations byte-for-byte.
+        #[arg(long)]
+        no_filler: bool,
         /// Evaluate the scenario survival model and print the
         /// per-scenario outcome table. A comma-separated scenario list (one
         /// of trash-aoe, fast-small-hits, large-burst, spell-burst,
@@ -291,6 +296,11 @@ enum Command {
         /// Named execution profile for the rotation scheduler.
         #[arg(long)]
         execution_profile: Option<String>,
+        /// Disable the default-attack filler stream (family #4): idle
+        /// windows stay empty and granted weapon-pool attacks report
+        /// unsupported, reproducing pre-filler evaluations byte-for-byte.
+        #[arg(long)]
+        no_filler: bool,
     },
     /// Predict per-hit damage and DPS for a skill at each level (no gear).
     Tooltip {
@@ -534,6 +544,11 @@ enum Command {
         /// Named execution profile for search evaluation.
         #[arg(long)]
         execution_profile: Option<String>,
+        /// Disable the default-attack filler stream (family #4): idle
+        /// windows stay empty and granted weapon-pool attacks report
+        /// unsupported, reproducing pre-filler evaluations byte-for-byte.
+        #[arg(long)]
+        no_filler: bool,
         /// Execution profiles to aggregate, comma-separated.
         #[arg(long)]
         execution_profiles: Option<String>,
@@ -1163,11 +1178,18 @@ fn rotation_config(
     mapm: Option<f32>,
     movement: Option<f32>,
     execution_profile: Option<&str>,
+    no_filler: bool,
 ) -> Result<Option<gd_rotation::RotationConfig>> {
     if !enabled {
         return Ok(None);
     }
     let mut cfg = gd_rotation::RotationConfig::default();
+    let spec_no_filler = spec
+        .and_then(|value| value.get("rotation"))
+        .and_then(|value| value.get("no_filler"))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    cfg.use_filler = !(spec_no_filler || no_filler);
     let spec_profile = spec
         .and_then(|value| value.get("improve"))
         .and_then(|value| value.get("execution_profile"))
@@ -2369,6 +2391,7 @@ fn main() -> Result<()> {
             max_actions_per_minute,
             movement_uptime_loss,
             execution_profile,
+            no_filler,
             scenarios,
         } => {
             let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&spec)?)
@@ -2380,6 +2403,7 @@ fn main() -> Result<()> {
                 max_actions_per_minute,
                 movement_uptime_loss,
                 execution_profile.as_deref(),
+                no_filler,
             )?;
             evaluate_spec_file(
                 &game_dir,
@@ -2446,6 +2470,7 @@ fn main() -> Result<()> {
             max_actions_per_minute,
             movement_uptime_loss,
             execution_profile,
+            no_filler,
         } => {
             let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&spec)?)
                 .with_context(|| format!("bad build spec {}", spec.display()))?;
@@ -2456,6 +2481,7 @@ fn main() -> Result<()> {
                 max_actions_per_minute,
                 movement_uptime_loss,
                 execution_profile.as_deref(),
+                no_filler,
             )?;
             explain(&game_dir, &spec, rot.as_ref())?;
         }
@@ -2553,6 +2579,7 @@ fn main() -> Result<()> {
             max_actions_per_minute,
             movement_uptime_loss,
             execution_profile,
+            no_filler,
             execution_profiles,
             execution_aggregation,
             execution_primary_target,
@@ -2670,6 +2697,7 @@ fn main() -> Result<()> {
                     max_actions_per_minute,
                     movement_uptime_loss,
                     execution_profile.as_deref(),
+                    no_filler,
                 )?,
                 execution_profiles,
                 execution_aggregation,
@@ -12089,6 +12117,7 @@ mod tests {
             None,
             None,
             None,
+            false,
         )
         .unwrap()
         .unwrap();
@@ -12096,6 +12125,25 @@ mod tests {
             from_spec.effective_execution_profile().preset_name(),
             Some("relaxed")
         );
+        assert!(from_spec.use_filler, "filler defaults on");
+        // The spec block and the CLI flag both disable the filler stream.
+        let no_filler_spec = rotation_config(
+            true,
+            Some(&serde_json::json!({"rotation": {"no_filler": true}})),
+            None,
+            None,
+            None,
+            None,
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(!no_filler_spec.use_filler);
+        let no_filler_flag =
+            rotation_config(true, None, None, None, None, None, true)
+                .unwrap()
+                .unwrap();
+        assert!(!no_filler_flag.use_filler);
 
         let (profiles, aggregation) =
             parse_execution_options(Some("practical,relaxed"), None, Some("weighted")).unwrap();
@@ -12121,9 +12169,15 @@ mod tests {
         );
         assert!(parse_execution_options(Some("unknown"), None, Some("weighted")).is_err());
 
-        assert!(rotation_config(true, None, Some(-1.0), None, None, Some("practical")).is_err());
-        assert!(rotation_config(true, None, None, Some(0.0), None, Some("practical")).is_err());
-        assert!(rotation_config(true, None, None, None, Some(1.0), Some("practical")).is_err());
+        assert!(
+            rotation_config(true, None, Some(-1.0), None, None, Some("practical"), false).is_err()
+        );
+        assert!(
+            rotation_config(true, None, None, Some(0.0), None, Some("practical"), false).is_err()
+        );
+        assert!(
+            rotation_config(true, None, None, None, Some(1.0), Some("practical"), false).is_err()
+        );
     }
 
     #[test]
@@ -13260,7 +13314,7 @@ mod tests {
             saved.get("execution_profile").is_none(),
             "the profile lives only in the improve metadata block"
         );
-        let rotation = rotation_config(true, Some(&saved), None, None, None, None)
+        let rotation = rotation_config(true, Some(&saved), None, None, None, None, false)
             .unwrap()
             .unwrap();
         assert_eq!(
