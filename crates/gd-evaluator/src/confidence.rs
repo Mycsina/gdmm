@@ -912,16 +912,15 @@ pub fn build_confidence_components(
         "Evaluator-only magnitudes; never validated by an in-game capture.",
     ));
 
-    // Crowd-control resist join (mechanics backlog family 9). TENTATIVE:
-    // within one CC type the sources stack additively (GetTotalDefenseType
-    // 0x180107440, RE 2026-08-25), but HOW the generic defensiveCrowdControl
-    // bucket joins a per-type resist in the caller of Player/Monster::
-    // CalculateStun is UNVERIFIED — open question OQ-CC-1 (candidates: sum,
-    // max-of, product; discriminating experiment documented there). The
-    // survival model assumes sum-under-the-shared-cap until that capture.
-    if let Some(component) = cc_resist_join_component(&result.sheet) {
-        components.push(component);
-    }
+    // KB note (2026-08-25 owner ruling): the "crowd-control resist join"
+    // confidence component was REMOVED. The join it flagged is no longer
+    // computed — crowd control left the survival model entirely
+    // (opponent-dependent, not worth modeling), and with it the per-type
+    // CC-resist consumption, the OQ-CC-1 cross-bucket assumption, and this
+    // flag. Within-bucket additive stacking (GetTotalDefenseType
+    // 0x180107440, RE 2026-08-25) remains RE-confirmed for the sheet fold;
+    // the six defensive*Type fields stay parsed and classified Supported,
+    // deliberately unused by survival math.
 
     // Conversion: verified on the owner's build.
     let has_conversion = !ev.gear_conversions(build, true).is_empty()
@@ -993,34 +992,6 @@ pub fn build_confidence_components(
 /// sheet-validated at 1.00; the two extremes are not.
 fn is_provisional_speed_tag(tag: &str) -> bool {
     tag.ends_with("VeryFast") || tag.ends_with("VerySlow")
-}
-
-/// The tentative crowd-control join component for one sheet (mechanics
-/// backlog family 9): present only when the build carries any CC resist,
-/// because only then does the unverified generic-vs-per-type join matter.
-/// Within-bucket additive stacking is RE-confirmed; the cross-bucket join
-/// is an assumption pending the OQ-CC-1 discriminating experiment.
-fn cc_resist_join_component(sheet: &gd_model::charsheet::Sheet) -> Option<ComponentConfidence> {
-    let carries = sheet.cc_resist > 0.0
-        || sheet.cc_resist_stun > 0.0
-        || sheet.cc_resist_freeze > 0.0
-        || sheet.cc_resist_knockdown > 0.0
-        || sheet.cc_resist_trap > 0.0
-        || sheet.cc_resist_petrify > 0.0
-        || sheet.cc_resist_sleep > 0.0;
-    if !carries {
-        return None;
-    }
-    Some(ComponentConfidence::new(
-        "survival model",
-        "crowd-control resist join",
-        Relevance::Supporting,
-        Confidence::Approximate,
-        "Tentative: same-type sources sum additively (RE 2026-08-25), but \
-         the generic-vs-per-type cross-bucket join is an ASSUMPTION \
-         (modeled as sum under the shared cap) — unverified, open question \
-         OQ-CC-1 documents the discriminating experiment.",
-    ))
 }
 
 /// The baseline-relative confidence of one candidate delta: pair the
@@ -1415,55 +1386,8 @@ mod tests {
         }
     }
 
-    /// Family 9 (M23 mech-fix): a build carrying any CC resist must carry
-    /// the explicit TENTATIVE join component (generic-vs-per-type join
-    /// unverified, OQ-CC-1); builds without one must not.
-    #[test]
-    fn cc_resist_join_is_flagged_tentative_only_when_carried() {
-        let bare = gd_model::charsheet::Sheet::default();
-        assert!(cc_resist_join_component(&bare).is_none());
-
-        let generic = gd_model::charsheet::Sheet {
-            cc_resist: 25.0,
-            ..Default::default()
-        };
-        let component = cc_resist_join_component(&generic).expect("generic carrier");
-        assert_eq!(component.mechanic, "crowd-control resist join");
-        assert_eq!(component.relevance, Relevance::Supporting);
-        assert_eq!(component.confidence, Confidence::Approximate);
-        assert!(component.reason.contains("OQ-CC-1"), "{}", component.reason);
-
-        // Every per-type bucket triggers the flag too.
-        for sheet in [
-            gd_model::charsheet::Sheet {
-                cc_resist_stun: 30.0,
-                ..Default::default()
-            },
-            gd_model::charsheet::Sheet {
-                cc_resist_freeze: 30.0,
-                ..Default::default()
-            },
-            gd_model::charsheet::Sheet {
-                cc_resist_knockdown: 30.0,
-                ..Default::default()
-            },
-            gd_model::charsheet::Sheet {
-                cc_resist_trap: 30.0,
-                ..Default::default()
-            },
-            gd_model::charsheet::Sheet {
-                cc_resist_petrify: 30.0,
-                ..Default::default()
-            },
-            gd_model::charsheet::Sheet {
-                cc_resist_sleep: 30.0,
-                ..Default::default()
-            },
-        ] {
-            assert!(
-                cc_resist_join_component(&sheet).is_some(),
-                "per-type carrier must be flagged"
-            );
-        }
-    }
+    // Note: the former `cc_resist_join_is_flagged_tentative_only_when_carried`
+    // test died with its subject. The component's only producer
+    // (`cc_resist_join_component`) is deleted, so its absence is enforced
+    // at compile time — see the KB note at the former call site.
 }

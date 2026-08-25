@@ -152,15 +152,19 @@ pub struct Sheet {
     /// (`characterDodgePercent`).
     pub dodge_pct: f32,
     /// Crowd-control duration reduction percent (`defensiveCrowdControl`).
+    /// PARSED AND CLASSIFIED SUPPORTED but deliberately UNUSED by the
+    /// survival math (owner ruling 2026-08-25: crowd control is
+    /// opponent-dependent and not worth modeling; the survival defense
+    /// state carries no CC fields).
     pub cc_resist: f32,
     /// Per-type crowd-control duration reduction percent (`defensiveStun`,
     /// `defensiveFreeze`, `defensiveKnockdown`, `defensiveTrap`,
     /// `defensivePetrify`, `defensiveSleep`). Folded additively like the
-    /// generic value; the survival model adds generic + the scenario CC
-    /// kind's per-type value. TENTATIVE (open question OQ-CC-1): within
-    /// one type sources sum additively (RE 2026-08-25), but the
-    /// cross-bucket join of generic vs per-type is an assumption —
-    /// candidates sum, max-of, product; the confidence pipeline flags it.
+    /// generic value. Within one type sources sum additively
+    /// (GetTotalDefenseType 0x180107440, RE 2026-08-25); the old
+    /// generic-vs-per-type join question (OQ-CC-1) is MOOT since the
+    /// 2026-08-25 owner ruling removed CC from the survival calculations —
+    /// these fields are parsed/classified Supported only.
     pub cc_resist_stun: f32,
     pub cc_resist_freeze: f32,
     pub cc_resist_knockdown: f32,
@@ -168,9 +172,8 @@ pub struct Sheet {
     pub cc_resist_petrify: f32,
     pub cc_resist_sleep: f32,
     /// Authored cap (`defensiveCrowdControlMaxResist`) of the
-    /// crowd-control duration reduction percent. Zero means NO authored
-    /// cap: the survival model leaves the pool uncapped rather than
-    /// inventing a default (OQ-CC-2/OQ-CC-3).
+    /// crowd-control duration reduction percent. Parsed for the sheet;
+    /// unused by the survival model (owner ruling 2026-08-25).
     pub cc_resist_max: f32,
     /// Shield block amount (`defensiveBlock` on the equipped shield).
     pub block: f32,

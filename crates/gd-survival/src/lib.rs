@@ -5,18 +5,24 @@
 //! models an endgame encounter archetype: the attacker's OA/crit against the
 //! player's DA (hit chance), the attacker's attack rate, the expected
 //! incoming damage per second by type, the hit-size distribution (a
-//! normalized mixture), the burst window percentile, and the CC the attacker
-//! applies.
+//! normalized mixture), and the burst window percentile.
+//!
+//! Incoming crowd control left the model entirely (owner ruling
+//! 2026-08-25): whether an enemy lands its stun is opponent-dependent and
+//! not worth modeling, so the scenario presets carry their CC streams
+//! (`cc_chance`/`cc_duration`/`cc_kind`) as DESCRIPTIVE documentation only
+//! and nothing consumes them. The six per-type CC-resist fields stay parsed
+//! and classified Supported in gd-model/charsheet, but they are unused by
+//! the survival math by design.
 //!
 //! # Outcome metrics
 //!
 //! Per scenario the model produces: time to death without healing, time to
 //! death with sustain (life regen + the evaluator's target-specific,
 //! source-aware ADCTH result at rotation-derived rates), the mitigated
-//! burst-window percentile
-//! damage, burst survival with and without circuit-breaker coverage, and CC
-//! exposure (seconds CC-vulnerable per second after the player's CC
-//! resistance).
+//! burst-window percentile damage, burst survival with and without
+//! circuit-breaker coverage, and the authored DoT pressure the scenario
+//! carries (see `DotProfile`).
 //!
 //! # Determinism
 //!
@@ -72,10 +78,12 @@ pub const HORIZON_SECONDS: f32 = 300.0;
 pub const SCORE_CAP_SECONDS: f32 = HORIZON_SECONDS;
 
 /// The crowd-control kind of a scenario's incoming CC stream (M23
-/// mech-defense family 9): per-type CC resists reduce only their own kind,
-/// so the scenario must name which kind its `cc_chance`/`cc_duration`
-/// stream carries. `Generic` means an untyped stream that only the generic
-/// `defensiveCrowdControl` resist mitigates.
+/// mech-defense family 9). DESCRIPTIVE ONLY since the 2026-08-25 owner
+/// ruling: crowd control is opponent-dependent and not worth modeling, so
+/// the kind documents what each encounter's CC stream would carry (per the
+/// data census: bosses stun via named skills; the mixed celestial stream is
+/// untyped) but no calculation reads it — per-type CC resists left the
+/// survival math with the same ruling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CcKind {
     #[default]
@@ -96,6 +104,9 @@ impl CcKind {
     /// Stun — themed as Freeze/Petrify where the art demands — via NAMED
     /// skills with 0.3-2.5 s durations. Presets therefore model stun
     /// except the mixed celestial stream (Generic).
+    ///
+    /// Descriptive metadata only (owner ruling 2026-08-25): no survival
+    /// calculation consumes the kind.
     fn preset_kind(name: &str) -> CcKind {
         match name {
             // Boss smashes are named-skill stuns in the data; the one
@@ -131,12 +142,16 @@ pub struct Scenario {
     /// Burst percentile (e.g. 0.99 = the 99th-percentile window).
     pub burst_percentile: f32,
     /// Chance per landed hit that the attacker applies crowd control.
+    /// DESCRIPTIVE ONLY (owner ruling 2026-08-25: opponent-dependent, not
+    /// worth modeling) — documented calibration for the encounter's CC
+    /// stream; no survival calculation consumes it.
     pub cc_chance: f32,
-    /// Crowd-control duration in seconds (reduced by the player's CC
-    /// resistance).
+    /// Crowd-control duration in seconds. DESCRIPTIVE ONLY (owner ruling
+    /// 2026-08-25); no survival calculation consumes it.
     pub cc_duration: f32,
-    /// Which crowd-control kind the scenario's CC stream carries: selects
-    /// the per-type resist that joins the generic value (family 9).
+    /// Which crowd-control kind the scenario's CC stream would carry.
+    /// DESCRIPTIVE ONLY (owner ruling 2026-08-25); no survival calculation
+    /// consumes it.
     pub cc_kind: CcKind,
     /// Share of the attacker's attacks that are projectiles (0..1): the
     /// player's projectile deflect counts against this share.
@@ -449,6 +464,12 @@ impl Scenario {
 /// coverage: `offensiveFumble*` are attacker stats), so attacker fumble is a
 /// documented approximation of the M1 coverage reference. Dodge is modeled
 /// as a percent chance to avoid an attack entirely.
+///
+/// CC resists are deliberately ABSENT (owner ruling 2026-08-25): the sheet
+/// still folds `defensiveCrowdControl`, the six per-type values, and the cap
+/// (all classified Supported in gd-model), but crowd control is
+/// opponent-dependent and not worth modeling, so no survival defense state
+/// carries or consumes them.
 #[derive(Debug, Clone, Default)]
 pub struct PlayerDefense {
     pub life: f32,
@@ -482,22 +503,6 @@ pub struct PlayerDefense {
     pub dodge_pct: f32,
     /// Percent of incoming projectiles deflected (breaker payloads).
     pub deflect_pct: f32,
-    /// Crowd-control duration reduction percent.
-    pub cc_resist: f32,
-    /// Per-type crowd-control duration reduction percent, applied only
-    /// when the scenario's CC stream carries the matching kind (added to
-    /// `cc_resist` before the shared cap; see `effective_cc_resist`).
-    pub cc_resist_stun: f32,
-    pub cc_resist_freeze: f32,
-    pub cc_resist_knockdown: f32,
-    pub cc_resist_trap: f32,
-    pub cc_resist_petrify: f32,
-    pub cc_resist_sleep: f32,
-    /// Authored cap (`defensiveCrowdControlMaxResist`) of the crowd-control
-    /// duration reduction percent. Zero means NO authored cap — the resist
-    /// pool then runs uncapped; the model never invents a default cap
-    /// (OQ-CC-2/OQ-CC-3).
-    pub cc_resist_max: f32,
     /// Shield block amount.
     pub block: f32,
     /// Shield block chance percent.
@@ -524,14 +529,6 @@ impl PlayerDefense {
             energy_absorption_pct: sheet.energy_absorption_pct,
             dodge_pct: sheet.dodge_pct,
             deflect_pct: 0.0,
-            cc_resist: sheet.cc_resist,
-            cc_resist_stun: sheet.cc_resist_stun,
-            cc_resist_freeze: sheet.cc_resist_freeze,
-            cc_resist_knockdown: sheet.cc_resist_knockdown,
-            cc_resist_trap: sheet.cc_resist_trap,
-            cc_resist_petrify: sheet.cc_resist_petrify,
-            cc_resist_sleep: sheet.cc_resist_sleep,
-            cc_resist_max: sheet.cc_resist_max,
             block: sheet.block,
             block_chance: sheet.block_chance,
             block_recovery_seconds: sheet.block_recovery_seconds,
@@ -563,42 +560,6 @@ impl PlayerDefense {
         let resist = self.resists[t].min(self.max_resists[t]).max(0.0);
         (1.0 - resist / 100.0).clamp(0.0, 1.0)
     }
-
-    /// The effective CC duration reduction for one scenario CC stream:
-    /// generic + the matching per-type resist.
-    ///
-    /// TENTATIVE join (open question OQ-CC-1): same-type sources sum
-    /// additively (GetTotalDefenseType 0x180107440, RE 2026-08-25), but how
-    /// the generic bucket joins a per-type resist inside the CalculateStun
-    /// caller is unverified; the model assumes sum, flagged by the
-    /// confidence component "crowd-control resist join".
-    ///
-    /// TENTATIVE cap (open questions OQ-CC-2/OQ-CC-3): cap classes exist
-    /// per family + generic CC + All (NO Knockdown cap), but the binding
-    /// site was never located and no default cap value is verified — all
-    /// 242 `defensiveStunMaxResist` data carriers are zero placeholders,
-    /// and the only real authored raises (Eye of Reckoning,
-    /// hungeringreach) are generic `defensiveCrowdControlMaxResist`. The
-    /// model therefore applies min(pool, cap) ONLY where the build carries
-    /// an authored cap value; with none, the pool is uncapped (a default
-    /// cap would be invented, and a zero cap silently zeroes resists).
-    pub fn effective_cc_resist(&self, kind: CcKind) -> f32 {
-        let per_type = match kind {
-            CcKind::Generic => 0.0,
-            CcKind::Stun => self.cc_resist_stun,
-            CcKind::Freeze => self.cc_resist_freeze,
-            CcKind::Knockdown => self.cc_resist_knockdown,
-            CcKind::Trap => self.cc_resist_trap,
-            CcKind::Petrify => self.cc_resist_petrify,
-            CcKind::Sleep => self.cc_resist_sleep,
-        };
-        let joined = self.cc_resist + per_type;
-        if self.cc_resist_max > 0.0 {
-            joined.min(self.cc_resist_max).max(0.0)
-        } else {
-            joined.max(0.0)
-        }
-    }
 }
 
 /// The defensive payload of one circuit-breaker window.
@@ -623,15 +584,6 @@ pub struct CbPayload {
     pub resists: [f32; N_TYPES],
     /// Max-resist deltas.
     pub max_resists: [f32; N_TYPES],
-    /// CC resistance while active (generic plus per-type).
-    pub cc_resist: f32,
-    pub cc_resist_stun: f32,
-    pub cc_resist_freeze: f32,
-    pub cc_resist_knockdown: f32,
-    pub cc_resist_trap: f32,
-    pub cc_resist_petrify: f32,
-    pub cc_resist_sleep: f32,
-    pub cc_resist_max: f32,
     /// Shield recovery reduction percent while active.
     pub block_recovery_reduction_pct: f32,
 }
@@ -730,8 +682,9 @@ pub struct ScenarioOutcome {
     /// Average incoming DPS over the simulated engagement with breaker
     /// coverage.
     pub incoming_dps_coverage: f32,
-    /// Effective sustain per second at the base state: regen + leech ×
-    /// (1 − CC fraction).
+    /// Effective sustain per second at the base state: regen + leech (the
+    /// CC-fraction reduction left the model with the CC resists, owner
+    /// ruling 2026-08-25).
     pub sustain_per_sec: f32,
     /// Source-aware leech healing per second against this scenario target.
     pub leech_per_sec: f32,
@@ -741,8 +694,6 @@ pub struct ScenarioOutcome {
     /// parameter is unlocated and the regen-derived pool cap is unmodeled.
     /// Never consumed by the simulation or any score.
     pub energy_absorbed_per_sec: f32,
-    /// Fraction of time the player is CC-vulnerable (0..1).
-    pub cc_fraction: f32,
     /// Time to death with no healing (capped at the horizon).
     pub time_to_death_seconds: f32,
     /// Time to death with sustain (capped at the horizon; builds that
@@ -957,8 +908,6 @@ fn inv_normal(p: f64) -> f64 {
 }
 
 /// The expected incoming process of one scenario against one defense state.
-/// Returns `(landed hits/s, per-hit mean, per-hit second moment, incoming
-/// DPS, CC fraction)`.
 ///
 /// Deterministic expectations: the OA/DA roll enters as the expected hit
 /// chance and the expected crit multiplier per landed hit (`crit_mult /
@@ -967,12 +916,21 @@ fn inv_normal(p: f64) -> f64 {
 /// the physical portion (nonlinear in hit size, so evaluated per mixture
 /// bin). The burst second moment remains approximate: it squares the
 /// expected post-block damage rather than modeling the Bernoulli block event.
-#[allow(clippy::too_many_arguments)]
-fn incoming_process(
-    scenario: &Scenario,
-    d: &PlayerDefense,
-    attacker_cc: f32,
-) -> (f32, f32, f32, f32, f32) {
+///
+/// Crowd control is absent by ruling (2026-08-25): no CC-resist term exists,
+/// and the scenario's descriptive CC stream never alters these rates.
+struct Incoming {
+    /// Landed hits per second (after the DA roll and dodge).
+    landed: f32,
+    /// Expected mitigated damage per landed hit (mixture-weighted).
+    mean: f32,
+    /// Mixture-weighted second moment of the per-hit damage (burst input).
+    second: f32,
+    /// Expected incoming DPS (`landed × mean`).
+    incoming: f32,
+}
+
+fn incoming_process(scenario: &Scenario, d: &PlayerDefense, attacker_cc: f32) -> Incoming {
     let p = damage::pth(scenario.attacker_oa, d.da);
     let hit_chance = (p / 100.0).clamp(0.0, 1.0);
     // The expected per-attack multiplier (includes the miss band); the
@@ -1021,17 +979,13 @@ fn incoming_process(
         mean += frac as f64 * after;
         second += frac as f64 * after * after;
     }
-    let incoming = landed * mean as f32;
-    // Family 9: the scenario's CC stream carries one kind; generic and the
-    // matching per-type resist join per `effective_cc_resist` (tentative
-    // sum, cap bound only when authored — OQ-CC-1/2/3).
-    let cc_resist_eff = d.effective_cc_resist(scenario.cc_kind);
-    let cc_duration_eff = scenario
-        .cc_duration
-        .mul_add(1.0 - cc_resist_eff / 100.0, 0.0)
-        .max(0.0);
-    let cc_fraction = (landed * scenario.cc_chance * cc_duration_eff).clamp(0.0, 1.0);
-    (landed, mean as f32, second as f32, incoming, cc_fraction)
+    let mean = mean as f32;
+    Incoming {
+        landed,
+        mean,
+        second: second as f32,
+        incoming: landed * mean,
+    }
 }
 
 /// The percentile burst-window damage of a compound-Poisson process: the
@@ -1154,14 +1108,17 @@ impl<'a> HealthSim<'a> {
         None
     }
 
-    /// The expected incoming DPS and CC fraction of the current state, with
-    /// the on-hit breakers' attacker CC folded in.
-    fn rates(&self, d: &PlayerDefense) -> (f32, f32) {
-        let (landed, _, _, incoming, cc) = incoming_process(self.scenario, d, 0.0);
+    /// The expected incoming DPS of the current state, with the on-hit
+    /// breakers' attacker CC folded in. (Attacker-side CC — the player's
+    /// own procs slowing the enemy — is a distinct mechanic and stays; the
+    /// incoming-CC stream on the player left the model 2026-08-25.)
+    fn rates(&self, d: &PlayerDefense) -> f32 {
+        let base = incoming_process(self.scenario, d, 0.0);
         if !self.cbs_enabled || !self.scenario.cc_eligible {
-            return (incoming, cc);
+            return base.incoming;
         }
         let mut cc_uptime = 0.0;
+        let landed = base.landed as f64;
         for cb in &self.cbs {
             let CbTrigger::OnHit { chance_pct } = cb.breaker.trigger else {
                 continue;
@@ -1169,9 +1126,9 @@ impl<'a> HealthSim<'a> {
             let p = (chance_pct / 100.0).clamp(0.0, 1.0) as f64;
             let c = cb.breaker.cooldown_seconds.max(0.0) as f64;
             let trigger_rate = if c > 0.0 {
-                p * landed as f64 / (1.0 + p * landed as f64 * c)
+                p * landed / (1.0 + p * landed * c)
             } else {
-                p * landed as f64
+                p * landed
             };
             let cc = &cb.breaker.attacker_cc;
             let stun =
@@ -1184,16 +1141,16 @@ impl<'a> HealthSim<'a> {
         }
         let attacker_cc = cc_uptime.min(1.0) as f32;
         if attacker_cc > 0.0 {
-            let (_, _, _, incoming2, cc2) = incoming_process(self.scenario, d, attacker_cc);
-            return (incoming2, cc2);
+            return incoming_process(self.scenario, d, attacker_cc).incoming;
         }
-        (incoming, cc)
+        base.incoming
     }
 
-    /// The effective sustain: regen + leech × (1 − CC fraction).
-    fn sustain_eff(&self, cc_fraction: f32) -> f64 {
-        (self.sustain.life_regen + self.sustain.leech_per_sec * (1.0 - cc_fraction.clamp(0.0, 1.0)))
-            .max(0.0) as f64
+    /// The effective sustain: regen + leech. The old CC-fraction reduction
+    /// is gone with the CC model itself (owner ruling 2026-08-25): sustain
+    /// runs at full rate in every scenario.
+    fn sustain_eff(&self) -> f64 {
+        (self.sustain.life_regen + self.sustain.leech_per_sec).max(0.0) as f64
     }
 
     /// Trigger every on-life breaker whose threshold is crossed at `t`.
@@ -1245,8 +1202,8 @@ impl<'a> HealthSim<'a> {
                 continue;
             }
             let d = self.defense_state();
-            let (incoming, cc_fraction) = self.rates(&d);
-            let sustain = self.sustain_eff(cc_fraction);
+            let incoming = self.rates(&d);
+            let sustain = self.sustain_eff();
             let net = sustain - incoming as f64;
             // The active state during the upcoming step (windows active at
             // its start); accumulated over the step length below.
@@ -1354,14 +1311,6 @@ fn apply_payload(d: &mut PlayerDefense, p: &CbPayload) {
         d.resists[t] += p.resists[t];
         d.max_resists[t] += p.max_resists[t];
     }
-    d.cc_resist += p.cc_resist;
-    d.cc_resist_stun += p.cc_resist_stun;
-    d.cc_resist_freeze += p.cc_resist_freeze;
-    d.cc_resist_knockdown += p.cc_resist_knockdown;
-    d.cc_resist_trap += p.cc_resist_trap;
-    d.cc_resist_petrify += p.cc_resist_petrify;
-    d.cc_resist_sleep += p.cc_resist_sleep;
-    d.cc_resist_max += p.cc_resist_max;
     d.block_recovery_reduction_pct += p.block_recovery_reduction_pct;
 }
 
@@ -1381,14 +1330,6 @@ pub fn subtract_active_buff_leaks(breakers: &[CircuitBreaker], defense: &mut Pla
             energy_absorb_pct: -cb.payload.energy_absorb_pct,
             dodge_pct: -cb.payload.dodge_pct,
             deflect_pct: -cb.payload.deflect_pct,
-            cc_resist: -cb.payload.cc_resist,
-            cc_resist_stun: -cb.payload.cc_resist_stun,
-            cc_resist_freeze: -cb.payload.cc_resist_freeze,
-            cc_resist_knockdown: -cb.payload.cc_resist_knockdown,
-            cc_resist_trap: -cb.payload.cc_resist_trap,
-            cc_resist_petrify: -cb.payload.cc_resist_petrify,
-            cc_resist_sleep: -cb.payload.cc_resist_sleep,
-            cc_resist_max: -cb.payload.cc_resist_max,
             block_recovery_reduction_pct: -cb.payload.block_recovery_reduction_pct,
             resists: [0.0; N_TYPES],
             max_resists: [0.0; N_TYPES],
@@ -1415,8 +1356,8 @@ fn breaker_contribution(
     }
     let mut with = base.clone();
     apply_payload(&mut with, &breaker.payload);
-    let (_, _, _, r_base, _) = incoming_process(scenario, base, 0.0);
-    let (_, _, _, r_with, _) = incoming_process(scenario, &with, 0.0);
+    let r_base = incoming_process(scenario, base, 0.0).incoming;
+    let r_with = incoming_process(scenario, &with, 0.0).incoming;
     let reduced = (r_base as f64 - r_with as f64).max(0.0);
     let total: f64 = intervals
         .iter()
@@ -1434,7 +1375,7 @@ fn onhit_metrics(
     defense: &PlayerDefense,
     cb: &CircuitBreaker,
 ) -> (f32, f32, f32) {
-    let (landed, _, _, r_base, _) = incoming_process(scenario, defense, 0.0);
+    let landed = incoming_process(scenario, defense, 0.0).landed;
     let CbTrigger::OnHit { chance_pct } = cb.trigger else {
         return (0.0, 0.0, 0.0);
     };
@@ -1452,7 +1393,8 @@ fn onhit_metrics(
         (trigger_rate * cc.fumble_duration as f64).min(1.0) * (cc.fumble_pct as f64 / 100.0);
     let uptime = (stun + slow + fumble).min(1.0) as f32;
     let reduced = if scenario.cc_eligible && uptime > 0.0 {
-        let (_, _, _, r_cc, _) = incoming_process(scenario, defense, uptime);
+        let r_base = incoming_process(scenario, defense, 0.0).incoming;
+        let r_cc = incoming_process(scenario, defense, uptime).incoming;
         (r_base - r_cc).max(0.0)
     } else {
         0.0
@@ -1469,11 +1411,12 @@ pub fn evaluate_scenario(
     sustain: SustainInput,
     breakers: Vec<CircuitBreaker>,
 ) -> ScenarioOutcome {
-    let (landed, mean, second, incoming, cc_fraction) = incoming_process(scenario, defense, 0.0);
+    let base = incoming_process(scenario, defense, 0.0);
+    let landed = base.landed;
     let burst_damage = burst_percentile_damage(
         landed,
-        mean,
-        second,
+        base.mean,
+        base.second,
         scenario.burst_window_seconds,
         scenario.burst_percentile,
     );
@@ -1506,7 +1449,7 @@ pub fn evaluate_scenario(
 
     // The burst: the percentile window realized as a uniform rate multiplier
     // over the window, with and without breaker coverage.
-    let window_mean = (incoming as f64) * scenario.burst_window_seconds as f64;
+    let window_mean = (base.incoming as f64) * scenario.burst_window_seconds as f64;
     let rho = if window_mean > 0.0 {
         (burst_damage as f64 / window_mean).max(1.0)
     } else {
@@ -1579,10 +1522,11 @@ pub fn evaluate_scenario(
     let incoming_coverage = if with_sustain.death_time > 0.0 {
         (with_sustain.coverage_acc / with_sustain.death_time) as f32
     } else {
-        incoming
+        base.incoming
     };
-    let sustain_per_sec =
-        sustain.life_regen + sustain.leech_per_sec * (1.0 - cc_fraction.clamp(0.0, 1.0));
+    // Sustain runs at full rate: the CC-fraction reduction left the model
+    // with the CC resists (owner ruling 2026-08-25).
+    let sustain_per_sec = sustain.life_regen + sustain.leech_per_sec;
     // Report-only energy absorption income (family 10): the raw (pre-
     // mitigation) mean hit × landed rate × pct. The hit-size mixture is
     // normalized to mean 1, so the raw mean per attack is the total DPS
@@ -1596,12 +1540,11 @@ pub fn evaluate_scenario(
         hit_chance_pct: (damage::pth(scenario.attacker_oa, defense.da) / 100.0).clamp(0.0, 1.0)
             * 100.0,
         landed_hits_per_sec: landed,
-        incoming_dps_base: incoming,
+        incoming_dps_base: base.incoming,
         incoming_dps_coverage: incoming_coverage,
         sustain_per_sec,
         leech_per_sec: sustain.leech_per_sec,
         energy_absorbed_per_sec,
-        cc_fraction,
         time_to_death_seconds: ttw_no_heal,
         time_to_death_sustain_seconds: ttw_sustain,
         survived_horizon: with_sustain.survived,
@@ -1654,7 +1597,9 @@ fn is_pressed_buff(type_name: &str) -> bool {
     )
 }
 
-/// Whether a payload carries anything the survival model can use.
+/// Whether a payload carries anything the survival model can use. CC
+/// resists do NOT count (owner ruling 2026-08-25): the survival math no
+/// longer consumes them, so a payload of only CC resists is not a breaker.
 fn payload_has_defense(p: &CbPayload) -> bool {
     p.da != 0.0
         || p.armor != 0.0
@@ -1663,13 +1608,6 @@ fn payload_has_defense(p: &CbPayload) -> bool {
         || p.energy_absorb_pct != 0.0
         || p.dodge_pct != 0.0
         || p.deflect_pct != 0.0
-        || p.cc_resist != 0.0
-        || p.cc_resist_stun != 0.0
-        || p.cc_resist_freeze != 0.0
-        || p.cc_resist_knockdown != 0.0
-        || p.cc_resist_trap != 0.0
-        || p.cc_resist_petrify != 0.0
-        || p.cc_resist_sleep != 0.0
         || p.block_recovery_reduction_pct != 0.0
         || p.resists.iter().any(|&v| v != 0.0)
         || p.max_resists.iter().any(|&v| v != 0.0)
@@ -1688,14 +1626,6 @@ struct CbRefs {
     energy_absorb_pct: u16,
     dodge: u16,
     deflect: u16,
-    cc_resist: u16,
-    cc_resist_stun: u16,
-    cc_resist_freeze: u16,
-    cc_resist_knockdown: u16,
-    cc_resist_trap: u16,
-    cc_resist_petrify: u16,
-    cc_resist_sleep: u16,
-    cc_resist_max: u16,
     block_recovery_reduction_pct: u16,
     all_res: u16,
     all_max: u16,
@@ -1730,14 +1660,11 @@ fn cb_refs(vocab: &gd_model::vocab::StatVocab) -> CbRefs {
         energy_absorb_pct: g("characterEnergyAbsorptionPercent"),
         dodge: g("characterDodgePercent"),
         deflect: g("characterDeflectProjectile"),
-        cc_resist: g("defensiveCrowdControl"),
-        cc_resist_stun: g("defensiveStun"),
-        cc_resist_freeze: g("defensiveFreeze"),
-        cc_resist_knockdown: g("defensiveKnockdown"),
-        cc_resist_trap: g("defensiveTrap"),
-        cc_resist_petrify: g("defensivePetrify"),
-        cc_resist_sleep: g("defensiveSleep"),
-        cc_resist_max: g("defensiveCrowdControlMaxResist"),
+        // The CC-resist vocab entries (defensiveCrowdControl, the six
+        // defensive*Type fields, defensiveCrowdControlMaxResist) are parsed
+        // and classified Supported in gd-model, but deliberately NOT
+        // extracted into breaker payloads: crowd control left the survival
+        // math (owner ruling 2026-08-25, KB note in confidence.rs).
         block_recovery_reduction_pct: g("characterDefensiveBlockRecoveryReduction"),
         all_res: g("defensiveAllResistance"),
         all_max: g("defensiveAllMaxResist"),
@@ -1793,14 +1720,6 @@ fn cb_payload(refs: &CbRefs, stats: &[SparseStat]) -> CbPayload {
         energy_absorb_pct: stat_sum_idx(stats, refs.energy_absorb_pct),
         dodge_pct: stat_sum_idx(stats, refs.dodge),
         deflect_pct: stat_sum_idx(stats, refs.deflect),
-        cc_resist: stat_sum_idx(stats, refs.cc_resist),
-        cc_resist_stun: stat_sum_idx(stats, refs.cc_resist_stun),
-        cc_resist_freeze: stat_sum_idx(stats, refs.cc_resist_freeze),
-        cc_resist_knockdown: stat_sum_idx(stats, refs.cc_resist_knockdown),
-        cc_resist_trap: stat_sum_idx(stats, refs.cc_resist_trap),
-        cc_resist_petrify: stat_sum_idx(stats, refs.cc_resist_petrify),
-        cc_resist_sleep: stat_sum_idx(stats, refs.cc_resist_sleep),
-        cc_resist_max: stat_sum_idx(stats, refs.cc_resist_max),
         block_recovery_reduction_pct: stat_sum_idx(stats, refs.block_recovery_reduction_pct),
         ..CbPayload::default()
     };
@@ -2196,14 +2115,6 @@ mod tests {
             energy_absorption_pct: 0.0,
             dodge_pct: 0.0,
             deflect_pct: 0.0,
-            cc_resist: 0.0,
-            cc_resist_stun: 0.0,
-            cc_resist_freeze: 0.0,
-            cc_resist_knockdown: 0.0,
-            cc_resist_trap: 0.0,
-            cc_resist_petrify: 0.0,
-            cc_resist_sleep: 0.0,
-            cc_resist_max: 0.0,
             block: 0.0,
             block_chance: 0.0,
             block_recovery_seconds: 0.0,
@@ -2579,7 +2490,8 @@ mod tests {
         // 80% capped resist: only 20% of the physical hits pass.
         defense.resists[damage::PHYS as usize] = 200.0;
         let crit_cond = damage::crit_mult(1_000.0, 1_000.0, 0.0) / 0.9;
-        let (landed, _, _, incoming, _) = incoming_process(&scenario, &defense, 0.0);
+        let landed = incoming_process(&scenario, &defense, 0.0).landed;
+        let incoming = incoming_process(&scenario, &defense, 0.0).incoming;
         assert!((landed - 0.9).abs() < 1e-6, "DA roll unchanged by resists");
         assert!(
             (incoming - 0.9 * 5_000.0 * 0.2 * crit_cond).abs() < 1.0,
@@ -2589,14 +2501,15 @@ mod tests {
         // Dodge avoids the attack entirely.
         let mut dodging = base_defense();
         dodging.dodge_pct = 50.0;
-        let (landed, _, _, incoming, _) = incoming_process(&scenario, &dodging, 0.0);
+        let landed = incoming_process(&scenario, &dodging, 0.0).landed;
+        let incoming = incoming_process(&scenario, &dodging, 0.0).incoming;
         assert!((landed - 0.45).abs() < 1e-6);
         assert!((incoming - 0.9 * 0.5 * 5_000.0 * crit_cond).abs() < 1.0);
         // Block reduces the hit by its expected value.
         let mut blocking = base_defense();
         blocking.block = 2_000.0;
         blocking.block_chance = 100.0;
-        let (_, _, _, incoming, _) = incoming_process(&scenario, &blocking, 0.0);
+        let incoming = incoming_process(&scenario, &blocking, 0.0).incoming;
         assert!((incoming - 0.9 * (5_000.0 - 2_000.0) * crit_cond).abs() < 1.0);
     }
 
@@ -2608,7 +2521,8 @@ mod tests {
         defense.block_chance = 50.0;
         defense.block_recovery_seconds = 1.0;
 
-        let (landed, mean, second, incoming, _) = incoming_process(&scenario, &defense, 0.0);
+        let base = incoming_process(&scenario, &defense, 0.0);
+        let (landed, mean, second, incoming) = (base.landed, base.mean, base.second, base.incoming);
         let p = 0.5;
         let expected_probability = p / (1.0 + p * landed);
         let expected_rate = p * landed / (1.0 + p * landed);
@@ -2637,24 +2551,24 @@ mod tests {
     #[test]
     fn block_needs_amount_and_chance_and_zero_recovery_preserves_the_old_mean() {
         let scenario = burst_scenario();
-        let (_, _, _, base_incoming, _) = incoming_process(&scenario, &base_defense(), 0.0);
+        let base_incoming = incoming_process(&scenario, &base_defense(), 0.0).incoming;
 
         let mut no_amount = base_defense();
         no_amount.block_chance = 100.0;
         no_amount.block_recovery_seconds = 1.0;
-        let (_, _, _, no_amount_incoming, _) = incoming_process(&scenario, &no_amount, 0.0);
+        let no_amount_incoming = incoming_process(&scenario, &no_amount, 0.0).incoming;
         assert_eq!(no_amount_incoming, base_incoming);
 
         let mut no_chance = base_defense();
         no_chance.block = 2_000.0;
         no_chance.block_recovery_seconds = 1.0;
-        let (_, _, _, no_chance_incoming, _) = incoming_process(&scenario, &no_chance, 0.0);
+        let no_chance_incoming = incoming_process(&scenario, &no_chance, 0.0).incoming;
         assert_eq!(no_chance_incoming, base_incoming);
 
         let mut immediate = base_defense();
         immediate.block = 2_000.0;
         immediate.block_chance = 100.0;
-        let (_, _, _, immediate_incoming, _) = incoming_process(&scenario, &immediate, 0.0);
+        let immediate_incoming = incoming_process(&scenario, &immediate, 0.0).incoming;
         let crit_cond = damage::crit_mult(1_000.0, 1_000.0, 0.0) / 0.9;
         assert!((immediate_incoming - 0.9 * 3_000.0 * crit_cond).abs() < 1.0);
     }
@@ -2669,7 +2583,8 @@ mod tests {
         defense.absorption = 100.0;
         let crit_cond = damage::crit_mult(1_000.0, 1_000.0, 0.0) / 0.9;
 
-        let (landed, mean, _, incoming, _) = incoming_process(&scenario, &defense, 0.0);
+        let base = incoming_process(&scenario, &defense, 0.0);
+        let (landed, mean, incoming) = (base.landed, base.mean, base.incoming);
 
         assert!((landed - 0.9).abs() < 1e-6);
         assert!((mean - 100.0 * crit_cond).abs() < 1e-3, "mean {mean}");
@@ -2702,7 +2617,6 @@ mod tests {
             sustain_per_sec: 0.0,
             leech_per_sec: 0.0,
             energy_absorbed_per_sec: 0.0,
-            cc_fraction: 0.0,
             time_to_death_seconds: score,
             time_to_death_sustain_seconds: score,
             survived_horizon: score >= HORIZON_SECONDS,
@@ -2797,122 +2711,55 @@ mod tests {
         assert!((outcome.time_to_death_sustain_seconds - expected).abs() < 0.01);
     }
 
-    /// CC exposure: the attacker's CC is reduced by the player's CC
-    /// resistance up to its cap.
+    /// Owner ruling 2026-08-25: crowd control is opponent-dependent and
+    /// not worth modeling. The survival outcomes of a build carrying every
+    /// CC resist must equal the bare build's byte-for-byte (the zero-CC
+    /// case is unchanged; CC-carrying builds join it). The defense struct
+    /// no longer even carries the fields, so this pins the outcome level.
     #[test]
-    fn cc_resistance_reduces_cc_exposure() {
-        let mut scenario = burst_scenario();
-        scenario.cc_chance = 1.0;
-        scenario.cc_duration = 1.0;
-        let defense = base_defense();
-        let (_, _, _, _, cc0) = incoming_process(&scenario, &defense, 0.0);
-        // Landed 0.9/s × 1.0 × 1.0 s = 0.9 s of CC per second.
-        assert!((cc0 - 0.9).abs() < 1e-6);
-        let mut resisty = base_defense();
-        resisty.cc_resist = 50.0;
-        resisty.cc_resist_max = 50.0;
-        let (_, _, _, _, cc1) = incoming_process(&scenario, &resisty, 0.0);
-        assert!((cc1 - 0.45).abs() < 1e-6, "50% duration reduction");
-        // The cap binds: 50% resist with a 25% cap leaves 75% of the CC.
-        let mut capped = base_defense();
-        capped.cc_resist = 50.0;
-        capped.cc_resist_max = 25.0;
-        let (_, _, _, _, cc2) = incoming_process(&scenario, &capped, 0.0);
-        assert!((cc2 - 0.9 * 0.75).abs() < 1e-6);
+    fn cc_resists_do_not_alter_any_outcome() {
+        let scenario = burst_scenario();
+        let bare = base_defense();
+        // A maxed-out CC-resist sheet is now indistinguishable from none:
+        // PlayerDefense has no fields to receive them (compile-time), and
+        // a breaker payload carrying only CC resists is not a breaker
+        // (pinned by payload_drops_cc_resists below).
+        let plain = evaluate_scenario(
+            &scenario,
+            &bare,
+            SustainInput {
+                life_regen: 100.0,
+                leech_per_sec: 50.0,
+            },
+            vec![blast_shield()],
+        );
+        assert!(plain.sustain_per_sec > 0.0);
+        // The descriptive scenario fields remain but never enter the math:
+        // mutating them changes nothing.
+        let mut cc_heavy = burst_scenario();
+        cc_heavy.cc_chance = 1.0;
+        cc_heavy.cc_duration = 5.0;
+        cc_heavy.cc_kind = CcKind::Stun;
+        let heavy = evaluate_scenario(
+            &cc_heavy,
+            &bare,
+            SustainInput {
+                life_regen: 100.0,
+                leech_per_sec: 50.0,
+            },
+            vec![blast_shield()],
+        );
+        assert_eq!(heavy.time_to_death_seconds, plain.time_to_death_seconds);
+        assert_eq!(
+            heavy.time_to_death_sustain_seconds,
+            plain.time_to_death_sustain_seconds
+        );
+        assert_eq!(heavy.burst_damage_percentile, plain.burst_damage_percentile);
+        assert!((plain.sustain_per_sec - 150.0).abs() < 1e-4, "full sustain");
     }
 
-    /// Family 9 (M23 mech-defense): the per-type resist reduces the CC
-    /// exposure only when the scenario's CC kind matches, and generic +
-    /// per-type sum under the shared cap.
-    #[test]
-    fn per_type_cc_resist_reduces_only_its_own_kind() {
-        let mut scenario = burst_scenario();
-        scenario.cc_chance = 1.0;
-        scenario.cc_duration = 1.0;
-        let mut defense = base_defense();
-        defense.cc_resist_max = 80.0;
-        defense.cc_resist_stun = 40.0;
-        defense.cc_resist_freeze = 60.0;
-
-        // Stun stream: only the stun resist (40%) applies.
-        scenario.cc_kind = CcKind::Stun;
-        let (_, _, _, _, cc_stun) = incoming_process(&scenario, &defense, 0.0);
-        assert!((cc_stun - 0.9 * 0.6).abs() < 1e-6);
-
-        // Freeze stream: only the freeze resist (60%) applies.
-        scenario.cc_kind = CcKind::Freeze;
-        let (_, _, _, _, cc_freeze) = incoming_process(&scenario, &defense, 0.0);
-        assert!((cc_freeze - 0.9 * 0.4).abs() < 1e-6);
-
-        // Generic stream: neither per-type value applies.
-        scenario.cc_kind = CcKind::Generic;
-        let (_, _, _, _, cc_generic) = incoming_process(&scenario, &defense, 0.0);
-        assert!((cc_generic - 0.9).abs() < 1e-6);
-
-        // Knockdown stream: no knockdown resist on this build.
-        scenario.cc_kind = CcKind::Knockdown;
-        let (_, _, _, _, cc_kd) = incoming_process(&scenario, &defense, 0.0);
-        assert!((cc_kd - 0.9).abs() < 1e-6);
-    }
-
-    /// Generic and per-type resists stack additively (TENTATIVE join,
-    /// OQ-CC-1); where data authors a cap it bounds the sum.
-    #[test]
-    fn generic_and_per_type_cc_resists_sum_under_an_authored_cap() {
-        let d = PlayerDefense {
-            cc_resist: 30.0,
-            cc_resist_petrify: 35.0,
-            cc_resist_max: 50.0,
-            ..base_defense()
-        };
-        // Sum 65% capped to the authored 50%.
-        assert_eq!(d.effective_cc_resist(CcKind::Petrify), 50.0);
-        // Other kinds see the uncapped generic value.
-        assert_eq!(d.effective_cc_resist(CcKind::Trap), 30.0);
-        assert_eq!(d.effective_cc_resist(CcKind::Generic), 30.0);
-
-        let uncapped = PlayerDefense {
-            cc_resist: 20.0,
-            cc_resist_sleep: 25.0,
-            cc_resist_max: 80.0,
-            ..base_defense()
-        };
-        assert_eq!(uncapped.effective_cc_resist(CcKind::Sleep), 45.0);
-    }
-
-    /// Q2 (2026-08-25, TENTATIVE): cap classes exist but binding semantics
-    /// are unknown, and no default cap value is verified — all authored
-    /// `defensiveStunMaxResist` carriers are zero placeholders. A build
-    /// without an authored cap must keep its full resist pool (the old
-    /// min(pool, 0) default silently zeroed every CC resist).
-    #[test]
-    fn cc_resists_run_uncapped_when_no_cap_is_authored() {
-        let d = PlayerDefense {
-            cc_resist: 30.0,
-            cc_resist_stun: 65.0,
-            cc_resist_max: 0.0,
-            ..base_defense()
-        };
-        assert_eq!(d.effective_cc_resist(CcKind::Stun), 95.0);
-        assert_eq!(d.effective_cc_resist(CcKind::Generic), 30.0);
-
-        // The engine has NO Knockdown cap class at all (export census),
-        // yet the model holds a single authored generic cap field; until
-        // OQ-CC-3 locates which cap binds where, that one authored value
-        // applies uniformly across kinds — pinned here so any future
-        // per-kind split is a deliberate change.
-        let kd = PlayerDefense {
-            cc_resist_knockdown: 40.0,
-            cc_resist_max: 25.0,
-            ..base_defense()
-        };
-        assert_eq!(kd.effective_cc_resist(CcKind::Knockdown), 25.0);
-    }
-
-    /// The preset CC-kind assignments follow the 2026-08-25 data census
-    /// (knowledge/04): enemies stun — exactly ONE enemy Knockdown instance
-    /// exists data-wide — the mixed celestial stream stays untyped, and
-    /// every other preset is stun.
+    /// The preset CC-kind assignments survive as descriptive metadata
+    /// after the 2026-08-25 ruling removed their only consumer.
     #[test]
     fn scenario_presets_carry_their_documented_cc_kind() {
         assert_eq!(
@@ -2937,20 +2784,18 @@ mod tests {
         }
     }
 
-    /// A pressed-buff/on-hit payload carries its per-type CC resists through
-    /// `cb_payload` (family 9 fold parity with the sheet path).
+    /// CC-resist stats no longer extract into breaker payloads (owner
+    /// ruling 2026-08-25): a payload of only CC resists is not a breaker,
+    /// and the fields stay parsed/classified in gd-model only.
     #[test]
-    fn cb_payload_extracts_per_type_cc_resists() {
+    fn payload_drops_cc_resists() {
         let mut vocab = gd_model::vocab::StatVocab::new();
         for name in [
             "defensiveCrowdControl",
             "defensiveCrowdControlMaxResist",
             "defensiveStun",
             "defensiveFreeze",
-            "defensiveKnockdown",
-            "defensiveTrap",
-            "defensivePetrify",
-            "defensiveSleep",
+            "characterDodgePercent",
         ] {
             vocab.intern(name);
         }
@@ -2958,13 +2803,18 @@ mod tests {
         let stats = vec![
             (vocab.get("defensiveCrowdControl").unwrap(), 15.0),
             (vocab.get("defensiveStun").unwrap(), 45.0),
-            (vocab.get("defensiveSleep").unwrap(), 20.0),
+            (vocab.get("defensiveCrowdControlMaxResist").unwrap(), 80.0),
         ];
         let p = cb_payload(&refs, &stats);
-        assert_eq!(p.cc_resist, 15.0);
-        assert_eq!(p.cc_resist_stun, 45.0);
-        assert_eq!(p.cc_resist_sleep, 20.0);
-        assert_eq!(p.cc_resist_freeze, 0.0);
+        assert_eq!(p.da, 0.0);
+        assert!(!payload_has_defense(&p), "CC-only payload is not a breaker");
+        // A real defensive stat alongside CC resists still counts.
+        let stats = vec![
+            (vocab.get("defensiveStun").unwrap(), 45.0),
+            (vocab.get("characterDodgePercent").unwrap(), 3.0),
+        ];
+        let p = cb_payload(&refs, &stats);
+        assert_eq!(p.dodge_pct, 3.0);
         assert!(payload_has_defense(&p));
     }
 
@@ -2977,18 +2827,20 @@ mod tests {
     fn energy_absorption_does_not_mitigate() {
         let scenario = burst_scenario();
         let defense = base_defense();
-        let (_, mean0, _, incoming0, _) = incoming_process(&scenario, &defense, 0.0);
+        let mean0 = incoming_process(&scenario, &defense, 0.0).mean;
+        let incoming0 = incoming_process(&scenario, &defense, 0.0).incoming;
 
         let mut absorbing = base_defense();
         absorbing.energy_absorption_pct = 25.0;
-        let (_, mean1, _, incoming1, _) = incoming_process(&scenario, &absorbing, 0.0);
+        let mean1 = incoming_process(&scenario, &absorbing, 0.0).mean;
+        let incoming1 = incoming_process(&scenario, &absorbing, 0.0).incoming;
         assert_eq!(mean1, mean0, "no mitigation from absorption");
         assert_eq!(incoming1, incoming0);
 
         // Stacked with damage absorption: only the real absorb applies.
         let mut both = absorbing;
         both.damage_absorbed_pct = 50.0;
-        let (_, mean2, _, _, _) = incoming_process(&scenario, &both, 0.0);
+        let mean2 = incoming_process(&scenario, &both, 0.0).mean;
         assert!((mean2 - mean0 * 0.5).abs() < 1e-5);
     }
 
@@ -3020,9 +2872,10 @@ mod tests {
         // And the build still takes full damage with 400% absorption.
         let scenario = burst_scenario();
         let defense_plain = base_defense();
-        let (_, mean_plain, _, incoming_plain, _) =
-            incoming_process(&scenario, &defense_plain, 0.0);
-        let (_, mean_soaked, _, incoming_soaked, _) = incoming_process(&scenario, &defense, 0.0);
+        let mean_plain = incoming_process(&scenario, &defense_plain, 0.0).mean;
+        let incoming_plain = incoming_process(&scenario, &defense_plain, 0.0).incoming;
+        let mean_soaked = incoming_process(&scenario, &defense, 0.0).mean;
+        let incoming_soaked = incoming_process(&scenario, &defense, 0.0).incoming;
         assert_eq!(mean_soaked, mean_plain);
         assert_eq!(incoming_soaked, incoming_plain);
     }
@@ -3111,7 +2964,8 @@ fn probe() {
     s.attacker_oa = 1000.0;
     s.dps_by_type = dps;
     s.hit_size_mix = vec![(1.0, 1.0)];
-    let (l, m, inc, _, _) = incoming_process(&s, &d, 0.0);
+    let rates = incoming_process(&s, &d, 0.0);
+    let (l, m, inc) = (rates.landed, rates.mean, rates.incoming);
     eprintln!(
         "landed {l} mean {m} incoming {inc} mult {}",
         d.resist_mult(damage::PHYS as usize)
