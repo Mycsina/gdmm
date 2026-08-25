@@ -1199,10 +1199,19 @@ pub fn build_ledger(
             pct_eff[t] += v;
         }
     }
-    // Skill-side terms, per record.
+    // Skill-side terms, per record. Family #5: a chance-gated modifier
+    // (paired non-zero `{field}ModifierChance`) belongs to the Modifier
+    // stream, not here — it re-enters via the gate line below and stages the
+    // terms through the skill-bonus-stage line.
     for (record, stats, _) in &skill_sources {
+        let routing = ev.bonus_routing(stats);
         let mut per_t = [0.0f32; N_TYPES];
         for &(i, v) in stats {
+            if !routing.is_empty()
+                && (routing.machinery.contains(&i) || routing.target(i).is_some())
+            {
+                continue;
+            }
             for t in 0..N_TYPES {
                 if r.pct[t] != u16::MAX && i == r.pct[t] {
                     per_t[t] += v;
@@ -1212,6 +1221,7 @@ pub fn build_ledger(
                 .vocab
                 .get("offensiveElementalModifier")
                 .unwrap_or(u16::MAX)
+                && routing.target(i).is_none()
             {
                 for &t in &[damage::FIRE, damage::COLD, damage::LIGHTNING] {
                     per_t[t as usize] += v;
@@ -1234,6 +1244,30 @@ pub fn build_ledger(
                 });
                 pct_eff[t] += v.abs(); // the pipeline applies |term|
             }
+        }
+    }
+    // ---- family #5: the chance-gated Modifier stream ----
+    // The stream entries are excluded from the character pools by the folds
+    // (the engine's char accumulator carries only always-on stats); this
+    // line reproduces their effect on the pipeline: the stage multiplies
+    // the skill-side Value stream by (1 + bonus/100), so per type it
+    // contributes |terms[t]| x bonus[t]/100 percentage points. Per-type hit
+    // math stages each type's term by its own gate.
+    for t in 0..N_TYPES {
+        let stage = inputs.terms[t].abs() * inputs.bonus[t] / 100.0;
+        if stage.abs() > 1e-6 {
+            lines.push(LedgerLine {
+                stage: "pct",
+                dmg_type: t as u8,
+                key: format!("pct:{}:skill-bonus-stage", t),
+                source: format!(
+                    "|{:.1}| x (1 + {:.0}/100): the chance-gated modifier sum \
+                     stages this type's skill term",
+                    inputs.terms[t], inputs.bonus[t],
+                ),
+                value: stage,
+            });
+            pct_eff[t] += stage;
         }
     }
     // Per-type hit: (own pool after conversion + converted-in) x (1 + pct/100),
@@ -1763,7 +1797,7 @@ pub fn build_ledger(
                 hr.hit[t]
             ));
         }
-        let pipe_pct = hr.pct[t] + hr.global_pct + hr.terms[t].abs();
+        let pipe_pct = hr.pct[t] + hr.global_pct + hr.terms[t].abs() * (1.0 + hr.bonus[t] / 100.0);
         if (pct_eff[t] - pipe_pct).abs() > 0.05 * pipe_pct.abs().max(1.0) {
             let my_per_type: f32 = pct_per_type[t].iter().map(|(_, v)| v).sum();
             let my_global: f32 = pct_global.iter().map(|(_, v)| v).sum();

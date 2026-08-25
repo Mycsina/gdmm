@@ -71,6 +71,39 @@ documented reasons — their engine cadence is not a per-activation rider.
 Coverage: 5 of 21 secondary templates supported (384/486 records), pinned
 by the new audit census test. EVALUATOR_SEMANTIC_VERSION bump pending for
 the wave merge. Deliverable: `evidence/m23/mech-secondary.md`.
+## 2026-08-25 — m23/poolbonus: family #5, the chance-gated skill-side Modifier stream
+
+KB 04 (SkillAttributeStore wave) verdicts implemented. Percent modifiers
+authored WITH a non-zero `{field}ModifierChance` are a separate engine
+stage: they route into a new per-type `SkillInputs::bonus` bucket and
+stage the skill's Value stream —
+`mult[t] = 1 + (pct_char[t] + global_pct + |terms[t]| x (1 + bonus[t]/100)) / 100`,
+tooltip identity staging the cross-type sum once. They also LEFT the
+character pools (`fold_devotions`, `fold_skills_scoped`, buff payloads,
+`fold_granted_stats` skip stream entries) — the engine's char accumulator
+carries only always-on stats. Bare modifiers keep flowing exactly as
+before; zero-chance pairs never gate; per-level arrays clamp per array.
+
+Sources: player-wide = devotion stars (minus `_skill.dbr` payloads),
+permanent sheet toggles/passives + their buffs (active-exclusive rule
+mirrored), granted toggles/passives; chain-local = main-skill tree
+modifiers; payload-local = proc payloads via `proc_inputs`. Confidence:
+per-source Modeled components replace the blanket "damage pool skill-side
+bonus term" Approximate; the Tempest sheet-exclusion component stays
+Approximate pending capture.
+
+Acceptance fixture (imported rolls): SHEET-MODE dps 153,043 -> **190,459**
+(game anchor 160,642). The former -4.7% agreement was two documented
+defects cancelling (+251 lightning Tempest over-fold vs missing stage);
+per-type sheet pools now reconcile to +/-1 and the residual +18.6% is
+the unmasked flat-composition audit plus the -15% |base| gap — recorded,
+not fitted, in evidence/m23/poolbonus.md. Pins: import_save SHEET-MODE
+190,459; anchor band back at 0.8..=1.2 (WIP's 1.35 widening reverted);
+repin-diff entry added; backlog row 5 RESOLVED. Six synthetic tests pin
+the routing split/clamps/edges. Fast gate 908/909 (the one failure is a
+pre-existing environment drift reproducing at base HEAD); fmt clean;
+clippy baseline-equal; EVALUATOR_SEMANTIC_VERSION untouched — the merge
+must apply this wave's one bump.
 
 ## 2026-08-25 — M23 W6.5 P1/P2: gear bonus snapshots; stat lookups measured cold
 

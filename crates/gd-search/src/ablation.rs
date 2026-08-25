@@ -1974,9 +1974,11 @@ mod tests {
         assert!(last.honesty_ok);
     }
 
-    /// M23-A3: the explain report carries the confidence block, and the
-    /// fixture's headline damage pool term (the skill-side bonus term, an
-    /// open A2 capture) surfaces as an approximate headline mechanism.
+    /// M23-A3 + family #5: the explain report carries the confidence
+    /// block. The demo fixture's percent terms are BARE (no chance pair), so
+    /// they route nowhere near the bonus stage and classify without a
+    /// flagged damage-pool component at all — the blanket approximation is
+    /// gone since the stage is implemented.
     #[test]
     fn explain_report_carries_the_confidence_block() {
         let (vocab, trees, items, build, cfg) = fixture();
@@ -1997,26 +1999,11 @@ mod tests {
             rotation: None,
         });
         let c = &report.confidence;
-        assert_eq!(c.absolute(), Confidence::Approximate);
         let rendered = c.render();
+        assert!(rendered.contains("confidence:"), "{rendered}");
         assert!(
-            rendered.contains("confidence: absolute approximate / relative approximate"),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("skills/main.dbr | damage pool skill-side bonus term | headline"),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("approximate/unsupported mechanisms"),
-            "{rendered}"
-        );
-        let flags = c.policy_flags();
-        assert!(
-            flags
-                .iter()
-                .any(|f| f.starts_with("FLAGGED: depends on an approximate mechanism")),
-            "{flags:?}"
+            !rendered.contains("damage pool skill-side bonus term"),
+            "the blanket bonus-term approximation must be gone: {rendered}"
         );
     }
 
@@ -2478,11 +2465,14 @@ mod tests {
         assert_eq!(charges.len(), 1, "{comps:?}");
         assert_eq!(charges[0].confidence, Confidence::CaptureValidated);
         assert_eq!(charges[0].relevance, Relevance::Headline);
-        // The open A2 captures: the skill-side bonus term and the Tempest
-        // star are approximate headline mechanisms.
-        let pool = by_mechanic("skill-side bonus term");
-        assert_eq!(pool.len(), 1, "{comps:?}");
-        assert_eq!(pool[0].confidence, Confidence::Approximate);
+        // Family #5: the Tempest star is an authored chance-gated carrier —
+        // its bonus-stage component is Modeled per source (structure
+        // confirmed statically), while the sheet-exclusion component stays
+        // approximate pending the owner capture.
+        let stage = by_mechanic("chance-gated skill-side bonus stage");
+        assert_eq!(stage.len(), 1, "{comps:?}");
+        assert_eq!(stage[0].confidence, Confidence::Modeled);
+        assert!(stage[0].record.ends_with("tier2_13e.dbr"));
         let tempest = by_mechanic("game sheet excludes this star");
         assert_eq!(tempest.len(), 1, "{comps:?}");
         assert_eq!(tempest[0].confidence, Confidence::Approximate);

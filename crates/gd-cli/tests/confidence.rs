@@ -99,13 +99,15 @@ fn explain_prints_the_confidence_block_live_data() {
         ),
         "{stdout}"
     );
-    // The approximate headline mechanisms with their open captures.
-    for line in [
-        "records/skills/playerclass02/grenado1.dbr | damage pool skill-side bonus term | headline",
-        "records/skills/devotion/tier2_13e.dbr | damage pool: the game sheet excludes this star | headline",
-    ] {
-        assert!(stdout.contains(line), "missing {line:?} in:\n{stdout}");
-    }
+    // Family #5: the blanket bonus-term approximation is gone (the stage is
+    // implemented; the carrier classifies Modeled per source and no longer
+    // flags). The Tempest sheet-exclusion stays an open capture.
+    assert!(
+        !stdout.contains("damage pool skill-side bonus term"),
+        "the blanket bonus-term approximation must be gone:\n{stdout}"
+    );
+    let line = "records/skills/devotion/tier2_13e.dbr | damage pool: the game sheet excludes this star | headline";
+    assert!(stdout.contains(line), "missing {line:?} in:\n{stdout}");
     assert!(stdout.contains("round-trip honesty:"));
     assert!(stdout.contains("all consistent"));
 }
