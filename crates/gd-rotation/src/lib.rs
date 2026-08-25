@@ -79,7 +79,7 @@ use gd_model::execution::{ExecutionProfile, StartingState};
 use gd_model::leech::{LeechDamageKind, LeechReport};
 use gd_model::procs::{ProcSkill, ProcTrigger};
 use gd_model::rotation_report::{
-    Action, ActionKind, EnergySample, ProcBinding, RotationReport, SkillDpsTerm,
+    Action, ActionKind, EnergySample, PetUptimeRow, ProcBinding, RotationReport, SkillDpsTerm,
 };
 use gd_model::skills::{self, Skill};
 use gd_model::vocab::SparseStat;
@@ -907,6 +907,11 @@ pub fn evaluate_rotation_targets(
     let per_target_dps: Vec<f32> = per_target.iter().map(|r| r.result.dps).collect();
     let procs_all: Vec<Vec<ProcBinding>> = per_target.iter().map(|r| r.procs.clone()).collect();
     let pet_all: Vec<f32> = per_target.iter().map(|r| r.pet_dps).collect();
+    // Uptime provenance is target-independent; the first target's rows carry it.
+    let pet_uptime: Vec<PetUptimeRow> = per_target
+        .first()
+        .map(|r| r.pet_uptime.clone())
+        .unwrap_or_default();
     per_target
         .into_iter()
         .map(|mut r| {
@@ -921,6 +926,7 @@ pub fn evaluate_rotation_targets(
                 skills: r.skills_ledger,
                 procs: procs_all.clone(),
                 pet_dps: pet_all.clone(),
+                pet_uptime: pet_uptime.clone(),
             });
             r.result
         })
@@ -1418,8 +1424,20 @@ fn rotation_target_dps(
         });
     }
 
+    // Summon resummon cadence observed in this stream (casts per second of
+    // each simulated summon skill). A temporary pet's uptime derives from
+    // this ledger cadence instead of the static default assumption.
+    let mut pet_cadence: HashMap<String, f64> = HashMap::new();
+    for (si, ss) in sim_skills.iter().enumerate() {
+        if ss.skill.pet_spawn.is_some() {
+            pet_cadence.insert(
+                ss.path.clone(),
+                stream.states[si].casts as f64 / stream.window,
+            );
+        }
+    }
     let pets = if ev.has_allocated_pets(build) {
-        ev.pet_dps(build, target, &rr)
+        ev.pet_dps_with_cadence(build, target, &rr, &pet_cadence)
     } else {
         Vec::new()
     };
@@ -1530,6 +1548,16 @@ fn rotation_target_dps(
         _ => (0.0, 0.0, 0.0),
     };
 
+    // The uptime provenance rows are extracted before `pets` moves into the
+    // result (target-independent).
+    let pet_uptime: Vec<PetUptimeRow> = pets
+        .iter()
+        .map(|p| PetUptimeRow {
+            path: p.path.clone(),
+            uptime: p.uptime,
+            source: p.uptime_source,
+        })
+        .collect();
     let result = BuildResult {
         sheet: sheet.clone(),
         dps,
@@ -1567,9 +1595,9 @@ fn rotation_target_dps(
         skills_ledger,
         procs: bindings,
         pet_dps,
+        pet_uptime,
     }
 }
-
 /// Rotation-aware proc binding (7C + M23-A1): for every allocated devotion
 /// star and every item-granted auto-cast skill, compute the expected trigger
 /// rate of binding it to each rotation skill from the action stream, and
@@ -1927,6 +1955,8 @@ struct TargetDpsResult {
     skills_ledger: Vec<SkillDpsTerm>,
     procs: Vec<ProcBinding>,
     pet_dps: f32,
+    /// Uptime provenance of each modeled pet (target-independent).
+    pet_uptime: Vec<PetUptimeRow>,
 }
 
 #[cfg(test)]

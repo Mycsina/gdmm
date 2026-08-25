@@ -604,6 +604,81 @@ pub fn build_confidence_components(
         ));
     }
 
+    // Pet model (mechanics backlog family 3). Every modeled pet term gets
+    // an explicit component so a pet-dependent delta cannot hide behind
+    // unclassified assumptions. Relevance is headline when the pets carry
+    // more DPS than the character's own stream.
+    let pet_dps_sum: f32 = result.pets.iter().map(|p| p.dps).sum();
+    if !result.pets.is_empty() {
+        let relevance = if pet_dps_sum > result.dps {
+            Relevance::Headline
+        } else {
+            Relevance::Supporting
+        };
+        components.push(ComponentConfidence::new(
+            "pets",
+            "pet attack speed",
+            relevance,
+            Confidence::RuleValidated,
+            "The capture-validated player percentage rule applied to the pet's own \
+             pool of attack-speed stats (innate growth and equipped pet-bonus \
+             records); the engine speed pipeline is shared.",
+        ));
+        components.push(ComponentConfidence::new(
+            "pets",
+            "pet crit roll",
+            relevance,
+            Confidence::Modeled,
+            "Pets roll the shared OA-vs-DA crit table: pet monster records carry \
+             criticalHitSound and pet-bonus records author crit-damage stats. \
+             Base OA comes from the bio growth equations. Not capture-validated.",
+        ));
+        let any_static = result
+            .pets
+            .iter()
+            .any(|p| p.uptime_source == gd_model::skills::UptimeSource::StaticCadence);
+        let any_ledger = result
+            .pets
+            .iter()
+            .any(|p| p.uptime_source == gd_model::skills::UptimeSource::RotationLedger);
+        let all_permanent = result
+            .pets
+            .iter()
+            .all(|p| p.uptime_source == gd_model::skills::UptimeSource::Permanent);
+        let (level, reason) = if all_permanent {
+            (
+                Confidence::RuleValidated,
+                "Every allocated summon lacks an authored lifespan \
+                 (spawnObjectsTimeToLive): permanent by data.",
+            )
+        } else if any_static {
+            (
+                Confidence::Approximate,
+                "A temporary summon's uptime uses the static default cadence \
+                 max(cooldown, cast time); the real resummon cadence depends on \
+                 play. Sensitivity: uptime scales linearly below 1.",
+            )
+        } else if any_ledger {
+            (
+                Confidence::Modeled,
+                "Temporary summons take their uptime from the rotation ledger's \
+                 achieved resummon cadence over the simulated window.",
+            )
+        } else {
+            (
+                Confidence::RuleValidated,
+                "Summon uptime derived from authored lifespans.",
+            )
+        };
+        components.push(ComponentConfidence::new(
+            "pets",
+            "pet summon uptime",
+            relevance,
+            level,
+            reason,
+        ));
+    }
+
     // Display fields: display-only diagnostics; every one cancels in a
     // relative comparison because no delta claim depends on it.
     let tempest = tempest_star_allocated(ev, build);

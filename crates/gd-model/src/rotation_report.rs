@@ -132,8 +132,21 @@ pub struct RotationReport {
     pub skills: Vec<SkillDpsTerm>,
     /// Per-target proc binding tables (aligned with the target list).
     pub procs: Vec<Vec<ProcBinding>>,
-    /// Per-target pet DPS (M5 model; summon uptime is M17).
+    /// Per-target pet DPS (M5 model), with the summon uptime each pet's
+    /// term was scaled by and how it was derived (rotation ledger cadence,
+    /// static default, or permanent-by-data).
     pub pet_dps: Vec<f32>,
+    /// One row per modeled pet: its uptime provenance. Empty without pets.
+    pub pet_uptime: Vec<PetUptimeRow>,
+}
+
+/// A pet's summon-uptime factor and where it came from.
+#[derive(Debug, Clone)]
+pub struct PetUptimeRow {
+    pub path: String,
+    /// Fraction of the fight window a copy of the pet is alive.
+    pub uptime: f32,
+    pub source: crate::skills::UptimeSource,
 }
 
 /// Print a rotation report: the action log, the per-skill ledger, the
@@ -152,7 +165,31 @@ pub fn print_report(rot: &RotationReport) {
     );
     let pet_total: f32 = rot.pet_dps.first().copied().unwrap_or(0.0);
     if pet_total > 0.0 {
-        println!("pets (model; summon uptime is approximated): {pet_total:.0} DPS");
+        // The uptime provenance decides whether the pets line is exact or
+        // approximate: permanent summons and rotation-ledger cadences are
+        // data-derived; a static default cadence stays an approximation.
+        let sources: Vec<&str> = rot
+            .pet_uptime
+            .iter()
+            .map(|row| row.source.label())
+            .collect();
+        let approximates = rot
+            .pet_uptime
+            .iter()
+            .any(|row| row.source == crate::skills::UptimeSource::StaticCadence);
+        let detail = if sources.is_empty() {
+            String::new()
+        } else {
+            format!("; uptime: {}", sources.join(", "))
+        };
+        println!(
+            "pets {}{detail}: {pet_total:.0} DPS",
+            if approximates {
+                "(approximate)"
+            } else {
+                "(model)"
+            }
+        );
     }
     println!("action log ({} actions):", rot.actions.len());
     let mut dry = false;
