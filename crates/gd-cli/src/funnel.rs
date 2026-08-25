@@ -9,6 +9,12 @@
 //! whose absolute confidence label is `unsupported` cannot rank above
 //! validated or modelled cells unless `--allow-approximate` lifts the
 //! gate. Labels stay visible in the summary either way.
+//!
+//! Rejection persistence: empty cells record why they produced nothing
+//! (dominant restart-final gate, or a cell-level fallback), both in their
+//! checkpoint JSON and as per-stage reason lines in funnel.md — so a sweep
+//! whose cells are mostly empty can still answer "why did this build get
+//! nothing".
 
 use crate::{LoadedModel, load_model};
 use anyhow::{Context, Result, bail};
@@ -48,6 +54,11 @@ pub(crate) struct FunnelCell {
     pub survival: f32,
     pub confidence: String,
     pub evals_used: u64,
+    /// Why this cell produced nothing feasible (`None` for productive
+    /// cells). Empty cells MUST record their dominant reason: today most
+    /// sweep cells are empty and their checkpoints could not answer why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rejections: Option<Vec<crate::RejectionReasonEntry>>,
 }
 
 fn load_skeletons(path: &Path) -> Result<Vec<gd_model::skeleton::BuildSkeleton>> {
@@ -165,7 +176,7 @@ fn run_skeleton_search(
         None => {
             // A skeleton can legitimately produce nothing feasible within
             // its budget. Such cells report zero DPS and rank last instead
-            // of aborting the funnel.
+            // of aborting the funnel — and record why they are empty.
             let cell = FunnelCell {
                 pair: skeleton.mastery_pair,
                 main_skill: skeleton.main_skill.clone(),
@@ -174,6 +185,12 @@ fn run_skeleton_search(
                 survival: 0.0,
                 confidence: String::new(),
                 evals_used: engine.evals_used(),
+                rejections: Some(empty_cell_rejections(
+                    engine.restart_gate_rejections(),
+                    outcome.feasible_restarts,
+                    outcome.alns_stats.as_ref(),
+                    budget_evals,
+                )),
             };
             return Ok((cell, Vec::new()));
         }
@@ -202,6 +219,7 @@ fn run_skeleton_search(
         survival: point.values[2],
         confidence,
         evals_used: engine.evals_used(),
+        rejections: None,
     };
 
     Ok((cell, outcome.archive))
@@ -211,6 +229,130 @@ fn checkpoint_cell(path: &Path, cell: &FunnelCell) -> Result<()> {
     std::fs::create_dir_all(path.parent().context("cell path parent")?)?;
     std::fs::write(path, serde_json::to_string_pretty(cell)?)?;
     Ok(())
+}
+
+/// Why a cell's search produced an empty archive: one entry per failed
+/// restart-final eligibility gate (dominant first), or the two cell-level
+/// fallbacks. Counts are restart finals per gate; details carry the budget
+/// and, in ALNS mode, how many generated candidates were constraint-
+/// infeasible. Pure over its inputs so every branch is unit-testable.
+pub(crate) fn empty_cell_rejections(
+    gates: gd_search::search::RestartGateRejections,
+    feasible_restarts: u32,
+    alns_stats: Option<&gd_search::alns::AlnsStats>,
+    budget_evals: u64,
+) -> Vec<crate::RejectionReasonEntry> {
+    let candidate_detail = alns_stats
+        .map(|stats| {
+            format!(
+                "; {} candidates generated, {} constraint-infeasible",
+                stats.candidates_generated, stats.infeasible_candidates
+            )
+        })
+        .unwrap_or_default();
+    let push = |reason: &str, count: u64, detail: String| {
+        (count > 0).then(|| crate::RejectionReasonEntry {
+            reason: reason.to_string(),
+            count,
+            detail: Some(detail),
+        })
+    };
+    let entries: Vec<crate::RejectionReasonEntry> = [
+        push(
+            "constraint-infeasible",
+            gates.constraint_infeasible,
+            format!(
+                "restart-final build missed its game constraints within {budget_evals} evals{candidate_detail}"
+            ),
+        ),
+        push(
+            "validator-invalid",
+            gates.validator_invalid,
+            format!(
+                "constraint-feasible restart-final build failed structural validation within {budget_evals} evals{candidate_detail}"
+            ),
+        ),
+        push(
+            "policy-invalid",
+            gates.policy_invalid,
+            format!(
+                "valid restart-final build violated the compiled skeleton policy within {budget_evals} evals{candidate_detail}"
+            ),
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if !entries.is_empty() {
+        let mut sorted = entries;
+        sorted.sort_by(|a, b| b.count.cmp(&a.count));
+        return sorted;
+    }
+    if feasible_restarts > 0 {
+        return vec![crate::RejectionReasonEntry {
+            reason: "archive-empty-after-feasible".to_string(),
+            count: u64::from(feasible_restarts),
+            detail: Some(format!(
+                "{feasible_restarts} restart finals passed every gate yet none entered the Pareto archive within {budget_evals} evals"
+            )),
+        }];
+    }
+    vec![crate::RejectionReasonEntry {
+        reason: "no-restart-final".to_string(),
+        count: 1,
+        detail: Some(format!(
+            "budget of {budget_evals} evals expired before any search restart completed{candidate_detail}"
+        )),
+    }]
+}
+
+/// Same emptiness definition the ranking uses.
+fn is_empty_cell(cell: &FunnelCell) -> bool {
+    cell.dps <= 0.0 && cell.confidence.is_empty()
+}
+
+/// Markdown evidence for a stage whose cells came out empty: one line per
+/// top reason with distinct-cell counts (capped to keep funnel.md short).
+fn empty_stage_reason_lines(cells: &[(usize, FunnelCell)]) -> Vec<String> {
+    let empty_cells: Vec<&FunnelCell> = cells
+        .iter()
+        .map(|(_, cell)| cell)
+        .filter(|cell| is_empty_cell(cell))
+        .collect();
+    if empty_cells.is_empty() {
+        return Vec::new();
+    }
+    // Per reason key: how many cells hit it + the first representative detail.
+    let mut per_reason: std::collections::HashMap<String, (u64, &str)> =
+        std::collections::HashMap::new();
+    for cell in &empty_cells {
+        for entry in cell.rejections.iter().flatten() {
+            let slot = per_reason
+                .entry(entry.reason.clone())
+                .or_insert((0, entry.detail.as_deref().unwrap_or("")));
+            slot.0 += 1;
+        }
+    }
+    let mut ranked: Vec<(String, u64, &str)> = per_reason
+        .into_iter()
+        .map(|(reason, (cells_hit, detail))| (reason, cells_hit, detail))
+        .collect();
+    ranked.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    ranked.truncate(8);
+    let mut lines = vec![format!(
+        "{} cells produced nothing feasible; top reasons:",
+        empty_cells.len()
+    )];
+    for (reason, cells_hit, detail) in ranked {
+        let suffix = if detail.is_empty() {
+            String::new()
+        } else {
+            format!(" — {detail}")
+        };
+        let plural = if cells_hit == 1 { "cell" } else { "cells" };
+        lines.push(format!("- {reason}: {cells_hit} {plural}{suffix}"));
+    }
+    lines
 }
 
 /// The Wave 7 F4 confidence gate as a rank key: `(demoted, dps)`. A cell
@@ -344,6 +486,10 @@ fn write_summary(
             cell.pair[0], cell.pair[1], cell.main_skill, cell.dps, cell.survival, cell.confidence
         ));
     }
+    for line in empty_stage_reason_lines(stage4) {
+        text.push_str(&line);
+        text.push('\n');
+    }
     // The confidence column keeps approximate/unsupported labels visible
     // at the survivor boundary too (F4: visibly flagged everywhere).
     text.push_str(
@@ -355,7 +501,15 @@ fn write_summary(
             cell.pair[0], cell.pair[1], cell.main_skill, cell.dps, cell.confidence
         ));
     }
+    for line in empty_stage_reason_lines(stage3) {
+        text.push_str(&line);
+        text.push('\n');
+    }
     text.push_str(&format!("\nStage 1 swept {} skeletons.\n", stage1.len()));
+    for line in empty_stage_reason_lines(stage1) {
+        text.push_str(&line);
+        text.push('\n');
+    }
     std::fs::write(config.out_dir.join("funnel.md"), text)?;
     Ok(())
 }
@@ -373,7 +527,25 @@ mod tests {
             survival: 0.0,
             confidence: confidence.to_string(),
             evals_used: 1,
+            rejections: None,
         }
+    }
+
+    /// An empty cell carrying the dominant reason the sweep produced
+    /// nothing (as `run_skeleton_search` records them).
+    fn empty_cell_with_rejections() -> FunnelCell {
+        let mut cell = cell("", 0.0);
+        cell.rejections = Some(empty_cell_rejections(
+            gd_search::search::RestartGateRejections {
+                constraint_infeasible: 4,
+                validator_invalid: 0,
+                policy_invalid: 1,
+            },
+            0,
+            None,
+            30_000,
+        ));
+        cell
     }
 
     fn labels(ranked: &[(usize, FunnelCell)]) -> Vec<&str> {
@@ -466,5 +638,99 @@ mod tests {
             names[2].contains("skill--0"),
             "empty cell ranks last: {names:?}"
         );
+    }
+
+    /// The core evidence rule: an empty cell records why it is empty, with
+    /// the dominant gate first.
+    #[test]
+    fn empty_cells_record_their_dominant_reason() {
+        let rejected = empty_cell_with_rejections();
+        assert!(is_empty_cell(&rejected), "still an empty cell for ranking");
+        let entries = rejected.rejections.expect("empty cells carry reasons");
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].reason, "constraint-infeasible");
+        assert_eq!(entries[0].count, 4);
+        assert!(entries[0].detail.as_deref().unwrap().contains("30000"));
+        assert_eq!(entries[1].reason, "policy-invalid");
+        // Productive cells stay lean: the field is absent from their JSON.
+        let productive = cell("modeled", 100.0);
+        assert!(productive.rejections.is_none());
+        let json = serde_json::to_string(&productive).unwrap();
+        assert!(!json.contains("rejections"), "{json}");
+    }
+
+    /// The two cell-level fallbacks when no gate was counted.
+    #[test]
+    fn empty_cell_fallbacks_cover_feasible_but_archiveless_and_dead_budgets() {
+        let feasible_no_archive = empty_cell_rejections(Default::default(), 3, None, 30_000);
+        assert_eq!(feasible_no_archive.len(), 1);
+        assert_eq!(
+            feasible_no_archive[0].reason,
+            "archive-empty-after-feasible"
+        );
+        assert_eq!(feasible_no_archive[0].count, 3);
+
+        let alns = gd_search::alns::AlnsStats::new(&[], &[]);
+        let dead_budget = empty_cell_rejections(Default::default(), 0, Some(&alns), 30_000);
+        assert_eq!(dead_budget.len(), 1);
+        assert_eq!(dead_budget[0].reason, "no-restart-final");
+        assert!(
+            dead_budget[0]
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("expired before any search restart completed")
+        );
+    }
+
+    /// Checkpoints written before rejection persistence existed still load;
+    /// they simply carry no reasons.
+    #[test]
+    fn old_funnel_cells_without_rejections_still_deserialize() {
+        let old = r#"{"pair":[5,10],"main_skill":"onslaught1","skill_name":"Onslaught",
+                      "dps":128211.0,"survival":25.0,"confidence":"unsupported","evals_used":30000}"#;
+        let parsed: FunnelCell = serde_json::from_str(old).unwrap();
+        assert!(parsed.rejections.is_none());
+        assert!(!is_empty_cell(&parsed));
+    }
+
+    /// funnel.md gains per-stage reason lines when a stage has empty cells,
+    /// and nothing when every cell produced a build.
+    #[test]
+    fn summary_lines_report_empty_stage_reasons() {
+        let mut empty = empty_cell_with_rejections();
+        empty.main_skill = "dead".to_string();
+        let mut empty2 = empty_cell_with_rejections();
+        empty2.main_skill = "dead2".to_string();
+        let stage: Vec<(usize, FunnelCell)> = vec![
+            (0, cell("modeled", 100.0)),
+            (1, empty),
+            (2, empty2),
+            (3, cell("", 0.0)),
+        ];
+        let lines = empty_stage_reason_lines(&stage);
+        assert_eq!(lines[0], "3 cells produced nothing feasible; top reasons:");
+        assert!(
+            lines[1].starts_with("- constraint-infeasible: 2 cells — "),
+            "{}",
+            lines[1]
+        );
+        assert!(
+            lines[2].starts_with("- policy-invalid: 2 cells"),
+            "{}",
+            lines[2]
+        );
+
+        let single: Vec<(usize, FunnelCell)> = vec![(0, empty_cell_with_rejections())];
+        let lines = empty_stage_reason_lines(&single);
+        assert!(
+            lines[1].contains("constraint-infeasible: 1 cell "),
+            "{}",
+            lines[1]
+        );
+
+        let productive: Vec<(usize, FunnelCell)> =
+            vec![(0, cell("modeled", 100.0)), (1, cell("approx", 50.0))];
+        assert!(empty_stage_reason_lines(&productive).is_empty());
     }
 }
