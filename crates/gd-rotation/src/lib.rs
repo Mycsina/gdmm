@@ -1810,9 +1810,31 @@ fn rotation_target_dps(
         })
         .collect();
     let fold = ev.fold_proc_payloads(&uptimes);
+    // Mechanics family #8: the sheet fold skips timed self-buffs, so their
+    // expected-uptime contribution merges here. The scheduler realizes the
+    // same duty cycle deterministically (it re-presses each buff when its
+    // window expires and the skill is ready), so static mode, delta mode,
+    // and rotation mode weight identical records with identical factors —
+    // one fold per record on every path.
+    let timed_fold_owned = if ev.has_timed_buffs(build) {
+        let fold = ev.timed_buff_fold(build);
+        fold.has_stats().then_some(fold)
+    } else {
+        None
+    };
     let mut combat_owned: Option<(Vec<f32>, Vec<f32>)> = None;
+    if let Some(timed) = &timed_fold_owned {
+        let mut b = base.to_vec();
+        let mut m = min_only.to_vec();
+        ev.apply_timed_buff_fold(timed, &mut b, &mut m);
+        combat_owned = Some((b, m));
+    }
     if fold.has_stats() {
-        combat_owned = Some(fold.combat_vectors(base, min_only));
+        let (b, m) = match &combat_owned {
+            Some((b, m)) => fold.combat_vectors(b, m),
+            None => fold.combat_vectors(base, min_only),
+        };
+        combat_owned = Some((b, m));
     }
     let (combat_base_ref, combat_min_ref): (&[f32], &[f32]) = match &combat_owned {
         Some((b, m)) => (b.as_slice(), m.as_slice()),
@@ -2232,6 +2254,7 @@ fn rotation_target_dps(
         leech,
         grants,
         proc_buffs: proc_buffs_rows,
+        timed_buffs: timed_fold_owned.map(|f| f.rows).unwrap_or_default(),
     };
     TargetDpsResult {
         result,

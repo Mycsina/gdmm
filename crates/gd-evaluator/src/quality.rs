@@ -627,6 +627,7 @@ mod tests {
             clear: Default::default(),
             grants: Vec::new(),
             proc_buffs: Vec::new(),
+            timed_buffs: Vec::new(),
             rotation: None,
             leech: Default::default(),
         }

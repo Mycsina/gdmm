@@ -796,3 +796,31 @@ pet [thorned-horror] pet_dps/dps 1317.4 -> 1450.5 (+10.1%, the Briarthorn's
 derived crit roll x1.10103 from OA 152 vs DA 0 with +33% innate crit damage).
 
 Detailed evidence: `evidence/m23/pet-model.md`.
+
+## 2026-08-25 — M23 mechanics family 8: timed-buff uptime weighting (m23/buff-uptime)
+
+`Skill_BuffSelfDuration` records no longer fold always-on into the base
+sheet. The fold sites skip them; a dedicated collector re-derives each
+record at its effective level and merges
+`min(1, duration / (cooldown + cast_time))`-weighted stats into the combat
+base on every evaluation path (full, search hot path, delta, ledger,
+rotation). Authored record values only — CDR/cast speed ignored, so the
+default understates real upkeep (conservative in the direction the owner
+ruling demands). The rotation scheduler realizes the same duty cycle
+deterministically and inherits the same factor; it is otherwise untouched.
+
+Dedupe: the wave-3 proc machinery owns devotion stars + AutoProc grants;
+the timed fold owns tree skills + Passive-class grants + linked records.
+The populations are disjoint by construction and pinned by unit tests. A
+duration buff is counted exactly once, on every path.
+
+Confidence: one provenance row per folded record plus an explicit
+Approximate component citing the interval assumption; headline relevance
+iff weighted stats touch offensive/OA/attack-speed names.
+
+Outputs change by design for builds carrying timed buffs with uptime < 1.
+Fast profile 908/908 green; no fixture pin moved. Before/after on an
+Ascension carrier (installed data): static 973 -> 622 DPS at uptime 0.417,
+rotation 986 -> 630, full-uptime control byte-identical
+(evidence/m23/mech-buffup.md). One coordinated EVALUATOR_SEMANTIC_VERSION
+bump remains pending for the wave.

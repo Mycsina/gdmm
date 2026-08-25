@@ -427,6 +427,9 @@ impl<'a> BuildDelta<'a> {
                 // combat-base recompute when any modeled proc carries a stat
                 // window (M4: the incremental path must agree with the full
                 // evaluation to the last digit).
+                // Mechanics family #8: same mirror for the timed self-buff
+                // fold — its weighted contribution merges first, then the
+                // proc payload fold stacks on top.
                 let mut result = if let Some(skill) = skill {
                     Some(self.ev.main_skill_dps(
                         &base,
@@ -447,23 +450,41 @@ impl<'a> BuildDelta<'a> {
                 let buff_fold =
                     self.ev
                         .static_buff_fold(&self.build, target, &sheet, raw_rate as f64);
+                let timed_buffs_owned = if self.ev.has_timed_buffs(&self.build) {
+                    let fold = self.ev.timed_buff_fold(&self.build);
+                    fold.has_stats().then_some(fold)
+                } else {
+                    None
+                };
                 let mut combat_owned: Option<(Vec<f32>, Vec<f32>)> = None;
+                if let Some(timed) = &timed_buffs_owned {
+                    let mut b = base.clone();
+                    let mut m = min_only.clone();
+                    self.ev.apply_timed_buff_fold(timed, &mut b, &mut m);
+                    combat_owned = Some((b, m));
+                }
                 if buff_fold.has_stats() {
-                    combat_owned = Some(buff_fold.combat_vectors(&base, &min_only));
-                    if let (Some(skill), Some((cb, cm))) = (skill, combat_owned.as_ref()) {
-                        result = Some(self.ev.main_skill_dps(
-                            cb,
-                            cm,
-                            &sheet,
-                            &self.build,
-                            skill,
-                            &self.combat,
-                            crate::build::DpsContext {
-                                target,
-                                include_set_bonuses: true,
-                            },
-                        ));
-                    }
+                    let (b, m) = match &combat_owned {
+                        Some((b, m)) => buff_fold.combat_vectors(b, m),
+                        None => buff_fold.combat_vectors(&base, &min_only),
+                    };
+                    combat_owned = Some((b, m));
+                }
+                if combat_owned.is_some()
+                    && let (Some(skill), Some((cb, cm))) = (skill, combat_owned.as_ref())
+                {
+                    result = Some(self.ev.main_skill_dps(
+                        cb,
+                        cm,
+                        &sheet,
+                        &self.build,
+                        skill,
+                        &self.combat,
+                        crate::build::DpsContext {
+                            target,
+                            include_set_bonuses: true,
+                        },
+                    ));
                 }
                 let (combat_base_ref, combat_min_ref): (&[f32], &[f32]) = match &combat_owned {
                     Some((b, m)) => (b.as_slice(), m.as_slice()),
@@ -585,6 +606,7 @@ impl<'a> BuildDelta<'a> {
                     leech,
                     grants: grant_reports,
                     proc_buffs,
+                    timed_buffs: timed_buffs_owned.map(|f| f.rows).unwrap_or_default(),
                 }
             })
             .collect()

@@ -47,6 +47,45 @@ pub struct SkillFold {
     pub combat_stats: Vec<SparseStat>,
 }
 
+/// Mechanics family #8 provenance row of one uptime-weighted timed self-buff
+/// (a `Skill_BuffSelfDuration` record with an authored window). The sheet
+/// never shows these stats; the combat base carries them at the expected
+/// uptime, and this row documents which cadence assumption produced it.
+#[derive(Debug, Clone)]
+pub struct TimedBuffRow {
+    /// The skill record path (tree skill, linked buff record, or grant).
+    pub skill: String,
+    pub name: String,
+    /// Where the record was picked up: "tree skill", "linked buff record",
+    /// or "item grant".
+    pub source: &'static str,
+    pub uptime: f32,
+    pub duration_seconds: f32,
+    /// The assumed reapplication interval (cooldown + cast animation).
+    pub interval_seconds: f32,
+    /// The weighted folded fields with their names (`value x uptime`).
+    pub stats: Vec<(String, f32)>,
+}
+
+/// The aggregate fold over every timed self-buff of a build: authored stat
+/// records plus their uptimes, ready for [`Evaluator::apply_timed_buff_fold`].
+#[derive(Debug, Clone, Default)]
+pub struct TimedBuffFold {
+    pub rows: Vec<TimedBuffRow>,
+    /// One entry per folded record: its level-resolved authored stats, the
+    /// expected uptime, and whether engine-local fields (the record's own
+    /// cooldown/mana bookkeeping) are excluded like the corresponding fold
+    /// site excludes them.
+    terms: Vec<(Vec<SparseStat>, f32, bool)>,
+}
+
+impl TimedBuffFold {
+    /// Whether any record actually folds.
+    pub fn has_stats(&self) -> bool {
+        !self.terms.is_empty()
+    }
+}
+
 /// All stat indices the sheet/DPS pipeline reads, resolved once.
 #[derive(Default)]
 pub struct StatRefs {
@@ -1227,6 +1266,14 @@ impl<'a> Evaluator<'a> {
                 let level = (pts + self.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
                 let stats = self.skill_at(skill, level);
                 let sheet_skill = Self::is_permanent_sheet_skill(skill);
+                // Mechanics family #8: a pressed timed self-buff is not
+                // always-on. Its stats never join the raw base/sheet; the
+                // uptime-weighted contribution is merged into the combat
+                // base by `apply_timed_buff_fold` (`timed_buff_fold`
+                // re-derives exactly this record). Points spent still count.
+                if sheet_skill && Self::is_timed_record(skill) {
+                    continue;
+                }
                 if crate::build::dbg_enabled() {
                     let life: f32 = stats
                         .iter()
@@ -1355,6 +1402,12 @@ impl<'a> Evaluator<'a> {
                         let buff_level =
                             (level + self.gear_skill_bonus(build, target)).min(buff.ultimate);
                         let bstats = self.skill_at(buff, buff_level);
+                        // Mechanics family #8: a linked timed buff record is
+                        // uptime-weighted in the combat base, never folded
+                        // always-on here (`timed_buff_fold` owns it).
+                        if Self::is_timed_record(buff) {
+                            continue;
+                        }
                         for &(i, v) in bstats {
                             if i == self.refs.cooldown
                                 || i == self.refs.mana_cost
@@ -1672,10 +1725,209 @@ impl<'a> Evaluator<'a> {
                 .saturating_sub(1)
                 .min(skill.level_stats.len().saturating_sub(1));
             let stats = skill.level_stats.get(idx).map(Vec::as_slice).unwrap_or(&[]);
+            // Mechanics family #8: a granted timed self-buff (Passive class,
+            // no auto-controller) is not always-on; its stats join the
+            // combat base through `apply_timed_buff_fold` instead
+            // (`timed_buff_fold` re-derives exactly this grant).
+            if Self::is_timed_record(skill) {
+                continue;
+            }
             for &(i, v) in stats {
                 base[i as usize] += v;
             }
             self.accumulate_min_only(min_only, stats, None);
+        }
+    }
+
+    /// Whether a skill record is a timed self-buff with an authored window
+    /// (mechanics family #8). The duration gate keeps a hypothetical
+    /// zero-duration `Skill_BuffSelfDuration` record in its historical
+    /// always-on treatment instead of folding it at uptime 0.
+    pub fn is_timed_record(skill: &Skill) -> bool {
+        gd_model::skills::is_timed_self_buff(&skill.type_name) && skill.duration_seconds > 0.0
+    }
+
+    /// Cheap pre-check: does the build carry any timed self-buff anywhere
+    /// (allocated tree skill, linked buff record of one, or granted
+    /// Passive-class skill)? Lets hot callers skip the fold entirely.
+    pub fn has_timed_buffs(&self, build: &Build) -> bool {
+        for class in &build.classes {
+            let tree = self.tree(*class);
+            for skill in &tree.skills {
+                if build.skills.points.get(&skill.path).copied().unwrap_or(0) == 0 {
+                    continue;
+                }
+                if Self::is_timed_record(skill) {
+                    return true;
+                }
+                if Self::is_permanent_sheet_skill(skill)
+                    && skill.links.iter().any(|(field, target)| {
+                        field == "buffSkillName"
+                            && self.find_skill(target).is_some_and(Self::is_timed_record)
+                    })
+                {
+                    return true;
+                }
+            }
+        }
+        self.resolved_grants(build).iter().any(|grant| {
+            matches!(grant.class, GrantClass::Passive)
+                && self
+                    .items
+                    .grants
+                    .skill(&grant.skill)
+                    .is_some_and(Self::is_timed_record)
+        })
+    }
+
+    /// Re-derive every timed self-buff fold of the build (mechanics family
+    /// #8). The selection mirrors the skip rules in `fold_skills_scoped`
+    /// (allocated sheet skills with the exclusivity and level resolution,
+    /// plus their linked buff records) and `fold_granted_stats` (deduped
+    /// Passive-class grants) exactly; the unit tests pin both sides of that
+    /// mirror: the raw base carries none of these stats and this fold owns
+    /// each exactly once.
+    pub fn timed_buff_fold(&self, build: &Build) -> TimedBuffFold {
+        let mut fold = TimedBuffFold::default();
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        // Exclusive skills are mutually exclusive in-game: mirror the
+        // active-exclusive choice of `fold_skills_scoped` (most points wins,
+        // ties go to the first tree).
+        let mut active_exclusive: Option<&str> = None;
+        let mut best_exclusive_pts = 0u8;
+        for class in &build.classes {
+            let tree = self.tree(*class);
+            for skill in &tree.skills {
+                if !skill.exclusive {
+                    continue;
+                }
+                if let Some(&pts) = build.skills.points.get(&skill.path)
+                    && pts > best_exclusive_pts
+                {
+                    best_exclusive_pts = pts;
+                    active_exclusive = Some(&skill.path);
+                }
+            }
+        }
+        for class in &build.classes {
+            let tree = self.tree(*class);
+            for skill in &tree.skills {
+                let Some(&pts) = build.skills.points.get(&skill.path) else {
+                    continue;
+                };
+                if pts == 0 || !Self::is_permanent_sheet_skill(skill) {
+                    continue;
+                }
+                if skill.exclusive && active_exclusive != Some(skill.path.as_str()) {
+                    continue;
+                }
+                let level = (pts + self.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
+                self.push_timed_record(&mut fold, &mut seen, skill, level, "tree skill", true);
+                for (field, target) in &skill.links {
+                    if field != "buffSkillName" {
+                        continue;
+                    }
+                    let Some(buff) = self.find_skill(target) else {
+                        continue;
+                    };
+                    let buff_level =
+                        (level + self.gear_skill_bonus(build, target)).min(buff.ultimate);
+                    self.push_timed_record(
+                        &mut fold,
+                        &mut seen,
+                        buff,
+                        buff_level,
+                        "linked buff record",
+                        true,
+                    );
+                }
+            }
+        }
+        for grant in self.resolved_grants(build) {
+            if !matches!(grant.class, GrantClass::Passive) {
+                continue;
+            }
+            let Some(skill) = self.items.grants.skill(&grant.skill) else {
+                continue;
+            };
+            self.push_timed_record(
+                &mut fold,
+                &mut seen,
+                skill,
+                grant.level.max(1),
+                "item grant",
+                false,
+            );
+        }
+        fold
+    }
+
+    /// Add one timed record to the fold: level-resolved authored stats, its
+    /// expected uptime, and the provenance row. `engine_filter` mirrors the
+    /// corresponding fold site (native/linked records exclude the record's
+    /// own cooldown/mana bookkeeping; granted stats fold raw).
+    fn push_timed_record(
+        &self,
+        fold: &mut TimedBuffFold,
+        seen: &mut std::collections::HashSet<String>,
+        skill: &Skill,
+        level: u8,
+        source: &'static str,
+        engine_filter: bool,
+    ) {
+        if !Self::is_timed_record(skill) || !seen.insert(skill.path.clone()) {
+            return;
+        }
+        let idx = (level as usize)
+            .saturating_sub(1)
+            .min(skill.level_stats.len().saturating_sub(1));
+        let Some(stats) = skill.level_stats.get(idx) else {
+            return;
+        };
+        let uptime = gd_model::skills::timed_buff_uptime(skill);
+        fold.rows.push(TimedBuffRow {
+            stats: stats
+                .iter()
+                .filter(|&&(i, _)| !engine_filter || !self.is_engine_local_field(i))
+                .map(|&(i, v)| (self.vocab.name(i).to_string(), v * uptime))
+                .collect(),
+            skill: skill.path.clone(),
+            name: skill.name.clone(),
+            source,
+            uptime,
+            duration_seconds: skill.duration_seconds,
+            interval_seconds: skill.cooldown_seconds + skill.cast_time_seconds,
+        });
+        fold.terms.push((stats.clone(), uptime, engine_filter));
+    }
+
+    fn is_engine_local_field(&self, i: u16) -> bool {
+        i == self.refs.cooldown
+            || i == self.refs.mana_cost
+            || i == self.refs.cooldown_reduction_modifier
+            || i == self.refs.mana_cost_reduction_modifier
+    }
+
+    /// Merge the uptime-weighted contributions of a [`TimedBuffFold`] into a
+    /// dense combat base / min-only pool. Callers run this on copies of the
+    /// raw base when `has_stats()` is true — the same pattern as
+    /// `BuffFold::combat_vectors`.
+    pub fn apply_timed_buff_fold(
+        &self,
+        fold: &TimedBuffFold,
+        base: &mut [f32],
+        min_only: &mut [f32],
+    ) {
+        for (stats, uptime, engine_filter) in &fold.terms {
+            let scaled: Vec<SparseStat> = stats
+                .iter()
+                .filter(|&&(i, _)| !engine_filter || !self.is_engine_local_field(i))
+                .map(|&(i, v)| (i, v * uptime))
+                .collect();
+            for &(i, v) in &scaled {
+                base[i as usize] += v;
+            }
+            self.accumulate_min_only(min_only, &scaled, None);
         }
     }
 
@@ -2013,16 +2265,16 @@ impl<'a> Evaluator<'a> {
                     .map(|s| gd_model::procs::grant_relevance(s, grant.level, self.vocab))
                     .unwrap_or_else(|| "unknown".to_string());
                 // A granted duration buff (`Skill_BuffSelfDuration`) is
-                // native-equivalent twice: folded as always-on like the
-                // permanent-sheet treatment AND rotation-scheduled like the
-                // native castables list (the native filter carries the same
-                // special case).
+                // native-equivalent twice: evaluated through the family #8
+                // uptime-weighted fold (never folded as always-on) AND
+                // rotation-scheduled like the native castables list (the
+                // native filter carries the same special case).
                 let duration_buff = skill
                     .map(|s| s.type_name == "Skill_BuffSelfDuration")
                     .unwrap_or(false);
                 let mechanic = if duration_buff {
-                    "duration buff (folded like the native permanent-sheet \
-                     treatment; rotation-scheduled)"
+                    "duration buff (folded at expected uptime \
+                     min(1, duration/(cooldown+cast)); rotation-scheduled)"
                         .to_string()
                 } else {
                     mechanic
@@ -2546,6 +2798,26 @@ impl<'a> Evaluator<'a> {
         // percent; the weapon ratio only shapes the displayed value, so it is
         // applied after the pipeline runs.
         let sheet = charsheet::compute_sheet_refs(base, &self.sheet_refs);
+        // Mechanics family #8: the raw base carries no timed self-buff stats
+        // (the fold skips them), so every combat term here evaluates on a
+        // copy weighted at the expected uptime. The display sheet, the
+        // resist constraints, and the toggle reservation stay on the raw
+        // base — unbuffed display, conservative constraints. Provenance rows
+        // stay empty on this hot path (the same convention as `proc_buffs`).
+        let timed_combat_owned: Option<(Vec<f32>, Vec<f32>)> = if self.has_timed_buffs(build) {
+            let fold = self.timed_buff_fold(build);
+            fold.has_stats().then(|| {
+                let (mut b, mut m) = (base.to_vec(), min_only.to_vec());
+                self.apply_timed_buff_fold(&fold, &mut b, &mut m);
+                (b, m)
+            })
+        } else {
+            None
+        };
+        let (eval_base, eval_min_only): (&[f32], &[f32]) = match &timed_combat_owned {
+            Some((b, m)) => (b.as_slice(), m.as_slice()),
+            None => (base, min_only),
+        };
         let mut dps = 0.0;
         let sheet_dps = 0.0;
         let mut rate = None;
@@ -2580,8 +2852,8 @@ impl<'a> Evaluator<'a> {
                 include_set_bonuses: include_set_conversions,
             };
             let result = self.main_skill_dps_inner(
-                base,
-                min_only,
+                eval_base,
+                eval_min_only,
                 &sheet,
                 build,
                 skill,
@@ -2611,7 +2883,7 @@ impl<'a> Evaluator<'a> {
             .iter()
             .all(|&t| sheet.resists[t as usize] >= 80.0);
         let pets = if self.has_allocated_pets(build) {
-            let rr = self.compute_rr(base, build, target.freeze_eligible);
+            let rr = self.compute_rr(eval_base, build, target.freeze_eligible);
             self.pet_dps(build, target, &rr)
         } else {
             Vec::new()
@@ -2650,6 +2922,7 @@ impl<'a> Evaluator<'a> {
             energy_cost_per_use,
             energy_reserved: self.toggle_reserved(build, base),
             proc_buffs: Vec::new(),
+            timed_buffs: Vec::new(),
             main_skill_cooldown,
             reset_chance,
             cast_time,
@@ -2819,6 +3092,10 @@ impl<'a> Evaluator<'a> {
                 // rate (the same wave-2 static approximation); when any
                 // modeled proc carries a stat window, every DPS term below
                 // recomputes on the uptime-weighted combat base.
+                // Mechanics family #8: the raw base is now genuinely
+                // unbuffed — timed self-buffs never fold into it. Their
+                // expected-uptime contribution merges first, then the proc
+                // payload fold stacks on top of it.
                 let mut result = if let Some(skill) = skill {
                     Some(self.main_skill_dps(
                         &base,
@@ -2837,23 +3114,41 @@ impl<'a> Evaluator<'a> {
                 };
                 let raw_rate = result.as_ref().map(|r| r.rate).unwrap_or(0.0);
                 let buff_fold = self.static_buff_fold(build, target, &sheet, raw_rate as f64);
+                let timed_buffs_owned = if self.has_timed_buffs(build) {
+                    let fold = self.timed_buff_fold(build);
+                    fold.has_stats().then_some(fold)
+                } else {
+                    None
+                };
                 let mut combat_owned: Option<(Vec<f32>, Vec<f32>)> = None;
+                if let Some(timed) = &timed_buffs_owned {
+                    let mut b = base.clone();
+                    let mut m = min_only.clone();
+                    self.apply_timed_buff_fold(timed, &mut b, &mut m);
+                    combat_owned = Some((b, m));
+                }
                 if buff_fold.has_stats() {
-                    combat_owned = Some(buff_fold.combat_vectors(&base, &min_only));
-                    if let (Some(skill), Some((cb, cm))) = (skill, combat_owned.as_ref()) {
-                        result = Some(self.main_skill_dps(
-                            cb,
-                            cm,
-                            &sheet,
-                            build,
-                            skill,
-                            &skill_fold.combat_stats,
-                            DpsContext {
-                                target,
-                                include_set_bonuses: true,
-                            },
-                        ));
-                    }
+                    let (b, m) = match &combat_owned {
+                        Some((b, m)) => buff_fold.combat_vectors(b, m),
+                        None => buff_fold.combat_vectors(&base, &min_only),
+                    };
+                    combat_owned = Some((b, m));
+                }
+                if combat_owned.is_some()
+                    && let (Some(skill), Some((cb, cm))) = (skill, combat_owned.as_ref())
+                {
+                    result = Some(self.main_skill_dps(
+                        cb,
+                        cm,
+                        &sheet,
+                        build,
+                        skill,
+                        &skill_fold.combat_stats,
+                        DpsContext {
+                            target,
+                            include_set_bonuses: true,
+                        },
+                    ));
                 }
                 let (combat_base_ref, combat_min_ref): (&[f32], &[f32]) = match &combat_owned {
                     Some((b, m)) => (b.as_slice(), m.as_slice()),
@@ -2973,6 +3268,7 @@ impl<'a> Evaluator<'a> {
                     leech,
                     grants: grant_reports.clone(),
                     proc_buffs,
+                    timed_buffs: timed_buffs_owned.map(|f| f.rows).unwrap_or_default(),
                 }
             })
             .collect()
@@ -5873,6 +6169,11 @@ pub struct BuildResult {
     /// when no modeled proc carries a stat window or when the caller is on
     /// the search hot path.
     pub proc_buffs: Vec<crate::procstream::ProcBuffTermReport>,
+    /// Mechanics family #8: the uptime-weighted timed self-buff folds behind
+    /// this result (one row per folded record, with its cadence assumption).
+    /// The sheet never carried these stats; evaluation weights them at
+    /// `min(1, duration/(cooldown+cast))`. Empty on the search hot path.
+    pub timed_buffs: Vec<TimedBuffRow>,
 }
 
 impl BuildResult {
@@ -6137,6 +6438,30 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
                 );
             }
         }
+    }
+    println!("== timed buff folds ==");
+    if result.timed_buffs.is_empty() {
+        println!("  none (no timed self-buff carries stats)");
+    }
+    for t in &result.timed_buffs {
+        let stats: Vec<String> = t
+            .stats
+            .iter()
+            .map(|(n, v)| format!("{n} {v:+.1}"))
+            .collect();
+        println!(
+            "  {} [{}] uptime {:.3} = min(1, {:.3}s / {:.3}s) [approximate]\n    {}",
+            t.skill,
+            t.source,
+            t.uptime,
+            t.duration_seconds,
+            t.interval_seconds,
+            if stats.is_empty() {
+                "no character stats on the record".to_string()
+            } else {
+                stats.join(", ")
+            },
+        );
     }
     // Energy budget: toggles reserve part of the pool; the rotation can burn
     // the rest (burst) before regen refills it (recovery). The verdicts here
@@ -8863,6 +9188,255 @@ mod tests {
         s.ultimate = 26;
         s.level_stats = vec![stats];
         s
+    }
+
+    /// A timed self-buff with an authored window and cadence.
+    fn timed_skill(
+        path: &str,
+        stats: Vec<SparseStat>,
+        duration: f32,
+        cooldown: f32,
+        cast: f32,
+    ) -> Skill {
+        let mut s = skill_with(path, "Skill_BuffSelfDuration", stats);
+        s.duration_seconds = duration;
+        s.cooldown_seconds = cooldown;
+        s.cast_time_seconds = cast;
+        s
+    }
+
+    /// Mechanics family #8: a pressed timed self-buff never folds into the
+    /// raw base; its expected-uptime contribution merges exactly once via
+    /// `timed_buff_fold`/`apply_timed_buff_fold` — partial, full, and
+    /// near-zero uptimes included. Permanent passives and toggles beside it
+    /// stay byte-identical to their authored values.
+    #[test]
+    fn timed_buff_folds_at_expected_uptime_and_permanents_stay_authored() {
+        let mut vocab = StatVocab::new();
+        let oa_partial = vocab.intern("characterOffensiveAbility");
+        let oa_full = vocab.intern("characterDefensiveAbility");
+        let oa_zero = vocab.intern("characterLife");
+        let sets = HashMap::new();
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![
+                    // 10s window over a 15s cooldown + 5s animation: uptime 1/2.
+                    timed_skill(
+                        "skills/timed.dbr",
+                        vec![(oa_partial, 50.0)],
+                        10.0,
+                        15.0,
+                        5.0,
+                    ),
+                    // 30s window over the same cycle: clamped at full uptime.
+                    timed_skill("skills/full.dbr", vec![(oa_full, 40.0)], 30.0, 15.0, 5.0),
+                    // 10s window on a 1000s cooldown: essentially never up.
+                    timed_skill("skills/rare.dbr", vec![(oa_zero, 25.0)], 10.0, 1000.0, 0.0),
+                    // Authored always-on records must not move.
+                    skill_with(
+                        "skills/passive.dbr",
+                        "Skill_Passive",
+                        vec![(oa_partial, 20.0)],
+                    ),
+                    skill_with(
+                        "skills/toggled.dbr",
+                        "Skill_BuffSelfToggled",
+                        vec![(oa_partial, 30.0)],
+                    ),
+                ],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: vec![],
+            },
+        ];
+        let items = empty_items();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        for path in [
+            "skills/timed.dbr",
+            "skills/full.dbr",
+            "skills/rare.dbr",
+            "skills/passive.dbr",
+            "skills/toggled.dbr",
+        ] {
+            build.skills.points.insert(path.to_string(), 1);
+        }
+        assert!(ev.has_timed_buffs(&build));
+
+        let mut base = vec![0.0; vocab.len()];
+        ev.fold_skills(&mut base, &mut [], &build);
+        // The raw base carries none of the timed buffs' stats...
+        assert_eq!(
+            base[oa_full as usize], 0.0,
+            "full-uptime record still skipped"
+        );
+        assert_eq!(base[oa_zero as usize], 0.0);
+        // ...and the permanent records keep their authored values.
+        assert_eq!(
+            base[oa_partial as usize], 50.0,
+            "passive 20 + toggle 30 fold authored; the timed buff does not"
+        );
+
+        // The fold owns each timed record exactly once with its uptime.
+        let fold = ev.timed_buff_fold(&build);
+        assert_eq!(
+            fold.rows.len(),
+            3,
+            "{:?}",
+            fold.rows
+                .iter()
+                .map(|r| r.skill.clone())
+                .collect::<Vec<_>>()
+        );
+        let by_path = |p: &str| fold.rows.iter().find(|r| r.skill == p).unwrap();
+        assert!((by_path("skills/timed.dbr").uptime - 0.5).abs() < 1e-6);
+        assert!((by_path("skills/full.dbr").uptime - 1.0).abs() < 1e-6);
+        assert!((by_path("skills/rare.dbr").uptime - 0.01).abs() < 1e-6);
+
+        let mut combat = base.clone();
+        let mut min_only = vec![0.0; vocab.len()];
+        ev.apply_timed_buff_fold(&fold, &mut combat, &mut min_only);
+        assert!(
+            (combat[oa_partial as usize] - 75.0).abs() < 1e-4,
+            "authored 50 (passive+toggle) + 50 x 1/2"
+        );
+        assert!(
+            (combat[oa_full as usize] - 40.0).abs() < 1e-4,
+            "authored at full uptime"
+        );
+        assert!((combat[oa_zero as usize] - 0.25).abs() < 1e-4, "25 x 0.01");
+    }
+
+    /// A linked timed buff record (`buffSkillName` target) is weighted like
+    /// a direct one instead of folding always-on through its parent.
+    #[test]
+    fn linked_timed_buff_record_is_weighted_not_always_on() {
+        let mut vocab = StatVocab::new();
+        let oa = vocab.intern("characterOffensiveAbility");
+        let sets = HashMap::new();
+        let mut parent = skill_with("skills/parent.dbr", "Skill_Passive", vec![(oa, 5.0)]);
+        parent.links.push((
+            "buffSkillName".to_string(),
+            "skills/link_buff.dbr".to_string(),
+        ));
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![
+                    parent,
+                    timed_skill("skills/link_buff.dbr", vec![(oa, 100.0)], 10.0, 15.0, 5.0),
+                ],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: vec![],
+            },
+        ];
+        let items = empty_items();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        build
+            .skills
+            .points
+            .insert("skills/parent.dbr".to_string(), 1);
+
+        let mut base = vec![0.0; vocab.len()];
+        ev.fold_skills(&mut base, &mut [], &build);
+        assert_eq!(
+            base[oa as usize], 5.0,
+            "only the parent's authored stats reach the base"
+        );
+        let fold = ev.timed_buff_fold(&build);
+        assert_eq!(fold.rows.len(), 1);
+        assert_eq!(fold.rows[0].source, "linked buff record");
+        assert!((fold.rows[0].uptime - 0.5).abs() < 1e-6);
+    }
+
+    /// Dedupe guard (mechanics family #8): a granted duration buff is
+    /// counted exactly once — excluded from the always-on sheet fold, absent
+    /// from the wave-3 proc machinery (no auto-controller means no modeled
+    /// proc), owned by the timed-buff fold, and reported once.
+    #[test]
+    fn granted_duration_buff_is_counted_exactly_once_at_expected_uptime() {
+        let mut vocab = StatVocab::new();
+        let oa = vocab.intern("characterOffensiveAbility");
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let mut items = empty_items();
+        let buff_path = "skills/item_timed_buff.dbr";
+        items.grants.skills.insert(
+            buff_path.to_string(),
+            timed_skill(buff_path, vec![(oa, 60.0)], 10.0, 15.0, 5.0),
+        );
+        let item_path = grant_item(
+            &mut items,
+            "items/buff_gear.dbr",
+            Slot::Chest,
+            vec![(buff_path.to_string(), 1, None)],
+        );
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Chest, item_path);
+
+        // Not a modeled proc: the §8.1 payload machinery has no term for it.
+        assert!(ev.modeled_procs(&build).is_empty());
+        // The sheet/gear fold carries none of its stats...
+        let mut base = vec![0.0; vocab.len()];
+        ev.fold_gear(&mut base, &mut [], &build);
+        assert_eq!(
+            base[oa as usize], 0.0,
+            "granted timed buff stays off the sheet"
+        );
+        // ...the timed fold owns it exactly once...
+        let fold = ev.timed_buff_fold(&build);
+        assert_eq!(fold.rows.len(), 1);
+        assert_eq!(fold.rows[0].source, "item grant");
+        let mut combat = base.clone();
+        ev.apply_timed_buff_fold(&fold, &mut combat, &mut []);
+        assert!(
+            (combat[oa as usize] - 30.0).abs() < 1e-4,
+            "60 x uptime 1/2, applied exactly once"
+        );
+        // ...and one full evaluation reports the same single row.
+        let result = ev.evaluate_target(
+            &build,
+            None::<&str>,
+            &TargetProfile::default(),
+            &CharConfig::default(),
+        );
+        assert_eq!(result.timed_buffs.len(), 1);
+        assert!((result.timed_buffs[0].uptime - 0.5).abs() < 1e-6);
+        // Confidence wiring: the fold surfaces as an explicit Approximate
+        // component citing the cadence assumption — never silence.
+        let comps = crate::confidence::build_confidence_components(&ev, &build, None, &result);
+        let fold_comp = comps
+            .iter()
+            .find(|c| c.record == "timed buff folds")
+            .expect("timed buff folds confidence component must exist");
+        assert!(
+            matches!(
+                fold_comp.confidence,
+                crate::confidence::Confidence::Approximate
+            ),
+            "{fold_comp:?}"
+        );
+        assert!(fold_comp.reason.contains("cooldown+cast"), "{fold_comp:?}");
     }
 
     #[test]

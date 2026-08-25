@@ -603,6 +603,25 @@ pub fn build_ledger(
     // Mirror `evaluate_targets_fold` exactly: a raw-base probe produces the
     // isolated rate the fold's §8.1 uptimes ride on; when any modeled proc
     // carries a stat window, every stage below runs on the weighted base.
+    // Mechanics family #8: the timed self-buff fold composes into the same
+    // combat base (the probe stays genuinely unbuffed — the sheet fold skips
+    // those records); its weighted contribution merges first, then the proc
+    // payload fold stacks on top.
+    let timed_fold_owned = if ev.has_timed_buffs(build) {
+        let fold = ev.timed_buff_fold(build);
+        fold.has_stats().then_some(fold)
+    } else {
+        None
+    };
+    let apply_timed = |folded: &mut Vec<f32>, folded_pool: &mut Vec<f32>| {
+        if let Some(timed) = &timed_fold_owned {
+            let mut b = folded.clone();
+            let mut m = folded_pool.clone();
+            ev.apply_timed_buff_fold(timed, &mut b, &mut m);
+            *folded = b;
+            *folded_pool = m;
+        }
+    };
     let buff_fold = if ev.has_foldable_payloads(build) {
         let probe_inputs =
             ev.collect_skill_inputs(&folded, build, skill, combat_stats, &mut scratch);
@@ -632,6 +651,7 @@ pub fn build_ledger(
             global_cdr_probe,
         );
         let fold = ev.static_buff_fold(build, target, &probe_sheet, probe_rate.rate as f64);
+        apply_timed(&mut folded, &mut folded_pool);
         if fold.has_stats() {
             let (cb, cm) = fold.combat_vectors(&folded, &folded_pool);
             folded = cb;
@@ -639,6 +659,7 @@ pub fn build_ledger(
         }
         Some(fold)
     } else {
+        apply_timed(&mut folded, &mut folded_pool);
         None
     };
     let mut scratch_combat = Vec::new();
