@@ -23,9 +23,9 @@ gate because item-proc mechanics are unmodelled.
 | 10 | `characterEnergyAbsorptionPercent` | not consumed anywhere | explicit known debt | yes | S-M | owner decision required |
 | 11 | Unclassified field campaign (30062 pairs / 335 fields incl. `characterRunSpeed`, `healSkillDelay`) | `coverage.rs::classify_field` fails dev audit by contract | unknown semantics | names known | M per cluster | live audit tests (opt-in) |
 | 12 | Secondary/pet-fired attacks (`Skill_Secondary`, `Skill_PetAttack`) | parsed, unevaluated | unsupported | yes | M-L | none specific |
-| 13 | Static-mode DoT stacking/refresh dynamics | per-source mean x saturation; no refresh dynamics | approximate | yes | S-M | ledger exactness gates |
+| 13 | Static-mode DoT stacking/refresh dynamics | RESOLVED 2026-08-25: static path already shares compute_dot with the ledger; formula documented, five unit tests pin saturation/refresh/cap; ledger clamp aligned (regression test failed pre-fix) | modeled (expected value) | yes | done | ledger exactness gates |
 | 14 | Attacker fumble + Bernoulli block variance in survival | compound-Poisson percentile squares expectation | approximate | partial | S | magnitudes already flagged approximate |
-| 15 | Weapon speed tags VeryFast/VerySlow | provisional offsets in `base_aps` | rule-validated constants | yes | S | in-game sheet measurement method documented |
+| 15 | Weapon speed tags VeryFast/VerySlow | RESOLVED 2026-08-25: Fast/Average/Slow factors capture-validated as-is; VerySlow evidence self-contradictory — factor flagged whenever equipped via confidence component; falsifiable contract documented (one observation settles it); reachability VeryFast x222 / VerySlow x189 in root DB | constants stand, VerySlow honestly marked | yes | done | one in-game observation per contract |
 | 16 | Cast-animation residual (0.35725 vs 0.357) | capture-implied constant spread <0.1% | documented residual | yes | S: accept as-is | Grenado anchor |
 | 17 | Weapon-swap second set | policy-rejected with warning | unsupported by policy (M8 stance) | n/a | L: parked, do not fan out | n/a |
 
