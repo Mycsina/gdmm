@@ -201,6 +201,9 @@ pub struct Evaluator<'a> {
     /// damage ledgers). Shared by every rayon worker of a search; the
     /// exhaustive solver constructs a disabled cache.
     pub cache: crate::cache::EvalCache,
+    /// P2 per-incumbent gear bonus snapshot: resolved +skill-level sources,
+    /// rebuilt only when the gear source paths change between candidates.
+    pub bonus_cache: crate::gearbonus::BonusCache,
 }
 
 /// Charge-skill per-use energy: the engine normalizes cooldown-charge
@@ -1086,98 +1089,19 @@ impl<'a> Evaluator<'a> {
 
     /// Gather skill stats into the buffer. Returns total points spent.
     /// Sum of +skill-level bonuses from all equipped gear for a skill path.
+    ///
+    /// Sources resolve through the per-incumbent snapshot
+    /// ([`crate::gearbonus::BonusCache`]): candidates sharing the same gear
+    /// state reuse the resolved sources instead of re-walking them.
     pub fn gear_skill_bonus(&self, build: &Build, skill_path: &str) -> u8 {
-        let sets = self.set_piece_counts(build);
-        self.gear_skill_bonus_indexed(build, &sets, skill_path)
-    }
-
-    /// Same as [`Self::gear_skill_bonus`] with the per-build set counts
-    /// hoisted, so fold loops pay one pass instead of one per skill.
-    fn gear_skill_bonus_indexed(
-        &self,
-        build: &Build,
-        sets: &[(&str, u32)],
-        skill_path: &str,
-    ) -> u8 {
-        let mut bonus = 0u8;
-        for slot in SLOTS {
-            let Some(path) = build.gear.items.get(slot) else {
-                continue;
-            };
-            let equipped = self
-                .items
-                .by_path
-                .get(path)
-                .and_then(|&id| self.items.items.get(id as usize));
-            // Only Magical/Rare items roll affixes; Epics and Legendaries are
-            // fixed and carry none.
-            let affix_eligible = equipped.is_some_and(|item| {
-                matches!(
-                    item.classification,
-                    gd_model::items::Classification::Magical
-                        | gd_model::items::Classification::Rare
-                )
-            });
-            if let Some(item) = equipped {
-                if crate::build::dbg_enabled() && !item.skill_bonuses.is_empty() {
-                    println!(
-                        "DEBUG gear {} bonuses: {:?} (looking for {skill_path})",
-                        item.path, item.skill_bonuses
-                    );
-                }
-                bonus = bonus.saturating_add(self.item_skill_bonus(item, skill_path));
-            }
-            for affix_map in [&build.gear.prefix, &build.gear.suffix] {
-                if let Some(path) = affix_map.get(slot)
-                    && let Some(affix) = self.find_affix(path)
-                    && affix_eligible
-                {
-                    bonus = bonus.saturating_add(self.item_skill_bonus(affix, skill_path));
-                }
-            }
-            if let Some(path) = build.gear.augment.get(slot)
-                && let Some(augment) = self.find_augment(path)
-            {
-                bonus = bonus.saturating_add(self.item_skill_bonus(augment, skill_path));
-            }
-            if let Some(path) = build.gear.component.get(slot)
-                && let Some(component) = self.find_component(path)
-            {
-                bonus = bonus.saturating_add(self.item_skill_bonus(component, skill_path));
-            }
-        }
-        if let Some(path) = build.gear.relic_bonus.as_deref()
-            && let Some(bonus_item) = self
-                .items
-                .relic_bonuses
-                .iter()
-                .find(|bonus| bonus.path == path)
-        {
-            bonus = bonus.saturating_add(self.item_skill_bonus(bonus_item, skill_path));
-        }
-        for (set_path, count) in sets {
-            let Some(set) = self.sets.get(*set_path) else {
-                continue;
-            };
-            let tier = (*count as usize).saturating_sub(1);
-            if let Some(skill_bonuses) = set.skill_bonuses.get(tier) {
-                bonus = bonus.saturating_add(skill_bonus_from_pairs(skill_bonuses, skill_path));
-            }
-            if let Some(mastery_bonuses) = set.mastery_bonuses.get(tier) {
-                bonus = bonus.saturating_add(self.mastery_bonus(mastery_bonuses, skill_path));
-            }
-        }
-        bonus
-    }
-
-    fn item_skill_bonus(&self, item: &Item, skill_path: &str) -> u8 {
-        skill_bonus_from_pairs(&item.skill_bonuses, skill_path)
-            .saturating_add(self.mastery_bonus(&item.mastery_bonuses, skill_path))
+        self.bonus_cache
+            .get(self, build)
+            .skill_bonus(self, skill_path)
     }
 
     /// True when the record path is one of the two mastery-bar records of
     /// the class with this id (`_classtree_*` or `_classtraining_*`).
-    fn is_mastery_bar_path(path: &str, id: u8) -> bool {
+    pub(crate) fn is_mastery_bar_path(path: &str, id: u8) -> bool {
         let rest = match path.strip_prefix("records/skills/playerclass") {
             Some(rest) => rest,
             None => return false,
@@ -1190,6 +1114,10 @@ impl<'a> Evaluator<'a> {
         rest.starts_with("/_classtree_class") || rest.starts_with("/_classtraining_")
     }
 
+    /// Reference mastery walk kept for snapshot-parity tests; the hot path
+    /// uses the per-class precomputed totals in
+    /// [`crate::gearbonus::MasteryByClass`].
+    #[cfg(test)]
     fn mastery_bonus(&self, bonuses: &[(String, u8)], skill_path: &str) -> u8 {
         let Some(&idx) = self.skill_index.get(skill_path) else {
             return 0;
@@ -1239,7 +1167,6 @@ impl<'a> Evaluator<'a> {
     ) -> SkillFold {
         let mut combat = Vec::new();
         let mut spent = 0u32;
-        let gear_sets = self.set_piece_counts(build);
         // Exclusive skills are mutually exclusive in-game: only one may be
         // toggled on, so only its stats count. The one with the most points
         // is treated as the active exclusive (ties go to the first tree).
@@ -1297,8 +1224,7 @@ impl<'a> Evaluator<'a> {
                 }
                 // Gear +skill bonuses raise the effective level (the game
                 // lets gear push a skill past its hard cap toward ultimate).
-                let level = (pts + self.gear_skill_bonus_indexed(build, &gear_sets, &skill.path))
-                    .min(skill.ultimate);
+                let level = (pts + self.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
                 let stats = self.skill_at(skill, level);
                 let sheet_skill = Self::is_permanent_sheet_skill(skill);
                 if crate::build::dbg_enabled() {
@@ -1426,9 +1352,8 @@ impl<'a> Evaluator<'a> {
                     if field == "buffSkillName"
                         && let Some(buff) = self.find_skill(target)
                     {
-                        let buff_level = (level
-                            + self.gear_skill_bonus_indexed(build, &gear_sets, target))
-                        .min(buff.ultimate);
+                        let buff_level =
+                            (level + self.gear_skill_bonus(build, target)).min(buff.ultimate);
                         let bstats = self.skill_at(buff, buff_level);
                         for &(i, v) in bstats {
                             if i == self.refs.cooldown
@@ -1455,9 +1380,8 @@ impl<'a> Evaluator<'a> {
                         continue;
                     };
                     let mod_points = build.skills.points.get(mod_path).copied().unwrap_or(0);
-                    let mod_level = (mod_points
-                        + self.gear_skill_bonus_indexed(build, &gear_sets, mod_path))
-                    .min(mod_skill.ultimate);
+                    let mod_level = (mod_points + self.gear_skill_bonus(build, mod_path))
+                        .min(mod_skill.ultimate);
                     let mstats = self.skill_at(mod_skill, mod_level);
                     for &(i, v) in mstats {
                         let n = self.vocab.name(i);
@@ -2336,7 +2260,7 @@ impl<'a> Evaluator<'a> {
     /// Set piece counts in deterministic slot order. The Vec replaces a
     /// per-call SipHash map on the fold hot path; keys borrow from
     /// `self.item_sets`.
-    fn set_piece_counts(&self, build: &Build) -> Vec<(&str, u32)> {
+    pub(crate) fn set_piece_counts(&self, build: &Build) -> Vec<(&str, u32)> {
         let mut counts: Vec<(&str, u32)> = Vec::new();
         for slot in SLOTS {
             let Some(path) = build.gear.items.get(slot) else {
@@ -5739,7 +5663,7 @@ pub fn fold_build_base(
     (base, min_only, fold.combat_stats)
 }
 
-fn skill_bonus_from_pairs(bonuses: &[(String, u8)], skill_path: &str) -> u8 {
+pub(crate) fn skill_bonus_from_pairs(bonuses: &[(String, u8)], skill_path: &str) -> u8 {
     bonuses
         .iter()
         .filter(|(path, _)| path == skill_path)
@@ -6379,6 +6303,7 @@ mod tests {
             data_fingerprint: 0,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
+            bonus_cache: Default::default(),
         };
         ev.build_index();
         ev
@@ -8823,6 +8748,7 @@ mod tests {
             data_fingerprint: 0,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
+            bonus_cache: Default::default(),
         };
         ev.build_index();
 
@@ -10371,6 +10297,7 @@ mod tests {
             data_fingerprint: 0,
             hash_values: Default::default(),
             cache: Default::default(),
+            bonus_cache: Default::default(),
         };
         ev.build_index();
         let tree_of = |path: &str| -> u8 {

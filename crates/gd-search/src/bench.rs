@@ -137,6 +137,7 @@ impl Instance {
             data_fingerprint: 0,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
+            bonus_cache: Default::default(),
         };
         ev.build_index();
         ev
@@ -3222,6 +3223,7 @@ pub fn run_bench_full(
                 data_fingerprint: 0,
                 hash_values: std::collections::HashMap::new(),
                 cache: Default::default(),
+                bonus_cache: Default::default(),
             };
             ev2.build_index();
             let mut cfg = inst.search_config(Duration::from_secs(t), s, rotation);
@@ -3534,6 +3536,7 @@ mod tests {
             data_fingerprint: 0,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
+            bonus_cache: Default::default(),
         };
         ev.build_index();
         let constraints = loose_constraints();

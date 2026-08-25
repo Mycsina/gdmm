@@ -818,6 +818,7 @@ mod tests {
             data_fingerprint: 0,
             hash_values: HashMap::new(),
             cache: crate::cache::EvalCache::default(),
+            bonus_cache: Default::default(),
         };
         ev.build_index();
         ev

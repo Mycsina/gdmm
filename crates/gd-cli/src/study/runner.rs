@@ -673,6 +673,7 @@ fn build_evaluator(model: &LoadedModel) -> Result<gd_evaluator::build::Evaluator
         data_fingerprint: gd_evaluator::hashes::hash_str(0, &model.store.provenance.fingerprint()),
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
+        bonus_cache: Default::default(),
     };
     evaluator.build_index();
     Ok(evaluator)

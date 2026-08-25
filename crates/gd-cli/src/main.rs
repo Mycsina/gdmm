@@ -38,6 +38,7 @@ pub(crate) fn evaluator_for(model: &LoadedModel) -> Result<gd_evaluator::build::
         data_fingerprint,
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
+        bonus_cache: Default::default(),
     };
     ev.build_index();
     Ok(ev)
@@ -3845,6 +3846,7 @@ fn bench_full_scale(
         data_fingerprint,
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
+        bonus_cache: Default::default(),
     };
     ev.build_index();
     println!(
@@ -5772,6 +5774,7 @@ fn search(
         imported_slot_rolls: Default::default(),
         data_fingerprint,
         cache: Default::default(),
+        bonus_cache: Default::default(),
     };
     evaluator.build_index();
     cfg.validate_frontier().map_err(anyhow::Error::msg)?;
@@ -7229,6 +7232,7 @@ fn tooltip(
         data_fingerprint,
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
+        bonus_cache: Default::default(),
     };
     ev.build_index();
     let char_cfg = CharConfig::from_allocations(100, [0; 3], [50, 50]);
@@ -7412,6 +7416,7 @@ fn evaluate_spec_file(
         imported_slot_rolls: Default::default(),
         data_fingerprint,
         cache: Default::default(),
+        bonus_cache: Default::default(),
     };
     ev.build_index();
     attach_imported_rolls(&mut ev, &build, &items, &vocab)?;
@@ -8734,6 +8739,7 @@ fn run_ledger_experiments(
         data_fingerprint: 0,
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
+        bonus_cache: Default::default(),
     };
     ev2.build_index();
 
@@ -9021,6 +9027,7 @@ pub(crate) fn new_evaluator<'a>(
         data_fingerprint: 0,
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
+        bonus_cache: Default::default(),
     };
     ev.build_index();
     ev
@@ -11674,6 +11681,7 @@ fn validate(game_dir: &std::path::Path) -> Result<()> {
         data_fingerprint,
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
+        bonus_cache: Default::default(),
     };
     evaluator.build_index();
     let enemy = [0.0; gd_model::damage::N_TYPES];
@@ -11754,6 +11762,7 @@ fn check(game_dir: &std::path::Path) -> Result<()> {
         data_fingerprint,
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
+        bonus_cache: Default::default(),
     };
     evaluator.build_index();
     let main_skill = build
@@ -13771,6 +13780,7 @@ mod tests {
             data_fingerprint,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
+            bonus_cache: Default::default(),
         };
         evaluator.build_index();
         let constraints = gd_evaluator::quality::BuildConstraints::ultimate();
@@ -13905,6 +13915,7 @@ mod tests {
             data_fingerprint,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
+            bonus_cache: Default::default(),
         };
         evaluator.build_index();
         attach_imported_rolls(&mut evaluator, &build, &items, &vocab).unwrap();
@@ -14038,6 +14049,7 @@ mod tests {
             data_fingerprint: 0,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
+            bonus_cache: Default::default(),
         };
         evaluator.build_index();
         let target = gd_model::damage::TargetProfile::default();

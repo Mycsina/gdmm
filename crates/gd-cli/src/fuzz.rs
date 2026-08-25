@@ -143,6 +143,7 @@ pub fn fresh_evaluator(model: &FuzzModel) -> Evaluator<'_> {
         data_fingerprint: gd_evaluator::hashes::hash_str(0, &model.store.provenance.fingerprint()),
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
+        bonus_cache: Default::default(),
     };
     ev.build_index();
     ev
@@ -1823,6 +1824,7 @@ fn synthetic_evaluator<'a>(
         data_fingerprint: 0,
         hash_values: HashMap::new(),
         cache: Default::default(),
+        bonus_cache: Default::default(),
     };
     ev.build_index();
     ev
