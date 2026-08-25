@@ -1,0 +1,74 @@
+{
+  "schema": "gdmm-item-pool-v1",
+  "source_db": "synthetic fixture (real record paths; see tests/gear_swap.rs)",
+  "items": [
+    {
+      "record_path": "records/items/gearaccessories/medals/b004a_medal.dbr",
+      "name": "b004a_medal"
+    },
+    {
+      "record_path": "records/items/gearaccessories/medals/b004d_medal.dbr",
+      "name": "b004d_medal"
+    },
+    {
+      "record_path": "records/items/gearaccessories/medals/c030_medal.dbr",
+      "name": "c030_medal"
+    },
+    {
+      "record_path": "records/items/gearaccessories/necklaces/a08_necklace02.dbr",
+      "name": "a08_necklace02"
+    },
+    {
+      "record_path": "records/items/gearaccessories/necklaces/c015_necklace.dbr",
+      "name": "c015_necklace"
+    },
+    {
+      "record_path": "records/items/gearaccessories/rings/a006_ring03.dbr",
+      "name": "a006_ring03"
+    },
+    {
+      "record_path": "records/items/gearaccessories/rings/d115_ring.dbr",
+      "name": "d115_ring"
+    },
+    {
+      "record_path": "records/items/gearaccessories/waist/d010_waist.dbr",
+      "name": "d010_waist"
+    },
+    {
+      "record_path": "records/items/gearfeet/d110_feet.dbr",
+      "name": "d110_feet"
+    },
+    {
+      "record_path": "records/items/gearhands/d110_hands.dbr",
+      "name": "d110_hands"
+    },
+    {
+      "record_path": "records/items/gearhead/c211_head.dbr",
+      "name": "c211_head"
+    },
+    {
+      "record_path": "records/items/gearlegs/b202_legs.dbr",
+      "name": "b202_legs"
+    },
+    {
+      "record_path": "records/items/gearweapons/shields/c013_shield.dbr",
+      "name": "c013_shield"
+    },
+    {
+      "record_path": "records/items/upgraded/gearhead/d025_head.dbr",
+      "name": "d025_head"
+    },
+    {
+      "record_path": "records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr",
+      "name": "d008_gun1h"
+    },
+    {
+      "record_path": "records/items/upgraded/gearweapons/guns1h/d009_gun1h.dbr",
+      "name": "d009_gun1h"
+    }
+  ],
+  "stats": {
+    "rows": 16,
+    "entries": 16
+  }
+}
