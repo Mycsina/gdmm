@@ -4,6 +4,24 @@ installed build: steam-build-24619876
 data fingerprint: d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d
 pinned builds before: steam-build-24512838, steam-build-24619876
 
+## 2026-08-25 — M23 mech-buffup (family #8): no pin moved
+
+Uptime-weighted timed self-buff folds (`Skill_BuffSelfDuration`) change
+evaluation output only for builds that allocate such a skill (tree,
+linked record, or grant) with uptime below 1. The locked fixture set
+(archetype rows, bench optima, acceptance sheet, C3 digests) allocates
+none: fast profile 908/908 green with every pinned row identical —
+nothing to re-pin. Before/after evidence on real data lives in
+evidence/m23/mech-buffup.md §3 (Ascension carrier: static 973 -> 622 DPS
+at uptime 0.417; full-uptime control byte-identical; rotation 986 ->
+630). EVALUATOR_SEMANTIC_VERSION bump remains pending for the wave.
+
+Known non-pins: `dev_mode_rejects_unknown_fields_on_installed_data_live_data`
+fails identically at base integration@d92e6a6 (family #11 coverage audit
+debt on the installed data), pre-existing, not a buffup regression. The
+two `addon_search_*` wall-clock flakes documented above did not reproduce
+in this run.
+
 ## 2026-08-25 — M23 mech-filler (family #4): one C3 parity digest moved, no archetype pin
 
 The default-attack filler stream (rotation mode) changes evaluation

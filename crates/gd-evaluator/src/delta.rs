@@ -470,21 +470,21 @@ impl<'a> BuildDelta<'a> {
                     };
                     combat_owned = Some((b, m));
                 }
-                if combat_owned.is_some() {
-                    if let (Some(skill), Some((cb, cm))) = (skill, combat_owned.as_ref()) {
-                        result = Some(self.ev.main_skill_dps(
-                            cb,
-                            cm,
-                            &sheet,
-                            &self.build,
-                            skill,
-                            &self.combat,
-                            crate::build::DpsContext {
-                                target,
-                                include_set_bonuses: true,
-                            },
-                        ));
-                    }
+                if combat_owned.is_some()
+                    && let (Some(skill), Some((cb, cm))) = (skill, combat_owned.as_ref())
+                {
+                    result = Some(self.ev.main_skill_dps(
+                        cb,
+                        cm,
+                        &sheet,
+                        &self.build,
+                        skill,
+                        &self.combat,
+                        crate::build::DpsContext {
+                            target,
+                            include_set_bonuses: true,
+                        },
+                    ));
                 }
                 let (combat_base_ref, combat_min_ref): (&[f32], &[f32]) = match &combat_owned {
                     Some((b, m)) => (b.as_slice(), m.as_slice()),

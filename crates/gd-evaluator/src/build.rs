@@ -1866,7 +1866,6 @@ impl<'a> Evaluator<'a> {
     /// expected uptime, and the provenance row. `engine_filter` mirrors the
     /// corresponding fold site (native/linked records exclude the record's
     /// own cooldown/mana bookkeeping; granted stats fold raw).
-    #[allow(clippy::too_many_arguments)]
     fn push_timed_record(
         &self,
         fold: &mut TimedBuffFold,
@@ -3135,21 +3134,21 @@ impl<'a> Evaluator<'a> {
                     };
                     combat_owned = Some((b, m));
                 }
-                if combat_owned.is_some() {
-                    if let (Some(skill), Some((cb, cm))) = (skill, combat_owned.as_ref()) {
-                        result = Some(self.main_skill_dps(
-                            cb,
-                            cm,
-                            &sheet,
-                            build,
-                            skill,
-                            &skill_fold.combat_stats,
-                            DpsContext {
-                                target,
-                                include_set_bonuses: true,
-                            },
-                        ));
-                    }
+                if combat_owned.is_some()
+                    && let (Some(skill), Some((cb, cm))) = (skill, combat_owned.as_ref())
+                {
+                    result = Some(self.main_skill_dps(
+                        cb,
+                        cm,
+                        &sheet,
+                        build,
+                        skill,
+                        &skill_fold.combat_stats,
+                        DpsContext {
+                            target,
+                            include_set_bonuses: true,
+                        },
+                    ));
                 }
                 let (combat_base_ref, combat_min_ref): (&[f32], &[f32]) = match &combat_owned {
                     Some((b, m)) => (b.as_slice(), m.as_slice()),
@@ -9423,6 +9422,21 @@ mod tests {
         );
         assert_eq!(result.timed_buffs.len(), 1);
         assert!((result.timed_buffs[0].uptime - 0.5).abs() < 1e-6);
+        // Confidence wiring: the fold surfaces as an explicit Approximate
+        // component citing the cadence assumption — never silence.
+        let comps = crate::confidence::build_confidence_components(&ev, &build, None, &result);
+        let fold_comp = comps
+            .iter()
+            .find(|c| c.record == "timed buff folds")
+            .expect("timed buff folds confidence component must exist");
+        assert!(
+            matches!(
+                fold_comp.confidence,
+                crate::confidence::Confidence::Approximate
+            ),
+            "{fold_comp:?}"
+        );
+        assert!(fold_comp.reason.contains("cooldown+cast"), "{fold_comp:?}");
     }
 
     #[test]
