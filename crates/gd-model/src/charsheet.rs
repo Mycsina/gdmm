@@ -141,6 +141,11 @@ pub struct Sheet {
     pub damage_absorbed: f32,
     /// Percent of each incoming hit absorbed (`damageAbsorptionPercent`).
     pub damage_absorbed_pct: f32,
+    /// Percent of each incoming hit absorbed as energy
+    /// (`characterEnergyAbsorptionPercent`, M23 mech-defense family 10).
+    /// Consumed on the survival path exactly like `damage_absorbed_pct`;
+    /// the energy-restoration half is unmodeled (no survival energy pool).
+    pub energy_absorption_pct: f32,
     /// Chance (percent) to completely avoid an incoming attack
     /// (`characterDodgePercent`).
     pub dodge_pct: f32,
@@ -292,6 +297,7 @@ pub struct SheetRefs {
     pub life_leech_max: u16,
     pub damage_absorbed: u16,
     pub damage_absorbed_pct: u16,
+    pub energy_absorption_pct: u16,
     pub dodge_pct: u16,
     pub cc_resist: u16,
     pub cc_resist_stun: u16,
@@ -357,6 +363,7 @@ pub fn sheet_refs(vocab: &StatVocab) -> SheetRefs {
         life_leech_max: g("offensiveLifeLeechMax"),
         damage_absorbed: g("damageAbsorption"),
         damage_absorbed_pct: g("damageAbsorptionPercent"),
+        energy_absorption_pct: g("characterEnergyAbsorptionPercent"),
         dodge_pct: g("characterDodgePercent"),
         cc_resist: g("defensiveCrowdControl"),
         cc_resist_stun: g("defensiveStun"),
@@ -498,6 +505,7 @@ pub fn compute_sheet_refs(base: &[f32], r: &SheetRefs) -> Sheet {
         },
         damage_absorbed: gv(base, r.damage_absorbed),
         damage_absorbed_pct: gv(base, r.damage_absorbed_pct),
+        energy_absorption_pct: gv(base, r.energy_absorption_pct),
         dodge_pct: gv(base, r.dodge_pct),
         cc_resist: gv(base, r.cc_resist),
         cc_resist_stun: gv(base, r.cc_resist_stun),
@@ -599,6 +607,21 @@ mod tests {
         assert_eq!(sheet.cc_resist_trap, 0.0);
         assert_eq!(sheet.cc_resist_petrify, 25.0);
         assert_eq!(sheet.cc_resist_sleep, 0.0);
+    }
+
+    #[test]
+    fn energy_absorption_folds_into_the_sheet() {
+        // Family 10 (M23 mech-defense): characterEnergyAbsorptionPercent
+        // mirrors damageAbsorptionPercent's sheet fold.
+        let mut vocab = StatVocab::new();
+        vocab.intern("characterEnergyAbsorptionPercent");
+        let base = {
+            let mut b = vec![0.0; vocab.len()];
+            b[vocab.get("characterEnergyAbsorptionPercent").unwrap() as usize] = 25.0;
+            b
+        };
+        let sheet = compute_sheet(&base, &vocab);
+        assert_eq!(sheet.energy_absorption_pct, 25.0);
     }
 
     #[test]

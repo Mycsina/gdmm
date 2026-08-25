@@ -464,6 +464,12 @@ pub struct PlayerDefense {
     pub damage_absorbed: f32,
     /// Percent of each incoming hit absorbed.
     pub damage_absorbed_pct: f32,
+    /// Percent of each incoming hit absorbed as energy
+    /// (`characterEnergyAbsorptionPercent`). Consumed like
+    /// `damage_absorbed_pct`; ASSUMPTION (M23 mech-defense, A10-1): the
+    /// absorbed portion prevents damage (and restores energy, which the
+    /// survival model has no pool to represent).
+    pub energy_absorption_pct: f32,
     /// Chance (percent) to completely avoid an incoming attack.
     pub dodge_pct: f32,
     /// Percent of incoming projectiles deflected (breaker payloads).
@@ -504,6 +510,7 @@ impl PlayerDefense {
             life_leech_pct: sheet.life_leech_pct,
             damage_absorbed: sheet.damage_absorbed,
             damage_absorbed_pct: sheet.damage_absorbed_pct,
+            energy_absorption_pct: sheet.energy_absorption_pct,
             dodge_pct: sheet.dodge_pct,
             deflect_pct: 0.0,
             cc_resist: sheet.cc_resist,
@@ -575,6 +582,9 @@ pub struct CbPayload {
     pub absorb_flat: f32,
     /// Percent absorb while active.
     pub absorb_pct: f32,
+    /// Percent energy-absorb while active
+    /// (`characterEnergyAbsorptionPercent`, family 10).
+    pub energy_absorb_pct: f32,
     /// Dodge chance while active.
     pub dodge_pct: f32,
     /// Projectile deflect chance while active.
@@ -961,10 +971,12 @@ fn incoming_process(
             };
             raw += post_resist as f64 * factor;
         }
-        // Block (expected value per hit), then % absorb, then flat absorb.
+        // Block (expected value per hit), then % absorb (damage and energy
+        // absorption, family 10), then flat absorb.
         let blocked = block_probability * (d.block.max(0.0) as f64).min(raw);
         let after = ((raw - blocked)
             * (1.0 - (d.damage_absorbed_pct / 100.0).clamp(0.0, 1.0) as f64)
+            * (1.0 - (d.energy_absorption_pct / 100.0).clamp(0.0, 1.0) as f64)
             - d.damage_absorbed as f64)
             .max(0.0);
         let after = after * crit_cond as f64;
@@ -1297,6 +1309,7 @@ fn apply_payload(d: &mut PlayerDefense, p: &CbPayload) {
     d.armor += p.armor;
     d.damage_absorbed += p.absorb_flat;
     d.damage_absorbed_pct += p.absorb_pct;
+    d.energy_absorption_pct += p.energy_absorb_pct;
     d.dodge_pct += p.dodge_pct;
     d.deflect_pct += p.deflect_pct;
     for t in 0..N_TYPES {
@@ -1327,6 +1340,7 @@ pub fn subtract_active_buff_leaks(breakers: &[CircuitBreaker], defense: &mut Pla
             armor: -cb.payload.armor,
             absorb_flat: -cb.payload.absorb_flat,
             absorb_pct: -cb.payload.absorb_pct,
+            energy_absorb_pct: -cb.payload.energy_absorb_pct,
             dodge_pct: -cb.payload.dodge_pct,
             deflect_pct: -cb.payload.deflect_pct,
             cc_resist: -cb.payload.cc_resist,
@@ -1600,6 +1614,7 @@ fn payload_has_defense(p: &CbPayload) -> bool {
         || p.armor != 0.0
         || p.absorb_flat != 0.0
         || p.absorb_pct != 0.0
+        || p.energy_absorb_pct != 0.0
         || p.dodge_pct != 0.0
         || p.deflect_pct != 0.0
         || p.cc_resist != 0.0
@@ -1624,6 +1639,7 @@ struct CbRefs {
     armor_mod: u16,
     absorb_flat: u16,
     absorb_pct: u16,
+    energy_absorb_pct: u16,
     dodge: u16,
     deflect: u16,
     cc_resist: u16,
@@ -1665,6 +1681,7 @@ fn cb_refs(vocab: &gd_model::vocab::StatVocab) -> CbRefs {
         armor_mod: g("defensiveProtectionModifier"),
         absorb_flat: g("damageAbsorption"),
         absorb_pct: g("damageAbsorptionPercent"),
+        energy_absorb_pct: g("characterEnergyAbsorptionPercent"),
         dodge: g("characterDodgePercent"),
         deflect: g("characterDeflectProjectile"),
         cc_resist: g("defensiveCrowdControl"),
@@ -1727,6 +1744,7 @@ fn cb_payload(refs: &CbRefs, stats: &[SparseStat]) -> CbPayload {
         armor: stat_sum_idx(stats, refs.armor) + stat_sum_idx(stats, refs.armor_mod),
         absorb_flat: stat_sum_idx(stats, refs.absorb_flat),
         absorb_pct: stat_sum_idx(stats, refs.absorb_pct),
+        energy_absorb_pct: stat_sum_idx(stats, refs.energy_absorb_pct),
         dodge_pct: stat_sum_idx(stats, refs.dodge),
         deflect_pct: stat_sum_idx(stats, refs.deflect),
         cc_resist: stat_sum_idx(stats, refs.cc_resist),
@@ -2129,6 +2147,7 @@ mod tests {
             life_leech_pct: 0.0,
             damage_absorbed: 0.0,
             damage_absorbed_pct: 0.0,
+            energy_absorption_pct: 0.0,
             dodge_pct: 0.0,
             deflect_pct: 0.0,
             cc_resist: 0.0,
@@ -2870,6 +2889,56 @@ mod tests {
         assert_eq!(p.cc_resist_sleep, 20.0);
         assert_eq!(p.cc_resist_freeze, 0.0);
         assert!(payload_has_defense(&p));
+    }
+
+    /// Family 10 (M23 mech-defense): energy absorption reduces the incoming
+    /// process multiplicatively, beside `damage_absorbed_pct`, and its
+    /// payload plumbing mirrors the damage-absorb field (extraction,
+    /// window application, leak subtraction).
+    #[test]
+    fn energy_absorption_reduces_incoming_damage() {
+        let scenario = burst_scenario();
+        let defense = base_defense();
+        let (_, mean0, _, _, _) = incoming_process(&scenario, &defense, 0.0);
+
+        let mut absorbing = base_defense();
+        absorbing.energy_absorption_pct = 25.0;
+        let (_, mean1, _, _, _) = incoming_process(&scenario, &absorbing, 0.0);
+        assert!((mean1 - mean0 * 0.75).abs() < 1e-5, "{mean0} -> {mean1}");
+
+        // Stacked with damage absorption: multiplicative, not additive.
+        let mut both = absorbing;
+        both.damage_absorbed_pct = 50.0;
+        let (_, mean2, _, _, _) = incoming_process(&scenario, &both, 0.0);
+        assert!((mean2 - mean0 * 0.5 * 0.75).abs() < 1e-5);
+    }
+
+    #[test]
+    fn energy_absorption_payload_flows_through_the_breaker_plumbing() {
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        vocab.intern("characterEnergyAbsorptionPercent");
+        let refs = cb_refs(&vocab);
+        let stats = vec![(vocab.get("characterEnergyAbsorptionPercent").unwrap(), 25.0)];
+        let p = cb_payload(&refs, &stats);
+        assert_eq!(p.energy_absorb_pct, 25.0);
+        assert!(payload_has_defense(&p));
+
+        let mut defense = base_defense();
+        apply_payload(&mut defense, &p);
+        assert_eq!(defense.energy_absorption_pct, 25.0);
+
+        // The leak-subtraction inverse restores the base state exactly.
+        let cb = CircuitBreaker {
+            path: "fixtures/sop.dbr".to_string(),
+            trigger: CbTrigger::ActiveBuff,
+            window_seconds: 4.0,
+            cooldown_seconds: 10.0,
+            payload: p,
+            attacker_cc: AttackerCc::default(),
+            schedule: Vec::new(),
+        };
+        subtract_active_buff_leaks(std::slice::from_ref(&cb), &mut defense);
+        assert_eq!(defense.energy_absorption_pct, 0.0);
     }
 }
 #[test]

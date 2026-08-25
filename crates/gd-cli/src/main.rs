@@ -7243,7 +7243,7 @@ fn evaluate_spec_file(
         );
         println!("== scenario survival ==");
         println!(
-            "defense: life {:.0}  DA {:.0}  armor {:.0} ({:.1}% absorption)  leech {:.1}%  block {:.0} ({:.0}%, {:.2}s effective from {:.2}s at {:+.0}%)  dodge {:.1}%  CC resist {:.0}/{:.0} (stun {:.0} freeze {:.0} knockdown {:.0} trap {:.0} petrify {:.0} sleep {:.0})  absorbed {:.0} + {:.1}%",
+            "defense: life {:.0}  DA {:.0}  armor {:.0} ({:.1}% absorption)  leech {:.1}%  block {:.0} ({:.0}%, {:.2}s effective from {:.2}s at {:+.0}%)  dodge {:.1}%  CC resist {:.0}/{:.0} (stun {:.0} freeze {:.0} knockdown {:.0} trap {:.0} petrify {:.0} sleep {:.0})  absorbed {:.0} + {:.1}% (+{:.0}% energy)",
             report.defense.life,
             report.defense.da,
             report.defense.armor,
@@ -7265,6 +7265,7 @@ fn evaluate_spec_file(
             report.defense.cc_resist_sleep,
             report.defense.damage_absorbed,
             report.defense.damage_absorbed_pct,
+            report.defense.energy_absorption_pct,
         );
         if report.circuit_breakers.is_empty() {
             println!("circuit breakers: none allocated");
