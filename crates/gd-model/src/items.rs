@@ -854,6 +854,29 @@ pub fn extract_stats(rec: &Record, _store: &Store, vocab: &mut StatVocab) -> Ext
             }
             continue;
         }
+        // Bonus flat damage ("+X {Type} Damage" on MI weapons, faction
+        // gear, and loot affixes): offensiveBonus{Type}{Min,Max} draws
+        // exactly like offensive{Type}{Min,Max} in the engine's flat-damage
+        // order (GDIA FLAT: Physical, then BonusPhysical), so it joins the
+        // same consumed pool. A paired offensiveBonus{Type}Chance marks a
+        // chance-gated proc payload; like chance-gated skillCooldownReduction
+        // above, those stay out of the deterministic baseline.
+        if let Some(rest) = name.strip_prefix("offensiveBonus") {
+            let suffix = rest
+                .strip_suffix("Min")
+                .map(|t| (t, "Min"))
+                .or_else(|| rest.strip_suffix("Max").map(|t| (t, "Max")));
+            if let Some((ty, suffix)) = suffix {
+                let gated = float_last(rec, &format!("offensiveBonus{ty}Chance")) > 0.0;
+                if !gated {
+                    let idx = vocab.intern(&format!("offensive{ty}{suffix}"));
+                    for v in values {
+                        builder.add(idx, v);
+                    }
+                }
+                continue;
+            }
+        }
         if let Some(in_type) = str_first(rec, "conversionInType") {
             if name == "conversionPercentage"
                 && let Some(out_type) = str_first(rec, "conversionOutType")
@@ -2526,6 +2549,50 @@ mod tests {
 
         assert!(proc_stats.iter().all(|(index, _)| *index != cdr));
         assert_eq!(global_stats, vec![(cdr, 14.0)]);
+    }
+
+    #[test]
+    fn bonus_flat_damage_joins_the_physical_pool_and_chance_gate_holds() {
+        // MI/affix "+X Physical Damage": offensiveBonusPhysical{Min,Max}
+        // translates onto the consumed offensivePhysical{Min,Max} pool
+        // (M23 fields family 11).
+        let path = "records/items/gearweapons/test.dbr";
+        let store = store_with(vec![record(
+            path,
+            "WeaponMelee_Mace",
+            vec![
+                field("offensivePhysicalMin", &[10.0]),
+                field("offensiveBonusPhysicalMin", &[12.0]),
+                field("offensiveBonusPhysicalMax", &[20.0]),
+            ],
+        )]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let (stats, ..) = extract_stats(store.get(path).unwrap(), &store, &mut vocab);
+        let phys_min = vocab.get("offensivePhysicalMin").unwrap();
+        let phys_max = vocab.get("offensivePhysicalMax").unwrap();
+        let bonus_min = vocab.get("offensiveBonusPhysicalMin");
+        assert_eq!(stats, vec![(phys_min, 22.0), (phys_max, 20.0)]);
+        assert_eq!(bonus_min, None);
+
+        // A paired chance field marks a chance-gated proc payload; those
+        // stay out of the deterministic baseline entirely.
+        let path = "records/items/lootaffixes/prefix/test.dbr";
+        let store = store_with(vec![record(
+            path,
+            "LootRandomizer",
+            vec![
+                field("offensiveBonusPhysicalMin", &[12.0]),
+                field("offensiveBonusPhysicalMax", &[20.0]),
+                field("offensiveBonusPhysicalChance", &[10.0]),
+            ],
+        )]);
+        let mut vocab = crate::vocab::StatVocab::new();
+        let (stats, ..) = extract_stats(store.get(path).unwrap(), &store, &mut vocab);
+        // Only the chance marker itself is interned; nothing reaches the
+        // physical pool.
+        let chance = vocab.get("offensiveBonusPhysicalChance").unwrap();
+        assert_eq!(stats, vec![(chance, 10.0)]);
+        assert!(vocab.get("offensivePhysicalMin").is_none());
     }
 
     #[test]
