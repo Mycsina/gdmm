@@ -657,6 +657,12 @@ pub(crate) fn render_markdown(report: &SwapReport) -> String {
                 "\nno upgrade found among {} candidate(s)",
                 slot.candidates_evaluated
             );
+        } else {
+            let _ = writeln!(
+                out,
+                "\nupgrade found among {} candidate(s):",
+                slot.candidates_evaluated
+            );
         }
         if !slot.alternatives.is_empty() {
             let _ = writeln!(
