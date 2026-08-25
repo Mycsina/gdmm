@@ -489,7 +489,10 @@ pub struct PlayerDefense {
     pub cc_resist_trap: f32,
     pub cc_resist_petrify: f32,
     pub cc_resist_sleep: f32,
-    /// Cap of the crowd-control duration reduction percent.
+    /// Authored cap (`defensiveCrowdControlMaxResist`) of the crowd-control
+    /// duration reduction percent. Zero means NO authored cap — the resist
+    /// pool then runs uncapped; the model never invents a default cap
+    /// (OQ-CC-2/OQ-CC-3).
     pub cc_resist_max: f32,
     /// Shield block amount.
     pub block: f32,
@@ -558,11 +561,23 @@ impl PlayerDefense {
     }
 
     /// The effective CC duration reduction for one scenario CC stream:
-    /// generic + the matching per-type resist, under the shared cap.
-    /// ASSUMPTION (M23 mech-defense, A9-1/A9-2): the game adds generic and
-    /// per-type resists for a CC of that type and caps the sum with the
-    /// single `defensiveCrowdControlMaxResist`; no capture in the repo
-    /// exercises the stacking rule.
+    /// generic + the matching per-type resist.
+    ///
+    /// TENTATIVE join (open question OQ-CC-1): same-type sources sum
+    /// additively (GetTotalDefenseType 0x180107440, RE 2026-08-25), but how
+    /// the generic bucket joins a per-type resist inside the CalculateStun
+    /// caller is unverified; the model assumes sum, flagged by the
+    /// confidence component "crowd-control resist join".
+    ///
+    /// TENTATIVE cap (open questions OQ-CC-2/OQ-CC-3): cap classes exist
+    /// per family + generic CC + All (NO Knockdown cap), but the binding
+    /// site was never located and no default cap value is verified — all
+    /// 242 `defensiveStunMaxResist` data carriers are zero placeholders,
+    /// and the only real authored raises (Eye of Reckoning,
+    /// hungeringreach) are generic `defensiveCrowdControlMaxResist`. The
+    /// model therefore applies min(pool, cap) ONLY where the build carries
+    /// an authored cap value; with none, the pool is uncapped (a default
+    /// cap would be invented, and a zero cap silently zeroes resists).
     pub fn effective_cc_resist(&self, kind: CcKind) -> f32 {
         let per_type = match kind {
             CcKind::Generic => 0.0,
@@ -573,7 +588,12 @@ impl PlayerDefense {
             CcKind::Petrify => self.cc_resist_petrify,
             CcKind::Sleep => self.cc_resist_sleep,
         };
-        (self.cc_resist + per_type).min(self.cc_resist_max).max(0.0)
+        let joined = self.cc_resist + per_type;
+        if self.cc_resist_max > 0.0 {
+            joined.min(self.cc_resist_max).max(0.0)
+        } else {
+            joined.max(0.0)
+        }
     }
 }
 
@@ -999,8 +1019,8 @@ fn incoming_process(
     }
     let incoming = landed * mean as f32;
     // Family 9: the scenario's CC stream carries one kind; generic and the
-    // matching per-type resist sum under the shared cap
-    // (`effective_cc_resist`).
+    // matching per-type resist join per `effective_cc_resist` (tentative
+    // sum, cap bound only when authored — OQ-CC-1/2/3).
     let cc_resist_eff = d.effective_cc_resist(scenario.cc_kind);
     let cc_duration_eff = scenario
         .cc_duration
@@ -2831,17 +2851,17 @@ mod tests {
         assert!((cc_kd - 0.9).abs() < 1e-6);
     }
 
-    /// Generic and per-type resists stack additively; one shared cap bounds
-    /// the sum (documented assumption A9-1/A9-2).
+    /// Generic and per-type resists stack additively (TENTATIVE join,
+    /// OQ-CC-1); where data authors a cap it bounds the sum.
     #[test]
-    fn generic_and_per_type_cc_resists_sum_under_the_shared_cap() {
+    fn generic_and_per_type_cc_resists_sum_under_an_authored_cap() {
         let d = PlayerDefense {
             cc_resist: 30.0,
             cc_resist_petrify: 35.0,
             cc_resist_max: 50.0,
             ..base_defense()
         };
-        // Sum 65% capped to 50%.
+        // Sum 65% capped to the authored 50%.
         assert_eq!(d.effective_cc_resist(CcKind::Petrify), 50.0);
         // Other kinds see the uncapped generic value.
         assert_eq!(d.effective_cc_resist(CcKind::Trap), 30.0);
@@ -2854,6 +2874,35 @@ mod tests {
             ..base_defense()
         };
         assert_eq!(uncapped.effective_cc_resist(CcKind::Sleep), 45.0);
+    }
+
+    /// Q2 (2026-08-25, TENTATIVE): cap classes exist but binding semantics
+    /// are unknown, and no default cap value is verified — all authored
+    /// `defensiveStunMaxResist` carriers are zero placeholders. A build
+    /// without an authored cap must keep its full resist pool (the old
+    /// min(pool, 0) default silently zeroed every CC resist).
+    #[test]
+    fn cc_resists_run_uncapped_when_no_cap_is_authored() {
+        let d = PlayerDefense {
+            cc_resist: 30.0,
+            cc_resist_stun: 65.0,
+            cc_resist_max: 0.0,
+            ..base_defense()
+        };
+        assert_eq!(d.effective_cc_resist(CcKind::Stun), 95.0);
+        assert_eq!(d.effective_cc_resist(CcKind::Generic), 30.0);
+
+        // The engine has NO Knockdown cap class at all (export census),
+        // yet the model holds a single authored generic cap field; until
+        // OQ-CC-3 locates which cap binds where, that one authored value
+        // applies uniformly across kinds — pinned here so any future
+        // per-kind split is a deliberate change.
+        let kd = PlayerDefense {
+            cc_resist_knockdown: 40.0,
+            cc_resist_max: 25.0,
+            ..base_defense()
+        };
+        assert_eq!(kd.effective_cc_resist(CcKind::Knockdown), 25.0);
     }
 
     /// The preset CC-kind assignments follow the preset descriptions
