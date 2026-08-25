@@ -4,6 +4,34 @@ installed build: steam-build-24619876
 data fingerprint: d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d
 pinned builds before: steam-build-24512838, steam-build-24619876
 
+## 2026-08-25 — M23 survivalcorr (CC removal + DoT pressure): no pin moved
+
+Both owner rulings change survival outputs by design. Verified expectation:
+the locked fixture set pins only DPS-side metrics — archetype rows, bench
+optima, and the acceptance sheet allocate no survival-sensitive assertion,
+and the full fast profile re-ran green after both family commits
+(903/903 passed, 69 skipped) with zero fixture-row edits in this branch.
+Nothing to re-pin. EVALUATOR_SEMANTIC_VERSION bump remains pending for
+the wave (orchestrator applies at merge); survival numbers differ for
+every build (DoT pressure applies per preset regardless of gear), so a
+post-bump re-run of the fixture set is still required before merge.
+
+Before/after on the owner acceptance carrier
+(fixtures/acceptance/sorcerer_ZP4m7YGZ, `build --scenarios all`):
+ttw_no fell celestial 25→13 s, sustained-boss 67→27 s, spell-burst
+85→46 s, large-burst 21→19 s, fast-small-hits 300→221 s (horizon-capped
+before); burst99 rose accordingly (celestial 11,312→16,227). CC-resist
+removal itself moves nothing on this build's TTW (it survived every
+scenario before and after); its stun 80/freeze 70 fold stays on the
+sheet as Supported-descriptive.
+
+Known non-pins: the two `addon_search_*` search.rs tests fail when the
+suite runs at default thread count on this loaded machine and pass at
+<= 4 threads (documented at base integration@4a8d55e); additionally,
+`gd-cli::gear_swap_sweeps_*` fails under a DEBUG-profile invocation
+(strict dev audit fails debug model loads by contract) and passes under
+--release — run the documented gate command.
+
 ## 2026-08-25 — M23 mech-filler (family #4): one C3 parity digest moved, no archetype pin
 
 The default-attack filler stream (rotation mode) changes evaluation

@@ -691,8 +691,9 @@ mod tests {
             gd_data::coverage::FieldSupport::Unclassified
         );
         // Fields with no disposition anywhere stay unclassified; noise fields
-        // are ignored. defensiveCrowdControl is consumed by M17's scenario
-        // survival (player CC resistance), so it is supported.
+        // are ignored. defensiveCrowdControl is folded on the sheet and
+        // classified Supported; the survival model stopped consuming it
+        // (owner ruling 2026-08-25) but the Supported class stands.
         assert_eq!(
             classify_field("defensiveCrowdControl", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Supported
