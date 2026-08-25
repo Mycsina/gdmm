@@ -614,6 +614,16 @@ impl<'a> Evaluator<'a> {
         if let Some(idx) = self.vocab.get("__petRrAll") {
             refs.rr_debuff[idx as usize] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
         }
+        // Mechanics family #2: the per-type proc-debuff slots the
+        // uptime-weighted fold translates enemy `-X% defensive{Type}` values
+        // onto (same consumption rule: negative value -> stack RR).
+        const SINGLE_TYPE: [&[u8]; N_TYPES] =
+            [&[0], &[1], &[2], &[3], &[4], &[5], &[6], &[7], &[8], &[9]];
+        for (t, slice) in SINGLE_TYPE.iter().enumerate() {
+            if let Some(idx) = self.vocab.get(gd_model::procs::PROC_RR_FIELDS[t]) {
+                refs.rr_debuff[idx as usize] = slice;
+            }
+        }
         self.refs = refs;
         self.sheet_refs = charsheet::sheet_refs(self.vocab);
     }
@@ -1479,11 +1489,20 @@ impl<'a> Evaluator<'a> {
         if !build.devotions.stars.is_empty() {
             for star in &build.devotions.stars {
                 // Devotion UI records use an `_skill` suffix for the proc
-                // payload attached to an allocated star. The payload's stats
-                // are conditional on that proc being active and therefore do
-                // not belong on the passive, no-procs sheet. Other nodes in
-                // the constellation remain separate star records and retain
-                // their unconditional passive stats.
+                // payload attached to an allocated star. Those stats are
+                // CONDITIONAL on the proc firing, so they never fold here
+                // unconditionally. Mechanics family #2 lifts the old blanket
+                // silence instead of the skip itself: every modeled proc's
+                // payload now reaches the combat base through
+                // `procstream::fold_proc_payloads`, weighted by its §8.1
+                // uptime (`static_buff_fold` in static mode, ledger uptimes
+                // in rotation mode); folding them here too would double
+                // count. Unmodeled triggers (LowHealth/LowMana/OnEquip/
+                // Other) stay excluded everywhere and surface their precise
+                // reason on the report rows instead of silence. Verified:
+                // no `_skill.dbr` star reachable through a constellation
+                // lacks a parsed proc, so this skip never drops passive
+                // stats.
                 if star.ends_with("_skill.dbr") {
                     continue;
                 }
@@ -1538,6 +1557,9 @@ impl<'a> Evaluator<'a> {
 
         let mut points = 0u32;
         for c in &build.devotions.constellations {
+            // See the exact-star branch above: `_skill.dbr` payloads are
+            // owned by the uptime-weighted fold (mechanics family #2), never
+            // folded unconditionally here.
             let stars = self.constellations.get(c);
             let stars = match stars {
                 Some(s) => s,
@@ -2703,6 +2725,7 @@ impl<'a> Evaluator<'a> {
             energy_cost_per_sec,
             energy_cost_per_use,
             energy_reserved: self.toggle_reserved(build, base),
+            proc_buffs: Vec::new(),
             main_skill_cooldown,
             reset_chance,
             cast_time,
@@ -2867,43 +2890,91 @@ impl<'a> Evaluator<'a> {
                 let mut reset_chain_casts = 0.0;
                 let mut main_skill_clear = ClearScore::default();
                 let mut leech = LeechReport::default();
-                if let Some(skill) = skill {
-                    let context = DpsContext {
-                        target,
-                        include_set_bonuses: true,
-                    };
-                    let result = self.main_skill_dps(
+                // M23 mechanics family #2: the first pass runs on the raw
+                // base so the fold's uptimes ride on the achieved isolated
+                // rate (the same wave-2 static approximation); when any
+                // modeled proc carries a stat window, every DPS term below
+                // recomputes on the uptime-weighted combat base.
+                let mut result = if let Some(skill) = skill {
+                    Some(self.main_skill_dps(
                         &base,
                         &min_only,
                         &sheet,
                         build,
                         skill,
                         &skill_fold.combat_stats,
-                        context,
-                    );
-                    dps = result.dps;
-                    sheet_dps = result.sheet_dps;
-                    rate = Some(result.rate);
-                    dmg_breakdown = result.dmg_breakdown;
-                    dot_breakdown = result.dot_breakdown;
-                    dot_dps = result.dot_dps;
-                    per_hit = result.per_hit;
-                    ticks_per_sec = result.ticks_per_sec;
-                    rata_damage = result.rata_damage;
-                    energy_cost_per_sec = result.energy_cost_per_sec;
-                    energy_cost_per_use = result.energy_cost_per_use;
-                    main_skill_cooldown = result.cooldown;
-                    charges = result.charges;
-                    sheet_per_hit = result.sheet_per_hit;
-                    reset_chance = result.reset_chance;
-                    cast_time = result.cast_time;
-                    reset_chain_casts = result.reset_chain_casts;
-                    main_skill_clear = result.clear;
-                    leech = result.leech;
+                        DpsContext {
+                            target,
+                            include_set_bonuses: true,
+                        },
+                    ))
+                } else {
+                    None
+                };
+                let raw_rate = result.as_ref().map(|r| r.rate).unwrap_or(0.0);
+                let buff_fold = self.static_buff_fold(build, target, &sheet, raw_rate as f64);
+                let mut combat_owned: Option<(Vec<f32>, Vec<f32>)> = None;
+                if buff_fold.has_stats() {
+                    combat_owned = Some(buff_fold.combat_vectors(&base, &min_only));
+                    if let (Some(skill), Some((cb, cm))) = (skill, combat_owned.as_ref()) {
+                        result = Some(self.main_skill_dps(
+                            cb,
+                            cm,
+                            &sheet,
+                            build,
+                            skill,
+                            &skill_fold.combat_stats,
+                            DpsContext {
+                                target,
+                                include_set_bonuses: true,
+                            },
+                        ));
+                    }
+                }
+                let (combat_base_ref, combat_min_ref): (&[f32], &[f32]) = match &combat_owned {
+                    Some((b, m)) => (b.as_slice(), m.as_slice()),
+                    None => (&base, &min_only),
+                };
+                // The stream scheduler's crit/rate rolls read the same
+                // combat-consistent sheet the weighted pipeline sees.
+                let combat_sheet_owned;
+                let combat_sheet: &gd_model::charsheet::Sheet = if combat_owned.is_some() {
+                    combat_sheet_owned =
+                        charsheet::compute_sheet_refs(combat_base_ref, &self.sheet_refs);
+                    &combat_sheet_owned
+                } else {
+                    &sheet
+                };
+                let proc_buffs = self.buff_fold_report(
+                    &buff_fold,
+                    false,
+                    "static mode: uptime from the documented default rates \
+                     (main skill's isolated rate / default encounter)",
+                );
+                if let Some(r) = &result {
+                    dps = r.dps;
+                    sheet_dps = r.sheet_dps;
+                    rate = Some(r.rate);
+                    dmg_breakdown = r.dmg_breakdown;
+                    dot_breakdown = r.dot_breakdown;
+                    dot_dps = r.dot_dps;
+                    per_hit = r.per_hit;
+                    ticks_per_sec = r.ticks_per_sec;
+                    rata_damage = r.rata_damage;
+                    energy_cost_per_sec = r.energy_cost_per_sec;
+                    energy_cost_per_use = r.energy_cost_per_use;
+                    main_skill_cooldown = r.cooldown;
+                    charges = r.charges;
+                    sheet_per_hit = r.sheet_per_hit;
+                    reset_chance = r.reset_chance;
+                    cast_time = r.cast_time;
+                    reset_chain_casts = r.reset_chain_casts;
+                    main_skill_clear = r.clear;
+                    leech = r.leech.clone();
                 }
 
                 let pets = if self.has_allocated_pets(build) {
-                    let rr = self.compute_rr(&base, build, target.freeze_eligible);
+                    let rr = self.compute_rr(combat_base_ref, build, target.freeze_eligible);
                     self.pet_dps(build, target, &rr)
                 } else {
                     Vec::new()
@@ -2921,12 +2992,15 @@ impl<'a> Evaluator<'a> {
                 // main skill's isolated rate; defensive triggers on the
                 // documented encounter assumptions). Every assumption-driven
                 // term is reported APPROXIMATE through the grant reports.
+                // Family #2: the streams evaluate on the buff-weighted combat
+                // base so proc hits see the same conditional stats the main
+                // pipeline does.
                 let proc_summary = self.static_trigger_stream(
                     build,
                     target,
-                    &base,
-                    &min_only,
-                    &sheet,
+                    combat_base_ref,
+                    combat_min_ref,
+                    combat_sheet,
                     rate.unwrap_or(0.0),
                     &mut leech,
                 );
@@ -2974,6 +3048,7 @@ impl<'a> Evaluator<'a> {
                     rotation: None,
                     leech,
                     grants: grant_reports.clone(),
+                    proc_buffs,
                 }
             })
             .collect()
@@ -5678,6 +5753,7 @@ fn skill_bonus_from_pairs(bonuses: &[(String, u8)], skill_path: &str) -> u8 {
 /// isolated reset model's rate (see the reset block in
 /// [`Evaluator::main_skill_dps_inner`]), and `reset_chance`, `cast_time`, and
 /// `reset_chain_casts` document the terms that produced it.
+#[derive(Clone)]
 pub struct MainSkillDps {
     pub dps: f32,
     /// The sheet-formula DPS (verification mode): per-hit x rate, with NO
@@ -5868,6 +5944,11 @@ pub struct BuildResult {
     /// mechanic, expected relevance, and evaluated/unsupported state. Empty
     /// on the search hot path (the fast score path does not resolve grants).
     pub grants: Vec<gd_model::procs::GrantReport>,
+    /// Mechanics family #2: the uptime-weighted proc payload folds behind
+    /// this result (one row per modeled term, with its provenance). Empty
+    /// when no modeled proc carries a stat window or when the caller is on
+    /// the search hot path.
+    pub proc_buffs: Vec<crate::procstream::ProcBuffTermReport>,
 }
 
 impl BuildResult {
@@ -6093,6 +6174,45 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
             "  record {}  level {}  source {}\n    mechanic: {}  relevance: {}\n    state: {state}",
             g.record, g.level, g.source, g.mechanic, g.relevance
         );
+    }
+    println!("== proc payload folds ==");
+    if result.proc_buffs.is_empty() {
+        println!("  none (no modeled proc carries a stat window)");
+    }
+    for t in &result.proc_buffs {
+        let kind = match t.kind {
+            Some(crate::procstream::PayloadKind::PlayerBuff) => "player buff",
+            Some(crate::procstream::PayloadKind::EnemyDebuff) => "enemy debuff",
+            None => "skipped",
+        };
+        let trust = if t.modeled { "modeled" } else { "approximate" };
+        match (&t.kind, &t.skipped_reason) {
+            (Some(_), _) if !t.stats.is_empty() => {
+                let stats: Vec<String> = t
+                    .stats
+                    .iter()
+                    .map(|(n, v)| format!("{n} {v:+.1}"))
+                    .collect();
+                println!(
+                    "  {} [{}] uptime {:.3} ({}) — {} [{trust}]\n    {}\n    {}",
+                    t.skill,
+                    t.trigger.label(),
+                    t.uptime,
+                    t.formula,
+                    kind,
+                    t.note,
+                    stats.join(", ")
+                );
+            }
+            _ => {
+                println!(
+                    "  {} [{}] not folded: {}",
+                    t.skill,
+                    t.trigger.label(),
+                    t.skipped_reason.as_deref().unwrap_or("no stat window")
+                );
+            }
+        }
     }
     // Energy budget: toggles reserve part of the pool; the rotation can burn
     // the rest (burst) before regen refills it (recovery). The verdicts here

@@ -422,44 +422,93 @@ impl<'a> BuildDelta<'a> {
                 let mut reset_chain_casts = 0.0;
                 let mut main_skill_clear = gd_model::clear::ClearScore::default();
                 let mut leech = gd_model::leech::LeechReport::default();
-                if let Some(skill) = skill {
-                    let context = crate::build::DpsContext {
-                        target,
-                        include_set_bonuses: true,
-                    };
-                    let result = self.ev.main_skill_dps(
+                // M23 mechanics family #2: mirror the static path exactly —
+                // first pass on the raw base for the fold's uptimes, then a
+                // combat-base recompute when any modeled proc carries a stat
+                // window (M4: the incremental path must agree with the full
+                // evaluation to the last digit).
+                let mut result = if let Some(skill) = skill {
+                    Some(self.ev.main_skill_dps(
                         &base,
                         &min_only,
                         &sheet,
                         &self.build,
                         skill,
                         &self.combat,
-                        context,
-                    );
-                    dps = result.dps;
-                    sheet_dps = result.sheet_dps;
-                    rate = Some(result.rate);
-                    charges = result.charges;
-                    sheet_per_hit = result.sheet_per_hit;
-                    dmg_breakdown = result.dmg_breakdown;
-                    dot_breakdown = result.dot_breakdown;
-                    dot_dps = result.dot_dps;
-                    per_hit = result.per_hit;
-                    ticks_per_sec = result.ticks_per_sec;
-                    rata_damage = result.rata_damage;
-                    energy_cost_per_sec = result.energy_cost_per_sec;
-                    energy_cost_per_use = result.energy_cost_per_use;
-                    main_skill_cooldown = result.cooldown;
-                    reset_chance = result.reset_chance;
-                    cast_time = result.cast_time;
-                    reset_chain_casts = result.reset_chain_casts;
-                    main_skill_clear = result.clear;
-                    leech = result.leech;
+                        crate::build::DpsContext {
+                            target,
+                            include_set_bonuses: true,
+                        },
+                    ))
+                } else {
+                    None
+                };
+                let raw_rate = result.as_ref().map(|r| r.rate).unwrap_or(0.0);
+                let buff_fold =
+                    self.ev
+                        .static_buff_fold(&self.build, target, &sheet, raw_rate as f64);
+                let mut combat_owned: Option<(Vec<f32>, Vec<f32>)> = None;
+                if buff_fold.has_stats() {
+                    combat_owned = Some(buff_fold.combat_vectors(&base, &min_only));
+                    if let (Some(skill), Some((cb, cm))) = (skill, combat_owned.as_ref()) {
+                        result = Some(self.ev.main_skill_dps(
+                            cb,
+                            cm,
+                            &sheet,
+                            &self.build,
+                            skill,
+                            &self.combat,
+                            crate::build::DpsContext {
+                                target,
+                                include_set_bonuses: true,
+                            },
+                        ));
+                    }
+                }
+                let (combat_base_ref, combat_min_ref): (&[f32], &[f32]) = match &combat_owned {
+                    Some((b, m)) => (b.as_slice(), m.as_slice()),
+                    None => (&base, &min_only),
+                };
+                // Mirror the static path's combat-consistent stream sheet.
+                let combat_sheet_owned;
+                let combat_sheet: &gd_model::charsheet::Sheet = if combat_owned.is_some() {
+                    combat_sheet_owned =
+                        charsheet::compute_sheet_refs(combat_base_ref, &self.ev.sheet_refs);
+                    &combat_sheet_owned
+                } else {
+                    &sheet
+                };
+                let proc_buffs = self.ev.buff_fold_report(
+                    &buff_fold,
+                    false,
+                    "static mode: uptime from the documented default rates \
+                     (main skill's isolated rate / default encounter)",
+                );
+                if let Some(r) = &result {
+                    dps = r.dps;
+                    sheet_dps = r.sheet_dps;
+                    rate = Some(r.rate);
+                    charges = r.charges;
+                    sheet_per_hit = r.sheet_per_hit;
+                    dmg_breakdown = r.dmg_breakdown;
+                    dot_breakdown = r.dot_breakdown;
+                    dot_dps = r.dot_dps;
+                    per_hit = r.per_hit;
+                    ticks_per_sec = r.ticks_per_sec;
+                    rata_damage = r.rata_damage;
+                    energy_cost_per_sec = r.energy_cost_per_sec;
+                    energy_cost_per_use = r.energy_cost_per_use;
+                    main_skill_cooldown = r.cooldown;
+                    reset_chance = r.reset_chance;
+                    cast_time = r.cast_time;
+                    reset_chain_casts = r.reset_chain_casts;
+                    main_skill_clear = r.clear;
+                    leech = r.leech.clone();
                 }
                 let pets = if self.ev.has_allocated_pets(&self.build) {
-                    let rr = self
-                        .ev
-                        .compute_rr(&base, &self.build, target.freeze_eligible);
+                    let rr =
+                        self.ev
+                            .compute_rr(combat_base_ref, &self.build, target.freeze_eligible);
                     self.ev.pet_dps(&self.build, target, &rr)
                 } else {
                     Vec::new()
@@ -474,14 +523,15 @@ impl<'a> BuildDelta<'a> {
                 }
                 // M23 mechanics family #1: the incremental path mirrors the
                 // static fold's trigger-stream scheduling exactly (same
-                // helper, same assumptions).
+                // helper, same assumptions). Family #2: on the combat base,
+                // like the full path.
                 let main_rate = rate.unwrap_or(0.0);
                 let proc_summary = self.ev.static_trigger_stream(
                     &self.build,
                     target,
-                    &base,
-                    &min_only,
-                    &sheet,
+                    combat_base_ref,
+                    combat_min_ref,
+                    combat_sheet,
                     main_rate,
                     &mut leech,
                 );
@@ -534,6 +584,7 @@ impl<'a> BuildDelta<'a> {
                     rotation: None,
                     leech,
                     grants: grant_reports,
+                    proc_buffs,
                 }
             })
             .collect()

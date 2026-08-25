@@ -1515,6 +1515,7 @@ pub fn loadout_legal(db: &ItemDb, gear: &std::collections::HashMap<Slot, String>
 }
 
 pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
+    crate::procs::ensure_proc_rr_fields(vocab);
     let mut db = ItemDb {
         items: Vec::new(),
         by_path: std::collections::HashMap::new(),

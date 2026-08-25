@@ -361,6 +361,34 @@ pub fn proc_uptime(p: f64, lambda: f64, icd: f64, duration: f64) -> (&'static st
     }
 }
 
+/// The dedicated per-type synthetic base slots for proc-carried enemy
+/// resist debuffs (mechanics family #2). Enemy debuffs author NEGATIVE
+/// `defensive{Type}` values; folding those into the shared player base would
+/// corrupt the player's own resist sheet, so the fold translates them onto
+/// these slots (the `__petRr*` precedent) and `compute_rr` consumes them
+/// through its existing negative-value branch. Indexed by damage type.
+pub const PROC_RR_FIELDS: [&str; crate::damage::N_TYPES] = [
+    "__procRrPhysical",
+    "__procRrPierce",
+    "__procRrFire",
+    "__procRrCold",
+    "__procRrLightning",
+    "__procRrAether",
+    "__procRrChaos",
+    "__procRrLife",
+    "__procRrPoison",
+    "__procRrBleeding",
+];
+
+/// Guarantee the synthetic proc-RR slots exist in the vocabulary. Called by
+/// the model builders that parse procs (devotions, item grants) so every
+/// evaluator sees the same indices for a given data set.
+pub fn ensure_proc_rr_fields(vocab: &mut StatVocab) {
+    for field in PROC_RR_FIELDS {
+        vocab.intern(field);
+    }
+}
+
 /// Parse an auto-cast controller path. The controller record's own
 /// `triggerType` and `chanceToRun` fields are authoritative; the filename
 /// convention is the fallback for records the store cannot resolve or that

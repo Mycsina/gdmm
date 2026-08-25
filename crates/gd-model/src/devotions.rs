@@ -267,6 +267,7 @@ fn float_first(rec: &Record, name: &str) -> f32 {
 pub const AFFINITY_NAMES: [&str; 5] = ["Ascendant", "Chaos", "Eldritch", "Order", "Primordial"];
 
 pub fn build_devotion_db(store: &Store, vocab: &mut StatVocab) -> DevotionDb {
+    crate::procs::ensure_proc_rr_fields(vocab);
     let mut db = DevotionDb {
         constellations: HashMap::new(),
         names: HashMap::new(),

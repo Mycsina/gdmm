@@ -804,6 +804,61 @@ pub fn build_confidence_components(
         }
     }
 
+    // Mechanics family #2: uptime-weighted proc payload folds. Every folded
+    // term gets an explicit component — data-driven ledger uptimes are
+    // Modeled, assumption-driven static/encounter uptimes are Approximate —
+    // so a folded +X% damage or -X% resist can never print as silently
+    // validated. Skipped terms stay visible on the report rows with their
+    // reasons; they contribute zero and carry no component.
+    if !result.proc_buffs.is_empty() {
+        let headline = result.proc_buffs.iter().any(|t| {
+            t.kind == Some(crate::procstream::PayloadKind::PlayerBuff)
+                && t.stats.iter().any(|(n, v)| {
+                    *v != 0.0
+                        && (n.starts_with("offensive") && n.ends_with("Modifier")
+                            || n.starts_with("characterOffensiveAbility")
+                            || n.starts_with("characterAttackSpeed"))
+                })
+        });
+        let relevance = if headline {
+            Relevance::Headline
+        } else {
+            Relevance::Supporting
+        };
+        let modeled_count = result
+            .proc_buffs
+            .iter()
+            .filter(|t| t.kind.is_some() && t.modeled)
+            .count();
+        let assumed_count = result
+            .proc_buffs
+            .iter()
+            .filter(|t| t.kind.is_some() && !t.modeled)
+            .count();
+        if modeled_count > 0 {
+            components.push(ComponentConfidence::new(
+                "proc payload folds",
+                format!("stat windows at rotation-ledger uptimes ({modeled_count} terms)"),
+                relevance,
+                Confidence::Modeled,
+                "Folded at the §8.1 uptime of the proc's authored window on the \
+                 simulated stream. Sensitivity is linear in uptime below 1; the \
+                 buffed stats' feedback onto the trigger rates is not iterated.",
+            ));
+        }
+        if assumed_count > 0 {
+            components.push(ComponentConfidence::new(
+                "proc payload folds",
+                format!("stat windows at documented default uptimes ({assumed_count} terms)"),
+                relevance,
+                Confidence::Approximate,
+                "Folded at uptimes from the documented default rate assumptions \
+                 (main skill's isolated cast rate / default encounter). The real \
+                 stream can differ; sensitivity is linear in uptime below 1.",
+            ));
+        }
+    }
+
     // Display fields: display-only diagnostics; every one cancels in a
     // relative comparison because no delta claim depends on it.
     let tempest = tempest_star_allocated(ev, build);

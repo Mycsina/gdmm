@@ -7631,6 +7631,7 @@ mod tests {
             metrics: gd_model::skills::ButtonMetrics::default(),
             clear: Default::default(),
             grants: Vec::new(),
+            proc_buffs: Vec::new(),
             rotation: None,
             leech: Default::default(),
         }
@@ -9388,6 +9389,7 @@ mod tests {
             rotation: None,
             leech: Default::default(),
             grants: Vec::new(),
+            proc_buffs: Vec::new(),
         }
     }
 
