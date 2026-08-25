@@ -15,7 +15,7 @@ gate because item-proc mechanics are unmodelled.
 | 2 | Proc-carried buff/debuff payloads (uptime-weighted conditional stats) | RESOLVED 2026-08-25: payloads fold into the combat base at §8.1 uptimes (static defaults / rotation ledger); enemy debuffs route through per-type slots consumed by compute_rr's stack rule; dedupe vs the damage pipeline by construction; ledger residual 0 on a proc-heavy carrier (evidence/m23/mech-fold.md) | modeled (uptime-weighted) | yes: `buffSkillName` link parsed | done | ledger exactness gate; no fixture pin moved |
 | 3 | Pet model: summon uptime, pet attack speed, pet crit, player-scaling pets | `build.rs::pet_dps`: static rate only, no crit, continuous uptime assumed | RESOLVED 2026-08-25 wave 1c: pet attack speed, crit roll, TTL uptime modeled | partial | M-L | pet-300 campaign exists; no uptime capture |
 | 4 | Default-attack filler stream for non-WPS mains | RESOLVED 2026-08-25: scheduler weaves deterministic filler swings into idle windows (toggleable --no-filler); filler hits feed attack triggers and their own proc chances; relaxed-profile carrier +12.1% DPS, charge-pool stream byte-identical | modeled (approximate cadence, labeled) | yes | done | owner fixture + unit tests |
-| 5 | Damage-pool skill-side bonus term (`bonus/100`, Tempest star) | `collect_skill_inputs` evaluates bonus=0; last sheet residual -4.7% | approximate; source field unidentified - owner does not know it; RE subagent dispatched to recover it from Game.dll | partial: field unknown | S once named; blocked on owner evidence | sorcerer anchor pinned |
+| 5 | Damage-pool skill-side bonus term (`bonus/100`, Tempest star) | RESOLVED 2026-08-25: chance-gated `offensive{X}Modifier` (non-zero `{field}ModifierChance`) routes into a per-type bonus bucket staging the skill's Value stream x(1+sum/100); sources excluded from char pools (RE verdicts, KB 04 SkillAttributeStore wave); player-wide carriers = stars/toggle buffs/granted toggles, chain-local = tree modifiers, payload-local = proc payloads | modeled (structure static-confirmed; magnitude capture open — |base| audit -15%) | yes: `{field}ModifierChance` | done | sorcerer anchor re-pinned (153,043 -> 190,459, evidence/m23/poolbonus.md) |
 | 6 | Stochastic cooldown-reset passives (Ulzuin's Chosen) | expectation formula q*a+(1-q)*max(C,a) | modeled (documented assumption) | yes | S-M | ulzuin anchor test passes |
 | 7 | Per-cast energy charges / burst stutter / dry-out | rotation charges energy at stream-average cost | approximate under burst | yes | M | quality.rs gates; no capture |
 | 8 | Timed-buff uptime weighting in static mode | duration buffs folded always-on | APPROVED by owner 2026-08-25: uptime-weighted static fold (always-on unfairly favors timed buffs) | yes | M | sheet-anchor exercises fold |
@@ -33,7 +33,7 @@ gate because item-proc mechanics are unmodelled.
 
 - Group A: #1 trigger streams (rotation event loop + procs binder)
 - Group B: #3 pet model (`pet_dps` + report section)
-- Group C: #5 pool-percent term — BLOCKED until owner names the source field
+- Group C: #5 pool-percent term — RESOLVED 2026-08-25 (m23/poolbonus)
 - Group D: #9 CC resists + #10 energy absorption (sheet fold + survival defense)
 - Group E: #15 weapon tags (pure constant fix), #13 DoT dynamics (`compute_dot_terms`)
 - #6 resets and #7 energy stutter sit in the same scheduler but distinct passes; sequence 7 then 6

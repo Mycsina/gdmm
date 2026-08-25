@@ -4,6 +4,36 @@ installed build: steam-build-24619876
 data fingerprint: d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d
 pinned builds before: steam-build-24512838, steam-build-24619876
 
+## 2026-08-25 — M23 family #5 poolbonus: acceptance sheet pin moved by design
+
+The chance-gated Modifier stream (KB 04 SkillAttributeStore wave) changes
+evaluation output for any build carrying a chance-gated carrier — on the
+acceptance fixture exactly Reckless Tempest tier2_13e (+250% lightning
+@30%). Pins:
+
+- gd-cli import_save live-data test `acceptance_fixture_with_imported_
+  rolls_reproduces_the_captured_sheet_live_data`: SHEET-MODE dps
+  153,043 -> **190,459** (per-hit 115,671 -> 143,950; game anchor
+  160,642). The old -4.7% agreement was two documented defects
+  cancelling (the +251 lightning Tempest over-fold vs the missing
+  stage); with both fixed the per-type sheet pools reconcile to +/-1 and
+  the remaining gap is the unmasked flat-composition audit
+  (evidence/m23/poolbonus.md). Never fitted.
+- gd-cli main.rs shared-term anchor test: band REVERTED to 0.8..=1.2
+  (the WIP had widened it to 1.35 to fit its double-counted 201,714);
+  measured ratio 143,950 / 121,646.5 = 1.183 stays inside.
+- confidence/ablation classification tests: the blanket "damage pool
+  skill-side bonus term" Approximate component is replaced by per-source
+  Modeled "chance-gated skill-side bonus stage" components (tier2_13e on
+  the fixtures); the Tempest sheet-exclusion component stays Approximate.
+- Archetype rows / bench optima: fast profile green except the
+  pre-existing gear_swap environment failure that reproduces at base
+  HEAD (unclassified-field audit vs installed build); no archetype value
+  moved in the fast set.
+- EVALUATOR_SEMANTIC_VERSION not bumped here (orchestrator instruction);
+  the merge must apply the wave's one semantics bump because results
+  change for builds carrying chance-gated carriers.
+
 ## 2026-08-25 — M23 mech-filler (family #4): one C3 parity digest moved, no archetype pin
 
 The default-attack filler stream (rotation mode) changes evaluation
