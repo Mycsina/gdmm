@@ -477,3 +477,36 @@ Release benchmarks recorded weighted selection at 42,000 ns median. Exact
 hypervolume measured 0.081 ms in 2D, 0.609 ms in 3D, and 9.337 ms in 4D.
 The strict audit debt remains 30,062 unclassified record-field pairs across
 335 fields. It did not prevent the final nextest full gate.
+
+## 2026-08-25 — M23 mechanics family 3: pet attack speed, crit, uptime
+
+`pet_dps` no longer assumes a static rate, no crit, and always-on uptime.
+
+- Pet attack speed consumes `characterAttackSpeedModifier` and
+  `characterTotalSpeedModifier` from the pet's own pool (innate growth plus
+  equipped `petBonusName` records) under the shared engine cap.
+- Pets now roll the shared OA-vs-DA crit table. Base OA grows by the pet bio
+  equation `(charLevel*A)+B` (fail-closed); `% OA` and `% crit damage` come
+  from the pet pool. A pet with no derivable OA keeps uncritted damage.
+- Summon uptime is data-driven: summons without an authored
+  `spawnObjectsTimeToLive` are permanent (uptime 1.0). Temporary summons run
+  `min(1, lifespan / recast interval)`; the rotation ledger supplies the
+  achieved resummon cadence when a rotation ran, otherwise the documented
+  static default cadence `max(cooldown, cast time)` applies.
+- The rotation report stops claiming "summon uptime is approximated" when
+  every pet term is data-derived (permanent or ledger cadence).
+- Confidence components now classify pet attack speed (RuleValidated), the
+  pet crit roll (Modeled), and summon uptime (RuleValidated /
+  Modeled / Approximate by provenance).
+- `Skill_Attack*SpawnPet` records (Reap Spirit family) resolve their spawned
+  pet chain like the other SpawnPet templates; their audit classification
+  moves Partial to Supported. `Skill_TargetedSpawnPet` stays Partial because
+  its `PetPlayerScaling` subfamily remains unevaluated.
+
+This changes evaluator output for every build with allocated pets. The wave
+needs one coordinated EVALUATOR_SEMANTIC_VERSION bump; until it lands, the
+archetype regression fails on exactly one row:
+pet [thorned-horror] pet_dps/dps 1317.4 -> 1450.5 (+10.1%, the Briarthorn's
+derived crit roll x1.10103 from OA 152 vs DA 0 with +33% innate crit damage).
+
+Detailed evidence: `evidence/m23/pet-model.md`.
