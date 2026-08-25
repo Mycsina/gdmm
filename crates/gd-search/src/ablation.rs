@@ -2249,6 +2249,7 @@ mod tests {
         summon.ultimate = 1;
         // Permanent pet: no authored spawnObjectsTimeToLive.
         summon.pet_spawn = Some(gd_model::skills::PetSpawn {
+            modifier_nodes: Vec::new(),
             attack: Box::new(attack),
             innate: None,
             attack_speed_tag: Some("CharacterAttackSpeedAverage".to_string()),
@@ -2311,6 +2312,7 @@ mod tests {
         temp.ultimate = 1;
         temp.level_stats = vec![vec![(cooldown, 45.0)]];
         temp.pet_spawn = Some(gd_model::skills::PetSpawn {
+            modifier_nodes: Vec::new(),
             attack: Box::new(temp_attack),
             innate: None,
             attack_speed_tag: Some("CharacterAttackSpeedAverage".to_string()),

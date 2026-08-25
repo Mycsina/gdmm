@@ -727,6 +727,83 @@ pub fn build_confidence_components(
             level,
             reason,
         ));
+        // Tree-allocated pet-modifier nodes (mechanics backlog family 12):
+        // an allocated SkillSecondary_PetModifier node folds its resolved
+        // arrays into the pet's own pool. The flat/% fold is the direct
+        // analog of gear pet bonuses; the authored weaponDamagePct on
+        // claw-style upgrades has no modeled analog (pets have no weapon
+        // pool), so the term stays Approximate.
+        let allocated_pet_nodes = ev.trees.iter().any(|tree| {
+            tree.skills.iter().any(|s| {
+                s.type_name == "SkillSecondary_PetModifier"
+                    && build.skills.points.get(&s.path).copied().unwrap_or(0) > 0
+                    && ev.trees.iter().any(|t| {
+                        t.skills.iter().any(|sum| {
+                            sum.pet_spawn
+                                .as_ref()
+                                .is_some_and(|pet| pet.modifier_nodes.iter().any(|p| p == &s.path))
+                        })
+                    })
+            })
+        });
+        if allocated_pet_nodes {
+            components.push(ComponentConfidence::new(
+                "pets",
+                "tree pet-modifier nodes",
+                relevance,
+                Confidence::Approximate,
+                "Allocated SkillSecondary_PetModifier nodes fold their \
+                 pet-skill arrays into the pet's pool; the authored \
+                 weapon-scaling on claw upgrades has no modeled analog.",
+            ));
+        }
+    }
+
+    // Secondary attack riders (mechanics backlog family 12): allocated
+    // SkillSecondary_* templates attached to their parent's per-activation
+    // hit. Radius/chain riders are Modeled (the authored trigger is exactly
+    // once per parent activation, and excluded multi-target chain arcs are
+    // irrelevant to single-target DPS); ground-trail and projectile-ring
+    // geometry collapses to one hit per activation, so those stay
+    // Approximate.
+    {
+        let mut riders: Vec<(String, Confidence)> = Vec::new();
+        for tree in ev.trees {
+            for skill in &tree.skills {
+                if !gd_model::skills::is_secondary_rider(&skill.type_name) {
+                    continue;
+                }
+                let pts = build.skills.points.get(&skill.path).copied().unwrap_or(0);
+                if pts == 0 {
+                    continue;
+                }
+                let level = match skill.type_name.as_str() {
+                    "SkillSecondary_AttackRadius" | "SkillSecondary_ChainLightning" => {
+                        Confidence::Modeled
+                    }
+                    _ => Confidence::Approximate,
+                };
+                riders.push((skill.path.clone(), level));
+            }
+        }
+        for (record, level) in riders {
+            let reason = if level == Confidence::Modeled {
+                "The node's pools join its parent's once-per-activation hit (the \
+                 authored trigger fires on every parent hit); multi-target chain \
+                 arcs are excluded, which is exact for single-target DPS."
+            } else {
+                "Ground-trail / projectile-ring geometry collapses to one hit per \
+                 parent activation; the engine's repeated pool ticks and radial \
+                 projectile passes are not scheduled."
+            };
+            components.push(ComponentConfidence::new(
+                record,
+                "secondary attack rider",
+                Relevance::Supporting,
+                level,
+                reason,
+            ));
+        }
     }
 
     // Devotion-star auto-cast procs do not appear in the grant reports;

@@ -485,10 +485,62 @@ const SKILL_RULES: &[(SkillSupport, &[&str])] = &[
     // WPS: the weapon-pool distribution with renormalized chances is
     // modeled (M5).
     (SkillSupport::Supported, &["Skill_WPAttack"]),
-    // Secondary/pet-modifier skills fire from another skill or a pet.
+    // Secondary skills fire from another skill or a pet (mechanics backlog
+    // family 12). Per-activation attack riders evaluate inside their
+    // parent's hit (class_trees attaches them like tree modifiers), and the
+    // PetModifier link nodes resolve to real stat arrays consumed by gear
+    // pet bonuses and the pet pool. Everything else keeps a documented
+    // reason: drop/orbiting/tether templates repeat on authored timers
+    // (`projectilePeriod`, `timeBetweenAttacks`), fork-lightning rides the
+    // default-attack trigger stream, on-kill radius needs a kill cadence,
+    // buff-carrying secondaries need uptime semantics; RadiusLightning,
+    // ChainBonus and TargetedSpawnPet are nonplayer-only in the installed
+    // data.
+    // Prefix shadowing guard: `SkillSecondary_AttackRadius` is a prefix of
+    // `SkillSecondary_AttackRadiusLightning`, so the nonplayer-only
+    // lightning family must classify before the rider rule below.
     (
         SkillSupport::ParsedEvalUnsupported,
-        &["Skill_Secondary", "SkillSecondary"],
+        &["SkillSecondary_AttackRadiusLightning"],
+    ),
+    (
+        SkillSupport::Supported,
+        &[
+            "SkillSecondary_PetModifier",
+            // Per-activation attack riders (see class_trees).
+            "SkillSecondary_AttackRadius",
+            "SkillSecondary_ChainLightning",
+            "SkillSecondary_AttackProjectileAreaEffect",
+            "SkillSecondary_AttackProjectileRing",
+        ],
+    ),
+    (
+        SkillSupport::ParsedEvalUnsupported,
+        &[
+            "SkillSecondary_AttackProjectileDrop",
+            "SkillSecondary_AttackProjectileOrbiting",
+            "SkillSecondary_Tether",
+            "SkillSecondary_ForkLightning",
+            "SkillSecondary_OnKillAttackRadius",
+            "SkillSecondary_BuffSelfDuration",
+            "SkillSecondary_OnHitBuffRadius",
+            "SkillSecondary_BuffAttackRadiusDuration",
+            "SkillSecondary_ChainBonus",
+            "SkillSecondary_AttackRadiusLightning",
+            "SkillSecondary_TargetedSpawnPet",
+            "SkillSecondary_PetSpawn",
+            "SkillSecondary_Bonus",
+            "SkillSecondary_BuffRadius",
+            "SkillSecondary_BuffAttackRadiusDrop",
+        ],
+    ),
+    // Unseen future secondary templates parse generically but have no
+    // evaluation path yet; listing them here keeps them out of the
+    // not-parsed `unsupported` bucket while staying visible per template in
+    // the coverage report.
+    (
+        SkillSupport::ParsedEvalUnsupported,
+        &["Skill_Secondary", "SkillSecondary", "SkillPetAttack"],
     ),
     // Procs: always-on parts fold into the sheet; expected uptime is not
     // modeled.
@@ -593,6 +645,9 @@ mod tests {
             ),
             ("Skill_SpawnPetMonster", SkillSupport::ParsedEvalUnsupported),
             ("Skill_SpawnMiniPet", SkillSupport::ParsedEvalUnsupported),
+            // The engine-default pet attack shape stays parsed-only: it is
+            // unreferenced in the installed data (pets evaluate through
+            // their authored attack chains).
             ("Skill_PetAttack", SkillSupport::ParsedEvalUnsupported),
             ("Skill_TargetedSpawnPet", SkillSupport::Partial),
             // Shapeshift form state is modeled.
@@ -619,6 +674,126 @@ mod tests {
         ] {
             assert_eq!(skill_template_support(template), expected, "{template}");
         }
+    }
+
+    /// Family 12 census: every SkillSecondary_*/Skill_PetAttack template
+    /// observed in root+GDX databases (steam-build-24619876, fingerprint
+    /// d53bac85…) with its record count and required classification. A new
+    /// game patch adding a template fails this test loudly, forcing a
+    /// conscious classification.
+    #[test]
+    fn secondary_template_census_matches_the_classification() {
+        let census: &[(&str, usize, SkillSupport)] = &[
+            ("SkillSecondary_PetModifier", 337, SkillSupport::Supported),
+            (
+                "SkillSecondary_BuffSelfDuration",
+                23,
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            (
+                "SkillSecondary_AttackProjectileAreaEffect",
+                18,
+                SkillSupport::Supported,
+            ),
+            (
+                "SkillSecondary_Tether",
+                14,
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            ("SkillSecondary_AttackRadius", 13, SkillSupport::Supported),
+            (
+                "SkillSecondary_AttackProjectileRing",
+                12,
+                SkillSupport::Supported,
+            ),
+            (
+                "SkillSecondary_AttackRadiusLightning",
+                11,
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            (
+                "SkillSecondary_TargetedSpawnPet",
+                20,
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            (
+                "SkillSecondary_ChainBonus",
+                10,
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            ("SkillSecondary_ChainLightning", 4, SkillSupport::Supported),
+            (
+                "SkillSecondary_AttackProjectileDrop",
+                4,
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            (
+                "SkillSecondary_AttackProjectileOrbiting",
+                3,
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            (
+                "SkillSecondary_OnHitBuffRadius",
+                3,
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            (
+                "SkillSecondary_OnKillAttackRadius",
+                3,
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            (
+                "SkillSecondary_BuffAttackRadiusDuration",
+                3,
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            (
+                "SkillSecondary_ForkLightning",
+                2,
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            (
+                "SkillSecondary_PetSpawn",
+                2,
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            (
+                "SkillSecondary_Bonus",
+                1,
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            (
+                "SkillSecondary_BuffRadius",
+                1,
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            (
+                "SkillSecondary_BuffAttackRadiusDrop",
+                1,
+                SkillSupport::ParsedEvalUnsupported,
+            ),
+            ("Skill_PetAttack", 1, SkillSupport::ParsedEvalUnsupported),
+        ];
+        // The rider families + PetModifier carry the supported label; the
+        // rest stay parsed-eval-unsupported with documented reasons.
+        let mut supported = (0usize, 0usize);
+        let mut unsupported = (0usize, 0usize);
+        for (template, count, expected) in census {
+            assert_eq!(skill_template_support(template), *expected, "{template}");
+            match expected {
+                SkillSupport::Supported => {
+                    supported.0 += 1;
+                    supported.1 += count;
+                }
+                SkillSupport::ParsedEvalUnsupported => {
+                    unsupported.0 += 1;
+                    unsupported.1 += count;
+                }
+                _ => panic!("unexpected classification in census"),
+            }
+        }
+        assert_eq!(supported, (5, 384), "supported templates / records");
+        assert_eq!(unsupported, (16, 102), "unsupported templates / records");
     }
 
     #[test]

@@ -55,6 +55,22 @@ credit-vs-fold correlation r = 1.0000 over 20 builds; live-data probe on
 the owner Sorcerer shows +3476.81 score-path DPS (+1.9%). No
 EVALUATOR_SEMANTIC_VERSION bump. Deliverable:
 `evidence/m23/scoreproc-credit.md`.
+## 2026-08-25 — m23/mech-secondary: secondary/pet-fired attacks (family #12)
+
+Per-activation `SkillSecondary_*` attack riders (Explosive Strike,
+Nightfall, Torrent, Volcanic Stride, Fault Line) now attach to their main
+skill like tree modifiers and evaluate inside the parent's per-activation
+hit; tree-allocated and item-granted pet-modifier bonuses resolve through
+their `petSkillName` link and scale the pet pool (fixing item "+X% pet
+damage" which previously evaluated to zero). DPS changes by design for
+builds allocating any of those five riders or carrying pet-bonus gear;
+no locked fixture allocates any, so every pin stayed identical (fast
+909/909; gd-cli live-data 40/40 including the archetype lock). Drop/
+orbiting/tether/fork/on-kill/buff secondaries stay unevaluated with
+documented reasons — their engine cadence is not a per-activation rider.
+Coverage: 5 of 21 secondary templates supported (384/486 records), pinned
+by the new audit census test. EVALUATOR_SEMANTIC_VERSION bump pending for
+the wave merge. Deliverable: `evidence/m23/mech-secondary.md`.
 
 ## 2026-08-25 — M23 W6.5 P1/P2: gear bonus snapshots; stat lookups measured cold
 
