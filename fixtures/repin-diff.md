@@ -4,6 +4,24 @@ installed build: steam-build-24619876
 data fingerprint: d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d
 pinned builds before: steam-build-24512838, steam-build-24619876
 
+## 2026-08-25 — m23/mech-fix RE corrections: no pin moved
+
+The mech-defense corrections (energy absorption demoted to report-only
+income; large-burst preset Knockdown -> Stun; CC caps bound only where
+authored) change survival outputs only. The locked fixture set pins
+DPS-side metrics (archetype rows, bench optima, acceptance sheet); the
+full fast profile re-ran green — no fixture row moved, nothing to
+re-pin. One EVALUATOR_SEMANTIC_VERSION bump remains pending for the
+wave (orchestrator applies it at merge); survival outputs differ for
+builds carrying the affected fields, so a post-bump re-run of the
+fixture set is still required before merge.
+
+Known non-pins: the two `addon_search_*` search.rs tests fail when the
+suite runs at default thread count on this loaded machine and pass at
+<= 4 threads; verified identical failure at base integration@4a8d55e
+(wall-clock deadline in `pick_addon_best`), pre-existing flake, not a
+mech-fix regression.
+
 ## 2026-08-25 — M23 mech-defense (families #9/#10): no pin moved
 
 Survival-side consumption of the per-type CC resists and

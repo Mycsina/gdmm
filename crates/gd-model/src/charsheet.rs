@@ -141,10 +141,12 @@ pub struct Sheet {
     pub damage_absorbed: f32,
     /// Percent of each incoming hit absorbed (`damageAbsorptionPercent`).
     pub damage_absorbed_pct: f32,
-    /// Percent of each incoming hit absorbed as energy
+    /// Percent of each incoming attack's magnitude converted into energy
     /// (`characterEnergyAbsorptionPercent`, M23 mech-defense family 10).
-    /// Consumed on the survival path exactly like `damage_absorbed_pct`;
-    /// the energy-restoration half is unmodeled (no survival energy pool).
+    /// RE 2026-08-25 (knowledge/04): energy GENERATION only
+    /// (`AddManaSlow`), never mitigation — health loss is independent of it.
+    /// No engine clamp exists on the accumulated value (Mirror of Ereoctes'
+    /// modifier authors 200), so the fold carries sources >100 verbatim.
     pub energy_absorption_pct: f32,
     /// Chance (percent) to completely avoid an incoming attack
     /// (`characterDodgePercent`).
@@ -155,18 +157,20 @@ pub struct Sheet {
     /// `defensiveFreeze`, `defensiveKnockdown`, `defensiveTrap`,
     /// `defensivePetrify`, `defensiveSleep`). Folded additively like the
     /// generic value; the survival model adds generic + the scenario CC
-    /// kind's per-type value before applying the shared cap. ASSUMPTION
-    /// (M23 mech-defense, no capture evidence): the game sums generic +
-    /// per-type for the matching CC type and caps the sum with the single
-    /// `defensiveCrowdControlMaxResist` cap.
+    /// kind's per-type value. TENTATIVE (open question OQ-CC-1): within
+    /// one type sources sum additively (RE 2026-08-25), but the
+    /// cross-bucket join of generic vs per-type is an assumption —
+    /// candidates sum, max-of, product; the confidence pipeline flags it.
     pub cc_resist_stun: f32,
     pub cc_resist_freeze: f32,
     pub cc_resist_knockdown: f32,
     pub cc_resist_trap: f32,
     pub cc_resist_petrify: f32,
     pub cc_resist_sleep: f32,
-    /// Cap (percent) of the crowd-control duration reduction
-    /// (`defensiveCrowdControlMaxResist`).
+    /// Authored cap (`defensiveCrowdControlMaxResist`) of the
+    /// crowd-control duration reduction percent. Zero means NO authored
+    /// cap: the survival model leaves the pool uncapped rather than
+    /// inventing a default (OQ-CC-2/OQ-CC-3).
     pub cc_resist_max: f32,
     /// Shield block amount (`defensiveBlock` on the equipped shield).
     pub block: f32,

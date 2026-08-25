@@ -89,14 +89,18 @@ pub enum CcKind {
 }
 
 impl CcKind {
-    /// The scenario preset's dominant CC kind. Calibration is qualitative
-    /// (see [`Scenario::preset`]); where the preset description does not
-    /// name a kind, Stun is assumed — the modal attacker CC in installed
-    /// data (`offensiveStun*` dominate; P0-D counted 2,164 defensiveStun
-    /// records) — and the mixed celestial stream stays Generic.
+    /// The scenario preset's dominant CC kind, per the 2026-08-25 data
+    /// census (knowledge/04, "CC data census"): over all four databases,
+    /// exactly ONE enemy skill applies Knockdown (the malmouth grenado NPC
+    /// skill); plain melee applies NO CC; bosses and creature casters apply
+    /// Stun — themed as Freeze/Petrify where the art demands — via NAMED
+    /// skills with 0.3-2.5 s durations. Presets therefore model stun
+    /// except the mixed celestial stream (Generic).
     fn preset_kind(name: &str) -> CcKind {
         match name {
-            "large-burst" => CcKind::Knockdown,
+            // Boss smashes are named-skill stuns in the data; the one
+            // enemy Knockdown instance is a single NPC grenado.
+            "large-burst" => CcKind::Stun,
             "celestial" => CcKind::Generic,
             // trash-aoe ("light CC, stunnable"), fast-small-hits,
             // spell-burst ("heavy stun"), sustained-boss.
@@ -246,7 +250,7 @@ impl Scenario {
             },
             "large-burst" => Scenario {
                 name: name.to_string(),
-                description: "telegraphed boss smashes: rare enormous physical hits, un-stunnable",
+                description: "telegraphed boss smashes: rare enormous physical hits, stun on smash (data census), un-stunnable itself",
                 attacker_oa: 2_000.0,
                 attacker_crit_damage_pct: 0.0,
                 attack_rate: 0.6,
@@ -464,11 +468,15 @@ pub struct PlayerDefense {
     pub damage_absorbed: f32,
     /// Percent of each incoming hit absorbed.
     pub damage_absorbed_pct: f32,
-    /// Percent of each incoming hit absorbed as energy
-    /// (`characterEnergyAbsorptionPercent`). Consumed like
-    /// `damage_absorbed_pct`; ASSUMPTION (M23 mech-defense, A10-1): the
-    /// absorbed portion prevents damage (and restores energy, which the
-    /// survival model has no pool to represent).
+    /// Percent of each incoming attack's magnitude converted into energy
+    /// (`characterEnergyAbsorptionPercent`, family 10). RE 2026-08-25
+    /// (knowledge/04): the engine feeds `ea × 0.01 × attack magnitude` to
+    /// `AddManaSlow` inside `CombatManager::TakeAttack`, while health loss
+    /// flows through `ApplyDamage -> SubtractLife` untouched — energy
+    /// GENERATION only, never mitigation and never a health-to-energy
+    /// conversion. The survival model has no energy pool, so this value is
+    /// carried (sheet fold + breaker-payload parity) and reported as an
+    /// expected income rate; it never enters the incoming-damage process.
     pub energy_absorption_pct: f32,
     /// Chance (percent) to completely avoid an incoming attack.
     pub dodge_pct: f32,
@@ -485,7 +493,10 @@ pub struct PlayerDefense {
     pub cc_resist_trap: f32,
     pub cc_resist_petrify: f32,
     pub cc_resist_sleep: f32,
-    /// Cap of the crowd-control duration reduction percent.
+    /// Authored cap (`defensiveCrowdControlMaxResist`) of the crowd-control
+    /// duration reduction percent. Zero means NO authored cap — the resist
+    /// pool then runs uncapped; the model never invents a default cap
+    /// (OQ-CC-2/OQ-CC-3).
     pub cc_resist_max: f32,
     /// Shield block amount.
     pub block: f32,
@@ -554,11 +565,23 @@ impl PlayerDefense {
     }
 
     /// The effective CC duration reduction for one scenario CC stream:
-    /// generic + the matching per-type resist, under the shared cap.
-    /// ASSUMPTION (M23 mech-defense, A9-1/A9-2): the game adds generic and
-    /// per-type resists for a CC of that type and caps the sum with the
-    /// single `defensiveCrowdControlMaxResist`; no capture in the repo
-    /// exercises the stacking rule.
+    /// generic + the matching per-type resist.
+    ///
+    /// TENTATIVE join (open question OQ-CC-1): same-type sources sum
+    /// additively (GetTotalDefenseType 0x180107440, RE 2026-08-25), but how
+    /// the generic bucket joins a per-type resist inside the CalculateStun
+    /// caller is unverified; the model assumes sum, flagged by the
+    /// confidence component "crowd-control resist join".
+    ///
+    /// TENTATIVE cap (open questions OQ-CC-2/OQ-CC-3): cap classes exist
+    /// per family + generic CC + All (NO Knockdown cap), but the binding
+    /// site was never located and no default cap value is verified — all
+    /// 242 `defensiveStunMaxResist` data carriers are zero placeholders,
+    /// and the only real authored raises (Eye of Reckoning,
+    /// hungeringreach) are generic `defensiveCrowdControlMaxResist`. The
+    /// model therefore applies min(pool, cap) ONLY where the build carries
+    /// an authored cap value; with none, the pool is uncapped (a default
+    /// cap would be invented, and a zero cap silently zeroes resists).
     pub fn effective_cc_resist(&self, kind: CcKind) -> f32 {
         let per_type = match kind {
             CcKind::Generic => 0.0,
@@ -569,7 +592,12 @@ impl PlayerDefense {
             CcKind::Petrify => self.cc_resist_petrify,
             CcKind::Sleep => self.cc_resist_sleep,
         };
-        (self.cc_resist + per_type).min(self.cc_resist_max).max(0.0)
+        let joined = self.cc_resist + per_type;
+        if self.cc_resist_max > 0.0 {
+            joined.min(self.cc_resist_max).max(0.0)
+        } else {
+            joined.max(0.0)
+        }
     }
 }
 
@@ -583,7 +611,9 @@ pub struct CbPayload {
     /// Percent absorb while active.
     pub absorb_pct: f32,
     /// Percent energy-absorb while active
-    /// (`characterEnergyAbsorptionPercent`, family 10).
+    /// (`characterEnergyAbsorptionPercent`, family 10). Report-only income,
+    /// carried with full parity so breaker windows keep the sheet state
+    /// consistent; never a damage term (RE 2026-08-25).
     pub energy_absorb_pct: f32,
     /// Dodge chance while active.
     pub dodge_pct: f32,
@@ -705,6 +735,12 @@ pub struct ScenarioOutcome {
     pub sustain_per_sec: f32,
     /// Source-aware leech healing per second against this scenario target.
     pub leech_per_sec: f32,
+    /// REPORT-ONLY energy income from `characterEnergyAbsorptionPercent`:
+    /// landed hits × raw mean hit × pct/100, the `AddManaSlow` rate the
+    /// engine would grant (RE 2026-08-25). Approximate: the exact engine
+    /// parameter is unlocated and the regen-derived pool cap is unmodeled.
+    /// Never consumed by the simulation or any score.
+    pub energy_absorbed_per_sec: f32,
     /// Fraction of time the player is CC-vulnerable (0..1).
     pub cc_fraction: f32,
     /// Time to death with no healing (capped at the horizon).
@@ -971,12 +1007,14 @@ fn incoming_process(
             };
             raw += post_resist as f64 * factor;
         }
-        // Block (expected value per hit), then % absorb (damage and energy
-        // absorption, family 10), then flat absorb.
+        // Block (expected value per hit), then % absorb (damage absorption
+        // only), then flat absorb. Energy absorption is NOT a damage term:
+        // CombatManager::TakeAttack feeds it to AddManaSlow (energy income)
+        // while ApplyDamage -> SubtractLife never reads it (RE 2026-08-25,
+        // knowledge/04). It is reported per scenario, never folded here.
         let blocked = block_probability * (d.block.max(0.0) as f64).min(raw);
         let after = ((raw - blocked)
             * (1.0 - (d.damage_absorbed_pct / 100.0).clamp(0.0, 1.0) as f64)
-            * (1.0 - (d.energy_absorption_pct / 100.0).clamp(0.0, 1.0) as f64)
             - d.damage_absorbed as f64)
             .max(0.0);
         let after = after * crit_cond as f64;
@@ -985,8 +1023,8 @@ fn incoming_process(
     }
     let incoming = landed * mean as f32;
     // Family 9: the scenario's CC stream carries one kind; generic and the
-    // matching per-type resist sum under the shared cap
-    // (`effective_cc_resist`).
+    // matching per-type resist join per `effective_cc_resist` (tentative
+    // sum, cap bound only when authored — OQ-CC-1/2/3).
     let cc_resist_eff = d.effective_cc_resist(scenario.cc_kind);
     let cc_duration_eff = scenario
         .cc_duration
@@ -1545,6 +1583,13 @@ pub fn evaluate_scenario(
     };
     let sustain_per_sec =
         sustain.life_regen + sustain.leech_per_sec * (1.0 - cc_fraction.clamp(0.0, 1.0));
+    // Report-only energy absorption income (family 10): the raw (pre-
+    // mitigation) mean hit × landed rate × pct. The hit-size mixture is
+    // normalized to mean 1, so the raw mean per attack is the total DPS
+    // divided by the attack rate.
+    let raw_mean_hit = scenario.dps_by_type.iter().sum::<f32>() / scenario.attack_rate.max(1e-9);
+    let energy_absorbed_per_sec =
+        landed * raw_mean_hit * defense.energy_absorption_pct.max(0.0) / 100.0;
     ScenarioOutcome {
         scenario: scenario.name.to_string(),
         description: scenario.description,
@@ -1555,6 +1600,7 @@ pub fn evaluate_scenario(
         incoming_dps_coverage: incoming_coverage,
         sustain_per_sec,
         leech_per_sec: sustain.leech_per_sec,
+        energy_absorbed_per_sec,
         cc_fraction,
         time_to_death_seconds: ttw_no_heal,
         time_to_death_sustain_seconds: ttw_sustain,
@@ -2655,6 +2701,7 @@ mod tests {
             incoming_dps_coverage: 0.0,
             sustain_per_sec: 0.0,
             leech_per_sec: 0.0,
+            energy_absorbed_per_sec: 0.0,
             cc_fraction: 0.0,
             time_to_death_seconds: score,
             time_to_death_sustain_seconds: score,
@@ -2808,17 +2855,17 @@ mod tests {
         assert!((cc_kd - 0.9).abs() < 1e-6);
     }
 
-    /// Generic and per-type resists stack additively; one shared cap bounds
-    /// the sum (documented assumption A9-1/A9-2).
+    /// Generic and per-type resists stack additively (TENTATIVE join,
+    /// OQ-CC-1); where data authors a cap it bounds the sum.
     #[test]
-    fn generic_and_per_type_cc_resists_sum_under_the_shared_cap() {
+    fn generic_and_per_type_cc_resists_sum_under_an_authored_cap() {
         let d = PlayerDefense {
             cc_resist: 30.0,
             cc_resist_petrify: 35.0,
             cc_resist_max: 50.0,
             ..base_defense()
         };
-        // Sum 65% capped to 50%.
+        // Sum 65% capped to the authored 50%.
         assert_eq!(d.effective_cc_resist(CcKind::Petrify), 50.0);
         // Other kinds see the uncapped generic value.
         assert_eq!(d.effective_cc_resist(CcKind::Trap), 30.0);
@@ -2833,14 +2880,44 @@ mod tests {
         assert_eq!(uncapped.effective_cc_resist(CcKind::Sleep), 45.0);
     }
 
-    /// The preset CC-kind assignments follow the preset descriptions
-    /// (knockdown smashes, mixed celestial stays untyped, everything else
-    /// stun — the modal attacker CC).
+    /// Q2 (2026-08-25, TENTATIVE): cap classes exist but binding semantics
+    /// are unknown, and no default cap value is verified — all authored
+    /// `defensiveStunMaxResist` carriers are zero placeholders. A build
+    /// without an authored cap must keep its full resist pool (the old
+    /// min(pool, 0) default silently zeroed every CC resist).
+    #[test]
+    fn cc_resists_run_uncapped_when_no_cap_is_authored() {
+        let d = PlayerDefense {
+            cc_resist: 30.0,
+            cc_resist_stun: 65.0,
+            cc_resist_max: 0.0,
+            ..base_defense()
+        };
+        assert_eq!(d.effective_cc_resist(CcKind::Stun), 95.0);
+        assert_eq!(d.effective_cc_resist(CcKind::Generic), 30.0);
+
+        // The engine has NO Knockdown cap class at all (export census),
+        // yet the model holds a single authored generic cap field; until
+        // OQ-CC-3 locates which cap binds where, that one authored value
+        // applies uniformly across kinds — pinned here so any future
+        // per-kind split is a deliberate change.
+        let kd = PlayerDefense {
+            cc_resist_knockdown: 40.0,
+            cc_resist_max: 25.0,
+            ..base_defense()
+        };
+        assert_eq!(kd.effective_cc_resist(CcKind::Knockdown), 25.0);
+    }
+
+    /// The preset CC-kind assignments follow the 2026-08-25 data census
+    /// (knowledge/04): enemies stun — exactly ONE enemy Knockdown instance
+    /// exists data-wide — the mixed celestial stream stays untyped, and
+    /// every other preset is stun.
     #[test]
     fn scenario_presets_carry_their_documented_cc_kind() {
         assert_eq!(
             Scenario::preset("large-burst").unwrap().cc_kind,
-            CcKind::Knockdown
+            CcKind::Stun
         );
         assert_eq!(
             Scenario::preset("celestial").unwrap().cc_kind,
@@ -2891,26 +2968,101 @@ mod tests {
         assert!(payload_has_defense(&p));
     }
 
-    /// Family 10 (M23 mech-defense): energy absorption reduces the incoming
-    /// process multiplicatively, beside `damage_absorbed_pct`, and its
-    /// payload plumbing mirrors the damage-absorb field (extraction,
-    /// window application, leak subtraction).
+    /// Family 10 (M23 mech-defense), corrected per the 2026-08-25 RE wave:
+    /// energy absorption NEVER mitigates — `TakeAttack` converts the attack
+    /// magnitude into `AddManaSlow` income while
+    /// `ApplyDamage -> SubtractLife` never reads it (knowledge/04). The
+    /// incoming process is unchanged by any absorption value.
     #[test]
-    fn energy_absorption_reduces_incoming_damage() {
+    fn energy_absorption_does_not_mitigate() {
         let scenario = burst_scenario();
         let defense = base_defense();
-        let (_, mean0, _, _, _) = incoming_process(&scenario, &defense, 0.0);
+        let (_, mean0, _, incoming0, _) = incoming_process(&scenario, &defense, 0.0);
 
         let mut absorbing = base_defense();
         absorbing.energy_absorption_pct = 25.0;
-        let (_, mean1, _, _, _) = incoming_process(&scenario, &absorbing, 0.0);
-        assert!((mean1 - mean0 * 0.75).abs() < 1e-5, "{mean0} -> {mean1}");
+        let (_, mean1, _, incoming1, _) = incoming_process(&scenario, &absorbing, 0.0);
+        assert_eq!(mean1, mean0, "no mitigation from absorption");
+        assert_eq!(incoming1, incoming0);
 
-        // Stacked with damage absorption: multiplicative, not additive.
+        // Stacked with damage absorption: only the real absorb applies.
         let mut both = absorbing;
         both.damage_absorbed_pct = 50.0;
         let (_, mean2, _, _, _) = incoming_process(&scenario, &both, 0.0);
-        assert!((mean2 - mean0 * 0.5 * 0.75).abs() < 1e-5);
+        assert!((mean2 - mean0 * 0.5).abs() < 1e-5);
+    }
+
+    /// Q5 (2026-08-25): no engine clamp at 100 exists for absorption
+    /// (`CharAttributeAccumulator::GetValue` is unbounded; Mirror of
+    /// Ereoctes authors 200). Sources >100 must flow verbatim through the
+    /// sheet fold and the breaker payload, with no implicit ceiling.
+    #[test]
+    fn energy_absorption_has_no_implicit_clamp() {
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        vocab.intern("characterEnergyAbsorptionPercent");
+        // The survival defense carries the sheet value verbatim (200 =
+        // Mirror of Ereoctes' modifier)...
+        let mut defense = base_defense();
+        defense.energy_absorption_pct = 200.0;
+        assert_eq!(defense.energy_absorption_pct, 200.0);
+
+        // ...and a breaker payload sums on top without clamping.
+        let refs = cb_refs(&vocab);
+        let stats = vec![(
+            vocab.get("characterEnergyAbsorptionPercent").unwrap(),
+            200.0,
+        )];
+        let p = cb_payload(&refs, &stats);
+        assert_eq!(p.energy_absorb_pct, 200.0);
+        apply_payload(&mut defense, &p);
+        assert_eq!(defense.energy_absorption_pct, 400.0);
+
+        // And the build still takes full damage with 400% absorption.
+        let scenario = burst_scenario();
+        let defense_plain = base_defense();
+        let (_, mean_plain, _, incoming_plain, _) =
+            incoming_process(&scenario, &defense_plain, 0.0);
+        let (_, mean_soaked, _, incoming_soaked, _) = incoming_process(&scenario, &defense, 0.0);
+        assert_eq!(mean_soaked, mean_plain);
+        assert_eq!(incoming_soaked, incoming_plain);
+    }
+
+    /// The report-only income term: expected absorbed energy per second is
+    /// landed rate × raw (pre-mitigation) mean hit × pct/100, independent of
+    /// mitigation, and zero when the build carries none.
+    #[test]
+    fn energy_income_is_reported_per_scenario() {
+        let scenario = burst_scenario();
+        let mut defense = base_defense();
+        let none = evaluate_scenario(
+            &scenario,
+            &defense,
+            SustainInput {
+                life_regen: 0.0,
+                leech_per_sec: 0.0,
+            },
+            Vec::new(),
+        );
+        assert_eq!(none.energy_absorbed_per_sec, 0.0);
+
+        defense.energy_absorption_pct = 40.0;
+        let report = evaluate_scenario(
+            &scenario,
+            &defense,
+            SustainInput {
+                life_regen: 0.0,
+                leech_per_sec: 0.0,
+            },
+            Vec::new(),
+        );
+        // Raw mean hit = 5000 DPS / 1 attack/s; landed = 0.9/s (90% PTH).
+        let raw_mean = 5_000.0;
+        let landed = 0.9;
+        assert!(
+            (report.energy_absorbed_per_sec - landed * raw_mean * 0.4).abs() < 1e-3,
+            "income {}",
+            report.energy_absorbed_per_sec
+        );
     }
 
     #[test]
