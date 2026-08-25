@@ -71,6 +71,40 @@ pub const HORIZON_SECONDS: f32 = 300.0;
 /// The aggregation score cap: `min(TTW-with-sustain, SCORE_CAP_SECONDS)`.
 pub const SCORE_CAP_SECONDS: f32 = HORIZON_SECONDS;
 
+/// The crowd-control kind of a scenario's incoming CC stream (M23
+/// mech-defense family 9): per-type CC resists reduce only their own kind,
+/// so the scenario must name which kind its `cc_chance`/`cc_duration`
+/// stream carries. `Generic` means an untyped stream that only the generic
+/// `defensiveCrowdControl` resist mitigates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CcKind {
+    #[default]
+    Generic,
+    Stun,
+    Freeze,
+    Knockdown,
+    Trap,
+    Petrify,
+    Sleep,
+}
+
+impl CcKind {
+    /// The scenario preset's dominant CC kind. Calibration is qualitative
+    /// (see [`Scenario::preset`]); where the preset description does not
+    /// name a kind, Stun is assumed — the modal attacker CC in installed
+    /// data (`offensiveStun*` dominate; P0-D counted 2,164 defensiveStun
+    /// records) — and the mixed celestial stream stays Generic.
+    fn preset_kind(name: &str) -> CcKind {
+        match name {
+            "large-burst" => CcKind::Knockdown,
+            "celestial" => CcKind::Generic,
+            // trash-aoe ("light CC, stunnable"), fast-small-hits,
+            // spell-burst ("heavy stun"), sustained-boss.
+            _ => CcKind::Stun,
+        }
+    }
+}
+
 /// One incoming-damage scenario (M17).
 #[derive(Debug, Clone)]
 pub struct Scenario {
@@ -97,6 +131,9 @@ pub struct Scenario {
     /// Crowd-control duration in seconds (reduced by the player's CC
     /// resistance).
     pub cc_duration: f32,
+    /// Which crowd-control kind the scenario's CC stream carries: selects
+    /// the per-type resist that joins the generic value (family 9).
+    pub cc_kind: CcKind,
     /// Share of the attacker's attacks that are projectiles (0..1): the
     /// player's projectile deflect counts against this share.
     pub projectile_share: f32,
@@ -159,6 +196,7 @@ impl Scenario {
                 burst_percentile: 0.99,
                 cc_chance: 0.15,
                 cc_duration: 1.5,
+                cc_kind: CcKind::preset_kind("trash-aoe"),
                 projectile_share: 0.3,
                 outgoing: TargetProfile {
                     resists: physical_heavy(15.0),
@@ -194,6 +232,7 @@ impl Scenario {
                 burst_percentile: 0.99,
                 cc_chance: 0.05,
                 cc_duration: 1.0,
+                cc_kind: CcKind::preset_kind("fast-small-hits"),
                 projectile_share: 0.6,
                 outgoing: TargetProfile {
                     resists: physical_heavy(10.0),
@@ -229,6 +268,7 @@ impl Scenario {
                 burst_percentile: 0.99,
                 cc_chance: 0.3,
                 cc_duration: 2.5,
+                cc_kind: CcKind::preset_kind("large-burst"),
                 projectile_share: 0.1,
                 outgoing: TargetProfile {
                     resists: physical_heavy(25.0),
@@ -264,6 +304,7 @@ impl Scenario {
                 burst_percentile: 0.99,
                 cc_chance: 0.25,
                 cc_duration: 2.0,
+                cc_kind: CcKind::preset_kind("spell-burst"),
                 projectile_share: 0.8,
                 outgoing: TargetProfile {
                     resists: physical_heavy(30.0),
@@ -299,6 +340,7 @@ impl Scenario {
                 burst_percentile: 0.99,
                 cc_chance: 0.2,
                 cc_duration: 2.0,
+                cc_kind: CcKind::preset_kind("sustained-boss"),
                 projectile_share: 0.3,
                 outgoing: TargetProfile {
                     resists: physical_heavy(35.0),
@@ -334,6 +376,7 @@ impl Scenario {
                 burst_percentile: 0.99,
                 cc_chance: 0.3,
                 cc_duration: 2.5,
+                cc_kind: CcKind::preset_kind("celestial"),
                 projectile_share: 0.2,
                 outgoing: TargetProfile {
                     resists: [60.0; N_TYPES],
@@ -427,6 +470,15 @@ pub struct PlayerDefense {
     pub deflect_pct: f32,
     /// Crowd-control duration reduction percent.
     pub cc_resist: f32,
+    /// Per-type crowd-control duration reduction percent, applied only
+    /// when the scenario's CC stream carries the matching kind (added to
+    /// `cc_resist` before the shared cap; see `effective_cc_resist`).
+    pub cc_resist_stun: f32,
+    pub cc_resist_freeze: f32,
+    pub cc_resist_knockdown: f32,
+    pub cc_resist_trap: f32,
+    pub cc_resist_petrify: f32,
+    pub cc_resist_sleep: f32,
     /// Cap of the crowd-control duration reduction percent.
     pub cc_resist_max: f32,
     /// Shield block amount.
@@ -455,6 +507,12 @@ impl PlayerDefense {
             dodge_pct: sheet.dodge_pct,
             deflect_pct: 0.0,
             cc_resist: sheet.cc_resist,
+            cc_resist_stun: sheet.cc_resist_stun,
+            cc_resist_freeze: sheet.cc_resist_freeze,
+            cc_resist_knockdown: sheet.cc_resist_knockdown,
+            cc_resist_trap: sheet.cc_resist_trap,
+            cc_resist_petrify: sheet.cc_resist_petrify,
+            cc_resist_sleep: sheet.cc_resist_sleep,
             cc_resist_max: sheet.cc_resist_max,
             block: sheet.block,
             block_chance: sheet.block_chance,
@@ -487,6 +545,25 @@ impl PlayerDefense {
         let resist = self.resists[t].min(self.max_resists[t]).max(0.0);
         (1.0 - resist / 100.0).clamp(0.0, 1.0)
     }
+
+    /// The effective CC duration reduction for one scenario CC stream:
+    /// generic + the matching per-type resist, under the shared cap.
+    /// ASSUMPTION (M23 mech-defense, A9-1/A9-2): the game adds generic and
+    /// per-type resists for a CC of that type and caps the sum with the
+    /// single `defensiveCrowdControlMaxResist`; no capture in the repo
+    /// exercises the stacking rule.
+    pub fn effective_cc_resist(&self, kind: CcKind) -> f32 {
+        let per_type = match kind {
+            CcKind::Generic => 0.0,
+            CcKind::Stun => self.cc_resist_stun,
+            CcKind::Freeze => self.cc_resist_freeze,
+            CcKind::Knockdown => self.cc_resist_knockdown,
+            CcKind::Trap => self.cc_resist_trap,
+            CcKind::Petrify => self.cc_resist_petrify,
+            CcKind::Sleep => self.cc_resist_sleep,
+        };
+        (self.cc_resist + per_type).min(self.cc_resist_max).max(0.0)
+    }
 }
 
 /// The defensive payload of one circuit-breaker window.
@@ -506,8 +583,14 @@ pub struct CbPayload {
     pub resists: [f32; N_TYPES],
     /// Max-resist deltas.
     pub max_resists: [f32; N_TYPES],
-    /// CC resistance while active.
+    /// CC resistance while active (generic plus per-type).
     pub cc_resist: f32,
+    pub cc_resist_stun: f32,
+    pub cc_resist_freeze: f32,
+    pub cc_resist_knockdown: f32,
+    pub cc_resist_trap: f32,
+    pub cc_resist_petrify: f32,
+    pub cc_resist_sleep: f32,
     pub cc_resist_max: f32,
     /// Shield recovery reduction percent while active.
     pub block_recovery_reduction_pct: f32,
@@ -889,9 +972,13 @@ fn incoming_process(
         second += frac as f64 * after * after;
     }
     let incoming = landed * mean as f32;
+    // Family 9: the scenario's CC stream carries one kind; generic and the
+    // matching per-type resist sum under the shared cap
+    // (`effective_cc_resist`).
+    let cc_resist_eff = d.effective_cc_resist(scenario.cc_kind);
     let cc_duration_eff = scenario
         .cc_duration
-        .mul_add(1.0 - d.cc_resist.min(d.cc_resist_max).max(0.0) / 100.0, 0.0)
+        .mul_add(1.0 - cc_resist_eff / 100.0, 0.0)
         .max(0.0);
     let cc_fraction = (landed * scenario.cc_chance * cc_duration_eff).clamp(0.0, 1.0);
     (landed, mean as f32, second as f32, incoming, cc_fraction)
@@ -1217,6 +1304,12 @@ fn apply_payload(d: &mut PlayerDefense, p: &CbPayload) {
         d.max_resists[t] += p.max_resists[t];
     }
     d.cc_resist += p.cc_resist;
+    d.cc_resist_stun += p.cc_resist_stun;
+    d.cc_resist_freeze += p.cc_resist_freeze;
+    d.cc_resist_knockdown += p.cc_resist_knockdown;
+    d.cc_resist_trap += p.cc_resist_trap;
+    d.cc_resist_petrify += p.cc_resist_petrify;
+    d.cc_resist_sleep += p.cc_resist_sleep;
     d.cc_resist_max += p.cc_resist_max;
     d.block_recovery_reduction_pct += p.block_recovery_reduction_pct;
 }
@@ -1237,6 +1330,12 @@ pub fn subtract_active_buff_leaks(breakers: &[CircuitBreaker], defense: &mut Pla
             dodge_pct: -cb.payload.dodge_pct,
             deflect_pct: -cb.payload.deflect_pct,
             cc_resist: -cb.payload.cc_resist,
+            cc_resist_stun: -cb.payload.cc_resist_stun,
+            cc_resist_freeze: -cb.payload.cc_resist_freeze,
+            cc_resist_knockdown: -cb.payload.cc_resist_knockdown,
+            cc_resist_trap: -cb.payload.cc_resist_trap,
+            cc_resist_petrify: -cb.payload.cc_resist_petrify,
+            cc_resist_sleep: -cb.payload.cc_resist_sleep,
             cc_resist_max: -cb.payload.cc_resist_max,
             block_recovery_reduction_pct: -cb.payload.block_recovery_reduction_pct,
             resists: [0.0; N_TYPES],
@@ -1504,6 +1603,12 @@ fn payload_has_defense(p: &CbPayload) -> bool {
         || p.dodge_pct != 0.0
         || p.deflect_pct != 0.0
         || p.cc_resist != 0.0
+        || p.cc_resist_stun != 0.0
+        || p.cc_resist_freeze != 0.0
+        || p.cc_resist_knockdown != 0.0
+        || p.cc_resist_trap != 0.0
+        || p.cc_resist_petrify != 0.0
+        || p.cc_resist_sleep != 0.0
         || p.block_recovery_reduction_pct != 0.0
         || p.resists.iter().any(|&v| v != 0.0)
         || p.max_resists.iter().any(|&v| v != 0.0)
@@ -1522,6 +1627,12 @@ struct CbRefs {
     dodge: u16,
     deflect: u16,
     cc_resist: u16,
+    cc_resist_stun: u16,
+    cc_resist_freeze: u16,
+    cc_resist_knockdown: u16,
+    cc_resist_trap: u16,
+    cc_resist_petrify: u16,
+    cc_resist_sleep: u16,
     cc_resist_max: u16,
     block_recovery_reduction_pct: u16,
     all_res: u16,
@@ -1557,6 +1668,12 @@ fn cb_refs(vocab: &gd_model::vocab::StatVocab) -> CbRefs {
         dodge: g("characterDodgePercent"),
         deflect: g("characterDeflectProjectile"),
         cc_resist: g("defensiveCrowdControl"),
+        cc_resist_stun: g("defensiveStun"),
+        cc_resist_freeze: g("defensiveFreeze"),
+        cc_resist_knockdown: g("defensiveKnockdown"),
+        cc_resist_trap: g("defensiveTrap"),
+        cc_resist_petrify: g("defensivePetrify"),
+        cc_resist_sleep: g("defensiveSleep"),
         cc_resist_max: g("defensiveCrowdControlMaxResist"),
         block_recovery_reduction_pct: g("characterDefensiveBlockRecoveryReduction"),
         all_res: g("defensiveAllResistance"),
@@ -1613,6 +1730,12 @@ fn cb_payload(refs: &CbRefs, stats: &[SparseStat]) -> CbPayload {
         dodge_pct: stat_sum_idx(stats, refs.dodge),
         deflect_pct: stat_sum_idx(stats, refs.deflect),
         cc_resist: stat_sum_idx(stats, refs.cc_resist),
+        cc_resist_stun: stat_sum_idx(stats, refs.cc_resist_stun),
+        cc_resist_freeze: stat_sum_idx(stats, refs.cc_resist_freeze),
+        cc_resist_knockdown: stat_sum_idx(stats, refs.cc_resist_knockdown),
+        cc_resist_trap: stat_sum_idx(stats, refs.cc_resist_trap),
+        cc_resist_petrify: stat_sum_idx(stats, refs.cc_resist_petrify),
+        cc_resist_sleep: stat_sum_idx(stats, refs.cc_resist_sleep),
         cc_resist_max: stat_sum_idx(stats, refs.cc_resist_max),
         block_recovery_reduction_pct: stat_sum_idx(stats, refs.block_recovery_reduction_pct),
         ..CbPayload::default()
@@ -2009,6 +2132,12 @@ mod tests {
             dodge_pct: 0.0,
             deflect_pct: 0.0,
             cc_resist: 0.0,
+            cc_resist_stun: 0.0,
+            cc_resist_freeze: 0.0,
+            cc_resist_knockdown: 0.0,
+            cc_resist_trap: 0.0,
+            cc_resist_petrify: 0.0,
+            cc_resist_sleep: 0.0,
             cc_resist_max: 0.0,
             block: 0.0,
             block_chance: 0.0,
@@ -2036,6 +2165,7 @@ mod tests {
             burst_percentile: 0.99,
             cc_chance: 0.0,
             cc_duration: 0.0,
+            cc_kind: CcKind::Generic,
             projectile_share: 0.0,
             outgoing: TargetProfile::default(),
             cc_eligible: false,
@@ -2623,6 +2753,123 @@ mod tests {
         capped.cc_resist_max = 25.0;
         let (_, _, _, _, cc2) = incoming_process(&scenario, &capped, 0.0);
         assert!((cc2 - 0.9 * 0.75).abs() < 1e-6);
+    }
+
+    /// Family 9 (M23 mech-defense): the per-type resist reduces the CC
+    /// exposure only when the scenario's CC kind matches, and generic +
+    /// per-type sum under the shared cap.
+    #[test]
+    fn per_type_cc_resist_reduces_only_its_own_kind() {
+        let mut scenario = burst_scenario();
+        scenario.cc_chance = 1.0;
+        scenario.cc_duration = 1.0;
+        let mut defense = base_defense();
+        defense.cc_resist_max = 80.0;
+        defense.cc_resist_stun = 40.0;
+        defense.cc_resist_freeze = 60.0;
+
+        // Stun stream: only the stun resist (40%) applies.
+        scenario.cc_kind = CcKind::Stun;
+        let (_, _, _, _, cc_stun) = incoming_process(&scenario, &defense, 0.0);
+        assert!((cc_stun - 0.9 * 0.6).abs() < 1e-6);
+
+        // Freeze stream: only the freeze resist (60%) applies.
+        scenario.cc_kind = CcKind::Freeze;
+        let (_, _, _, _, cc_freeze) = incoming_process(&scenario, &defense, 0.0);
+        assert!((cc_freeze - 0.9 * 0.4).abs() < 1e-6);
+
+        // Generic stream: neither per-type value applies.
+        scenario.cc_kind = CcKind::Generic;
+        let (_, _, _, _, cc_generic) = incoming_process(&scenario, &defense, 0.0);
+        assert!((cc_generic - 0.9).abs() < 1e-6);
+
+        // Knockdown stream: no knockdown resist on this build.
+        scenario.cc_kind = CcKind::Knockdown;
+        let (_, _, _, _, cc_kd) = incoming_process(&scenario, &defense, 0.0);
+        assert!((cc_kd - 0.9).abs() < 1e-6);
+    }
+
+    /// Generic and per-type resists stack additively; one shared cap bounds
+    /// the sum (documented assumption A9-1/A9-2).
+    #[test]
+    fn generic_and_per_type_cc_resists_sum_under_the_shared_cap() {
+        let d = PlayerDefense {
+            cc_resist: 30.0,
+            cc_resist_petrify: 35.0,
+            cc_resist_max: 50.0,
+            ..base_defense()
+        };
+        // Sum 65% capped to 50%.
+        assert_eq!(d.effective_cc_resist(CcKind::Petrify), 50.0);
+        // Other kinds see the uncapped generic value.
+        assert_eq!(d.effective_cc_resist(CcKind::Trap), 30.0);
+        assert_eq!(d.effective_cc_resist(CcKind::Generic), 30.0);
+
+        let uncapped = PlayerDefense {
+            cc_resist: 20.0,
+            cc_resist_sleep: 25.0,
+            cc_resist_max: 80.0,
+            ..base_defense()
+        };
+        assert_eq!(uncapped.effective_cc_resist(CcKind::Sleep), 45.0);
+    }
+
+    /// The preset CC-kind assignments follow the preset descriptions
+    /// (knockdown smashes, mixed celestial stays untyped, everything else
+    /// stun — the modal attacker CC).
+    #[test]
+    fn scenario_presets_carry_their_documented_cc_kind() {
+        assert_eq!(
+            Scenario::preset("large-burst").unwrap().cc_kind,
+            CcKind::Knockdown
+        );
+        assert_eq!(
+            Scenario::preset("celestial").unwrap().cc_kind,
+            CcKind::Generic
+        );
+        for name in [
+            "trash-aoe",
+            "fast-small-hits",
+            "spell-burst",
+            "sustained-boss",
+        ] {
+            assert_eq!(
+                Scenario::preset(name).unwrap().cc_kind,
+                CcKind::Stun,
+                "{name}"
+            );
+        }
+    }
+
+    /// A pressed-buff/on-hit payload carries its per-type CC resists through
+    /// `cb_payload` (family 9 fold parity with the sheet path).
+    #[test]
+    fn cb_payload_extracts_per_type_cc_resists() {
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        for name in [
+            "defensiveCrowdControl",
+            "defensiveCrowdControlMaxResist",
+            "defensiveStun",
+            "defensiveFreeze",
+            "defensiveKnockdown",
+            "defensiveTrap",
+            "defensivePetrify",
+            "defensiveSleep",
+        ] {
+            vocab.intern(name);
+        }
+        let refs = cb_refs(&vocab);
+        let stats = vec![
+            (vocab.get("defensiveCrowdControl").unwrap(), 15.0),
+            (vocab.get("defensiveStun").unwrap(), 45.0),
+            (vocab.get("defensiveSleep").unwrap(), 20.0),
+        ];
+        let p = cb_payload(&refs, &stats);
+        assert_eq!(p.cc_resist, 15.0);
+        assert_eq!(p.cc_resist_stun, 45.0);
+        assert_eq!(p.cc_resist_sleep, 20.0);
+        assert_eq!(p.cc_resist_freeze, 0.0);
+        assert!(payload_has_defense(&p));
     }
 }
 #[test]

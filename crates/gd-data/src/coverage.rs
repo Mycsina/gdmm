@@ -649,6 +649,10 @@ impl FieldSupport {
 /// fields (`offensiveBase{X}`) are translated onto their consumed
 /// counterpart (`offensive{X}`) before the read check, mirroring the item
 /// extractor.
+///
+/// Disposition history (M23 mech-defense): the per-type crowd-control
+/// resists `defensiveStun/Freeze/Knockdown/Trap/Petrify/Sleep` moved from
+/// unclassified to Supported by joining the model read set (family 9).
 pub fn classify_field(name: &str, is_read: impl Fn(&str) -> bool) -> FieldSupport {
     let translated = name
         .strip_prefix("offensiveBase")

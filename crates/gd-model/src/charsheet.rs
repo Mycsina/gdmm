@@ -146,6 +146,20 @@ pub struct Sheet {
     pub dodge_pct: f32,
     /// Crowd-control duration reduction percent (`defensiveCrowdControl`).
     pub cc_resist: f32,
+    /// Per-type crowd-control duration reduction percent (`defensiveStun`,
+    /// `defensiveFreeze`, `defensiveKnockdown`, `defensiveTrap`,
+    /// `defensivePetrify`, `defensiveSleep`). Folded additively like the
+    /// generic value; the survival model adds generic + the scenario CC
+    /// kind's per-type value before applying the shared cap. ASSUMPTION
+    /// (M23 mech-defense, no capture evidence): the game sums generic +
+    /// per-type for the matching CC type and caps the sum with the single
+    /// `defensiveCrowdControlMaxResist` cap.
+    pub cc_resist_stun: f32,
+    pub cc_resist_freeze: f32,
+    pub cc_resist_knockdown: f32,
+    pub cc_resist_trap: f32,
+    pub cc_resist_petrify: f32,
+    pub cc_resist_sleep: f32,
     /// Cap (percent) of the crowd-control duration reduction
     /// (`defensiveCrowdControlMaxResist`).
     pub cc_resist_max: f32,
@@ -280,6 +294,12 @@ pub struct SheetRefs {
     pub damage_absorbed_pct: u16,
     pub dodge_pct: u16,
     pub cc_resist: u16,
+    pub cc_resist_stun: u16,
+    pub cc_resist_freeze: u16,
+    pub cc_resist_knockdown: u16,
+    pub cc_resist_trap: u16,
+    pub cc_resist_petrify: u16,
+    pub cc_resist_sleep: u16,
     pub cc_resist_max: u16,
     pub block: u16,
     pub block_chance: u16,
@@ -339,6 +359,12 @@ pub fn sheet_refs(vocab: &StatVocab) -> SheetRefs {
         damage_absorbed_pct: g("damageAbsorptionPercent"),
         dodge_pct: g("characterDodgePercent"),
         cc_resist: g("defensiveCrowdControl"),
+        cc_resist_stun: g("defensiveStun"),
+        cc_resist_freeze: g("defensiveFreeze"),
+        cc_resist_knockdown: g("defensiveKnockdown"),
+        cc_resist_trap: g("defensiveTrap"),
+        cc_resist_petrify: g("defensivePetrify"),
+        cc_resist_sleep: g("defensiveSleep"),
         cc_resist_max: g("defensiveCrowdControlMaxResist"),
         block: g("defensiveBlock"),
         block_chance: g("defensiveBlockChance"),
@@ -474,6 +500,12 @@ pub fn compute_sheet_refs(base: &[f32], r: &SheetRefs) -> Sheet {
         damage_absorbed_pct: gv(base, r.damage_absorbed_pct),
         dodge_pct: gv(base, r.dodge_pct),
         cc_resist: gv(base, r.cc_resist),
+        cc_resist_stun: gv(base, r.cc_resist_stun),
+        cc_resist_freeze: gv(base, r.cc_resist_freeze),
+        cc_resist_knockdown: gv(base, r.cc_resist_knockdown),
+        cc_resist_trap: gv(base, r.cc_resist_trap),
+        cc_resist_petrify: gv(base, r.cc_resist_petrify),
+        cc_resist_sleep: gv(base, r.cc_resist_sleep),
         cc_resist_max: gv(base, r.cc_resist_max),
         block: gv(base, r.block),
         block_chance: gv(base, r.block_chance),
@@ -531,6 +563,42 @@ mod tests {
         assert_eq!(base[vocab.get("characterMana").unwrap() as usize], 250.0);
         assert_eq!(base[vocab.get("characterLifeRegen").unwrap() as usize], 0.0);
         assert_eq!(base[vocab.get("characterManaRegen").unwrap() as usize], 0.0);
+    }
+
+    #[test]
+    fn per_type_crowd_control_fields_fold_into_the_sheet() {
+        // Family 9 (M23 mech-defense): the six per-type CC-resist fields
+        // fold additively like `defensiveCrowdControl` and stay zero when
+        // absent from the buffer.
+        let mut vocab = StatVocab::new();
+        for name in [
+            "defensiveCrowdControl",
+            "defensiveCrowdControlMaxResist",
+            "defensiveStun",
+            "defensiveFreeze",
+            "defensiveKnockdown",
+            "defensiveTrap",
+            "defensivePetrify",
+            "defensiveSleep",
+        ] {
+            vocab.intern(name);
+        }
+        let mut base = vec![0.0; vocab.len()];
+        let mut set = |name: &str, value: f32| base[vocab.get(name).unwrap() as usize] = value;
+        set("defensiveCrowdControl", 18.0);
+        set("defensiveCrowdControlMaxResist", 80.0);
+        set("defensiveStun", 32.0);
+        set("defensivePetrify", 25.0);
+
+        let sheet = compute_sheet(&base, &vocab);
+        assert_eq!(sheet.cc_resist, 18.0);
+        assert_eq!(sheet.cc_resist_max, 80.0);
+        assert_eq!(sheet.cc_resist_stun, 32.0);
+        assert_eq!(sheet.cc_resist_freeze, 0.0);
+        assert_eq!(sheet.cc_resist_knockdown, 0.0);
+        assert_eq!(sheet.cc_resist_trap, 0.0);
+        assert_eq!(sheet.cc_resist_petrify, 25.0);
+        assert_eq!(sheet.cc_resist_sleep, 0.0);
     }
 
     #[test]

@@ -175,7 +175,9 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "defensiveElementalResistance",
         "defensiveAllResistance",
         // M17 defense inputs (charsheet::sheet_refs): life leech, absorbed
-        // damage, dodge, crowd-control resistance, shield block.
+        // damage, dodge, crowd-control resistance, shield block. The
+        // per-type CC fields are folded beside the generic value since M23
+        // mech-defense (family 9).
         "offensiveLifeLeechMin",
         "offensiveLifeLeechMax",
         "offensiveLifeLeechChance",
@@ -184,6 +186,12 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "characterDodgePercent",
         "defensiveCrowdControl",
         "defensiveCrowdControlMaxResist",
+        "defensiveStun",
+        "defensiveFreeze",
+        "defensiveKnockdown",
+        "defensiveTrap",
+        "defensivePetrify",
+        "defensiveSleep",
         "defensiveBlock",
         "defensiveBlockChance",
         "blockRecoveryTime",
@@ -691,6 +699,29 @@ mod tests {
             classify_field("characterEnergyAbsorptionPercent", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Unsupported
         );
+    }
+
+    /// M23 mech-defense family 9: the six per-type crowd-control resists
+    /// (`defensiveStun` … `defensiveSleep`) fold beside the generic
+    /// `defensiveCrowdControl` value (charsheet::sheet_refs, survival
+    /// defense), so they are consumed — previously unclassified audit debt.
+    #[test]
+    fn per_type_crowd_control_fields_are_consumed() {
+        let read = eval_read_set();
+        for name in [
+            "defensiveStun",
+            "defensiveFreeze",
+            "defensiveKnockdown",
+            "defensiveTrap",
+            "defensivePetrify",
+            "defensiveSleep",
+        ] {
+            assert_eq!(
+                classify_field(name, |n| read.contains(n)),
+                gd_data::coverage::FieldSupport::Supported,
+                "{name}"
+            );
+        }
     }
 
     /// The audit contract, one state at a time: consumed and deliberately
