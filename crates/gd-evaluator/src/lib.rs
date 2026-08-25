@@ -9,5 +9,6 @@ pub mod ensemble;
 pub mod gearbonus;
 pub mod hashes;
 pub mod ledger;
+pub mod proccredit;
 pub mod procstream;
 pub mod quality;

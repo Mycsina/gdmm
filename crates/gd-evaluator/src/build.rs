@@ -2353,6 +2353,7 @@ impl<'a> Evaluator<'a> {
         target: &TargetProfile,
         combat_stats: &[SparseStat],
     ) -> BuildResult {
+        let plan_hash = self.proc_credit_plan_hash(build);
         if !self.cache.is_enabled() {
             let mut scratch = Vec::new();
             return self.score_target_inner(
@@ -2363,6 +2364,7 @@ impl<'a> Evaluator<'a> {
                 combat_stats,
                 false,
                 &mut scratch,
+                plan_hash,
             );
         }
         let (sig, build_hash) = self.build_sig_and_hash(build);
@@ -2372,6 +2374,7 @@ impl<'a> Evaluator<'a> {
             combat: crate::hashes::hash_sparse(1, combat_stats),
             target: crate::hashes::hash_target(target),
             flag: false,
+            proc_credit: self.cache.proc_credit_enabled(),
             roll: identity.roll_key(),
             semantics: identity.semantics_key(),
         };
@@ -2387,6 +2390,7 @@ impl<'a> Evaluator<'a> {
                     combat_stats,
                     false,
                     &mut scratch,
+                    build_hash,
                 )])
             });
         results[0].clone()
@@ -2405,6 +2409,7 @@ impl<'a> Evaluator<'a> {
         combat_stats: &[SparseStat],
         skill_scratch: &mut Vec<f32>,
     ) -> BuildResult {
+        let plan_hash = self.proc_credit_plan_hash(build);
         if !self.cache.is_enabled() {
             return self.score_target_inner(
                 base,
@@ -2414,6 +2419,7 @@ impl<'a> Evaluator<'a> {
                 combat_stats,
                 true,
                 skill_scratch,
+                plan_hash,
             );
         }
         let (sig, build_hash) = self.build_sig_and_hash(build);
@@ -2423,6 +2429,7 @@ impl<'a> Evaluator<'a> {
             combat: crate::hashes::hash_sparse(1, combat_stats),
             target: crate::hashes::hash_target(target),
             flag: true,
+            proc_credit: self.cache.proc_credit_enabled(),
             roll: identity.roll_key(),
             semantics: identity.semantics_key(),
         };
@@ -2437,6 +2444,7 @@ impl<'a> Evaluator<'a> {
                     combat_stats,
                     true,
                     skill_scratch,
+                    build_hash,
                 )])
             });
         results[0].clone()
@@ -2456,6 +2464,7 @@ impl<'a> Evaluator<'a> {
         combat_stats: &[SparseStat],
         skill_scratch: &mut Vec<f32>,
     ) -> Vec<BuildResult> {
+        let plan_hash = self.proc_credit_plan_hash(build);
         if !self.cache.is_enabled() {
             return targets
                 .iter()
@@ -2468,6 +2477,7 @@ impl<'a> Evaluator<'a> {
                         combat_stats,
                         true,
                         skill_scratch,
+                        plan_hash,
                     )
                 })
                 .collect();
@@ -2479,6 +2489,7 @@ impl<'a> Evaluator<'a> {
             combat: crate::hashes::hash_sparse(1, combat_stats),
             target: crate::hashes::hash_targets(targets),
             flag: true,
+            proc_credit: self.cache.proc_credit_enabled(),
             roll: identity.roll_key(),
             semantics: identity.semantics_key(),
         };
@@ -2497,12 +2508,26 @@ impl<'a> Evaluator<'a> {
                                 combat_stats,
                                 true,
                                 skill_scratch,
+                                build_hash,
                             )
                         })
                         .collect(),
                 )
             });
         (*results).clone()
+    }
+
+    /// The score-path proc credit memo key: the canonical whole-build hash
+    /// when the credit is enabled (the wrappers usually computed it already
+    /// and pass it straight through), zero otherwise. The disabled-cache
+    /// arms use this so a disabled M12 cache never pays the signature walk
+    /// for a disabled credit.
+    fn proc_credit_plan_hash(&self, build: &Build) -> u64 {
+        if self.cache.proc_credit_enabled() {
+            self.build_hash(build)
+        } else {
+            0
+        }
     }
 
     /// Apply the equipped-weapon ratio to the displayed attack-speed percent.
@@ -2541,6 +2566,7 @@ impl<'a> Evaluator<'a> {
         combat_stats: &[SparseStat],
         include_set_conversions: bool,
         skill_scratch: &mut Vec<f32>,
+        plan_hash: u64,
     ) -> BuildResult {
         // The DPS pipeline consumes the unarmed (factor-free) attack-speed
         // percent; the weapon ratio only shapes the displayed value, so it is
@@ -2625,6 +2651,28 @@ impl<'a> Evaluator<'a> {
             );
         }
 
+        // M23: closed-form trigger-stream proc credit for the SEARCH score
+        // path. The fold path (`evaluate_targets_fold`) stays the exact
+        // final/front number; this approximate credit lets discovery
+        // rankings see proc-heavy engines (devotion stars, auto-cast item
+        // grants) that the per-candidate pipeline cannot afford to schedule.
+        // λ provenance mirrors `static_term`; the plan memo keeps the
+        // per-eval cost a key compare plus arithmetic. `--no-proc-credit`
+        // (or `set_proc_credit_enabled(false)`) restores pre-change scores
+        // bit-for-bit. Reported APPROXIMATE by construction; no report rows,
+        // no leech terms, and family-#2 payload windows stay fold-path-only.
+        if self.cache.proc_credit_enabled() && plan_hash != 0 {
+            let plan = crate::proccredit::cached_plan(self, build, plan_hash);
+            dps += crate::proccredit::proc_credit_dps(
+                self,
+                &plan,
+                target,
+                base,
+                &sheet,
+                rate.unwrap_or(0.0),
+                &dmg_breakdown,
+            ) as f32;
+        }
         let mut sheet = sheet;
         self.apply_attack_speed_display(&mut sheet, build);
         let metrics = gd_model::skills::count_button_metrics(build, self.trees, main_button)
