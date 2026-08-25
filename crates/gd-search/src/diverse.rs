@@ -1413,6 +1413,7 @@ fn run_chain(
         data_fingerprint: 0,
         hash_values: std::collections::HashMap::new(),
         cache: Default::default(),
+        bonus_cache: Default::default(),
     };
     ev2.build_index();
     let mut weights = spec.weights;

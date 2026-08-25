@@ -1153,6 +1153,7 @@ mod buff_fold_tests {
             data_fingerprint: 0,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
+            bonus_cache: Default::default(),
         };
         ev.build_index();
         ev

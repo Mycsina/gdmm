@@ -3373,6 +3373,7 @@ mod tests {
             data_fingerprint: 0,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
+            bonus_cache: Default::default(),
         };
         ev.build_index();
 
@@ -3461,6 +3462,7 @@ mod tests {
             data_fingerprint: 0,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
+            bonus_cache: Default::default(),
         };
         ev.build_index();
         let build = Build::default();

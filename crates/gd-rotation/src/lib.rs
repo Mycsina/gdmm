@@ -2844,6 +2844,7 @@ mod tests {
             data_fingerprint: 0,
             hash_values: HashMap::new(),
             cache: gd_evaluator::cache::EvalCache::default(),
+            bonus_cache: Default::default(),
         };
         ev.build_index();
         ev
@@ -4572,6 +4573,7 @@ mod tests {
             data_fingerprint: 0,
             hash_values: HashMap::new(),
             cache: gd_evaluator::cache::EvalCache::default(),
+            bonus_cache: Default::default(),
         };
         let mut ev = ev;
         ev.build_index();
@@ -5102,6 +5104,7 @@ mod tests {
             data_fingerprint: 0,
             hash_values: HashMap::new(),
             cache: gd_evaluator::cache::EvalCache::default(),
+            bonus_cache: Default::default(),
         };
         ev.build_index();
         let tree_of = |path: &str| -> u8 {
@@ -5486,6 +5489,7 @@ mod tests {
             data_fingerprint: 0,
             hash_values: HashMap::new(),
             cache: gd_evaluator::cache::EvalCache::default(),
+            bonus_cache: Default::default(),
         };
         ev.build_index();
         ev

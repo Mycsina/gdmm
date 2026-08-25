@@ -1730,6 +1730,7 @@ mod tests {
             data_fingerprint: 0,
             hash_values: HashMap::new(),
             cache: gd_evaluator::cache::EvalCache::default(),
+            bonus_cache: Default::default(),
         };
         ev.build_index();
         ev
@@ -2447,6 +2448,7 @@ mod tests {
             data_fingerprint: 0,
             hash_values: std::collections::HashMap::new(),
             cache: Default::default(),
+            bonus_cache: Default::default(),
         };
         ev.build_index();
         let cfg =

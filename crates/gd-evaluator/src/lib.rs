@@ -6,6 +6,7 @@ pub mod cache;
 pub mod confidence;
 pub mod delta;
 pub mod ensemble;
+pub mod gearbonus;
 pub mod hashes;
 pub mod ledger;
 pub mod procstream;
