@@ -3,6 +3,29 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-25 — M23 W6.5 P1/P2: gear bonus snapshots; stat lookups measured cold
+
+P2 landed: `Evaluator::gear_skill_bonus` now resolves every +skill-level
+source through a per-incumbent immutable snapshot
+(`gd-evaluator::gearbonus`) instead of re-walking item, affix, augment,
+component, relic, and set-tier sources on each query — previously about
+70% of on-CPU time with 92.7M mastery-table walks per skills-only run.
+Snapshots rebuild only when a candidate's gear source paths differ;
+within a phase every candidate reuses one resolution. Walk order and
+saturation behavior are preserved exactly.
+
+Skills-only improve on the owner Sorcerer at a 60 s budget: wall
+7.38 s -> 2.83 s (2.6x) with evaluations identical (17,679), output rows
+byte-identical, and cache hits identical. Fast gate 903 passed and 69
+skipped; clippy unchanged from baseline; fmt clean.
+
+P1 stopped by measurement, not forced: instrumented counters put
+stat/vocab-keyed lookups at 41k calls per run (~2.3 per evaluation,
+under 0.1% of on-CPU), far below the 3% threshold. The profile's
+"hashing" share was skill-path map lookups inside the bonus walk, which
+the snapshot removes. StatVocab's public surface is unchanged.
+Deliverable: `evidence/m23/p1p2-hashing-snapshots.md`.
+
 ## 2026-08-25 — m23/mech-filler: default-attack filler stream (family #4)
 
 Rotation-mode evaluations now weave default-attack swings through the
