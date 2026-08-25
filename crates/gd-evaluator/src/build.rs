@@ -4768,13 +4768,53 @@ impl<'a> Evaluator<'a> {
                 // Pet-side % bonuses: the innate growth passive at the pet
                 // level plus every equipped pet-bonus record.
                 let mut pet_base = vec![0.0; self.vocab.len()];
+                let mut bonus_sources = 0usize;
                 if let Some(innate) = &pet.innate {
                     let idx = pet_level.min(innate.level_stats.len() - 1);
                     for &(i, v) in &innate.level_stats[idx] {
                         pet_base[i as usize] += v;
                     }
                 }
-                let mut bonus_sources = 0usize;
+                // Tree-allocated pet-modifier nodes (mechanics backlog
+                // family 12): their arrays resolve through petSkillName to
+                // the pet's own skill, so an allocated node scales the pet
+                // exactly like the innate pool. A node whose target IS the
+                // modeled attack/innate record is skipped (those pools are
+                // already consumed above). The authored weaponDamagePct on
+                // claw-style upgrades has no modeled analog for pets (no
+                // weapon pool) and stays out of the fold.
+                for node_path in &pet.modifier_nodes {
+                    let Some(&pts) = build.skills.points.get(node_path) else {
+                        continue;
+                    };
+                    if pts == 0 {
+                        continue;
+                    }
+                    let Some(node) = self.find_skill(node_path) else {
+                        continue;
+                    };
+                    let target = node
+                        .links
+                        .iter()
+                        .find(|(f, _)| f == "petSkillName")
+                        .map(|(_, t)| t.as_str());
+                    let is_attack = target == Some(pet.attack.path.as_str());
+                    let is_innate = pet
+                        .innate
+                        .as_deref()
+                        .is_some_and(|inn| target == Some(inn.path.as_str()));
+                    if is_attack || is_innate {
+                        continue;
+                    }
+                    bonus_sources += 1;
+                    let lvl = (pts + self.gear_skill_bonus(build, node_path))
+                        .min(node.ultimate)
+                        .max(1) as usize;
+                    let idx = (lvl.saturating_sub(1)).min(node.level_stats.len() - 1);
+                    for &(i, v) in &node.level_stats[idx] {
+                        pet_base[i as usize] += v;
+                    }
+                }
                 for slot in gd_model::items::SLOTS {
                     let Some(path) = build.gear.items.get(slot) else {
                         continue;
@@ -9450,6 +9490,7 @@ mod tests {
         summon.max_level = 1;
         summon.ultimate = 1;
         summon.pet_spawn = Some(gd_model::skills::PetSpawn {
+            modifier_nodes: Vec::new(),
             attack: Box::new(pet_attack),
             innate: None,
             attack_speed_tag: None,
@@ -9593,6 +9634,7 @@ mod tests {
         summon.max_level = 16;
         summon.ultimate = 26;
         summon.pet_spawn = Some(gd_model::skills::PetSpawn {
+            modifier_nodes: Vec::new(),
             attack: Box::new(attack),
             innate: Some(Box::new(innate)),
             attack_speed_tag: Some("CharacterAttackSpeedAverage".to_string()),
@@ -9663,6 +9705,7 @@ mod tests {
         summon.max_level = 1;
         summon.ultimate = 1;
         summon.pet_spawn = Some(gd_model::skills::PetSpawn {
+            modifier_nodes: Vec::new(),
             attack: Box::new(attack),
             innate: None,
             attack_speed_tag: Some("CharacterAttackSpeedAverage".to_string()),
@@ -9742,6 +9785,7 @@ mod tests {
         summon.ultimate = 26;
         // Wraith-shaped bio growth: OA at level L is 6.5*L + 50.
         summon.pet_spawn = Some(gd_model::skills::PetSpawn {
+            modifier_nodes: Vec::new(),
             attack: Box::new(attack),
             innate: None,
             attack_speed_tag: Some("CharacterAttackSpeedAverage".to_string()),
@@ -9816,6 +9860,7 @@ mod tests {
         summon.ultimate = 1;
         summon.cast_time_seconds = 0.0;
         summon.pet_spawn = Some(gd_model::skills::PetSpawn {
+            modifier_nodes: Vec::new(),
             attack: Box::new(attack),
             innate: None,
             attack_speed_tag: Some("CharacterAttackSpeedAverage".to_string()),
@@ -9867,6 +9912,100 @@ mod tests {
         cadence.insert("skills/summon_manticore.dbr".to_string(), 1.0 / 40.0);
         let pets = ev.pet_dps_with_cadence(&build, &target, &rr, &cadence);
         assert!((pets[0].uptime - 20.0 / 40.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn tree_pet_modifier_nodes_scale_their_pet() {
+        // Family 12: an allocated SkillSecondary_PetModifier node whose
+        // resolved pet-side skill belongs to this pet folds its arrays into
+        // the pet pool; a node targeting the modeled attack record itself
+        // is skipped (that pool already evaluates as the attack).
+        let mut vocab = StatVocab::new();
+        let phys_min = vocab.intern("offensivePhysicalMin");
+        let phys_max = vocab.intern("offensivePhysicalMax");
+        let total_dmg = vocab.intern("offensiveTotalDamageModifier");
+        let sets = HashMap::new();
+
+        let mk_tree = |node_target: &str| {
+            let mut attack = empty_skill();
+            attack.path = "skills/petskill_claws.dbr".to_string();
+            attack.type_name = "Skill_Passive".to_string();
+            attack.max_level = 12;
+            attack.ultimate = 22;
+            attack.level_stats = vec![vec![(phys_min, 100.0), (phys_max, 200.0)]];
+            let mut node = empty_skill();
+            node.path = "skills/hound_mod.dbr".to_string();
+            node.type_name = "SkillSecondary_PetModifier".to_string();
+            node.max_level = 12;
+            node.ultimate = 22;
+            node.links = vec![("petSkillName".to_string(), node_target.to_string())];
+            node.level_stats = vec![vec![(total_dmg, 50.0)]];
+            let mut summon = empty_skill();
+            summon.path = "skills/summon_hound.dbr".to_string();
+            summon.type_name = "Skill_SpawnPet".to_string();
+            summon.max_level = 12;
+            summon.ultimate = 22;
+            summon.pet_spawn = Some(gd_model::skills::PetSpawn {
+                modifier_nodes: vec!["skills/hound_mod.dbr".to_string()],
+                attack: Box::new(attack),
+                innate: None,
+                attack_speed_tag: Some("CharacterAttackSpeedAverage".to_string()),
+                pet_type: "Pet".to_string(),
+                ttl_seconds: None,
+                base_oa: None,
+            });
+            ClassTree {
+                id: 0,
+                name: "T".to_string(),
+                mastery: empty_skill(),
+                skills: vec![summon, node],
+            }
+        };
+
+        let run = |tree: &ClassTree, mod_points: u8| {
+            let trees = [ClassTree {
+                id: tree.id,
+                name: tree.name.clone(),
+                mastery: empty_skill(),
+                skills: tree.skills.clone(),
+            }];
+            let items = empty_items();
+            let ev = evaluator(&trees, &vocab, &sets, &items);
+            let mut build = Build::default();
+            build
+                .skills
+                .points
+                .insert("skills/summon_hound.dbr".to_string(), 1);
+            if mod_points > 0 {
+                build
+                    .skills
+                    .points
+                    .insert("skills/hound_mod.dbr".to_string(), mod_points);
+            }
+            let target = TargetProfile::default();
+            let rr = RrTerms {
+                stack: [0.0; N_TYPES],
+                reduced: [0.0; N_TYPES],
+                flat: [0.0; N_TYPES],
+            };
+            ev.pet_dps(&build, &target, &rr)
+        };
+        let tree = mk_tree("skills/petskill_fireclaw.dbr");
+        let without = run(&tree, 0);
+        let with = run(&tree, 1);
+        assert_eq!(without.len(), 1);
+        assert!(
+            with[0].dps > without[0].dps,
+            "the allocated node must scale the pet: {} vs {}",
+            with[0].dps,
+            without[0].dps
+        );
+        assert!(with[0].pet_bonus_sources > without[0].pet_bonus_sources);
+        // A node resolving to the modeled attack record contributes nothing
+        // extra (its arrays already ARE the attack pool).
+        let attack_node = mk_tree("skills/petskill_claws.dbr");
+        let same = run(&attack_node, 1);
+        assert_eq!(same[0].dps, without[0].dps);
     }
 
     #[test]

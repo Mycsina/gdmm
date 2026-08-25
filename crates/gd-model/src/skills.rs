@@ -209,6 +209,10 @@ pub struct PetSpawn {
     pub attack_speed_tag: Option<String>,
     /// The pet monster record's type name (`Pet` = pet-scaling).
     pub pet_type: String,
+    /// Tree `SkillSecondary_PetModifier` nodes belonging to THIS pet: their
+    /// `petSkillName` target appears on the summon's monster record. An
+    /// allocated node's resolved arrays scale the pet's own pool (family 12).
+    pub modifier_nodes: Vec<String>,
     /// The summon skill's authored pet lifespan
     /// (`spawnObjectsTimeToLive`, seconds). `None` when the field is absent
     /// or zero: every player summon without the field is a permanent pet
@@ -1271,6 +1275,7 @@ fn pet_spawn_chain(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option
         innate,
         attack_speed_tag,
         pet_type,
+        modifier_nodes: Vec::new(),
         ttl_seconds,
         base_oa,
     })
@@ -1531,6 +1536,54 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
                 if !skills[m].modifiers.contains(&path) {
                     skills[m].modifiers.push(path);
                 }
+            }
+        }
+        // Pet-modifier nodes (mechanics backlog family 12): a
+        // SkillSecondary_PetModifier node whose resolved pet-side skill
+        // (`petSkillName`) appears on the summon's monster record belongs
+        // to that pet. The evaluator folds the allocated node's arrays
+        // into the pet's own stat pool (family 3 conventions).
+        for i in 0..skills.len() {
+            if skills[i].pet_spawn.is_none() {
+                continue;
+            }
+            let Some(monster) = store
+                .get(&skills[i].path)
+                .and_then(|rec| string_values(rec, "spawnObjects").into_iter().next())
+                .and_then(|path| store.get(&path))
+            else {
+                continue;
+            };
+            let mut pet_targets: Vec<&str> = Vec::new();
+            for f in &monster.fields {
+                if !f.name.starts_with("skillName") {
+                    continue;
+                }
+                for v in &f.values {
+                    if let FieldValue::Str(s) = v
+                        && s.ends_with(".dbr")
+                        && !pet_targets.contains(&s.as_str())
+                    {
+                        pet_targets.push(s.as_str());
+                    }
+                }
+            }
+            let mut assigns: Vec<String> = Vec::new();
+            for node in &skills {
+                let Some(target) = node
+                    .links
+                    .iter()
+                    .find(|(f, _)| f == "petSkillName")
+                    .map(|(_, t)| t.as_str())
+                else {
+                    continue;
+                };
+                if pet_targets.contains(&target) {
+                    assigns.push(node.path.clone());
+                }
+            }
+            if let Some(pet) = skills[i].pet_spawn.as_mut() {
+                pet.modifier_nodes = assigns;
             }
         }
         // The mastery bar itself is a skill: it has per-8-level stats and is
@@ -3267,6 +3320,77 @@ mod tests {
                 "{rider} must stay unattached"
             );
         }
+    }
+
+    /// Family 12 on installed data: tree PetModifier nodes resolve their
+    /// pet-skill target and land on exactly the summon whose monster
+    /// carries that skill.
+    #[test]
+    fn pet_modifier_nodes_assign_to_their_summon_live_data() {
+        let home = std::env::var_os("HOME").expect("HOME set");
+        let game_dir = std::path::PathBuf::from(home).join(
+            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+        );
+        if !game_dir.join("database/database.arz").is_file() {
+            eprintln!("SKIP: Grim Dawn not found under CrossOver");
+            return;
+        }
+        let store = crate::store::load_model_store(&game_dir).expect("model store loads");
+        let mut vocab = StatVocab::new();
+        let trees = class_trees(&store, &mut vocab);
+        let summon_nodes = |path: &str| -> Vec<String> {
+            trees
+                .iter()
+                .flat_map(|t| &t.skills)
+                .find(|s| s.path == path)
+                .unwrap_or_else(|| panic!("{path} not in the class trees"))
+                .pet_spawn
+                .as_ref()
+                .map(|p| p.modifier_nodes.clone())
+                .unwrap_or_else(|| panic!("{path} has no parsed pet spawn"))
+        };
+        // The hellhound's three tree nodes all modify skills its monster
+        // record lists.
+        let hound = summon_nodes("records/skills/playerclass03/summon_hellhound1.dbr");
+        for node in [
+            "records/skills/playerclass03/summon_hellhound2_petmodifier.dbr",
+            "records/skills/playerclass03/summon_hellhound3_petmodifier.dbr",
+            "records/skills/playerclass03/summon_hellhound4_petmodifier.dbr",
+        ] {
+            assert!(hound.iter().any(|p| p == node), "{node} missing: {hound:?}");
+        }
+        // A node of ANOTHER summon's line must not leak into the hellhound
+        // (briarthorn's nodes target briarthorn skills; the raven nodes
+        // target raven skills).
+        for node in [
+            "records/skills/playerclass06/summon_briarthorn2_petmodifier.dbr",
+            "records/skills/playerclass03/summon_raven2_petmodifier.dbr",
+            "records/skills/playerclass03/summon_raven3_petmodifier.dbr",
+        ] {
+            assert!(
+                !hound.iter().any(|p| p == node),
+                "{node} must not belong to the hellhound"
+            );
+        }
+        // Briarthorn owns its own line.
+        let briar = summon_nodes("records/skills/playerclass06/summon_briarthorn1.dbr");
+        for node in [
+            "records/skills/playerclass06/summon_briarthorn2_petmodifier.dbr",
+            "records/skills/playerclass06/summon_briarthorn3_petmodifier.dbr",
+        ] {
+            assert!(briar.iter().any(|p| p == node), "{node} missing: {briar:?}");
+        }
+        // The resolved arrays are the pet-side skill's, not the bare link
+        // node's: the fireclaw node carries weapon-damage scaling stats.
+        let fireclaw = trees
+            .iter()
+            .flat_map(|t| &t.skills)
+            .find(|s| s.path == "records/skills/playerclass03/summon_hellhound2_petmodifier.dbr")
+            .expect("fireclaw node parsed");
+        assert!(
+            fireclaw.level_stats.iter().any(|lv| !lv.is_empty()),
+            "petSkillName implementation must provide level arrays"
+        );
     }
 
     #[test]

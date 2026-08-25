@@ -2280,6 +2280,7 @@ fn archetype_pet() -> Instance {
         (1..=6).map(|_| vec![]).collect(),
     );
     main.pet_spawn = Some(gd_model::skills::PetSpawn {
+        modifier_nodes: Vec::new(),
         attack: Box::new(pet_attack),
         innate: Some(Box::new(pet_innate)),
         attack_speed_tag: None,

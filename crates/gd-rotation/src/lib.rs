@@ -2797,6 +2797,7 @@ mod tests {
         attack.ultimate = 1;
         attack.level_stats = vec![vec![(phys_min, 100.0), (phys_max, 100.0)]];
         s.pet_spawn = Some(gd_model::skills::PetSpawn {
+            modifier_nodes: Vec::new(),
             attack: Box::new(attack),
             innate: None,
             attack_speed_tag: None,

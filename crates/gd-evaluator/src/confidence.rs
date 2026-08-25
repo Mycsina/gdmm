@@ -727,6 +727,36 @@ pub fn build_confidence_components(
             level,
             reason,
         ));
+        // Tree-allocated pet-modifier nodes (mechanics backlog family 12):
+        // an allocated SkillSecondary_PetModifier node folds its resolved
+        // arrays into the pet's own pool. The flat/% fold is the direct
+        // analog of gear pet bonuses; the authored weaponDamagePct on
+        // claw-style upgrades has no modeled analog (pets have no weapon
+        // pool), so the term stays Approximate.
+        let allocated_pet_nodes = ev.trees.iter().any(|tree| {
+            tree.skills.iter().any(|s| {
+                s.type_name == "SkillSecondary_PetModifier"
+                    && build.skills.points.get(&s.path).copied().unwrap_or(0) > 0
+                    && ev.trees.iter().any(|t| {
+                        t.skills.iter().any(|sum| {
+                            sum.pet_spawn
+                                .as_ref()
+                                .is_some_and(|pet| pet.modifier_nodes.iter().any(|p| p == &s.path))
+                        })
+                    })
+            })
+        });
+        if allocated_pet_nodes {
+            components.push(ComponentConfidence::new(
+                "pets",
+                "tree pet-modifier nodes",
+                relevance,
+                Confidence::Approximate,
+                "Allocated SkillSecondary_PetModifier nodes fold their \
+                 pet-skill arrays into the pet's pool; the authored \
+                 weapon-scaling on claw upgrades has no modeled analog.",
+            ));
+        }
     }
 
     // Secondary attack riders (mechanics backlog family 12): allocated
