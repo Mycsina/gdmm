@@ -188,6 +188,10 @@ enum Command {
         /// Baseline change-cost weights as name=value (repeatable).
         #[arg(long = "change-cost")]
         change_cost: Vec<String>,
+        /// Disable the score-path trigger-stream proc credit (M23): scores
+        /// revert to the pre-credit pipeline bit-for-bit.
+        #[arg(long)]
+        no_proc_credit: bool,
     },
     /// Deterministic per-slot gear-swap advice: for every equipped slot,
     /// every legal base record from an owned-item pool (the GDIA export
@@ -2426,6 +2430,7 @@ fn main() -> Result<()> {
             execution_profile,
             axes,
             change_cost,
+            no_proc_credit,
         } => improve(
             &game_dir,
             &spec,
@@ -2437,6 +2442,7 @@ fn main() -> Result<()> {
             execution_profile.as_deref(),
             &split_axes(axes.as_deref()),
             &change_cost,
+            no_proc_credit,
         )?,
         Command::Swap {
             spec,
@@ -4256,6 +4262,7 @@ fn improve(
     execution_profile: Option<&str>,
     frontier_axis: &[String],
     change_cost: &[String],
+    no_proc_credit: bool,
 ) -> Result<()> {
     // Product default: improve searches the practical execution profile.
     // Test seams can still pass an explicit profile or exercise legacy
@@ -4277,6 +4284,7 @@ fn improve(
             frontier_axis,
             change_cost,
             budget_evals: None,
+            no_proc_credit,
         },
     )?;
     print_improve_run(&run, top)?;
@@ -4455,6 +4463,9 @@ struct ImproveOptions<'a> {
     frontier_axis: &'a [String],
     change_cost: &'a [String],
     budget_evals: Option<u64>,
+    /// M23: disable the score-path trigger-stream proc credit (scores fall
+    /// back to the pre-credit pipeline bit-for-bit).
+    no_proc_credit: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -4678,6 +4689,7 @@ fn run_improve(
             frontier_axis: &[],
             change_cost: &[],
             budget_evals: None,
+            no_proc_credit: false,
         },
     )
 }
@@ -4701,6 +4713,7 @@ fn run_improve_with_profile(
         frontier_axis,
         change_cost,
         budget_evals,
+        no_proc_credit,
     } = options;
     if seconds == 0 {
         bail!("improve budget must be at least one second");
@@ -4791,6 +4804,9 @@ fn run_improve_with_profile(
     let mut evaluator = new_evaluator(&trees, &items, &vocab, &devotions);
     evaluator.data_fingerprint = data_fingerprint;
     evaluator.roll_mode = roll_mode;
+    if no_proc_credit {
+        evaluator.cache.set_proc_credit_enabled(false);
+    }
     attach_imported_rolls(&mut evaluator, &build, &items, &vocab)?;
     let archive_config = ArchiveConfig::default();
     let effective_profile = execution_profile;
@@ -12523,6 +12539,7 @@ mod tests {
                 frontier_axis: &[],
                 change_cost: &[],
                 budget_evals: None,
+                no_proc_credit: false,
             },
         )
         .unwrap();
@@ -12568,6 +12585,7 @@ mod tests {
                 frontier_axis: &axes,
                 change_cost: &overrides,
                 budget_evals: None,
+                no_proc_credit: false,
             },
         )
         .unwrap();
@@ -12640,6 +12658,7 @@ mod tests {
                 frontier_axis: &[],
                 change_cost: &[],
                 budget_evals: None,
+                no_proc_credit: false,
             },
         )
         .unwrap();
@@ -13275,6 +13294,7 @@ mod tests {
                 frontier_axis: &[],
                 change_cost: &[],
                 budget_evals: None,
+                no_proc_credit: false,
             },
         )
         .unwrap();
@@ -13318,6 +13338,7 @@ mod tests {
                 frontier_axis: &[],
                 change_cost: &[],
                 budget_evals: None,
+                no_proc_credit: false,
             },
         )
         .unwrap();
@@ -14184,6 +14205,68 @@ mod tests {
             alloc_dps >= dps(&near_opt) * 0.95,
             "allocator {alloc_dps:.1} must be near the Ulzuin-1 state {:.1}",
             dps(&near_opt)
+        );
+    }
+
+    /// Real-data M23 probe: the score-path proc credit must fire on the
+    /// owner Sorcerer fixture (Crossfire/Salvo/Duelist attack-trigger stars)
+    /// through `score_target`, and the OFF toggle must return the exact
+    /// pre-credit number (the score cache keys on the flag, so the pair is
+    /// computed fresh both ways). Skipped unless GDMM_REAL_TEST=1 and the
+    /// game is present, mirroring the other real-data tests.
+    #[test]
+    fn score_path_proc_credit_fires_and_toggles_bit_for_bit_live_data() {
+        if std::env::var("GDMM_REAL_TEST").is_err() {
+            return;
+        }
+        let Some(dir) = std::env::var_os("HOME").map(|home| {
+            std::path::PathBuf::from(home).join(
+                "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+            )
+        }).filter(|d| d.join("database/database.arz").is_file()) else {
+            eprintln!("SKIP: Grim Dawn not found under CrossOver");
+            return;
+        };
+        let spec_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/acceptance/sorcerer_ZP4m7YGZ.json");
+        let raw: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&spec_path).unwrap()).unwrap();
+        let store = gd_model::store::load_model_store(&dir).unwrap();
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        let mut trees = gd_model::skills::class_trees(&store, &mut vocab);
+        let items = gd_model::items::build_item_db(&store, &mut vocab);
+        let devotions = gd_model::devotions::build_devotion_db(&store, &mut vocab);
+        let (build, _main, target, char_cfg) =
+            parse_build_spec(&raw, &store, &mut vocab, &mut trees, &items, &devotions).unwrap();
+        let ev = new_evaluator(&trees, &items, &vocab, &devotions);
+        // The score path's pre-folded base (character + gear + sets +
+        // skills + devotions), as the beam search feeds it.
+        let mut base = vec![0.0f32; ev.vocab.len()];
+        let mut min_only = vec![0.0f32; ev.vocab.len()];
+        gd_model::charsheet::fold_character(&mut base, ev.vocab, &char_cfg);
+        ev.fold_gear(&mut base, &mut min_only, &build);
+        ev.fold_sets(&mut base, &mut min_only, &build);
+        ev.fold_skills_scoped(&mut base, &mut min_only, &build);
+        ev.fold_devotions(&mut base, &mut min_only, &build);
+        let on = ev.score_target(&base, &min_only, &build, &target, &[]);
+        ev.cache.set_proc_credit_enabled(false);
+        let off = ev.score_target(&base, &min_only, &build, &target, &[]);
+        assert!(
+            on.dps > off.dps,
+            "credit must add on the proc-heavy owner build (on {}, off {})",
+            on.dps,
+            off.dps
+        );
+        assert!(
+            on.dps - off.dps > 1.0,
+            "credit delta implausibly small: {}",
+            on.dps - off.dps
+        );
+        println!(
+            "score-path dps: credit ON {:.2}, OFF {:.2} (delta +{:.2})",
+            on.dps,
+            off.dps,
+            on.dps - off.dps
         );
     }
 

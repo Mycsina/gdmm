@@ -63,6 +63,18 @@ fails identically at base integration@d92e6a6 (family #11 coverage audit
 debt on the installed data), pre-existing, not a buffup regression. The
 two `addon_search_*` wall-clock flakes documented above did not reproduce
 in this run.
+## 2026-08-25 — M23 scoreproc (search-path proc credit): no pin moved
+
+The closed-form trigger-stream credit lands only inside the search score
+path (`score_target_inner`); the fold path that produces every locked
+fixture number is untouched, so archetype rows, bench optima, and the
+acceptance sheet re-verified identical (archetype table re-evaluated live;
+fast profile green except the pre-existing gear-swap data-audit failure
+and the load-flaky addon_search pair). Improve-derived search rankings may
+shift BY DESIGN for builds with modeled damage procs — discovery-only:
+the improve command's printed rows come from the fold path and did not
+move. Toggle `improve --no-proc-credit` restores pre-change scores
+bit-for-bit. Evidence: evidence/m23/scoreproc-credit.md.
 
 ## 2026-08-25 — M23 mech-filler (family #4): one C3 parity digest moved, no archetype pin
 

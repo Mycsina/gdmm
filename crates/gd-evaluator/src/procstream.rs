@@ -558,7 +558,9 @@ impl Evaluator<'_> {
     }
 
     /// Allocated devotion-star procs (constellation layout resolved).
-    fn allocated_stars(&self, build: &Build) -> Vec<(String, ProcSkill)> {
+    /// Crate-visible: the M23 score-path proc credit plan shares the same
+    /// star resolution as the static scheduler.
+    pub(crate) fn allocated_stars(&self, build: &Build) -> Vec<(String, ProcSkill)> {
         let allocated: Vec<String> = if build.devotions.stars.is_empty() {
             build
                 .devotions

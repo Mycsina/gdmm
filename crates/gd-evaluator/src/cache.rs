@@ -47,7 +47,7 @@
 //! reads them as `SearchOutcome::cache_hits`.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use crate::build::BuildResult;
@@ -221,6 +221,9 @@ pub struct ScoreKey {
     pub target: u64,
     /// `include_set_conversions` flag of the DpsContext.
     pub flag: bool,
+    /// M23 score-path proc credit toggle (results differ by the closed-form
+    /// credit when on).
+    pub proc_credit: bool,
     /// Roll identity: roll mode + actual imported rolls.
     pub roll: u64,
     /// Semantics identity: evaluator semantic fingerprint + game-data
@@ -350,6 +353,11 @@ impl EquippedPaths {
 /// repeat (and whose per-candidate evals are too cheap to justify hashing).
 pub struct EvalCache {
     enabled: bool,
+    /// M23 score-path proc credit toggle: when false, `score_target_inner`
+    /// adds no closed-form trigger-stream credit and its scores are
+    /// bit-identical to the pre-credit pipeline. Atomic because workers
+    /// read it on every score call; set once at evaluator setup.
+    proc_credit: AtomicBool,
     fold: RwLock<FifoMap<FoldKey, FoldEntry>>,
     score: RwLock<FifoMap<ScoreKey, ScoreEntry>>,
     ledger: RwLock<FifoMap<LedgerKey, LedgerEntry>>,
@@ -367,6 +375,7 @@ impl EvalCache {
     pub fn new(fold_cap: usize, score_cap: usize, ledger_cap: usize) -> Self {
         Self {
             enabled: true,
+            proc_credit: AtomicBool::new(true),
             fold: RwLock::new(FifoMap::new(fold_cap)),
             score: RwLock::new(FifoMap::new(score_cap)),
             ledger: RwLock::new(FifoMap::new(ledger_cap)),
@@ -401,6 +410,18 @@ impl EvalCache {
 
     pub fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// The M23 score-path proc credit toggle (default ON).
+    pub fn proc_credit_enabled(&self) -> bool {
+        self.proc_credit.load(Ordering::Relaxed)
+    }
+
+    /// Set the M23 score-path proc credit toggle. Call before any scoring
+    /// happens; cached score results are keyed by the flag, so a mid-process
+    /// switch only re-computes rather than serving stale rows.
+    pub fn set_proc_credit_enabled(&self, on: bool) {
+        self.proc_credit.store(on, Ordering::Relaxed);
     }
 
     pub fn stats(&self) -> CacheStats {
@@ -820,6 +841,7 @@ mod tests {
             combat: 0,
             target: 0,
             flag: true,
+            proc_credit: false,
             roll: identity.roll_key(),
             semantics: identity.semantics_key(),
         };
@@ -878,6 +900,7 @@ mod tests {
             combat: 0,
             target: 0,
             flag: true,
+            proc_credit: false,
             roll: identity.roll_key(),
             semantics: identity.semantics_key(),
         };
