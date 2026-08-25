@@ -14,14 +14,24 @@
 //! are exact floats; no tick quantization is introduced, so a fixture's
 //! hand-computed expectation matches the simulation exactly.
 //!
-//! Cooldown-reset passives (M7) are resolved at their expectation: each
-//! cast of a reset skill schedules the next cast at the expected interval
-//! `q·a + (1-q)·max(C, a)` from cast initiation (a = cast/animation time,
-//! C = post-CDR cooldown, q = per-cast reset chance, all data-derived per
-//! skill). A single-skill rotation therefore reproduces the M7 isolated
-//! rate exactly, which is the contract that lets rotation DPS replace
-//! static rate DPS. The reported rate is the achieved cast rate over the
-//! window (casts/window), so the opening sequence is part of the DPS.
+//! # Cooldown-reset passives (M7, mechanics family #6)
+//!
+//! The static path resolves cooldown-reset passives at their expectation:
+//! each cast of a reset skill schedules the next cast at the expected
+//! interval `q·a + (1-q)·max(C, a)` from cast initiation (a = cast/
+//! animation time, C = post-CDR cooldown, q = per-cast reset chance capped
+//! at 0.95, all data-derived per skill). That closed form remains the
+//! static-path default and the reference value.
+//!
+//! The rotation scheduler instead simulates: after every cast of a
+//! reset-bound single-charge skill it rolls `q` against the seeded
+//! `SplitMix64` stream ([`RotationConfig::rng_seed`] — same seed, same
+//! schedule bytes), and a success restarts the cooldown from zero (the
+//! next gate is the animation alone). Charge pools bypass resets exactly
+//! like the static path. The report carries one row per reset-bound skill
+//! with the achieved mean interval next to the closed-form expectation,
+//! so material divergence is visible; over many seeds the simulated mean
+//! converges to the closed form (pinned by test).
 //!
 //! # Energy (M6 contract, mechanics family #7)
 //!
@@ -88,6 +98,7 @@ use gd_evaluator::procstream::{proc_dot_dps, proc_payload};
 use gd_model::build_spec::Build;
 use gd_model::charsheet::CharConfig;
 use gd_model::damage::{self, N_TYPES, TargetProfile};
+use gd_model::devotions::SplitMix64;
 use gd_model::execution::{ExecutionProfile, StartingState};
 use gd_model::leech::{LeechDamageKind, LeechReport};
 use gd_model::procs::ProcTrigger;
@@ -142,6 +153,12 @@ pub struct RotationConfig {
     /// Energy accounting mode (family #7). Defaults to per-cast instant
     /// charges; see [`EnergyModel`] for when each mode applies.
     pub energy_model: EnergyModel,
+    /// Seed for the scheduler's stochastic rolls (family #6: per-cast
+    /// cooldown-reset chances). The engine's `SplitMix64` stream; the same
+    /// seed reproduces the same schedule bytes on the same build, and any
+    /// seed converges to the closed-form reset expectation over a long
+    /// enough window.
+    pub rng_seed: u64,
 }
 
 impl Default for RotationConfig {
@@ -154,6 +171,7 @@ impl Default for RotationConfig {
             priority: Vec::new(),
             execution_profile: None,
             energy_model: EnergyModel::PerCast,
+            rng_seed: 0x9E37_79B9_7F4A_7C15,
         }
     }
 }
@@ -195,6 +213,7 @@ impl RotationConfig {
             priority: Vec::new(),
             execution_profile: Some(profile),
             energy_model: EnergyModel::PerCast,
+            rng_seed: 0x9E37_79B9_7F4A_7C15,
         }
     }
 
@@ -323,6 +342,16 @@ struct SimSkill {
     /// Channeled skill: the actor is occupied for the whole hold, damage
     /// accrues per held second, energy drains per second.
     channel: bool,
+    /// Simulated per-cast cooldown-reset chance (family #6): nonzero only
+    /// for single-charge skills with a real gate (cooldown or animation);
+    /// charge pools bypass resets exactly like the static path. The
+    /// scheduler rolls each cast against this chance instead of charging
+    /// the closed-form expectation interval.
+    reset_q: f64,
+    /// The closed-form expected interval `q·a + (1−q)·max(C,a)` (the M7
+    /// static-path default); reported next to the simulated achieved mean
+    /// so divergences are visible.
+    expected_interval: f64,
     /// Isolated DPS (against a reference profile) used by auto-priority.
     isolated_dps: f32,
     inputs: OwnedInputs,
@@ -384,6 +413,9 @@ struct Simulator<'a> {
     /// Pool snapshot per action (aligned with `actions`); only meaningful
     /// in per-cast mode.
     action_pools: Vec<f64>,
+    /// Seeded value source for the stochastic passes (family #6 reset
+    /// rolls). Same seed, same schedule bytes.
+    rng: SplitMix64,
     last_press: f64,
     window: f64,
     available: f64,
@@ -429,6 +461,7 @@ impl<'a> Simulator<'a> {
             pool_t: 0.0,
             first_dry_out: None,
             action_pools: Vec::new(),
+            rng: SplitMix64::new(cfg.rng_seed),
             last_press: f64::NEG_INFINITY,
             window: profile.duration_seconds,
             available,
@@ -944,6 +977,24 @@ impl<'a> Simulator<'a> {
         if ss.channel {
             self.channeling = Some(si);
             self.channel_start = start;
+        } else if ss.reset_q > 0.0 {
+            // Family #6: stochastic cooldown reset. One seeded roll per
+            // cast; a success restarts the cooldown from zero, so the
+            // next gate is the animation alone, and both gates scale the
+            // realized interval. The closed-form expectation remains the
+            // static path's default; this scheduler path simulates.
+            let st = &mut self.states[si];
+            let roll = Self::unit_roll(&mut self.rng);
+            let gate = if roll < ss.reset_q {
+                ss.cast_time
+            } else {
+                ss.interval
+            };
+            let scaled = gate / self.profile.cooldown_utilization as f64
+                + self.profile.ready_delay_seconds as f64;
+            st.ready_at = start + scaled;
+            st.opportunity_ready_at = start + scaled;
+            self.actor_busy_until = start + ss.cast_time;
         } else {
             let st = &mut self.states[si];
             let opportunity_interval = ss.interval / self.profile.cooldown_utilization as f64;
@@ -955,6 +1006,11 @@ impl<'a> Simulator<'a> {
             }
             self.actor_busy_until = start + ss.cast_time;
         }
+    }
+
+    /// One uniform value in [0, 1) from the simulator's seeded stream.
+    fn unit_roll(rng: &mut SplitMix64) -> f64 {
+        (rng.next_u64() >> 11) as f64 * (1.0 / (1u64 << 53) as f64)
     }
 
     /// The stream's sustained cost per second: `Σ casts_i × cost_i / window`
@@ -1098,6 +1154,28 @@ pub fn evaluate_rotation_targets(
     let stream = sim.run();
     let cost_per_sec = stream.cost_per_sec;
 
+    // Family #6: the reset-bound skills' simulated accounting, reported
+    // next to the closed-form expectation (target-independent).
+    let reset_simulation: Vec<gd_model::rotation_report::ResetRateRow> = sim_skills
+        .iter()
+        .enumerate()
+        .filter(|(_si, ss)| ss.reset_q > 0.0)
+        .map(|(si, ss)| {
+            let casts = stream.states[si].casts;
+            gd_model::rotation_report::ResetRateRow {
+                path: ss.path.clone(),
+                reset_chance: ss.reset_q,
+                expected_interval: ss.expected_interval,
+                achieved_mean_interval: if casts > 0 {
+                    stream.window / casts as f64
+                } else {
+                    stream.window
+                },
+                casts,
+            }
+        })
+        .collect();
+
     // Per-target DPS on the stream.
     let mut per_target = Vec::with_capacity(targets.len());
     for target in targets {
@@ -1142,6 +1220,7 @@ pub fn evaluate_rotation_targets(
                 procs: procs_all.clone(),
                 pet_dps: pet_all.clone(),
                 pet_uptime: pet_uptime.clone(),
+                reset_simulation: reset_simulation.clone(),
             });
             r.result
         })
@@ -1266,21 +1345,6 @@ fn sim_skill(
         0.0
     };
 
-    // Per-cast reset chance (M7): any allocated non-exclusive passive
-    // with `skillCooldownReduction >= 100` and a paired chance applies
-    // to this skill's casts (the isolated model's q, capped 0.95).
-    let reset_q = (reset_chance_total(ev, build).min(95.0) / 100.0) as f64;
-    let interval = if reset_q > 0.0 {
-        reset_q * cast_time + (1.0 - reset_q) * cooldown.max(cast_time)
-    } else if cooldown > 0.0 || cast_time > 0.0 {
-        cooldown.max(cast_time)
-    } else {
-        // Instant, no-cooldown: the default-animation fallback of the
-        // static model (rate = cast speed / 100).
-        100.0 / sheet.cast_speed_pct.max(1.0) as f64
-    };
-    let interval = interval.max(1e-9);
-
     // Charges: every skill has 1 charge by default; authored
     // `cooldownCharges` values in the skill's stat pool (own + tree
     // modifiers + item modifiers, all in `stats`) and in every allocated
@@ -1306,6 +1370,42 @@ fn sim_skill(
         .round()
         .max(1.0) as u32;
 
+    // Per-cast reset chance (M7): any allocated non-exclusive passive
+    // with `skillCooldownReduction >= 100` and a paired chance applies
+    // to this skill's casts (the isolated model's q, capped 0.95).
+    // Family #6: single-charge skills with a real gate simulate the roll
+    // per cast on the seeded stream; charge pools bypass resets exactly
+    // like the static path, and an instant/no-gate skill has nothing for
+    // a reset to shorten.
+    let reset_chance_raw = (reset_chance_total(ev, build).min(95.0) / 100.0) as f64;
+    let reset_simulated =
+        reset_chance_raw > 0.0 && max_charges == 1 && (cooldown > 0.0 || cast_time > 0.0);
+    let reset_q = if reset_simulated {
+        reset_chance_raw
+    } else {
+        0.0
+    };
+    let base_interval = if cooldown > 0.0 || cast_time > 0.0 {
+        cooldown.max(cast_time)
+    } else {
+        // Instant, no-cooldown: the default-animation fallback of the
+        // static model (rate = cast speed / 100).
+        100.0 / sheet.cast_speed_pct.max(1.0) as f64
+    };
+    // The closed-form expectation (the M7 static-path default).
+    let expected_interval = if reset_chance_raw > 0.0 {
+        reset_chance_raw * cast_time + (1.0 - reset_chance_raw) * base_interval
+    } else {
+        base_interval
+    };
+    // The scheduler's deterministic gate: the rolled branch replaces this
+    // per cast when resets simulate; otherwise it is the expectation.
+    let interval = if reset_simulated {
+        base_interval
+    } else {
+        expected_interval
+    };
+    let interval = interval.max(1e-9);
     let buff_duration = at(r.skill_active_duration).max(0.0) as f64;
     let channel = Evaluator::is_channeled_skill(skill);
     let energy_cost = skill_energy_cost(ev, skill, stats, base, channel);
@@ -1322,7 +1422,13 @@ fn sim_skill(
         Some(idx) => at(idx),
         None => 0.0,
     };
-    let (recharge, ready_policy) = if max_charges > 1 {
+    let (recharge, ready_policy) = if reset_simulated {
+        // A successful reset restarts the cooldown from zero, i.e. the
+        // single charge is back immediately: the pool must never veto a
+        // rolled success, so its return time is the animation itself
+        // (the earliest possible recast).
+        (cast_time.max(1e-9), base_interval)
+    } else if max_charges > 1 {
         let r = if recharge > 0.0 {
             recharge as f64
         } else {
@@ -1363,6 +1469,8 @@ fn sim_skill(
         energy_cost,
         buff_duration,
         channel,
+        reset_q,
+        expected_interval: expected_interval.max(1e-9),
         isolated_dps,
         inputs: OwnedInputs::from(inputs),
     }
@@ -2913,11 +3021,16 @@ mod tests {
         );
     }
 
-    /// A single reset skill (M7: q = 0.27, C = 3.0, a = 0.5758) casts at
-    /// exactly the expected interval q·a + (1-q)·C on the stream: the
-    /// scheduler reproduces the M7 isolated model tick for tick.
+    /// A single reset skill (family #6, ex-M7 fixture: q = 0.27, C = 3.0,
+    /// a = 0.5758) now rolls its resets per cast on the seeded stream
+    /// instead of charging the closed-form interval. The scheduler path
+    /// therefore reproduces the M7 isolated model *in distribution*: over
+    /// many seeds the achieved mean interval converges to
+    /// `q·a + (1-q)·C`, and any single seed is exactly reproducible.
+    /// The closed-form remains the static path's default (pinned by the
+    /// evaluator's own tests).
     #[test]
-    fn single_skill_rotation_reproduces_m7_reset_interval_exactly() {
+    fn reset_rolls_converge_to_the_closed_form_expectation_over_seeds() {
         let vocab = test_vocab();
         let main = dmg_skill(
             "skills/main.dbr",
@@ -2942,40 +3055,193 @@ mod tests {
 
         // The sim derives q from a 27.0 f32 percent and a from the skill's
         // f32 cast_time_seconds; the expectation reproduces that arithmetic.
-        let q = 27.0f32 / 100.0;
+        let q = (27.0f32 / 100.0) as f64;
         let a = 0.5758f32 as f64;
         let c = 3.0f64;
-        let interval = q as f64 * a + (1.0 - q as f64) * c;
-        // A window of exactly 4000 intervals: casts at 0..4000·E.
+        let expected_interval = q * a + (1.0 - q) * c;
+
+        let seeds = 32;
+        let window = 4000.0 * expected_interval;
+        let mut total_mean = 0.0f64;
+        let mut first_log: Option<String> = None;
+        for seed in 0..seeds {
+            let rot = RotationConfig {
+                duration_seconds: window,
+                rng_seed: 0x1000 + seed,
+                ..RotationConfig::default()
+            };
+            let report = run_rotation(&ev, &build, "skills/main.dbr", &rot);
+            let casts: Vec<f64> = report
+                .actions
+                .iter()
+                .filter(|a| a.kind == ActionKind::Cast)
+                .map(|a| a.t)
+                .collect();
+            // One roll per cast: the stream realizes close to the expected
+            // number of casts.
+            let mean = window / casts.len() as f64;
+            total_mean += mean;
+            if seed == 0 {
+                first_log = Some(format!("{casts:?}"));
+            }
+            if seed == 1 {
+                // Same seed, same schedule bytes (rerun of seed 0's config).
+                let rerun = run_rotation(
+                    &ev,
+                    &build,
+                    "skills/main.dbr",
+                    &RotationConfig {
+                        duration_seconds: window,
+                        rng_seed: 0x1000,
+                        ..RotationConfig::default()
+                    },
+                );
+                let again: Vec<f64> = rerun
+                    .actions
+                    .iter()
+                    .filter(|act| act.kind == ActionKind::Cast)
+                    .map(|act| act.t)
+                    .collect();
+                assert_eq!(format!("{again:?}"), first_log.as_deref().unwrap());
+            }
+        }
+        let mean_of_means = total_mean / seeds as f64;
+        assert!(
+            (mean_of_means - expected_interval).abs() < 0.015,
+            "mean interval {mean_of_means} vs closed form {expected_interval}"
+        );
+
+        // The report carries the simulated accounting next to the closed
+        // form (the "report both" contract).
+        let report = run_rotation(
+            &ev,
+            &build,
+            "skills/main.dbr",
+            &RotationConfig {
+                duration_seconds: window,
+                ..RotationConfig::default()
+            },
+        );
+        let rows = &report.reset_simulation;
+        assert_eq!(rows.len(), 1);
+        assert!((rows[0].reset_chance - q).abs() < 1e-9);
+        assert!((rows[0].expected_interval - expected_interval).abs() < 1e-9);
+        assert!(rows[0].deviation().abs() <= 0.05, "seeded default is close");
+    }
+
+    /// The reset chance clamps at 95% (60% + 60% passives): the roll uses
+    /// the clamped value and the report says so.
+    #[test]
+    fn reset_chance_clamps_at_95_percent() {
+        let vocab = test_vocab();
+        let main = dmg_skill(
+            "skills/main.dbr",
+            "Skill_AttackProjectile",
+            100.0,
+            3.0,
+            0.5758,
+            0.0,
+            &vocab,
+        );
+        let mk_passive = |path: &'static str| {
+            let mut p = empty_skill(path);
+            p.type_name = "Skill_Modifier".to_string();
+            p.max_level = 1;
+            p.ultimate = 1;
+            let cd_red = vocab.get("skillCooldownReduction").unwrap();
+            let chance = vocab.get("skillCooldownReductionChance").unwrap();
+            p.level_stats = vec![vec![(cd_red, 100.0), (chance, 60.0)]];
+            p
+        };
+        let procs = HashMap::new();
+        let ev = test_evaluator(
+            &vocab,
+            vec![
+                main,
+                mk_passive("skills/p1.dbr"),
+                mk_passive("skills/p2.dbr"),
+            ],
+            &procs,
+        );
+        let mut build = build_with(&["skills/main.dbr", "skills/p1.dbr", "skills/p2.dbr"]);
+        build.main_skill = Some("skills/main.dbr".to_string());
+
+        let q = 0.95f64;
+        let a = 0.5758f32 as f64;
+        let c = 3.0f64;
+        let expected_interval = q * a + (1.0 - q) * c;
+
+        let seeds = 16;
+        let window = 400.0;
+        let mut total_mean = 0.0f64;
+        for seed in 0..seeds {
+            let report = run_rotation(
+                &ev,
+                &build,
+                "skills/main.dbr",
+                &RotationConfig {
+                    duration_seconds: window,
+                    rng_seed: 0xBEEF + seed,
+                    ..RotationConfig::default()
+                },
+            );
+            let rows = &report.reset_simulation;
+            assert_eq!(rows.len(), 1);
+            assert!(
+                (rows[0].reset_chance - q).abs() < 1e-6,
+                "q must clamp to 0.95, got {}",
+                rows[0].reset_chance
+            );
+            total_mean += rows[0].achieved_mean_interval;
+        }
+        let mean_of_means = total_mean / seeds as f64;
+        assert!(
+            (mean_of_means - expected_interval).abs() < 0.02,
+            "clamped mean interval {mean_of_means} vs {expected_interval}"
+        );
+    }
+
+    /// Charge pools bypass reset rolls entirely (matching the static
+    /// path): adding a reset passive to a multi-charge rotation leaves
+    /// the schedule byte-identical.
+    #[test]
+    fn charge_pools_bypass_reset_rolls() {
+        let vocab = test_vocab();
+        let mut main = dmg_skill(
+            "skills/main.dbr",
+            "Skill_AttackProjectile",
+            10.0,
+            3.0,
+            0.1,
+            0.0,
+            &vocab,
+        );
+        let charges = vocab.get("cooldownCharges").unwrap();
+        let recharge = vocab.get("cooldownChargeRechargeTime").unwrap();
+        main.level_stats[0].extend([(charges, 2.0), (recharge, 5.0)]);
+        let mut passive = empty_skill("skills/passive.dbr");
+        passive.type_name = "Skill_Modifier".to_string();
+        passive.max_level = 1;
+        passive.ultimate = 1;
+        let cd_red = vocab.get("skillCooldownReduction").unwrap();
+        let chance = vocab.get("skillCooldownReductionChance").unwrap();
+        passive.level_stats = vec![vec![(cd_red, 100.0), (chance, 27.0)]];
+
+        let no_procs_a: HashMap<String, ProcSkill> = HashMap::new();
+        let without = test_evaluator(&vocab, vec![main.clone()], &no_procs_a);
+        let no_procs: HashMap<String, ProcSkill> = HashMap::new();
+        let with = test_evaluator(&vocab, vec![main, passive], &no_procs);
+        let build_plain = build_with(&["skills/main.dbr"]);
+        let mut build_with_passive = build_with(&["skills/main.dbr", "skills/passive.dbr"]);
+        build_with_passive.main_skill = Some("skills/main.dbr".to_string());
         let rot = RotationConfig {
-            duration_seconds: 4000.0 * interval,
+            duration_seconds: 30.0,
             ..RotationConfig::default()
         };
-        let report = run_rotation(&ev, &build, "skills/main.dbr", &rot);
-        let casts: Vec<f64> = report
-            .actions
-            .iter()
-            .filter(|a| a.kind == ActionKind::Cast)
-            .map(|a| a.t)
-            .collect();
-        assert_eq!(
-            casts.len(),
-            4000,
-            "casts at 0, E, ..., 3999E (the window boundary is exclusive)"
-        );
-        for (i, t) in casts.iter().enumerate() {
-            assert!(
-                (t - i as f64 * interval).abs() < 1e-6,
-                "cast {i} at {t}, expected {}",
-                i as f64 * interval
-            );
-        }
-        let rate = casts.len() as f64 / rot.duration_seconds;
-        assert!(
-            (rate - 1.0 / interval).abs() < 1e-6,
-            "a window of whole intervals reproduces the M7 sustained rate exactly: {rate} vs {}",
-            1.0 / interval
-        );
+        let plain = run_rotation(&without, &build_plain, "skills/main.dbr", &rot);
+        let with_passive = run_rotation(&with, &build_with_passive, "skills/main.dbr", &rot);
+        assert_eq!(format!("{plain:?}"), format!("{with_passive:?}"));
+        assert!(with_passive.reset_simulation.is_empty());
     }
 
     #[test]

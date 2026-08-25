@@ -106,6 +106,35 @@ pub struct ProcBinding {
     pub ledger: Vec<(String, f64)>,
 }
 
+/// One skill's simulated cooldown-reset accounting (mechanics family #6):
+/// the scheduler rolls each cast of a reset-bound skill against the
+/// seeded stream, and this row reports the realized mean interval next to
+/// the closed-form expectation so divergences are visible.
+#[derive(Debug, Clone)]
+pub struct ResetRateRow {
+    /// The reset-bound skill (single-charge, real gate).
+    pub path: String,
+    /// The clamped per-cast reset chance actually rolled against.
+    pub reset_chance: f64,
+    /// Closed-form expected interval `q·a + (1−q)·max(C,a)` (the M7
+    /// static-path default).
+    pub expected_interval: f64,
+    /// Achieved mean interval on the stream (`window / casts`).
+    pub achieved_mean_interval: f64,
+    /// Casts the mean is computed over.
+    pub casts: u64,
+}
+
+impl ResetRateRow {
+    /// Relative deviation of the achieved mean from the closed form.
+    pub fn deviation(&self) -> f64 {
+        if self.expected_interval <= 0.0 {
+            return 0.0;
+        }
+        (self.achieved_mean_interval - self.expected_interval) / self.expected_interval
+    }
+}
+
 /// The full rotation report of one build.
 #[derive(Debug, Clone)]
 pub struct RotationReport {
@@ -138,6 +167,10 @@ pub struct RotationReport {
     pub pet_dps: Vec<f32>,
     /// One row per modeled pet: its uptime provenance. Empty without pets.
     pub pet_uptime: Vec<PetUptimeRow>,
+    /// One row per reset-bound skill (mechanics family #6): the seeded
+    /// per-cast reset rolls' achieved mean interval next to the
+    /// closed-form expectation. Empty without reset passives.
+    pub reset_simulation: Vec<ResetRateRow>,
 }
 
 /// A pet's summon-uptime factor and where it came from.
@@ -227,6 +260,26 @@ pub fn print_report(rot: &RotationReport) {
             "  {:<46} rate {:>7.3}/s  per_cast {:>9.1}  dot {:>8.1}/s  dps {:>10.1}  leech {:>9.1}/s",
             term.path, term.rate, term.per_cast, term.dot, term.dps, term.leech_per_sec
         );
+    }
+    if !rot.reset_simulation.is_empty() {
+        // Family #6: the simulated reset rolls next to the closed form.
+        println!("reset simulation (seeded rolls vs closed-form expectation):");
+        for row in &rot.reset_simulation {
+            println!(
+                "  {:<46} q {:>5.1}%  expected interval {:>7.3}s  achieved mean {:>7.3}s over {} casts",
+                row.path,
+                row.reset_chance * 100.0,
+                row.expected_interval,
+                row.achieved_mean_interval,
+                row.casts
+            );
+            if row.casts >= 8 && row.deviation().abs() > 0.05 {
+                println!(
+                    "    note: achieved mean deviates from the expectation by {:+.1}% (>5%)",
+                    row.deviation() * 100.0
+                );
+            }
+        }
     }
     println!("energy trace ({} samples):", rot.energy_trace.len());
     let step = (rot.energy_trace.len() / 8).max(1);

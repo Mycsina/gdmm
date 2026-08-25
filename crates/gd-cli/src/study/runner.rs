@@ -538,6 +538,7 @@ fn rotation_config(declared: &RotationDefinition) -> RotationConfig {
         priority: declared.skills.clone(),
         execution_profile: None,
         energy_model: EnergyModel::default(),
+        rng_seed: 0x9E37_79B9_7F4A_7C15,
     }
 }
 

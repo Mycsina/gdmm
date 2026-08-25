@@ -1222,6 +1222,11 @@ fn rotation_config(
                 }
             };
         }
+        // Seed for the stochastic passes (family #6 reset rolls). Same
+        // seed, same schedule bytes.
+        if let Some(seed) = block.get("rng_seed").and_then(|v| v.as_u64()) {
+            cfg.rng_seed = seed;
+        }
     }
     finish_rotation_config(cfg, seconds, mapm, movement)
 }
