@@ -23,18 +23,30 @@
 //! static rate DPS. The reported rate is the achieved cast rate over the
 //! window (casts/window), so the opening sequence is part of the DPS.
 //!
-//! # Energy (M6 contract)
+//! # Energy (M6 contract, mechanics family #7)
 //!
-//! The scheduler charges energy at the stream's average rate — the M6
-//! integral model (per-use cost × sustained rate): `cost/sec = Σ casts_i ×
-//! cost_i / window` plus channel drain `Σ hold_i × per-sec_i / window`. The
-//! pool is `clamp(available + (regen − cost/sec)·t)` and the dry-out time
-//! is its exact zero crossing, which equals M6's `burst_seconds` verdict on
-//! the same stream. A sustainable rotation (cost/sec ≤ regen) never dries
-//! out. Per-cast instant charges and the resulting stutter are not modeled:
-//! M6's verdicts are the contract, and the energy constraint layer
-//! (`quality::BuildConstraints::evaluate`) reads the same cost/sec from the
-//! result, so the trace and the verdicts agree by construction.
+//! Two selectable accounting modes ([`EnergyModel`]):
+//!
+//! * **Per-cast** (default): every press spends its cost from the live
+//!   pool; regeneration accrues continuously and clamps at the cap; a
+//!   press fires only when the pool covers its cost, so the stream
+//!   stutters while dry instead of running on average cost. Channels
+//!   drain per held second and die at the exact empty instant. Select
+//!   this mode whenever burst windows or dry-out matter — i.e. any build
+//!   whose stream-average cost exceeds regeneration.
+//! * **Average rate**: the legacy M6 integral model. The finished
+//!   stream's average rate `Σ casts_i × cost_i / window` (plus channel
+//!   drain) feeds one linear pool `clamp(available + (regen − cost/sec)·t)`;
+//!   the dry-out is its exact zero crossing, which equals M6's
+//!   `burst_seconds` verdict on the same stream, and casts continue past
+//!   it (the marker stays diagnostic). This mode reproduces pre-family-#7
+//!   schedules byte-for-byte; select it when comparing against old
+//!   results or when the M6 verdict agreement is the contract under test.
+//!
+//! In both modes the reported `energy_cost_per_sec` is the achieved spend
+//! over the window, which is what the energy constraint layer
+//! (`quality::BuildConstraints::evaluate`) consumes, so the trace and the
+//! verdicts stay consistent by construction.
 //!
 //! # Movement interruption
 //!
@@ -85,6 +97,26 @@ use gd_model::rotation_report::{
 use gd_model::skills::{self, Skill};
 use gd_model::vocab::SparseStat;
 
+/// Energy accounting mode (mechanics family #7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum EnergyModel {
+    /// Per-cast instant charges: every press spends its cost from the live
+    /// pool, regeneration accrues continuously (clamped at the pool cap),
+    /// and the stream stutters while a press is unaffordable. Channels
+    /// drain per held second and die at the exact instant the pool empties.
+    /// This models burst windows and dry-out faithfully; it is the default.
+    #[default]
+    PerCast,
+    /// Stream-average charging: the M6 integral contract. The finished
+    /// stream's average cost/sec feeds one linear pool, casts continue past
+    /// dry-out (the marker stays diagnostic), and the scheduler dry-out
+    /// equals the M6 `burst_seconds` verdict on the same stream. Reproduces
+    /// pre-family-#7 schedules byte-for-byte; select it when comparing
+    /// against old results or when the M6 verdict agreement is the contract
+    /// under test.
+    AverageRate,
+}
+
 /// Rotation scheduler configuration.
 #[derive(Debug, Clone)]
 pub struct RotationConfig {
@@ -107,6 +139,9 @@ pub struct RotationConfig {
     /// Typed execution conditions. `None` keeps the legacy fields active.
     /// New callers should use [`RotationConfig::for_profile`].
     pub execution_profile: Option<ExecutionProfile>,
+    /// Energy accounting mode (family #7). Defaults to per-cast instant
+    /// charges; see [`EnergyModel`] for when each mode applies.
+    pub energy_model: EnergyModel,
 }
 
 impl Default for RotationConfig {
@@ -118,6 +153,7 @@ impl Default for RotationConfig {
             movement_pause_seconds: 1.0,
             priority: Vec::new(),
             execution_profile: None,
+            energy_model: EnergyModel::PerCast,
         }
     }
 }
@@ -158,6 +194,7 @@ impl RotationConfig {
             movement_pause_seconds: 1.0,
             priority: Vec::new(),
             execution_profile: Some(profile),
+            energy_model: EnergyModel::PerCast,
         }
     }
 
@@ -336,6 +373,17 @@ struct Simulator<'a> {
     channeling: Option<usize>,
     channel_start: f64,
     actions: Vec<Action>,
+    /// Per-cast mode (family #7): the live energy pool. `pool` is the
+    /// exact level at `pool_t`; between events it evolves analytically
+    /// (`pool_at`), so no queue event is needed for regeneration or for
+    /// the cap clamp.
+    pool_cap: f64,
+    pool: f64,
+    pool_t: f64,
+    first_dry_out: Option<f64>,
+    /// Pool snapshot per action (aligned with `actions`); only meaningful
+    /// in per-cast mode.
+    action_pools: Vec<f64>,
     last_press: f64,
     window: f64,
     available: f64,
@@ -365,6 +413,7 @@ impl<'a> Simulator<'a> {
                 hold_seconds: 0.0,
             })
             .collect();
+        let available = (max_energy.max(0.0) - reserved.max(0.0)).max(0.0) as f64;
         Self {
             skills,
             toggles,
@@ -375,16 +424,122 @@ impl<'a> Simulator<'a> {
             channeling: None,
             channel_start: 0.0,
             actions: Vec::new(),
+            pool_cap: available,
+            pool: available,
+            pool_t: 0.0,
+            first_dry_out: None,
+            action_pools: Vec::new(),
             last_press: f64::NEG_INFINITY,
             window: profile.duration_seconds,
-            available: (max_energy.max(0.0) - reserved.max(0.0)).max(0.0) as f64,
+            available,
             regen: regen.max(0.0) as f64,
         }
     }
 
+    /// Whether the per-cast energy pass (family #7) is active.
+    fn per_cast_energy(&self) -> bool {
+        self.cfg.energy_model == EnergyModel::PerCast
+    }
+
+    /// The exact pool level at `t` (>= the tracked `pool_t`):
+    /// regeneration integrates continuously and clamps analytically at
+    /// the cap, so no queue event is needed between consumptions.
+    fn pool_at(&self, t: f64) -> f64 {
+        debug_assert!(t >= self.pool_t - 1e-9);
+        (self.pool + self.regen * (t - self.pool_t)).min(self.pool_cap)
+    }
+
+    /// Advance the tracked pool state to `t` without consumption.
+    fn advance_pool(&mut self, t: f64) {
+        self.pool = self.pool_at(t);
+        self.pool_t = t;
+    }
+
+    /// Spend `amount` instantaneously at `t` (a press). A lump spend that
+    /// crosses zero does so exactly at the press, which is the recorded
+    /// dry-out instant.
+    fn spend(&mut self, t: f64, amount: f64) {
+        let p = self.pool_at(t) - amount;
+        self.pool = p.max(0.0);
+        self.pool_t = t;
+        if p <= 0.0 && self.first_dry_out.is_none() {
+            self.first_dry_out = Some(t);
+        }
+    }
+
+    /// Integrate one channel's continuous drain over `[from, to]` and
+    /// return the exact dry-out instant when the drain empties the pool
+    /// before `to`. The pool evolves as `min(cap, p0 + regen·τ) − drain·τ`;
+    /// both segments have closed-form crossings.
+    fn integrate_drain(&mut self, from: f64, to: f64, drain: f64) -> Option<f64> {
+        let delta = to - from;
+        if delta <= 0.0 || drain <= 0.0 {
+            self.advance_pool(to.max(from));
+            return None;
+        }
+        let net = self.regen - drain;
+        if net >= 0.0 {
+            // Regeneration covers the drain: the pool never empties (it
+            // may rise to the cap).
+            self.advance_pool(to);
+            return None;
+        }
+        // Time at which regeneration alone would reach the cap (`from`
+        // when already capped, infinity without regeneration).
+        let cap_time = if self.regen > 0.0 {
+            if self.pool < self.pool_cap {
+                from + (self.pool_cap - self.pool) / self.regen
+            } else {
+                from
+            }
+        } else {
+            f64::INFINITY
+        };
+        let seg1_end = cap_time.min(to);
+        let seg1_len = (seg1_end - from).max(0.0);
+        let p_seg1_end = self.pool + net * seg1_len;
+        if p_seg1_end <= 0.0 {
+            // The pool empties before the cap is ever reached.
+            let dry = from + self.pool / -net;
+            debug_assert!(dry <= seg1_end + 1e-9);
+            self.pool = 0.0;
+            self.pool_t = dry;
+            return Some(dry);
+        }
+        if seg1_end >= to {
+            self.pool = p_seg1_end;
+            self.pool_t = to;
+            return None;
+        }
+        // Past the cap only the drain moves the pool.
+        let p_at_cap = self.pool_cap - drain * (cap_time - from);
+        debug_assert!(p_at_cap > 0.0);
+        let dry = cap_time + p_at_cap / drain;
+        if dry <= to {
+            self.pool = 0.0;
+            self.pool_t = dry;
+            return Some(dry);
+        }
+        self.pool = p_at_cap - drain * (to - cap_time);
+        self.pool_t = to;
+        None
+    }
+
+    /// Push an action and record the pool snapshot aligned with it.
+    fn push_action(&mut self, action: Action) {
+        let snapshot = if self.per_cast_energy() {
+            self.pool_at(action.t)
+        } else {
+            0.0
+        };
+        self.action_pools.push(snapshot);
+        self.actions.push(action);
+    }
+
     fn run(mut self) -> Simulation {
-        for toggle in &self.toggles {
-            self.actions.push(Action {
+        let toggles = self.toggles.clone();
+        for toggle in &toggles {
+            self.push_action(Action {
                 t: 0.0,
                 skill: Some(toggle.clone()),
                 kind: ActionKind::Toggle,
@@ -413,7 +568,7 @@ impl<'a> Simulator<'a> {
                     .last()
                     .is_none_or(|a| a.kind != ActionKind::MovementPause)
                 {
-                    self.actions.push(Action {
+                    self.push_action(Action {
                         t,
                         skill: None,
                         kind: ActionKind::MovementPause,
@@ -421,19 +576,22 @@ impl<'a> Simulator<'a> {
                 }
                 t = movement_next;
                 if let Some(ch) = self.channeling {
-                    self.release_channel(ch, t);
+                    self.end_channel(ch, t);
                 }
                 movement_next += movement_len / self.profile.movement_loss as f64;
                 continue;
             }
             if let Some(ch) = self.channeling {
                 // The channel holds until a higher-priority skill becomes
-                // ready (or a movement pause / the window end).
+                // ready (or a movement pause / the window end). Per-cast
+                // energy: it also dies at the exact instant its continuous
+                // drain empties the pool.
                 let release = self.channel_release_time(ch);
                 if release < self.window {
-                    self.release_channel(ch, release);
+                    self.end_channel(ch, release);
                     t = release;
                 } else {
+                    self.end_channel(ch, self.window);
                     t = self.window;
                 }
                 continue;
@@ -458,42 +616,80 @@ impl<'a> Simulator<'a> {
         }
         // Close any ongoing channel at the window end.
         if let Some(ch) = self.channeling {
-            self.release_channel(ch, self.window);
+            self.end_channel(ch, self.window);
         }
-        // The M6 energy model, evaluated on the finished stream: the cost
-        // is charged at the stream's average rate, so the pool is the line
-        // `clamp(available + (regen - cost/sec) t)` and the dry-out is its
-        // exact zero crossing — the M6 burst_seconds verdict.
-        let cost_per_sec = self.achieved_cost_per_sec();
-        let dry_out = if cost_per_sec > self.regen {
-            let crossing = self.available / (cost_per_sec - self.regen);
-            let mut actions = self.actions;
-            let pos = actions
+        let (dry_out, trace) = if self.per_cast_energy() {
+            // Family #7: the live pool already produced the schedule; the
+            // dry-out is the first exact zero crossing it recorded.
+            let dry_out = self.first_dry_out;
+            if let Some(crossing) = dry_out {
+                let pos = self
+                    .actions
+                    .iter()
+                    .position(|a| a.t > crossing)
+                    .unwrap_or(self.actions.len());
+                self.actions.insert(
+                    pos,
+                    Action {
+                        t: crossing,
+                        skill: None,
+                        kind: ActionKind::DryOut,
+                    },
+                );
+                self.action_pools.insert(pos, 0.0);
+            }
+            let cost_per_sec = self.achieved_cost_per_sec();
+            let trace = self
+                .actions
                 .iter()
-                .position(|a| a.t > crossing)
-                .unwrap_or(actions.len());
-            actions.insert(
-                pos,
-                Action {
-                    t: crossing,
-                    skill: None,
-                    kind: ActionKind::DryOut,
-                },
-            );
-            self.actions = actions;
-            Some(crossing)
+                .zip(self.action_pools.drain(..))
+                .map(|(a, pool)| EnergySample {
+                    t: a.t,
+                    pool,
+                    cost_per_sec,
+                })
+                .collect();
+            (dry_out, trace)
         } else {
-            None
+            // The M6 energy model, evaluated on the finished stream: the
+            // cost is charged at the stream's average rate, so the pool is
+            // the line `clamp(available + (regen - cost/sec) t)` and the
+            // dry-out is its exact zero crossing — the M6 burst_seconds
+            // verdict.
+            let cost_per_sec = self.achieved_cost_per_sec();
+            let dry_out = if cost_per_sec > self.regen {
+                let crossing = self.available / (cost_per_sec - self.regen);
+                let pos = self
+                    .actions
+                    .iter()
+                    .position(|a| a.t > crossing)
+                    .unwrap_or(self.actions.len());
+                self.actions.insert(
+                    pos,
+                    Action {
+                        t: crossing,
+                        skill: None,
+                        kind: ActionKind::DryOut,
+                    },
+                );
+                self.action_pools.insert(pos, 0.0);
+                Some(crossing)
+            } else {
+                None
+            };
+            let trace = self
+                .actions
+                .iter()
+                .zip(self.action_pools.drain(..))
+                .map(|(a, _)| EnergySample {
+                    t: a.t,
+                    pool: (self.available + (self.regen - cost_per_sec) * a.t).max(0.0),
+                    cost_per_sec,
+                })
+                .collect();
+            (dry_out, trace)
         };
-        let trace = self
-            .actions
-            .iter()
-            .map(|a| EnergySample {
-                t: a.t,
-                pool: (self.available + (self.regen - cost_per_sec) * a.t).max(0.0),
-                cost_per_sec,
-            })
-            .collect();
+        let cost_per_sec = self.achieved_cost_per_sec();
         Simulation {
             states: self.states,
             actions: self.actions,
@@ -502,6 +698,30 @@ impl<'a> Simulator<'a> {
             cost_per_sec,
             window: self.window,
         }
+    }
+
+    /// End the channel `ch` at `requested_at` (a higher-priority ready
+    /// time, a movement pause boundary, or the window end). Per-cast
+    /// energy: a channel drains continuously while it holds, so an empty
+    /// pool kills it earlier — at the exact dry-out instant.
+    fn end_channel(&mut self, ch: usize, requested_at: f64) {
+        let at = if self.per_cast_energy() {
+            let drain = self.skills[ch].energy_cost;
+            // Regeneration up to the channel start, then the drain.
+            self.advance_pool(self.channel_start);
+            match self.integrate_drain(self.channel_start, requested_at, drain) {
+                Some(dry) => {
+                    if self.first_dry_out.is_none() {
+                        self.first_dry_out = Some(dry);
+                    }
+                    dry
+                }
+                None => requested_at,
+            }
+        } else {
+            requested_at
+        };
+        self.release_channel(ch, at);
     }
 
     /// The next event time a channel would be released: the earliest
@@ -581,9 +801,10 @@ impl<'a> Simulator<'a> {
         }
         self.channeling = None;
         self.actor_busy_until = at;
-        self.actions.push(Action {
+        let path = st.path.clone();
+        self.push_action(Action {
             t: at,
-            skill: Some(st.path.clone()),
+            skill: Some(path),
             kind: ActionKind::ChannelRelease,
         });
     }
@@ -595,9 +816,9 @@ impl<'a> Simulator<'a> {
         !(st.buff_active && st.buff_until > t)
     }
 
-    /// Whether a skill can start casting at time `t` (wanted, cooldown and
-    /// charge gates passed). Spent charges whose recharge completed at or
-    /// before `t` are returned to the pool.
+    /// Whether a skill can start casting at time `t` (wanted, cooldown,
+    /// charge, and per-cast energy gates passed). Spent charges whose
+    /// recharge completed at or before `t` are returned to the pool.
     fn skill_castable(&mut self, i: usize, t: f64) -> bool {
         let ss = &self.skills[i];
         if self.profile.cooldown_utilization <= 0.0 {
@@ -618,7 +839,17 @@ impl<'a> Simulator<'a> {
             return false;
         }
         let available = ss.max_charges as i64 - st.spent_charges.len() as i64;
-        available > 0
+        if available <= 0 {
+            return false;
+        }
+        // Per-cast energy (family #7): a press fires only when the pool
+        // covers its cost. For a channel that is one held second of drain
+        // (its per-second rate); it then drains continuously and dies at
+        // the exact empty instant (`end_channel`).
+        if self.per_cast_energy() && self.pool_at(t) + 1e-9 < ss.energy_cost {
+            return false;
+        }
+        true
     }
 
     /// Priority scan at time `t` (the actor is free): pick the highest-
@@ -640,7 +871,9 @@ impl<'a> Simulator<'a> {
             return ScanResult::Cast(i, earliest_press.max(t));
         }
         // Nothing castable now: advance to the next event that could make
-        // something castable (a skill's ready/charge/buff-expiry time).
+        // something castable (a skill's ready/charge/buff-expiry time, or
+        // — per-cast energy — the instant regeneration covers a ready
+        // skill's cost: the stutter/recovery boundary).
         let mut next = self.window;
         for (i, st) in self.states.iter().enumerate() {
             if !self.skill_wanted(i, t) {
@@ -668,6 +901,18 @@ impl<'a> Simulator<'a> {
                     next = earliest;
                 }
             }
+            // Family #7: the pool cannot pay for this skill yet — schedule
+            // the exact recovery moment. (Without regeneration there is no
+            // recovery; the stream stays dry until the window ends.)
+            if self.per_cast_energy()
+                && self.regen > 0.0
+                && self.pool_at(t) + 1e-9 < self.skills[i].energy_cost
+            {
+                let recover = t + (self.skills[i].energy_cost - self.pool_at(t)) / self.regen;
+                if recover > t && recover < next {
+                    next = recover;
+                }
+            }
         }
         ScanResult::Idle(next)
     }
@@ -677,6 +922,11 @@ impl<'a> Simulator<'a> {
     fn cast(&mut self, si: usize, start: f64) {
         let ss = &self.skills[si];
         self.last_press = start;
+        // Per-cast energy (family #7): the press spends its cost from the
+        // live pool. A lump spend crossing zero does so exactly here.
+        if self.per_cast_energy() && !ss.channel {
+            self.spend(start, ss.energy_cost);
+        }
         {
             let st = &mut self.states[si];
             st.casts += 1;
@@ -686,7 +936,7 @@ impl<'a> Simulator<'a> {
                 st.buff_active = true;
             }
         }
-        self.actions.push(Action {
+        self.push_action(Action {
             t: start,
             skill: Some(ss.path.clone()),
             kind: ActionKind::Cast,
@@ -2466,13 +2716,15 @@ mod tests {
     #[test]
     fn two_skill_rotation_matches_hand_computed_schedule() {
         let vocab = test_vocab();
+        // Zero mana costs: this fixture pins occupancy interleaving, so
+        // energy must never bind under any accounting mode.
         let a = dmg_skill(
             "skills/a.dbr",
             "Skill_AttackProjectile",
             200.0,
             2.0,
             0.5,
-            40.0,
+            0.0,
             &vocab,
         );
         let b = dmg_skill(
@@ -2481,7 +2733,7 @@ mod tests {
             100.0,
             1.5,
             0.9,
-            20.0,
+            0.0,
             &vocab,
         );
         let procs = HashMap::new();
@@ -2779,10 +3031,14 @@ mod tests {
         );
     }
 
-    /// The energy trace's dry-out time equals the M6 burst verdict on the
-    /// same build, computed from the stream's own cost/sec.
+    /// Average-rate mode (the legacy M6 integral contract) reproduces the
+    /// pre-family-#7 semantics exactly: the stream keeps casting past
+    /// dry-out, the scheduler dry-out equals the M6 burst_seconds verdict
+    /// computed on the same result, and every trace sample is the clamped
+    /// integral line. This is the comparison anchor that keeps the old
+    /// behavior reproducible.
     #[test]
-    fn energy_dry_out_matches_m6_burst_verdict_exactly() {
+    fn energy_average_rate_mode_matches_the_m6_burst_verdict_exactly() {
         let vocab = test_vocab();
         let mut main = dmg_skill(
             "skills/main.dbr",
@@ -2803,6 +3059,7 @@ mod tests {
         build.main_skill = Some("skills/main.dbr".to_string());
         let rot = RotationConfig {
             duration_seconds: 30.0,
+            energy_model: EnergyModel::AverageRate,
             ..RotationConfig::default()
         };
         let target = TargetProfile::default();
@@ -2814,7 +3071,8 @@ mod tests {
         let report = result.rotation.as_ref().unwrap();
 
         // The stream's cost/sec: 40 per cast at one cast per 2.0s (the
-        // 30s window holds 15 casts: 0, 2, ..., 28).
+        // 30s window holds 15 casts: 0, 2, ..., 28 — average-rate mode
+        // never stops at dry-out).
         let casts = report
             .actions
             .iter()
@@ -2854,6 +3112,266 @@ mod tests {
                 "trace sample at t={}",
                 s.t
             );
+        }
+    }
+
+    /// Per-cast mode (family #7): an unsustainable stream stutters at
+    /// dry-out — presses fire only when the pool covers their cost, the
+    /// schedule resumes at the exact regeneration instant, and a cost no
+    /// window of regeneration can cover stops the stream entirely. The
+    /// whole schedule is replayed by hand from the sheet values.
+    #[test]
+    fn energy_per_cast_mode_stutters_at_dry_out_and_resumes_on_recovery() {
+        let vocab = test_vocab();
+        let cfg = CharConfig::default();
+
+        /// Hand replay of per-cast accounting: press whenever the
+        /// cooldown has elapsed and the pool covers one cast; otherwise
+        /// wait the exact regeneration time to afford one.
+        fn replay(
+            avail: f64,
+            regen: f64,
+            cost: f64,
+            interval: f64,
+            window: f64,
+            max_casts: usize,
+        ) -> Vec<f64> {
+            let mut pool = avail;
+            let mut now = 0.0f64; // timestamp of `pool`
+            let mut ready = 0.0f64; // cooldown gate
+            let mut out = Vec::new();
+            for _ in 0..(max_casts * 4) {
+                if ready >= window || out.len() >= max_casts {
+                    break;
+                }
+                let press = ready.max(now);
+                let at_press = (pool + regen * (press - now)).min(avail);
+                if at_press + 1e-9 >= cost {
+                    out.push(press);
+                    pool = at_press - cost;
+                    now = press;
+                    ready = press + interval;
+                } else {
+                    // Stutter: the exact moment regeneration covers a cast.
+                    let resume = press + (cost - at_press) / regen;
+                    if resume >= window {
+                        break;
+                    }
+                    out.push(resume);
+                    pool = 0.0;
+                    now = resume;
+                    ready = resume + interval;
+                }
+            }
+            out
+        }
+
+        let run = |cost: f32, cooldown: f32, seconds: f64| -> (BuildResult, Vec<f64>) {
+            let main = dmg_skill(
+                "skills/main.dbr",
+                "Skill_AttackProjectile",
+                100.0,
+                cooldown,
+                0.1,
+                cost,
+                &vocab,
+            );
+            let procs = HashMap::new();
+            let ev = test_evaluator(&vocab, vec![main], &procs);
+            let mut build = build_with(&["skills/main.dbr"]);
+            build.main_skill = Some("skills/main.dbr".to_string());
+            let result = evaluate_rotation_targets(
+                &ev,
+                &build,
+                Some("skills/main.dbr"),
+                &[TargetProfile::default()],
+                &cfg,
+                &RotationConfig {
+                    duration_seconds: seconds,
+                    ..RotationConfig::default()
+                },
+            )
+            .pop()
+            .unwrap();
+            let times = result
+                .rotation
+                .as_ref()
+                .unwrap()
+                .actions
+                .iter()
+                .filter(|a| a.kind == ActionKind::Cast)
+                .map(|a| a.t)
+                .collect();
+            (result, times)
+        };
+
+        // A: 40 per cast every 2s against the flat 250 pool and 6.5/s
+        // sheet regeneration: sustainable for six presses, then stutter
+        // and recovery cycles with exact hand-computable times.
+        let (result_a, got_a) = run(40.0, 2.0, 30.0);
+        let avail_a = (result_a.sheet.energy - result_a.energy_reserved).max(0.0) as f64;
+        assert_eq!(avail_a, 250.0);
+        let expected_a = replay(
+            avail_a,
+            result_a.sheet.energy_regen as f64,
+            40.0,
+            2.0,
+            30.0,
+            15,
+        );
+        assert!(!expected_a.is_empty());
+        assert_eq!(got_a.len(), expected_a.len(), "hand replay vs scheduler");
+        for (g, w) in got_a.iter().zip(&expected_a) {
+            assert!((g - w).abs() < 1e-9, "cast at {g}, hand-computed {w}");
+        }
+        // The stream must actually stutter (40 x 0.5/s > 6.5/s income).
+        assert!(
+            got_a.windows(2).any(|w| w[1] - w[0] > 2.0 + 1e-9),
+            "no stutter in {got_a:?}"
+        );
+        // The trace never shows a negative pool.
+        for s in result_a.rotation.as_ref().unwrap().energy_trace.iter() {
+            assert!(s.pool >= -1e-9, "negative pool at t={}", s.t);
+        }
+
+        // B: 500 per cast cannot be paid from 250 + 30 x 6.5 of total
+        // income within the window: the stream stops before it starts.
+        let (_result_b, got_b) = run(500.0, 2.0, 30.0);
+        assert!(
+            got_b.is_empty(),
+            "a permanently unpayable cast must not fire"
+        );
+    }
+
+    /// Per-cast mode drains burst windows: a three-charge pool with heavy
+    /// costs empties the energy reserve in one back-to-back burst; the
+    /// remaining charges then sit ready while the starved stream waits
+    /// for regeneration. Average-rate mode of the same stream would fire
+    /// every charge on schedule.
+    #[test]
+    fn energy_per_cast_mode_drains_burst_windows() {
+        let vocab = test_vocab();
+        let mut main = dmg_skill(
+            "skills/main.dbr",
+            "Skill_AttackProjectile",
+            10.0,
+            3.0,
+            0.1,
+            120.0,
+            &vocab,
+        );
+        let charges = vocab.get("cooldownCharges").unwrap();
+        let recharge = vocab.get("cooldownChargeRechargeTime").unwrap();
+        let regen = vocab.get("characterManaRegen").unwrap();
+        main.level_stats[0].extend([(charges, 2.0), (recharge, 5.0), (regen, 0.5)]);
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![main], &procs);
+        let build = build_with(&["skills/main.dbr"]);
+        let window = 7.0;
+        let run = |model| {
+            run_rotation_result(
+                &ev,
+                &build,
+                "skills/main.dbr",
+                &RotationConfig {
+                    duration_seconds: window,
+                    energy_model: model,
+                    ..RotationConfig::default()
+                },
+            )
+        };
+        let fast_result = run(EnergyModel::PerCast);
+        let legacy = run(EnergyModel::AverageRate)
+            .rotation
+            .expect("rotation report");
+        let regen_rate = fast_result.sheet.energy_regen as f64;
+        let available = (fast_result.sheet.energy - fast_result.energy_reserved).max(0.0) as f64;
+        let fast = fast_result.rotation.expect("rotation report");
+        let times_of = |r: &RotationReport| {
+            r.actions
+                .iter()
+                .filter(|a| a.kind == ActionKind::Cast)
+                .map(|a| a.t)
+                .collect::<Vec<f64>>()
+        };
+        // Legacy average-rate mode ignores the pool entirely: all three
+        // charges fire back to back, then again on recharge.
+        let legacy_times = times_of(&legacy);
+        let want_legacy = [0.0, 0.1, 0.2, 5.0, 5.1, 5.2];
+        assert_eq!(legacy_times.len(), want_legacy.len());
+        for (got, want) in legacy_times.iter().zip(want_legacy) {
+            // The f32 cast time shows up in the schedule (0.1 as f32).
+            assert!(
+                (got - want).abs() < 1e-6,
+                "legacy cast at {got}, want {want}"
+            );
+        }
+
+        // Per-cast: the 250 pool covers only two bursts (240 spent); the
+        // third press cannot be paid and the trickle that follows never
+        // rebuilds 120 within the window (~7/s regeneration).
+        let times = times_of(&fast);
+        assert_eq!(times.len(), 2, "burst then silence, got {times:?}");
+        assert!((times[0] - 0.0).abs() < 1e-6 && (times[1] - 0.1).abs() < 1e-6);
+        assert!(
+            fast.dry_out.is_none(),
+            "the residual pool never crosses zero"
+        );
+        for s in &fast.energy_trace {
+            assert!(s.pool >= -1e-9, "negative pool at t={}", s.t);
+        }
+        // The trace records the drained level after the second press: the
+        // residual plus the regeneration that accrued over the (f32-
+        // rounded) press interval.
+        let expected_last = (available - 120.0 + regen_rate * (times[1] - times[0])) - 120.0;
+        let last = fast.energy_trace.last().unwrap();
+        assert!(
+            (last.pool - expected_last).abs() < 1e-6,
+            "post-burst pool {} vs {expected_last}",
+            last.pool
+        );
+    }
+
+    /// When energy never binds (cost/sec under regeneration), per-cast
+    /// mode reproduces the average-rate schedule byte-for-byte: the new
+    /// default is a pure refinement, not a divergence.
+    #[test]
+    fn energy_per_cast_mode_is_identical_when_energy_never_binds() {
+        let vocab = test_vocab();
+        let main = dmg_skill(
+            "skills/main.dbr",
+            "Skill_AttackProjectile",
+            100.0,
+            2.0,
+            0.1,
+            1.0,
+            &vocab,
+        );
+        let procs = HashMap::new();
+        let ev = test_evaluator(&vocab, vec![main], &procs);
+        let mut build = build_with(&["skills/main.dbr"]);
+        build.main_skill = Some("skills/main.dbr".to_string());
+        for seconds in [5.0, 30.0, 61.0] {
+            let cheap = |model| {
+                run_rotation(
+                    &ev,
+                    &build,
+                    "skills/main.dbr",
+                    &RotationConfig {
+                        duration_seconds: seconds,
+                        energy_model: model,
+                        ..RotationConfig::default()
+                    },
+                )
+            };
+            let per_cast = cheap(EnergyModel::PerCast);
+            let average = cheap(EnergyModel::AverageRate);
+            // The schedule is identical; the trace pools are two valid
+            // views (live level vs integral line) and may differ.
+            let acts = |r: &RotationReport| r.actions.clone();
+            assert_eq!(acts(&per_cast), acts(&average));
+            assert_eq!(per_cast.dry_out, average.dry_out);
+            assert!(per_cast.dry_out.is_none());
         }
     }
 

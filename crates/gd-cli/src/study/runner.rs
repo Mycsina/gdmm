@@ -40,7 +40,7 @@ use gd_model::build_spec::Build;
 use gd_model::damage::TargetProfile;
 use gd_model::items::SLOTS;
 use gd_model::rolls::RollMode;
-use gd_rotation::RotationConfig;
+use gd_rotation::{EnergyModel, RotationConfig};
 use gd_search::alns::{AlnsStats, SearchMode};
 use gd_search::archive::{
     Archive, ArchiveConfig, Dimension, Preset, default_weights, select_preset,
@@ -537,6 +537,7 @@ fn rotation_config(declared: &RotationDefinition) -> RotationConfig {
         movement_pause_seconds: 1.0,
         priority: declared.skills.clone(),
         execution_profile: None,
+        energy_model: EnergyModel::default(),
     }
 }
 
