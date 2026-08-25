@@ -4175,6 +4175,29 @@ fn effective_improve_execution_profile(explicit: Option<&str>) -> Option<&str> {
     explicit.or(Some("practical"))
 }
 
+/// One distinct rejection reason in a persisted evidence summary: a stable
+/// machine key, how many candidates hit it, and one representative detail
+/// string when the rejection carries one. Summaries are capped so cell JSON
+/// stays small; full candidate dumps are never written.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
+pub(crate) struct RejectionReasonEntry {
+    pub reason: String,
+    pub count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Cap on distinct reasons in any persisted rejection summary (most
+/// frequent first). Far above the number of real buckets today; guards
+/// future reason sources from unbounded cell JSON.
+const REJECTION_SUMMARY_CAP: usize = 32;
+
+fn ranked_rejection_entries(mut entries: Vec<RejectionReasonEntry>) -> Vec<RejectionReasonEntry> {
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.count));
+    entries.truncate(REJECTION_SUMMARY_CAP);
+    entries
+}
+
 #[derive(Debug, Default)]
 struct RejectionCounts {
     dominated: usize,
@@ -4182,6 +4205,14 @@ struct RejectionCounts {
     primary_regression: usize,
     policy: usize,
     archive: usize,
+    /// Candidates dropped because their archive point projection failed.
+    /// Persisted in summaries only; deliberately absent from `describe`
+    /// so the printed output stays unchanged.
+    projection: usize,
+    /// First observed detail per dynamic reason (representative, not exhaustive).
+    first_policy_detail: Option<String>,
+    first_archive_detail: Option<String>,
+    first_projection_detail: Option<String>,
 }
 
 impl RejectionCounts {
@@ -4191,6 +4222,76 @@ impl RejectionCounts {
             && self.primary_regression == 0
             && self.policy == 0
             && self.archive == 0
+    }
+
+    fn push_entry(entries: &mut Vec<RejectionReasonEntry>, entry: RejectionReasonEntry) {
+        if entry.count > 0 {
+            entries.push(entry);
+        }
+    }
+
+    fn static_entry(reason: &str, count: usize, explanation: &str) -> RejectionReasonEntry {
+        RejectionReasonEntry {
+            reason: reason.to_string(),
+            count: count as u64,
+            detail: Some(explanation.to_string()),
+        }
+    }
+
+    /// Serialization-ready summary for evidence checkpoints: one entry per
+    /// nonzero reason, most frequent first, capped at
+    /// `REJECTION_SUMMARY_CAP`. Does not change how reasons print.
+    fn summary(&self) -> Vec<RejectionReasonEntry> {
+        let mut entries = Vec::new();
+        Self::push_entry(
+            &mut entries,
+            Self::static_entry(
+                "dominated",
+                self.dominated,
+                "candidate's epsilon cell is dominated by the baseline cell",
+            ),
+        );
+        Self::push_entry(
+            &mut entries,
+            Self::static_entry(
+                "primary-regression",
+                self.primary_regression,
+                "primary metric sits more than one epsilon step below the baseline",
+            ),
+        );
+        Self::push_entry(
+            &mut entries,
+            Self::static_entry(
+                "baseline-cell",
+                self.baseline_cell,
+                "candidate occupies the baseline epsilon cell",
+            ),
+        );
+        Self::push_entry(
+            &mut entries,
+            RejectionReasonEntry {
+                reason: "policy".to_string(),
+                count: self.policy as u64,
+                detail: self.first_policy_detail.clone(),
+            },
+        );
+        Self::push_entry(
+            &mut entries,
+            RejectionReasonEntry {
+                reason: "archive".to_string(),
+                count: self.archive as u64,
+                detail: self.first_archive_detail.clone(),
+            },
+        );
+        Self::push_entry(
+            &mut entries,
+            RejectionReasonEntry {
+                reason: "projection".to_string(),
+                count: self.projection as u64,
+                detail: self.first_projection_detail.clone(),
+            },
+        );
+        ranked_rejection_entries(entries)
     }
 
     fn describe(&self) -> String {
@@ -4712,12 +4813,22 @@ fn run_improve_with_profile(
     }
     for entry in archive_entries {
         let candidate = engine.normalize_build_for_evaluation(&entry.build);
-        if engine
+        if let Some(report) = engine
             .policy_report(&candidate)
-            .is_some_and(|report| !report.is_ok())
+            .filter(|report| !report.is_ok())
         {
             filtered += 1;
             rejections.policy += 1;
+            if rejections.first_policy_detail.is_none() {
+                rejections.first_policy_detail = Some(
+                    report
+                        .violations
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                );
+            }
             continue;
         }
         let changed_roll_slots = changed_roll_slots(&build, &candidate);
@@ -4738,6 +4849,10 @@ fn run_improve_with_profile(
                 Ok(point) => point,
                 Err(error) => {
                     filtered += 1;
+                    if rejections.first_projection_detail.is_none() {
+                        rejections.first_projection_detail = Some(error.to_string());
+                    }
+                    rejections.projection += 1;
                     eprintln!("filtered candidate: {error}");
                     continue;
                 }
@@ -4782,9 +4897,14 @@ fn run_improve_with_profile(
                 filtered += 1;
                 rejections.baseline_cell += 1;
             }
-            Err(_) => {
+            Err(rejection) => {
                 filtered += 1;
                 rejections.archive += 1;
+                if rejections.first_archive_detail.is_none() {
+                    // Representative only: the first post-baseline rejection
+                    // in its Debug form (BaselineDuplicate, Archive(..), ...).
+                    rejections.first_archive_detail = Some(format!("{rejection:?}"));
+                }
             }
             Ok(()) => {
                 // Candidates produced without a stamp (addon-scan and

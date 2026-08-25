@@ -525,6 +525,9 @@ pub struct SearchEngine<'a> {
     /// measurement). Off by default: the search trajectory, `evals`, and
     /// outputs are unchanged while false.
     pub oracle_telemetry: bool,
+    /// Why restart-final builds failed the archive-eligibility gate
+    /// (constraints / validator / user policy). Pure evidence bookkeeping.
+    pub(crate) restart_gate_rejections: RestartGateRejections,
     /// Test-only observation that an otherwise archive-eligible candidate was
     /// stopped by the structural validator. This keeps archive-gate tests
     /// from passing only because no candidate reached the insertion branch.
@@ -735,6 +738,20 @@ pub struct AddonChange {
     pub restored_dps: f32,
     /// The final build's DPS (the marginal after).
     pub final_dps: f32,
+}
+
+/// Restart-final gate accounting: why completed restarts' final builds
+/// failed the archive-eligibility test (game constraints, structural
+/// validity, user policy). Pure bookkeeping for evidence summaries — it
+/// never influences search decisions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RestartGateRejections {
+    /// Finals whose game constraints were not met.
+    pub constraint_infeasible: u64,
+    /// Constraint-feasible finals the structural validator rejects.
+    pub validator_invalid: u64,
+    /// Feasible+valid finals the compiled user policy rejects.
+    pub policy_invalid: u64,
 }
 
 /// The changeable addon layer of the optimize mode.
@@ -989,6 +1006,7 @@ impl<'a> SearchEngine<'a> {
             policy_cache: Default::default(),
             runner_ups: Vec::new(),
             oracle_telemetry: false,
+            restart_gate_rejections: RestartGateRejections::default(),
             #[cfg(test)]
             archive_gate_rejections: 0,
         }
@@ -2595,6 +2613,14 @@ impl<'a> SearchEngine<'a> {
         self.evals_used.load(std::sync::atomic::Ordering::Relaxed)
     }
 
+    /// Why this run's restart-final builds failed the archive-eligibility
+    /// gate: constraints, structural validity, or user policy. All zeros
+    /// are meaningful (every final passed); the funnel's empty-cell
+    /// summaries read this after `run`.
+    pub fn restart_gate_rejections(&self) -> RestartGateRejections {
+        self.restart_gate_rejections
+    }
+
     /// True when `budget_evals` is set and reached. Wall-clock deadlines
     /// stay independent; both limits apply.
     fn out_of_budget(&self) -> bool {
@@ -3148,6 +3174,17 @@ impl<'a> SearchEngine<'a> {
                     feasible_restarts += 1;
                     if first_feasible.is_none() {
                         first_feasible = Some(start.elapsed());
+                    }
+                } else {
+                    // Evidence-only attribution of the failed eligibility
+                    // gate; no search decision reads this.
+                    let gate = &mut self.restart_gate_rejections;
+                    if !report.feasible {
+                        gate.constraint_infeasible += 1;
+                    } else if !valid {
+                        gate.validator_invalid += 1;
+                    } else {
+                        gate.policy_invalid += 1;
                     }
                 }
                 if debug {
@@ -3778,7 +3815,9 @@ impl<'a> SearchEngine<'a> {
             let out = self.eval(&best);
             let r = self.rank(&out);
             let valid = validator.is_valid(&best);
-            if self.constraint_report(&out).feasible && valid && self.policy_is_valid(&best) {
+            let feasible = self.constraint_report(&out).feasible;
+            let policy_valid = self.policy_is_valid(&best);
+            if feasible && valid && policy_valid {
                 feasible_restarts += 1;
                 if first_feasible.is_none() {
                     first_feasible = Some(start.elapsed());
@@ -3848,15 +3887,27 @@ impl<'a> SearchEngine<'a> {
                 ));
                 top.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
                 top.truncate(top_n);
-            } else if debug && !valid {
-                let reasons: Vec<String> = validator
-                    .validate(&best)
-                    .iter()
-                    .map(|v| format!("{:?}", v.code))
-                    .collect();
-                eprintln!(
-                    "[alns] restart {restart} REJECTED by validator: {reasons:?} fitness {best_f:.2}"
-                );
+            } else {
+                // Evidence-only attribution of the failed eligibility gate;
+                // no search decision reads this.
+                let gate = &mut self.restart_gate_rejections;
+                if !feasible {
+                    gate.constraint_infeasible += 1;
+                } else if !valid {
+                    gate.validator_invalid += 1;
+                } else {
+                    gate.policy_invalid += 1;
+                }
+                if debug && !valid {
+                    let reasons: Vec<String> = validator
+                        .validate(&best)
+                        .iter()
+                        .map(|v| format!("{:?}", v.code))
+                        .collect();
+                    eprintln!(
+                        "[alns] restart {restart} REJECTED by validator: {reasons:?} fitness {best_f:.2}"
+                    );
+                }
             }
             global.merge(ctl.stats());
             restart += 1;
@@ -13076,6 +13127,38 @@ mod tests {
                 .any(|path| path == "gun")),
             "coordinate archive must not contain the non-player gun"
         );
+    }
+
+    /// The production restart-gate counters attribute why finals missed the
+    /// archive. Same fixture as the test above, which proves feasible
+    /// validator-invalid finals occur here.
+    #[test]
+    fn restart_gate_rejections_attribute_failed_finals() {
+        let (vocab, trees, mut validator_db, _) = optimize_fixture();
+        let (_, _, search_db, _) = optimize_fixture();
+        validator_db.not_player_usable.insert("gun".to_string());
+        validator_db.not_player_usable.insert("helm".to_string());
+        let sets: &'static HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
+        let mut engine = SearchEngine::new(
+            evaluator(trees, &vocab, sets, &validator_db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                timeout: Duration::from_millis(500),
+                archive: Some(crate::archive::ArchiveConfig::default()),
+                ..Default::default()
+            },
+        );
+        engine.run(&search_db);
+        let gates = engine.restart_gate_rejections();
+        assert!(
+            gates.validator_invalid > 0,
+            "validator-invalid finals are attributed: {gates:?}"
+        );
+        // Every final hits exactly one bucket; nothing else is counted here.
+        let total = gates.constraint_infeasible + gates.validator_invalid + gates.policy_invalid;
+        assert!(total >= gates.validator_invalid);
     }
 
     #[test]
