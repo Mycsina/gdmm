@@ -104,6 +104,9 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "timeBetweenAttacks",
         "skillActiveDuration",
         "skillActiveManaCost",
+        // M23 fields family 11 truth fix: the pet TTL field feeds the pet
+        // uptime model (skills.rs lifespan array, family 3 wave 1c).
+        "spawnObjectsTimeToLive",
         "onHitActivationChance",
         "skillChargeLevel",
         "skillChargeDuration",
@@ -199,6 +202,19 @@ pub fn eval_read_set() -> BTreeSet<String> {
         // (charsheet + PlayerDefense), mirroring damageAbsorptionPercent.
         "characterEnergyAbsorptionPercent",
         "characterDodgePercent",
+        // M23 fields family 11 truth fix: `characterDeflectProjectile` is
+        // consumed by the survival model's circuit-breaker refs
+        // (gd-survival cb_refs) and folds into the avoidance fraction beside
+        // dodge; it was missing from this mirror of the read set.
+        "characterDeflectProjectile",
+        // M23 fields family 11 truth fix: the energy-reserve family is
+        // consumed by the evaluator (build.rs toggle_reserved), the rotation
+        // scheduler's mana budget, and charsheet; only these four names were
+        // missing from the mirror.
+        "characterManaLimitReserve",
+        "characterManaLimitReserveModifier",
+        "characterManaLimitReserveReduction",
+        "characterManaLimitReserveReductionModifier",
         "defensiveCrowdControl",
         "defensiveCrowdControlMaxResist",
         "defensiveStun",
@@ -616,6 +632,78 @@ mod tests {
         // Addon slot-applicability flags are read by the item db builder.
         assert!(read.contains("ranged1h"));
         assert!(read.contains("sword2h"));
+    }
+
+    #[test]
+    fn eval_read_set_contains_the_survival_and_energy_inputs() {
+        // M23 fields family 11 truth fixes: fields the model already
+        // consumes but the audit mirror lacked.
+        let read = eval_read_set();
+        // Projectile deflect folds into the survival avoidance fraction
+        // (gd-survival cb_refs) beside dodge.
+        assert!(read.contains("characterDeflectProjectile"));
+        // The energy-reserve family is consumed by the evaluator's toggle
+        // budget, the rotation mana model, and charsheet.
+        assert!(read.contains("characterManaLimitReserve"));
+        assert!(read.contains("characterManaLimitReserveModifier"));
+        assert!(read.contains("characterManaLimitReserveReduction"));
+        assert!(read.contains("characterManaLimitReserveReductionModifier"));
+        // Pet TTL feeds the pet uptime model (family 3).
+        assert!(read.contains("spawnObjectsTimeToLive"));
+    }
+
+    #[test]
+    fn classify_disposes_the_family_11_truth_fix_fields() {
+        use gd_data::coverage::{FieldSupport, classify_field};
+        let read = eval_read_set();
+        let is_read = |n: &str| read.contains(n);
+        fn no_name(_: &str) -> bool {
+            false
+        }
+        assert_eq!(
+            classify_field("characterDeflectProjectile", is_read),
+            FieldSupport::Supported
+        );
+        assert_eq!(
+            classify_field("instantCast", is_read),
+            FieldSupport::Supported
+        );
+        assert_eq!(
+            classify_field("characterManaLimitReserve", is_read),
+            FieldSupport::Supported
+        );
+        assert_eq!(
+            classify_field("spawnObjectsTimeToLive", is_read),
+            FieldSupport::Supported
+        );
+        // The bonus-damage pool prefix covers the translated flats and their
+        // chance gate.
+        assert_eq!(
+            classify_field("offensiveBonusPhysicalMin", is_read),
+            FieldSupport::Supported
+        );
+        assert_eq!(
+            classify_field("offensiveBonusPhysicalChance", is_read),
+            FieldSupport::Supported
+        );
+        // Dispositioned debt stays visible rather than unclassified.
+        assert_eq!(
+            classify_field("refreshCooldownTrigger", no_name),
+            FieldSupport::Unsupported
+        );
+        assert_eq!(
+            classify_field("offensiveStunXOR", no_name),
+            FieldSupport::Unsupported
+        );
+        assert_eq!(
+            classify_field("racialBonusRace", no_name),
+            FieldSupport::Unsupported
+        );
+        assert_eq!(classify_field("minLevel", no_name), FieldSupport::Ignored);
+        assert_eq!(
+            classify_field("waveDistance", no_name),
+            FieldSupport::Ignored
+        );
     }
 
     fn store_with(recs: Vec<Record>) -> crate::store::Store {
