@@ -528,6 +528,39 @@ fn press_interval(skill: &Skill) -> Option<f32> {
     Some(if interval > 0.0 { interval } else { 1.0 })
 }
 
+/// Whether a skill record is a pressed timed self-buff (mechanics family
+/// #8): the `Skill_BuffSelfDuration` template every existing special case
+/// (button classing, grant reports, rotation castables) keys on. Toggled
+/// buffs (`Skill_BuffSelfToggled`, ...) are genuinely always-on and are not
+/// timed; shapeshift forms (`Skill_Shapeshift`) carry a duration but fold
+/// through `fold_form_stats` instead.
+pub fn is_timed_self_buff(type_name: &str) -> bool {
+    type_name == "Skill_BuffSelfDuration"
+}
+
+/// The expected duty cycle of a pressed timed self-buff under perfect play
+/// (mechanics family #8): each cycle is one cast animation plus the buff's
+/// cooldown, and the buff stays up for its authored window, so the steady-
+/// state uptime is `min(1, duration / (cooldown + cast_time))`.
+///
+/// Documented default assumption: authored record values, no cooldown- or
+/// cast-speed reduction applied. Real builds invest CDR/cast speed, so the
+/// formula understates uptime — conservative against the overclaim the
+/// family corrects. An interval of zero (no cooldown, instant recast) means
+/// the buff can be re-pressed the moment it expires: always-on, uptime 1.
+///
+/// The rotation scheduler realizes exactly this duty cycle deterministically
+/// (it re-presses when the window expires and the skill becomes ready), so
+/// static mode and rotation mode weight with the same factor.
+pub fn timed_buff_uptime(skill: &Skill) -> f32 {
+    let interval = skill.cooldown_seconds + skill.cast_time_seconds;
+    if interval <= 0.0 {
+        1.0
+    } else {
+        (skill.duration_seconds / interval).min(1.0)
+    }
+}
+
 /// Compute the button-burden metrics of a build over its two class trees.
 pub fn count_button_metrics(
     build: &crate::build_spec::Build,
@@ -2641,6 +2674,48 @@ mod tests {
         build.skills.points.insert("always".to_string(), 1);
         let metrics = count_button_metrics(&build, &[tree], None);
         assert!((metrics.buff_uptime_min - 10.0 / 24.0).abs() < 1e-4);
+    }
+
+    /// Mechanics family #8: the timed-self-buff predicate keys on the
+    /// `Skill_BuffSelfDuration` template only — toggles and shapeshift forms
+    /// carry durations through other machinery and stay always-on.
+    #[test]
+    fn timed_self_buff_predicate_matches_only_the_duration_template() {
+        assert!(is_timed_self_buff("Skill_BuffSelfDuration"));
+        for t in [
+            "Skill_BuffSelfToggled",
+            "Skill_BuffRadius",
+            "Skill_BuffAttackRadiusDrop",
+            "Skill_Shapeshift",
+            "Skill_Passive",
+            "Skill_Buff_Pet25",
+        ] {
+            assert!(!is_timed_self_buff(t), "{t} must not classify as timed");
+        }
+    }
+
+    /// Mechanics family #8: the uptime formula is
+    /// `min(1, duration / (cooldown + cast_time))`; a zero interval means
+    /// instant recast (always-on); the result never exceeds 1.
+    #[test]
+    fn timed_buff_uptime_is_duration_over_cooldown_plus_cast() {
+        let mut s = skill_of("Skill_BuffSelfDuration");
+        // Partial window: 10s up out of a 15s cooldown + 5s animation cycle.
+        s.duration_seconds = 10.0;
+        s.cooldown_seconds = 15.0;
+        s.cast_time_seconds = 5.0;
+        assert!((timed_buff_uptime(&s) - 0.5).abs() < 1e-6);
+        // Full window: duration covers the whole cycle; clamped at 1.
+        s.duration_seconds = 30.0;
+        assert!((timed_buff_uptime(&s) - 1.0).abs() < 1e-6);
+        // Cooldown-only (instant-cast buff): interval is the cooldown alone.
+        s.cast_time_seconds = 0.0;
+        s.cooldown_seconds = 20.0;
+        s.duration_seconds = 5.0;
+        assert!((timed_buff_uptime(&s) - 0.25).abs() < 1e-6);
+        // No cooldown, no animation: recast is free, the buff is always-on.
+        s.cooldown_seconds = 0.0;
+        assert!((timed_buff_uptime(&s) - 1.0).abs() < 1e-6);
     }
 
     /// Ground-targeted buttons: the M15 placement marker plus the

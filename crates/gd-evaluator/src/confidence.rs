@@ -859,6 +859,43 @@ pub fn build_confidence_components(
         }
     }
 
+    // Mechanics family #8: uptime-weighted timed self-buff folds. The sheet
+    // never shows these stats and the always-on treatment is gone, so every
+    // folded record gets an explicit Approximate component citing the
+    // cadence assumption that produced its uptime.
+    if !result.timed_buffs.is_empty() {
+        let headline = result.timed_buffs.iter().any(|t| {
+            t.stats.iter().any(|(n, v)| {
+                *v != 0.0
+                    && (n.starts_with("offensive") && n.ends_with("Modifier")
+                        || n.starts_with("characterOffensiveAbility")
+                        || n.starts_with("characterAttackSpeed"))
+            })
+        });
+        components.push(ComponentConfidence::new(
+            "timed buff folds",
+            format!(
+                "stat windows at expected uptime ({} record{})",
+                result.timed_buffs.len(),
+                if result.timed_buffs.len() == 1 {
+                    ""
+                } else {
+                    "s"
+                }
+            ),
+            if headline {
+                Relevance::Headline
+            } else {
+                Relevance::Supporting
+            },
+            Confidence::Approximate,
+            "Folded at min(1, duration/(cooldown+cast time)) from authored \
+             record values; cooldown reduction and cast speed are ignored, \
+             so real upkeep is usually better. Sensitivity is linear in \
+             uptime below 1.",
+        ));
+    }
+
     // Display fields: display-only diagnostics; every one cancels in a
     // relative comparison because no delta claim depends on it.
     let tempest = tempest_star_allocated(ev, build);
