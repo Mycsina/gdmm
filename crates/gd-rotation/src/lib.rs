@@ -1637,11 +1637,41 @@ fn rotation_target_dps(
     devotion_points: u32,
     resists_ok: bool,
 ) -> TargetDpsResult {
-    let rr = ev.compute_rr(base, build, target.freeze_eligible);
+    // M23 mechanics family #2: bind the procs first so their ledger uptimes
+    // weight the payload folds, then run every DPS term on the buff-weighted
+    // combat base. The bindings' own damage payloads stay evaluated on the
+    // raw base (their per-trigger hits are the ledger's existing terms; the
+    // fold consumes the complementary stat fields — dedupe by construction).
+    let bindings = bind_procs(ev, build, target, stream, sim_skills, base, min_only, sheet);
+    let uptimes: Vec<(gd_model::procs::ProcSkill, f64, &'static str)> = bindings
+        .iter()
+        .filter(|b| b.uptime > 0.0)
+        .filter_map(|b| {
+            Some((
+                proc_by_path(ev, build, &b.skill)?,
+                b.uptime,
+                b.uptime_formula,
+            ))
+        })
+        .collect();
+    let fold = ev.fold_proc_payloads(&uptimes);
+    let mut combat_owned: Option<(Vec<f32>, Vec<f32>)> = None;
+    if fold.has_stats() {
+        combat_owned = Some(fold.combat_vectors(base, min_only));
+    }
+    let (combat_base_ref, combat_min_ref): (&[f32], &[f32]) = match &combat_owned {
+        Some((b, m)) => (b.as_slice(), m.as_slice()),
+        None => (base, min_only),
+    };
+
+    let rr = ev.compute_rr(combat_base_ref, build, target.freeze_eligible);
     let mut dmg = [0.0f32; N_TYPES];
     let mut dot = [0.0f32; N_TYPES];
     let mut dps = 0.0f32;
     let mut leech = LeechReport::default();
+    for binding in &bindings {
+        leech.merge(binding.leech.clone());
+    }
     let mut skills_ledger = Vec::with_capacity(sim_skills.len());
     let mut scratch = Vec::new();
     // The main skill's position in the rotation (None when unset or not
@@ -1657,8 +1687,8 @@ fn rotation_target_dps(
     for (si, ss) in sim_skills.iter().enumerate() {
         let state = &stream.states[si];
         let m = ev.main_skill_dps_inner(
-            base,
-            min_only,
+            combat_base_ref,
+            combat_min_ref,
             sheet,
             build,
             &ss.skill,
@@ -1687,7 +1717,13 @@ fn rotation_target_dps(
         let per_application = m.dmg_breakdown.iter().sum::<f32>() as f64;
         let hit_dps = application_rate * per_application * crit;
         let inputs = ss.inputs.borrow();
-        let dot_per_type = ev.compute_dot(base, &inputs, application_rate as f32, target, &rr);
+        let dot_per_type = ev.compute_dot(
+            combat_base_ref,
+            &inputs,
+            application_rate as f32,
+            target,
+            &rr,
+        );
         let dot_total: f32 = dot_per_type.iter().sum();
         let dot_dps = dot_total as f64 * crit;
         let contribution = (hit_dps + dot_dps) as f32;
@@ -1726,13 +1762,10 @@ fn rotation_target_dps(
         });
     }
 
-    // Rotation-aware proc binding on this target's stream (7C + mechanics
-    // family #1).
-    let bindings = bind_procs(ev, build, target, stream, sim_skills, base, min_only, sheet);
+    // Rotation-aware proc binding ran above (7C + mechanics family #1);
+    // its damage terms join the stream DPS here. The bindings' payloads
+    // were evaluated on the raw base; the fold owns their stat fields.
     let proc_dps: f64 = bindings.iter().map(|b| b.damage_dps).sum();
-    for binding in &bindings {
-        leech.merge(binding.leech.clone());
-    }
     if proc_dps > 0.0 {
         dps += proc_dps as f32;
         skills_ledger.push(SkillDpsTerm {
@@ -1874,6 +1907,50 @@ fn rotation_target_dps(
             source: p.uptime_source,
         })
         .collect();
+
+    // Mechanics family #2 provenance rows: every folded (or explicitly
+    // skipped) payload term with its ledger-derived uptime. Action-bound
+    // streams are data-driven (Modeled); defensive side streams ride the
+    // documented encounter assumptions (Approximate).
+    let proc_buffs_rows: Vec<gd_evaluator::procstream::ProcBuffTermReport> = fold
+        .terms
+        .iter()
+        .map(|t| {
+            let (modeled, rate_note) = bindings
+                .iter()
+                .find(|b| b.skill == t.skill)
+                .map(|b| {
+                    (
+                        b.bound_to.is_some(),
+                        format!("{:.3} triggers/s", b.trigger_rate),
+                    )
+                })
+                .unwrap_or((false, "no modeled stream".to_string()));
+            let note = if modeled {
+                format!("rotation ledger uptime: bound stream at {rate_note}")
+            } else {
+                format!(
+                    "rotation side stream at {rate_note} from the documented \
+                     default encounter"
+                )
+            };
+            gd_evaluator::procstream::ProcBuffTermReport {
+                stats: t
+                    .stats
+                    .iter()
+                    .map(|&(i, v)| (ev.vocab.name(i).to_string(), v))
+                    .collect(),
+                skill: t.skill.clone(),
+                trigger: t.trigger,
+                kind: t.kind,
+                uptime: t.uptime,
+                formula: t.formula,
+                modeled,
+                note,
+                skipped_reason: t.skipped_reason.clone(),
+            }
+        })
+        .collect();
     let result = BuildResult {
         sheet: sheet.clone(),
         dps,
@@ -1905,6 +1982,7 @@ fn rotation_target_dps(
         rotation: None,
         leech,
         grants,
+        proc_buffs: proc_buffs_rows,
     };
     TargetDpsResult {
         result,
@@ -1914,6 +1992,22 @@ fn rotation_target_dps(
         pet_uptime,
     }
 }
+/// Resolve one proc by record path: an allocated devotion star or an
+/// item-granted auto-cast skill (mechanics family #2 fold input).
+fn proc_by_path(
+    ev: &Evaluator<'_>,
+    build: &Build,
+    path: &str,
+) -> Option<gd_model::procs::ProcSkill> {
+    if let Some(p) = ev.procs.get(path) {
+        return Some(p.clone());
+    }
+    ev.resolved_grants(build)
+        .into_iter()
+        .find(|g| g.skill == path && matches!(g.class, gd_model::procs::GrantClass::AutoProc))
+        .and_then(|g| ev.grant_proc(&g))
+}
+
 /// Rotation-aware proc binding (7C + M23 mechanics family #1): for every
 /// allocated devotion star and every item-granted auto-cast skill, compute
 /// the expected trigger rate and schedule the modeled streams. Action

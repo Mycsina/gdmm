@@ -19,6 +19,7 @@ use gd_model::damage::{self, N_TYPES, TargetProfile};
 use gd_model::leech::{LeechDamageKind, LeechReport};
 use gd_model::procs::{EncounterAssumptions, ProcSkill, ProcTrigger, TriggerRates};
 use gd_model::skills::Skill;
+use gd_model::vocab::SparseStat;
 
 use crate::build::{Evaluator, LeechRateSource, SkillInputs};
 
@@ -551,5 +552,458 @@ impl Evaluator<'_> {
             .into_iter()
             .filter_map(|star| self.procs.get(&star).cloned().map(|p| (star, p)))
             .collect()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// M23 mechanics family #2: uptime-weighted proc-carried buff/debuff folds.
+//
+// A modeled trigger stream (family #1) whose payload carries character stats
+// (+X% damage, +OA, attack speed) or enemy debuffs (-X% resist) no longer
+// contributes zero: the payload folds into the combat base weighted by the
+// §8.1 uptime of its authored window. The rotation path weights at ledger
+// uptimes; the static path weights at the documented default rates. Both
+// report provenance per term; nothing folds silently.
+//
+// Dedupe-by-construction against the damage pipeline (the guard rail): the
+// payload pipeline (`proc_payload`/`proc_dot_dps`) consumes a proc's
+// damage-pool fields per trigger; the fold consumes the complement. For
+// attack-bearing payloads the fold excludes exactly the pool-consumed fields
+// (per-type flats, elemental flats, weaponDamagePct, DoT min/max); for pure
+// stat procs the pipeline consumes nothing, so everything folds.
+// ---------------------------------------------------------------------------
+
+/// Which combat stream a payload's stats touch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PayloadKind {
+    /// Self-buff window: stats join the player base while active.
+    PlayerBuff,
+    /// Enemy-debuff window: RR-mappable fields join the enemy-resist
+    /// reduction families while active.
+    EnemyDebuff,
+}
+
+/// One folded (or explicitly skipped) payload term with its provenance.
+#[derive(Debug, Clone)]
+pub struct BuffFoldTerm {
+    /// The proc's skill record path (devotion star or item-granted skill).
+    pub skill: String,
+    pub trigger: ProcTrigger,
+    /// Which stream the folded stats touch (`None` when skipped).
+    pub kind: Option<PayloadKind>,
+    /// The §8.1 uptime that weighted this term (0 for skipped terms).
+    pub uptime: f64,
+    /// Which §8.1 formula produced the uptime.
+    pub formula: &'static str,
+    /// This term's weighted contribution in base indices. Enemy-debuff
+    /// negatives are translated onto their `offensive{Type}ReductionPercent`
+    /// stack-family indices (the same family `compute_rr` assigns to negative
+    /// `defensive{Type}` on allocated skill records), so the shared base never
+    /// mixes enemy resists into the player sheet.
+    pub stats: Vec<SparseStat>,
+    /// The precise reason when nothing was folded.
+    pub skipped_reason: Option<String>,
+}
+
+/// The aggregate fold over every modeled proc payload: Σ of the term stats
+/// plus the per-term provenance for reports and confidence wiring.
+#[derive(Debug, Clone, Default)]
+pub struct BuffFold {
+    pub terms: Vec<BuffFoldTerm>,
+    /// Σ of all term stats, sorted by index (empty when nothing folds).
+    pub stats: Vec<SparseStat>,
+    /// The min-only mirror of the fold (fixed flat-min contributions of
+    /// buff payloads, same value-based rule as `accumulate_min_only`).
+    pub min_stats: Vec<SparseStat>,
+}
+
+/// The user-facing provenance row of one folded payload term (carried on
+/// [`crate::build::BuildResult::proc_buffs`]). `modeled` distinguishes the
+/// data-driven folds (rotation-ledger uptimes on action-bound streams) from
+/// assumption-driven folds (static isolated-rate / encounter-rate uptimes);
+/// the confidence layer maps it to Modeled/Approximate — never silence.
+#[derive(Debug, Clone)]
+pub struct ProcBuffTermReport {
+    pub skill: String,
+    pub trigger: ProcTrigger,
+    pub kind: Option<PayloadKind>,
+    pub uptime: f64,
+    pub formula: &'static str,
+    pub modeled: bool,
+    /// Provenance text: which stream produced the uptime.
+    pub note: String,
+    /// Folded field names with their weighted values (empty for skips).
+    pub stats: Vec<(String, f32)>,
+    /// The precise reason when nothing folded.
+    pub skipped_reason: Option<String>,
+}
+
+impl Evaluator<'_> {
+    /// Convert a fold into report rows. `modeled` marks rotation-mode
+    /// ledger-derived uptimes; static mode passes `false` (its uptimes ride
+    /// on documented rate assumptions).
+    pub fn buff_fold_report(
+        &self,
+        fold: &BuffFold,
+        modeled: bool,
+        note: &str,
+    ) -> Vec<ProcBuffTermReport> {
+        fold.terms
+            .iter()
+            .map(|t| ProcBuffTermReport {
+                stats: t
+                    .stats
+                    .iter()
+                    .map(|&(i, v)| (self.vocab.name(i).to_string(), v))
+                    .collect(),
+                skill: t.skill.clone(),
+                trigger: t.trigger,
+                kind: t.kind,
+                uptime: t.uptime,
+                formula: t.formula,
+                modeled,
+                note: note.to_string(),
+                skipped_reason: t.skipped_reason.clone(),
+            })
+            .collect()
+    }
+}
+
+impl BuffFold {
+    /// Whether any stat actually folded (skipped terms don't count).
+    pub fn has_stats(&self) -> bool {
+        !self.stats.is_empty()
+    }
+
+    /// The combat-base vectors: `base`/`min_only` plus every folded term.
+    /// Callers only pay the allocation when the build carries payloads.
+    pub fn combat_vectors(&self, base: &[f32], min_only: &[f32]) -> (Vec<f32>, Vec<f32>) {
+        let mut b = base.to_vec();
+        let mut m = min_only.to_vec();
+        for &(i, v) in &self.stats {
+            b[i as usize] += v;
+        }
+        for &(i, v) in &self.min_stats {
+            m[i as usize] += v;
+        }
+        (b, m)
+    }
+}
+
+/// Classify a proc's payload and name the choice inline (scope rule: every
+/// duration/semantics decision is documented at the decision site).
+///
+/// - `SkillBuff_Debuf` / `SkillBuff_Contageous` templates and any payload
+///   carrying `debufSkill` are enemy-targeted windows: only RR-mappable
+///   fields are consumed, everything else stays unmodeled with the reason.
+///   Their authored `skillActiveDuration` is the debuff window on the target.
+/// - `Skill_Buff*` / `SkillBuff_Passive` templates are self-buff windows:
+///   the authored `skillActiveDuration` is the player buff window and all
+///   non-damage-pool stats join the base while active.
+/// - Everything else (attack/targeted/pet templates) carries no stat window:
+///   their authored duration fields describe projectile or pet lifetimes, so
+///   nothing folds even when a duration parses.
+fn classify_payload(proc: &ProcSkill, debuf_skill_idx: u16) -> Result<PayloadKind, &'static str> {
+    let has_debuf_flag = proc
+        .damage_stats
+        .iter()
+        .chain(proc.buff_stats.iter())
+        .any(|&(i, v)| v > 0.0 && i == debuf_skill_idx);
+    if proc.type_name.starts_with("SkillBuff_Debuf")
+        || proc.type_name.starts_with("SkillBuff_Contageous")
+        || has_debuf_flag
+    {
+        return Ok(PayloadKind::EnemyDebuff);
+    }
+    if proc.type_name.starts_with("Skill_Buff") || proc.type_name.starts_with("SkillBuff_Passive") {
+        return Ok(PayloadKind::PlayerBuff);
+    }
+    if proc.duration > 0.0 {
+        return Err(
+            "attack-template proc: the authored duration describes the projectile/\
+             pet lifetime, not a stat window; nothing folds",
+        );
+    }
+    Err("instant damage proc: no stat window")
+}
+
+impl Evaluator<'_> {
+    /// Build the fold from (proc, uptime) pairs. Every modeled trigger
+    /// stream contributes its payload weighted by the §8.1 uptime of its
+    /// authored window; unmodeled payloads contribute an explicit skip term
+    /// with the reason instead of silence.
+    pub fn fold_proc_payloads(&self, procs: &[(ProcSkill, f64, &'static str)]) -> BuffFold {
+        let debuf_skill_idx = self.vocab.get("debufSkill").unwrap_or(u16::MAX);
+        let r = &self.refs;
+        // The per-trigger damage-pool fields the payload pipeline consumes:
+        // excluded from attack-bearing payloads so a stat never enters both
+        // the per-trigger pipeline and the uptime-weighted base.
+        let is_pool_field = |i: u16| -> bool {
+            if i == r.weapon_damage_pct {
+                return true;
+            }
+            for t in 0..N_TYPES {
+                if i == r.flat_min[t]
+                    || i == r.flat_max[t]
+                    || i == r.flat[t]
+                    || i == r.dot_min[t]
+                    || i == r.dot_max[t]
+                {
+                    return true;
+                }
+            }
+            i == r.ele_flat_min || i == r.ele_flat_max
+        };
+        let rr_stack_idx = |t: u8| -> Option<u16> {
+            self.vocab.get(&format!(
+                "offensive{}ReductionPercent",
+                damage::field_name(t)
+            ))
+        };
+
+        let mut fold = BuffFold::default();
+        for (proc, uptime, formula) in procs {
+            let kind = classify_payload(proc, debuf_skill_idx);
+            let Ok(kind) = kind else {
+                fold.terms.push(BuffFoldTerm {
+                    skill: proc.skill.clone(),
+                    trigger: proc.trigger,
+                    kind: None,
+                    uptime: 0.0,
+                    formula,
+                    stats: Vec::new(),
+                    skipped_reason: Some(kind.unwrap_err().to_string()),
+                });
+                continue;
+            };
+            let w = *uptime as f32;
+            let mut term_stats: Vec<SparseStat> = Vec::new();
+            match kind {
+                PayloadKind::PlayerBuff => {
+                    // All non-pool fields join the player base while active.
+                    // Pool fields only exist on attack-bearing payloads; a
+                    // pure stat proc's flats are the buff's own global grant.
+                    let exclude_pool = proc.has_damage;
+                    for &(i, v) in proc.damage_stats.iter().chain(proc.buff_stats.iter()) {
+                        if v == 0.0 || w == 0.0 || (exclude_pool && is_pool_field(i)) {
+                            continue;
+                        }
+                        term_stats.push((i, v * w));
+                    }
+                }
+                PayloadKind::EnemyDebuff => {
+                    // Only RR-mappable fields are consumed:
+                    // 1. negative defensive{Type} -> the "-X% Resistance"
+                    //    stack family at offensive{Type}ReductionPercent
+                    //    (the exact rule compute_rr applies to allocated
+                    //    skills' negatives), translated so enemy resists
+                    //    never touch the player sheet;
+                    // 2. exact-name rr-table fields, folded in place.
+                    // Everything else on a debuff record (enemy OA/DA shred,
+                    // protection shred, damage riders) stays unmodeled with
+                    // the reason surfaced on the term.
+                    for &(i, v) in proc.damage_stats.iter().chain(proc.buff_stats.iter()) {
+                        if v == 0.0 || w == 0.0 {
+                            continue;
+                        }
+                        if let Some(t) = r.resists.iter().position(|&idx| idx == i) {
+                            if v < 0.0
+                                && let Some(dst) = rr_stack_idx(t as u8)
+                            {
+                                term_stats.push((dst, -v * w));
+                            }
+                            continue;
+                        }
+                        if (r.rr_pct.get(i as usize).copied().unwrap_or(255) != 255
+                            || r.rr_reduced.get(i as usize).copied().unwrap_or(255) != 255
+                            || r.rr_flat.get(i as usize).copied().unwrap_or(255) != 255)
+                            && !is_pool_field(i)
+                        {
+                            term_stats.push((i, v * w));
+                        }
+                    }
+                }
+            }
+            if term_stats.is_empty() && kind == PayloadKind::EnemyDebuff {
+                fold.terms.push(BuffFoldTerm {
+                    skill: proc.skill.clone(),
+                    trigger: proc.trigger,
+                    kind: Some(kind),
+                    uptime: *uptime,
+                    formula,
+                    stats: Vec::new(),
+                    skipped_reason: Some(
+                        "enemy debuff carries no RR-mappable field; the model \
+                         consumes only resistance-reduction families from debuff \
+                         records (OA/DA shred and damage riders stay unmodeled)"
+                            .to_string(),
+                    ),
+                });
+                continue;
+            }
+            for &(i, v) in &term_stats {
+                fold.stats.push((i, v));
+            }
+            self.fold_term_min_only(&mut fold.min_stats, &term_stats);
+            fold.terms.push(BuffFoldTerm {
+                skill: proc.skill.clone(),
+                trigger: proc.trigger,
+                kind: Some(kind),
+                uptime: *uptime,
+                formula,
+                stats: term_stats,
+                skipped_reason: None,
+            });
+        }
+        // Aggregate by index, sorted (the dense-add convention).
+        if !fold.stats.is_empty() {
+            fold.stats.sort_by_key(|&(i, _)| i);
+            let mut agg: Vec<SparseStat> = Vec::with_capacity(fold.stats.len());
+            for &(i, v) in &fold.stats {
+                if let Some(last) = agg.last_mut()
+                    && last.0 == i
+                {
+                    last.1 += v;
+                } else {
+                    agg.push((i, v));
+                }
+            }
+            fold.stats = agg;
+        }
+        if !fold.min_stats.is_empty() {
+            fold.min_stats.sort_by_key(|&(i, _)| i);
+            let mut agg: Vec<SparseStat> = Vec::with_capacity(fold.min_stats.len());
+            for &(i, v) in &fold.min_stats {
+                if let Some(last) = agg.last_mut()
+                    && last.0 == i
+                {
+                    last.1 += v;
+                } else {
+                    agg.push((i, v));
+                }
+            }
+            fold.min_stats = agg;
+        }
+        fold
+    }
+
+    /// Min-only mirror of one folded term: a fixed flat-min source (max sum
+    /// absent or non-positive — the same value-based rule as
+    /// `accumulate_min_only`) contributes its weighted min to the sink.
+    fn fold_term_min_only(&self, sink: &mut Vec<SparseStat>, stats: &[SparseStat]) {
+        let r = &self.refs;
+        for t in 0..N_TYPES {
+            let mn = r.flat_min[t];
+            if mn == u16::MAX {
+                continue;
+            }
+            let mx = r.flat_max[t];
+            let mn_sum: f32 = stats
+                .iter()
+                .filter(|&&(i, _)| i == mn)
+                .map(|(_, v)| v)
+                .sum();
+            let mx_sum: f32 = if mx == u16::MAX {
+                0.0
+            } else {
+                stats
+                    .iter()
+                    .filter(|&&(i, _)| i == mx)
+                    .map(|(_, v)| v)
+                    .sum()
+            };
+            if mn_sum != 0.0 && mx_sum <= 0.0 {
+                sink.push((mn, mn_sum));
+            }
+        }
+        if r.ele_flat_min != u16::MAX {
+            let mn_sum: f32 = stats
+                .iter()
+                .filter(|&&(i, _)| i == r.ele_flat_min)
+                .map(|(_, v)| v)
+                .sum();
+            let mx_sum: f32 = if r.ele_flat_max == u16::MAX {
+                0.0
+            } else {
+                stats
+                    .iter()
+                    .filter(|&&(i, _)| i == r.ele_flat_max)
+                    .map(|(_, v)| v)
+                    .sum()
+            };
+            if mn_sum != 0.0 && mx_sum <= 0.0 {
+                sink.push((r.ele_flat_min, mn_sum));
+            }
+        }
+    }
+
+    /// Enumerate every modeled proc of the build (allocated devotion stars
+    /// and item-granted auto-cast skills), shared by both fold producers.
+    pub fn modeled_procs(&self, build: &Build) -> Vec<ProcSkill> {
+        let mut out: Vec<ProcSkill> = self
+            .allocated_stars(build)
+            .into_iter()
+            .map(|(_, proc)| proc)
+            .collect();
+        for grant in self.resolved_grants(build) {
+            if !matches!(grant.class, gd_model::procs::GrantClass::AutoProc) {
+                continue;
+            }
+            if let Some(proc) = self.grant_proc(&grant) {
+                out.push(proc);
+            }
+        }
+        out
+    }
+
+    /// Static-mode §8.1 uptimes for every modeled proc: defensive families
+    /// read the documented default encounter rolled against the raw sheet;
+    /// attack/crit triggers the main skill's isolated rate (the same wave-2
+    /// static approximation); CastBuff stays unsupported (no scheduled buff
+    /// casts in static mode); threshold/equip triggers have no stream.
+    pub fn static_proc_uptimes(
+        &self,
+        build: &Build,
+        target: &TargetProfile,
+        sheet: &Sheet,
+        main_rate: f64,
+    ) -> Vec<(ProcSkill, f64, &'static str)> {
+        let mut rates = trigger_rates(sheet, target, main_rate, 0.0);
+        // Static evaluation schedules no buff casts (family #1 contract).
+        rates.buff_casts_per_sec = 0.0;
+        let crit_fraction =
+            (damage::crit_chance(sheet.oa, target.da) as f64 / 100.0).clamp(0.0, 1.0);
+        let mut out = Vec::new();
+        for proc in self.modeled_procs(build) {
+            let p = proc.chance as f64 / 100.0;
+            let lambda = match proc.trigger {
+                ProcTrigger::OnAttack => Some(rates.attacks_per_sec),
+                ProcTrigger::OnCrit => Some(rates.attacks_per_sec * crit_fraction),
+                ProcTrigger::OnCastBuff => None,
+                t => t.event_rate(&rates),
+            };
+            let Some(lambda) = lambda.filter(|&l| l > 0.0 && p > 0.0) else {
+                continue;
+            };
+            let (formula, uptime) =
+                gd_model::procs::proc_uptime(p, lambda, proc.icd as f64, proc.duration as f64);
+            if uptime > 0.0 {
+                out.push((proc, uptime, formula));
+            }
+        }
+        out
+    }
+
+    /// The static-mode fold: [`Self::static_proc_uptimes`] weights plus the
+    /// payload classification/exclusion rules of [`Self::fold_proc_payloads`].
+    pub fn static_buff_fold(
+        &self,
+        build: &Build,
+        target: &TargetProfile,
+        sheet: &Sheet,
+        main_rate: f64,
+    ) -> BuffFold {
+        let uptimes = self.static_proc_uptimes(build, target, sheet, main_rate);
+        self.fold_proc_payloads(&uptimes)
     }
 }
