@@ -25,6 +25,22 @@ fn bin() -> &'static str {
     env!("CARGO_BIN_EXE_gd-cli")
 }
 
+/// Run `gdmm build` (the full report printer: granted-skills rows with
+/// their evaluated state) with or without --rotation.
+fn build(game_dir: &Path, spec: &Path, rotation: bool) -> (bool, String) {
+    let mut args = vec!["--game-dir", game_dir.to_str().unwrap(), "build"];
+    if rotation {
+        args.push("--rotation");
+    }
+    args.push(spec.to_str().unwrap());
+    let out = Command::new(bin())
+        .args(&args)
+        .output()
+        .expect("gdmm build runs");
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    (out.status.success(), stdout)
+}
+
 fn explain(game_dir: &Path, spec: &Path, rotation: bool) -> (bool, String) {
     let mut args = vec!["--game-dir", game_dir.to_str().unwrap(), "explain"];
     if rotation {
@@ -161,8 +177,8 @@ fn rotation_explain_keeps_evaluated_procs_out_of_the_flagged_list_live_data() {
                 )
             });
         assert!(
-            row.contains("approximate") || row.contains("FLAGGED"),
-            "when-hit proc {record} is an approximate component: {row}"
+            row.contains("rate assumption"),
+            "when-hit proc {record} rides on the documented encounter assumption: {row}"
         );
         assert!(!row.contains("no modeled stream"), "{row}");
     }
@@ -179,8 +195,8 @@ fn owner_fixture_when_hit_procs_print_numbers_live_data() {
         return;
     };
     for rotation in [false, true] {
-        let (ok, stdout) = explain(&game_dir, &acceptance_spec(), rotation);
-        assert!(ok, "explain failed:\n{stdout}");
+        let (ok, stdout) = build(&game_dir, &acceptance_spec(), rotation);
+        assert!(ok, "build failed:\n{stdout}");
         let granted = &stdout[stdout.find("== granted skills ==").unwrap()..];
         assert!(
             !granted.contains("static evaluation does not schedule proc triggers"),

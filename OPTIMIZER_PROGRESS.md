@@ -3,6 +3,37 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-25 — M23 mech-triggers: non-attack auto-cast trigger streams
+
+Family #1 of the mechanics backlog (evidence/m23/mechanics-backlog.md).
+Static and rotation evaluation now schedule the modeled auto-cast
+trigger streams instead of zeroing them:
+
+- Rotation mode additionally schedules the defensive families
+  (when-hit, melee/projectile-hit taken, crit-hit taken, block,
+  on-kill) as expected-frequency side streams; CastBuff binds to the
+  scheduled buff casts like the attack families.
+- Static mode schedules every modeled family (attack triggers on the
+  main skill's isolated rate; defensive families on the documented
+  encounter assumptions). Threshold triggers (LowHealth, LowMana) and
+  OnEquip stay unmodeled with precise per-family reasons.
+- GrantReport carries a tri-state status (evaluated / approximate with
+  the rate-assumption text / unsupported with the precise reason);
+  confidence wiring emits Approximate components for assumption-driven
+  streams. No silent upgrades or downgrades.
+- The damage ledger schedules identical terms (one attributed line per
+  stream), so the M4 exactness gate holds.
+
+Output changes by design. Owner acceptance fixture (sorcerer_ZP4m7YGZ /
+v11 import): static DPS 245678 -> 262830 (+7.0%); rotation DPS 404268 ->
+413312 (+2.2%). The stormfield row now reads "approximate:
+trigger-stream DPS 5332.0 (rate assumption: when hit at 1.614/s ...)"
+and Stormcage Chain Lightning "approximate: trigger-stream DPS 3712.2"
+(both printed blanket unsupported reasons before). Archetype fixture
+rows: re-evaluated, no value moves (the synthetic fixtures allocate no
+modeled procs); EVALUATOR_SEMANTIC_VERSION bump left to the orchestrator
+per merge discipline.
+
 ## 2026-08-25 — M23 mech-defense: per-type CC resists + energy absorption
 
 Families #9 and #10 of the mechanics backlog (evidence/m23/
