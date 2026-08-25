@@ -398,8 +398,10 @@ scripts/gt-builds-convert.py keeps working (`build`, `map-tags` unchanged).
 
 ## Current identity decisions
 
-- `EVALUATOR_SEMANTIC_VERSION` is **v2**. A1 changed evaluator output for the
-  same input and bumped the version from v1 to v2.
+- `EVALUATOR_SEMANTIC_VERSION` is **v4** (2026-08-25). History: A1 bumped
+  v1 -> v2; the mechanics waves bumped v2 -> v3 (pet model corrections,
+  thorned-horror repin) and v3 -> v4 (filler-stream semantics, C3 prose
+  digest re-pin). See `fixtures/repin-diff.md`.
 - The evaluation cache identity includes the build, target, roll mode,
   imported slot rolls, game-data fingerprint, and evaluator semantic
   fingerprint. See the P0-C entry below.
