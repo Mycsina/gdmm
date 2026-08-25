@@ -8821,6 +8821,8 @@ mod tests {
             innate: None,
             attack_speed_tag: None,
             pet_type: "Pet".to_string(),
+            ttl_seconds: None,
+            base_oa: None,
         });
         let trees = [ClassTree {
             id: 0,
@@ -8962,6 +8964,8 @@ mod tests {
             innate: Some(Box::new(innate)),
             attack_speed_tag: Some("CharacterAttackSpeedAverage".to_string()),
             pet_type: "Pet".to_string(),
+            ttl_seconds: None,
+            base_oa: None,
         });
         let trees = [ClassTree {
             id: 0,

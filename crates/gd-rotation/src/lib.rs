@@ -2148,6 +2148,8 @@ mod tests {
             innate: None,
             attack_speed_tag: None,
             pet_type: "Pet".to_string(),
+            ttl_seconds: None,
+            base_oa: None,
         });
         s
     }

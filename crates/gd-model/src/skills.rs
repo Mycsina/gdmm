@@ -209,6 +209,35 @@ pub struct PetSpawn {
     pub attack_speed_tag: Option<String>,
     /// The pet monster record's type name (`Pet` = pet-scaling).
     pub pet_type: String,
+    /// The summon skill's authored pet lifespan
+    /// (`spawnObjectsTimeToLive`, seconds). `None` when the field is absent
+    /// or zero: every player summon without the field is a permanent pet
+    /// (briarthorn, hellhound, raven, skeletons, ...), while every summon
+    /// that expires in-game authors the field (thermitemines 18 s,
+    /// stormtotem 14 s, mortartrap 24 s, manticore 20 s, ...). Verified on
+    /// steam-build-24619876; no Pet monster record uses `lifeTime`.
+    pub ttl_seconds: Option<f32>,
+    /// The pet's base offensive ability growth from its
+    /// `characterAttributeEquations` bio record:
+    /// `characterOffensiveAbility = "(charLevel*A)+B"` parses to
+    /// `(A, B)`, so a pet at level L has base OA `A*L + B`. Every
+    /// Pet/PetPlayerScaling bio in the data uses this one linear shape;
+    /// any other equation shape resolves to `None` (fail-closed: no crit
+    /// term instead of an invented OA).
+    pub base_oa: Option<(f32, f32)>,
+}
+
+/// How a pet's summon-uptime factor was derived (M23 mechanics family 3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UptimeSource {
+    /// No authored lifespan: the summon is permanent and always up.
+    Permanent,
+    /// Authored lifespan divided by the resummon cadence observed in the
+    /// rotation ledger (the stream's achieved cast rate of the summon).
+    RotationLedger,
+    /// Authored lifespan divided by the documented static default cadence
+    /// `max(effective cooldown, cast time)` — used outside rotation mode.
+    StaticCadence,
 }
 
 /// Whether a skill is an "active" skill under the DEPRECATED classifier:
@@ -627,6 +656,39 @@ pub fn string_values<'a>(rec: &'a Record, name: &'a str) -> Vec<&'a str> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+/// Every numeric value of a field (Float or UInt), e.g. the
+/// `spawnObjectsTimeToLive` lifespan array.
+fn float_values(rec: &Record, name: &str) -> Vec<f32> {
+    rec.fields
+        .iter()
+        .find(|f| f.name == name)
+        .map(|f| {
+            f.values
+                .iter()
+                .filter_map(|v| match v {
+                    FieldValue::Float(x) => Some(*x),
+                    FieldValue::UInt(u) => Some(*u as f32),
+                    FieldValue::Str(_) => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Parse a `characterAttributeEquations` growth equation of the exact linear
+/// shape the data authors for every pet: `(charLevel*A)+B` (whitespace and a
+/// leading `+` on B tolerated). Anything else is `None` so callers fail
+/// closed instead of inventing an OA.
+fn parse_char_level_equation(eq: &str) -> Option<(f32, f32)> {
+    let eq = eq.replace(' ', "");
+    let rest = eq.strip_prefix("(charLevel*")?;
+    let close = rest.find(')')?;
+    let slope: f32 = rest[..close].parse().ok()?;
+    let tail = &rest[close + 1..];
+    let intercept: f32 = tail.strip_prefix('+').unwrap_or(tail).parse().ok()?;
+    Some((slope, intercept))
 }
 
 /// Damage-type names used by the defensive/debuff field scans (the same
@@ -1104,7 +1166,16 @@ fn clear_metadata(chain: &[&Record]) -> ClearMeta {
 /// spawns, which resolve to `None` here, diverge), so the level-1 record is
 /// canonical exactly as for `Skill_SpawnPet`.
 fn pet_spawn_chain(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option<PetSpawn> {
-    if rec.type_name != "Skill_SpawnPet" && rec.type_name != "Skill_TargetedSpawnPet" {
+    // The SpawnPet families share the same spawnObjects mechanics: one
+    // monster record per pet rank. `Skill_SpawnPet`/`Skill_TargetedSpawnPet`
+    // summon a pet as the skill's whole effect; the `Skill_Attack*SpawnPet`
+    // templates (e.g. Reap Spirit) deal their own attack AND spawn a pet
+    // with the identical monster-record shape (verified on Reap Spirit's
+    // wraiths, steam-build-24619876).
+    let is_spawn = rec.type_name == "Skill_SpawnPet"
+        || rec.type_name == "Skill_TargetedSpawnPet"
+        || (rec.type_name.starts_with("Skill_Attack") && rec.type_name.ends_with("SpawnPet"));
+    if !is_spawn {
         return None;
     }
     let monster_path = string_values(rec, "spawnObjects").into_iter().next()?;
@@ -1113,6 +1184,23 @@ fn pet_spawn_chain(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option
     if pet_type != "Pet" {
         return None;
     }
+    // Authored lifespan: constant across ranks in every player summon
+    // (single-value field); read the largest authored value.
+    let ttl_seconds = float_values(rec, "spawnObjectsTimeToLive")
+        .into_iter()
+        .fold(None::<f32>, |acc, v| Some(acc.map_or(v, |acc| acc.max(v))))
+        .filter(|&ttl| ttl > 0.0);
+    // Pet base OA growth from the bio equation record (fail-closed).
+    let base_oa = string_values(monster, "characterAttributeEquations")
+        .into_iter()
+        .next()
+        .and_then(|bio_path| store.get(&bio_path))
+        .and_then(|bio| {
+            string_values(bio, "characterOffensiveAbility")
+                .into_iter()
+                .next()
+        })
+        .and_then(|eq| parse_char_level_equation(&eq));
     let mut attack = None;
     let mut innate = None;
     let mut attack_rec_tag = None;
@@ -1157,6 +1245,8 @@ fn pet_spawn_chain(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option
         innate,
         attack_speed_tag,
         pet_type,
+        ttl_seconds,
+        base_oa,
     })
 }
 
@@ -1903,6 +1993,116 @@ mod tests {
             innate.path,
             "records/skills/playerclass03/pets/petskill_raven_innate1.dbr"
         );
+    }
+
+    #[test]
+    fn pet_spawn_chain_parses_lifespan_and_base_oa() {
+        // Data evidence (steam-build-24619876): the summon skill's
+        // `spawnObjectsTimeToLive` is the pet's authored lifespan (Reap
+        // Spirit 18 s, Thermite Mines 18 s; permanent pets omit it), and
+        // every pet bio equation authors OA as `(charLevel*A)+B`
+        // (wraith: (charLevel*6.5)+50).
+        let attack = record(
+            "records/skills/playerclass08/pets/petskill_wraith_attack.dbr",
+            "Skill_AttackWeapon",
+            vec![field(
+                "characterBaseAttackSpeedTag",
+                vec![FieldValue::Str("CharacterAttackSpeedAverage".to_string())],
+            )],
+        );
+        let monster = record(
+            "records/skills/playerclass08/pets/wraith_01.dbr",
+            "Pet",
+            vec![
+                field(
+                    "skillName1",
+                    vec![FieldValue::Str(
+                        "records/skills/playerclass08/pets/petskill_wraith_attack.dbr".to_string(),
+                    )],
+                ),
+                field(
+                    "characterAttributeEquations",
+                    vec![FieldValue::Str(
+                        "records/skills/playerclass08/pets/bio_wraith_01.dbr".to_string(),
+                    )],
+                ),
+            ],
+        );
+        let bio = record(
+            "records/skills/playerclass08/pets/bio_wraith_01.dbr",
+            "",
+            vec![field(
+                "characterOffensiveAbility",
+                vec![FieldValue::Str("(charLevel*6.5)+50".to_string())],
+            )],
+        );
+        let summon = record(
+            "records/skills/playerclass08/reapspirit1.dbr",
+            "Skill_AttackSpellChaosSpawnPet",
+            vec![
+                field("spawnObjects", vec![FieldValue::Str(monster.path.clone())]),
+                field("spawnObjectsTimeToLive", vec![FieldValue::UInt(18)]),
+            ],
+        );
+        let store = Store {
+            records: HashMap::from([
+                (attack.path.clone(), attack),
+                (monster.path.clone(), monster),
+                (bio.path.clone(), bio),
+            ]),
+            tags: HashMap::new(),
+            anim_durations: HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = StatVocab::new();
+        let pet = pet_spawn_chain(&summon, &store, &mut vocab)
+            .expect("AttackSpellChaosSpawnPet resolves like the other SpawnPet families");
+        assert_eq!(pet.pet_type, "Pet");
+        assert_eq!(pet.ttl_seconds, Some(18.0));
+        assert_eq!(pet.base_oa, Some((6.5, 50.0)));
+
+        // A permanent pet (no TTL field) and a non-linear OA equation both
+        // fail closed to None instead of inventing data.
+        let mut permanent_store = store;
+        if let Some(monster) = permanent_store
+            .records
+            .get_mut("records/skills/playerclass08/pets/wraith_01.dbr")
+        {
+            monster
+                .fields
+                .retain(|f| f.name != "characterAttributeEquations");
+        }
+        let permanent = record(
+            "records/skills/playerclass06/summon_briarthorn1.dbr",
+            "Skill_TargetedSpawnPet",
+            vec![field(
+                "spawnObjects",
+                vec![FieldValue::Str(
+                    "records/skills/playerclass08/pets/wraith_01.dbr".to_string(),
+                )],
+            )],
+        );
+        let pet = pet_spawn_chain(&permanent, &permanent_store, &mut vocab)
+            .expect("permanent chain still resolves");
+        assert_eq!(pet.ttl_seconds, None);
+        assert_eq!(pet.base_oa, None);
+
+        assert_eq!(
+            parse_char_level_equation("(charLevel*6.5)+50"),
+            Some((6.5, 50.0))
+        );
+        assert_eq!(
+            parse_char_level_equation("(charLevel * 4)+20"),
+            Some((4.0, 20.0))
+        );
+        assert_eq!(
+            parse_char_level_equation("(charLevel*2)-10"),
+            Some((2.0, -10.0))
+        );
+        assert_eq!(parse_char_level_equation("charLevel*6.5+50"), None);
+        assert_eq!(parse_char_level_equation("(charLevel*X)+50"), None);
     }
 
     #[test]

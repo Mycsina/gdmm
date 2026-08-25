@@ -380,17 +380,27 @@ const SKILL_RULES: &[(SkillSupport, &[&str])] = &[
         ],
     ),
     (
-        SkillSupport::Partial,
+        SkillSupport::Supported,
         &[
+            // The `Skill_Attack*SpawnPet` templates deal their own attack
+            // (generic attack path) AND summon a pet through the same
+            // spawnObjects chain as `Skill_SpawnPet` (verified on Reap
+            // Spirit's wraiths, steam-build-24619876); the spawned pet's
+            // damage evaluates in `pet_dps`. Must precede the generic
+            // `Skill_Attack` prefix rule.
             "Skill_AttackProjectileSpawnPet",
             "Skill_AttackRadiusLightningSpawnPet",
             "Skill_AttackSpellChaosSpawnPet",
         ],
     ),
-    // Pets: player-scaling pets (Thermite Mines, totems) scale with the
-    // player and only their debuff RR is modeled, so their spawn template is
-    // partial. Pet-scaling spawns (`Skill_SpawnPet`) are modeled. The other
-    // spawn families must precede the exact `Skill_SpawnPet` prefix rule.
+    // Pets: `Skill_TargetedSpawnPet` covers two subfamilies. Spawns whose
+    // monster record is `Class = Pet` scale with pet bonuses and evaluate
+    // end-to-end in `pet_dps` (briarthorn, hellhound, raven, skeletons,
+    // manticore, blightbeast). Spawns whose monster record is
+    // `Class = PetPlayerScaling` (Thermite Mines, Storm Totem, Blade Spirit,
+    // ...) inherit player stats by an unmodeled mechanism, so only their
+    // debuff RR is extracted - the template stays partial until that
+    // inheritance has evidence.
     (
         SkillSupport::ParsedEvalUnsupported,
         &[
@@ -402,8 +412,7 @@ const SKILL_RULES: &[(SkillSupport, &[&str])] = &[
         ],
     ),
     (SkillSupport::Supported, &["Skill_SpawnPet"]),
-    // TargetedSpawnPet's pet debuff RR is extracted, so it is partial rather
-    // than fully unsupported. Must precede the generic `Skill_Targeted` rule.
+    // Must precede the generic `Skill_Targeted` rule.
     (SkillSupport::Partial, &["Skill_TargetedSpawnPet"]),
     (
         SkillSupport::Supported,
@@ -531,6 +540,12 @@ mod tests {
             // Pets: pet-scaling spawns are modeled; the other spawn families
             // and the default pet attack remain parsed only.
             ("Skill_SpawnPet", SkillSupport::Supported),
+            ("Skill_AttackSpellChaosSpawnPet", SkillSupport::Supported),
+            ("Skill_AttackProjectileSpawnPet", SkillSupport::Supported),
+            (
+                "Skill_AttackRadiusLightningSpawnPet",
+                SkillSupport::Supported,
+            ),
             ("Skill_SpawnPetMonster", SkillSupport::ParsedEvalUnsupported),
             ("Skill_SpawnMiniPet", SkillSupport::ParsedEvalUnsupported),
             ("Skill_PetAttack", SkillSupport::ParsedEvalUnsupported),
