@@ -3,6 +3,34 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-25 — M23 mech-defense: per-type CC resists + energy absorption
+
+Families #9 and #10 of the mechanics backlog (evidence/m23/
+mechanics-backlog.md) are consumed on the survival path. This changes
+survival outputs by design for builds that carry the fields; DPS outputs,
+the feasible set, ranking of pinned fixtures, and archive membership are
+unchanged (all locked fixture rows and bench optima re-verified green).
+
+- Family 9: `defensiveStun/Freeze/Knockdown/Trap/Petrify/Sleep` fold
+  beside generic `defensiveCrowdControl` (charsheet, survival defense,
+  circuit-breaker payloads). Each scenario preset names its CC kind;
+  effective resist = generic + matching per-type under the shared cap.
+  Stacking rule is a documented assumption (no capture evidence).
+- Family 10: `characterEnergyAbsorptionPercent` is a multiplicative
+  incoming-hit reduction beside `damageAbsorptionPercent`, with full
+  breaker-payload parity. Energy restoration is unmodeled (no survival
+  energy pool). The sole P0-D explicit-debt entry is consumed:
+  KNOWN_UNSUPPORTED is empty.
+- Audit deltas on installed data (steam-build-24619876): unsupported debt
+  1 field / 102 records → 0; unclassified pairs drop by 9,863
+  (2,164 defensiveStun, 1,974 Freeze, 1,720 Knockdown, 1,453 Trap,
+  1,420 Petrify, 1,132 Sleep).
+- Wave bookkeeping: EVALUATOR_SEMANTIC_VERSION needs one coordinated bump
+  for this wave (not applied by the family agent). No pinned fixture moved,
+  so no re-pin accompanies it; see fixtures/repin-diff.md.
+
+Survival magnitudes stay flagged approximate overall (stance unchanged).
+
 ## 2026-08-24 — M23 Wave 7 F3: `gdmm discover`
 
 New player-facing command composing existing pieces: skeleton generation
