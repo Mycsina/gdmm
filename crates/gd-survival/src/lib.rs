@@ -120,6 +120,40 @@ impl CcKind {
     }
 }
 
+/// The authored enemy-DoT application profile of one scenario (M23
+/// survivalcorr, owner-approved 2026-08-25). Enemy damage-over-time on the
+/// player was absent from the model; each preset now carries an expected
+/// DoT pressure alongside its strike stream.
+///
+/// All magnitudes are qualitative endgame-encounter calibration, flagged
+/// Approximate like every other survival magnitude — no capture validates
+/// them. The three quantities are linked by Little's law: an application
+/// rate of `λ` with mean duration `d` keeps `λ·d` concurrent applications,
+/// and `dps/λ` is the total damage of one application.
+///
+/// Pipeline position: DoT ticks join the incoming stream AFTER dodge and
+/// block (they are applications, not strikes — no OA/DA roll, no dodge,
+/// no block, no per-hit absorption, no crit) but BEFORE armor/resist per
+/// type. Sustain is unchanged: regen + leech already net against the
+/// TOTAL incoming stream.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DotProfile {
+    /// Expected steady-state pre-mitigation DoT DPS by damage type.
+    pub dps_by_type: [f32; N_TYPES],
+    /// Expected DoT applications per second by damage type.
+    pub applications_per_sec: [f32; N_TYPES],
+    /// Mean duration of one DoT application in seconds (one value per
+    /// scenario: the preset's dominant debuff family).
+    pub mean_duration_seconds: f32,
+}
+
+impl DotProfile {
+    /// Total authored pre-mitigation DoT DPS across all types.
+    pub fn total_dps(&self) -> f32 {
+        self.dps_by_type.iter().sum()
+    }
+}
+
 /// One incoming-damage scenario (M17).
 #[derive(Debug, Clone)]
 pub struct Scenario {
@@ -156,6 +190,9 @@ pub struct Scenario {
     /// Share of the attacker's attacks that are projectiles (0..1): the
     /// player's projectile deflect counts against this share.
     pub projectile_share: f32,
+    /// The authored enemy-DoT pressure of this scenario (owner-approved
+    /// 2026-08-25; qualitative calibration, Approximate).
+    pub dot: DotProfile,
     /// The enemy's defensive profile for the player's outgoing damage —
     /// drives the leech rate via the M16 rotation DPS against this profile.
     pub outgoing: TargetProfile,
@@ -173,10 +210,13 @@ impl Scenario {
     /// spans ~700 DPS (trash) to ~5,300 DPS (celestial) pre-mitigation, and
     /// the hit-size mixtures encode the archetype's spike structure (fast
     /// small hits have tiny variance; large bursts are dominated by rare
-    /// huge hits). Against a capped-resist 22k-life endgame build the
-    /// celestial scenario kills in ~25 s without healing, trash is
-    /// sustainable, and the burst windows distinguish builds with and
-    /// without circuit-breaker coverage.
+    /// huge hits). DoT pressure (owner-approved 2026-08-25) spans light
+    /// incidental debuffs on trash (~66 DPS) to the heaviest broad coverage
+    /// on the celestial benchmark (~3,100 DPS); per-preset assumption
+    /// entries live in evidence/m23/survivalcorr.md. Against a capped-resist
+    /// 22k-life endgame build the celestial scenario kills in ~25 s without
+    /// healing, trash is sustainable, and the burst windows distinguish
+    /// builds with and without circuit-breaker coverage.
     pub fn preset(name: &str) -> Option<Scenario> {
         let mix = |pairs: &[(f32, f32)]| -> Vec<(f32, f32)> {
             let total: f32 = pairs.iter().map(|(f, m)| f * m).sum();
@@ -189,6 +229,21 @@ impl Scenario {
             let mut r = [v; N_TYPES];
             r[damage::PHYS as usize] = 10.0;
             r
+        };
+        // DoT profile authoring helper: (type, steady-state DPS,
+        // applications/s) triples plus one mean duration. Qualitative
+        // calibration spans, light (trash) to heaviest (celestial);
+        // documented per preset and in evidence/m23/survivalcorr.md.
+        let dot = |entries: &[(u8, f32, f32)], duration: f32| -> DotProfile {
+            let mut p = DotProfile {
+                mean_duration_seconds: duration,
+                ..DotProfile::default()
+            };
+            for &(t, dps, rate) in entries {
+                p.dps_by_type[t as usize] = dps;
+                p.applications_per_sec[t as usize] = rate;
+            }
+            p
         };
         let scenario = match name {
             "trash-aoe" => Scenario {
@@ -216,6 +271,17 @@ impl Scenario {
                 cc_chance: 0.15,
                 cc_duration: 1.5,
                 cc_kind: CcKind::preset_kind("trash-aoe"),
+                // DoT calibration, LIGHT: only caster trash applies brief
+                // burns/poison between swings; most packs apply none.
+                dot: dot(
+                    &[
+                        (damage::POISON, 25.0, 1.0),
+                        (damage::FIRE, 25.0, 0.8),
+                        (damage::COLD, 8.0, 0.3),
+                        (damage::AETHER, 8.0, 0.3),
+                    ],
+                    2.0,
+                ),
                 projectile_share: 0.3,
                 outgoing: TargetProfile {
                     resists: physical_heavy(15.0),
@@ -252,6 +318,17 @@ impl Scenario {
                 cc_chance: 0.05,
                 cc_duration: 1.0,
                 cc_kind: CcKind::preset_kind("fast-small-hits"),
+                // DoT calibration, LIGHT-MID: fast weapon-swarm enemies
+                // reapply small bleeds/poisons frequently at low uptime.
+                dot: dot(
+                    &[
+                        (damage::PIERCE, 40.0, 2.0),
+                        (damage::POISON, 15.0, 1.0),
+                        (damage::LIGHTNING, 20.0, 0.5),
+                        (damage::VITALITY, 10.0, 0.4),
+                    ],
+                    1.5,
+                ),
                 projectile_share: 0.6,
                 outgoing: TargetProfile {
                     resists: physical_heavy(10.0),
@@ -288,6 +365,16 @@ impl Scenario {
                 cc_chance: 0.3,
                 cc_duration: 2.5,
                 cc_kind: CcKind::preset_kind("large-burst"),
+                // DoT calibration, MODERATE + BLEED-HEAVY: each smash
+                // carries a heavy physical bleed; sparse otherwise.
+                dot: dot(
+                    &[
+                        (damage::PHYS, 300.0, 0.3),
+                        (damage::FIRE, 60.0, 0.4),
+                        (damage::VITALITY, 60.0, 0.3),
+                    ],
+                    4.0,
+                ),
                 projectile_share: 0.1,
                 outgoing: TargetProfile {
                     resists: physical_heavy(25.0),
@@ -324,6 +411,18 @@ impl Scenario {
                 cc_chance: 0.25,
                 cc_duration: 2.0,
                 cc_kind: CcKind::preset_kind("spell-burst"),
+                // DoT calibration, MODERATE elemental: volley debuffs burn
+                // and scorch in the caster's own elements.
+                dot: dot(
+                    &[
+                        (damage::AETHER, 200.0, 0.8),
+                        (damage::CHAOS, 150.0, 0.6),
+                        (damage::FIRE, 120.0, 0.8),
+                        (damage::COLD, 100.0, 0.6),
+                        (damage::LIGHTNING, 100.0, 0.6),
+                    ],
+                    3.0,
+                ),
                 projectile_share: 0.8,
                 outgoing: TargetProfile {
                     resists: physical_heavy(30.0),
@@ -360,6 +459,20 @@ impl Scenario {
                 cc_chance: 0.2,
                 cc_duration: 2.0,
                 cc_kind: CcKind::preset_kind("sustained-boss"),
+                // DoT calibration, HEAVY long-duration: a steady boss fight
+                // keeps several bleeding/poisoning/burning sources up.
+                dot: dot(
+                    &[
+                        (damage::PHYS, 350.0, 0.7),
+                        (damage::POISON, 250.0, 0.8),
+                        (damage::FIRE, 200.0, 0.7),
+                        (damage::VITALITY, 150.0, 0.6),
+                        (damage::CHAOS, 150.0, 0.6),
+                        (damage::COLD, 100.0, 0.5),
+                        (damage::AETHER, 100.0, 0.5),
+                    ],
+                    5.0,
+                ),
                 projectile_share: 0.3,
                 outgoing: TargetProfile {
                     resists: physical_heavy(35.0),
@@ -396,6 +509,23 @@ impl Scenario {
                 cc_chance: 0.3,
                 cc_duration: 2.5,
                 cc_kind: CcKind::preset_kind("celestial"),
+                // DoT calibration, HEAVIEST broad coverage: the celestial
+                // benchmark keeps every damage family's DoT pressure live
+                // with long durations.
+                dot: dot(
+                    &[
+                        (damage::PHYS, 500.0, 0.8),
+                        (damage::PIERCE, 150.0, 0.5),
+                        (damage::FIRE, 400.0, 0.9),
+                        (damage::COLD, 350.0, 0.8),
+                        (damage::LIGHTNING, 350.0, 0.8),
+                        (damage::AETHER, 450.0, 0.8),
+                        (damage::CHAOS, 400.0, 0.7),
+                        (damage::VITALITY, 250.0, 0.6),
+                        (damage::POISON, 250.0, 0.6),
+                    ],
+                    6.0,
+                ),
                 projectile_share: 0.2,
                 outgoing: TargetProfile {
                     resists: [60.0; N_TYPES],
@@ -694,6 +824,11 @@ pub struct ScenarioOutcome {
     /// parameter is unlocated and the regen-derived pool cap is unmodeled.
     /// Never consumed by the simulation or any score.
     pub energy_absorbed_per_sec: f32,
+    /// Mitigated steady-state DoT pressure of this scenario (owner-approved
+    /// 2026-08-25; qualitative calibration, Approximate). Also included in
+    /// `incoming_dps_base`, TTW, and the burst window — reported separately
+    /// so builds can see the DoT share of their incoming stream.
+    pub dot_pressure_per_sec: f32,
     /// Time to death with no healing (capped at the horizon).
     pub time_to_death_seconds: f32,
     /// Time to death with sustain (capped at the horizon; builds that
@@ -917,17 +1052,32 @@ fn inv_normal(p: f64) -> f64 {
 /// bin). The burst second moment remains approximate: it squares the
 /// expected post-block damage rather than modeling the Bernoulli block event.
 ///
+/// The scenario's DoT pressure joins AFTER dodge/block — applications are
+/// not strikes, so no OA/DA roll, dodge, block, per-hit absorption, or crit
+/// applies — but BEFORE armor/resist per type. Armor is evaluated at the
+/// smoothed per-second tick scale (the engine's true tick cadence is not
+/// modeled; documented approximation).
+///
 /// Crowd control is absent by ruling (2026-08-25): no CC-resist term exists,
 /// and the scenario's descriptive CC stream never alters these rates.
 struct Incoming {
     /// Landed hits per second (after the DA roll and dodge).
     landed: f32,
-    /// Expected mitigated damage per landed hit (mixture-weighted).
+    /// Expected mitigated STRIKE damage per landed hit (mixture-weighted;
+    /// excludes DoT pressure).
     mean: f32,
-    /// Mixture-weighted second moment of the per-hit damage (burst input).
+    /// Mixture-weighted second moment of the per-hit damage (burst input;
+    /// strikes only).
     second: f32,
-    /// Expected incoming DPS (`landed × mean`).
+    /// Expected total incoming DPS (`landed × mean` + DoT pressure).
     incoming: f32,
+    /// Mitigated steady-state DoT DPS at this defense state.
+    dot_pressure: f32,
+    /// DoT burst-variance RATE: the variance of the DoT window integral per
+    /// second of window length, `Σ mitᵗ²/(3λᵗ)` (Poisson shot noise of the
+    /// applications' overlap with the window; spikier when applications are
+    /// rare and large).
+    dot_variance_rate: f32,
 }
 
 fn incoming_process(scenario: &Scenario, d: &PlayerDefense, attacker_cc: f32) -> Incoming {
@@ -980,29 +1130,60 @@ fn incoming_process(scenario: &Scenario, d: &PlayerDefense, attacker_cc: f32) ->
         second += frac as f64 * after * after;
     }
     let mean = mean as f32;
+    // The DoT stream (owner-approved 2026-08-25): mitigated per type by
+    // resist + armor only — it bypasses dodge/block/absorb/crit entirely
+    // (applications, not strikes).
+    let mut dot_pressure = 0.0f64;
+    let mut dot_variance_rate = 0.0f64;
+    for t in 0..N_TYPES {
+        let dps = scenario.dot.dps_by_type[t];
+        if dps <= 0.0 {
+            continue;
+        }
+        let rate = (scenario.dot.applications_per_sec[t] as f64).max(1e-9);
+        let post_resist = dps * d.resist_mult(t);
+        let mit = if t == damage::PHYS as usize {
+            post_resist
+                * damage::armor_factor_post_resist(d.armor, d.absorption / 100.0, post_resist)
+        } else {
+            post_resist
+        };
+        dot_pressure += mit as f64;
+        // One application carries mit/rate total damage; the shot-noise
+        // variance of its window overlap is D²·λ/3 per second of window.
+        dot_variance_rate += mit as f64 * mit as f64 / (3.0 * rate);
+    }
     Incoming {
         landed,
         mean,
         second: second as f32,
-        incoming: landed * mean,
+        incoming: landed * mean + dot_pressure as f32,
+        dot_pressure: dot_pressure as f32,
+        dot_variance_rate: dot_variance_rate as f32,
     }
 }
 
 /// The percentile burst-window damage of a compound-Poisson process: the
-/// normal approximation `λTμ + Φ⁻¹(p)·√(λT·E[X²])` over the mixture's second
-/// moment.
+/// normal approximation `λTμ + Φ⁻¹(p)·√(λT·E[X²])` over the strike mixture's
+/// second moment, plus the DoT stream as an independent normal component
+/// (`dot_pressure·W` mean, `W·dot_variance_rate` variance) — the joint tail
+/// of the two processes shares the one z-quantile.
 fn burst_percentile_damage(
     landed: f32,
     mean: f32,
     second_moment: f32,
+    dot_pressure: f32,
+    dot_variance_rate: f32,
     window: f32,
     percentile: f32,
 ) -> f32 {
     let lambda_t = (landed * window).max(0.0) as f64;
-    let mean_d = (landed * mean * window).max(0.0) as f64;
-    let variance = (lambda_t * second_moment as f64).max(0.0);
+    let strike_mean = (landed * mean * window).max(0.0) as f64;
+    let dot_mean = (dot_pressure * window).max(0.0) as f64;
+    let variance =
+        (lambda_t * second_moment as f64 + window as f64 * dot_variance_rate as f64).max(0.0);
     let z = inv_normal(percentile.clamp(1e-6, 0.999) as f64);
-    (mean_d + z * variance.sqrt()).max(0.0) as f32
+    (strike_mean + dot_mean + z * variance.sqrt()).max(0.0) as f32
 }
 
 // ---------------------------------------------------------------------------
@@ -1417,6 +1598,8 @@ pub fn evaluate_scenario(
         landed,
         base.mean,
         base.second,
+        base.dot_pressure,
+        base.dot_variance_rate,
         scenario.burst_window_seconds,
         scenario.burst_percentile,
     );
@@ -1545,6 +1728,7 @@ pub fn evaluate_scenario(
         sustain_per_sec,
         leech_per_sec: sustain.leech_per_sec,
         energy_absorbed_per_sec,
+        dot_pressure_per_sec: base.dot_pressure,
         time_to_death_seconds: ttw_no_heal,
         time_to_death_sustain_seconds: ttw_sustain,
         survived_horizon: with_sustain.survived,
@@ -1559,7 +1743,9 @@ pub fn evaluate_scenario(
 }
 
 /// The burst episode: run the health sim over the window with every
-/// incoming rate scaled by `rho` (the percentile event).
+/// incoming stream (strikes AND DoT pressure) scaled by `rho` — the
+/// percentile event realizes as one uniform multiplier, so the simulated
+/// window total equals the reported percentile figure.
 fn burst_sim(
     scenario: &Scenario,
     defense: &PlayerDefense,
@@ -1569,8 +1755,16 @@ fn burst_sim(
     window: f64,
     cbs_enabled: bool,
 ) -> bool {
+    let rho = rho as f32;
     let scaled = Scenario {
-        dps_by_type: std::array::from_fn(|t| scenario.dps_by_type[t] * rho as f32),
+        dps_by_type: std::array::from_fn(|t| scenario.dps_by_type[t] * rho),
+        dot: DotProfile {
+            dps_by_type: std::array::from_fn(|t| scenario.dot.dps_by_type[t] * rho),
+            applications_per_sec: std::array::from_fn(|t| {
+                scenario.dot.applications_per_sec[t] * rho
+            }),
+            mean_duration_seconds: scenario.dot.mean_duration_seconds,
+        },
         ..scenario.clone()
     };
     let sim = HealthSim::new(&scaled, defense, sustain, breakers, window, cbs_enabled);
@@ -2143,6 +2337,7 @@ mod tests {
             cc_duration: 0.0,
             cc_kind: CcKind::Generic,
             projectile_share: 0.0,
+            dot: DotProfile::default(),
             outgoing: TargetProfile::default(),
             cc_eligible: false,
         }
@@ -2617,6 +2812,7 @@ mod tests {
             sustain_per_sec: 0.0,
             leech_per_sec: 0.0,
             energy_absorbed_per_sec: 0.0,
+            dot_pressure_per_sec: 0.0,
             time_to_death_seconds: score,
             time_to_death_sustain_seconds: score,
             survived_horizon: score >= HORIZON_SECONDS,
@@ -2756,6 +2952,204 @@ mod tests {
         );
         assert_eq!(heavy.burst_damage_percentile, plain.burst_damage_percentile);
         assert!((plain.sustain_per_sec - 150.0).abs() < 1e-4, "full sustain");
+    }
+
+    // ---- DoT pressure (M23 survivalcorr, owner-approved 2026-08-25) ----
+
+    /// Every preset authors a DoT profile: positive DPS implies a positive
+    /// application rate, the qualitative calibration ordering holds (trash
+    /// lightest, celestial heaviest), and durations are sane.
+    #[test]
+    fn presets_author_dot_profiles_across_the_calibration_span() {
+        let mut totals = Vec::new();
+        for name in Scenario::PRESETS {
+            let s = Scenario::preset(name).unwrap();
+            assert!(s.dot.mean_duration_seconds > 0.0, "{name} duration");
+            for t in 0..N_TYPES {
+                assert!(
+                    s.dot.dps_by_type[t] <= 0.0 || s.dot.applications_per_sec[t] > 0.0,
+                    "{name}: type {t} has DPS but no application rate"
+                );
+            }
+            let total = s.dot.total_dps();
+            assert!(total > 0.0, "{name} must carry DoT pressure");
+            totals.push(total);
+        }
+        assert!(
+            totals[0] < totals[5],
+            "trash lightest vs celestial heaviest"
+        );
+        assert!(
+            totals[0] < totals[2] && totals[2] < totals[4] && totals[4] < totals[5],
+            "light < moderate < heavy < heaviest calibration span"
+        );
+        // The authored fields survive the preset round-trip exactly.
+        let celestial = Scenario::preset("celestial").unwrap();
+        assert_eq!(celestial.dot.dps_by_type[damage::PHYS as usize], 500.0);
+        assert_eq!(
+            celestial.dot.applications_per_sec[damage::FIRE as usize],
+            0.9
+        );
+    }
+
+    /// TTW falls monotonically as the authored DoT rate scales up; with no
+    /// strikes the model reduces to life / dot_pressure exactly.
+    #[test]
+    fn dot_ticks_reduce_ttw_monotonically() {
+        let mut scenario = burst_scenario();
+        scenario.dps_by_type = [0.0; N_TYPES]; // strikes off
+        scenario.dot.dps_by_type[damage::POISON as usize] = 1_000.0;
+        scenario.dot.applications_per_sec[damage::POISON as usize] = 2.0;
+        scenario.dot.mean_duration_seconds = 2.0;
+        let defense = base_defense();
+        let sustain = SustainInput {
+            life_regen: 0.0,
+            leech_per_sec: 0.0,
+        };
+        let mut previous = f32::INFINITY;
+        for scale in [0.0f32, 0.25, 0.5, 1.0, 2.0] {
+            let mut s = scenario.clone();
+            for v in s.dot.dps_by_type.iter_mut() {
+                *v *= scale;
+            }
+            let out = evaluate_scenario(&s, &defense, sustain, Vec::new());
+            assert!(
+                out.time_to_death_seconds < previous,
+                "TTW must fall monotonically with DoT rate (scale {scale})"
+            );
+            previous = out.time_to_death_seconds;
+            if scale == 1.0 {
+                // No strikes: incoming is exactly the mitigated DoT pressure.
+                assert!((out.dot_pressure_per_sec - 1_000.0).abs() < 1e-3);
+                assert!(
+                    (out.time_to_death_seconds - 10_000.0 / 1_000.0).abs() < 0.01,
+                    "life / dot_pressure"
+                );
+            }
+        }
+    }
+
+    /// Pipeline position: DoT bypasses dodge/block/absorb entirely
+    /// (applications are not strikes) but respects per-type resists and
+    /// armor.
+    #[test]
+    fn dot_bypasses_strike_defense_but_not_resists_and_armor() {
+        let mut scenario = burst_scenario();
+        scenario.dps_by_type = [0.0; N_TYPES];
+        scenario.dot.dps_by_type[damage::POISON as usize] = 400.0;
+        scenario.dot.dps_by_type[damage::PHYS as usize] = 600.0;
+        scenario.dot.applications_per_sec[damage::POISON as usize] = 2.0;
+        scenario.dot.applications_per_sec[damage::PHYS as usize] = 1.0;
+        let bare = base_defense();
+        let pressure_bare = incoming_process(&scenario, &bare, 0.0).dot_pressure;
+        assert!((pressure_bare - 1_000.0).abs() < 1e-3);
+
+        // 100% dodge + guaranteed block + full absorb: DoT unchanged.
+        let mut strike_proof = base_defense();
+        strike_proof.dodge_pct = 100.0;
+        strike_proof.block = 9_999.0;
+        strike_proof.block_chance = 100.0;
+        strike_proof.damage_absorbed = 9_999.0;
+        strike_proof.damage_absorbed_pct = 100.0;
+        let pressure_proof = incoming_process(&scenario, &strike_proof, 0.0).dot_pressure;
+        assert_eq!(pressure_proof, pressure_bare, "DoT ignores strike defense");
+
+        // A capped 50% poison resist halves only that type.
+        let mut resisty = base_defense();
+        resisty.resists[damage::POISON as usize] = 200.0; // capped at 80? no: max is 80
+        resisty.max_resists[damage::POISON as usize] = 50.0;
+        resisty.max_resists[damage::PHYS as usize] = 80.0;
+        let p = incoming_process(&scenario, &resisty, 0.0);
+        assert!((p.dot_pressure - 800.0).abs() < 1e-3, "poison halved");
+
+        // Armor shaves the physical share (positive absorption factor).
+        let mut armored = base_defense();
+        armored.armor = 2_000.0;
+        armored.absorption = 50.0;
+        let p = incoming_process(&scenario, &armored, 0.0);
+        assert!(
+            p.dot_pressure < pressure_bare && p.dot_pressure > 500.0,
+            "physical DoT share reduced by armor: {}",
+            p.dot_pressure
+        );
+        // Armor never touches the elemental share.
+        let mut elemental_only = scenario.clone();
+        elemental_only.dot.dps_by_type[damage::PHYS as usize] = 0.0;
+        let p_bare = incoming_process(&elemental_only, &bare, 0.0).dot_pressure;
+        let p_arm = incoming_process(&elemental_only, &armored, 0.0).dot_pressure;
+        assert_eq!(p_arm, p_bare, "armor must not reduce elemental DoT");
+
+        // Breaker resists reach the DoT stream through the payload path:
+        // applying a +50 poison-resist payload halves the poison share too.
+        let payload = CbPayload {
+            resists: {
+                let mut r = [0.0; N_TYPES];
+                r[damage::POISON as usize] = 50.0;
+                r
+            },
+            ..CbPayload::default()
+        };
+        let mut defended = base_defense();
+        apply_payload(&mut defended, &payload);
+        let p = incoming_process(&scenario, &defended, 0.0);
+        assert!((p.dot_pressure - 800.0).abs() < 1e-3);
+    }
+
+    /// The burst window includes DoT variance where the profile says so:
+    /// rare-and-large applications produce a higher percentile than the
+    /// same mean spread over frequent small ones, and any DoT lifts the
+    /// window above the strike-only baseline.
+    #[test]
+    fn burst_window_includes_dot_variance() {
+        let mut scenario = burst_scenario(); // 4,505 DPS strikes
+        scenario.burst_window_seconds = 6.0;
+        let defense = base_defense();
+        let base_out = evaluate_scenario(
+            &scenario,
+            &defense,
+            SustainInput {
+                life_regen: 0.0,
+                leech_per_sec: 0.0,
+            },
+            Vec::new(),
+        );
+
+        let mut smooth = scenario.clone();
+        smooth.dot.dps_by_type[damage::FIRE as usize] = 900.0;
+        smooth.dot.applications_per_sec[damage::FIRE as usize] = 90.0; // tiny frequent ticks
+        smooth.dot.mean_duration_seconds = 1.0;
+
+        let mut spiky = scenario.clone();
+        spiky.dot.dps_by_type[damage::FIRE as usize] = 900.0;
+        spiky.dot.applications_per_sec[damage::FIRE as usize] = 0.09; // same mean, huge rare applications
+        spiky.dot.mean_duration_seconds = 1.0;
+
+        let smooth_out = evaluate_scenario(
+            &smooth,
+            &defense,
+            SustainInput {
+                life_regen: 0.0,
+                leech_per_sec: 0.0,
+            },
+            Vec::new(),
+        );
+        let spiky_out = evaluate_scenario(
+            &spiky,
+            &defense,
+            SustainInput {
+                life_regen: 0.0,
+                leech_per_sec: 0.0,
+            },
+            Vec::new(),
+        );
+
+        assert!(base_out.burst_damage_percentile < smooth_out.burst_damage_percentile);
+        assert!(
+            smooth_out.burst_damage_percentile < spiky_out.burst_damage_percentile,
+            "rare-large applications must widen the percentile window"
+        );
+        // The reported pressure matches the authored mean (no mitigation).
+        assert!((spiky_out.dot_pressure_per_sec - 900.0).abs() < 1e-3);
     }
 
     /// The preset CC-kind assignments survive as descriptive metadata

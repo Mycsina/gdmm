@@ -3497,7 +3497,7 @@ fn load_init_build(path: &Path) -> Result<gd_evaluator::build::Build> {
 fn print_survival_scores(sv: &gd_survival::SurvivalScores) {
     println!("== per-scenario survival ==");
     println!(
-        "  {:<15} {:>7} {:>7} {:>8} {:>8} {:>8} {:>8} {:>6} {:>7} {:>7} {:>6} {:>6} {:>7}",
+        "  {:<15} {:>7} {:>7} {:>8} {:>8} {:>8} {:>8} {:>6} {:>7} {:>7} {:>6} {:>6} {:>6} {:>7}",
         "scenario",
         "hit%",
         "hits/s",
@@ -3509,12 +3509,13 @@ fn print_survival_scores(sv: &gd_survival::SurvivalScores) {
         "burst99",
         "surv",
         "no_cb",
+        "dot/s",
         "en/s",
         "score"
     );
     for o in &sv.outcomes {
         println!(
-            "  {:<15} {:>6.0}% {:>7.2} {:>8.0} {:>8.0} {:>8.0} {:>8.0} {:>6.0} {:>7.0} {:>6} {:>6} {:>6.0} {:>7.0}",
+            "  {:<15} {:>6.0}% {:>7.2} {:>8.0} {:>8.0} {:>8.0} {:>8.0} {:>6.0} {:>7.0} {:>6} {:>6} {:>6.0} {:>6.0} {:>7.0}",
             o.scenario,
             o.hit_chance_pct,
             o.landed_hits_per_sec,
@@ -3526,6 +3527,7 @@ fn print_survival_scores(sv: &gd_survival::SurvivalScores) {
             o.burst_damage_percentile,
             if o.burst_survived { "yes" } else { "no" },
             if o.burst_survived_no_cb { "yes" } else { "no" },
+            o.dot_pressure_per_sec,
             o.energy_absorbed_per_sec,
             o.score,
         );
