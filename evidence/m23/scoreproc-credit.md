@@ -79,7 +79,7 @@ release build, quiet machine, wall clock):
 | state | runs | median |
 |---|---|---|
 | before (integration@d92e6a6) | 3.66 / 3.42 / 3.44 s | 3.44 s |
-| after, credit ON | 3.38 / 3.09 / 3.22 s | 3.22 s |
+| after, credit ON (final) | 3.26 / 3.21 / 3.28 s | 3.26 s |
 | after, --no-proc-credit | 3.31 / 3.16 s | ~3.2 s |
 
 Within run-to-run noise in all three states; no measurable regression
@@ -92,11 +92,12 @@ numbers come from the fold path).
 - fmt clean; clippy `-p gd-search -p gd-evaluator -p gd-cli --all-targets
   --all-features`: warning set identical to baseline (2× too-many-args 8/7,
   1× 11/7, 1× 71/7, 2× type-complexity — all pre-existing sites).
-- Fast profile green except pre-existing failures verified identical at
-  base d92e6a6: `gear_swap_sweeps_the_owner_sorcerer_against_the_stash_
-  fixture` fails on this machine's data state ("unclassified fields on
-  model-visited records", exit 1 at base too — data audit, not a code
-  regression); the addon_search pair remains load-flaky as recorded.
+- Fast profile at the final state: 909 run / 908 passed / 72 skipped; the
+  only failure is pre-existing and verified identical at base d92e6a6:
+  `gear_swap_sweeps_the_owner_sorcerer_against_the_stash_fixture` dies in
+  the strict data audit ("unclassified fields on model-visited records",
+  exit 1 at base too — machine data state, not a code regression); the
+  addon_search pair remains load-flaky as recorded.
 - Archetype regression table re-evaluated live: every row identical to its
   pin (thorned-horror pet row sits at its already-committed pending-pin
   value 1450.5). No fixture row moved → repin-diff entry records "no pin

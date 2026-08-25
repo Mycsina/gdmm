@@ -2353,8 +2353,10 @@ impl<'a> Evaluator<'a> {
         target: &TargetProfile,
         combat_stats: &[SparseStat],
     ) -> BuildResult {
-        let plan_hash = self.proc_credit_plan_hash(build);
         if !self.cache.is_enabled() {
+            // The disabled-cache arm pays one signature walk for the plan
+            // key only when the credit is on.
+            let plan_hash = self.proc_credit_plan_hash(build);
             let mut scratch = Vec::new();
             return self.score_target_inner(
                 base,
@@ -2409,8 +2411,8 @@ impl<'a> Evaluator<'a> {
         combat_stats: &[SparseStat],
         skill_scratch: &mut Vec<f32>,
     ) -> BuildResult {
-        let plan_hash = self.proc_credit_plan_hash(build);
         if !self.cache.is_enabled() {
+            let plan_hash = self.proc_credit_plan_hash(build);
             return self.score_target_inner(
                 base,
                 min_only,
@@ -2464,8 +2466,8 @@ impl<'a> Evaluator<'a> {
         combat_stats: &[SparseStat],
         skill_scratch: &mut Vec<f32>,
     ) -> Vec<BuildResult> {
-        let plan_hash = self.proc_credit_plan_hash(build);
         if !self.cache.is_enabled() {
+            let plan_hash = self.proc_credit_plan_hash(build);
             return targets
                 .iter()
                 .map(|t| {
