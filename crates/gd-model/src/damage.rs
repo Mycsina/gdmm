@@ -364,6 +364,7 @@ pub fn armor_factor_post_resist(armor: f32, absorption: f32, post_resistance_hit
 ///     retires the contradictory 2026-08-01 session.
 ///   - Fast / Average / Slow are already validated at 1.00 (above); a
 ///     re-read would only re-confirm them.
+///
 /// The same procedure with a pet's `CharacterAttackSpeed*` tag on an
 /// owning-weapon summon validates the mirrored pet constants.
 pub fn base_aps(tag: &str) -> f32 {
