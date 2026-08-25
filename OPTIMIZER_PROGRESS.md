@@ -3,6 +3,38 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-25 — M23 survivalcorr: CC leaves the survival model; authored DoT pressure joins it
+
+Two owner rulings implemented together (evidence/m23/survivalcorr.md).
+Both change survival outputs by design; DPS outputs, the feasible set,
+and locked fixture pins are untouched.
+
+- CC removed (owner ruling: "opponent-dependent, not worth modeling"):
+  no survival outcome consumes any CC resist anymore. PlayerDefense and
+  breaker payloads carry no CC fields (compiler-enforced); sustain runs
+  at full rate in every scenario. The six defensive*Type fields stay
+  parsed/classified Supported — documented unused at every consumption
+  site. Presets keep cc_chance/duration/kind as descriptive metadata.
+- The OQ-CC-1 "crowd-control resist join" confidence component is GONE:
+  the join is never computed; the KB ruling note sits at the former call
+  site (confidence.rs). OQ-CC-2/OQ-CC-3 are moot on this path.
+- Incoming DoT ticks (owner-approved): each preset authors an expected
+  DoT application profile (steady-state DPS x applications/s x mean
+  duration per type; qualitative calibration light-trash ~66 DPS to
+  celestial ~3,100 DPS, all flagged Approximate). Pipeline position:
+  after dodge/block (applications are not strikes), before armor/resist
+  per type; sustain interactions unchanged.
+- Burst windows include DoT variance via shot noise of the applications'
+  window overlap (`W·Σ mit²/3λ`), sharing one z-quantile with the strike
+  process; burst_sim scales both streams by one rho so simulation equals
+  the reported figure.
+- Output/reporting: ScenarioOutcome gains dot_pressure_per_sec (CLI
+  dot/s column, included in inc_dps/TTW/burst99); the CLI defense line
+  drops its CC segment entirely and the table drops cc_frac.
+- EVALUATOR_SEMANTIC_VERSION NOT bumped here (orchestrator bumps at
+  merge). Locked fixtures pin DPS-side metrics only — see
+  fixtures/repin-diff.md for the disposition.
+
 ## 2026-08-25 — M23 W6.5 P1/P2: gear bonus snapshots; stat lookups measured cold
 
 P2 landed: `Evaluator::gear_skill_bonus` now resolves every +skill-level

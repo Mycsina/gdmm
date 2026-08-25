@@ -3509,13 +3509,13 @@ fn print_survival_scores(sv: &gd_survival::SurvivalScores) {
         "burst99",
         "surv",
         "no_cb",
-        "cc_frac",
+        "dot/s",
         "en/s",
         "score"
     );
     for o in &sv.outcomes {
         println!(
-            "  {:<15} {:>6.0}% {:>7.2} {:>8.0} {:>8.0} {:>8.0} {:>8.0} {:>6.0} {:>7.0} {:>6} {:>6} {:>6.2} {:>6.0} {:>7.0}",
+            "  {:<15} {:>6.0}% {:>7.2} {:>8.0} {:>8.0} {:>8.0} {:>8.0} {:>6.0} {:>7.0} {:>6} {:>6} {:>6.0} {:>6.0} {:>7.0}",
             o.scenario,
             o.hit_chance_pct,
             o.landed_hits_per_sec,
@@ -3527,7 +3527,7 @@ fn print_survival_scores(sv: &gd_survival::SurvivalScores) {
             o.burst_damage_percentile,
             if o.burst_survived { "yes" } else { "no" },
             if o.burst_survived_no_cb { "yes" } else { "no" },
-            o.cc_fraction,
+            o.dot_pressure_per_sec,
             o.energy_absorbed_per_sec,
             o.score,
         );
@@ -7477,8 +7477,13 @@ fn evaluate_spec_file(
             rotation,
         );
         println!("== scenario survival ==");
+        // CC resists left the survival model (owner ruling 2026-08-25:
+        // opponent-dependent, not worth modeling), so the defense line no
+        // longer prints the generic/per-type resist segment — none of it
+        // feeds any survival computation. The sheet (`gdmm sheet`) remains
+        // the place to inspect those values.
         println!(
-            "defense: life {:.0}  DA {:.0}  armor {:.0} ({:.1}% absorption)  leech {:.1}%  block {:.0} ({:.0}%, {:.2}s effective from {:.2}s at {:+.0}%)  dodge {:.1}%  CC resist {:.0}/{:.0} (stun {:.0} freeze {:.0} knockdown {:.0} trap {:.0} petrify {:.0} sleep {:.0})  absorbed {:.0} + {:.1}%",
+            "defense: life {:.0}  DA {:.0}  armor {:.0} ({:.1}% absorption)  leech {:.1}%  block {:.0} ({:.0}%, {:.2}s effective from {:.2}s at {:+.0}%)  dodge {:.1}%  absorbed {:.0} + {:.1}%",
             report.defense.life,
             report.defense.da,
             report.defense.armor,
@@ -7490,14 +7495,6 @@ fn evaluate_spec_file(
             report.defense.block_recovery_seconds,
             report.defense.block_recovery_reduction_pct,
             report.defense.dodge_pct,
-            report.defense.cc_resist,
-            report.defense.cc_resist_max,
-            report.defense.cc_resist_stun,
-            report.defense.cc_resist_freeze,
-            report.defense.cc_resist_knockdown,
-            report.defense.cc_resist_trap,
-            report.defense.cc_resist_petrify,
-            report.defense.cc_resist_sleep,
             report.defense.damage_absorbed,
             report.defense.damage_absorbed_pct,
         );
