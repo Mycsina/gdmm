@@ -406,11 +406,13 @@ fn acceptance_fixture_with_imported_rolls_reproduces_the_captured_sheet_live_dat
         "the sheet must display the game's +7% crit damage (Ultos star 5 + elemental infusion 2): {stdout}"
     );
     assert!(
-        stdout.contains("SHEET-MODE dps 190459"),
-        "the sheet line must sit at the documented 190,459 (family-#5 staged \
+        stdout.contains("SHEET-MODE dps 190485"),
+        "the sheet line must sit at the documented 190,485 (family-#5 staged \
          multiplier with the Tempest over-fold removed from the char pool; \
-         game anchor 160,642, gap owned by the flat-composition audit in \
-         evidence/m23/poolbonus.md): {stdout}"
+         +26 drift vs the poolbonus-branch reading 190,459 comes from the \
+         fields/buff-uptime/secondary merges landed after its base; game \
+         anchor 160,642, gap owned by the flat-composition audit in \
+         evidence/m23/poolbonus.md and pending a fresh capture): {stdout}"
     );
     // The sheet stats inside the capture tolerance (the existing capture
     // test tolerates +-1; energy and armor are exact).
