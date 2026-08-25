@@ -89,14 +89,18 @@ pub enum CcKind {
 }
 
 impl CcKind {
-    /// The scenario preset's dominant CC kind. Calibration is qualitative
-    /// (see [`Scenario::preset`]); where the preset description does not
-    /// name a kind, Stun is assumed — the modal attacker CC in installed
-    /// data (`offensiveStun*` dominate; P0-D counted 2,164 defensiveStun
-    /// records) — and the mixed celestial stream stays Generic.
+    /// The scenario preset's dominant CC kind, per the 2026-08-25 data
+    /// census (knowledge/04, "CC data census"): over all four databases,
+    /// exactly ONE enemy skill applies Knockdown (the malmouth grenado NPC
+    /// skill); plain melee applies NO CC; bosses and creature casters apply
+    /// Stun — themed as Freeze/Petrify where the art demands — via NAMED
+    /// skills with 0.3-2.5 s durations. Presets therefore model stun
+    /// except the mixed celestial stream (Generic).
     fn preset_kind(name: &str) -> CcKind {
         match name {
-            "large-burst" => CcKind::Knockdown,
+            // Boss smashes are named-skill stuns in the data; the one
+            // enemy Knockdown instance is a single NPC grenado.
+            "large-burst" => CcKind::Stun,
             "celestial" => CcKind::Generic,
             // trash-aoe ("light CC, stunnable"), fast-small-hits,
             // spell-burst ("heavy stun"), sustained-boss.
@@ -246,7 +250,7 @@ impl Scenario {
             },
             "large-burst" => Scenario {
                 name: name.to_string(),
-                description: "telegraphed boss smashes: rare enormous physical hits, un-stunnable",
+                description: "telegraphed boss smashes: rare enormous physical hits, stun on smash (data census), un-stunnable itself",
                 attacker_oa: 2_000.0,
                 attacker_crit_damage_pct: 0.0,
                 attack_rate: 0.6,
@@ -2905,14 +2909,15 @@ mod tests {
         assert_eq!(kd.effective_cc_resist(CcKind::Knockdown), 25.0);
     }
 
-    /// The preset CC-kind assignments follow the preset descriptions
-    /// (knockdown smashes, mixed celestial stays untyped, everything else
-    /// stun — the modal attacker CC).
+    /// The preset CC-kind assignments follow the 2026-08-25 data census
+    /// (knowledge/04): enemies stun — exactly ONE enemy Knockdown instance
+    /// exists data-wide — the mixed celestial stream stays untyped, and
+    /// every other preset is stun.
     #[test]
     fn scenario_presets_carry_their_documented_cc_kind() {
         assert_eq!(
             Scenario::preset("large-burst").unwrap().cc_kind,
-            CcKind::Knockdown
+            CcKind::Stun
         );
         assert_eq!(
             Scenario::preset("celestial").unwrap().cc_kind,
