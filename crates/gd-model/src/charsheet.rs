@@ -141,10 +141,12 @@ pub struct Sheet {
     pub damage_absorbed: f32,
     /// Percent of each incoming hit absorbed (`damageAbsorptionPercent`).
     pub damage_absorbed_pct: f32,
-    /// Percent of each incoming hit absorbed as energy
+    /// Percent of each incoming attack's magnitude converted into energy
     /// (`characterEnergyAbsorptionPercent`, M23 mech-defense family 10).
-    /// Consumed on the survival path exactly like `damage_absorbed_pct`;
-    /// the energy-restoration half is unmodeled (no survival energy pool).
+    /// RE 2026-08-25 (knowledge/04): energy GENERATION only
+    /// (`AddManaSlow`), never mitigation — health loss is independent of it.
+    /// No engine clamp exists on the accumulated value (Mirror of Ereoctes'
+    /// modifier authors 200), so the fold carries sources >100 verbatim.
     pub energy_absorption_pct: f32,
     /// Chance (percent) to completely avoid an incoming attack
     /// (`characterDodgePercent`).
