@@ -1547,7 +1547,9 @@ pub fn build_ledger(
             };
             let per_second = (mn + if mx > 0.0 { mx } else { mn }) * 0.5;
             let scaled = per_second * (1.0 + (global_pct + source_pct) / 100.0);
-            let duration = duration * (1.0 + global_dur_mod / 100.0);
+            // Same clamp as `compute_dot`: a -100%+ duration modifier must
+            // close the window (zero contribution), never invert it.
+            let duration = duration * (1.0 + global_dur_mod.clamp(-100.0, f32::MAX) / 100.0);
             let sat = (rate_terms.rate * duration).min(1.0);
             let resist =
                 damage::effective_resist(target.resists[t], rr.stack[t], rr.reduced[t], rr.flat[t]);
@@ -2342,6 +2344,84 @@ mod tests {
             (ledger.final_per_type[damage::PHYS as usize] - 100.0).abs() < 1e-3,
             "ledger dealt {} physical instead of 100",
             ledger.final_per_type[damage::PHYS as usize]
+        );
+    }
+
+    /// M23 family 13: the ledger's DoT stage applies the same
+    /// duration-modifier clamp as `compute_dot` — a -100%-or-worse global
+    /// duration modifier closes the window (zero sustained damage), it can
+    /// never invert it into negative damage.
+    #[test]
+    fn ledger_dot_duration_modifier_closes_the_window_at_minus_100_percent() {
+        let mut vocab = StatVocab::new();
+        let dur_mod = vocab.intern("offensiveSlowFireDurationModifier");
+        let dot_min = vocab.intern("offensiveSlowFireMin");
+        let dot_dur = vocab.intern("offensiveSlowFireDurationMin");
+        let path = "records/skills/dot.dbr";
+        let main = make_skill(path, vec![vec![(dot_min, 100.0), (dot_dur, 2.0)]]);
+        let trees = vec![ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![main],
+        }];
+        let mut items = ItemDb {
+            items: Vec::new(),
+            by_path: HashMap::new(),
+            augments: Vec::new(),
+            components: Vec::new(),
+            prefixes: Vec::new(),
+            suffixes: Vec::new(),
+            relic_bonuses: Vec::new(),
+            relic_bonus_tables: HashMap::new(),
+            ascended_tables: HashMap::new(),
+            by_slot: std::array::from_fn(|_| Vec::new()),
+            sets: HashMap::new(),
+            augment_by_path: HashMap::new(),
+            component_by_path: HashMap::new(),
+            affix_by_path: HashMap::new(),
+            grants: gd_model::procs::GrantDb::default(),
+            not_player_usable: std::collections::HashSet::new(),
+        };
+        // A -250% global duration modifier: beyond the -100% floor.
+        let mut helm = item("helm", Slot::Head);
+        helm.classification = Classification::Magical;
+        helm.stats.push((dur_mod, -250.0));
+        items.items.push(helm);
+        items.by_path.insert("helm".to_string(), 0);
+        let mut build = Build::default();
+        build.skills.points.insert(path.to_string(), 1);
+        build.gear.items.insert(Slot::Head, "helm".to_string());
+        let ev = evaluator(&trees, &vocab, &items);
+
+        let ledger = build_ledger(
+            &ev,
+            &build,
+            path,
+            &target0(),
+            &[],
+            false,
+            &CharConfig::default(),
+        )
+        .expect("dot ledger builds");
+
+        // The DoT stage's own lines: a closed window contributes exactly 0.
+        let dot_lines: f32 = ledger
+            .lines
+            .iter()
+            .filter(|l| l.stage == "dot")
+            .map(|l| l.value)
+            .sum();
+        assert!(
+            dot_lines >= 0.0 && dot_lines.abs() < 1e-4,
+            "a closed window deals exactly 0, never negative: {dot_lines}"
+        );
+        // No negative terms leak into the headline either (the skill has no
+        // direct damage, so dps is the dot contribution times crit).
+        assert!(
+            ledger.dps >= 0.0 && ledger.dps.abs() < 1e-4,
+            "headline dps must not go negative: {}",
+            ledger.dps
         );
     }
 
