@@ -1377,6 +1377,39 @@ fn pet_debuff_stats(
 }
 
 /// Parse all 10 class trees.
+/// Secondary attack-rider templates that deal their own payload once per
+/// parent activation. These attach to their main skill like tree modifiers
+/// and evaluate inside the parent's per-activation hit (mechanics backlog
+/// family 12). The `SkillSecondary_*` templates with a different engine
+/// cadence — projectile drops/orbits/tethers on authored repeat timers,
+/// fork-lightning and on-kill radius triggers, buff-carrying secondaries —
+/// deliberately do not attach: folding them once per activation would
+/// misstate their damage, so they stay parsed-but-unevaluated.
+pub const SECONDARY_RIDERS: &[&str] = &[
+    "SkillSecondary_AttackRadius",
+    "SkillSecondary_ChainLightning",
+    "SkillSecondary_AttackProjectileAreaEffect",
+    "SkillSecondary_AttackProjectileRing",
+];
+
+/// Candidate parent stems for a secondary rider file path: the plain stem,
+/// then the stem with a trailing `_mod<digits>` segment stripped
+/// (`shadowstrike_mod2` -> `shadowstrike_mod`, `shadowstrike`).
+fn secondary_stems(path: &str, stem: &dyn Fn(&str) -> String) -> Vec<String> {
+    let mut stems = vec![stem(path)];
+    let file = path.rsplit('/').next().unwrap_or(path);
+    let file = file.strip_suffix(".dbr").unwrap_or(file);
+    if let Some(pos) = file.rfind("_mod")
+        && pos > 0
+        && file[pos + "_mod".len()..]
+            .chars()
+            .all(|c| c.is_ascii_digit())
+    {
+        stems.push(stem(&file[..pos]));
+    }
+    stems
+}
+
 pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
     let mut trees = Vec::new();
     for id in 1..=10 {
@@ -1443,7 +1476,13 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
         for (i, skill) in skills.iter().enumerate() {
             let is_mod =
                 skill.type_name.contains("Modifier") || skill.type_name.contains("Transmuter");
-            if !is_mod {
+            // Secondary riders never parent anything: they are leaves whose
+            // own stem must not hijack a main slot from the real skill
+            // (flamestrike2 must not become flamestrike1's rival).
+            let is_rider = SECONDARY_RIDERS
+                .iter()
+                .any(|p| skill.type_name.starts_with(p));
+            if !is_mod && !is_rider {
                 mains.entry(stem(&skill.path)).or_insert(i);
             }
         }
@@ -1453,6 +1492,45 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
             if is_mod && let Some(&m) = mains.get(&stem(&skills[i].path)) {
                 let path = skills[i].path.clone();
                 skills[m].modifiers.push(path);
+            }
+        }
+        // Secondary attack riders (mechanics backlog family 12):
+        // `SkillSecondary_*` templates that deal the node's own payload once
+        // per parent activation attach to their main exactly like tree
+        // modifiers (Explosive Strike on Fire Strike hits, Torrent on
+        // Primal Strike, Nightfall on Shadow Strike, Volcanic Stride along
+        // Vire's Might, Fault Line on Leap). Parent resolution prefers the
+        // authored `skillDependancy` link (savagestrike2 -> savagestrike1)
+        // and falls back to the shared file-stem convention with a trailing
+        // `_mod<digits>` segment stripped (shadowstrike_mod2 ->
+        // shadowstrike). The evaluator folds an attached rider's pools into
+        // the parent's per-activation hit. Templates whose engine cadence
+        // is not a per-activation rider (drop/orbiting/tether repeats,
+        // fork/on-kill triggers, buff uptimes) deliberately stay unattached.
+        for i in 0..skills.len() {
+            if !SECONDARY_RIDERS
+                .iter()
+                .any(|p| skills[i].type_name.starts_with(p))
+            {
+                continue;
+            }
+            let explicit = skills[i]
+                .links
+                .iter()
+                .find(|(f, _)| f == "skillDependancy")
+                .map(|(_, t)| t.clone());
+            let parent = explicit
+                .and_then(|t| skills.iter().position(|s| s.path == t))
+                .or_else(|| {
+                    secondary_stems(&skills[i].path, &stem)
+                        .iter()
+                        .find_map(|st| mains.get(st).copied())
+                });
+            if let Some(m) = parent {
+                let path = skills[i].path.clone();
+                if !skills[m].modifiers.contains(&path) {
+                    skills[m].modifiers.push(path);
+                }
             }
         }
         // The mastery bar itself is a skill: it has per-8-level stats and is
@@ -1644,6 +1722,173 @@ mod tests {
         // The link stays in `links`: the pet model matches modifier nodes
         // to their summon through it.
         assert!(skill.links.iter().any(|(f, _)| f == "petSkillName"));
+    }
+
+    #[test]
+    fn secondary_riders_attach_to_their_main_skill() {
+        // Family 12 attachment rules: explicit skillDependancy first
+        // (Torrent -> Primal Strike), then the shared file stem (Fault Line
+        // -> Leap, Explosive Strike -> Fire Strike), with a trailing
+        // `_mod<digits>` segment stripped (Nightfall -> Shadow Strike).
+        // Riders never take a main slot themselves: the Fire Strike
+        // transmuter must keep attaching to flamestrike1, not to
+        // flamestrike2.
+        let rec = |path: &str, type_name: &str, fields: Vec<Field>| record(path, type_name, fields);
+        let dep =
+            |target: &str| field("skillDependancy", vec![FieldValue::Str(target.to_string())]);
+        let strf =
+            |name: &str, target: &str| field(name, vec![FieldValue::Str(target.to_string())]);
+        let tree_rec = record(
+            "records/skills/playerclass01/_classtree_class01.dbr",
+            "SkillTree",
+            vec![
+                strf("skillName1", "records/skills/playerclass01/attack1.dbr"),
+                strf(
+                    "skillName2",
+                    "records/skills/playerclass01/savagestrike2.dbr",
+                ),
+                strf("skillName3", "records/skills/playerclass01/leap1.dbr"),
+                strf("skillName4", "records/skills/playerclass01/leap2.dbr"),
+                strf(
+                    "skillName5",
+                    "records/skills/playerclass01/shadowstrike.dbr",
+                ),
+                strf(
+                    "skillName6",
+                    "records/skills/playerclass01/shadowstrike_mod2.dbr",
+                ),
+                strf(
+                    "skillName7",
+                    "records/skills/playerclass01/flamestrike1.dbr",
+                ),
+                strf(
+                    "skillName8",
+                    "records/skills/playerclass01/flamestrike2.dbr",
+                ),
+                strf(
+                    "skillName9",
+                    "records/skills/playerclass01/flamestrike2b.dbr",
+                ),
+            ],
+        );
+        let mk = |path: &str, type_name: &str| rec(path, type_name, vec![]);
+        let mut savage2 = mk(
+            "records/skills/playerclass01/savagestrike2.dbr",
+            "SkillSecondary_ChainLightning",
+        );
+        savage2
+            .fields
+            .push(dep("records/skills/playerclass01/attack1.dbr"));
+        let store = Store {
+            records: HashMap::from([
+                (tree_rec.path.clone(), tree_rec),
+                (
+                    "records/skills/playerclass01/attack1.dbr".to_string(),
+                    mk(
+                        "records/skills/playerclass01/attack1.dbr",
+                        "Skill_AttackProjectile",
+                    ),
+                ),
+                (
+                    "records/skills/playerclass01/savagestrike2.dbr".to_string(),
+                    savage2,
+                ),
+                (
+                    "records/skills/playerclass01/leap1.dbr".to_string(),
+                    mk(
+                        "records/skills/playerclass01/leap1.dbr",
+                        "Skill_AttackRadiusLeap",
+                    ),
+                ),
+                (
+                    "records/skills/playerclass01/leap2.dbr".to_string(),
+                    mk(
+                        "records/skills/playerclass01/leap2.dbr",
+                        "SkillSecondary_AttackProjectileRing",
+                    ),
+                ),
+                (
+                    "records/skills/playerclass01/shadowstrike.dbr".to_string(),
+                    mk(
+                        "records/skills/playerclass01/shadowstrike.dbr",
+                        "Skill_AttackWeapon",
+                    ),
+                ),
+                (
+                    "records/skills/playerclass01/shadowstrike_mod2.dbr".to_string(),
+                    mk(
+                        "records/skills/playerclass01/shadowstrike_mod2.dbr",
+                        "SkillSecondary_AttackRadius",
+                    ),
+                ),
+                (
+                    "records/skills/playerclass01/flamestrike1.dbr".to_string(),
+                    mk(
+                        "records/skills/playerclass01/flamestrike1.dbr",
+                        "Skill_WeaponPool_BasicAttack",
+                    ),
+                ),
+                (
+                    "records/skills/playerclass01/flamestrike2.dbr".to_string(),
+                    mk(
+                        "records/skills/playerclass01/flamestrike2.dbr",
+                        "SkillSecondary_AttackRadius",
+                    ),
+                ),
+                (
+                    "records/skills/playerclass01/flamestrike2b.dbr".to_string(),
+                    mk(
+                        "records/skills/playerclass01/flamestrike2b.dbr",
+                        "Skill_Transmuter",
+                    ),
+                ),
+            ]),
+            tags: HashMap::new(),
+            anim_durations: HashMap::new(),
+            duplicate_paths: 0,
+            parse_errors: 0,
+            provenance: Default::default(),
+        };
+        let mut vocab = StatVocab::new();
+        let trees = class_trees(&store, &mut vocab);
+        assert_eq!(trees.len(), 1);
+        let find = |path: &str| -> &Skill {
+            trees[0]
+                .skills
+                .iter()
+                .find(|s| s.path == path)
+                .unwrap_or_else(|| panic!("{path} not parsed"))
+        };
+        let mods_of = |path: &str| -> Vec<String> { find(path).modifiers.clone() };
+        // Explicit dependency wins over the stem.
+        assert_eq!(
+            mods_of("records/skills/playerclass01/attack1.dbr"),
+            vec!["records/skills/playerclass01/savagestrike2.dbr".to_string()]
+        );
+        // Stem matches.
+        assert!(
+            mods_of("records/skills/playerclass01/leap1.dbr")
+                .contains(&"records/skills/playerclass01/leap2.dbr".to_string())
+        );
+        // `_mod<digits>` strip.
+        assert!(
+            mods_of("records/skills/playerclass01/shadowstrike.dbr")
+                .contains(&"records/skills/playerclass01/shadowstrike_mod2.dbr".to_string())
+        );
+        assert!(
+            mods_of("records/skills/playerclass01/flamestrike1.dbr")
+                .contains(&"records/skills/playerclass01/flamestrike2.dbr".to_string())
+        );
+        // A rider never parents anything: the transmuter follows the real
+        // main even though flamestrike2 shares its stem prefix.
+        assert!(
+            !mods_of("records/skills/playerclass01/flamestrike2.dbr")
+                .contains(&"records/skills/playerclass01/flamestrike2b.dbr".to_string())
+        );
+        assert_eq!(
+            mods_of("records/skills/playerclass01/leap2.dbr"),
+            Vec::<String>::new()
+        );
     }
 
     #[test]
@@ -2955,6 +3200,75 @@ mod tests {
     /// Chosen declares Grenado/Canister Bomb/Stun Jacks), or when one of
     /// its tree modifiers carries a charge grant (Reprisal on Aegis of
     /// Menhir).
+    /// Family 12 on installed data: the per-activation rider templates
+    /// attach to their mains; every other SkillSecondary template stays
+    /// unattached.
+    #[test]
+    fn secondary_riders_attach_on_installed_data_live_data() {
+        let home = std::env::var_os("HOME").expect("HOME set");
+        let game_dir = std::path::PathBuf::from(home).join(
+            "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+        );
+        if !game_dir.join("database/database.arz").is_file() {
+            eprintln!("SKIP: Grim Dawn not found under CrossOver");
+            return;
+        }
+        let store = crate::store::load_model_store(&game_dir).expect("model store loads");
+        let mut vocab = StatVocab::new();
+        let trees = class_trees(&store, &mut vocab);
+        let modifiers_of = |path: &str| -> Vec<String> {
+            trees
+                .iter()
+                .flat_map(|t| &t.skills)
+                .find(|s| s.path == path)
+                .unwrap_or_else(|| panic!("{path} not in the class trees"))
+                .modifiers
+                .clone()
+        };
+        // Explicit skillDependancy (Torrent -> Primal Strike).
+        assert!(
+            modifiers_of("records/skills/playerclass06/savagestrike1.dbr")
+                .contains(&"records/skills/playerclass06/savagestrike2.dbr".to_string())
+        );
+        // Stem matches.
+        assert!(
+            modifiers_of("records/skills/playerclass02/flamestrike1.dbr")
+                .contains(&"records/skills/playerclass02/flamestrike2.dbr".to_string())
+        );
+        assert!(
+            modifiers_of("records/skills/playerclass09/viremight1.dbr")
+                .contains(&"records/skills/playerclass09/viremight2.dbr".to_string())
+        );
+        assert!(
+            modifiers_of("records/skills/playerclass10/leap1.dbr")
+                .contains(&"records/skills/playerclass10/leap2.dbr".to_string())
+        );
+        // `_mod<digits>` strip (Nightfall -> Shadow Strike).
+        assert!(
+            modifiers_of("records/skills/playerclass04/shadowstrike.dbr")
+                .contains(&"records/skills/playerclass04/shadowstrike_mod2.dbr".to_string())
+        );
+        // Non-rider secondaries stay unattached: Ulzuin's Wrath forks off
+        // the default-attack stream, Heart of Wrath is an aura payload,
+        // Amarasta's Armlet is a trigger buff - none is a per-activation
+        // rider.
+        for rider in [
+            "records/skills/playerclass02/vindictiveflame2.dbr",
+            "records/skills/playerclass09/judgment3.dbr",
+            "records/skills/playerclass04/eviscerate2.dbr",
+            "records/skills/playerclass08/ravenousearth3.dbr",
+            "records/skills/playerclass10/windsofasterkarn2.dbr",
+        ] {
+            assert!(
+                !trees
+                    .iter()
+                    .flat_map(|t| &t.skills)
+                    .any(|s| s.modifiers.iter().any(|m| m == rider)),
+                "{rider} must stay unattached"
+            );
+        }
+    }
+
     #[test]
     fn charge_skill_classification_covers_dependencies_and_modifiers_live_data() {
         let home = std::env::var_os("HOME").expect("HOME set");

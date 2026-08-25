@@ -6319,6 +6319,84 @@ mod tests {
     }
 
     #[test]
+    fn secondary_rider_pools_fold_into_the_parent_hit() {
+        // Family 12: an allocated SkillSecondary_AttackRadius node attached
+        // as its parent's modifier contributes its flat pools to the
+        // parent's per-activation hit; unallocated it contributes nothing.
+        let mut vocab = StatVocab::new();
+        let fire_min = vocab.intern("offensiveFireMin");
+        let fire_max = vocab.intern("offensiveFireMax");
+        let sets = HashMap::new();
+
+        let mk_tree = |parent_mods: Vec<String>| {
+            let mut parent = empty_skill();
+            parent.path = "attack1".to_string();
+            parent.type_name = "Skill_AttackProjectile".to_string();
+            parent.max_level = 12;
+            parent.ultimate = 22;
+            parent.level_stats = vec![vec![]];
+            parent.modifiers = parent_mods;
+            let mut rider = empty_skill();
+            rider.path = "flame2".to_string();
+            rider.type_name = "SkillSecondary_AttackRadius".to_string();
+            rider.max_level = 12;
+            rider.ultimate = 22;
+            rider.level_stats = vec![vec![(fire_min, 10.0), (fire_max, 20.0)]];
+            ClassTree {
+                id: 1,
+                name: "T".to_string(),
+                mastery: empty_skill(),
+                skills: vec![parent, rider],
+            }
+        };
+
+        let fold_pools = |tree: &ClassTree, rider_points: u8| {
+            let trees = [ClassTree {
+                id: tree.id,
+                name: tree.name.clone(),
+                mastery: empty_skill(),
+                skills: tree
+                    .skills
+                    .iter()
+                    .map(|s| {
+                        let mut c = s.clone();
+                        if c.path == "attack1" {
+                            c.modifiers = tree.skills[0].modifiers.clone();
+                        }
+                        c
+                    })
+                    .collect(),
+            }];
+            let items = empty_items();
+            let ev = evaluator(&trees, &vocab, &sets, &items);
+            let mut build = Build::default();
+            build.skills.points.insert("attack1".to_string(), 1);
+            if rider_points > 0 {
+                build
+                    .skills
+                    .points
+                    .insert("flame2".to_string(), rider_points);
+            }
+            let base = vec![0.0; vocab.len()];
+            let mut scratch = Vec::new();
+            let inputs =
+                ev.collect_skill_inputs(&base, &build, &trees[0].skills[0], &[], &mut scratch);
+            (
+                inputs.flat_min[damage::FIRE as usize],
+                inputs.flat_max[damage::FIRE as usize],
+            )
+        };
+
+        let tree = mk_tree(vec!["flame2".to_string()]);
+        let (mn, mx) = fold_pools(&tree, 1);
+        assert_eq!(mn, 10.0, "rider min joins the parent's flat pool");
+        assert_eq!(mx, 20.0, "rider max joins the parent's flat pool");
+        let (mn, mx) = fold_pools(&tree, 0);
+        assert_eq!(mn, 0.0, "unallocated rider must not contribute");
+        assert_eq!(mx, 0.0, "unallocated rider must not contribute");
+    }
+
+    #[test]
     fn roll_modes_scale_affix_stats_into_the_jitter_range() {
         let mut vocab = StatVocab::new();
         let life = vocab.intern("characterLife");
