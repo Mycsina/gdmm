@@ -1,0 +1,54 @@
+# M23 mechanics backlog — unmodelled combat terms
+
+Compiled 2026-08-25 from confidence classification sites, evaluator gaps,
+rotation scheduler limits, proc parsing, and audit debt. One row per
+family. This table is the work list for per-family implementation
+subagents ordered by expected DPS impact on discovery-style builds.
+
+Context: every Wave 7 discovery finalist carries label `unsupported`,
+and the strongest raw engine (Grenado, 199148 DPS) is demoted by the F4
+gate because item-proc mechanics are unmodelled.
+
+| # | family | eval path | state today | DBR data | size | validation |
+|---|--------|-----------|-------------|----------|------|------------|
+| 1 | Non-attack auto-cast triggers: when-hit, crit-hit, block, on-kill, low-health, cast-buff | `procs.rs::is_bindable` (only OnAttack/OnCrit), rotation binds nothing, DPS zeroed | unsupported; static mode zeroes all auto-procs | yes: `triggerType` + `chanceToRun` | M-L | owner fixture stormfield + Stormcage rows; capture request open |
+| 2 | Proc-carried buff/debuff payloads (uptime-weighted conditional stats) | `ProcSkill.buff_stats` reported, never folded into base or RR | approximated to zero effect | yes: `buffSkillName` link parsed | M | rotation ledger uptimes exist; payload fold needs capture |
+| 3 | Pet model: summon uptime, pet attack speed, pet crit, player-scaling pets | `build.rs::pet_dps`: static rate only, no crit, continuous uptime assumed | approximated | partial | M-L | pet-300 campaign exists; no uptime capture |
+| 4 | Default-attack filler stream for non-WPS mains | granted WPS ignored unless main is WPS | unsupported (84 grants data-wide) | yes | M | crossfire/salvo/duelist print reasons |
+| 5 | Damage-pool skill-side bonus term (`bonus/100`, Tempest star) | `collect_skill_inputs` evaluates bonus=0; last sheet residual -4.7% | approximate; source field unidentified | partial: field unknown | S once named; blocked on owner evidence | sorcerer anchor pinned |
+| 6 | Stochastic cooldown-reset passives (Ulzuin's Chosen) | expectation formula q*a+(1-q)*max(C,a) | modeled (documented assumption) | yes | S-M | ulzuin anchor test passes |
+| 7 | Per-cast energy charges / burst stutter / dry-out | rotation charges energy at stream-average cost | approximate under burst | yes | M | quality.rs gates; no capture |
+| 8 | Timed-buff uptime weighting in static mode | duration buffs folded always-on | approximated (native-consistent) | yes | M | sheet-anchor exercises fold |
+| 9 | Per-type CC resists (`defensiveStun` etc.) | sheet folds generic CC only; survival side | ignored/unclassified | yes: field names known | S-M | none; survival calibration owner-blocked |
+| 10 | `characterEnergyAbsorptionPercent` | not consumed anywhere | explicit known debt | yes | S-M | owner decision required |
+| 11 | Unclassified field campaign (30062 pairs / 335 fields incl. `characterRunSpeed`, `healSkillDelay`) | `coverage.rs::classify_field` fails dev audit by contract | unknown semantics | names known | M per cluster | live audit tests (opt-in) |
+| 12 | Secondary/pet-fired attacks (`Skill_Secondary`, `Skill_PetAttack`) | parsed, unevaluated | unsupported | yes | M-L | none specific |
+| 13 | Static-mode DoT stacking/refresh dynamics | per-source mean x saturation; no refresh dynamics | approximate | yes | S-M | ledger exactness gates |
+| 14 | Attacker fumble + Bernoulli block variance in survival | compound-Poisson percentile squares expectation | approximate | partial | S | magnitudes already flagged approximate |
+| 15 | Weapon speed tags VeryFast/VerySlow | provisional offsets in `base_aps` | rule-validated constants | yes | S | in-game sheet measurement method documented |
+| 16 | Cast-animation residual (0.35725 vs 0.357) | capture-implied constant spread <0.1% | documented residual | yes | S: accept as-is | Grenado anchor |
+| 17 | Weapon-swap second set | policy-rejected with warning | unsupported by policy (M8 stance) | n/a | L: parked, do not fan out | n/a |
+
+## Parallel-safe groups (disjoint functions)
+
+- Group A: #1 trigger streams (rotation event loop + procs binder)
+- Group B: #3 pet model (`pet_dps` + report section)
+- Group C: #5 pool-percent term — BLOCKED until owner names the source field
+- Group D: #9 CC resists + #10 energy absorption (sheet fold + survival defense)
+- Group E: #15 weapon tags (pure constant fix), #13 DoT dynamics (`compute_dot_terms`)
+- #6 resets and #7 energy stutter sit in the same scheduler but distinct passes; sequence 7 then 6
+
+## Sequenced pairs (shared structures)
+
+- #2 depends on #1: fold payloads onto the trigger stream #1 creates
+- #4 depends on #1/#7: filler actions enter the same event machinery
+- #2 and #5 share `compute_hit` input plumbing; serial only
+- Every evaluator-visible family needs one coordinated semantic-version bump plus fixture re-pin review; land one per merge window
+
+## No supporting evidence — do not invent work
+
+- Rebound behavior: zero references anywhere. Needs an owner observation first.
+- Projectile-count effects on single-target DPS: clear-score hook exists; no claim they change headline DPS. Relevant only if multi-target becomes a ranked objective.
+- Toggle upkeep drain: upkeep parses as zero in current data; channel drain is modeled. No gap.
+- Speed caps and cap-raising modifiers: fully modeled.
+- Conversion chains and RR stacking order: rule-validated on the owner build. The only genuine RR gap is family #2.
