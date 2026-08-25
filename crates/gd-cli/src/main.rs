@@ -4193,7 +4193,7 @@ pub(crate) struct RejectionReasonEntry {
 const REJECTION_SUMMARY_CAP: usize = 32;
 
 fn ranked_rejection_entries(mut entries: Vec<RejectionReasonEntry>) -> Vec<RejectionReasonEntry> {
-    entries.sort_by(|a, b| b.count.cmp(&a.count));
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.count));
     entries.truncate(REJECTION_SUMMARY_CAP);
     entries
 }

@@ -505,10 +505,12 @@ mod tests {
 
     #[test]
     fn rejection_summary_orders_by_count_and_caps_distinct_reasons() {
-        let mut counts = RejectionCounts::default();
-        counts.dominated = 3;
-        counts.archive = 9;
-        counts.baseline_cell = 1;
+        let counts = RejectionCounts {
+            dominated: 3,
+            archive: 9,
+            baseline_cell: 1,
+            ..Default::default()
+        };
         let entries = counts.summary();
         let reasons: Vec<&str> = entries.iter().map(|e| e.reason.as_str()).collect();
         assert_eq!(reasons, ["archive", "dominated", "baseline-cell"]);

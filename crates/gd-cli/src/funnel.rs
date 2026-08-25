@@ -285,7 +285,7 @@ pub(crate) fn empty_cell_rejections(
     .collect();
     if !entries.is_empty() {
         let mut sorted = entries;
-        sorted.sort_by(|a, b| b.count.cmp(&a.count));
+        sorted.sort_by_key(|entry| std::cmp::Reverse(entry.count));
         return sorted;
     }
     if feasible_restarts > 0 {
