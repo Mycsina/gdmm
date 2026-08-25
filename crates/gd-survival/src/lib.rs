@@ -1697,6 +1697,11 @@ struct CbRefs {
     cc_resist_sleep: u16,
     cc_resist_max: u16,
     block_recovery_reduction_pct: u16,
+    /// Gear/buff retaliation slow-attack-speed riders (M23 fields family
+    /// 11): percent, duration seconds, and the per-hit chance gate.
+    retal_slow_pct: u16,
+    retal_slow_duration: u16,
+    retal_chance: u16,
     all_res: u16,
     all_max: u16,
     elemental: u16,
@@ -1739,6 +1744,14 @@ fn cb_refs(vocab: &gd_model::vocab::StatVocab) -> CbRefs {
         cc_resist_sleep: g("defensiveSleep"),
         cc_resist_max: g("defensiveCrowdControlMaxResist"),
         block_recovery_reduction_pct: g("characterDefensiveBlockRecoveryReduction"),
+        // M23 fields family 11: retaliation slow-attack-speed riders on
+        // armor/jewelry/offhands and sheet-folded passives ("X% reduction to
+        // enemy attack speed" retaliation payloads). The chance field is
+        // authored only on chance-gated affixes; absent means the payload
+        // applies on every landed hit.
+        retal_slow_pct: g("retaliationSlowAttackSpeedMin"),
+        retal_slow_duration: g("retaliationSlowAttackSpeedDurationMin"),
+        retal_chance: g("retaliationSlowAttackSpeedChance"),
         all_res: g("defensiveAllResistance"),
         all_max: g("defensiveAllMaxResist"),
         elemental: g("defensiveElementalResistance"),
@@ -2041,7 +2054,55 @@ pub fn circuit_breakers(
             _ => {}
         }
     }
+    // Gear retaliation slow-attack-speed (M23 fields family 11): the
+    // aggregated build vector carries the retaliation riders of armor,
+    // jewelry, offhands, and sheet-folded passives. They fire on every
+    // landed enemy hit (or at their authored chance), so they map onto the
+    // same OnHit breaker channel as the skill-carried attacker CC: no
+    // cooldown, payload empty — only the slow uptime enters the incoming
+    // model.
+    if let Some(breaker) = gear_retaliation_slow_breaker(&refs, base) {
+        out.push(breaker);
+    }
     out
+}
+
+/// The synthesized gear-retaliation attacker-CC breaker: `Some` only when
+/// the build carries both a slow percent and a duration. Chance defaults to
+/// 100% when no gate field is authored.
+fn gear_retaliation_slow_breaker(refs: &CbRefs, base: &[f32]) -> Option<CircuitBreaker> {
+    let stat = |idx: u16| {
+        if idx == u16::MAX {
+            0.0
+        } else {
+            base[idx as usize]
+        }
+    };
+    let slow_pct = stat(refs.retal_slow_pct);
+    let slow_duration = stat(refs.retal_slow_duration);
+    if slow_pct <= 0.0 || slow_duration <= 0.0 {
+        return None;
+    }
+    let chance = stat(refs.retal_chance);
+    Some(CircuitBreaker {
+        path: "gear-retaliation-slow".to_string(),
+        trigger: CbTrigger::OnHit {
+            chance_pct: if chance > 0.0 {
+                chance.min(100.0)
+            } else {
+                100.0
+            },
+        },
+        window_seconds: 0.0,
+        cooldown_seconds: 0.0,
+        payload: CbPayload::default(),
+        attacker_cc: AttackerCc {
+            slow_pct,
+            slow_duration,
+            ..AttackerCc::default()
+        },
+        schedule: Vec::new(),
+    })
 }
 
 /// The full M17 survival report: one fold, per-scenario outgoing DPS for
@@ -2966,6 +3027,43 @@ mod tests {
         assert_eq!(p.cc_resist_sleep, 20.0);
         assert_eq!(p.cc_resist_freeze, 0.0);
         assert!(payload_has_defense(&p));
+    }
+
+    /// M23 fields family 11: gear retaliation slow-attack-speed riders
+    /// synthesize an OnHit attacker-CC breaker — full chance when no gate is
+    /// authored, the authored gate otherwise, and nothing when the build
+    /// carries no slow+duration pair.
+    #[test]
+    fn gear_retaliation_slow_breaker_defaults_to_full_chance() {
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        for name in [
+            "retaliationSlowAttackSpeedMin",
+            "retaliationSlowAttackSpeedDurationMin",
+            "retaliationSlowAttackSpeedChance",
+        ] {
+            vocab.intern(name);
+        }
+        let refs = cb_refs(&vocab);
+        let base = vec![0.0; vocab.len()];
+        // No retaliation stats: no breaker.
+        assert!(gear_retaliation_slow_breaker(&refs, &base).is_none());
+
+        // Percent + duration without a chance field: fires on every landed
+        // hit (chance 100%).
+        let mut base = vec![0.0; vocab.len()];
+        base[refs.retal_slow_pct as usize] = 20.0;
+        base[refs.retal_slow_duration as usize] = 1.5;
+        let breaker = gear_retaliation_slow_breaker(&refs, &base).unwrap();
+        assert_eq!(breaker.path, "gear-retaliation-slow");
+        assert_eq!(breaker.trigger, CbTrigger::OnHit { chance_pct: 100.0 });
+        assert_eq!(breaker.attacker_cc.slow_pct, 20.0);
+        assert_eq!(breaker.attacker_cc.slow_duration, 1.5);
+        assert!(!payload_has_defense(&breaker.payload));
+
+        // An authored chance gate flows through verbatim.
+        base[refs.retal_chance as usize] = 12.0;
+        let breaker = gear_retaliation_slow_breaker(&refs, &base).unwrap();
+        assert_eq!(breaker.trigger, CbTrigger::OnHit { chance_pct: 12.0 });
     }
 
     /// Family 10 (M23 mech-defense), corrected per the 2026-08-25 RE wave:
