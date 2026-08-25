@@ -2933,10 +2933,13 @@ mod tests {
             &TargetProfile::default(),
             &CharConfig::default(),
         );
+        // Static mode schedules the modeled on-attack stream on the main
+        // skill's isolated rate now: the star's direct damage feeds
+        // source-aware leech instead of a zero exclusion term.
         assert!(static_result.leech.terms.iter().any(|term| {
             term.damage_source == "devotion/proc1_skill.dbr"
-                && term.damage_kind == LeechDamageKind::Unknown
-                && term.health_per_second == 0.0
+                && term.damage_kind == LeechDamageKind::DevotionProc
+                && term.health_per_second > 0.0
         }));
         let report = run_rotation(&ev, &build, "skills/fast.dbr", &rot);
         let table = &report.procs[0];
@@ -3094,6 +3097,185 @@ mod tests {
             b.lambda
         );
         assert!((b.trigger_rate - crit_chance).abs() < 1e-6);
+    }
+
+    // ---- M23 mechanics family #1: non-attack trigger streams ----
+
+    /// A when-hit star schedules as a defensive side stream: no skill is
+    /// bound, lambda is the documented encounter's landed-hit rate rolled
+    /// against this character's sheet, and the internal cooldown caps the
+    /// expected trigger rate below p·lambda.
+    #[test]
+    fn when_hit_star_schedules_the_defensive_side_stream() {
+        let vocab = test_vocab();
+        let main = dmg_skill(
+            "skills/main.dbr",
+            "Skill_AttackProjectile",
+            10.0,
+            1.0,
+            0.1,
+            0.0,
+            &vocab,
+        );
+        let fire_min = vocab.get("offensiveFireMin").unwrap();
+        let fire_max = vocab.get("offensiveFireMax").unwrap();
+        let mut procs = HashMap::new();
+        procs.insert(
+            "devotion/whenhit_skill.dbr".to_string(),
+            ProcSkill {
+                skill: "devotion/whenhit_skill.dbr".to_string(),
+                trigger: ProcTrigger::HitTaken,
+                chance: 20.0,
+                icd: 3.0,
+                duration: 0.0,
+                buff_stats: Vec::new(),
+                damage_stats: vec![(fire_min, 100.0), (fire_max, 100.0)],
+                type_name: "Skill_AttackProjectile".to_string(),
+                has_damage: true,
+                level: 1,
+            },
+        );
+        let ev = test_evaluator(&vocab, vec![main], &procs);
+        let mut build = build_with(&["skills/main.dbr"]);
+        build.devotions.stars = vec!["devotion/whenhit_skill.dbr".to_string()];
+        build.main_skill = Some("skills/main.dbr".to_string());
+        let report = run_rotation(&ev, &build, "skills/main.dbr", &RotationConfig::default());
+        let b = &report.procs[0][0];
+        assert_eq!(b.trigger, ProcTrigger::HitTaken);
+        assert!(
+            b.bound_to.is_none(),
+            "a defensive stream binds to no rotation skill"
+        );
+        // Lambda = encounter landed hits/s against this sheet (no dodge on
+        // the default fixture): attack_rate x pth(attacker_oa, DA).
+        let result =
+            run_rotation_result(&ev, &build, "skills/main.dbr", &RotationConfig::default());
+        let e = gd_model::procs::EncounterAssumptions::default();
+        let hits = e.hits_taken_per_sec(result.sheet.da, result.sheet.dodge_pct);
+        assert!((b.lambda - hits).abs() < 1e-9, "{} vs {hits}", b.lambda);
+        // The internal cooldown caps the rate: p*l/(1+p*l*3) < p*l.
+        let pl = 0.2 * hits;
+        assert!((b.trigger_rate - pl / (1.0 + pl * 3.0)).abs() < 1e-9);
+        assert!(b.trigger_rate < pl);
+        assert!(b.damage_dps > 0.0, "the payload is evaluated");
+    }
+
+    /// Block and kill stars read their own event rates off the rate table:
+    /// recovery-limited blocks per second and the uniform-clear kill
+    /// cadence — distinct streams, each with its ledger row.
+    #[test]
+    fn block_and_kill_stars_read_their_own_event_rates() {
+        let vocab = test_vocab();
+        let main = dmg_skill(
+            "skills/main.dbr",
+            "Skill_AttackProjectile",
+            10.0,
+            1.0,
+            0.1,
+            0.0,
+            &vocab,
+        );
+        let mut procs = HashMap::new();
+        for (name, trigger) in [
+            ("block", ProcTrigger::OnBlock),
+            ("kill", ProcTrigger::OnKill),
+        ] {
+            procs.insert(
+                format!("devotion/{name}_skill.dbr"),
+                ProcSkill {
+                    skill: format!("devotion/{name}_skill.dbr"),
+                    trigger,
+                    chance: 100.0,
+                    icd: 0.0,
+                    duration: 0.0,
+                    buff_stats: Vec::new(),
+                    damage_stats: Vec::new(),
+                    type_name: "Skill_BuffSelfDuration".to_string(),
+                    has_damage: false,
+                    level: 1,
+                },
+            );
+        }
+        let ev = test_evaluator(&vocab, vec![main], &procs);
+        let mut build = build_with(&["skills/main.dbr"]);
+        build.devotions.stars = vec![
+            "devotion/block_skill.dbr".to_string(),
+            "devotion/kill_skill.dbr".to_string(),
+        ];
+        build.main_skill = Some("skills/main.dbr".to_string());
+        let report = run_rotation(&ev, &build, "skills/main.dbr", &RotationConfig::default());
+        let table = &report.procs[0];
+        let block = table
+            .iter()
+            .find(|b| b.trigger == ProcTrigger::OnBlock)
+            .unwrap();
+        let kill = table
+            .iter()
+            .find(|b| b.trigger == ProcTrigger::OnKill)
+            .unwrap();
+        let e = gd_model::procs::EncounterAssumptions::default();
+        // No shield on the fixture: zero block chance means zero block
+        // events, so the stream is not scheduled at all (lambda 0, no
+        // fabricated numbers).
+        assert!((block.lambda - 0.0).abs() < 1e-9);
+        assert_eq!(block.trigger_rate, 0.0);
+        assert!(block.damage_dps == 0.0);
+        // Kills use the uniform-clear cadence over the default window.
+        assert!(
+            (kill.lambda - e.kills_per_sec(1.0)).abs() < 1e-9,
+            "kill lambda {}",
+            kill.lambda
+        );
+        // The ledger attributes the side stream to its encounter source.
+        assert!(
+            kill.ledger
+                .iter()
+                .any(|(p, _)| p.contains("encounter stream"))
+        );
+    }
+
+    /// A CastBuff proc binds to the scheduled buff-casting skill like an
+    /// attack proc binds to its attacker.
+    #[test]
+    fn cast_buff_proc_binds_the_scheduled_buff_cast() {
+        let vocab = test_vocab();
+        let mut buff = dmg_skill(
+            "skills/buff.dbr",
+            "Skill_BuffSelfDuration",
+            10.0,
+            2.0,
+            0.1,
+            0.0,
+            &vocab,
+        );
+        let dur = vocab.get("skillActiveDuration").unwrap();
+        buff.level_stats[0].push((dur, 4.0));
+        let mut procs = HashMap::new();
+        procs.insert(
+            "devotion/castbuff_skill.dbr".to_string(),
+            ProcSkill {
+                skill: "devotion/castbuff_skill.dbr".to_string(),
+                trigger: ProcTrigger::OnCastBuff,
+                chance: 50.0,
+                icd: 0.0,
+                duration: 0.0,
+                buff_stats: Vec::new(),
+                damage_stats: Vec::new(),
+                type_name: "Skill_BuffSelfDuration".to_string(),
+                has_damage: false,
+                level: 1,
+            },
+        );
+        let ev = test_evaluator(&vocab, vec![buff], &procs);
+        let mut build = build_with(&["skills/buff.dbr"]);
+        build.devotions.stars = vec!["devotion/castbuff_skill.dbr".to_string()];
+        build.main_skill = Some("skills/buff.dbr".to_string());
+        let report = run_rotation(&ev, &build, "skills/buff.dbr", &RotationConfig::default());
+        let b = &report.procs[0][0];
+        assert_eq!(b.bound_to.as_deref(), Some("skills/buff.dbr"));
+        // The buff recasts every 4s over the 30s window -> 8 casts.
+        assert!((b.lambda - 8.0 / 30.0).abs() < 1e-9, "lambda {}", b.lambda);
+        assert!((b.trigger_rate - 0.5 * b.lambda).abs() < 1e-9);
     }
 
     /// Movement interruption: with 50% uptime loss (1s pauses every 2s) a

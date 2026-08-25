@@ -2860,7 +2860,7 @@ impl<'a> Evaluator<'a> {
                 // main skill's isolated rate; defensive triggers on the
                 // documented encounter assumptions). Every assumption-driven
                 // term is reported APPROXIMATE through the grant reports.
-                let (proc_dps, proc_outcomes) = self.static_trigger_stream(
+                let proc_summary = self.static_trigger_stream(
                     build,
                     target,
                     &base,
@@ -2869,14 +2869,14 @@ impl<'a> Evaluator<'a> {
                     rate.unwrap_or(0.0),
                     &mut leech,
                 );
-                let dps = dps + proc_dps as f32;
+                let dps = dps + proc_summary.total_dps as f32;
                 self.add_unmodeled_item_skill_leech_exclusions(
                     build,
                     &mut leech,
                     false,
-                    &proc_outcomes,
+                    &proc_summary.grants,
                 );
-                let grant_reports = self.grant_reports(build, false, &proc_outcomes);
+                let grant_reports = self.grant_reports(build, false, &proc_summary.grants);
                 BuildResult {
                     sheet: sheet.clone(),
                     dps,
@@ -10588,15 +10588,173 @@ mod tests {
         );
     }
 
+    // ---- M23 mechanics family #1: static trigger streams ----
+
+    /// The static when-hit stream is hand-checkable end to end: lambda is
+    /// the documented encounter's landed-hit rate against this sheet, the
+    /// trigger rate is the renewal rate with the record's icd, and the
+    /// reported DPS is that rate x the shared payload pipeline's per-hit
+    /// number. Proves the rates (not just "some" numbers) flow.
     #[test]
-    fn grant_reports_mark_unbindable_procs_unsupported_in_both_modes() {
+    fn static_when_hit_stream_matches_the_hand_computed_rate() {
+        let mut vocab = StatVocab::new();
+        let fire = vocab.intern("offensiveFireMin");
+        let icd_stat = vocab.intern("skillCooldownTime");
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let mut items = empty_items();
+        let when_hit = "skills/item_whenhit.dbr";
+        let mut proc = skill_with(
+            when_hit,
+            "Skill_AttackProjectile",
+            vec![(fire, 100.0), (icd_stat, 3.0)],
+        );
+        proc.max_level = 1;
+        proc.ultimate = 1;
+        items.grants.skills.insert(when_hit.to_string(), proc);
+        items.grants.damage_flags.insert(when_hit.to_string(), true);
+        let item_path = grant_item(
+            &mut items,
+            "items/legguards.dbr",
+            Slot::Legs,
+            vec![(
+                when_hit.to_string(),
+                1,
+                Some("controllers/cast_@enemyonanyhit_20%.dbr".to_string()),
+            )],
+        );
+        items.grants.controllers.insert(
+            "controllers/cast_@enemyonanyhit_20%.dbr".to_string(),
+            (gd_model::procs::ProcTrigger::HitTaken, 20.0),
+        );
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Legs, item_path);
+        let result = ev.evaluate_target(
+            &build,
+            None,
+            &TargetProfile::default(),
+            &CharConfig::default(),
+        );
+        let report = result
+            .grants
+            .iter()
+            .find(|g| g.record == when_hit)
+            .expect("the when-hit grant is reported");
+        match &report.status {
+            gd_model::procs::GrantStatus::Approximate(note) => {
+                assert!(note.contains("encounter"), "{note}");
+            }
+            other => panic!("expected approximate-with-assumption state: {other:?}"),
+        }
+        let dps = report.proc_dps.expect("the stream carries a DPS number");
+        assert!(dps > 0.0);
+
+        // Recompute both sides of the product independently.
+        let e = gd_model::procs::EncounterAssumptions::default();
+        let lambda = e.hits_taken_per_sec(result.sheet.da, result.sheet.dodge_pct);
+        let trig = gd_model::procs::renewal_trigger_rate(0.2, lambda, 3.0);
+        let grant = ev
+            .resolved_grants(&build)
+            .into_iter()
+            .find(|g| g.skill == when_hit)
+            .unwrap();
+        let skill_proc = ev.grant_proc(&grant).unwrap();
+        let (base, min_only, _) =
+            crate::build::fold_build_base(&ev, &build, &CharConfig::default());
+        let (per_trigger, _, _) = crate::procstream::proc_payload(
+            &ev,
+            &build,
+            &TargetProfile::default(),
+            &base,
+            &min_only,
+            &result.sheet,
+            &skill_proc,
+        );
+        let expected = trig * per_trigger;
+        assert!(
+            (f64::from(dps) - expected).abs() < 1e-3,
+            "reported {dps} vs hand-computed {expected}"
+        );
+    }
+
+    /// A low-health damage proc has no event-rate grounding in any DPS
+    /// path: it stays explicitly unsupported with its precise reason (no
+    /// blanket text, no invented mechanics).
+    #[test]
+    fn static_low_health_trigger_keeps_its_precise_unsupported_reason() {
         let mut vocab = StatVocab::new();
         let fire = vocab.intern("offensiveFireMin");
         let sets = HashMap::new();
         let trees = [tree0()];
         let mut items = empty_items();
+        let at_low = "skills/item_atlowhealth.dbr";
+        let mut proc = skill_with(at_low, "Skill_AttackProjectile", vec![(fire, 100.0)]);
+        proc.max_level = 1;
+        proc.ultimate = 1;
+        items.grants.skills.insert(at_low.to_string(), proc);
+        items.grants.damage_flags.insert(at_low.to_string(), true);
+        let item_path = grant_item(
+            &mut items,
+            "items/belt.dbr",
+            Slot::Waist,
+            vec![(
+                at_low.to_string(),
+                1,
+                Some("controllers/cast_@enemyonlowhealth25%.dbr".to_string()),
+            )],
+        );
+        items.grants.controllers.insert(
+            "controllers/cast_@enemyonlowhealth25%.dbr".to_string(),
+            (gd_model::procs::ProcTrigger::LowHealth, 25.0),
+        );
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Waist, item_path);
+        let result = ev.evaluate_target(
+            &build,
+            None,
+            &TargetProfile::default(),
+            &CharConfig::default(),
+        );
+        let report = result
+            .grants
+            .iter()
+            .find(|g| g.record == at_low)
+            .expect("the low-health grant is reported");
+        match &report.status {
+            gd_model::procs::GrantStatus::Unsupported(reason) => {
+                assert!(
+                    reason.contains("time-below-threshold"),
+                    "the reason names the missing grounding: {reason}"
+                );
+            }
+            other => panic!("low-health trigger must stay unsupported: {other:?}"),
+        }
+        // Its zero healing is an explicit leech exclusion naming the gap.
+        assert!(
+            result
+                .leech
+                .terms
+                .iter()
+                .any(|term| { term.damage_source == at_low && term.reason.is_some() })
+        );
+    }
+
+    #[test]
+    fn grant_reports_mark_unbindable_procs_unsupported_in_both_modes() {
+        let mut vocab = StatVocab::new();
+        let fire = vocab.intern("offensiveFireMin");
+        let icd_stat = vocab.intern("skillCooldownTime");
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let mut items = empty_items();
         let when_hit = "skills/item_whenhit.dbr";
-        let mut proc = skill_with(when_hit, "Skill_AttackProjectile", vec![(fire, 100.0)]);
+        let mut proc = skill_with(
+            when_hit,
+            "Skill_AttackProjectile",
+            vec![(fire, 100.0), (icd_stat, 3.0)],
+        );
         proc.max_level = 1;
         proc.ultimate = 1;
         items.grants.skills.insert(when_hit.to_string(), proc);

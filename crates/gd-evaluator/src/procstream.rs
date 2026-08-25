@@ -289,6 +289,20 @@ impl ProcStreamOutcomes {
     }
 }
 
+/// The scheduled trigger streams of one evaluation target: the modeled
+/// DPS total, every contributing term attributed to its proc record
+/// (stars and grants alike), and the granted-skill view for the reports.
+#[derive(Debug, Clone, Default)]
+pub struct TriggerStreamSummary {
+    /// Modeled DPS total (stars + grants).
+    pub total_dps: f64,
+    /// Proc record path -> modeled trigger-stream DPS (damage-bearing
+    /// terms only).
+    pub terms: Vec<(String, f64)>,
+    /// The granted-skill view consumed by `grant_reports`.
+    pub grants: ProcStreamOutcomes,
+}
+
 /// One modeled or explicitly unmodeled trigger-stream term.
 struct StreamTerm {
     trigger_rate: f64,
@@ -307,8 +321,8 @@ impl Evaluator<'_> {
     /// report.
     ///
     /// Returns the modeled DPS total (stars + grants; the caller folds it
-    /// into the target's `dps`) and the grant outcomes for
-    /// `grant_reports`.
+    /// into the target's `dps`), the per-term attribution for ledgers, and
+    /// the grant outcomes for `grant_reports`.
     #[allow(clippy::too_many_arguments)]
     pub fn static_trigger_stream(
         &self,
@@ -319,13 +333,12 @@ impl Evaluator<'_> {
         sheet: &Sheet,
         main_rate: f32,
         leech: &mut LeechReport,
-    ) -> (f64, ProcStreamOutcomes) {
+    ) -> TriggerStreamSummary {
         let mut rates = trigger_rates(sheet, target, main_rate as f64, 0.0);
         // Static evaluation schedules no buff casts: CastBuff stays
         // unsupported here even though rotation mode models it.
         rates.buff_casts_per_sec = 0.0;
-        let mut out = ProcStreamOutcomes::none();
-        let mut total = 0.0f64;
+        let mut summary = TriggerStreamSummary::default();
 
         let stars = self.allocated_stars(build);
         let grants = self.resolved_grants(build);
@@ -336,21 +349,42 @@ impl Evaluator<'_> {
             .collect();
 
         for (star, proc) in &stars {
-            total += self.schedule_static(
-                star, proc, false, &rates, build, target, base, min_only, sheet, &mut out, leech,
-            );
-        }
-        for (skill_key, proc) in &grant_procs {
-            total += self.schedule_static(
-                skill_key, proc, true, &rates, build, target, base, min_only, sheet, &mut out,
+            self.schedule_static(
+                star,
+                proc,
+                false,
+                &rates,
+                build,
+                target,
+                base,
+                min_only,
+                sheet,
+                &mut summary,
                 leech,
             );
         }
-        (total, out)
+        for (skill_key, proc) in &grant_procs {
+            self.schedule_static(
+                skill_key,
+                proc,
+                true,
+                &rates,
+                build,
+                target,
+                base,
+                min_only,
+                sheet,
+                &mut summary,
+                leech,
+            );
+        }
+        summary.total_dps = summary.terms.iter().map(|(_, dps)| *dps).sum();
+        summary
     }
 
     /// Schedule one proc on the static streams (or record its precise gap).
-    /// Returns the modeled DPS this term contributes (0 when unmodeled).
+    /// Attributes the term into the summary; grants additionally land in
+    /// `summary.grants` for the report layer.
     #[allow(clippy::too_many_arguments)]
     fn schedule_static(
         &self,
@@ -363,17 +397,16 @@ impl Evaluator<'_> {
         base: &[f32],
         min_only: &[f32],
         sheet: &Sheet,
-        out: &mut ProcStreamOutcomes,
+        summary: &mut TriggerStreamSummary,
         leech: &mut LeechReport,
-    ) -> f64 {
+    ) {
+        let out = &mut summary.grants;
         let term = self.static_term(proc, rates, build, target, base, min_only, sheet);
         match term {
             Some(term) => {
-                let mut contribution = 0.0;
                 if is_grant {
                     if proc.has_damage {
                         out.insert(skill_key, term.dps, term.assumption);
-                        contribution = term.dps;
                     } else {
                         // A pure buff/debuff payload contributes no DPS
                         // here (payload folding is backlog family #2);
@@ -381,10 +414,9 @@ impl Evaluator<'_> {
                         // so nothing prints as silently zero.
                         out.insert(skill_key, 0.0, term.assumption);
                     }
-                } else {
-                    contribution = term.dps;
                 }
                 if term.dps > 0.0 {
+                    summary.terms.push((skill_key.to_string(), term.dps));
                     let (per_trigger, weapon_effect_scale, local_sources) =
                         proc_payload(self, build, target, base, min_only, sheet, proc);
                     let trigger_rate = term.trigger_rate;
@@ -409,14 +441,12 @@ impl Evaluator<'_> {
                         );
                     }
                 }
-                contribution
             }
             None => {
                 let reason = Self::static_gap_reason(proc.trigger);
                 if proc.has_damage {
                     leech.add_exclusion(skill_key, LeechDamageKind::Unknown, 0.0, reason);
                 }
-                0.0
             }
         }
     }

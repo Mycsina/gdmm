@@ -476,7 +476,7 @@ impl<'a> BuildDelta<'a> {
                 // static fold's trigger-stream scheduling exactly (same
                 // helper, same assumptions).
                 let main_rate = rate.unwrap_or(0.0);
-                let (proc_dps, proc_outcomes) = self.ev.static_trigger_stream(
+                let proc_summary = self.ev.static_trigger_stream(
                     &self.build,
                     target,
                     &base,
@@ -485,14 +485,16 @@ impl<'a> BuildDelta<'a> {
                     main_rate,
                     &mut leech,
                 );
-                let dps = dps + proc_dps as f32;
+                let dps = dps + proc_summary.total_dps as f32;
                 self.ev.add_unmodeled_item_skill_leech_exclusions(
                     &self.build,
                     &mut leech,
                     false,
-                    &proc_outcomes,
+                    &proc_summary.grants,
                 );
-                let grant_reports = self.ev.grant_reports(&self.build, false, &proc_outcomes);
+                let grant_reports = self
+                    .ev
+                    .grant_reports(&self.build, false, &proc_summary.grants);
                 // Mirror the static path's metrics block (M-A): the main
                 // button pair carries this target's rate.
                 let metrics = gd_model::skills::count_button_metrics(

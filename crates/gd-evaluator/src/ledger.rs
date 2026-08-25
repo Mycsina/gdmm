@@ -1575,7 +1575,7 @@ pub fn build_ledger(
         }
     }
     let dot_total: f32 = dot_per_type.iter().sum();
-    let dps = total * crit_mult * rate_terms.rate + dot_total * crit_mult;
+    let mut dps = total * crit_mult * rate_terms.rate + dot_total * crit_mult;
     lines.push(LedgerLine {
         stage: "dps",
         dmg_type: 255,
@@ -1586,6 +1586,36 @@ pub fn build_ledger(
         ),
         value: dps,
     });
+
+    // ---- M23 mechanics family #1: modeled auto-cast trigger streams ----
+    // The evaluator's static `result.dps` includes the modeled trigger
+    // streams (devotion stars + item-granted auto-cast procs); schedule
+    // them with the identical helper so the ledger reconciles exactly
+    // (M4: every term attributable, no residual fudge). Attack triggers
+    // read the same isolated main-skill rate the pipeline used; defensive
+    // families the documented encounter assumptions.
+    {
+        let mut stream_leech = gd_model::leech::LeechReport::default();
+        let summary = ev.static_trigger_stream(
+            build,
+            target,
+            base,
+            &folded_pool,
+            &sheet,
+            rate_terms.rate,
+            &mut stream_leech,
+        );
+        for (path, term_dps) in &summary.terms {
+            lines.push(LedgerLine {
+                stage: "dps",
+                dmg_type: 255,
+                key: format!("trigger-stream:{path}"),
+                source: format!("{path} expected-frequency trigger stream"),
+                value: *term_dps as f32,
+            });
+        }
+        dps += summary.total_dps as f32;
+    }
 
     // ---- residual check: the ledger's own sums must equal the pipeline ----
     let mut problems = Vec::new();
