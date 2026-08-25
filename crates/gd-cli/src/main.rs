@@ -13948,10 +13948,16 @@ mod tests {
             result.rate
         );
         // The shared-term anchor: the sheet per-hit against the game's
-        // tooltip mean 121,646.5. The residual band is the documented gap
-        // (missing `|base|·bonus/100` pool term, knowledge/04 open item; the
-        // Ultos pool question) — the anchor must be consulted before and
-        // after any dps-semantics change.
+        // tooltip mean 121,646.5. Family #5 implemented the chance-gated
+        // bonus stage (KB 04 SkillAttributeStore wave) AND removed the
+        // chance-gated sources from the character pools: the per-type sheet
+        // pools reconcile with the game capture to +/-1, while the staged
+        // multiplier sits ~+18% above the tooltip mean — the flat-side
+        // composition gap that the former -4.7% agreement masked (two
+        // errors cancelling: the +250 Tempest over-fold vs the missing
+        // stage). The residual stays attributable to that named open item
+        // (evidence/m23/poolbonus.md) — the anchor must be consulted before
+        // and after any dps-semantics change.
         let ratio = result.sheet_per_hit / 121_646.5;
         assert!(
             (0.8..=1.2).contains(&ratio),

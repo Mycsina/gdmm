@@ -373,15 +373,20 @@ fn imported_build_reproduces_the_2026_08_13_capture_sheet_live_data() {
     assert_eq!(stats["armor"], 1779.0, "armor matches the capture exactly");
 }
 
-/// M23-A2: the acceptance fixture now carries the real character's roll
-/// seeds (attached from `fixtures/import/sorcerer_v11_fixture.gdc`, the same
-/// character, gear 1:1). With `--roll-mode imported` the build must
-/// reproduce the captured sheet within the display unit, the per-slot
-/// Augmented values the OCR captured (belt fire 85 / lightning 59, medal
-/// lightning 168, legs lightning 120), the game's crit damage display
-/// (+7%), and the documented SHEET-MODE diagnostic line (153,043 vs the
-/// 160,642 anchor, residual attributed in
-/// evidence/m23/a2-dps-fidelity.md — never fitted).
+/// M23-A2 + family #5: the acceptance fixture now carries the real
+/// character's roll seeds (attached from
+/// `fixtures/import/sorcerer_v11_fixture.gdc`, the same character, gear
+/// 1:1). With `--roll-mode imported` the build must reproduce the captured
+/// sheet within the display unit, the per-slot Augmented values the OCR
+/// captured (belt fire 85 / lightning 59, medal lightning 168, legs
+/// lightning 120), the game's crit damage display (+7%), and the
+/// documented SHEET-MODE diagnostic line. Family #5 moved the line
+/// 153,043 -> 190,459: the chance-gated Tempest stage now multiplies the
+/// skill terms AND the former +250 lightning over-fold left the char pool,
+/// so every per-type sheet pool reconciles with the game capture to +/-1.
+/// The old -4.7% agreement was two errors cancelling; the remaining gap is
+/// the unmasked flat-side composition audit — see evidence/m23/poolbonus.md;
+/// never fitted.
 #[test]
 fn acceptance_fixture_with_imported_rolls_reproduces_the_captured_sheet_live_data() {
     let Some(_game) = game_dir() else {
@@ -401,8 +406,11 @@ fn acceptance_fixture_with_imported_rolls_reproduces_the_captured_sheet_live_dat
         "the sheet must display the game's +7% crit damage (Ultos star 5 + elemental infusion 2): {stdout}"
     );
     assert!(
-        stdout.contains("SHEET-MODE dps 153043"),
-        "the sheet line must sit at the documented 153,043 (game anchor 160,642): {stdout}"
+        stdout.contains("SHEET-MODE dps 190459"),
+        "the sheet line must sit at the documented 190,459 (family-#5 staged \
+         multiplier with the Tempest over-fold removed from the char pool; \
+         game anchor 160,642, gap owned by the flat-composition audit in \
+         evidence/m23/poolbonus.md): {stdout}"
     );
     // The sheet stats inside the capture tolerance (the existing capture
     // test tolerates +-1; energy and armor are exact).

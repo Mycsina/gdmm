@@ -8757,6 +8757,266 @@ mod tests {
         assert_eq!(sheet.crit_damage_pct, 5.0);
     }
 
+    /// Family #5: a star pairing `offensive{X}Modifier` with a non-zero
+    /// `{field}ModifierChance` routes into the skill-side bonus stage and
+    /// never folds into the character pools (the engine's char accumulator
+    /// only carries always-on stats); a bare sibling modifier keeps folding
+    /// exactly as before. This is the Reckless Tempest tier2_13e idiom.
+    #[test]
+    fn chance_gated_star_modifier_stages_the_bonus_stream_not_the_char_pool() {
+        let mut vocab = StatVocab::new();
+        let lmod = vocab.intern("offensiveLightningModifier");
+        let lchance = vocab.intern("offensiveLightningModifierChance");
+        let gated = "records/skills/devotion/tier2_13e.dbr".to_string();
+        let bare = "records/skills/devotion/tier2_13c.dbr".to_string();
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let items = empty_items();
+        let mut ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut stars = HashMap::new();
+        stars.insert(gated.clone(), vec![(lmod, 250.0), (lchance, 30.0)]);
+        stars.insert(bare.clone(), vec![(lmod, 50.0)]);
+        ev.star_stats = Box::leak(Box::new(stars));
+        let mut build = Build::default();
+        build.devotions.stars.push(gated);
+        build.devotions.stars.push(bare);
+        let mut base = vec![0.0; vocab.len()];
+        ev.fold_devotions(&mut base, &mut [], &build);
+        assert_eq!(
+            base[lmod as usize], 50.0,
+            "the bare star folds; the chance-gated star must not"
+        );
+        let bonus = ev.player_wide_skill_bonus(&build);
+        assert_eq!(bonus[damage::LIGHTNING as usize], 250.0);
+    }
+
+    /// A `{field}ModifierChance` of zero does not gate: the engine's gate
+    /// exists only when the paired chance is non-zero, so the modifier stays
+    /// an always-on character-pool stat.
+    #[test]
+    fn zero_chance_pairs_keep_the_modifier_bare_everywhere() {
+        let mut vocab = StatVocab::new();
+        let lmod = vocab.intern("offensiveLightningModifier");
+        let lchance = vocab.intern("offensiveLightningModifierChance");
+        let star = "records/skills/devotion/tier9_00a.dbr".to_string();
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let items = empty_items();
+        let mut ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut stars = HashMap::new();
+        stars.insert(star.clone(), vec![(lmod, 120.0), (lchance, 0.0)]);
+        ev.star_stats = Box::leak(Box::new(stars));
+        let mut build = Build::default();
+        build.devotions.stars.push(star);
+        let mut base = vec![0.0; vocab.len()];
+        ev.fold_devotions(&mut base, &mut [], &build);
+        assert_eq!(
+            base[lmod as usize], 120.0,
+            "a zero chance never gates the modifier"
+        );
+        let bonus = ev.player_wide_skill_bonus(&build);
+        assert_eq!(bonus[damage::LIGHTNING as usize], 0.0);
+    }
+
+    /// Per-level indexing gates only the levels whose stat vector pairs a
+    /// non-zero chance, and the len-1 clamp applies per array: once the
+    /// arrays end, later levels keep reading the last paired entry.
+    #[test]
+    fn per_level_chance_indexing_gates_exactly_the_paired_levels() {
+        let mut vocab = StatVocab::new();
+        let lmod = vocab.intern("offensiveLightningModifier");
+        let lchance = vocab.intern("offensiveLightningModifierChance");
+        let path = "skills/toggled_buff.dbr";
+        // Level 1 pairs chance 0 (bare everywhere); level 2 pairs 30 (gated);
+        // the clamp serves both arrays to every later level.
+        let mut s = empty_skill();
+        s.path = path.to_string();
+        s.type_name = "Skill_BuffSelfToggled".to_string();
+        s.name = path.to_string();
+        s.max_level = 2;
+        s.ultimate = 5;
+        s.level_stats = vec![
+            vec![(lmod, 100.0), (lchance, 0.0)],
+            vec![(lmod, 100.0), (lchance, 30.0)],
+        ];
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![s],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let items = empty_items();
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let skill = ev.find_skill(path).unwrap();
+        let lvl1 = ev.bonus_routing(ev.skill_at(skill, 1));
+        assert!(lvl1.target(lmod).is_none(), "level 1 pairs chance 0");
+        assert!(lvl1.machinery.contains(&lchance));
+        let lvl5 = ev.bonus_routing(ev.skill_at(skill, 5));
+        assert_eq!(
+            lvl5.target(lmod),
+            Some(&[damage::LIGHTNING][..]),
+            "levels past the array end clamp onto the gated pair"
+        );
+        // The permanent-sheet fold and the player-wide scan agree at the
+        // clamped effective level (3 pts -> level 3 -> gated slice).
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        build.skills.points.insert(path.to_string(), 3);
+        let mut base = vec![0.0; vocab.len()];
+        ev.fold_skills_scoped(&mut base, &mut [], &build);
+        assert_eq!(
+            base[lmod as usize], 0.0,
+            "the gated level's value must stay out of the char pool"
+        );
+        let bonus = ev.player_wide_skill_bonus(&build);
+        assert_eq!(bonus[damage::LIGHTNING as usize], 100.0);
+    }
+
+    /// Proc-payload stars (`*_skill.dbr`) are owned by the uptime-weighted
+    /// proc stream: their payloads' own chance-gated modifiers stage the
+    /// payload hits through `proc_inputs`, so the player-wide scan must not
+    /// pick them up (double counting).
+    #[test]
+    fn proc_payload_stars_stay_out_of_the_player_wide_bonus_stream() {
+        let mut vocab = StatVocab::new();
+        let lmod = vocab.intern("offensiveLightningModifier");
+        let lchance = vocab.intern("offensiveLightningModifierChance");
+        let payload = "records/skills/devotion/tier7_99_skill.dbr".to_string();
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let items = empty_items();
+        let mut ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut stars = HashMap::new();
+        stars.insert(payload.clone(), vec![(lmod, 300.0), (lchance, 40.0)]);
+        ev.star_stats = Box::leak(Box::new(stars));
+        let mut build = Build::default();
+        build.devotions.stars.push(payload);
+        let mut base = vec![0.0; vocab.len()];
+        ev.fold_devotions(&mut base, &mut [], &build);
+        assert_eq!(
+            base[lmod as usize], 0.0,
+            "payload stats never fold unconditionally (family #2)"
+        );
+        let bonus = ev.player_wide_skill_bonus(&build);
+        assert_eq!(
+            bonus[damage::LIGHTNING as usize],
+            0.0,
+            "payload gating belongs to proc_inputs, not the player-wide scan"
+        );
+    }
+
+    /// The elemental chance field gates all three elemental types (the same
+    /// fold rule as the bare elemental percent).
+    #[test]
+    fn elemental_modifier_chance_routes_to_all_three_types() {
+        let mut vocab = StatVocab::new();
+        let emod = vocab.intern("offensiveElementalModifier");
+        let echance = vocab.intern("offensiveElementalModifierChance");
+        let star = "records/skills/devotion/tier8_00a.dbr".to_string();
+        let sets = HashMap::new();
+        let trees = [tree0()];
+        let items = empty_items();
+        let mut ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut stars = HashMap::new();
+        stars.insert(star.clone(), vec![(emod, 60.0), (echance, 20.0)]);
+        ev.star_stats = Box::leak(Box::new(stars));
+        let mut build = Build::default();
+        build.devotions.stars.push(star);
+        let mut base = vec![0.0; vocab.len()];
+        ev.fold_devotions(&mut base, &mut [], &build);
+        assert_eq!(base[emod as usize], 0.0);
+        let bonus = ev.player_wide_skill_bonus(&build);
+        for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
+            assert_eq!(bonus[t as usize], 60.0, "type {t}");
+        }
+    }
+
+    /// The pool application: `mult[t] = 1 + (pct_char[t] + global +
+    /// |base[t]| x (1 + bonus[t]/100)) / 100` — the staged modifier
+    /// multiplies the skill's own percent term only, per type.
+    #[test]
+    fn the_bonus_stage_multiplies_only_its_types_skill_term() {
+        let mut vocab = StatVocab::new();
+        vocab.intern("offensiveLightningModifier");
+        let path = "skills/staged.dbr";
+        skill_with(path, "Skill_Targeted", vec![]);
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![skill_with(path, "Skill_Targeted", vec![])],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let items = empty_items();
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        let mut terms = [0.0; N_TYPES];
+        terms[damage::LIGHTNING as usize] = 100.0;
+        terms[damage::FIRE as usize] = 100.0;
+        let mut bonus = [0.0; N_TYPES];
+        bonus[damage::LIGHTNING as usize] = 250.0;
+        let mut flat_single = [0.0; N_TYPES];
+        flat_single[damage::LIGHTNING as usize] = 10.0;
+        flat_single[damage::FIRE as usize] = 10.0;
+        let inputs = SkillInputs {
+            level: 1,
+            main_skill_stats: &[],
+            stats: vec![],
+            terms,
+            bonus,
+            skill_conversions: vec![],
+            item_modifiers: vec![],
+            leech_sources: vec![],
+            dot_sources: vec![],
+            itemmod_flat_min: [0.0; N_TYPES],
+            itemmod_flat_max: [0.0; N_TYPES],
+            itemmod_flat_single: [0.0; N_TYPES],
+            mod_flat_min: [0.0; N_TYPES],
+            mod_flat_max: [0.0; N_TYPES],
+            mod_flat_single: [0.0; N_TYPES],
+            flat_min: [0.0; N_TYPES],
+            flat_max: [0.0; N_TYPES],
+            flat_single,
+        };
+        let base = vec![0.0; vocab.len()];
+        let skill = ev.find_skill(path).unwrap();
+        let hr = ev.compute_hit(&base, &[], &inputs, &[], &build, 1, skill);
+        // Lightning: 10 x (1 + (100 x (1 + 250/100))/100) = 10 x 4.5 = 45.
+        // Fire (ungated): 10 x (1 + 100/100) = 20 — its term is NOT staged.
+        assert!(
+            (hr.hit[damage::LIGHTNING as usize] - 45.0).abs() < 1e-3,
+            "lightning {}",
+            hr.hit[damage::LIGHTNING as usize]
+        );
+        assert!(
+            (hr.hit[damage::FIRE as usize] - 20.0).abs() < 1e-3,
+            "fire {}",
+            hr.hit[damage::FIRE as usize]
+        );
+    }
+
     #[test]
     fn sheet_mode_is_per_hit_times_rate_without_crit_or_mitigation() {
         let mut vocab = StatVocab::new();
@@ -9350,6 +9610,7 @@ mod tests {
             main_skill_stats: &[],
             stats: vec![],
             terms: [0.0; N_TYPES],
+            bonus: [0.0; N_TYPES],
             skill_conversions: vec![],
             item_modifiers: vec![],
             leech_sources: vec![],
@@ -9470,6 +9731,7 @@ mod tests {
             main_skill_stats: &[],
             stats: vec![],
             terms: [0.0; N_TYPES],
+            bonus: [0.0; N_TYPES],
             skill_conversions: vec![],
             item_modifiers: vec![],
             leech_sources: vec![],
