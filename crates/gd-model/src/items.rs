@@ -504,11 +504,10 @@ pub fn is_dev_record(path: &str) -> bool {
 }
 
 /// The record-path roots the game reserves for player inventory items: any
-/// gear record under these roots is player-usable unconditionally. Evidence
-/// (steam-build-24619876): 414 gear records under `records/items/` alone have
-/// zero references from any other record yet are legitimately obtainable
-/// (white drops, faction vendor stock, quest rewards), so eligibility cannot
-/// be reference-based for the item namespace.
+/// gear record under these roots is player-usable unconditionally. Some of
+/// these records have no references from other records yet are legitimately
+/// obtainable (white drops, faction vendor stock, and quest rewards), so
+/// eligibility cannot be reference-based for the item namespace.
 const ITEM_NAMESPACE_ROOTS: [&str; 3] = [
     "records/items/",
     "records/endlessdungeon/items/",
@@ -932,9 +931,8 @@ fn pet_bonus_stats(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Vec<Sp
     let mut bonus_rec = store.get(path);
     // Items point `petBonusName` at a `SkillSecondary_PetModifier` LINK
     // node whose own stat arrays are empty; the actual bonus stats live on
-    // the pet-side skill the node modifies (`petSkillName`, e.g.
-    // medal_d109_summonblightfiend -> modifier_medal_d109_blightbeast,
-    // steam-build-24619876). Follow that one hop; anything else resolves
+    // the pet-side skill the node modifies (`petSkillName`). Follow that one
+    // hop; anything else resolves
     // directly as before.
     if let Some(node) = bonus_rec
         && node.type_name == "SkillSecondary_PetModifier"
@@ -2456,8 +2454,7 @@ mod tests {
     fn pet_bonus_resolves_through_the_petmodifier_link_node() {
         // Items point `petBonusName` at a SkillSecondary_PetModifier link
         // node whose own arrays are empty; the bonus stats live one hop
-        // away on the pet-side skill (steam-build-24619876,
-        // medal_d109_summonblightfiend -> modifier_medal_d109_blightbeast).
+        // away on the pet-side skill.
         let medal = record(
             "records/items/test_medal.dbr",
             "ArmorJewelry_Medal",

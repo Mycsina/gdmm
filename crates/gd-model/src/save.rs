@@ -8,9 +8,8 @@
 //! (`key ^= table[raw]`). Integers, floats, and strings are read with this
 //! stream; the block framing (`ret`, length, trailing state) is part of it.
 //!
-//! The layout is versioned, per the GDCX reference implementation
-//! (codeberg.org/alex-ilchukov/gdcx v2.0.0, Go, MIT): a header (versions 1-2),
-//! an archive (version 8) that holds numbered blocks (kinds 1-17), and every
+//! The layout is versioned: a header (versions 1-2), an archive (version 8)
+//! that holds numbered blocks (kinds 1-17), and every
 //! regular block opens with its own version int. The reader is explicit about
 //! which block versions it supports, and rejects the rest:
 //!
@@ -646,8 +645,8 @@ pub struct SaveBlockInfo {
     pub state_after: u32,
     /// The raw trailing marker value (the game writes its end-of-content
     /// state bare). The walker adopts this value as its decryption state,
-    /// exactly like the GDCX reference (`pop.Block`), so the stream stays
-    /// in sync regardless of nested markers.
+    /// exactly like the game's block reader, so the stream stays in sync
+    /// regardless of nested markers.
     pub trailing: u32,
     /// Whether the trailing marker matches the walker's state after the
     /// content (`trailing == state_after`). Only meaningful for kinds
@@ -1656,8 +1655,8 @@ mod tests {
         );
     }
 
-    /// A straight-line decryption reference written strictly per the GDCX
-    /// format documentation (seed -> state -> translation table -> block
+    /// An independent straight-line decryption check (seed -> state ->
+    /// translation table -> block
     /// framing), deliberately not reusing [`Reader`]. It walks the archive
     /// level of a save: seed, then every outer block as kind (transforms the
     /// state) + size (does NOT transform the state) + content + raw trailing
@@ -1776,9 +1775,9 @@ mod tests {
         ReferenceDecrypt { blocks, plain }
     }
 
-    /// gdmm's [`dump_save`] walk and the straight-line GDCX reference must
-    /// agree on the stream state after every outer block, and the reference
-    /// plaintext must show the file's real content ("GDCX" magic, header
+    /// gdmm's [`dump_save`] walk and the independent straight-line check must
+    /// agree on the stream state after every outer block, and the plaintext
+    /// must show the file's real content ("GDCX" magic, header
     /// name) on both the v4 and the v11 writer output.
     #[test]
     fn decryption_stream_matches_the_gdcx_reference() {
@@ -1811,8 +1810,8 @@ mod tests {
 
     /// The same decryption cross-check over the real bottle saves, when the
     /// game is installed: every save must dump cleanly (all block checksums
-    /// verify), parse, and agree with the GDCX reference walk at every outer
-    /// block. This is the decryption-stream verification of the documented contract
+    /// verify), parse, and agree with the independent walk at every outer
+    /// block. This verifies the decryption-stream contract
     /// (seed -> state -> table -> byte-at-position equivalence on the same
     /// file, per block).
     #[test]

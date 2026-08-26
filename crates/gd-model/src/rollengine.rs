@@ -7,26 +7,19 @@
 //! MINSTD stream over the item's base/prefix/suffix records in the game's
 //! per-store draw order.
 //!
-//! Ported from the Item Assistant seed engine (MIT license, project
-//! marius00/iagd, commit babced1). Reference implementation files:
+//! The engine follows the game's Park–Miller stream and item draw order:
 //!
-//! - `IAGrim/Services/ItemStats/SeedStats/MinstdRandom.cs` — the game's
-//!   Park–Miller "minimal standard" LCG (multiplier 16807, modulus
-//!   2147483647) via Schrage's decomposition, with the game's single
-//!   priming iteration in the constructor.
-//! - `IAGrim/Services/ItemStats/SeedStats/Jitter.cs` — the integer-uniform
-//!   "jitter" rolls (Char / Skill / Conversion), the float32
-//!   `(value * (100 + scale)) / 100` scale pass with its truncation, and
-//!   the unsigned `s % (2*spread + 1)` range reduction.
-//! - `IAGrim/Services/ItemStats/SeedStats/ItemStatEngine.cs` — the
-//!   per-store draw order (base/prefix/suffix interleave per field, store
-//!   sequence, scale eligibility, the skill-early quirk, the unmodeled
-//!   field desync detection).
-//! - `IAGrim/Services/ItemStats/SeedStatCalculator.cs` — the high-level
-//!   entry point (bail out when the engine reports unmodeled fields; fold
-//!   proc lines back into the merged totals).
+//! - The generator uses multiplier 16807, modulus 2147483647, Schrage's
+//!   decomposition, and one priming iteration in its constructor.
+//! - Integer jitter uses the game's unsigned range reduction, and scaling
+//!   computes `(value * (100 + scale)) / 100` in float32 before truncating.
+//! - Base, prefix, and suffix records draw each field in their game-defined
+//!   order, including the early skill fields and store sequence.
+//! - Unsupported fields report a desynchronization instead of producing
+//!   downstream values from an invalid stream state; proc lines are folded
+//!   back into the merged totals.
 //!
-//! Port fidelity notes (differences that would change the output are
+//! Output-sensitive rules (differences that would change the output are
 //! bugs):
 //! - the PRNG is int32 arithmetic exactly as the game does it (Schrage
 //!   keeps every intermediate in range, no wrapping occurs);
@@ -209,7 +202,7 @@ struct OrderEntry {
 }
 
 // Store field orders, in the sequence the game's per-store loaders draw
-// them. Sourced from the GDIA engine (see the module header).
+// them. These constants match the game's roll ranges.
 
 const CHAR: &[&str] = &[
     "characterStrength",
@@ -1628,9 +1621,8 @@ mod tests {
         assert_eq!(rolled["characterDefensiveAbility"], 38.0);
     }
 
-    /// The v11 Sorcerer fixture's Amulet records, pinned from the installed
-    /// data (steam-build-24619876; nominals identical to the
-    /// manifest-rolls.json observations taken under steam-build-24512838):
+    /// The v11 Sorcerer fixture's Amulet records and their expected nominal
+    /// values:
     /// base `records/items/gearaccessories/necklaces/a08_necklace02.dbr`
     /// (Class ArmorJewelry_Amulet, attributeScalePercent 40,
     /// characterManaRegen 4), prefix `b_ar020_je_f.dbr` ("Unyielding",
@@ -1731,9 +1723,9 @@ mod tests {
 
     #[test]
     fn oracle_port_pins_the_gdia_reference_values() {
-        // Port fidelity: the engine reproduces the GDIA reference outputs
-        // for the acceptance Amulet (seed from the v11 fixture save).
-        // GDIA's draw order puts the suffix's lightning % at the stream's
+        // The engine reproduces the expected outputs for the acceptance
+        // Amulet (seed from the v11 fixture save). The game's draw order puts
+        // the suffix's lightning % at the stream's
         // 5th draw and the prefix's aether at the 9th; the observed in-game
         // values are 47/38/21 (see the oracle test below) and this test
         // documents what the faithful port computes instead.

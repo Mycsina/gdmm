@@ -218,8 +218,8 @@ pub struct PetSpawn {
     /// or zero: every player summon without the field is a permanent pet
     /// (briarthorn, hellhound, raven, skeletons, ...), while every summon
     /// that expires in-game authors the field (thermitemines 18 s,
-    /// stormtotem 14 s, mortartrap 24 s, manticore 20 s, ...). Verified on
-    /// steam-build-24619876; no Pet monster record uses `lifeTime`.
+    /// stormtotem 14 s, mortartrap 24 s, manticore 20 s, ...). No Pet
+    /// monster record uses `lifeTime`.
     pub ttl_seconds: Option<f32>,
     /// The pet's base offensive ability growth from its
     /// `characterAttributeEquations` bio record:
@@ -917,7 +917,7 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
     // `SkillSecondary_PetModifier` tree nodes are pure link records: the
     // allocatable stat arrays live on the pet-side skill the node modifies
     // (`petSkillName`, e.g. summon_hellhound2_petmodifier ->
-    // petskill_hellhound_fireclaw, steam-build-24619876). Resolve that
+    // petskill_hellhound_fireclaw). Resolve that
     // record as the implementation exactly like the buff wrappers above;
     // the node's own type name stays the public identity so audit
     // classification is unchanged. The petSkillName link itself is kept in
@@ -1221,8 +1221,8 @@ fn clear_metadata(chain: &[&Record]) -> ClearMeta {
 /// (`PetPlayerScaling`, e.g. Thermite Mines) scale with the player's own
 /// stats and resolve to `None` here.
 ///
-/// The 24619876 build moved the player summons (Briarthorn, Raven, Manticore,
-/// totems) from `Skill_SpawnPet` to `Skill_TargetedSpawnPet`; both types
+/// Player summons (Briarthorn, Raven, Manticore, totems) use
+/// `Skill_TargetedSpawnPet` as well as `Skill_SpawnPet`; both types
 /// carry one `spawnObjects` entry per pet level. The per-level Pet records of
 /// every Pet-type spawn are link-identical in the current data (verified
 /// across all 15 Pet-type targeted spawns; only nonplayer Monster-type
@@ -1233,8 +1233,7 @@ fn pet_spawn_chain(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Option
     // monster record per pet rank. `Skill_SpawnPet`/`Skill_TargetedSpawnPet`
     // summon a pet as the skill's whole effect; the `Skill_Attack*SpawnPet`
     // templates (e.g. Reap Spirit) deal their own attack AND spawn a pet
-    // with the identical monster-record shape (verified on Reap Spirit's
-    // wraiths, steam-build-24619876).
+    // with the identical monster-record shape.
     let is_spawn = rec.type_name == "Skill_SpawnPet"
         || rec.type_name == "Skill_TargetedSpawnPet"
         || (rec.type_name.starts_with("Skill_Attack") && rec.type_name.ends_with("SpawnPet"));
@@ -1755,7 +1754,7 @@ mod tests {
     fn pet_modifier_nodes_resolve_their_pet_skill_implementation() {
         // `SkillSecondary_PetModifier` tree nodes are pure link records;
         // the allocatable stat arrays and tree metadata live on the
-        // pet-side skill the node modifies (steam-build-24619876,
+        // pet-side skill the node modifies,
         // summon_hellhound2_petmodifier -> petskill_hellhound_fireclaw).
         // The node's own type name stays the public identity.
         let node = record(
@@ -2134,8 +2133,8 @@ mod tests {
 
     #[test]
     fn pet_spawn_chain_resolves_both_spawn_styles_identically() {
-        // The 24619876 build moved the player summons from Skill_SpawnPet to
-        // Skill_TargetedSpawnPet; both carry one spawnObjects entry per pet
+        // Player summons can use Skill_SpawnPet or Skill_TargetedSpawnPet;
+        // both carry one spawnObjects entry per pet
         // level and must resolve to the same PetSpawn chain.
         let attack = record(
             "records/skills/playerclass06/pets/petskill_pet_attack.dbr",
@@ -2417,8 +2416,8 @@ mod tests {
 
     #[test]
     fn pet_spawn_chain_parses_lifespan_and_base_oa() {
-        // Data evidence (steam-build-24619876): the summon skill's
-        // `spawnObjectsTimeToLive` is the pet's authored lifespan (Reap
+        // The summon skill's `spawnObjectsTimeToLive` is the pet's authored
+        // lifespan (Reap
         // Spirit 18 s, Thermite Mines 18 s; permanent pets omit it), and
         // every pet bio equation authors OA as `(charLevel*A)+B`
         // (wraith: (charLevel*6.5)+50).

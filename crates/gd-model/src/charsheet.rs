@@ -159,8 +159,7 @@ pub struct Sheet {
     /// Per-type crowd-control duration reduction percent (`defensiveStun`,
     /// `defensiveFreeze`, `defensiveKnockdown`, `defensiveTrap`,
     /// `defensivePetrify`, `defensiveSleep`). Folded additively like the
-    /// generic value. Within one type sources sum additively
-    /// (GetTotalDefenseType 0x180107440); the old
+    /// generic value. Within one type sources sum additively; the old
     /// generic-vs-per-type join question (OQ-CC-1) is not used because crowd
     /// control depends on the opponent; these fields are parsed and
     /// classified as Supported only.

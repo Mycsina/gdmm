@@ -35,9 +35,8 @@
 //!   diff, and never with a silent pass.
 //! - Re-pinning is deliberate and reviewable: `gdmm fixtures repin --plan`
 //!   regenerates every locked value against the installed game and writes
-//!   the old-pinned vs new-value diff to `fixtures/repin-diff.md`; the human
-//!   reviews it, then `gdmm fixtures repin --yes` applies the changes (and
-//! the commit of the diff is the human check). Rows marked unresolved in
+//!   the old-pinned vs new-value diff to `fixtures/repin-diff.md`; after review,
+//!   `gdmm fixtures repin --yes` applies the changes. Rows marked unresolved in
 //!   the fixtures (`"status": "unresolved-on-<build>"`) are refused and
 //!   abort the repin loudly — they can never be silently re-pinned.
 

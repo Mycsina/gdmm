@@ -11,8 +11,8 @@
 //! `lootRandomizerScale`) carry the scaled game-displayed bounds instead
 //! (see [`CorpusTriple::scale_pct`]).
 //!
-//! **Observation status (2026-08-11)**: the v4-layout saves the importer
-//! can read store only the per-item roll *seeds* (`seed`, `componentSeed`,
+//! The saves the importer can read store only the per-item roll *seeds*
+//! (`seed`, `componentSeed`,
 //! `augmentSeed`), never the rolled values, and the v11-layout saves are
 //! now cracked but equally seed-only. So `roll` (the observation slot)
 //! stays `None` and the fit machinery reports insufficiency. seed
@@ -1832,8 +1832,8 @@ mod tests {
 #[cfg(test)]
 mod m22_experiment {
 
-    /// (2026-08-13): the full-build capture oracle — the seed engine
-    /// reproduces the in-game tooltip values of the equipped legendary
+    /// The full-build capture check: the seed engine reproduces the in-game
+    /// tooltip values of the equipped legendary
     /// pieces exactly (jitter + attribute scale over the base records).
     ///
     #[test]
