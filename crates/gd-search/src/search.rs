@@ -3860,12 +3860,34 @@ impl<'a> SearchEngine<'a> {
             // coordinate report contract) and validate it. The defensive
             // legalize re-establishes the validator invariant no matter
             // which repair ran last.
-            self.spend_remaining(&mut best);
+            let skills_selected = self.cfg.improve_subsystems.as_ref().is_none_or(|selected| {
+                selected.contains(&gd_model::build_policy::Subsystem::Skills)
+            });
+            if skills_selected {
+                self.spend_remaining(&mut best);
+            }
             self.legalize_skills(&mut best);
             self.legalize_devotions(&mut best);
             self.seed_policy(&mut best);
             if self.cfg.preserve_initial_build {
                 best = self.normalize_build_for_evaluation(&best);
+            }
+            if let (Some(seed), Some(selected)) = (
+                self.cfg.initial_build.as_ref(),
+                self.cfg.improve_subsystems.as_ref(),
+            ) {
+                // Mastery classes and bar allocations are always frozen by
+                // the subsystem policy, including when skills are selected.
+                best.mastery = seed.mastery;
+                if !selected.contains(&gd_model::build_policy::Subsystem::Skills) {
+                    best.skills = seed.skills.clone();
+                }
+                if !selected.contains(&gd_model::build_policy::Subsystem::Attributes) {
+                    best.attributes = seed.attributes;
+                }
+                if !selected.contains(&gd_model::build_policy::Subsystem::Devotions) {
+                    best.devotions = seed.devotions.clone();
+                }
             }
             let out = self.eval(&best);
             let r = self.rank(&out);
@@ -4240,6 +4262,19 @@ impl<'a> SearchEngine<'a> {
     /// elements the operator removed (0 = no-op, e.g. set destruction on a
     /// set-less build).
     fn apply_destroy(&mut self, build: &mut Build, idx: usize) -> u32 {
+        // The bounded gear repair visits one slot per iteration. Do not first
+        // clear another gear slot: a partially destroyed build cannot be
+        // submitted as an improve candidate until a later repair restores it.
+        // Other selected domains still use their normal destroys.
+        if idx <= 2
+            && self
+                .cfg
+                .improve_subsystems
+                .as_ref()
+                .is_some_and(|selected| selected.contains(&gd_model::build_policy::Subsystem::Gear))
+        {
+            return 0;
+        }
         match idx {
             0 => self.destroy_random_slots(build),
             1 => self.destroy_resist_deficit_slots(build),
