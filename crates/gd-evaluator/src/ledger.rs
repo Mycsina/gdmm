@@ -1135,9 +1135,21 @@ pub fn build_ledger(
     let mut pct_per_type: Vec<Vec<(String, f32)>> = vec![Vec::new(); N_TYPES];
     let mut pct_elemental: Vec<(String, f32)> = Vec::new();
     let mut pct_global: Vec<(String, f32)> = Vec::new();
+    let mut gated_per_type: Vec<Vec<(String, f32)>> = vec![Vec::new(); N_TYPES];
     for source in &sources {
+        let routing = ev.bonus_routing(&source.stats);
         for &(idx, v) in &source.stats {
             if v.abs() < 1e-6 {
+                continue;
+            }
+            if let Some(types) = routing.target(idx) {
+                let value = v * routing.ev_factor(idx);
+                for &t in types {
+                    gated_per_type[t as usize].push((source.name.clone(), value));
+                }
+                continue;
+            }
+            if routing.machinery.contains(&idx) {
                 continue;
             }
             for t in 0..N_TYPES {
@@ -1199,10 +1211,20 @@ pub fn build_ledger(
             pct_eff[t] += v;
         }
     }
-    // Skill-side terms, per record. A chance-gated modifier
-    // (paired non-zero `{field}ModifierChance`) belongs to the Modifier
-    // stream, not here — it re-enters via the gate line below and stages the
-    // terms through the skill-bonus-stage line.
+    for t in 0..N_TYPES {
+        for (src, v) in &gated_per_type[t] {
+            lines.push(LedgerLine {
+                stage: "pct",
+                dmg_type: t as u8,
+                key: format!("pct:{}:chance:{}", t, src),
+                source: format!("{} chance-gated modifier (expected value)", src),
+                value: *v,
+            });
+        }
+        pct_eff[t] += gated_per_type[t].iter().map(|(_, v)| *v).sum::<f32>();
+    }
+    // Skill-side terms, per record. A chance-gated modifier is handled by
+    // the additive expected-value line below, not as a bare term.
     for (record, stats, _) in &skill_sources {
         let routing = ev.bonus_routing(stats);
         let mut per_t = [0.0f32; N_TYPES];
@@ -1246,28 +1268,19 @@ pub fn build_ledger(
             }
         }
     }
-    // ---- the chance-gated Modifier stream ----
-    // The stream entries are excluded from the character pools by the folds
-    // (the engine's char accumulator carries only always-on stats); this
-    // line reproduces their effect on the pipeline: the stage multiplies
-    // the skill-side Value stream by (1 + bonus/100), so per type it
-    // contributes |terms[t]| x bonus[t]/100 percentage points. Per-type hit
-    // math stages each type's term by its own gate.
+    // Chance-gated skill-local modifiers join the same additive pool. Their
+    // values were expected-value weighted while collecting SkillInputs.
     for t in 0..N_TYPES {
-        let stage = inputs.terms[t].abs() * inputs.bonus[t] / 100.0;
-        if stage.abs() > 1e-6 {
+        let value = inputs.bonus[t];
+        if value.abs() > 1e-6 {
             lines.push(LedgerLine {
                 stage: "pct",
                 dmg_type: t as u8,
-                key: format!("pct:{}:skill-bonus-stage", t),
-                source: format!(
-                    "|{:.1}| x (1 + {:.0}/100): the chance-gated modifier sum \
-                     stages this type's skill term",
-                    inputs.terms[t], inputs.bonus[t],
-                ),
-                value: stage,
+                key: format!("pct:{}:chance-gated-skill", t),
+                source: format!("chance-gated skill modifier expected value ({:.1})", value,),
+                value,
             });
-            pct_eff[t] += stage;
+            pct_eff[t] += value;
         }
     }
     // Per-type hit: (own pool after conversion + converted-in) x (1 + pct/100),
@@ -1797,7 +1810,7 @@ pub fn build_ledger(
                 hr.hit[t]
             ));
         }
-        let pipe_pct = hr.pct[t] + hr.global_pct + hr.terms[t].abs() * (1.0 + hr.bonus[t] / 100.0);
+        let pipe_pct = hr.pct[t] + hr.global_pct + hr.terms[t].abs() + hr.bonus[t];
         if (pct_eff[t] - pipe_pct).abs() > 0.05 * pipe_pct.abs().max(1.0) {
             let my_per_type: f32 = pct_per_type[t].iter().map(|(_, v)| v).sum();
             let my_global: f32 = pct_global.iter().map(|(_, v)| v).sum();

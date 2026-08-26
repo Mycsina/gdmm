@@ -117,7 +117,7 @@ fn import_save_round_trips_the_fixture_into_a_buildable_spec_live_data() {
         gear["Relic"]["relic_bonus"],
         serde_json::json!("records/items/lootaffixes/completionrelics/ademo_18a.dbr")
     );
-    // Per-item roll seeds ride along for the seed reconstruction.
+    // Per-item roll seeds ride along for the M20 seed reconstruction.
     let rolls = spec["rolls"].as_object().unwrap();
     assert!(rolls.contains_key("Amulet"));
     assert!(rolls["Amulet"]["item_seed"].as_u64().unwrap() > 0);
@@ -138,7 +138,7 @@ fn import_save_round_trips_the_fixture_into_a_buildable_spec_live_data() {
     std::fs::remove_file(&tmp).ok();
 }
 
-/// the current-format (inventory block v11, skills v8, play summary
+/// M21a: the current-format (inventory block v11, skills v8, play summary
 /// v12) level-100 Sorcerer save imports into the same spec shape as the
 /// v4-era fixture: gear with affixes, per-item seeds, reroll counters.
 #[test]
@@ -221,7 +221,7 @@ fn imported_build_sheet_lies_within_the_roll_envelope_of_the_reference_live_data
             if let Some(rest) = line.strip_prefix("life ") {
                 let mut parts = rest.split_whitespace();
                 stats.insert("life".to_string(), parts.next().unwrap().parse().unwrap());
-                // "life 12006 energy 6108 regen..."
+                // "life 12006  energy 6108  regen ..."
                 stats.insert("energy".to_string(), parts.nth(1).unwrap().parse().unwrap());
             }
             if let Some(rest) = line.strip_prefix("OA ") {
@@ -302,8 +302,8 @@ fn imported_build_reproduces_the_2026_08_13_capture_sheet_live_data() {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
     };
-    // full-build anchor (2026-08-13, character "BATE EM MIM", Ultimate):
-    // with the seed reconstruction the imported build's sheet must lie
+    // M22 full-build anchor (2026-08-13, character "BATE EM MIM", Ultimate):
+    // with the M20 seed reconstruction the imported build's sheet must lie
     // within one display unit of the owner's captured character sheet
     // (OCR-verified screenshots in /Volumes/Projects/gd/captures/).
     let stdout = run(&[
@@ -373,7 +373,7 @@ fn imported_build_reproduces_the_2026_08_13_capture_sheet_live_data() {
     assert_eq!(stats["armor"], 1779.0, "armor matches the capture exactly");
 }
 
-/// The acceptance fixture now carries the real
+/// M23-A2 + the acceptance fixture now carries the real
 /// character's roll seeds (attached from
 /// `fixtures/import/sorcerer_v11_fixture.gdc`, the same character, gear
 /// 1:1). With `--roll-mode imported` the build must reproduce the captured
@@ -383,20 +383,12 @@ fn imported_build_reproduces_the_2026_08_13_capture_sheet_live_data() {
 /// documented SHEET-MODE diagnostic line.
 ///
 /// Sheet-line history moved it 153,043 -> 190,459 -> 190,485
-/// (full authored Tempest value staged on every displayed hit); the ev-sheet
-/// change moves it to 156,435 by weighting every chance-gated `{field}`
-/// Modifier entry by chance/100 in the SHEET identity only — the engine's
-/// display accumulators apply expected value (`CombatDisplayAccumulator::
-/// GetChanceMultiplier`, static scoring result), so Reckless Tempest's
-/// +250% lightning @30% enters all displayed math as +75 points. Combat
-/// evaluation keeps the authored full value (the live engine rolls the
-/// chance stream per application; scheduler-driven windows stage full
-/// value) — the combat DPS line is byte-identical before/after. Residual
-/// vs the game anchor 160,642 is -2.62% under this reading (the prior
-/// tooltip-EV experiment also measured +0.26% for an alternative
-/// retaliation-share reading; both within the documented ambiguity band,
-/// full-value was numerically refuted at +18.6%; the expected-value reading
-/// is retained without fitting any parameters.
+/// (the superseded staged interpretation). The additive damage verdict now
+/// produces 125,914: Reckless Tempest's +250% lightning @30% contributes
+/// +75 typed percent points to every deterministic path. The game anchor is
+/// 160,642; the remaining -21.6% residual is now an explicit flat/composition
+/// audit item, not a fitted multiplier. Combat and sheet paths share the
+/// same deterministic EV contract.
 #[test]
 fn acceptance_fixture_with_imported_rolls_reproduces_the_captured_sheet_live_data() {
     let Some(_game) = game_dir() else {
@@ -416,16 +408,11 @@ fn acceptance_fixture_with_imported_rolls_reproduces_the_captured_sheet_live_dat
         "the sheet must display the game's +7% crit damage (Ultos star 5 + elemental infusion 2): {stdout}"
     );
     assert!(
-        stdout.contains("SHEET-MODE dps 156435"),
-        "the sheet line must sit at the documented 156,435 (ev-sheet: the \
-         chance-gated Tempest stage enters the SHEET identity at its \
-         expected value 250 x 30% = 75, per the engine's display \
-         accumulators; combat DPS stays on the authored full value. Prior \
-         readings: 190,485 full-value, 190,459 at the poolbonus base. Game \
-         anchor 160,642: -2.62% residual here, +0.26% under the alternative \
-         rata-share reading, +18.6% for the refuted full-value model — \
-         ambiguity band is documented; the remaining gap belongs to the \
-         flat-composition audit): \
+        stdout.contains("SHEET-MODE dps 125914"),
+        "the sheet line must sit at the documented 125,914 (the additive \
+         damage verdict puts the chance-gated Tempest entry at its expected \
+         value 250 x 30% = 75 typed percent points; game anchor 160,642 \
+         leaves a -21.6% flat/composition residual for follow-up): \
          {stdout}"
     );
     // The sheet stats inside the capture tolerance (the existing capture

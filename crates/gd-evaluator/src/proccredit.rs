@@ -1,4 +1,4 @@
-//! Closed-form trigger-stream proc credit for the fast score path.
+//! Closed-form trigger-stream proc credit for the fast score path (M23).
 //!
 //! The fold path (`evaluate_targets_fold`) schedules every modeled proc
 //! through `static_trigger_stream` and pays `compute_hit` per damage-bearing
@@ -56,6 +56,9 @@ pub struct ProcCreditTerm {
     /// The proc's own authored % terms per type (compute_hit's skill-side
     /// `terms`), added into the per-eval scale read.
     pub terms_pct: [f32; N_TYPES],
+    /// The proc's chance-gated modifier contribution, expected-value
+    /// weighted and added to the same per-type pool.
+    pub bonus_pct: [f32; N_TYPES],
     /// Mean DoT damage per second per type (same-source pooling).
     pub dot: [f32; N_TYPES],
     /// Source-side DoT % per type (`offensiveSlow{Type}Modifier` values).
@@ -82,6 +85,8 @@ impl ProcCreditTerm {
 #[derive(Debug, Clone, Default)]
 pub struct ProcCreditPlan {
     pub terms: Vec<ProcCreditTerm>,
+    /// Player-wide chance-gated modifiers, already weighted by chance.
+    pub player_wide_bonus: [f32; N_TYPES],
 }
 
 /// Triggers the closed form credits, mirroring `static_term`'s provenance
@@ -109,6 +114,7 @@ impl ProcCreditPlan {
                 icd: proc.icd.max(0.0) as f64,
                 direct: [0.0; N_TYPES],
                 terms_pct: inputs.terms,
+                bonus_pct: inputs.bonus,
                 dot: [0.0; N_TYPES],
                 dot_pct: [0.0; N_TYPES],
                 dot_dur: [0.0; N_TYPES],
@@ -166,7 +172,10 @@ impl ProcCreditPlan {
         for proc in &grant_procs {
             push_term(proc);
         }
-        Self { terms }
+        Self {
+            terms,
+            player_wide_bonus: ev.player_wide_skill_bonus(build).bonus,
+        }
     }
 
     /// Whether no proc credits (the fast-path check).
@@ -230,7 +239,7 @@ pub fn proc_credit_dps(
     }
     let r = &ev.refs;
     // The character-side % read of compute_hit, once per evaluation: the
-    // per-type pool clamped at zero (the same.max(0.0) read), the global
+    // per-type pool clamped at zero (the same .max(0.0) read), the global
     // mult/total pools unclamped, and the elemental modifier folded into
     // fire/cold/lightning. Deviations from compute_hit documented at the
     // call site: conversions/RR and the weapon pool are not applied here.
@@ -255,7 +264,7 @@ pub fn proc_credit_dps(
         } else {
             base[r.pct[t] as usize].max(0.0)
         };
-        pct_scale[t] = 1.0 + (authored + global_pct) / 100.0;
+        pct_scale[t] = 1.0 + (authored + global_pct + plan.player_wide_bonus[t]) / 100.0;
     }
     for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
         pct_scale[t as usize] += ele_pct / 100.0;
@@ -288,9 +297,11 @@ pub fn proc_credit_dps(
             continue;
         }
         // Direct component: per-type scaled flats, phys armored, crit once.
-        // The skill-side terms follow compute_hit's damage-math read
-        // (`terms[t].abs`), applied per type.
-        let scale_of = |t: usize| (pct_scale[t] + term.terms_pct[t].abs() / 100.0) as f64;
+        // The proc's own skill terms and chance-gated modifiers are part of
+        // the same additive per-type percent pool as the character read.
+        let scale_of = |t: usize| {
+            (pct_scale[t] + term.terms_pct[t].abs() / 100.0 + term.bonus_pct[t] / 100.0) as f64
+        };
         let mut nonphys = 0.0f64;
         for t in 0..N_TYPES {
             if t == damage::PHYS as usize || term.direct[t] == 0.0 {
@@ -355,6 +366,7 @@ mod tests {
             "offensivePhysicalMin",
             "offensivePhysicalMax",
             "offensivePhysicalModifier",
+            "offensivePhysicalModifierChance",
             "characterOffensiveAbility",
         ] {
             v.intern(name);
@@ -563,6 +575,31 @@ mod tests {
         assert!(
             (got - expected).abs() <= expected.abs() * 1e-5,
             "credit {got} vs closed form {expected}"
+        );
+    }
+
+    #[test]
+    fn chance_gated_proc_credit_uses_expected_value_once() {
+        let star = "records/skills/devotion/chance_proc.dbr";
+        let mut payload = proc(star, ProcTrigger::OnAttack, 100.0, 0.0, 30.0, 50.0);
+        let chance = vocab().get("offensivePhysicalModifierChance").unwrap();
+        let modifier = vocab().get("offensivePhysicalModifier").unwrap();
+        payload.damage_stats.push((modifier, 100.0));
+        payload.damage_stats.push((chance, 30.0));
+        let mut procs = std::collections::HashMap::new();
+        procs.insert(star.to_string(), payload);
+        let ev = harness(procs);
+        let build = build_with_stars(&[star]);
+        let plan = ProcCreditPlan::build(&ev, &build);
+        assert_eq!(plan.terms.len(), 1);
+        assert_eq!(plan.terms[0].terms_pct[damage::PHYS as usize], 0.0);
+        assert!((plan.terms[0].bonus_pct[damage::PHYS as usize] - 30.0).abs() < 1e-4);
+        let credit = credit_for(&ev, &build);
+        let fold = fold_total_for(&ev, &build);
+        assert!(credit > 0.0 && fold > 0.0);
+        assert!(
+            (credit - fold).abs() < fold * 0.05,
+            "credit {credit} vs fold {fold}"
         );
     }
 

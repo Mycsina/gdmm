@@ -106,21 +106,14 @@ pub fn proc_inputs<'a>(ev: &'a Evaluator<'_>, proc: &'a ProcSkill) -> (SkillInpu
     // The proc's own % terms (its pct fields and elemental modifier).
     let mut terms = [0.0f32; N_TYPES];
     // A payload pairing offensive{X}Modifier with a non-zero
-    // {field}ModifierChance stages its own per-trigger hit through the
-    // Modifier stream. Per-trigger semantics: no uptime weighting here (the
-    // DPS aggregation applies the trigger rate). Both readings are built so
-    // the payload's SkillInputs satisfies the one-rule split (authored for
-    // the scheduler-driven per-hit math, expected value for the display
-    // identity); the trigger stream consumes only the authored math.
+    // {field}ModifierChance contributes its expected value to the same
+    // additive percent pool as ordinary modifiers.
     let mut bonus = [0.0f32; N_TYPES];
-    let mut bonus_sheet = [0.0f32; N_TYPES];
     let routing = ev.bonus_routing(&proc.damage_stats);
     for &(i, v) in &proc.damage_stats {
         if let Some(types) = routing.target(i) {
-            let w = routing.ev_factor(i);
             for &t in types {
-                bonus[t as usize] += v;
-                bonus_sheet[t as usize] += v * w;
+                bonus[t as usize] += v * routing.ev_factor(i);
             }
             continue;
         }
@@ -154,7 +147,6 @@ pub fn proc_inputs<'a>(ev: &'a Evaluator<'_>, proc: &'a ProcSkill) -> (SkillInpu
         stats: proc.damage_stats.clone(),
         terms,
         bonus,
-        bonus_sheet,
         skill_conversions: Vec::new(),
         item_modifiers: Vec::new(),
         leech_sources: {
@@ -198,7 +190,14 @@ pub fn proc_payload(
     sheet: &gd_model::charsheet::Sheet,
     proc: &ProcSkill,
 ) -> (f64, f32, Vec<LeechRateSource>) {
-    let (inputs, dummy) = proc_inputs(ev, proc);
+    let (mut inputs, dummy) = proc_inputs(ev, proc);
+    // The payload sees the same player-wide expected-value modifier pool as
+    // the main hit and the closed-form proc-credit path. Keep it at the
+    // payload boundary so each proc receives it exactly once.
+    let player_wide = ev.player_wide_skill_bonus(build);
+    for t in 0..N_TYPES {
+        inputs.bonus[t] += player_wide.bonus[t];
+    }
     let gear_convs = ev.gear_conversions(build, true);
     let hit = ev.compute_hit(base, min_only, &inputs, &gear_convs, build, 1, &dummy);
     let rr = ev.compute_rr(base, build, target.freeze_eligible);
@@ -873,15 +872,29 @@ impl Evaluator<'_> {
                     // payloads; a pure stat proc's flats are the buff's own
                     // global grant.
                     let exclude_pool = proc.has_damage;
-                    for &(i, v) in proc.damage_stats.iter().chain(proc.buff_stats.iter()) {
-                        if v == 0.0
-                            || w == 0.0
-                            || engine_fields.contains(&i)
-                            || (exclude_pool && is_pool_field(i))
-                        {
+                    let authored: Vec<SparseStat> = proc
+                        .damage_stats
+                        .iter()
+                        .chain(proc.buff_stats.iter())
+                        .copied()
+                        .filter(|&(i, v)| {
+                            v != 0.0
+                                && w != 0.0
+                                && !engine_fields.contains(&i)
+                                && !(exclude_pool && is_pool_field(i))
+                        })
+                        .collect();
+                    let routing = self.bonus_routing(&authored);
+                    for &(i, v) in &authored {
+                        if routing.machinery.contains(&i) {
                             continue;
                         }
-                        term_stats.push((i, v * w));
+                        let ev_value = if routing.target(i).is_some() {
+                            v * routing.ev_factor(i)
+                        } else {
+                            v
+                        };
+                        term_stats.push((i, ev_value * w));
                     }
                 }
                 PayloadKind::EnemyDebuff => {
@@ -1139,6 +1152,7 @@ mod buff_fold_tests {
             "offensiveLightningMin",
             "offensiveLightningMax",
             "offensiveLightningModifier",
+            "offensiveLightningModifierChance",
             "characterOffensiveAbility",
             "characterTotalSpeedModifier",
             "weaponDamagePct",
@@ -1310,6 +1324,41 @@ mod buff_fold_tests {
         // Full uptime: the authored payload.
         let full = ev.fold_proc_payloads(&[(proc.clone(), 1.0, FORMULA)]);
         assert!((value_of(&full.stats, oa) - 25.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pure_player_buff_chance_modifier_is_expected_value_once() {
+        let vocab = test_vocab();
+        let modifier = vocab.get("offensiveLightningModifier").unwrap();
+        let chance = vocab.get("offensiveLightningModifierChance").unwrap();
+        let ev = harness(vocab, HashMap::new(), HashMap::new());
+        let proc = proc_skill(
+            "records/skills/devotion/test_buff.dbr",
+            ProcTrigger::OnAttack,
+            100.0,
+            0.0,
+            3.0,
+            "Skill_BuffSelfDuration",
+            vec![(modifier, 250.0), (chance, 30.0)],
+            Vec::new(),
+            false,
+        );
+        let fold = ev.fold_proc_payloads(&[(proc, 0.5, FORMULA)]);
+        assert!((value_of(&fold.stats, modifier) - 37.5).abs() < 1e-5);
+        assert_eq!(value_of(&fold.stats, chance), 0.0);
+        let proc = proc_skill(
+            "records/skills/devotion/test_buff_full.dbr",
+            ProcTrigger::OnAttack,
+            100.0,
+            0.0,
+            3.0,
+            "Skill_BuffSelfDuration",
+            vec![(modifier, 250.0), (chance, 100.0)],
+            Vec::new(),
+            false,
+        );
+        let fold = ev.fold_proc_payloads(&[(proc, 0.5, FORMULA)]);
+        assert!((value_of(&fold.stats, modifier) - 125.0).abs() < 1e-5);
     }
 
     #[test]

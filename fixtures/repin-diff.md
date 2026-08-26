@@ -282,3 +282,11 @@ identity only; combat keeps authored full values. One pin moved: the
 in-repo acceptance expectation 190485 -> 156435 (-2.62% vs the game
 tooltip 160642; +0.26% under the alternative rata reading — see KB 04
 static-pass verdict and evidence on m23/poolbonus-ev).
+
+## 2026-08-26 — M23 additive modsum follow-up
+
+The final release rerun moves the latest expectation 156435 -> 125914 for
+SHEET-MODE and the combat result 300266 -> 300596. The +330 combat delta is
+the Tempest +75 player-wide expected-value modifier reaching the full proc
+payload; the acceptance ledger contains no direct gear source for this delta.
+Earlier pins remain historical.

@@ -3,6 +3,29 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-26 — M23 modsum: one additive expected-value percent pool
+
+The static DamageAttributeStore verdict supersedes the earlier staged
+skill-bonus interpretation. Chance-gated `{field}Modifier` entries now join
+one typed additive percent accumulator as `value * chance/100` (chance 0 is
+bare; chance >=100 is full). Deterministic evaluator, rotation, ledger,
+procstream, and closed-form proc-credit paths all consume this same EV read.
+The evaluator semantic identity is v7. No current path models Bernoulli
+variance; full authored values remain a future actual-roll concern.
+The data also exposes `offensiveSlow{Type}ModifierChance`; direct offensive
+accumulator evidence does not establish its DoT semantics, so those fields
+remain explicitly outside this change and require a separate capture.
+
+The debug acceptance command is blocked by the existing unclassified-field
+audit. The release binary evaluates the imported acceptance build at
+SHEET-MODE dps 125,914 (per-hit 95,167 at 1.323/s; combat DPS 300,266).
+The release rerun is combat DPS 300,596. The +330 over the prior 300,266 rerun
+is the Tempest +75 player-wide EV reaching the full proc payload; no direct gear
+source for this delta appears in the acceptance ledger. The game anchor remains
+160,642, a measured -21.6% residual assigned to the separate flat/composition
+audit. The integration tree must update `fixtures/repin-diff.md` with both
+historical repins.
+
 ## 2026-08-26 — M23 ev-sheet: expected-value sheet semantics for chance-gated modifiers
 
 KB 04's static pass proved the engine's display accumulators weight every

@@ -346,7 +346,7 @@ fn main_skill<'a>(
 }
 
 /// Every authored chance-gated modifier source this build's
-/// evaluation routes into the skill-side bonus stage, as
+/// evaluation routes into the typed additive percent pool, as
 /// `(record path, detail)` pairs. Mirrors `player_wide_skill_bonus` (stars,
 /// permanent sheet skills + their buff payloads, granted toggles/passives)
 /// plus the main skill chain's own tree modifiers (Savagery's transmuter).
@@ -620,10 +620,8 @@ pub fn build_confidence_components(
         ));
     }
 
-    // The chance-gated skill-side Modifier stream: implemented
-    // (structure confirmed statically against the game's SkillAttributeStore), so
-    // each authored carrier is a Modeled per-source component; no capture
-    // pins the magnitudes yet, so the wording stays explicit.
+    // The chance-gated Modifier stream is expected-value weighted and joins
+    // the typed additive percent pool.
     let mut carriers = chance_gated_carriers(ev, build);
     if let Some(skill) = main_skill(ev, main_skill_path) {
         carriers.extend(main_chain_carriers(ev, build, skill));
@@ -631,13 +629,12 @@ pub fn build_confidence_components(
     for (source, note) in carriers {
         components.push(ComponentConfidence::new(
             source,
-            "chance-gated skill-side bonus stage",
+            "chance-gated additive percent pool",
             Relevance::Headline,
             Confidence::Modeled,
             format!(
-                "routes into the skill-side bonus stage (multiplies the \
-                 skill's own percent terms by 1 + sum/100); structure \
-                 confirmed statically, the magnitude capture is still open{}",
+                "adds value x chance/100 to the matching damage type; \
+                 structure confirmed statically{}",
                 if note.is_empty() {
                     String::new()
                 } else {
@@ -654,10 +651,8 @@ pub fn build_confidence_components(
             "damage pool: the game sheet excludes this star",
             Relevance::Headline,
             Confidence::Approximate,
-            "The star's +250% lightning @30% routes into the skill-side bonus \
-             stage; the game sheet excludes it from the displayed pool while \
-             the DPS identity stages it multiplicatively. The capture to \
-             confirm the split is open.",
+            "The star's +250% lightning @30% contributes +75 expected \
+             lightning-percent points to deterministic damage scoring.",
         ));
     }
 
