@@ -106,21 +106,14 @@ pub fn proc_inputs<'a>(ev: &'a Evaluator<'_>, proc: &'a ProcSkill) -> (SkillInpu
     // The proc's own % terms (its pct fields and elemental modifier).
     let mut terms = [0.0f32; N_TYPES];
     // A payload pairing offensive{X}Modifier with a non-zero
-    // {field}ModifierChance stages its own per-trigger hit through the
-    // Modifier stream. Per-trigger semantics: no uptime weighting here (the
-    // DPS aggregation applies the trigger rate). Both readings are built so
-    // the payload's SkillInputs satisfies the one-rule split (authored for
-    // the scheduler-driven per-hit math, expected value for the display
-    // identity); the trigger stream consumes only the authored math.
+    // {field}ModifierChance contributes its expected value to the same
+    // additive percent pool as ordinary modifiers.
     let mut bonus = [0.0f32; N_TYPES];
-    let mut bonus_sheet = [0.0f32; N_TYPES];
     let routing = ev.bonus_routing(&proc.damage_stats);
     for &(i, v) in &proc.damage_stats {
         if let Some(types) = routing.target(i) {
-            let w = routing.ev_factor(i);
             for &t in types {
-                bonus[t as usize] += v;
-                bonus_sheet[t as usize] += v * w;
+                bonus[t as usize] += v * routing.ev_factor(i);
             }
             continue;
         }
@@ -154,7 +147,6 @@ pub fn proc_inputs<'a>(ev: &'a Evaluator<'_>, proc: &'a ProcSkill) -> (SkillInpu
         stats: proc.damage_stats.clone(),
         terms,
         bonus,
-        bonus_sheet,
         skill_conversions: Vec::new(),
         item_modifiers: Vec::new(),
         leech_sources: {

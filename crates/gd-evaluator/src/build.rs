@@ -257,11 +257,9 @@ pub fn charge_skill_cost(base_skill_cost: f32, base_cooldown: f32) -> f32 {
     base_skill_cost / base_cooldown.max(0.001)
 }
 
-/// The routing rule of one chance field: a
-/// non-zero `offensive{Type}ModifierChance` entry gates its paired modifier
-/// into the engine's skill-side Modifier stream — a separate stage that
-/// multiplies the skill-side Value stream by (1 + sum/100) instead of
-/// folding into one additive pool.
+/// The routing rule of one chance field: a non-zero
+/// `offensive{Type}ModifierChance` entry routes its paired modifier into the
+/// typed additive damage-percent pool with expected-value weighting.
 #[derive(Debug, Clone)]
 pub struct ChanceRoute {
     /// The paired `offensive{Type}Modifier` vocab index.
@@ -280,9 +278,7 @@ pub struct ChanceRoute {
 pub(crate) struct BonusRouting {
     /// `(modifier vocab index, affected damage types, authored chance)`
     /// per gated modifier present in the slice. The chance is the gating
-    /// slice's own `{field}ModifierChance` value (>0 here); consumers that
-    /// stage the display/sheet reading weight the entry by
-    /// [`Self::ev_factor`], scheduler-driven consumers keep the full value.
+    /// slice's own `{field}ModifierChance` value (>0 here).
     pub routed: Vec<(u16, Vec<u8>, f32)>,
     /// Chance-field indices present in the slice.
     pub machinery: Vec<u16>,
@@ -315,8 +311,8 @@ impl BonusRouting {
     }
 
     /// Whether one stat entry of this slice belongs to the Modifier
-    /// stream: a chance-gated modifier value (routed to the
-    /// skill-side bonus stage) or the chance machinery itself. Stream
+    /// stream: a chance-gated modifier value or the chance machinery itself.
+    /// Stream
     /// entries never fold into the character pools — the engine's char
     /// accumulator only carries always-on stats, which is why the game
     /// sheet excludes Reckless Tempest's star while sibling stars fold.
@@ -325,20 +321,13 @@ impl BonusRouting {
     }
 }
 
-/// Both readings of the Modifier stream, per damage type. ONE
-/// principled split: `combat` carries the authored full
-/// values for scheduler-driven evaluation (the live engine rolls the chance
-/// stream per application — every window that passes stages its full
-/// value); `sheet` carries the expected value (value x chance/100) that the
-/// engine's display accumulators apply to every displayed number, which
-/// tooltip/sheet-mode verification reproduces.
+/// Expected-value contribution of chance-gated modifiers, per damage type.
+/// Deterministic evaluator and search paths use this one accumulator. Live
+/// combat can retain Bernoulli-full variance in a future roll path, but no
+/// such roll is modeled by the evaluator.
 #[derive(Debug, Default)]
 pub(crate) struct StreamBonus {
-    /// Authored full values (scheduler-driven consumers).
-    pub combat: [f32; N_TYPES],
-    /// Expected-value weighting: each gated entry scaled by chance/100
-    /// (sheet/verification consumers).
-    pub sheet: [f32; N_TYPES],
+    pub bonus: [f32; N_TYPES],
 }
 
 impl<'a> Evaluator<'a> {
@@ -1372,13 +1361,7 @@ impl<'a> Evaluator<'a> {
     /// Skill-chain-local sources (Savagery's transmuter) are scanned in
     /// [`Self::collect_skill_inputs`] per skill.
     ///
-    /// Returns both readings of the stream. `combat` keeps the authored
-    /// full values for the scheduler-driven math (the live engine rolls the
-    /// chance stream per application, so every scheduled window that passes
-    /// contributes its full value); `sheet` weights each gated entry by
-    /// chance/100 — the expected value the engine's DISPLAY accumulators
-    /// apply (`CombatDisplayAccumulator::GetChanceMultiplier`),
-    /// which is what tooltip/sheet-mode verification must reproduce.
+    /// Returns the expected-value stream used by every deterministic path.
     pub(crate) fn player_wide_skill_bonus(&self, build: &Build) -> StreamBonus {
         let mut out = StreamBonus::default();
         if self.refs.chance_routes.is_empty() {
@@ -1393,8 +1376,7 @@ impl<'a> Evaluator<'a> {
                 if let Some(types) = routing.target(i) {
                     let w = routing.ev_factor(i);
                     for &t in types {
-                        out.combat[t as usize] += v;
-                        out.sheet[t as usize] += v * w;
+                        out.bonus[t as usize] += v * w;
                     }
                 }
             }
@@ -1524,7 +1506,8 @@ impl<'a> Evaluator<'a> {
                     continue;
                 }
                 // Chance-gated modifier values of a permanent
-                // sheet skill act only through the skill-side bonus stage
+                // Chance-gated values are collected separately from the
+                // always-on character pool.
                 // (`player_wide_skill_bonus`); they never fold into the
                 // character pools.
                 let routing = self.bonus_routing(stats);
@@ -1754,7 +1737,6 @@ impl<'a> Evaluator<'a> {
                 if let Some(stats) = self.star_stats.get(star) {
                     // A star's chance-gated modifier values (the
                     // Reckless Tempest idiom) act only through the skill-side
-                    // bonus stage; the game sheet excludes them from the
                     // character pools while bare sibling stars fold.
                     let routing = self.bonus_routing(stats);
                     if crate::build::dbg_enabled() {
@@ -3980,21 +3962,9 @@ impl<'a> Evaluator<'a> {
         let r = &self.refs;
         let stats = &inputs.stats;
         let terms = inputs.terms;
-        //  Modifier stream: the chance-gated percent modifiers. The
-        // engine's skill-attribute accumulator has ONE generic Damage slot
-        // (SkillAttributeType 0), so the tooltip/sheet identity stages the
-        // CROSS-TYPE sum: |ΣValue| x (1 + ΣModifier/100). The per-hit math
-        // keeps the typed routing (a lightning gate multiplies only the
-        // lightning term).
-        //
-        // TWO readings, one rule: the per-hit math
-        // below stages `bonus` at its authored full value (the live engine
-        // rolls the chance stream per application; scheduler-driven windows
-        // that pass count in full), while the tooltip/sheet identity stages
-        // `bonus_sheet` — the expected value the engine's DISPLAY
-        // accumulators apply (value x chance/100).
+        // Chance-gated modifiers are already expected-value weighted during
+        // collection. They join the ordinary typed percent pool below.
         let bonus = inputs.bonus;
-        let bonus_scalar = 1.0 + inputs.bonus_sheet.iter().sum::<f32>() / 100.0;
         // Skill-side flat pools (pooled per source in `collect_skill_inputs`,
         // where a Min-only fixed-damage source counts in both the min and the
         // max side). Single-value flat is added outright.
@@ -4398,19 +4368,12 @@ impl<'a> Evaluator<'a> {
         // new type's bonuses). Fixture-verified: 100 phys, 100% phys->fire,
         // +100% phys, +300% fire => 400 fire.
         //
-        // The skill-side terms follow the same per-type rule in the damage
-        // math. The game's TOOLTIP multiplier (and thus its sheet DPS) is
-        // different: `GetTotalSkillAttribute(0=Damage)` accumulates the
-        // skill's % modifiers over ONE cross-type damage attribute (the
-        // pool formula's `|base| + |base|·bonus/100`), so the sheet-mode
-        // line applies `terms_total` cross-type in `main_skill_dps_inner`.
-        // The damage-math multiplier per type (character pools + the
-        // skill-side terms applied per type, each type's term staged by its
-        // own chance gate).
+        // All offensive percent modifiers use one additive accumulator per
+        // damage type. Chance-gated values in `bonus` are expected values;
+        // no Bernoulli roll is modeled on this deterministic path.
         let mut combat_mult = [1.0f32; N_TYPES];
         for t in 0..N_TYPES {
-            let mult =
-                1.0 + (pct[t] + global_pct + terms[t].abs() * (1.0 + bonus[t] / 100.0)) / 100.0;
+            let mult = 1.0 + (pct[t] + global_pct + terms[t].abs() + bonus[t]) / 100.0;
             combat_mult[t] = mult;
             hit[t] *= mult;
             hit_min[t] *= mult;
@@ -4448,10 +4411,9 @@ impl<'a> Evaluator<'a> {
                 }
             }
             println!(
-                "] global_pct {global_pct:.2}  bonus [{b:?}]  sheet-sum {sheet_sum:.1}  terms_total {terms_total:.1}  pre-pct hit [{hit0}]",
+                "] global_pct {global_pct:.2}  bonus [{b:?}]  terms_total {terms_total:.1}  pre-pct hit [{hit0}]",
                 b = bonus,
-                sheet_sum = inputs.bonus_sheet.iter().sum::<f32>(),
-                terms_total = terms.iter().map(|v| v.abs()).sum::<f32>() * bonus_scalar,
+                terms_total = terms.iter().map(|v| v.abs()).sum::<f32>(),
                 hit0 = {
                     let mut s = String::new();
                     for t in 0..N_TYPES {
@@ -4489,14 +4451,11 @@ impl<'a> Evaluator<'a> {
             }
             println!("DEBUG dps hit post-pct [{s}]");
         }
-        // The tooltip-semantics skill-side total: the single generic Damage
-        // attribute of the engine's skill-attribute accumulator — the summed
-        // Value stream staged once by the summed Modifier stream.
-        let terms_total: f32 = terms.iter().map(|v| v.abs()).sum::<f32>() * bonus_scalar;
+        let terms_total: f32 = terms.iter().map(|v| v.abs()).sum::<f32>();
         let mut tooltip_mult = [1.0f32; N_TYPES];
         let mut tooltip_hit = [0.0f32; N_TYPES];
         for t in 0..N_TYPES {
-            tooltip_mult[t] = 1.0 + (pct[t] + global_pct + terms_total) / 100.0;
+            tooltip_mult[t] = combat_mult[t];
             // The tooltip line: the cross-type multiplier on the hit without
             // the uncovered tree-modifier flat (after its conversions).
             tooltip_hit[t] = (hit[t] / combat_mult[t] - excluded_d[t]) * tooltip_mult[t];
@@ -5918,17 +5877,13 @@ impl<'a> Evaluator<'a> {
         // per record at the effective level: value and chance arrays index
         // identically (`skill_at` clamps min(level-1, len-1)), so both
         // coexist in one level-stat slice exactly when the level gates.
-        // Item-skill-modifier % stats are already folded into the character
-        // pool (the scratch overlay below) and are deliberately excluded
-        // here.
+        // Bare item-skill-modifier % stats are folded into the character pool
+        // below; chance-gated item modifiers join `bonus` instead.
         //
-        // Both readings are collected (see [`StreamBonus`]): `bonus` keeps
-        // each gated entry at its authored full value for the scheduler-
-        // driven per-hit math; `bonus_sheet` weights it by chance/100 for
-        // the tooltip/sheet-mode identity.
+        // Each gated entry contributes its expected value to the one
+        // deterministic additive percent pool.
         let mut terms = [0.0; N_TYPES];
         let mut bonus = [0.0; N_TYPES];
-        let mut bonus_sheet = [0.0; N_TYPES];
         for slice in &term_slices {
             let routing = self.bonus_routing(slice);
             for &(i, v) in slice.iter() {
@@ -5938,10 +5893,8 @@ impl<'a> Evaluator<'a> {
                     continue;
                 }
                 if let Some(types) = routing.target(i) {
-                    let w = routing.ev_factor(i);
                     for &t in types {
-                        bonus[t as usize] += v;
-                        bonus_sheet[t as usize] += v * w;
+                        bonus[t as usize] += v * routing.ev_factor(i);
                     }
                     continue;
                 }
@@ -6082,8 +6035,18 @@ impl<'a> Evaluator<'a> {
             }
         }
         for modifier in &item_modifiers {
+            let routing = self.bonus_routing(&modifier.stats);
             for &(idx, value) in &modifier.stats {
-                scratch[idx as usize] += value;
+                if routing.is_stream_entry(idx) {
+                    if let Some(types) = routing.target(idx) {
+                        let value = value * routing.ev_factor(idx);
+                        for &t in types {
+                            bonus[t as usize] += value;
+                        }
+                    }
+                } else {
+                    scratch[idx as usize] += value;
+                }
             }
             pool_source(&modifier.stats, FlatSource::ItemMod);
             stats.extend_from_slice(&modifier.stats);
@@ -6098,14 +6061,12 @@ impl<'a> Evaluator<'a> {
         // Join the player-wide Modifier stream (devotion stars,
         // permanent toggles/passives and their linked buffs, granted
         // toggles/passives). The character pools keep every authored value
-        // exactly as before (the engine's char(type) read is additive); the
-        // stage multiplies the skill-side Value stream by (1 + sum/100) on
-        // top. Both readings join: authored for the per-hit math, expected
-        // value for the tooltip/sheet-mode identity.
+        // exactly as before (the engine's char(type) read is additive).
+        // Deterministic scoring adds each gate's expected value to the typed
+        // percent pool.
         let player_wide = self.player_wide_skill_bonus(build);
         for t in 0..N_TYPES {
-            bonus[t] += player_wide.combat[t];
-            bonus_sheet[t] += player_wide.sheet[t];
+            bonus[t] += player_wide.bonus[t];
         }
         SkillInputs {
             level,
@@ -6113,7 +6074,6 @@ impl<'a> Evaluator<'a> {
             stats,
             terms,
             bonus,
-            bonus_sheet,
             skill_conversions,
             item_modifiers,
             leech_sources,
@@ -6204,22 +6164,9 @@ pub struct SkillInputs<'a> {
     pub stats: Vec<SparseStat>,
     /// Skill-side per-type % terms (skill + tree modifiers only).
     pub terms: [f32; N_TYPES],
-    /// The Modifier stream: chance-gated percent modifiers
-    /// (`offensive{X}Modifier` authored with a non-zero
-    /// `{field}ModifierChance`) reachable by this skill — its own chain's
-    /// slices plus every player-wide source the folds routed onto the
-    /// synthetic bonus slots. The skill-side stage multiplies the Value
-    /// stream by (1 + bonus/100). Authored full values: this is what the
-    /// scheduler-driven per-hit math stages (the live engine rolls the
-    /// chance stream per application, so each passing window counts in
-    /// full).
+    /// Expected-value contribution of chance-gated percent modifiers. This
+    /// joins the ordinary typed percent pool as one additive accumulator.
     pub bonus: [f32; N_TYPES],
-    /// The same Modifier stream weighted for verification: every gated
-    /// entry scaled by chance/100 (expected value), matching the engine's
-    /// display accumulators (`CombatDisplayAccumulator::
-    /// GetChanceMultiplier`) — the tooltip/sheet-mode
-    /// identity stages through this bucket.
-    pub bonus_sheet: [f32; N_TYPES],
     pub skill_conversions: Vec<(u8, u8, f32)>,
     pub item_modifiers: Vec<&'a ItemSkillModifier>,
     /// Skill-local ADCTH sources, retained separately so targeted item
@@ -6281,23 +6228,16 @@ pub struct HitResult {
     pub global_pct: f32,
     /// Skill-side per-type % terms (skill + tree modifiers only).
     pub terms: [f32; N_TYPES],
-    /// The Modifier stream per type: the chance-gated percent
-    /// modifiers (`offensive{X}Modifier` paired with a non-zero
-    /// `{field}ModifierChance`), at their authored full values. The per-hit
-    /// math stages each type's term by its own bonus; the tooltip identity
-    /// stages the expected-value reading (`bonus_sheet`) instead.
+    /// Expected-value Modifier stream per type. It is added to the same
+    /// typed percent pool as character and skill terms.
     pub bonus: [f32; N_TYPES],
-    /// The skill-side terms summed across types (the game's
-    /// `GetTotalSkillAttribute(0=Damage)`): the tooltip/sheet-mode
-    /// multiplier applies this cross-type, the damage math per-type.
+    /// The skill-side terms summed across types for diagnostics.
     pub terms_total: f32,
     /// Per-type damage after conversions, before % bonuses.
     pub pre_pct: [f32; N_TYPES],
     /// Per-type damage after % bonuses, before target resists.
     pub hit: [f32; N_TYPES],
-    /// The per-type damage-math multipliers (character pools + per-type
-    /// skill terms) and the tooltip-math multipliers (character pools +
-    /// the cross-type `terms_total`), for the sheet-mode re-scale.
+    /// Per-type additive-pool multipliers used by both deterministic paths.
     pub combat_mult: [f32; N_TYPES],
     pub tooltip_mult: [f32; N_TYPES],
     /// The tooltip-semantics per-type hit: the cross-type multiplier on the
@@ -9319,12 +9259,12 @@ mod tests {
     }
 
     /// A star pairing `offensive{X}Modifier` with a non-zero
-    /// `{field}ModifierChance` routes into the skill-side bonus stage and
+    /// `{field}ModifierChance` routes into the typed additive percent pool and
     /// never folds into the character pools (the engine's char accumulator
     /// only carries always-on stats); a bare sibling modifier keeps folding
     /// exactly as before. This is the Reckless Tempest tier2_13e idiom.
     #[test]
-    fn chance_gated_star_modifier_stages_the_bonus_stream_not_the_char_pool() {
+    fn chance_gated_star_modifier_joins_the_additive_pool_not_the_char_pool() {
         let mut vocab = StatVocab::new();
         let lmod = vocab.intern("offensiveLightningModifier");
         let lchance = vocab.intern("offensiveLightningModifierChance");
@@ -9349,32 +9289,30 @@ mod tests {
         );
         let bonus = ev.player_wide_skill_bonus(&build);
         assert_eq!(
-            bonus.combat[damage::LIGHTNING as usize],
-            250.0,
-            "the combat reading keeps the authored full value"
+            bonus.bonus[damage::LIGHTNING as usize],
+            75.0,
+            "the chance-gated value is expected-value weighted"
         );
         assert!(
-            (bonus.sheet[damage::LIGHTNING as usize] - 75.0).abs() < 1e-4,
-            "the sheet reading weights the gated entry by chance/100 \
-             (250 x 30% = 75, the engine's display-accumulator rule), got {}",
-            bonus.sheet[damage::LIGHTNING as usize]
+            (bonus.bonus[damage::LIGHTNING as usize] - 75.0).abs() < 1e-4,
+            "the additive stream weights by chance/100 (250 x 30% = 75), got {}",
+            bonus.bonus[damage::LIGHTNING as usize]
         );
     }
 
     /// EV-sheet rule, skill-chain-local idiom (synthetic skill): a main
     /// skill pairing `offensive{X}Modifier` 250 with
-    /// `{field}ModifierChance` 30 feeds BOTH readings of the chance-gated
-    /// stream in `collect_skill_inputs` — the authored 250 into `bonus`
-    /// (scheduler-driven per-hit math stages full windows) and the expected
-    /// value 75 into `bonus_sheet` (the tooltip/sheet-mode identity).
+    /// `{field}ModifierChance` contributes one expected-value entry to the
+    /// additive stream. The 0/30/100 cases distinguish absent, partial, and
+    /// ungated chances without a second combat-versus-sheet accumulator.
     #[test]
     fn chance_gated_modifier_sheet_contribution_is_value_times_chance() {
-        let cases: &[(&str, f32, f32, f32)] = &[
-            // (label, authored chance, expected combat bucket, expected sheet bucket)
-            ("gated at 30%", 30.0, 250.0, 75.0),
-            ("chance 100 is ungated", 100.0, 250.0, 250.0),
+        let cases: &[(&str, f32, f32)] = &[
+            ("gated at 0%", 0.0, 0.0),
+            ("gated at 30%", 30.0, 75.0),
+            ("chance 100 is ungated", 100.0, 250.0),
         ];
-        for &(label, chance, want_combat, want_sheet) in cases {
+        for &(label, chance, want) in cases {
             let mut vocab = StatVocab::new();
             let lmod = vocab.intern("offensiveLightningModifier");
             let lchance = vocab.intern("offensiveLightningModifierChance");
@@ -9408,15 +9346,10 @@ mod tests {
             let mut scratch = Vec::new();
             let inputs =
                 ev.collect_skill_inputs(&base, &build, &trees[0].skills[0], &[], &mut scratch);
-            assert_eq!(
-                inputs.bonus[damage::LIGHTNING as usize],
-                want_combat,
-                "{label}: combat bucket"
-            );
             assert!(
-                (inputs.bonus_sheet[damage::LIGHTNING as usize] - want_sheet).abs() < 1e-4,
-                "{label}: sheet bucket {}, want {want_sheet}",
-                inputs.bonus_sheet[damage::LIGHTNING as usize]
+                (inputs.bonus[damage::LIGHTNING as usize] - want).abs() < 1e-4,
+                "{label}: additive bucket {}, want {want}",
+                inputs.bonus[damage::LIGHTNING as usize]
             );
         }
     }
@@ -9468,9 +9401,9 @@ mod tests {
                 "{label}: no combat-stream entry"
             );
             assert_eq!(
-                inputs.bonus_sheet[damage::LIGHTNING as usize],
+                inputs.bonus[damage::LIGHTNING as usize],
                 0.0,
-                "{label}: no sheet-stream entry"
+                "{label}: no additive-stream entry"
             );
             assert_eq!(
                 inputs.terms[damage::LIGHTNING as usize],
@@ -9505,8 +9438,7 @@ mod tests {
             "a zero chance never gates the modifier"
         );
         let bonus = ev.player_wide_skill_bonus(&build);
-        assert_eq!(bonus.combat[damage::LIGHTNING as usize], 0.0);
-        assert_eq!(bonus.sheet[damage::LIGHTNING as usize], 0.0);
+        assert_eq!(bonus.bonus[damage::LIGHTNING as usize], 0.0);
     }
 
     /// Per-level indexing gates only the levels whose stat vector pairs a
@@ -9571,12 +9503,12 @@ mod tests {
             "the gated level's value must stay out of the char pool"
         );
         let bonus = ev.player_wide_skill_bonus(&build);
-        assert_eq!(bonus.combat[damage::LIGHTNING as usize], 100.0);
+        assert!((bonus.bonus[damage::LIGHTNING as usize] - 30.0).abs() < 1e-4);
         assert!(
-            (bonus.sheet[damage::LIGHTNING as usize] - 30.0).abs() < 1e-4,
-            "the gated level's sheet reading is its expected value \
+            (bonus.bonus[damage::LIGHTNING as usize] - 30.0).abs() < 1e-4,
+            "the gated level's expected value is 30 \
              (100 x 30% = 30), got {}",
-            bonus.sheet[damage::LIGHTNING as usize]
+            bonus.bonus[damage::LIGHTNING as usize]
         );
     }
 
@@ -9607,11 +9539,11 @@ mod tests {
         );
         let bonus = ev.player_wide_skill_bonus(&build);
         assert_eq!(
-            bonus.combat[damage::LIGHTNING as usize],
+            bonus.bonus[damage::LIGHTNING as usize],
             0.0,
             "payload gating belongs to proc_inputs, not the player-wide scan"
         );
-        assert_eq!(bonus.sheet[damage::LIGHTNING as usize], 0.0);
+        assert_eq!(bonus.bonus[damage::LIGHTNING as usize], 0.0);
     }
 
     /// The elemental chance field gates all three elemental types (the same
@@ -9636,23 +9568,20 @@ mod tests {
         assert_eq!(base[emod as usize], 0.0);
         let bonus = ev.player_wide_skill_bonus(&build);
         for t in [damage::FIRE, damage::COLD, damage::LIGHTNING] {
-            assert_eq!(bonus.combat[t as usize], 60.0, "type {t}");
+            assert_eq!(bonus.bonus[t as usize], 12.0, "type {t}");
             assert!(
-                (bonus.sheet[t as usize] - 12.0).abs() < 1e-4,
+                (bonus.bonus[t as usize] - 12.0).abs() < 1e-4,
                 "type {t}: expected value 60 x 20%, got {}",
-                bonus.sheet[t as usize]
+                bonus.bonus[t as usize]
             );
         }
     }
 
-    /// The pool application: `mult[t] = 1 + (pct_char[t] + global +
-    /// |base[t]| x (1 + bonus[t]/100)) / 100` — the staged modifier
-    /// multiplies the skill's own percent term only, per type. The per-hit
-    /// math stages the AUTHORED bucket (a 250 gate stages in full); the
-    /// tooltip/sheet identity stages the EV bucket (75 = 250 x 30%)
-    /// cross-type — both readings proven on one HitResult.
+    /// All percent sources share one typed additive accumulator. A chance
+    /// gated +250% at 30% therefore adds 75 points to lightning, while a
+    /// bare +100% adds 100 points to fire.
     #[test]
-    fn the_bonus_stage_multiplies_only_its_types_skill_term() {
+    fn chance_gated_modifiers_join_the_additive_percent_pool() {
         let mut vocab = StatVocab::new();
         vocab.intern("offensiveLightningModifier");
         let path = "skills/staged.dbr";
@@ -9683,9 +9612,7 @@ mod tests {
         terms[damage::FIRE as usize] = 100.0;
         let mut bonus = [0.0; N_TYPES];
         bonus[damage::LIGHTNING as usize] = 250.0;
-        // The display reading of the same stream under a 30% gate.
-        let mut bonus_sheet = [0.0; N_TYPES];
-        bonus_sheet[damage::LIGHTNING as usize] = 75.0;
+        bonus[damage::LIGHTNING as usize] = 75.0;
         let mut flat_single = [0.0; N_TYPES];
         flat_single[damage::LIGHTNING as usize] = 10.0;
         flat_single[damage::FIRE as usize] = 10.0;
@@ -9695,7 +9622,6 @@ mod tests {
             stats: vec![],
             terms,
             bonus,
-            bonus_sheet,
             skill_conversions: vec![],
             item_modifiers: vec![],
             leech_sources: vec![],
@@ -9713,10 +9639,10 @@ mod tests {
         let base = vec![0.0; vocab.len()];
         let skill = ev.find_skill(path).unwrap();
         let hr = ev.compute_hit(&base, &[], &inputs, &[], &build, 1, skill);
-        // Lightning: 10 x (1 + (100 x (1 + 250/100))/100) = 10 x 4.5 = 45.
-        // Fire (ungated): 10 x (1 + 100/100) = 20 — its term is NOT staged.
+        // Lightning: 10 x (1 + (100 + 75)/100) = 27.5.
+        // Fire: 10 x (1 + 100/100) = 20.
         assert!(
-            (hr.hit[damage::LIGHTNING as usize] - 45.0).abs() < 1e-3,
+            (hr.hit[damage::LIGHTNING as usize] - 27.5).abs() < 1e-3,
             "lightning {}",
             hr.hit[damage::LIGHTNING as usize]
         );
@@ -9725,22 +9651,7 @@ mod tests {
             "fire {}",
             hr.hit[damage::FIRE as usize]
         );
-        // The tooltip/sheet identity reads the EV bucket: bonus_scalar =
-        // 1 + 75/100, so terms_total = (100 + 100) x 1.75 = 350 and every
-        // tooltip multiplier is cross-type 4.5. The full-value reading
-        // would stage 700 points and put the multipliers at 8.0 — the
-        // sheet line must never show that.
-        for t in [damage::LIGHTNING, damage::FIRE] {
-            assert!(
-                (hr.tooltip_mult[t as usize] - 4.5).abs() < 1e-3,
-                "{} tooltip mult {}",
-                damage::type_name(t),
-                hr.tooltip_mult[t as usize]
-            );
-        }
-        // tooltip_hit = hit/combat_mult x tooltip_mult: lightning
-        // 45/4.5 x 4.5 = 45; fire 20/2 x 4.5 = 45 (80 under full value).
-        for (t, want) in [(damage::LIGHTNING, 45.0), (damage::FIRE, 45.0)] {
+        for (t, want) in [(damage::LIGHTNING, 27.5), (damage::FIRE, 20.0)] {
             assert!(
                 (hr.tooltip_hit[t as usize] - want).abs() < 1e-3,
                 "{} tooltip hit {}",
@@ -10593,7 +10504,6 @@ mod tests {
             stats: vec![],
             terms: [0.0; N_TYPES],
             bonus: [0.0; N_TYPES],
-            bonus_sheet: [0.0; N_TYPES],
             skill_conversions: vec![],
             item_modifiers: vec![],
             leech_sources: vec![],
@@ -10715,7 +10625,6 @@ mod tests {
             stats: vec![],
             terms: [0.0; N_TYPES],
             bonus: [0.0; N_TYPES],
-            bonus_sheet: [0.0; N_TYPES],
             skill_conversions: vec![],
             item_modifiers: vec![],
             leech_sources: vec![],
