@@ -21,7 +21,7 @@ source-aware implementation.
 
 Validation completed:
 
-- `cargo test -p gd-evaluator --lib` — 186 passed.
+- `cargo test -p gd-evaluator --lib` — 188 passed.
 - `cargo test -p gd-rotation --lib` — 38 passed.
 - `cargo test -p gd-cli --tests --no-run` — passed.
 - `cargo test -p gd-cli --release --test import_save
@@ -34,8 +34,9 @@ Validation completed:
 The debug build reaches the existing 65-pair unclassified-field audit and
 stops before evaluation. The release binary bypasses that development gate
 and evaluates the imported acceptance build: `SHEET-MODE dps 125914`, per-hit
-`95167`, rate `1.323/s`, combat DPS `300266`. The previous 156,435 expected
-string is obsolete; the integration tree must confirm the release-path result
-and record any fixture disposition in `fixtures/repin-diff.md`. The game
-anchor remains 160,642, leaving a measured -21.6% residual for the separate
-flat/composition audit.
+`95167`, rate `1.323/s`, combat DPS `300596`. The 330-point increase over the
+previous 300,266 rerun is the Tempest +75 player-wide EV reaching the full proc
+payload; the acceptance ledger has no direct gear source for this delta. The
+integration tree must record both historical repins in `fixtures/repin-diff.md`.
+The game anchor remains 160,642, leaving a measured -21.6% residual for the
+separate flat/composition audit.

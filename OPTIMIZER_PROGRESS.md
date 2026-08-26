@@ -19,9 +19,12 @@ remain explicitly outside this change and require a separate capture.
 The debug acceptance command is blocked by the existing unclassified-field
 audit. The release binary evaluates the imported acceptance build at
 SHEET-MODE dps 125,914 (per-hit 95,167 at 1.323/s; combat DPS 300,266).
-The game anchor remains 160,642, a measured -21.6% residual assigned to the
-separate flat/composition audit. The integration tree must confirm the
-release-path result and update `fixtures/repin-diff.md` with its disposition.
+The release rerun is combat DPS 300,596. The +330 over the prior 300,266 rerun
+is the Tempest +75 player-wide EV reaching the full proc payload; no direct gear
+source for this delta appears in the acceptance ledger. The game anchor remains
+160,642, a measured -21.6% residual assigned to the separate flat/composition
+audit. The integration tree must update `fixtures/repin-diff.md` with both
+historical repins.
 
 ## 2026-08-26 — M23 ev-sheet: expected-value sheet semantics for chance-gated modifiers
 

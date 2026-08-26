@@ -1353,18 +1353,15 @@ impl<'a> Evaluator<'a> {
             return routing;
         }
         for &(i, v) in stats {
-            match self.refs.chance_routes.get(&i) {
+            if let Some(route) = self.refs.chance_routes.get(&i) {
                 // The gate only exists when the level's chance is non-zero;
                 // the gate's magnitude is that chance value.
-                Some(route) => {
-                    routing.machinery.push(i);
-                    if v != 0.0 {
-                        routing
-                            .routed
-                            .push((route.modifier, route.types.clone(), v));
-                    }
+                routing.machinery.push(i);
+                if v != 0.0 {
+                    routing
+                        .routed
+                        .push((route.modifier, route.types.clone(), v));
                 }
-                None => {}
             }
         }
         routing
@@ -1431,10 +1428,10 @@ impl<'a> Evaluator<'a> {
                 scan(&item.stats, &mut out);
             }
             for map in [&build.gear.prefix, &build.gear.suffix] {
-                if let Some(path) = map.get(slot) {
-                    if let Some(affix) = self.find_affix(path) {
-                        scan(&affix.stats, &mut out);
-                    }
+                if let Some(path) = map.get(slot)
+                    && let Some(affix) = self.find_affix(path)
+                {
+                    scan(&affix.stats, &mut out);
                 }
             }
             if let Some(path) = build.gear.augment.get(slot)
@@ -1472,6 +1469,9 @@ impl<'a> Evaluator<'a> {
             if pts == 0 || !Self::is_permanent_sheet_skill(skill) {
                 continue;
             }
+            if Self::is_timed_record(skill) {
+                continue;
+            }
             if skill.exclusive && active_exclusive != Some(skill.path.as_str()) {
                 continue;
             }
@@ -1482,6 +1482,9 @@ impl<'a> Evaluator<'a> {
                 if field == "buffSkillName"
                     && let Some(buff) = self.find_skill(target)
                 {
+                    if Self::is_timed_record(buff) {
+                        continue;
+                    }
                     let buff_level =
                         (level + self.gear_skill_bonus(build, target)).min(buff.ultimate);
                     scan(self.skill_at(buff, buff_level), &mut out);
@@ -2221,9 +2224,22 @@ impl<'a> Evaluator<'a> {
         let Some(stats) = skill.level_stats.get(idx) else {
             return;
         };
+        let routing = self.bonus_routing(stats);
+        let normalized: Vec<SparseStat> = stats
+            .iter()
+            .filter_map(|&(i, v)| {
+                if routing.target(i).is_some() {
+                    Some((i, v * routing.ev_factor(i)))
+                } else if routing.machinery.contains(&i) {
+                    None
+                } else {
+                    Some((i, v))
+                }
+            })
+            .collect();
         let uptime = gd_model::skills::timed_buff_uptime(skill);
         fold.rows.push(TimedBuffRow {
-            stats: stats
+            stats: normalized
                 .iter()
                 .filter(|&&(i, _)| !engine_filter || !self.is_engine_local_field(i))
                 .map(|&(i, v)| (self.vocab.name(i).to_string(), v * uptime))
@@ -2235,7 +2251,7 @@ impl<'a> Evaluator<'a> {
             duration_seconds: skill.duration_seconds,
             interval_seconds: skill.cooldown_seconds + skill.cast_time_seconds,
         });
-        fold.terms.push((stats.clone(), uptime, engine_filter));
+        fold.terms.push((normalized, uptime, engine_filter));
     }
 
     fn is_engine_local_field(&self, i: u16) -> bool {
@@ -2876,10 +2892,19 @@ impl<'a> Evaluator<'a> {
                 continue;
             };
             if let Some(stats) = rec.stats.get((count as usize).saturating_sub(1)) {
+                let routing = self.bonus_routing(stats);
                 for &(i, v) in stats {
+                    if routing.is_stream_entry(i) {
+                        continue;
+                    }
                     base[i as usize] += v;
                 }
-                self.accumulate_min_only(min_only, stats, None);
+                let filtered: Vec<SparseStat> = stats
+                    .iter()
+                    .copied()
+                    .filter(|&(i, _)| !routing.is_stream_entry(i))
+                    .collect();
+                self.accumulate_min_only(min_only, &filtered, None);
                 if crate::build::dbg_enabled() {
                     let mut line = format!("DEBUG set {set_path} count {count} [");
                     for (i, v) in stats {
@@ -7315,6 +7340,8 @@ mod tests {
     fn fold_sets_applies_once_per_set_by_piece_count() {
         let mut vocab = StatVocab::new();
         let life = vocab.intern("characterLife");
+        let total = vocab.intern("offensiveTotalDamageModifier");
+        let chance = vocab.intern("offensiveTotalDamageModifierChance");
         let mut sets = HashMap::new();
         sets.insert(
             "set_a".to_string(),
@@ -7327,7 +7354,11 @@ mod tests {
                     "item3".to_string(),
                 ],
                 // stats[i] is the bonus at i+1 pieces.
-                stats: vec![vec![(life, 10.0)], vec![(life, 25.0)], vec![(life, 50.0)]],
+                stats: vec![
+                    vec![(life, 10.0)],
+                    vec![(life, 25.0), (total, 100.0), (chance, 30.0)],
+                    vec![(life, 50.0)],
+                ],
                 conversions: vec![],
                 skill_bonuses: vec![vec![]; 3],
                 mastery_bonuses: vec![vec![]; 3],
@@ -7350,6 +7381,10 @@ mod tests {
         assert_eq!(
             base[life as usize], 25.0,
             "2 pieces fold the 2-piece tier exactly once"
+        );
+        assert_eq!(base[total as usize], 0.0);
+        assert!(
+            (ev.player_wide_skill_bonus(&build).bonus[damage::FIRE as usize] - 30.0).abs() < 1e-4
         );
 
         build.gear.items.insert(Slot::Amulet, "item3".to_string());
@@ -10338,6 +10373,54 @@ mod tests {
             "authored at full uptime"
         );
         assert!((combat[oa_zero as usize] - 0.25).abs() < 1e-4, "25 x 0.01");
+    }
+
+    #[test]
+    fn timed_chance_modifier_applies_ev_before_uptime() {
+        let mut vocab = StatVocab::new();
+        let modifier = vocab.intern("offensiveLightningModifier");
+        let chance = vocab.intern("offensiveLightningModifierChance");
+        let path = "skills/timed-chance.dbr";
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Test".to_string(),
+                mastery: empty_skill(),
+                skills: vec![timed_skill(
+                    path,
+                    vec![(modifier, 250.0), (chance, 30.0)],
+                    10.0,
+                    15.0,
+                    5.0,
+                )],
+            },
+            ClassTree {
+                id: 1,
+                name: "Empty".to_string(),
+                mastery: empty_skill(),
+                skills: vec![],
+            },
+        ];
+        let sets = HashMap::new();
+        let items = empty_items();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build {
+            classes: [0, 1],
+            ..Build::default()
+        };
+        build.skills.points.insert(path.to_string(), 1);
+        let mut base = vec![0.0; vocab.len()];
+        ev.fold_skills(&mut base, &mut [], &build);
+        assert_eq!(base[modifier as usize], 0.0);
+        let fold = ev.timed_buff_fold(&build);
+        let mut combat = base;
+        ev.apply_timed_buff_fold(&fold, &mut combat, &mut []);
+        assert!((combat[modifier as usize] - 37.5).abs() < 1e-4);
+        assert_eq!(combat[chance as usize], 0.0);
+        assert_eq!(
+            ev.player_wide_skill_bonus(&build).bonus[damage::LIGHTNING as usize],
+            0.0
+        );
     }
 
     /// A linked timed buff record (`buffSkillName` target) is weighted like
