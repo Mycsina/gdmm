@@ -211,7 +211,7 @@ pub struct PetSpawn {
     pub pet_type: String,
     /// Tree `SkillSecondary_PetModifier` nodes belonging to THIS pet: their
     /// `petSkillName` target appears on the summon's monster record. An
-    /// allocated node's resolved arrays scale the pet's own pool (family 12).
+    /// allocated node's resolved arrays scale the pet's own pool.
     pub modifier_nodes: Vec<String>,
     /// The summon skill's authored pet lifespan
     /// (`spawnObjectsTimeToLive`, seconds). `None` when the field is absent
@@ -231,7 +231,7 @@ pub struct PetSpawn {
     pub base_oa: Option<(f32, f32)>,
 }
 
-/// How a pet's summon-uptime factor was derived (M23 mechanics family 3).
+/// How a pet's summon-uptime factor was derived.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UptimeSource {
     /// No authored lifespan: the summon is permanent and always up.
@@ -532,8 +532,8 @@ fn press_interval(skill: &Skill) -> Option<f32> {
     Some(if interval > 0.0 { interval } else { 1.0 })
 }
 
-/// Whether a skill record is a pressed timed self-buff (mechanics family
-/// #8): the `Skill_BuffSelfDuration` template every existing special case
+/// Whether a skill record is a pressed timed self-buff: the
+/// `Skill_BuffSelfDuration` template every existing special case
 /// (button classing, grant reports, rotation castables) keys on. Toggled
 /// buffs (`Skill_BuffSelfToggled`, ...) are genuinely always-on and are not
 /// timed; shapeshift forms (`Skill_Shapeshift`) carry a duration but fold
@@ -549,8 +549,8 @@ pub fn is_timed_self_buff(type_name: &str) -> bool {
 ///
 /// Documented default assumption: authored record values, no cooldown- or
 /// cast-speed reduction applied. Real builds invest CDR/cast speed, so the
-/// formula understates uptime — conservative against the overclaim the
-/// family corrects. An interval of zero (no cooldown, instant recast) means
+/// formula understates uptime, so it does not overstate the result. An
+/// interval of zero (no cooldown, instant recast) means
 /// the buff can be re-pressed the moment it expires: always-on, uptime 1.
 ///
 /// The rotation scheduler realizes exactly this duty cycle deterministically
@@ -1418,7 +1418,7 @@ fn pet_debuff_stats(
 /// Secondary attack-rider templates that deal their own payload once per
 /// parent activation. These attach to their main skill like tree modifiers
 /// and evaluate inside the parent's per-activation hit (mechanics backlog
-/// family 12). Matched by exact type name: `SkillSecondary_AttackRadius`
+/// Matched by exact type name: `SkillSecondary_AttackRadius`
 /// must not prefix-shadow `SkillSecondary_AttackRadiusLightning`, which is
 /// nonplayer-only. The `SkillSecondary_*` templates with a different engine
 /// cadence — projectile drops/orbits/tethers on authored repeat timers,
@@ -1537,7 +1537,7 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
                 skills[m].modifiers.push(path);
             }
         }
-        // Secondary attack riders (mechanics backlog family 12):
+        // Secondary attack riders:
         // `SkillSecondary_*` templates that deal the node's own payload once
         // per parent activation attach to their main exactly like tree
         // modifiers (Explosive Strike on Fire Strike hits, Torrent on
@@ -1573,11 +1573,11 @@ pub fn class_trees(store: &Store, vocab: &mut StatVocab) -> Vec<ClassTree> {
                 }
             }
         }
-        // Pet-modifier nodes (mechanics backlog family 12): a
+        // Pet-modifier nodes: a
         // SkillSecondary_PetModifier node whose resolved pet-side skill
         // (`petSkillName`) appears on the summon's monster record belongs
         // to that pet. The evaluator folds the allocated node's arrays
-        // into the pet's own stat pool (family 3 conventions).
+        // into the pet's own stat pool.
         for i in 0..skills.len() {
             if skills[i].pet_spawn.is_none() {
                 continue;
@@ -1814,7 +1814,7 @@ mod tests {
 
     #[test]
     fn secondary_riders_attach_to_their_main_skill() {
-        // Family 12 attachment rules: explicit skillDependancy first
+        // Attachment rules: explicit skillDependancy first
         // (Torrent -> Primal Strike), then the shared file stem (Fault Line
         // -> Leap, Explosive Strike -> Fire Strike), with a trailing
         // `_mod<digits>` segment stripped (Nightfall -> Shadow Strike).
@@ -3330,7 +3330,7 @@ mod tests {
     /// Chosen declares Grenado/Canister Bomb/Stun Jacks), or when one of
     /// its tree modifiers carries a charge grant (Reprisal on Aegis of
     /// Menhir).
-    /// Family 12 on installed data: the per-activation rider templates
+    /// On installed data, the per-activation rider templates
     /// attach to their mains; every other SkillSecondary template stays
     /// unattached.
     #[test]
@@ -3399,7 +3399,7 @@ mod tests {
         }
     }
 
-    /// Family 12 on installed data: tree PetModifier nodes resolve their
+    /// On installed data, tree PetModifier nodes resolve their
     /// pet-skill target and land on exactly the summon whose monster
     /// carries that skill.
     #[test]

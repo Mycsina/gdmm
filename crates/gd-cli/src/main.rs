@@ -146,7 +146,7 @@ enum Command {
         /// Named execution profile for the rotation scheduler.
         #[arg(long)]
         execution_profile: Option<String>,
-        /// Disable the default-attack filler stream (family #4): idle
+        /// Disable the default-attack filler stream: idle
         /// windows stay empty and granted weapon-pool attacks report
         /// unsupported, reproducing pre-filler evaluations byte-for-byte.
         #[arg(long)]
@@ -301,7 +301,7 @@ enum Command {
         /// Named execution profile for the rotation scheduler.
         #[arg(long)]
         execution_profile: Option<String>,
-        /// Disable the default-attack filler stream (family #4): idle
+        /// Disable the default-attack filler stream: idle
         /// windows stay empty and granted weapon-pool attacks report
         /// unsupported, reproducing pre-filler evaluations byte-for-byte.
         #[arg(long)]
@@ -549,7 +549,7 @@ enum Command {
         /// Named execution profile for search evaluation.
         #[arg(long)]
         execution_profile: Option<String>,
-        /// Disable the default-attack filler stream (family #4): idle
+        /// Disable the default-attack filler stream: idle
         /// windows stay empty and granted weapon-pool attacks report
         /// unsupported, reproducing pre-filler evaluations byte-for-byte.
         #[arg(long)]
@@ -736,7 +736,7 @@ enum Command {
         #[arg(long, default_value_t = 80.0)]
         min_resist: f32,
     },
-    /// Discover new builds over every generated skeleton (Wave 7 F3):
+    /// Discover new builds over every generated skeleton:
     /// generate the plausible build shapes from the loaded skill data,
     /// filter them, and run the staged discovery funnel on what matched.
     /// Damage-type and button-limit filters arrive after discovery
@@ -853,7 +853,7 @@ enum DevCommand {
         #[arg(long)]
         force: bool,
     },
-    /// The Wave 6 restricted-optimization acceptance campaign: run the real
+    /// The restricted-optimization acceptance campaign: run the real
     /// archetype builds through improve in every restriction mode and write
     /// per-cell reports plus a markdown summary. Cells checkpoint, so an
     /// interrupted run resumes where it stopped.
@@ -877,7 +877,7 @@ enum DevCommand {
         #[arg(long, action = clap::ArgAction::Set, default_value_t = true)]
         ulzuin: bool,
     },
-    /// Wave 7 staged discovery funnel: sweep generated build skeletons
+    /// The staged discovery funnel: sweep generated build skeletons
     /// under evaluation-count budgets, prune, and rerun survivors at
     /// deeper budgets into a global front.
     Funnel {
@@ -1134,7 +1134,7 @@ enum DevCommand {
         #[command(subcommand)]
         command: Option<StudyCommand>,
     },
-    /// Generate the build skeletons (Wave 7 F1): every unordered mastery
+    /// Generate the build skeletons: every unordered mastery
     /// pair crossed with its offensive engine candidates, classified from
     /// the parsed skill templates. Writes format gdmm-skeletons-v1.
     Skeletons {
@@ -1237,7 +1237,7 @@ fn rotation_config(
         if let Some(u) = block.get("movement_uptime_loss").and_then(|v| v.as_f64()) {
             cfg.movement_uptime_loss = u as f32;
         }
-        // Energy accounting mode (family #7): "per_cast" (the default)
+        // Energy accounting mode: "per_cast" (the default)
         // stutters at dry-out; "average_rate" reproduces the legacy M6
         // integral contract byte-for-byte.
         if let Some(m) = block.get("energy_model").and_then(|v| v.as_str()) {
@@ -1251,7 +1251,7 @@ fn rotation_config(
                 }
             };
         }
-        // Seed for the stochastic passes (family #6 reset rolls). Same
+        // Seed for the stochastic reset rolls. Same
         // seed, same schedule bytes.
         if let Some(seed) = block.get("rng_seed").and_then(|v| v.as_u64()) {
             cfg.rng_seed = seed;
@@ -2121,7 +2121,7 @@ fn patch_fixture_json(
     Ok(patched)
 }
 
-/// The Wave 7 skeleton discovery: generate the plausible build skeletons
+/// The skeleton discovery: generate the plausible build skeletons
 /// over the loaded class trees and write them as gdmm-skeletons-v1 JSON
 /// (default stdout).
 fn skeletons(game_dir: &Path, out: Option<&Path>) -> Result<()> {
@@ -7493,8 +7493,8 @@ fn evaluate_spec_file(
             rotation,
         );
         println!("== scenario survival ==");
-        // CC resists left the survival model (owner ruling 2026-08-25:
-        // opponent-dependent, not worth modeling), so the defense line no
+        // CC resists are not part of the survival model because they are
+        // opponent-dependent, so the defense line no
         // longer prints the generic/per-type resist segment — none of it
         // feeds any survival computation. The sheet (`gdmm sheet`) remains
         // the place to inspect those values.
@@ -7514,7 +7514,7 @@ fn evaluate_spec_file(
             report.defense.damage_absorbed,
             report.defense.damage_absorbed_pct,
         );
-        // Family 10, corrected 2026-08-25: energy absorption is energy
+        // Energy absorption is energy
         // INCOME only (`AddManaSlow`), never mitigation; reported per
         // scenario below, never subtracted from incoming damage.
         if report.defense.energy_absorption_pct > 0.0 {
@@ -12803,11 +12803,11 @@ mod tests {
         // The terminology redesign intentionally updates the C3 fingerprint:
         // saved and archived outputs now carry gdmm-front-v1 ids, kind
         // discriminators, improve.subsystems metadata, canonical change-cost
-        // keys, and a single improve.execution_profile location. Wave 6 adds
+        // keys, and a single improve.execution_profile location. The archive
         // a wall-clock "timing" block to archives, which this test strips
         // alongside "generated" so the fingerprint stays about build and
         // delta semantics.
-        // Mechanics family #4 updates it again: the static-mode weapon-pool
+        // The static-mode weapon-pool
         // grant reason text changed ("static evaluation has no timeline,
         // so there is no default-attack filler stream on this path") and
         // rotation-mode explain output carries the filler ledger line and
@@ -13966,15 +13966,15 @@ mod tests {
             result.rate
         );
         // The shared-term anchor: the sheet per-hit against the game's
-        // tooltip mean 121,646.5. Family #5 implemented the chance-gated
-        // bonus stage (KB 04 SkillAttributeStore wave) AND removed the
+        // tooltip mean 121,646.5. The chance-gated bonus stage is
+        // implemented and removes the
         // chance-gated sources from the character pools: the per-type sheet
         // pools reconcile with the game capture to +/-1, while the staged
         // multiplier sits ~+18% above the tooltip mean — the flat-side
         // composition gap that the former -4.7% agreement masked (two
         // errors cancelling: the +250 Tempest over-fold vs the missing
         // stage). The residual stays attributable to that named open item
-        // (evidence/m23/poolbonus.md) — the anchor must be consulted before
+        // The anchor must be consulted before
         // and after any dps-semantics change.
         let ratio = result.sheet_per_hit / 121_646.5;
         assert!(

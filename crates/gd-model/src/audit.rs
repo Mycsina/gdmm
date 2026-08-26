@@ -198,22 +198,22 @@ pub fn eval_read_set() -> BTreeSet<String> {
         // M17 defense inputs (charsheet::sheet_refs): life leech, absorbed
         // damage, dodge, crowd-control resistance, shield block. The
         // per-type CC fields are folded beside the generic value since M23
-        // mech-defense (family 9).
+        // mech-defense.
         "offensiveLifeLeechMin",
         "offensiveLifeLeechMax",
         "offensiveLifeLeechChance",
         "damageAbsorption",
         "damageAbsorptionPercent",
-        // M23 mech-defense family 10: consumed as a survival defense input
+        // Energy absorption is consumed as a survival defense input
         // (charsheet + PlayerDefense), mirroring damageAbsorptionPercent.
         "characterEnergyAbsorptionPercent",
         "characterDodgePercent",
-        // M23 fields family 11 truth fix: `characterDeflectProjectile` is
+        // `characterDeflectProjectile` is consumed by the survival model;
         // consumed by the survival model's circuit-breaker refs
         // (gd-survival cb_refs) and folds into the avoidance fraction beside
         // dodge; it was missing from this mirror of the read set.
         "characterDeflectProjectile",
-        // M23 fields family 11 truth fix: the energy-reserve family is
+        // The energy-reserve fields are consumed by the evaluator,
         // consumed by the evaluator (build.rs toggle_reserved), the rotation
         // scheduler's mana budget, and charsheet; only these four names were
         // missing from the mirror.
@@ -486,7 +486,7 @@ const SKILL_RULES: &[(SkillSupport, &[&str])] = &[
     // modeled (M5).
     (SkillSupport::Supported, &["Skill_WPAttack"]),
     // Secondary skills fire from another skill or a pet (mechanics backlog
-    // family 12). Per-activation attack riders evaluate inside their
+    // Per-activation attack riders evaluate inside their
     // parent's hit (class_trees attaches them like tree modifiers), and the
     // PetModifier link nodes resolve to real stat arrays consumed by gear
     // pet bonuses and the pet pool. Everything else keeps a documented
@@ -676,7 +676,7 @@ mod tests {
         }
     }
 
-    /// Family 12 census: every SkillSecondary_*/Skill_PetAttack template
+    /// Census: every SkillSecondary_*/Skill_PetAttack template
     /// observed in root+GDX databases (steam-build-24619876, fingerprint
     /// d53bac85…) with its record count and required classification. A new
     /// game patch adding a template fails this test loudly, forcing a
@@ -817,7 +817,7 @@ mod tests {
 
     #[test]
     fn eval_read_set_contains_the_survival_and_energy_inputs() {
-        // M23 fields family 11 truth fixes: fields the model already
+        // These fields are already consumed by the model but were missing
         // consumes but the audit mirror lacked.
         let read = eval_read_set();
         // Projectile deflect folds into the survival avoidance fraction
@@ -829,7 +829,7 @@ mod tests {
         assert!(read.contains("characterManaLimitReserveModifier"));
         assert!(read.contains("characterManaLimitReserveReduction"));
         assert!(read.contains("characterManaLimitReserveReductionModifier"));
-        // Pet TTL feeds the pet uptime model (family 3).
+        // Pet TTL feeds the pet uptime model.
         assert!(read.contains("spawnObjectsTimeToLive"));
     }
 
@@ -962,7 +962,7 @@ mod tests {
         // Fields with no disposition anywhere stay unclassified; noise fields
         // are ignored. defensiveCrowdControl is folded on the sheet and
         // classified Supported; the survival model stopped consuming it
-        // (owner ruling 2026-08-25) but the Supported class stands.
+        // but the Supported class stands.
         assert_eq!(
             classify_field("defensiveCrowdControl", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Supported
@@ -992,7 +992,7 @@ mod tests {
             gd_data::coverage::FieldSupport::Ignored
         );
         // Energy absorption appeared on playerclass skills and player gear
-        // as explicit P0-D2 debt until M23 mech-defense (family 10) consumed
+        // as explicit unsupported debt until energy absorption was consumed
         // it as a survival defense input mirroring damageAbsorptionPercent;
         // it is supported through the model read set now.
         assert_eq!(
@@ -1001,7 +1001,7 @@ mod tests {
         );
     }
 
-    /// M23 mech-defense family 9: the six per-type crowd-control resists
+    /// The six per-type crowd-control resists
     /// (`defensiveStun` … `defensiveSleep`) fold beside the generic
     /// `defensiveCrowdControl` value (charsheet::sheet_refs, survival
     /// defense), so they are consumed — previously unclassified audit debt.
@@ -1078,7 +1078,7 @@ mod tests {
     /// deliberately ignored, explicitly unsupported (known debt), and
     /// unclassified (fall-through — no disposition exists). The Unsupported
     /// state was unreachable through real data while [`KNOWN_UNSUPPORTED`]
-    /// stayed empty (families 10); M23 fields family 11 populated it with
+    /// stayed empty; additional fields populated it with
     /// the inspected-and-declined clusters, so the state is now exercised
     /// with a real debt entry.
     #[test]
@@ -1092,12 +1092,12 @@ mod tests {
             classify_field("physicsMass", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Ignored
         );
-        // Formerly the sole Unsupported entry; consumed as of family 10.
+        // Formerly the sole Unsupported entry; now consumed by the model.
         assert_eq!(
             classify_field("characterEnergyAbsorptionPercent", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Supported
         );
-        // Family 11: the debt list is populated; a listed field classifies
+        // the debt list is populated; a listed field classifies
         // Unsupported even when nothing reads it.
         assert!(!gd_data::coverage::KNOWN_UNSUPPORTED.is_empty());
         assert_eq!(

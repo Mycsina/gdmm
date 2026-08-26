@@ -1,7 +1,7 @@
 //! M23 gear-swap advisor: "I own these items — what do I wear instead of
-//! this one?" The wave-6 acceptance campaign showed that generic ALNS with
+//! this one?" The acceptance campaign showed that generic ALNS with
 //! a random one-item neighborhood never beats near-optimal baselines
-//! (`evidence/m23/wave6-acceptance.md`, `unrestricted-profile.md`), so gear
+//! advice is based on a deterministic exhaustive scan, so gear
 //! advice is a deterministic exhaustive scan instead of a search: for every
 //! gear slot, every legal stash base record is swapped into the imported
 //! build exactly like `improve` would (same evaluator construction,

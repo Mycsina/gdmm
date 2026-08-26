@@ -1,10 +1,10 @@
-//! Wave 7 F2: the staged discovery funnel over build skeletons
-//! (tasks/m23.md section 11 F2). Each skeleton becomes a from-scratch
+//! The staged discovery funnel over build skeletons
+//! Each skeleton becomes a from-scratch
 //! ALNS search with fixed masteries, a locked main skill, and an
 //! evaluation-count budget. Cells checkpoint to disk, so an interrupted
 //! run resumes where it stopped.
 //!
-//! Wave 7 F4 adds the confidence gate to every ranking decision
+//! The confidence gate applies to every ranking decision
 //! (survivor promotion, finalist promotion, and the final table): a cell
 //! whose absolute confidence label is `unsupported` cannot rank above
 //! validated or modelled cells unless `--allow-approximate` lifts the
@@ -34,7 +34,7 @@ pub(crate) struct FunnelConfig {
     /// Skeleton indices to run (default: all). Only `dev funnel` reads a
     /// skeleton file, so only that entry point sets this.
     pub limit: Option<Vec<usize>>,
-    /// Wave 7 F4 confidence gate: when false (the default), a cell whose
+    /// Confidence gate: when false (the default), a cell whose
     /// absolute confidence label is `unsupported` cannot rank above
     /// validated or modelled cells. When true, unsupported cells rank by
     /// DPS like any other; either way the label stays visible in the
@@ -355,7 +355,7 @@ fn empty_stage_reason_lines(cells: &[(usize, FunnelCell)]) -> Vec<String> {
     lines
 }
 
-/// The Wave 7 F4 confidence gate as a rank key: `(demoted, dps)`. A cell
+/// The confidence gate as a rank key: `(demoted, dps)`. A cell
 /// whose absolute confidence label is `unsupported` is demoted below every
 /// trusted (capture-validated / rule-validated / modelled) cell when the
 /// gate is active; `approximate` labels stay in place, ranked by DPS like

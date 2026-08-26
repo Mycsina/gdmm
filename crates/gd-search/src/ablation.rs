@@ -1974,7 +1974,7 @@ mod tests {
         assert!(last.honesty_ok);
     }
 
-    /// M23-A3 + family #5: the explain report carries the confidence
+    /// M23-A3 + the explain report carries the confidence
     /// block. The demo fixture's percent terms are BARE (no chance pair), so
     /// they route nowhere near the bonus stage and classify without a
     /// flagged damage-pool component at all — the blanket approximation is
@@ -2086,14 +2086,15 @@ mod tests {
     /// through the A1 report, the damage pool terms, the survival magnitudes.
     /// So an evaluated candidate whose gear carries an audited defensive
     /// field (characterEnergyAbsorptionPercent, consumed on the survival
-    /// path as of M23 mech-defense family 10) still reports BLOCKED for
+    /// path after energy absorption became a supported survival input) still
+    /// reports BLOCKED for
     /// unsupported grants and FLAGGED for the approximate survival
     /// magnitudes; nothing in that pipeline can vanish when the audit
     /// contract changes a field's disposition.
     #[test]
     fn unsupported_field_dispositions_do_not_silence_the_confidence_pipeline() {
         // Field leg: the former P0-D explicitly-unsupported disposition is
-        // now Supported (family 10 consumption); the disposition machinery,
+        // now Supported; the disposition machinery,
         // not the confidence pipeline, owns that classification.
         let read = gd_model::audit::eval_read_set();
         assert_eq!(
@@ -2213,7 +2214,7 @@ mod tests {
         );
     }
 
-    /// M23 mechanics family 3: every modeled pet term gets an explicit
+    /// Every modeled pet term gets an explicit
     /// confidence component. Permanent summons (no authored lifespan) keep
     /// uptime RuleValidated; a temporary summon under the static default
     /// cadence is Approximate because the real resummon cadence depends on
@@ -2465,7 +2466,7 @@ mod tests {
         assert_eq!(charges.len(), 1, "{comps:?}");
         assert_eq!(charges[0].confidence, Confidence::CaptureValidated);
         assert_eq!(charges[0].relevance, Relevance::Headline);
-        // Family #5: the Tempest star is an authored chance-gated carrier —
+        // the Tempest star is an authored chance-gated carrier —
         // its bonus-stage component is Modeled per source (structure
         // confirmed statically), while the sheet-exclusion component stays
         // approximate pending the owner capture.

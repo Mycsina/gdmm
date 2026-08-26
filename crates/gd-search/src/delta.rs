@@ -82,7 +82,7 @@ impl From<&RotationConfig> for RotationConfigView {
     }
 }
 
-/// Rotation changes accept explicit configurations so Wave 4 can compare
+/// Rotation changes accept explicit configurations so callers can compare
 /// different execution profiles. C1 and C2 pass the same static input.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RotationDelta {

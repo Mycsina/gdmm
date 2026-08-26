@@ -345,7 +345,7 @@ fn main_skill<'a>(
     main_skill.and_then(|p| ev.find_skill(p))
 }
 
-/// Family #5: every authored chance-gated modifier source this build's
+/// Every authored chance-gated modifier source this build's
 /// evaluation routes into the skill-side bonus stage, as
 /// `(record path, detail)` pairs. Mirrors `player_wide_skill_bonus` (stars,
 /// permanent sheet skills + their buff payloads, granted toggles/passives)
@@ -430,7 +430,7 @@ fn chance_gated_carriers(
     out
 }
 
-/// The family-#5 carriers on the main skill's own chain: the skill and each
+/// The chance-gated carriers on the main skill's own chain: the skill and each
 /// allocated tree modifier at their effective levels.
 fn main_chain_carriers(
     ev: &crate::build::Evaluator<'_>,
@@ -620,10 +620,10 @@ pub fn build_confidence_components(
         ));
     }
 
-    // Family #5, the chance-gated skill-side Modifier stream: implemented
-    // (structure confirmed statically — KB 04 SkillAttributeStore wave), so
-    // each authored carrier is a Modeled per-source component; the owner
-    // captures that would pin the magnitude stay explicit in the wording.
+    // The chance-gated skill-side Modifier stream: implemented
+    // (structure confirmed statically against the game's SkillAttributeStore), so
+    // each authored carrier is a Modeled per-source component; no capture
+    // pins the magnitudes yet, so the wording stays explicit.
     let mut carriers = chance_gated_carriers(ev, build);
     if let Some(skill) = main_skill(ev, main_skill_path) {
         carriers.extend(main_chain_carriers(ev, build, skill));
@@ -737,7 +737,7 @@ pub fn build_confidence_components(
         ));
     }
 
-    // Default-attack filler stream (mechanics backlog family 4). The WPS
+    // Default-attack filler stream. The WPS
     // grants riding it already surface per grant as Approximate above; the
     // filler's own DPS term (the basic-attack share plus any allocated
     // tree-WPS share) gets an explicit component so a candidate that gains
@@ -773,7 +773,7 @@ pub fn build_confidence_components(
         }
     }
 
-    // Pet model (mechanics backlog family 3). Every modeled pet term gets
+    // Pet model. Every modeled pet term gets
     // an explicit component so a pet-dependent delta cannot hide behind
     // unclassified assumptions. Relevance is headline when the pets carry
     // more DPS than the character's own stream.
@@ -846,7 +846,7 @@ pub fn build_confidence_components(
             level,
             reason,
         ));
-        // Tree-allocated pet-modifier nodes (mechanics backlog family 12):
+        // Tree-allocated pet-modifier nodes:
         // an allocated SkillSecondary_PetModifier node folds its resolved
         // arrays into the pet's own pool. The flat/% fold is the direct
         // analog of gear pet bonuses; the authored weaponDamagePct on
@@ -878,7 +878,7 @@ pub fn build_confidence_components(
         }
     }
 
-    // Secondary attack riders (mechanics backlog family 12): allocated
+    // Secondary attack riders: allocated
     // SkillSecondary_* templates attached to their parent's per-activation
     // hit. Radius/chain riders are Modeled (the authored trigger is exactly
     // once per parent activation, and excluded multi-target chain arcs are
@@ -927,7 +927,7 @@ pub fn build_confidence_components(
 
     // Devotion-star auto-cast procs do not appear in the grant reports;
     // classify their modeled streams here so a star's contribution cannot
-    // hide behind unclassified rate assumptions (mechanics family #1).
+    // hide behind unclassified rate assumptions.
     // Attack/crit stars bound on the rotation ledger are Modeled; in
     // static mode and for every defensive family the numbers ride on the
     // documented encounter assumptions and are Approximate.
@@ -1000,7 +1000,7 @@ pub fn build_confidence_components(
         }
     }
 
-    // Mechanics family #2: uptime-weighted proc payload folds. Every folded
+    // Uptime-weighted proc payload folds. Every folded
     // term gets an explicit component — data-driven ledger uptimes are
     // Modeled, assumption-driven static/encounter uptimes are Approximate —
     // so a folded +X% damage or -X% resist can never print as silently
@@ -1055,7 +1055,7 @@ pub fn build_confidence_components(
         }
     }
 
-    // Mechanics family #8: uptime-weighted timed self-buff folds. The sheet
+    // Uptime-weighted timed self-buff folds. The sheet
     // never shows these stats and the always-on treatment is gone, so every
     // folded record gets an explicit Approximate component citing the
     // cadence assumption that produced its uptime.
@@ -1145,13 +1145,13 @@ pub fn build_confidence_components(
         "Evaluator-only magnitudes; never validated by an in-game capture.",
     ));
 
-    // KB note (2026-08-25 owner ruling): the "crowd-control resist join"
+    // The "crowd-control resist join"
     // confidence component was REMOVED. The join it flagged is no longer
     // computed — crowd control left the survival model entirely
     // (opponent-dependent, not worth modeling), and with it the per-type
     // CC-resist consumption, the OQ-CC-1 cross-bucket assumption, and this
     // flag. Within-bucket additive stacking (GetTotalDefenseType
-    // 0x180107440, RE 2026-08-25) remains RE-confirmed for the sheet fold;
+    // 0x180107440) remains confirmed for the sheet fold;
     // the six defensive*Type fields stay parsed and classified Supported,
     // deliberately unused by survival math.
 
@@ -1180,7 +1180,7 @@ pub fn build_confidence_components(
         ));
     }
 
-    // Weapon speed tag factors (M23 mechanics backlog family 15). Fast,
+    // Weapon speed tag factors. Fast,
     // Average, and Slow are sheet-validated at 1.00; the two extreme tags
     // carry provisional factors that one sheet observation each settles
     // (the validating observation is documented on damage::base_aps).
@@ -1622,5 +1622,5 @@ mod tests {
     // Note: the former `cc_resist_join_is_flagged_tentative_only_when_carried`
     // test died with its subject. The component's only producer
     // (`cc_resist_join_component`) is deleted, so its absence is enforced
-    // at compile time — see the KB note at the former call site.
+    // at compile time; the former call site documented the same invariant.
 }

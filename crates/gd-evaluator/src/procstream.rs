@@ -1,4 +1,4 @@
-//! Shared auto-cast trigger-stream machinery (M23 mechanics family #1).
+//! Shared auto-cast trigger-stream machinery.
 //!
 //! One implementation of the per-trigger payload pipeline (moved from the
 //! rotation scheduler) and of the expected-frequency rate table serves
@@ -105,7 +105,7 @@ pub fn proc_inputs<'a>(ev: &'a Evaluator<'_>, proc: &'a ProcSkill) -> (SkillInpu
     }
     // The proc's own % terms (its pct fields and elemental modifier).
     let mut terms = [0.0f32; N_TYPES];
-    // Family #5: a payload pairing offensive{X}Modifier with a non-zero
+    // A payload pairing offensive{X}Modifier with a non-zero
     // {field}ModifierChance stages its own per-trigger hit through the
     // Modifier stream. Per-trigger semantics: no uptime weighting here (the
     // DPS aggregation applies the trigger rate). Both readings are built so
@@ -299,7 +299,7 @@ pub struct ProcStreamOutcomes {
     /// Granted-skill record path -> the documented rate assumption behind
     /// its number (present = APPROXIMATE, absent + DPS present = Modeled).
     pub approximations: HashMap<String, String>,
-    /// The default-attack filler stream (mechanics family #4): present
+    /// The default-attack filler stream: present
     /// when the evaluation scheduled idle-window weapon attacks whose
     /// swings roll the weapon-pool chances. `None` on paths without a
     /// timeline (static mode) or when the filler is disabled.
@@ -307,7 +307,7 @@ pub struct ProcStreamOutcomes {
 }
 
 /// The scheduler's default-attack filler accounting for the weapon-pool
-/// grants (mechanics family #4): each granted WPS's share of the filler
+/// grants: each granted WPS's share of the filler
 /// mix's DPS at the achieved cadence, next to the cadence assumption that
 /// drives it.
 #[derive(Debug, Clone)]
@@ -339,7 +339,7 @@ impl ProcStreamOutcomes {
         }
     }
 
-    /// Attach the default-attack filler accounting (mechanics family #4).
+    /// Attach the default-attack filler accounting.
     pub fn set_filler(&mut self, filler: FillerStreamOutcomes) {
         self.filler = Some(filler);
     }
@@ -465,7 +465,8 @@ impl Evaluator<'_> {
                         out.insert(skill_key, term.dps, term.assumption);
                     } else {
                         // A pure buff/debuff payload contributes no DPS
-                        // here (payload folding is backlog family #2);
+                        // here (payload folding happens in the
+                        // uptime-weighted fold);
                         // report the stream as evaluated on its assumption
                         // so nothing prints as silently zero.
                         out.insert(skill_key, 0.0, term.assumption);
@@ -613,9 +614,9 @@ impl Evaluator<'_> {
 }
 
 // ---------------------------------------------------------------------------
-// M23 mechanics family #2: uptime-weighted proc-carried buff/debuff folds.
+// Uptime-weighted proc-carried buff/debuff folds.
 //
-// A modeled trigger stream (family #1) whose payload carries character stats
+// A modeled trigger stream whose payload carries character stats
 // (+X% damage, +OA, attack speed) or enemy debuffs (-X% resist) no longer
 // contributes zero: the payload folds into the combat base weighted by the
 // §8.1 uptime of its authored window. The rotation path weights at ledger
@@ -1055,7 +1056,7 @@ impl Evaluator<'_> {
 
     /// Static-mode §8.1 uptimes for every modeled proc: defensive families
     /// read the documented default encounter rolled against the raw sheet;
-    /// attack/crit triggers the main skill's isolated rate (the same wave-2
+    /// attack/crit triggers the main skill's isolated rate (the same
     /// static approximation); CastBuff stays unsupported (no scheduled buff
     /// casts in static mode); threshold/equip triggers have no stream.
     pub fn static_proc_uptimes(
@@ -1066,7 +1067,8 @@ impl Evaluator<'_> {
         main_rate: f64,
     ) -> Vec<(ProcSkill, f64, &'static str)> {
         let mut rates = trigger_rates(sheet, target, main_rate, 0.0);
-        // Static evaluation schedules no buff casts (family #1 contract).
+        // Static evaluation schedules no buff casts (trigger-stream
+        // contract).
         rates.buff_casts_per_sec = 0.0;
         let crit_fraction =
             (damage::crit_chance(sheet.oa, target.da) as f64 / 100.0).clamp(0.0, 1.0);

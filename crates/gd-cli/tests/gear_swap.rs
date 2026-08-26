@@ -10,7 +10,7 @@
 //!
 //! Same skip-if-no-data convention as archetypes.rs; release-profile only,
 //! because the strict development audit fails model loads in debug builds
-//! by contract (tasks/m23.md P0-D2).
+//! by contract.
 
 use std::path::PathBuf;
 use std::process::Command;

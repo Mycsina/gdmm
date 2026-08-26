@@ -3641,7 +3641,7 @@ mod tests {
     }
 
     /// B1 parity: a `SearchConfig` without a meaningful BuildPolicy behaves
-    /// exactly as pre-Wave-2. The policy field is optional; `None` means
+    /// exactly as earlier. The policy field is optional; `None` means
     /// unrestricted, and no search code branches on it. This pins the
     /// contract: the default is `None`, and two policy-less full-pipeline
     /// runs on the same bounded fixture agree exactly (the pre-B1 path is

@@ -142,8 +142,7 @@ pub struct Sheet {
     /// Percent of each incoming hit absorbed (`damageAbsorptionPercent`).
     pub damage_absorbed_pct: f32,
     /// Percent of each incoming attack's magnitude converted into energy
-    /// (`characterEnergyAbsorptionPercent`, M23 mech-defense family 10).
-    /// RE 2026-08-25 (knowledge/04): energy GENERATION only
+    /// (`characterEnergyAbsorptionPercent`). This is energy GENERATION only
     /// (`AddManaSlow`), never mitigation — health loss is independent of it.
     /// No engine clamp exists on the accumulated value (Mirror of Ereoctes'
     /// modifier authors 200), so the fold carries sources >100 verbatim.
@@ -153,7 +152,7 @@ pub struct Sheet {
     pub dodge_pct: f32,
     /// Crowd-control duration reduction percent (`defensiveCrowdControl`).
     /// PARSED AND CLASSIFIED SUPPORTED but deliberately UNUSED by the
-    /// survival math (owner ruling 2026-08-25: crowd control is
+    /// survival math (crowd control is
     /// opponent-dependent and not worth modeling; the survival defense
     /// state carries no CC fields).
     pub cc_resist: f32,
@@ -161,10 +160,10 @@ pub struct Sheet {
     /// `defensiveFreeze`, `defensiveKnockdown`, `defensiveTrap`,
     /// `defensivePetrify`, `defensiveSleep`). Folded additively like the
     /// generic value. Within one type sources sum additively
-    /// (GetTotalDefenseType 0x180107440, RE 2026-08-25); the old
-    /// generic-vs-per-type join question (OQ-CC-1) is MOOT since the
-    /// 2026-08-25 owner ruling removed CC from the survival calculations —
-    /// these fields are parsed/classified Supported only.
+    /// (GetTotalDefenseType 0x180107440); the old
+    /// generic-vs-per-type join question (OQ-CC-1) is not used because crowd
+    /// control depends on the opponent; these fields are parsed and
+    /// classified as Supported only.
     pub cc_resist_stun: f32,
     pub cc_resist_freeze: f32,
     pub cc_resist_knockdown: f32,
@@ -173,7 +172,7 @@ pub struct Sheet {
     pub cc_resist_sleep: f32,
     /// Authored cap (`defensiveCrowdControlMaxResist`) of the
     /// crowd-control duration reduction percent. Parsed for the sheet;
-    /// unused by the survival model (owner ruling 2026-08-25).
+    /// unused by the survival model.
     pub cc_resist_max: f32,
     /// Shield block amount (`defensiveBlock` on the equipped shield).
     pub block: f32,
@@ -582,7 +581,7 @@ mod tests {
 
     #[test]
     fn per_type_crowd_control_fields_fold_into_the_sheet() {
-        // Family 9 (M23 mech-defense): the six per-type CC-resist fields
+        // The six per-type CC-resist fields
         // fold additively like `defensiveCrowdControl` and stay zero when
         // absent from the buffer.
         let mut vocab = StatVocab::new();
@@ -618,7 +617,7 @@ mod tests {
 
     #[test]
     fn energy_absorption_folds_into_the_sheet() {
-        // Family 10 (M23 mech-defense): characterEnergyAbsorptionPercent
+        // `characterEnergyAbsorptionPercent`
         // mirrors damageAbsorptionPercent's sheet fold.
         let mut vocab = StatVocab::new();
         vocab.intern("characterEnergyAbsorptionPercent");

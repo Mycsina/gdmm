@@ -422,12 +422,12 @@ impl<'a> BuildDelta<'a> {
                 let mut reset_chain_casts = 0.0;
                 let mut main_skill_clear = gd_model::clear::ClearScore::default();
                 let mut leech = gd_model::leech::LeechReport::default();
-                // M23 mechanics family #2: mirror the static path exactly —
+                // Mirror the static path exactly —
                 // first pass on the raw base for the fold's uptimes, then a
                 // combat-base recompute when any modeled proc carries a stat
-                // window (M4: the incremental path must agree with the full
+                // window (the incremental path must agree with the full
                 // evaluation to the last digit).
-                // Mechanics family #8: same mirror for the timed self-buff
+                // Same mirror for the timed self-buff
                 // fold — its weighted contribution merges first, then the
                 // proc payload fold stacks on top.
                 let mut result = if let Some(skill) = skill {
@@ -542,9 +542,9 @@ impl<'a> BuildDelta<'a> {
                         "pet damage heals the pet, not the player",
                     );
                 }
-                // M23 mechanics family #1: the incremental path mirrors the
+                // The incremental path mirrors the
                 // static fold's trigger-stream scheduling exactly (same
-                // helper, same assumptions). Family #2: on the combat base,
+                // helper, same assumptions). On the combat base,
                 // like the full path.
                 let main_rate = rate.unwrap_or(0.0);
                 let proc_summary = self.ev.static_trigger_stream(

@@ -14,7 +14,7 @@
 //! are exact floats; no tick quantization is introduced, so a fixture's
 //! hand-computed expectation matches the simulation exactly.
 //!
-//! # Cooldown-reset passives (M7, mechanics family #6)
+//! # Cooldown-reset passives (M7)
 //!
 //! The static path resolves cooldown-reset passives at their expectation:
 //! each cast of a reset skill schedules the next cast at the expected
@@ -33,7 +33,7 @@
 //! so material divergence is visible; over many seeds the simulated mean
 //! converges to the closed form (pinned by test).
 //!
-//! # Energy (M6 contract, mechanics family #7)
+//! # Energy (M6 contract)
 //!
 //! Two selectable accounting modes ([`EnergyModel`]):
 //!
@@ -49,7 +49,7 @@
 //!   drain) feeds one linear pool `clamp(available + (regen − cost/sec)·t)`;
 //!   the dry-out is its exact zero crossing, which equals M6's
 //!   `burst_seconds` verdict on the same stream, and casts continue past
-//!   it (the marker stays diagnostic). This mode reproduces pre-family-#7
+//!   it (the marker stays diagnostic). This mode reproduces earlier
 //!   schedules byte-for-byte; select it when comparing against old
 //!   results or when the M6 verdict agreement is the contract under test.
 //!
@@ -110,13 +110,13 @@ use gd_model::skills::{self, Skill};
 use gd_model::vocab::SparseStat;
 
 /// The action-log record path of a default-attack filler swing (the plain
-/// default attack; mechanics family #4).
+/// default attack).
 const FILLER_PATH: &str = "records/skills/default/defaultwpbasicattack.dbr";
 
-/// The ledger/binding label of the filler stream (mechanics family #4).
+/// The ledger/binding label of the filler stream.
 const FILLER_LABEL: &str = "default-attack filler";
 
-/// Energy accounting mode (mechanics family #7).
+/// Energy accounting mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EnergyModel {
     /// Per-cast instant charges: every press spends its cost from the live
@@ -130,7 +130,7 @@ pub enum EnergyModel {
     /// stream's average cost/sec feeds one linear pool, casts continue past
     /// dry-out (the marker stays diagnostic), and the scheduler dry-out
     /// equals the M6 `burst_seconds` verdict on the same stream. Reproduces
-    /// pre-family-#7 schedules byte-for-byte; select it when comparing
+    /// earlier schedules byte-for-byte; select it when comparing
     /// against old results or when the M6 verdict agreement is the contract
     /// under test.
     AverageRate,
@@ -158,16 +158,16 @@ pub struct RotationConfig {
     /// Typed execution conditions. `None` keeps the legacy fields active.
     /// New callers should use [`RotationConfig::for_profile`].
     pub execution_profile: Option<ExecutionProfile>,
-    /// Energy accounting mode (family #7). Defaults to per-cast instant
+    /// Energy accounting mode. Defaults to per-cast instant
     /// charges; see [`EnergyModel`] for when each mode applies.
     pub energy_model: EnergyModel,
-    /// Seed for the scheduler's stochastic rolls (family #6: per-cast
+    /// Seed for the scheduler's stochastic rolls (per-cast
     /// cooldown-reset chances). The engine's `SplitMix64` stream; the same
     /// seed reproduces the same schedule bytes on the same build, and any
     /// seed converges to the closed-form reset expectation over a long
     /// enough window.
     pub rng_seed: u64,
-    /// Default-attack filler stream (family #4): weave weapon attacks
+    /// Default-attack filler stream: weave weapon attacks
     /// (the default attack rolling the weapon-pool chances) through the
     /// idle windows of the main action stream. Default on; `false`
     /// reproduces the pre-filler schedules byte-for-byte.
@@ -363,7 +363,7 @@ struct SimSkill {
     /// Channeled skill: the actor is occupied for the whole hold, damage
     /// accrues per held second, energy drains per second.
     channel: bool,
-    /// Simulated per-cast cooldown-reset chance (family #6): nonzero only
+    /// Simulated per-cast cooldown-reset chance: nonzero only
     /// for single-charge skills with a real gate (cooldown or animation);
     /// charge pools bypass resets exactly like the static path. The
     /// scheduler rolls each cast against this chance instead of charging
@@ -378,7 +378,7 @@ struct SimSkill {
     inputs: OwnedInputs,
 }
 
-/// The default-attack filler plan (mechanics family #4): target-
+/// The default-attack filler plan: target-
 /// independent. Every idle window of the schedule weaves weapon attacks
 /// at `interval`; each swing rolls the weapon-pool `mix` rows (granted
 /// WPS chances included, basic attack filling the remainder).
@@ -419,7 +419,7 @@ struct Simulation {
     /// Sustained cost per second over the window.
     cost_per_sec: f64,
     window: f64,
-    /// The woven filler (family #4): `(interval, executed swings)`.
+    /// The woven filler: `(interval, executed swings)`.
     filler: Option<(f64, u64)>,
 }
 
@@ -437,13 +437,13 @@ struct Simulator<'a> {
     channeling: Option<usize>,
     channel_start: f64,
     actions: Vec<Action>,
-    /// The default-attack filler plan (family #4): `Some` when idle-window
+    /// The default-attack filler plan: `Some` when idle-window
     /// weapon attacks are enabled and the build carries a non-weapon-pool
     /// main skill.
     filler: Option<FillerPlan>,
-    /// Filler swings executed so far (family #4).
+    /// Filler swings executed so far.
     filler_attacks: u64,
-    /// Per-cast mode (family #7): the live energy pool. `pool` is the
+    /// Per-cast mode: the live energy pool. `pool` is the
     /// exact level at `pool_t`; between events it evolves analytically
     /// (`pool_at`), so no queue event is needed for regeneration or for
     /// the cap clamp.
@@ -454,8 +454,8 @@ struct Simulator<'a> {
     /// Pool snapshot per action (aligned with `actions`); only meaningful
     /// in per-cast mode.
     action_pools: Vec<f64>,
-    /// Seeded value source for the stochastic passes (family #6 reset
-    /// rolls). Same seed, same schedule bytes.
+    /// Seeded value source for the stochastic reset rolls. Same seed, same
+    /// schedule bytes.
     rng: SplitMix64,
     last_press: f64,
     window: f64,
@@ -513,7 +513,7 @@ impl<'a> Simulator<'a> {
         }
     }
 
-    /// Whether the per-cast energy pass (family #7) is active.
+    /// Whether the per-cast energy pass is active.
     fn per_cast_energy(&self) -> bool {
         self.cfg.energy_model == EnergyModel::PerCast
     }
@@ -684,7 +684,7 @@ impl<'a> Simulator<'a> {
                     t = start;
                 }
                 ScanResult::Idle(next) => {
-                    // Family #4: weave default-attack filler swings through
+                    // Weave default-attack filler swings through
                     // the idle window. An attack is scheduled only when it
                     // fully fits before the next event (and before a
                     // movement pause), so no skill press is ever delayed.
@@ -693,7 +693,7 @@ impl<'a> Simulator<'a> {
                     t = next;
                 }
                 ScanResult::Deferred(next) => {
-                    // Family #4: an APM-throttled wait is idle time too —
+                    // An APM-throttled wait is idle time too —
                     // the player attacks while the button rhythm catches
                     // up. Same fit rule: never delay the deferred press.
                     let pause_start = self.pause_start_at(t, movement_next, movement_len);
@@ -707,7 +707,7 @@ impl<'a> Simulator<'a> {
             self.end_channel(ch, self.window);
         }
         let (dry_out, trace) = if self.per_cast_energy() {
-            // Family #7: the live pool already produced the schedule; the
+            // The live pool already produced the schedule; the
             // dry-out is the first exact zero crossing it recorded.
             let dry_out = self.first_dry_out;
             if let Some(crossing) = dry_out {
@@ -934,7 +934,7 @@ impl<'a> Simulator<'a> {
         if available <= 0 {
             return false;
         }
-        // Per-cast energy (family #7): a press fires only when the pool
+        // Per-cast energy: a press fires only when the pool
         // covers its cost. For a channel that is one held second of drain
         // (its per-second rate); it then drains continuously and dies at
         // the exact empty instant (`end_channel`).
@@ -993,7 +993,7 @@ impl<'a> Simulator<'a> {
                     next = earliest;
                 }
             }
-            // Family #7: the pool cannot pay for this skill yet — schedule
+            // The pool cannot pay for this skill yet — schedule
             // the exact recovery moment. (Without regeneration there is no
             // recovery; the stream stays dry until the window ends.)
             if self.per_cast_energy()
@@ -1009,7 +1009,7 @@ impl<'a> Simulator<'a> {
         ScanResult::Idle(next)
     }
 
-    /// The start of the movement pause cycle that follows `t` (family #4):
+    /// The start of the movement pause cycle that follows `t`:
     /// `Some(pause_start)` when that boundary sits between `t` and the
     /// window's next event, so filler swings must not straddle it.
     fn pause_start_at(&self, t: f64, mut movement_next: f64, movement_len: f64) -> Option<f64> {
@@ -1032,7 +1032,7 @@ impl<'a> Simulator<'a> {
         }
     }
 
-    /// Weave default-attack filler swings (family #4) through `[t, limit)`
+    /// Weave default-attack filler swings through `[t, limit)`
     /// — one swing per weapon interval, each fully contained so the next
     /// event (a skill press or a movement pause) is never delayed. A
     /// movement pause that starts inside the window caps the weaving.
@@ -1069,7 +1069,7 @@ impl<'a> Simulator<'a> {
     fn cast(&mut self, si: usize, start: f64) {
         let ss = &self.skills[si];
         self.last_press = start;
-        // Per-cast energy (family #7): the press spends its cost from the
+        // Per-cast energy: the press spends its cost from the
         // live pool. A lump spend crossing zero does so exactly here.
         if self.per_cast_energy() && !ss.channel {
             self.spend(start, ss.energy_cost);
@@ -1092,7 +1092,7 @@ impl<'a> Simulator<'a> {
             self.channeling = Some(si);
             self.channel_start = start;
         } else if ss.reset_q > 0.0 {
-            // Family #6: stochastic cooldown reset. One seeded roll per
+            // Stochastic cooldown reset. One seeded roll per
             // cast; a success restarts the cooldown from zero, so the
             // next gate is the animation alone, and both gates scale the
             // realized interval. The closed-form expectation remains the
@@ -1254,7 +1254,7 @@ pub fn evaluate_rotation_targets(
         }
     }
 
-    // Family #4: the default-attack filler plan. Enabled when configured
+    // The default-attack filler plan. Enabled when configured
     // and the main skill is not itself a weapon-pool skill (a WPS main
     // already evaluates the pool inside its own attack-mix path). The
     // plan is target-independent: the cadence comes from the weapon rate
@@ -1300,7 +1300,7 @@ pub fn evaluate_rotation_targets(
     let stream = sim.run();
     let cost_per_sec = stream.cost_per_sec;
 
-    // Family #6: the reset-bound skills' simulated accounting, reported
+    // The reset-bound skills' simulated accounting, reported
     // next to the closed-form expectation (target-independent).
     let reset_simulation: Vec<gd_model::rotation_report::ResetRateRow> = sim_skills
         .iter()
@@ -1352,7 +1352,7 @@ pub fn evaluate_rotation_targets(
         .first()
         .map(|r| r.pet_uptime.clone())
         .unwrap_or_default();
-    // Family #4: the target-independent filler summary (the per-target DPS
+    // The target-independent filler summary (the per-target DPS
     // terms live in each ledger under `FILLER_LABEL`).
     let filler_report = stream.filler.and_then(|(interval, attacks)| {
         (attacks > 0).then(|| FillerStreamReport {
@@ -1530,7 +1530,7 @@ fn sim_skill(
     // Per-cast reset chance (M7): any allocated non-exclusive passive
     // with `skillCooldownReduction >= 100` and a paired chance applies
     // to this skill's casts (the isolated model's q, capped 0.95).
-    // Family #6: single-charge skills with a real gate simulate the roll
+    // Single-charge skills with a real gate simulate the roll
     // per cast on the seeded stream; charge pools bypass resets exactly
     // like the static path, and an instant/no-gate skill has nothing for
     // a reset to shorten.
@@ -1784,7 +1784,7 @@ fn rotation_target_dps(
     resists_ok: bool,
     filler_plan: Option<&FillerPlan>,
 ) -> TargetDpsResult {
-    // M23 mechanics family #2: bind the procs first so their ledger uptimes
+    // Bind the procs first so their ledger uptimes
     // weight the payload folds, then run every DPS term on the buff-weighted
     // combat base. The bindings' own damage payloads stay evaluated on the
     // raw base (their per-trigger hits are the ledger's existing terms; the
@@ -1816,7 +1816,7 @@ fn rotation_target_dps(
         })
         .collect();
     let fold = ev.fold_proc_payloads(&uptimes);
-    // Mechanics family #8: the sheet fold skips timed self-buffs, so their
+    // The sheet fold skips timed self-buffs, so their
     // expected-uptime contribution merges here. The scheduler realizes the
     // same duty cycle deterministically (it re-presses each buff when its
     // window expires and the skill is ready), so static mode, delta mode,
@@ -1945,7 +1945,7 @@ fn rotation_target_dps(
         });
     }
 
-    // The default-attack filler's per-target DPS (mechanics family #4):
+    // The default-attack filler's per-target DPS:
     // each woven swing rolls the weapon-pool mix rows (granted WPS
     // chances, basic attack). Per row: post-resist/armor direct damage at
     // its mix weight x crit, plus the row's own ADCTH. The achieved rate
@@ -2014,7 +2014,7 @@ fn rotation_target_dps(
         }
     }
 
-    // Rotation-aware proc binding ran above (7C + mechanics family #1),
+    // Rotation-aware proc binding ran above,
     // with the filler swing rate feeding filler-bound triggers; its damage
     // terms join the stream DPS here. The bindings' payloads were
     // evaluated on the raw base; the fold owns their stat fields.
@@ -2074,7 +2074,7 @@ fn rotation_target_dps(
             );
         }
     }
-    // Family #4: the filler outcomes ride alongside — each granted WPS in
+    // The filler outcomes ride alongside — each granted WPS in
     // the mix reports its DPS share next to the cadence assumption. The
     // same outcomes drive the leech-exclusion pass below.
     let mut grant_outcomes = proc_outcomes_from_bindings(&bindings);
@@ -2146,7 +2146,7 @@ fn rotation_target_dps(
             .merged_with(&ev.grant_button_metrics(build));
     // The M23-A1 grant report: rotation mode fills the modeled procs' DPS
     // (with the rate assumption behind every defensive-family number) and
-    // the family-#4 filler outcomes.
+    // The filler outcomes.
     let grants = ev.grant_reports(build, true, &grant_outcomes);
 
     // The main skill's static sheet-mode terms (per-hit x isolated rate),
@@ -2185,7 +2185,7 @@ fn rotation_target_dps(
         })
         .collect();
 
-    // Mechanics family #2 provenance rows: every folded (or explicitly
+    // Provenance rows: every folded (or explicitly
     // skipped) payload term with its ledger-derived uptime. Action-bound
     // streams are data-driven (Modeled); defensive side streams ride the
     // documented encounter assumptions (Approximate).
@@ -2271,7 +2271,7 @@ fn rotation_target_dps(
     }
 }
 /// Resolve one proc by record path: an allocated devotion star or an
-/// item-granted auto-cast skill (mechanics family #2 fold input).
+/// item-granted auto-cast skill (the fold input).
 fn proc_by_path(
     ev: &Evaluator<'_>,
     build: &Build,
@@ -2286,12 +2286,12 @@ fn proc_by_path(
         .and_then(|g| ev.grant_proc(&g))
 }
 
-/// Rotation-aware proc binding (7C + M23 mechanics family #1): for every
+/// Rotation-aware proc binding: for every
 /// allocated devotion star and every item-granted auto-cast skill, compute
 /// the expected trigger rate and schedule the modeled streams. Action
 /// triggers (attack, crit, buff cast) bind to the rotation skill
 /// maximizing that rate off the simulated stream — with the default-attack
-/// filler stream (family #4) as an additional attack/crit candidate;
+/// filler stream as an additional attack/crit candidate;
 /// defensive families (when-hit, melee/projectile-hit taken, crit-hit
 /// taken, block, on-kill) schedule as expected-frequency side streams on
 /// the documented encounter assumptions rolled against this character's
@@ -2387,7 +2387,7 @@ pub fn proc_outcomes_from_bindings(
             continue;
         }
         let assumption = if b.bound_to.as_deref() == Some(FILLER_LABEL) {
-            // Family #4: the binding rides the default-attack filler
+            // The binding rides the default-attack filler
             // stream, whose cadence rests on the idle-window assumption.
             Some(format!(
                 "cadence assumption: {} events at {:.3}/s ride the \
@@ -2434,14 +2434,14 @@ fn bind_proc(
     let crit_chance = damage::crit_chance(sheet.oa, target.da) as f64;
     // Candidate bindings per trigger family:
     // - attack/crit: each non-channel rotation skill's achieved rate,
-    //   plus the default-attack filler stream (family #4);
+    //   plus the default-attack filler stream;
     // - buff cast: each scheduled buff-casting skill's rate (the proc
     //   fires when any of them casts; the binder keeps the maximizing
     //   candidate like the attack families do);
     // - defensive families: no skill binding — the side-stream lambda from
     //   the encounter-rate table.
     let mut best: Option<(usize, f64)> = None;
-    // The filler candidate's renewal rate (family #4); `None` when the
+    // The filler candidate's renewal rate; `None` when the
     // trigger is not attack/crit or the stream wove no swings.
     let mut filler_best: Option<f64> = None;
     let mut ledger: Vec<(String, f64)> = Vec::new();
@@ -3388,7 +3388,7 @@ mod tests {
                 .is_none_or(|skill| skill == "skills/a.dbr")
                 || action.kind == ActionKind::FillerAttack
         }));
-        // Family #4: filler swings are not casts — the isolated profile
+        // Filler swings are not casts — the isolated profile
         // still schedules only the selected main skill's casts.
         assert!(
             report
@@ -3464,7 +3464,7 @@ mod tests {
         );
     }
 
-    /// A single reset skill (family #6, ex-M7 fixture: q = 0.27, C = 3.0,
+    /// A single reset skill (q = 0.27, C = 3.0,
     /// a = 0.5758) now rolls its resets per cast on the seeded stream
     /// instead of charging the closed-form interval. The scheduler path
     /// therefore reproduces the M7 isolated model *in distribution*: over
@@ -3741,7 +3741,7 @@ mod tests {
     }
 
     /// Average-rate mode (the legacy M6 integral contract) reproduces the
-    /// pre-family-#7 semantics exactly: the stream keeps casting past
+    /// earlier semantics exactly: the stream keeps casting past
     /// dry-out, the scheduler dry-out equals the M6 burst_seconds verdict
     /// computed on the same result, and every trace sample is the clamped
     /// integral line. This is the comparison anchor that keeps the old
@@ -3824,7 +3824,7 @@ mod tests {
         }
     }
 
-    /// Per-cast mode (family #7): an unsustainable stream stutters at
+    /// Per-cast mode: an unsustainable stream stutters at
     /// dry-out — presses fire only when the pool covers their cost, the
     /// schedule resumes at the exact regeneration instant, and a cost no
     /// window of regeneration can cover stops the stream entirely. The
@@ -4031,7 +4031,7 @@ mod tests {
         }
         // The trace records the drained level after the second press: the
         // residual plus the regeneration that accrued over the (f32-
-        // rounded) press interval. Family #4 note: the trace is sampled at
+        // rounded) press interval. The trace is sampled at
         // every decision point including zero-cost filler swings, so the
         // comparison anchors on the sample of the last cast action.
         let expected_last = (available - 120.0 + regen_rate * (times[1] - times[0])) - 120.0;
@@ -4216,7 +4216,7 @@ mod tests {
                 && term.leech_source == "devotion/proc1_skill.dbr"
         }));
         // The ledger records every candidate and the winner's rate:
-        // both skills plus the default-attack filler stream (family #4).
+        // both skills plus the default-attack filler stream.
         assert_eq!(c1.ledger.len(), 3);
         assert!(
             c1.ledger
@@ -4288,7 +4288,7 @@ mod tests {
         );
     }
 
-    // ---- Mechanics family #4: the default-attack filler stream ----
+    // ---- the default-attack filler stream ----
 
     /// The filler fills idle windows with weapon swings at the weapon rate
     /// without delaying a single skill press, and never straddles a
@@ -4379,7 +4379,7 @@ mod tests {
             40.0,
             &vocab,
         );
-        // Family #6 exercise: a seeded reset roll per cast — the same
+        // Reset exercise: a seeded reset roll per cast — the same
         // seed must reproduce the same bytes with and without the filler
         // plan present in the config.
         let chance = vocab.get("skillCooldownReductionChance").unwrap();
@@ -4713,7 +4713,7 @@ mod tests {
         assert!((b.trigger_rate - crit_chance).abs() < 1e-6);
     }
 
-    // ---- M23 mechanics family #1: non-attack trigger streams ----
+    // ---- non-attack trigger streams ----
 
     /// A when-hit star schedules as a defensive side stream: no skill is
     /// bound, lambda is the documented encounter's landed-hit rate rolled

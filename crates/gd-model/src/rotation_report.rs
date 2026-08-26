@@ -33,8 +33,8 @@ pub enum ActionKind {
     Toggle,
     /// The energy pool hit zero (the M6 dry-out time).
     DryOut,
-    /// A default-attack filler swing in an idle window (mechanics family
-    /// #4): one weapon attack at the weapon-rate cadence that rolls the
+    /// A default-attack filler swing in an idle window: one weapon attack at
+    /// the weapon-rate cadence that rolls the
     /// weapon-pool chances (granted WPS included). `skill` carries the
     /// filler's basic-attack record path.
     FillerAttack,
@@ -289,7 +289,7 @@ pub fn print_report(rot: &RotationReport) {
     }
     if let Some(filler) = &rot.filler {
         println!(
-            "filler stream: {} attacks at {:.3}/s across {:.2}s of idle windows",
+            "filler stream (family #4): {} attacks at {:.3}/s across {:.2}s of idle windows",
             filler.attacks, filler.attacks_per_sec, filler.filled_seconds
         );
     }

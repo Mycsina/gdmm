@@ -16,7 +16,7 @@ pub fn dbg_enabled() -> bool {
 }
 
 /// Lazily-read debug flag: the per-eval hot path must never call
-/// `std::env::var` (getenv + allocation per call) — see knowledge/10 item 12.
+/// `std::env::var` (getenv + allocation per call).
 use gd_model::charsheet::{self, CharConfig, Sheet};
 use gd_model::clear::{self as clear_model, ClearMeta, ClearScore};
 use gd_model::damage::{self, N_TYPES, TargetProfile};
@@ -47,7 +47,7 @@ pub struct SkillFold {
     pub combat_stats: Vec<SparseStat>,
 }
 
-/// Mechanics family #8 provenance row of one uptime-weighted timed self-buff
+/// Provenance row of one uptime-weighted timed self-buff
 /// (a `Skill_BuffSelfDuration` record with an authored window). The sheet
 /// never shows these stats; the combat base carries them at the expected
 /// uptime, and this row documents which cadence assumption produced it.
@@ -167,7 +167,7 @@ pub struct StatRefs {
     pub retal_mult: u16,
     /// `retaliationGlobalChance`: chance to retaliate on any incoming hit.
     pub retal_global_chance: u16,
-    /// Family-#5 routing table: chance-field vocab index -> the paired
+    /// Chance-field routing table: chance-field vocab index -> the paired
     /// modifier field and its affected damage types. Built once from the
     /// vocabulary; a data set without chance fields yields an empty map.
     pub chance_routes: HashMap<u16, ChanceRoute>,
@@ -257,7 +257,7 @@ pub fn charge_skill_cost(base_skill_cost: f32, base_cooldown: f32) -> f32 {
     base_skill_cost / base_cooldown.max(0.001)
 }
 
-/// The routing rule of one chance field (mechanics family #5): a
+/// The routing rule of one chance field: a
 /// non-zero `offensive{Type}ModifierChance` entry gates its paired modifier
 /// into the engine's skill-side Modifier stream — a separate stage that
 /// multiplies the skill-side Value stream by (1 + sum/100) instead of
@@ -303,8 +303,8 @@ impl BonusRouting {
 
     /// The expected-value weight of a chance-gated modifier entry: the
     /// engine's display accumulators scale every gated entry by
-    /// chance/100 (`CombatDisplayAccumulator::GetChanceMultiplier`, KB 04
-    /// static-pass verdict), while chances at or past 100 count as ungated
+    /// chance/100 (`CombatDisplayAccumulator::GetChanceMultiplier`),
+    /// while chances at or past 100 count as ungated
     /// (full value). Entries outside the plan weigh 1.0 (never called that
     /// way — callers pair it with [`Self::target`]).
     pub(crate) fn ev_factor(&self, idx: u16) -> f32 {
@@ -314,8 +314,8 @@ impl BonusRouting {
         }
     }
 
-    /// Whether one stat entry of this slice belongs to the family-#5
-    /// Modifier stream: a chance-gated modifier value (routed to the
+    /// Whether one stat entry of this slice belongs to the Modifier
+    /// stream: a chance-gated modifier value (routed to the
     /// skill-side bonus stage) or the chance machinery itself. Stream
     /// entries never fold into the character pools — the engine's char
     /// accumulator only carries always-on stats, which is why the game
@@ -325,8 +325,8 @@ impl BonusRouting {
     }
 }
 
-/// Both readings of the family-#5 Modifier stream, per damage type. ONE
-/// principled split (KB 04 static pass): `combat` carries the authored full
+/// Both readings of the Modifier stream, per damage type. ONE
+/// principled split: `combat` carries the authored full
 /// values for scheduler-driven evaluation (the live engine rolls the chance
 /// stream per application — every window that passes stages its full
 /// value); `sheet` carries the expected value (value x chance/100) that the
@@ -678,7 +678,7 @@ impl<'a> Evaluator<'a> {
             refs.retal_max[t] = i(&format!("retaliation{tn}Max"));
             refs.retal_pct[t] = i(&format!("retaliation{tn}Modifier"));
         }
-        // Mechanics family #5: map every `offensive{Type}ModifierChance`
+        // Map every `offensive{Type}ModifierChance`
         // field (plus the elemental variant) onto its paired modifier and
         // the synthetic bonus slots. Folders consult this table to route
         // chance-gated percent modifiers out of the character pool.
@@ -772,7 +772,7 @@ impl<'a> Evaluator<'a> {
         if let Some(idx) = self.vocab.get("__petRrAll") {
             refs.rr_debuff[idx as usize] = &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
         }
-        // Mechanics family #2: the per-type proc-debuff slots the
+        // The per-type proc-debuff slots the
         // uptime-weighted fold translates enemy `-X% defensive{Type}` values
         // onto (same consumption rule: negative value -> stack RR).
         const SINGLE_TYPE: [&[u8]; N_TYPES] =
@@ -1076,7 +1076,7 @@ impl<'a> Evaluator<'a> {
     }
 
     /// Item-granted skills that carry direct damage but are NOT evaluated
-    /// on this path get explicit zero-healing leech terms (M23-A1): the
+    /// on this path get explicit zero-healing leech terms: the
     /// game sheet excludes granted skills, so static mode excludes every
     /// auto-cast proc the trigger-stream scheduler did not model; rotation
     /// mode excludes only the procs outside the modeled streams and the
@@ -1119,7 +1119,7 @@ impl<'a> Evaluator<'a> {
                     report.add_exclusion(&grant.skill, LeechDamageKind::Unknown, 0.0, reason);
                 }
                 GrantClass::Wps => {
-                    // Mechanics family #4: when the filler stream rolled
+                    // When the filler stream rolled
                     // this grant's pool chance, its direct damage (and
                     // player ADCTH) is already credited through the mix
                     // rows; only the uncredited cases keep an exclusion.
@@ -1146,7 +1146,7 @@ impl<'a> Evaluator<'a> {
     }
 
     /// The precise reason a weapon-pool grant is not credited on this
-    /// path (mechanics family #4). `rotation` distinguishes the timeline
+    /// path. `rotation` distinguishes the timeline
     /// modes; `filler_ran` marks a rotation evaluation that scheduled no
     /// filler (disabled or no idle windows) yet still cannot credit the
     /// grant — e.g. its record resolved without an authored pool chance.
@@ -1201,7 +1201,7 @@ impl<'a> Evaluator<'a> {
                 .map(|(_, v)| *v)
                 .sum::<f32>();
         }
-        // M23-A1: granted toggles reserve energy exactly like native toggles
+        // Granted toggles reserve energy exactly like native toggles
         // (e.g. Seal of Resonance reserves 300 while toggled on).
         for grant in self.resolved_grants(build) {
             if !matches!(grant.class, GrantClass::Toggle) {
@@ -1309,7 +1309,7 @@ impl<'a> Evaluator<'a> {
     /// The build's active exclusive skill (the exclusive with the most
     /// points; ties go to the first tree): only its stats are on, every
     /// other learned exclusive is toggled off. Shared by the sheet fold and
-    /// the family-#5 player-wide bonus scan so both see the same set of
+    /// the player-wide bonus scan so both see the same set of
     /// active records.
     pub fn active_exclusive_path(&self, build: &Build) -> Option<&'a str> {
         let mut active: Option<&str> = None;
@@ -1331,13 +1331,7 @@ impl<'a> Evaluator<'a> {
         active
     }
 
-    /// Fold only unconditional, always-on skill contributions into the
-    /// character sheet and retain active combat payloads in a typed side
-    /// channel for the DPS evaluator.
-    ///
-    /// Main-skill and modifier records are evaluated locally by
-    /// [`main_skill_dps`](Self::main_skill_dps). Triggered passives and active
-    /// Mechanics family #5: the chance-gating decisions for one level-stat
+    /// The chance-gating decisions for one level-stat
     /// slice. Every `offensive{Type}Modifier` entry whose slice pairs a
     /// NON-ZERO `offensive{Type}ModifierChance` maps to its routing rule
     /// (the synthetic `__skillBonus{Type}` slots); the slice's chance
@@ -1367,7 +1361,7 @@ impl<'a> Evaluator<'a> {
         routing
     }
 
-    /// Family #5 Modifier stream from the PLAYER-WIDE sources: allocated
+    /// The Modifier stream from the PLAYER-WIDE sources: allocated
     /// devotion stars (Reckless Tempest tier2_13e is the data's only star
     /// instance), permanent sheet toggles/passives and their linked buff
     /// records (Stormcaller of the Heavens), and granted toggles/passives
@@ -1383,8 +1377,8 @@ impl<'a> Evaluator<'a> {
     /// chance stream per application, so every scheduled window that passes
     /// contributes its full value); `sheet` weights each gated entry by
     /// chance/100 — the expected value the engine's DISPLAY accumulators
-    /// apply (`CombatDisplayAccumulator::GetChanceMultiplier`, KB 04 static
-    /// pass), which is what tooltip/sheet-mode verification must reproduce.
+    /// apply (`CombatDisplayAccumulator::GetChanceMultiplier`),
+    /// which is what tooltip/sheet-mode verification must reproduce.
     pub(crate) fn player_wide_skill_bonus(&self, build: &Build) -> StreamBonus {
         let mut out = StreamBonus::default();
         if self.refs.chance_routes.is_empty() {
@@ -1521,7 +1515,7 @@ impl<'a> Evaluator<'a> {
                 let level = (pts + self.gear_skill_bonus(build, &skill.path)).min(skill.ultimate);
                 let stats = self.skill_at(skill, level);
                 let sheet_skill = Self::is_permanent_sheet_skill(skill);
-                // Mechanics family #8: a pressed timed self-buff is not
+                // A pressed timed self-buff is not
                 // always-on. Its stats never join the raw base/sheet; the
                 // uptime-weighted contribution is merged into the combat
                 // base by `apply_timed_buff_fold` (`timed_buff_fold`
@@ -1529,7 +1523,7 @@ impl<'a> Evaluator<'a> {
                 if sheet_skill && Self::is_timed_record(skill) {
                     continue;
                 }
-                // Family #5: chance-gated modifier values of a permanent
+                // Chance-gated modifier values of a permanent
                 // sheet skill act only through the skill-side bonus stage
                 // (`player_wide_skill_bonus`); they never fold into the
                 // character pools.
@@ -1585,7 +1579,7 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 for &(i, v) in stats {
-                    // Family #5 Modifier-stream entries stay out of the
+                    // Modifier-stream entries stay out of the
                     // character pools (the engine's char accumulator only
                     // carries always-on stats).
                     if !routing.is_empty() && routing.is_stream_entry(i) {
@@ -1668,7 +1662,7 @@ impl<'a> Evaluator<'a> {
                         let buff_level =
                             (level + self.gear_skill_bonus(build, target)).min(buff.ultimate);
                         let bstats = self.skill_at(buff, buff_level);
-                        // Mechanics family #8: a linked timed buff record is
+                        // A linked timed buff record is
                         // uptime-weighted in the combat base, never folded
                         // always-on here (`timed_buff_fold` owns it).
                         if Self::is_timed_record(buff) {
@@ -1676,7 +1670,7 @@ impl<'a> Evaluator<'a> {
                         }
                         let brouting = self.bonus_routing(bstats);
                         for &(i, v) in bstats {
-                            // Family #5: the buff's chance-gated modifier
+                            // The buff's chance-gated modifier
                             // values stage through the bonus stream instead
                             // of the character pools.
                             if !brouting.is_empty() && brouting.is_stream_entry(i) {
@@ -1741,7 +1735,8 @@ impl<'a> Evaluator<'a> {
                 // Devotion UI records use an `_skill` suffix for the proc
                 // payload attached to an allocated star. Those stats are
                 // CONDITIONAL on the proc firing, so they never fold here
-                // unconditionally. Mechanics family #2 lifts the old blanket
+                // unconditionally. The uptime-weighted fold
+                // lifts the old blanket
                 // silence instead of the skip itself: every modeled proc's
                 // payload now reaches the combat base through
                 // `procstream::fold_proc_payloads`, weighted by its §8.1
@@ -1757,7 +1752,7 @@ impl<'a> Evaluator<'a> {
                     continue;
                 }
                 if let Some(stats) = self.star_stats.get(star) {
-                    // Family #5: a star's chance-gated modifier values (the
+                    // A star's chance-gated modifier values (the
                     // Reckless Tempest idiom) act only through the skill-side
                     // bonus stage; the game sheet excludes them from the
                     // character pools while bare sibling stars fold.
@@ -1816,7 +1811,7 @@ impl<'a> Evaluator<'a> {
         let mut points = 0u32;
         for c in &build.devotions.constellations {
             // See the exact-star branch above: `_skill.dbr` payloads are
-            // owned by the uptime-weighted fold (mechanics family #2), never
+            // owned by the uptime-weighted fold, never
             // folded unconditionally here.
             let stars = self.constellations.get(c);
             let stars = match stars {
@@ -1829,7 +1824,7 @@ impl<'a> Evaluator<'a> {
                     continue;
                 }
                 if let Some(stats) = self.star_stats.get(star) {
-                    // Family #5: see the exact-star branch above.
+                    // See the exact-star branch above.
                     let routing = self.bonus_routing(stats);
                     if crate::build::dbg_enabled() {
                         let mut line = format!("DEBUG star {star} [");
@@ -1852,7 +1847,7 @@ impl<'a> Evaluator<'a> {
                         }
                     }
                     for &(i, v) in stats {
-                        // Family #5: see the exact-star branch above —
+                        // See the exact-star branch above —
                         // chance-gated modifier values stay out of the
                         // character pools.
                         if !routing.is_empty() && routing.is_stream_entry(i) {
@@ -1984,7 +1979,7 @@ impl<'a> Evaluator<'a> {
                 None,
             );
         }
-        // M23-A1: granted toggle/passive skills fold like the equivalent
+        // Granted toggle/passive skills fold like the equivalent
         // native skills (a granted toggle is on when toggled, exactly like a
         // class-tree toggle). Set-tier grants fold in `fold_sets` (its own
         // slice of the same resolution).
@@ -2014,14 +2009,14 @@ impl<'a> Evaluator<'a> {
                 .saturating_sub(1)
                 .min(skill.level_stats.len().saturating_sub(1));
             let stats = skill.level_stats.get(idx).map(Vec::as_slice).unwrap_or(&[]);
-            // Mechanics family #8: a granted timed self-buff (Passive class,
+            // A granted timed self-buff (Passive class,
             // no auto-controller) is not always-on; its stats join the
             // combat base through `apply_timed_buff_fold` instead
             // (`timed_buff_fold` re-derives exactly this grant).
             if Self::is_timed_record(skill) {
                 continue;
             }
-            // Family #5: a granted toggle/passive's chance-gated modifier
+            // A granted toggle/passive's chance-gated modifier
             // values stage through the bonus stream (`player_wide_skill_bonus`
             // scans the same records), never into the character pools.
             let routing = self.bonus_routing(stats);
@@ -2035,8 +2030,8 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// Whether a skill record is a timed self-buff with an authored window
-    /// (mechanics family #8). The duration gate keeps a hypothetical
+    /// Whether a skill record is a timed self-buff with an authored window.
+    /// The duration gate keeps a hypothetical
     /// zero-duration `Skill_BuffSelfDuration` record in its historical
     /// always-on treatment instead of folding it at uptime 0.
     pub fn is_timed_record(skill: &Skill) -> bool {
@@ -2076,8 +2071,8 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    /// Re-derive every timed self-buff fold of the build (mechanics family
-    /// #8). The selection mirrors the skip rules in `fold_skills_scoped`
+    /// Re-derive every timed self-buff fold of the build. The selection
+    /// mirrors the skip rules in `fold_skills_scoped`
     /// (allocated sheet skills with the exclusivity and level resolution,
     /// plus their linked buff records) and `fold_granted_stats` (deduped
     /// Passive-class grants) exactly; the unit tests pin both sides of that
@@ -2267,7 +2262,7 @@ impl<'a> Evaluator<'a> {
             .and_then(|&i| self.items.components.get(i as usize))
     }
 
-    /// The item-granted skills of an equipped build (M23-A1): every
+    /// The item-granted skills of an equipped build: every
     /// `itemSkillName` grant of the base items, affixes, augments,
     /// components, the relic bonus, and the active set tiers, resolved to
     /// its effective level. Multiple grants of the same skill resolve to the
@@ -2424,7 +2419,7 @@ impl<'a> Evaluator<'a> {
         dedup
     }
 
-    /// The `ProcSkill` of a resolved auto-cast grant (M23-A1): the shared
+    /// The `ProcSkill` of a resolved auto-cast grant: the shared
     /// proc representation the rotation binder consumes, built from the
     /// parsed granted skill at its effective level.
     pub fn grant_proc(&self, grant: &ResolvedGrant) -> Option<ProcSkill> {
@@ -2510,7 +2505,7 @@ impl<'a> Evaluator<'a> {
         })
     }
 
-    /// The per-grant user report (M23-A1 + mechanics family #1): record,
+    /// The per-grant user report: record,
     /// mechanic, expected relevance, and the evaluated state — evaluated,
     /// approximate with the documented rate assumption, or unsupported
     /// with the precise reason. `outcomes` carries the trigger-stream
@@ -2561,7 +2556,7 @@ impl<'a> Evaluator<'a> {
                     .map(|s| gd_model::procs::grant_relevance(s, grant.level, self.vocab))
                     .unwrap_or_else(|| "unknown".to_string());
                 // A granted duration buff (`Skill_BuffSelfDuration`) is
-                // native-equivalent twice: evaluated through the family #8
+                // native-equivalent twice: evaluated through the
                 // uptime-weighted fold (never folded as always-on) AND
                 // rotation-scheduled like the native castables list (the
                 // native filter carries the same special case).
@@ -2646,7 +2641,7 @@ impl<'a> Evaluator<'a> {
                             };
                         }
                         let reason = match &outcomes.filler {
-                            // Mechanics family #4: the filler stream rolls the
+                            // The filler stream rolls the
                             // weapon-pool chances on every idle-window swing;
                             // grants in the mix report their share next to the
                             // cadence assumption that produced it.
@@ -2709,8 +2704,8 @@ impl<'a> Evaluator<'a> {
         self.grant_button_metrics(build).legacy_active_count
     }
 
-    /// The button-burden block of the build's granted pressables and toggles
-    /// (M23-A1): item-granted actives are buttons in-game, so they enter the
+    /// The button-burden block of the build's granted pressables and toggles:
+    /// item-granted actives are buttons in-game, so they enter the
     /// same metrics as native actives. Granted duration buffs
     /// (`Skill_BuffSelfDuration`) count like the native castables list counts
     /// them (a Rotation-class button).
@@ -3122,7 +3117,7 @@ impl<'a> Evaluator<'a> {
         // percent; the weapon ratio only shapes the displayed value, so it is
         // applied after the pipeline runs.
         let sheet = charsheet::compute_sheet_refs(base, &self.sheet_refs);
-        // Mechanics family #8: the raw base carries no timed self-buff stats
+        // The raw base carries no timed self-buff stats
         // (the fold skips them), so every combat term here evaluates on a
         // copy weighted at the expected uptime. The display sheet, the
         // resist constraints, and the toggle reservation stay on the raw
@@ -3230,7 +3225,7 @@ impl<'a> Evaluator<'a> {
         // per-eval cost a key compare plus arithmetic. `--no-proc-credit`
         // (or `set_proc_credit_enabled(false)`) restores pre-change scores
         // bit-for-bit. Reported APPROXIMATE by construction; no report rows,
-        // no leech terms, and family-#2 payload windows stay fold-path-only.
+        // no leech terms, and payload windows stay fold-path-only.
         if self.cache.proc_credit_enabled() && plan_hash != 0 {
             let plan = crate::proccredit::cached_plan(self, build, plan_hash);
             dps += crate::proccredit::proc_credit_dps(
@@ -3433,12 +3428,12 @@ impl<'a> Evaluator<'a> {
                 let mut reset_chain_casts = 0.0;
                 let mut main_skill_clear = ClearScore::default();
                 let mut leech = LeechReport::default();
-                // M23 mechanics family #2: the first pass runs on the raw
+                // The first pass runs on the raw
                 // base so the fold's uptimes ride on the achieved isolated
-                // rate (the same wave-2 static approximation); when any
+                // rate; when any
                 // modeled proc carries a stat window, every DPS term below
                 // recomputes on the uptime-weighted combat base.
-                // Mechanics family #8: the raw base is now genuinely
+                // The raw base is genuinely
                 // unbuffed — timed self-buffs never fold into it. Their
                 // expected-uptime contribution merges first, then the proc
                 // payload fold stacks on top of it.
@@ -3552,12 +3547,12 @@ impl<'a> Evaluator<'a> {
                         "pet damage heals the pet, not the player",
                     );
                 }
-                // M23 mechanics family #1: static evaluation schedules the
+                // Static evaluation schedules the
                 // modeled auto-cast trigger streams (attack triggers on the
                 // main skill's isolated rate; defensive triggers on the
                 // documented encounter assumptions). Every assumption-driven
                 // term is reported APPROXIMATE through the grant reports.
-                // Family #2: the streams evaluate on the buff-weighted combat
+                // The streams evaluate on the buff-weighted combat
                 // base so proc hits see the same conditional stats the main
                 // pipeline does.
                 let proc_summary = self.static_trigger_stream(
@@ -3651,9 +3646,8 @@ impl<'a> Evaluator<'a> {
 
     /// The hot-path core of [`main_skill_dps`]: the skill-side base overlay
     /// (`base` plus the evaluation-local stat deltas) is built into a
-    /// caller-owned scratch buffer so the gear beam performs no 60KB
-    /// allocation per evaluation (macOS libmalloc serializes that size band —
-    /// see knowledge/10 item 12).
+    /// caller-owned scratch buffer so the gear beam avoids a large allocation
+    /// on every evaluation.
     #[allow(clippy::needless_range_loop, clippy::too_many_arguments)]
     pub fn main_skill_dps_inner(
         &self,
@@ -3986,14 +3980,14 @@ impl<'a> Evaluator<'a> {
         let r = &self.refs;
         let stats = &inputs.stats;
         let terms = inputs.terms;
-        // Family #5 Modifier stream: the chance-gated percent modifiers. The
+        //  Modifier stream: the chance-gated percent modifiers. The
         // engine's skill-attribute accumulator has ONE generic Damage slot
         // (SkillAttributeType 0), so the tooltip/sheet identity stages the
         // CROSS-TYPE sum: |ΣValue| x (1 + ΣModifier/100). The per-hit math
         // keeps the typed routing (a lightning gate multiplies only the
         // lightning term).
         //
-        // TWO readings, one rule (KB 04 static pass): the per-hit math
+        // TWO readings, one rule: the per-hit math
         // below stages `bonus` at its authored full value (the live engine
         // rolls the chance stream per application; scheduler-driven windows
         // that pass count in full), while the tooltip/sheet identity stages
@@ -5176,7 +5170,7 @@ impl<'a> Evaluator<'a> {
                 }
             }
         }
-        // M23-A1: item-granted weapon-pool attacks (e.g. Barrelsmith's
+        // Item-granted weapon-pool attacks (e.g. Barrelsmith's
         // Crossfire/Salvo/Duelist) join the pool exactly like allocated
         // class-tree WPS; their level is the grant's resolved level.
         for grant in self.resolved_grants(build) {
@@ -5277,7 +5271,7 @@ impl<'a> Evaluator<'a> {
         rows
     }
 
-    /// The default-attack filler mix (mechanics family #4): the weapon-pool
+    /// The default-attack filler mix: the weapon-pool
     /// rows that a non-weapon-pool main's idle-window attacks roll through —
     /// every allocated class-tree WPS at its renormalized chance, every
     /// granted WPS, and the plain default attack filling the remainder.
@@ -5312,7 +5306,7 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    /// The default-attack cadence (mechanics family #4): one attack every
+    /// The default-attack cadence: one attack every
     /// `1 / (main-hand APS x sheet % attack speed)` seconds — the same
     /// weapon-rate model the scheduler applies to weapon-pool skills.
     pub fn default_attack_interval(&self, build: &Build, sheet: &Sheet) -> f64 {
@@ -5441,8 +5435,8 @@ impl<'a> Evaluator<'a> {
                         pet_base[i as usize] += v;
                     }
                 }
-                // Tree-allocated pet-modifier nodes (mechanics backlog
-                // family 12): their arrays resolve through petSkillName to
+                // Tree-allocated pet-modifier nodes: their arrays resolve
+                // through petSkillName to
                 // the pet's own skill, so an allocated node scales the pet
                 // exactly like the innate pool. A node whose target IS the
                 // modeled attack/innate record is skipped (those pools are
@@ -5546,7 +5540,7 @@ impl<'a> Evaluator<'a> {
                         pet_base[idx as usize]
                     }
                 };
-                // Pet attack speed (mechanics backlog family 3): the same
+                // Pet attack speed: the same
                 // stat fields the player sheet uses, read out of the pet's
                 // own pool (innate growth + equipped pet-bonus records; 83
                 // of 903 pet-bonus records carry
@@ -5642,7 +5636,7 @@ impl<'a> Evaluator<'a> {
                         }
                     }
                 }
-                // Summon uptime (mechanics backlog family 3). Permanent pets
+                // Summon uptime. Permanent pets
                 // (no authored `spawnObjectsTimeToLive`) are always up —
                 // data-backed, not an approximation. A temporary pet is up
                 // `min(1, lifespan / recast interval)` of the time: the
@@ -5910,8 +5904,8 @@ impl<'a> Evaluator<'a> {
                 );
             }
         }
-        // Skill-side pool terms — the game's pool formula (KB 04,
-        // SkillAttributeStore wave 2026-08-25):
+        // Skill-side pool terms — the game's pool formula
+        // (SkillAttributeStore):
         //     pool_total[type] = char(type) + |Value[type]|
         //                        x (1 + Modifier[type]/100)
         // `terms` holds the Value stream: the skill chain's own per-type %
@@ -6101,7 +6095,7 @@ impl<'a> Evaluator<'a> {
                 &modifier.stats,
             );
         }
-        // Family #5: join the player-wide Modifier stream (devotion stars,
+        // Join the player-wide Modifier stream (devotion stars,
         // permanent toggles/passives and their linked buffs, granted
         // toggles/passives). The character pools keep every authored value
         // exactly as before (the engine's char(type) read is additive); the
@@ -6210,7 +6204,7 @@ pub struct SkillInputs<'a> {
     pub stats: Vec<SparseStat>,
     /// Skill-side per-type % terms (skill + tree modifiers only).
     pub terms: [f32; N_TYPES],
-    /// Family #5 Modifier stream: chance-gated percent modifiers
+    /// The Modifier stream: chance-gated percent modifiers
     /// (`offensive{X}Modifier` authored with a non-zero
     /// `{field}ModifierChance`) reachable by this skill — its own chain's
     /// slices plus every player-wide source the folds routed onto the
@@ -6223,7 +6217,7 @@ pub struct SkillInputs<'a> {
     /// The same Modifier stream weighted for verification: every gated
     /// entry scaled by chance/100 (expected value), matching the engine's
     /// display accumulators (`CombatDisplayAccumulator::
-    /// GetChanceMultiplier`, KB 04 static pass) — the tooltip/sheet-mode
+    /// GetChanceMultiplier`) — the tooltip/sheet-mode
     /// identity stages through this bucket.
     pub bonus_sheet: [f32; N_TYPES],
     pub skill_conversions: Vec<(u8, u8, f32)>,
@@ -6287,7 +6281,7 @@ pub struct HitResult {
     pub global_pct: f32,
     /// Skill-side per-type % terms (skill + tree modifiers only).
     pub terms: [f32; N_TYPES],
-    /// Family #5 Modifier stream per type: the chance-gated percent
+    /// The Modifier stream per type: the chance-gated percent
     /// modifiers (`offensive{X}Modifier` paired with a non-zero
     /// `{field}ModifierChance`), at their authored full values. The per-hit
     /// math stages each type's term by its own bonus; the tooltip identity
@@ -6641,16 +6635,16 @@ pub struct BuildResult {
     /// Target-specific source-aware ADCTH result. Survival and every search
     /// path consume this value directly; they never derive healing from DPS.
     pub leech: LeechReport,
-    /// M23-A1 item-granted skill report: every granted skill with its
+    /// Item-granted skill report: every granted skill with its
     /// mechanic, expected relevance, and evaluated/unsupported state. Empty
     /// on the search hot path (the fast score path does not resolve grants).
     pub grants: Vec<gd_model::procs::GrantReport>,
-    /// Mechanics family #2: the uptime-weighted proc payload folds behind
+    /// The uptime-weighted proc payload folds behind
     /// this result (one row per modeled term, with its provenance). Empty
     /// when no modeled proc carries a stat window or when the caller is on
     /// the search hot path.
     pub proc_buffs: Vec<crate::procstream::ProcBuffTermReport>,
-    /// Mechanics family #8: the uptime-weighted timed self-buff folds behind
+    /// The uptime-weighted timed self-buff folds behind
     /// this result (one row per folded record, with its cadence assumption).
     /// The sheet never carried these stats; evaluation weights them at
     /// `min(1, duration/(cooldown+cast))`. Empty on the search hot path.
@@ -6660,8 +6654,8 @@ pub struct BuildResult {
 impl BuildResult {
     /// The search-visible total DPS: the build's own DPS (main skill, or the
     /// rotation stream in M16 mode) plus the pet-scaling pets' DPS (M5 model
-    /// with attack speed, crit, and uptime from M23 mechanics family 3). The
-    /// pets term stays a separate field so the M4 ledger reconciles against
+    /// with attack speed, crit, and uptime). The
+    /// pets term stays a separate field so the ledger reconciles against
     /// the main-skill DPS exactly.
     pub fn dps_total(&self) -> f32 {
         self.dps + self.pets.iter().map(|p| p.dps).sum::<f32>()
@@ -7126,7 +7120,7 @@ mod tests {
 
     #[test]
     fn secondary_rider_pools_fold_into_the_parent_hit() {
-        // Family 12: an allocated SkillSecondary_AttackRadius node attached
+        // an allocated SkillSecondary_AttackRadius node attached
         // as its parent's modifier contributes its flat pools to the
         // parent's per-activation hit; unallocated it contributes nothing.
         let mut vocab = StatVocab::new();
@@ -9324,7 +9318,7 @@ mod tests {
         assert_eq!(sheet.crit_damage_pct, 5.0);
     }
 
-    /// Family #5: a star pairing `offensive{X}Modifier` with a non-zero
+    /// A star pairing `offensive{X}Modifier` with a non-zero
     /// `{field}ModifierChance` routes into the skill-side bonus stage and
     /// never folds into the character pools (the engine's char accumulator
     /// only carries always-on stats); a bare sibling modifier keeps folding
@@ -9369,7 +9363,7 @@ mod tests {
 
     /// EV-sheet rule, skill-chain-local idiom (synthetic skill): a main
     /// skill pairing `offensive{X}Modifier` 250 with
-    /// `{field}ModifierChance` 30 feeds BOTH readings of the family-#5
+    /// `{field}ModifierChance` 30 feeds BOTH readings of the chance-gated
     /// stream in `collect_skill_inputs` — the authored 250 into `bonus`
     /// (scheduler-driven per-hit math stages full windows) and the expected
     /// value 75 into `bonus_sheet` (the tooltip/sheet-mode identity).
@@ -9609,7 +9603,7 @@ mod tests {
         ev.fold_devotions(&mut base, &mut [], &build);
         assert_eq!(
             base[lmod as usize], 0.0,
-            "payload stats never fold unconditionally (family #2)"
+            "payload stats never fold unconditionally"
         );
         let bonus = ev.player_wide_skill_bonus(&build);
         assert_eq!(
@@ -10196,7 +10190,7 @@ mod tests {
         s
     }
 
-    /// Mechanics family #8: a pressed timed self-buff never folds into the
+    /// A pressed timed self-buff never folds into the
     /// raw base; its expected-uptime contribution merges exactly once via
     /// `timed_buff_fold`/`apply_timed_buff_fold` — partial, full, and
     /// near-zero uptimes included. Permanent passives and toggles beside it
@@ -10359,9 +10353,9 @@ mod tests {
         assert!((fold.rows[0].uptime - 0.5).abs() < 1e-6);
     }
 
-    /// Dedupe guard (mechanics family #8): a granted duration buff is
+    /// Dedupe guard: a granted duration buff is
     /// counted exactly once — excluded from the always-on sheet fold, absent
-    /// from the wave-3 proc machinery (no auto-controller means no modeled
+    /// from the proc machinery (no auto-controller means no modeled
     /// proc), owned by the timed-buff fold, and reported once.
     #[test]
     fn granted_duration_buff_is_counted_exactly_once_at_expected_uptime() {
@@ -11367,7 +11361,7 @@ mod tests {
 
     #[test]
     fn tree_pet_modifier_nodes_scale_their_pet() {
-        // Family 12: an allocated SkillSecondary_PetModifier node whose
+        // an allocated SkillSecondary_PetModifier node whose
         // resolved pet-side skill belongs to this pet folds its arrays into
         // the pet pool; a node targeting the modeled attack record itself
         // is skipped (that pool already evaluates as the attack).
@@ -12407,7 +12401,7 @@ mod tests {
         );
     }
 
-    // ---- M23 mechanics family #1: static trigger streams ----
+    // ---- static trigger streams ----
 
     /// The static when-hit stream is hand-checkable end to end: lambda is
     /// the documented encounter's landed-hit rate against this sheet, the

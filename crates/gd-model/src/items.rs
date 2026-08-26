@@ -2622,7 +2622,7 @@ mod tests {
     fn bonus_flat_damage_joins_the_physical_pool_and_chance_gate_holds() {
         // MI/affix "+X Physical Damage": offensiveBonusPhysical{Min,Max}
         // translates onto the consumed offensivePhysical{Min,Max} pool
-        // (M23 fields family 11).
+        // These fields are consumed by the physical damage pool.
         let path = "records/items/gearweapons/test.dbr";
         let store = store_with(vec![record(
             path,

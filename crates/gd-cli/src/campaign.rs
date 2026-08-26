@@ -1,5 +1,5 @@
-//! The Wave 6 restricted-optimization acceptance campaign
-//! (tasks/m23.md section 10). It runs the seven real archetype builds
+//! The restricted-optimization acceptance campaign
+//! It runs the seven real archetype builds
 //! through the improve pipeline in seven restriction modes and records
 //! baseline, best candidate, front size, timing, change cost, predicted
 //! gain, and confidence for every cell.

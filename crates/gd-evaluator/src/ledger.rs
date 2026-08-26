@@ -599,11 +599,11 @@ pub fn build_ledger(
         return Err("ledger gear-conversion mirror diverges from the pipeline".to_string());
     }
     let r = &ev.refs;
-    // ---- M23 mechanics family #2: the buff-weighted combat base ----
+    // ---- the buff-weighted combat base ----
     // Mirror `evaluate_targets_fold` exactly: a raw-base probe produces the
     // isolated rate the fold's §8.1 uptimes ride on; when any modeled proc
     // carries a stat window, every stage below runs on the weighted base.
-    // Mechanics family #8: the timed self-buff fold composes into the same
+    // The timed self-buff fold composes into the same
     // combat base (the probe stays genuinely unbuffed — the sheet fold skips
     // those records); its weighted contribution merges first, then the proc
     // payload fold stacks on top.
@@ -871,9 +871,9 @@ pub fn build_ledger(
     // Global flat from fold sources (the weapon item's own flat enters via
     // the weapon pool and is excluded here).
     let mut sources = fold_sources(ev, build, cfg);
-    // Family #2: each folded payload window is its own attributable source,
+    // Each folded payload window is its own attributable source,
     // so the pct/resist stages reconcile exactly against the weighted
-    // pipeline base (M4: per-source attribution sums to the full fold).
+    // pipeline base (per-source attribution sums to the full fold).
     if let Some(fold) = &buff_fold {
         for term in &fold.terms {
             if term.stats.is_empty() {
@@ -1199,7 +1199,7 @@ pub fn build_ledger(
             pct_eff[t] += v;
         }
     }
-    // Skill-side terms, per record. Family #5: a chance-gated modifier
+    // Skill-side terms, per record. A chance-gated modifier
     // (paired non-zero `{field}ModifierChance`) belongs to the Modifier
     // stream, not here — it re-enters via the gate line below and stages the
     // terms through the skill-bonus-stage line.
@@ -1246,7 +1246,7 @@ pub fn build_ledger(
             }
         }
     }
-    // ---- family #5: the chance-gated Modifier stream ----
+    // ---- the chance-gated Modifier stream ----
     // The stream entries are excluded from the character pools by the folds
     // (the engine's char accumulator carries only always-on stats); this
     // line reproduces their effect on the pipeline: the stage multiplies
@@ -1308,7 +1308,7 @@ pub fn build_ledger(
                         value: v,
                     });
                 }
-                // Mechanics family #2: the proc-debuff slots route through
+                // The proc-debuff slots route through
                 // `rr_debuff` (negative value -> stack RR), mirroring
                 // compute_rr's consumption.
                 if v < 0.0 && r.rr_debuff[idx as usize].contains(&(t as u8)) {
@@ -1723,11 +1723,11 @@ pub fn build_ledger(
         value: dps,
     });
 
-    // ---- M23 mechanics family #1: modeled auto-cast trigger streams ----
+    // ---- modeled auto-cast trigger streams ----
     // The evaluator's static `result.dps` includes the modeled trigger
     // streams (devotion stars + item-granted auto-cast procs); schedule
     // them with the identical helper so the ledger reconciles exactly
-    // (M4: every term attributable, no residual fudge). Attack triggers
+    // (every term attributable, no residual fudge). Attack triggers
     // read the same isolated main-skill rate the pipeline used; defensive
     // families the documented encounter assumptions.
     {
@@ -2514,7 +2514,7 @@ mod tests {
         );
     }
 
-    /// M23 family 13: the ledger's DoT stage applies the same
+    /// The ledger's DoT stage applies the same
     /// duration-modifier clamp as `compute_dot` — a -100%-or-worse global
     /// duration modifier closes the window (zero sustained damage), it can
     /// never invert it into negative damage.

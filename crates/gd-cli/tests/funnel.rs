@@ -1,4 +1,4 @@
-//! Live smoke test for the Wave 7 discovery funnel: two skeletons, tiny
+//! Live smoke test for the discovery funnel: two skeletons, tiny
 //! evaluation budgets, full stage flow into a summary.
 
 use std::path::PathBuf;
@@ -98,7 +98,7 @@ fn funnel_smoke_two_skeletons_live_data() {
     let _ = std::fs::remove_dir_all(&out);
 }
 
-/// Wave 7 F3/F4 live smoke: `gdmm discover --style channel --no-pets` with
+/// Live smoke: `gdmm discover --style channel --no-pets` with
 /// tiny evaluation budgets composes generation, filters, and the funnel;
 /// the summary carries only channel-style rows and renders confidence
 /// labels.

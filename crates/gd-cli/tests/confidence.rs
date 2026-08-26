@@ -99,7 +99,7 @@ fn explain_prints_the_confidence_block_live_data() {
         ),
         "{stdout}"
     );
-    // Family #5: the blanket bonus-term approximation is gone (the stage is
+    // the blanket bonus-term approximation is gone (the stage is
     // implemented; the carrier classifies Modeled per source and no longer
     // flags). The Tempest sheet-exclusion stays an open capture.
     assert!(
@@ -187,7 +187,7 @@ fn rotation_explain_keeps_evaluated_procs_out_of_the_flagged_list_live_data() {
     assert!(stdout.contains("all consistent"));
 }
 
-/// The owner-fixture acceptance gate (mechanics family #1): the stormfield
+/// The owner-fixture acceptance gate: the stormfield
 /// and Stormcage Chain Lightning rows print modeled/approximate numbers
 /// instead of the old unsupported reasons, in both modes.
 #[test]

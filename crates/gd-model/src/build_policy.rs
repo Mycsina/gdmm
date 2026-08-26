@@ -63,7 +63,7 @@ use crate::skills::{ClassTree, button_class};
 
 /// The user-facing build policy: names and fragments, JSON-parseable.
 /// Every domain defaults to Free, so `UserPolicy::default()` compiles to a
-/// policy identical to pre-Wave-2 behavior.
+/// policy identical to earlier behavior.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UserPolicy {
     #[serde(default)]

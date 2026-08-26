@@ -1,5 +1,5 @@
-//! Wave 7 F3: the discovery policy command (`gdmm discover`,
-//! tasks/m23.md section 11 F3). One user workflow over the loaded model:
+//! The discovery policy command (`gdmm discover`,
+//! One user workflow over the loaded model:
 //! generate the build skeletons (F1), filter them by playstyle and
 //! mastery pair, and hand the matched list to the same staged funnel as
 //! `gdmm dev funnel` (F2) — this module owns no funnel logic of its own.

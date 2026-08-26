@@ -373,7 +373,7 @@ fn imported_build_reproduces_the_2026_08_13_capture_sheet_live_data() {
     assert_eq!(stats["armor"], 1779.0, "armor matches the capture exactly");
 }
 
-/// M23-A2 + family #5: the acceptance fixture now carries the real
+/// M23-A2 + the acceptance fixture now carries the real
 /// character's roll seeds (attached from
 /// `fixtures/import/sorcerer_v11_fixture.gdc`, the same character, gear
 /// 1:1). With `--roll-mode imported` the build must reproduce the captured
@@ -382,12 +382,12 @@ fn imported_build_reproduces_the_2026_08_13_capture_sheet_live_data() {
 /// lightning 120), the game's crit damage display (+7%), and the
 /// documented SHEET-MODE diagnostic line.
 ///
-/// Sheet-line history: family #5 moved it 153,043 -> 190,459 -> 190,485
+/// Sheet-line history moved it 153,043 -> 190,459 -> 190,485
 /// (full authored Tempest value staged on every displayed hit); the ev-sheet
 /// change moves it to 156,435 by weighting every chance-gated `{field}`
 /// Modifier entry by chance/100 in the SHEET identity only — the engine's
 /// display accumulators apply expected value (`CombatDisplayAccumulator::
-/// GetChanceMultiplier`, KB 04 static-pass verdict), so Reckless Tempest's
+/// GetChanceMultiplier`, static-pass verdict), so Reckless Tempest's
 /// +250% lightning @30% enters all displayed math as +75 points. Combat
 /// evaluation keeps the authored full value (the live engine rolls the
 /// chance stream per application; scheduler-driven windows stage full
@@ -395,8 +395,8 @@ fn imported_build_reproduces_the_2026_08_13_capture_sheet_live_data() {
 /// vs the game anchor 160,642 is -2.62% under this reading (the prior
 /// tooltip-EV experiment also measured +0.26% for an alternative
 /// retaliation-share reading; both within the documented ambiguity band,
-/// full-value was numerically refuted at +18.6% — see KB 04, the
-/// 2026-08-26 static pass and verdict section; never fitted).
+/// full-value was numerically refuted at +18.6%; the expected-value reading
+/// is retained without fitting any parameters.
 #[test]
 fn acceptance_fixture_with_imported_rolls_reproduces_the_captured_sheet_live_data() {
     let Some(_game) = game_dir() else {
