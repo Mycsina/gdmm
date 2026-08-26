@@ -3390,6 +3390,25 @@ impl<'a> SearchEngine<'a> {
         "farmability_repair",
     ];
 
+    fn repair_operator_enabled(
+        name: &str,
+        gear: bool,
+        skills: bool,
+        devotions: bool,
+        attributes: bool,
+        farm_axis: bool,
+    ) -> bool {
+        match name {
+            "constraint_first" | "set_completion" | "gear_beam" => gear,
+            "skills_exact" | "skills_greedy" | "energy" | "button_burden" => skills,
+            "devotions" => devotions,
+            "attributes" => attributes,
+            "attrs_gear_joint" => gear && attributes,
+            "farmability_repair" => gear && farm_axis,
+            _ => false,
+        }
+    }
+
     /// Safety cap on ALNS iterations per restart (the wall-clock deadline
     /// normally ends the chain first; the cap keeps a cheap-instance chain
     /// from monopolizing the whole budget and starving restarts).
@@ -3617,15 +3636,9 @@ impl<'a> SearchEngine<'a> {
                         .any(|axis| axis.metric == crate::archive::FrontierMetric::Farm)
                 });
                 for name in Self::REPAIR_OPERATORS {
-                    let enabled = match name {
-                        "constraint_first" | "set_completion" | "gear_beam" => gear,
-                        "skills_exact" | "skills_greedy" | "energy" | "button_burden" => skills,
-                        "devotions" => devotions,
-                        "attributes" => attributes,
-                        "attrs_gear_joint" => gear || attributes,
-                        "farmability_repair" => gear && farm_axis,
-                        _ => false,
-                    };
+                    let enabled = Self::repair_operator_enabled(
+                        name, gear, skills, devotions, attributes, farm_axis,
+                    );
                     ctl.set_operator_availability(name, enabled);
                 }
             }
@@ -4317,13 +4330,35 @@ impl<'a> SearchEngine<'a> {
         let slot_idx = self.gear_swap_cursor % SLOTS.len();
         let slot = SLOTS[slot_idx];
         self.gear_swap_cursor = (self.gear_swap_cursor + 1) % SLOTS.len();
-        if self.slot_gear_fixed(build, slot) || self.slot_is_locked(build, slot) {
+        if self.slot_gear_fixed(build, slot) {
             return;
         }
         let raw_pool = &pools.items[slot_idx];
         if raw_pool.is_empty() {
             return;
         }
+        let lock_fragments = build
+            .gear
+            .items
+            .get(&slot)
+            .map(|path| self.lock_fragments_for(path))
+            .unwrap_or_default();
+        let pool: Vec<u32> = if lock_fragments.is_empty() {
+            raw_pool.clone()
+        } else {
+            raw_pool
+                .iter()
+                .copied()
+                .filter(|&item_id| {
+                    let name = self.ev.items.items[item_id as usize]
+                        .name
+                        .to_ascii_lowercase();
+                    lock_fragments
+                        .iter()
+                        .all(|fragment| name.contains(fragment))
+                })
+                .collect()
+        };
 
         let original = build.clone();
         let baseline_out = self.eval(&original);
@@ -4339,7 +4374,7 @@ impl<'a> SearchEngine<'a> {
         requirements_build.gear.items.remove(&slot);
         self.ev.fold_gear(&mut base, &mut [], &requirements_build);
 
-        for &item_id in raw_pool {
+        for item_id in pool {
             if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
@@ -11996,6 +12031,24 @@ mod tests {
             "records/items/gearweapons/guns1h/d008_gun1h.dbr".to_string(),
         );
         let pools = engine.build_pools(&db);
+        // The bounded ALNS repair must retain the lock's replacement channel:
+        // a same-fragment higher tier is eligible even when the incumbent is
+        // already equipped in the slot.
+        engine.gear_swap_cursor = 11;
+        let mut repaired = build.clone();
+        let mut repair_evals = 0;
+        engine.gear_swap_repair(
+            &mut repaired,
+            &pools,
+            &mut repair_evals,
+            Instant::now() + Duration::from_secs(10),
+        );
+        assert_eq!(
+            repaired.gear.items.get(&Slot::MainHand).map(String::as_str),
+            Some("records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr"),
+            "ALNS gear repair must climb a matching lock tier"
+        );
+        assert!(engine.lock_violations_for(&repaired.gear.items).is_empty());
         let mut evals = 0u64;
         let deadline = Instant::now() + Duration::from_secs(10);
         engine.gear_beam(&mut build, &pools, &mut evals, deadline);
@@ -12052,6 +12105,34 @@ mod tests {
         spec.gear.items.insert(Slot::MainHand, "gun".to_string());
         spec.gear.items.insert(Slot::Head, "helm".to_string());
         (vocab, trees, db, spec)
+    }
+
+    #[test]
+    fn narrow_subsystem_masks_do_not_enable_partial_joint_repairs() {
+        assert!(!SearchEngine::repair_operator_enabled(
+            "attrs_gear_joint",
+            true,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(!SearchEngine::repair_operator_enabled(
+            "attrs_gear_joint",
+            false,
+            false,
+            false,
+            true,
+            false,
+        ));
+        assert!(SearchEngine::repair_operator_enabled(
+            "attrs_gear_joint",
+            true,
+            false,
+            false,
+            true,
+            false,
+        ));
     }
 
     #[test]
