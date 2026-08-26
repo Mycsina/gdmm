@@ -4,6 +4,35 @@ installed build: steam-build-24619876
 data fingerprint: d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d
 pinned builds before: steam-build-24512838, steam-build-24619876
 
+## 2026-08-26 — M23 ev-sheet (expected-value sheet semantics): one pin moved
+
+The sheet/verification identity now weights every chance-gated `{field}`
+Modifier entry by chance/100 (KB 04 static pass: the engine's display
+accumulators apply expected value; live combat rolls the stream). One
+in-repo expectation moved by design:
+
+- `crates/gd-cli/tests/import_save.rs`
+  `acceptance_fixture_with_imported_rolls_reproduces_the_captured_sheet_live_data`:
+  SHEET-MODE dps 190,485 -> 156,435 on fixtures/acceptance/sorcerer_ZP4m7YGZ
+  (the only fixture carrying a chance-gated modifier carrier, Reckless
+  Tempest tier2_13e +250% lightning @30%). The test comment carries the
+  justification and the -2.62%/+0.26%/+18.6% ambiguity band vs game anchor
+  160,642.
+
+Checked, nothing else to re-pin:
+
+- Bench optima table (`fixtures/bench/optima.json`) and every archetype
+  fixture: no instance allocates tier2_13e or any other gated carrier;
+  instances are score summaries with no devotion content. Fast profile
+  re-ran green end-to-end (932/932, 72 skipped) with zero bench/archetype
+  row edits.
+- Combat outputs cannot drift by construction: the scheduler-driven paths
+  (search/fold DPS, rotation hits, proc-trigger payloads) keep staging the
+  authored full values; the carrier's combat DPS line is byte-identical
+  before/after (293,549).
+- The two `addon_search_*` load-order caveats documented in the 2026-08-25
+  survivalcorr entry still apply to local runs; they are environmental,
+  not pins.
 ## 2026-08-25 — M23 survivalcorr (CC removal + DoT pressure): no pin moved
 
 Both owner rulings change survival outputs by design. Verified expectation:
