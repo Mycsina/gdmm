@@ -79,7 +79,7 @@ impl ProcTrigger {
     }
 
     /// Defensive triggers the model schedules as expected-frequency side
-    /// streams (M23 mechanics family #1): the event rates come from the
+    /// streams: the event rates come from the
     /// documented encounter assumptions (`EncounterAssumptions`,
     /// `TriggerRates`) combined with the character sheet's DA, dodge, and
     /// shield-block state.
@@ -214,7 +214,7 @@ impl ProcTrigger {
 }
 
 /// The expected trigger-event rates of one combat instant, in events per
-/// second (M23 mechanics family #1). Attack-side rates come from the
+/// second. Attack-side rates come from the
 /// rotation ledger's achieved stream (rotation mode) or the main skill's
 /// isolated rate (static mode); defensive rates come from the documented
 /// encounter assumptions combined with the character sheet's DA, dodge,
@@ -362,7 +362,7 @@ pub fn proc_uptime(p: f64, lambda: f64, icd: f64, duration: f64) -> (&'static st
 }
 
 /// The dedicated per-type synthetic base slots for proc-carried enemy
-/// resist debuffs (mechanics family #2). Enemy debuffs author NEGATIVE
+/// resist debuffs. Enemy debuffs author NEGATIVE
 /// `defensive{Type}` values; folding those into the shared player base would
 /// corrupt the player's own resist sheet, so the fold translates them onto
 /// these slots (the `__petRr*` precedent) and `compute_rr` consumes them
@@ -713,8 +713,8 @@ pub struct ResolvedGrant {
     pub chance: f32,
 }
 
-/// The evaluated state of one granted skill in the report (M23-A1 +
-/// mechanics family #1): evaluated outright, evaluated on a documented
+/// The evaluated state of one granted skill in the report: evaluated
+/// outright, evaluated on a documented
 /// rate assumption, or unsupported with the precise reason. The tri-state
 /// exists so an approximate trigger stream can never print as silently
 /// validated (confidence wiring downgrades it) nor as unsupported (its
@@ -955,7 +955,7 @@ mod tests {
         assert_eq!(level_value(&rec, "skillActiveDuration", 7), 4.0);
     }
 
-    // ---- M23 mechanics family #1: trigger streams ----
+    // ---- trigger streams ----
 
     fn rate_table() -> TriggerRates {
         TriggerRates {

@@ -1,11 +1,11 @@
-//! Build skeletons (Wave 7 F1): the outer discovery layer's archetype
+//! Build skeletons: the outer discovery layer's archetype
 //! candidates.
 //!
 //! A [`BuildSkeleton`] names one plausible build shape: a mastery pair, the
 //! offensive engine skill that carries the build, the playstyle the engine's
 //! data implies, and any mandatory mechanic the record declares. Mastery
-//! selection never enters the inner search state; the funnel (F2) feeds
-//! skeletons into improve-style optimization as fixed class + main-skill
+//! selection never enters the inner search state; the discovery funnel
+//! feeds skeletons into improve-style optimization as fixed class + main-skill
 //! seeds.
 //!
 //! Everything here is derived from already-loaded model data: engine

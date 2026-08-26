@@ -40,7 +40,7 @@ pub enum ActionKind {
     FillerAttack,
 }
 
-/// The default-attack filler stream of one schedule (mechanics family #4):
+/// The default-attack filler stream of one schedule:
 /// the idle-window attacks woven between the scheduled skills. Target
 /// independent; the per-target DPS terms live in the skills ledger under
 /// the `"default-attack filler"` path.
@@ -128,7 +128,7 @@ pub struct ProcBinding {
     pub ledger: Vec<(String, f64)>,
 }
 
-/// One skill's simulated cooldown-reset accounting (mechanics family #6):
+/// One skill's simulated cooldown-reset accounting:
 /// the scheduler rolls each cast of a reset-bound skill against the
 /// seeded stream, and this row reports the realized mean interval next to
 /// the closed-form expectation so divergences are visible.
@@ -189,11 +189,11 @@ pub struct RotationReport {
     pub pet_dps: Vec<f32>,
     /// One row per modeled pet: its uptime provenance. Empty without pets.
     pub pet_uptime: Vec<PetUptimeRow>,
-    /// One row per reset-bound skill (mechanics family #6): the seeded
+    /// One row per reset-bound skill: the seeded
     /// per-cast reset rolls' achieved mean interval next to the
     /// closed-form expectation. Empty without reset passives.
     pub reset_simulation: Vec<ResetRateRow>,
-    /// The default-attack filler stream (mechanics family #4): present
+    /// The default-attack filler stream: present
     /// when the schedule wove idle-window weapon attacks (`use_filler`
     /// and a non-weapon-pool main); `None` otherwise.
     pub filler: Option<FillerStreamReport>,
@@ -289,7 +289,7 @@ pub fn print_report(rot: &RotationReport) {
     }
     if let Some(filler) = &rot.filler {
         println!(
-            "filler stream (family #4): {} attacks at {:.3}/s across {:.2}s of idle windows",
+            "filler stream: {} attacks at {:.3}/s across {:.2}s of idle windows",
             filler.attacks, filler.attacks_per_sec, filler.filled_seconds
         );
     }
@@ -301,7 +301,6 @@ pub fn print_report(rot: &RotationReport) {
         );
     }
     if !rot.reset_simulation.is_empty() {
-        // Family #6: the simulated reset rolls next to the closed form.
         println!("reset simulation (seeded rolls vs closed-form expectation):");
         for row in &rot.reset_simulation {
             println!(

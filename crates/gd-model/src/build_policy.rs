@@ -1,4 +1,4 @@
-//! BuildPolicy (M23 Wave 2, B1): the typed representation of what an
+//! BuildPolicy: the typed representation of what an
 //! existing-build optimization is allowed to change.
 //!
 //! Two layers, separated by a compile step:
@@ -7,7 +7,7 @@
 //!   JSON-parseable. Nothing in the optimizer ever sees this layer.
 //! - [`CompiledBuildPolicy`] — the optimizer contract: canonical IDs only,
 //!   every `FrozenToBaseline` state resolved to the baseline's concrete
-//!   canonical state at compile time. Enforcement (B2) consumes only this
+//!   canonical state at compile time. Enforcement consumes only this
 //!   layer and never needs the baseline object or a name lookup.
 //!
 //! Domains: masteries, skills, devotions, gear (base items), components,
@@ -30,8 +30,8 @@
 //!   frozen layout fails.
 //! - a frozen gear slot plus a required base naming a different item than
 //!   the baseline's fails.
-//! - required base items must be player-usable (P0-E
-//!   [`crate::items::ItemDb::is_player_usable`]).
+//! - required base items must be player-usable
+//!   ([`crate::items::ItemDb::is_player_usable`]).
 //!
 //! The devotion policy applies to the FINAL layout only (the allocated
 //! star set). Respec path generation (`crate::devpath`) is a separate
@@ -39,14 +39,13 @@
 //!
 //! The legacy gear locks (`--lock-item` fragments, the former
 //! `gd-search::search::LockSpec`) are absorbed here: the compiled gear
-//! policy carries them, so B2 can route the CLI's lock arguments into one
-//! policy. `gd-search` re-exports [`LockSpec`] so existing call sites keep
-//! working until the B2 migration.
+//! policy carries them, so enforcement routes the CLI's lock arguments into
+//! one policy. `gd-search` re-exports [`LockSpec`] so existing call sites
+//! keep working.
 //!
-//! B1 scope: representation + compilation only. Nothing here enforces a
-//! policy against a candidate build; that is B2. `SearchConfig::policy`
-//! defaults to `None` (unrestricted), which must behave exactly as before
-//! Wave 2.
+//! Scope: representation + compilation only. Nothing here enforces a
+//! policy against a candidate build. `SearchConfig::policy`
+//! defaults to `None` (unrestricted).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
@@ -233,7 +232,7 @@ pub struct ChangeBudgets {
 }
 
 /// Masteries: an exact required mastery pair type only. No mastery
-/// mutation in Wave 2; `Fixed` is also the compiled form of "masteries
+/// mutation; `Fixed` is also the compiled form of "masteries
 /// frozen to the baseline pair".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

@@ -86,7 +86,7 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "offensiveElementalMax",
         "__petRrElemental",
         "__petRrAll",
-        // Mechanics family #2: per-type proc-debuff slots the uptime-weighted
+        // Per-type proc-debuff slots the uptime-weighted
         // fold translates enemy `-X% defensive{Type}` values onto.
         "__procRrPhysical",
         "__procRrPierce",
@@ -104,10 +104,10 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "timeBetweenAttacks",
         "skillActiveDuration",
         "skillActiveManaCost",
-        // M23 fields family 11 truth fix: the pet TTL field feeds the pet
-        // uptime model (skills.rs lifespan array, family 3 wave 1c).
+        // The pet TTL field feeds the pet
+        // uptime model (skills.rs lifespan array).
         "spawnObjectsTimeToLive",
-        // M23 fields family 11: gear retaliation slow-attack-speed riders
+        // Gear retaliation slow-attack-speed riders
         // feed the survival attacker-CC channel (gd-survival cb_refs and
         // the synthesized gear-retaliation-slow breaker).
         "retaliationSlowAttackSpeedMin",
@@ -321,7 +321,7 @@ pub fn unsupported_debt(audit: &FieldAudit) -> Vec<(String, usize, Vec<String>)>
 /// The error summarizes by field name (record count + example paths), the
 /// same shape as the release warning: a sorted per-pair listing was
 /// misleading because record paths sort by family, so the first entries all
-/// came from one family (the npcgear misdiagnosis of M23 wave 1).
+/// came from one DBR family (the npcgear misdiagnosis).
 pub fn reject_unknown(store: &Store) -> Result<(), String> {
     let audit = audit_fields(store);
     let debt = unsupported_debt(&audit);
@@ -1149,7 +1149,7 @@ mod tests {
     /// builds (where unclassified fields are warnings); in development builds
     /// it fails, listing every field with no disposition, until each gap is
     /// closed by classification or by an explicit unsupported disposition.
-    /// M23 fields family 11 triaged every pair: the inspected-and-declined
+    /// Every field pair is dispositioned: the inspected-and-declined
     /// clusters are explicit debt (reported, not failing), and the only
     /// acceptable residual is the documented unknown-semantics set below
     /// (fields needing live/binary evidence before they can be disposed).
@@ -1157,7 +1157,7 @@ mod tests {
     #[test]
     fn dev_mode_rejects_unknown_fields_on_installed_data_live_data() {
         // The documented residual: semantics genuinely unresolved pending
-        // owner/binary evidence (evidence/m23/mech-fields.md).
+        // binary evidence.
         const KNOWN_RESIDUAL: &[&str] = &[
             "defensiveConvert",
             "offensiveConvertMin",

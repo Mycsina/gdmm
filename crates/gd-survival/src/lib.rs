@@ -7,8 +7,8 @@
 //! incoming damage per second by type, the hit-size distribution (a
 //! normalized mixture), and the burst window percentile.
 //!
-//! Incoming crowd control left the model entirely (owner ruling
-//! 2026-08-25): whether an enemy lands its stun is opponent-dependent and
+//! Incoming crowd control is out of the model: whether an enemy lands its
+//! stun is opponent-dependent and
 //! not worth modeling, so the scenario presets carry their CC streams
 //! (`cc_chance`/`cc_duration`/`cc_kind`) as DESCRIPTIVE documentation only
 //! and nothing consumes them. The six per-type CC-resist fields stay parsed
@@ -77,13 +77,13 @@ pub const HORIZON_SECONDS: f32 = 300.0;
 /// The aggregation score cap: `min(TTW-with-sustain, SCORE_CAP_SECONDS)`.
 pub const SCORE_CAP_SECONDS: f32 = HORIZON_SECONDS;
 
-/// The crowd-control kind of a scenario's incoming CC stream (M23
-/// mech-defense family 9). DESCRIPTIVE ONLY since the 2026-08-25 owner
-/// ruling: crowd control is opponent-dependent and not worth modeling, so
+/// The crowd-control kind of a scenario's incoming CC stream.
+/// DESCRIPTIVE ONLY: crowd control is opponent-dependent and not worth
+/// modeling, so
 /// the kind documents what each encounter's CC stream would carry (per the
 /// data census: bosses stun via named skills; the mixed celestial stream is
-/// untyped) but no calculation reads it — per-type CC resists left the
-/// survival math with the same ruling.
+/// untyped) but no calculation reads it — per-type CC resists are
+/// likewise unused by the survival math.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum CcKind {
     #[default]
@@ -97,15 +97,15 @@ pub enum CcKind {
 }
 
 impl CcKind {
-    /// The scenario preset's dominant CC kind, per the 2026-08-25 data
-    /// census (knowledge/04, "CC data census"): over all four databases,
+    /// The scenario preset's dominant CC kind, per the data
+    /// census: over all four databases,
     /// exactly ONE enemy skill applies Knockdown (the malmouth grenado NPC
     /// skill); plain melee applies NO CC; bosses and creature casters apply
     /// Stun — themed as Freeze/Petrify where the art demands — via NAMED
     /// skills with 0.3-2.5 s durations. Presets therefore model stun
     /// except the mixed celestial stream (Generic).
     ///
-    /// Descriptive metadata only (owner ruling 2026-08-25): no survival
+    /// Descriptive metadata only: no survival
     /// calculation consumes the kind.
     fn preset_kind(name: &str) -> CcKind {
         match name {
@@ -120,8 +120,8 @@ impl CcKind {
     }
 }
 
-/// The authored enemy-DoT application profile of one scenario (M23
-/// survivalcorr, owner-approved 2026-08-25). Enemy damage-over-time on the
+/// The authored enemy-DoT application profile of one scenario. Enemy
+/// damage-over-time on the
 /// player was absent from the model; each preset now carries an expected
 /// DoT pressure alongside its strike stream.
 ///
@@ -176,22 +176,22 @@ pub struct Scenario {
     /// Burst percentile (e.g. 0.99 = the 99th-percentile window).
     pub burst_percentile: f32,
     /// Chance per landed hit that the attacker applies crowd control.
-    /// DESCRIPTIVE ONLY (owner ruling 2026-08-25: opponent-dependent, not
+    /// DESCRIPTIVE ONLY (opponent-dependent, not
     /// worth modeling) — documented calibration for the encounter's CC
     /// stream; no survival calculation consumes it.
     pub cc_chance: f32,
-    /// Crowd-control duration in seconds. DESCRIPTIVE ONLY (owner ruling
-    /// 2026-08-25); no survival calculation consumes it.
+    /// Crowd-control duration in seconds. DESCRIPTIVE ONLY;
+    /// no survival calculation consumes it.
     pub cc_duration: f32,
     /// Which crowd-control kind the scenario's CC stream would carry.
-    /// DESCRIPTIVE ONLY (owner ruling 2026-08-25); no survival calculation
+    /// DESCRIPTIVE ONLY; no survival calculation
     /// consumes it.
     pub cc_kind: CcKind,
     /// Share of the attacker's attacks that are projectiles (0..1): the
     /// player's projectile deflect counts against this share.
     pub projectile_share: f32,
-    /// The authored enemy-DoT pressure of this scenario (owner-approved
-    /// 2026-08-25; qualitative calibration, Approximate).
+    /// The authored enemy-DoT pressure of this scenario (qualitative
+    /// calibration, Approximate).
     pub dot: DotProfile,
     /// The enemy's defensive profile for the player's outgoing damage —
     /// drives the leech rate via the M16 rotation DPS against this profile.
@@ -210,10 +210,10 @@ impl Scenario {
     /// spans ~700 DPS (trash) to ~5,300 DPS (celestial) pre-mitigation, and
     /// the hit-size mixtures encode the archetype's spike structure (fast
     /// small hits have tiny variance; large bursts are dominated by rare
-    /// huge hits). DoT pressure (owner-approved 2026-08-25) spans light
+    /// huge hits). DoT pressure spans light
     /// incidental debuffs on trash (~66 DPS) to the heaviest broad coverage
-    /// on the celestial benchmark (~3,100 DPS); per-preset assumption
-    /// entries live in evidence/m23/survivalcorr.md. Against a capped-resist
+    /// on the celestial benchmark (~3,100 DPS); the per-preset assumption
+    /// entries are documented in the preset definitions below. Against a capped-resist
     /// 22k-life endgame build the celestial scenario kills in ~25 s without
     /// healing, trash is sustainable, and the burst windows distinguish
     /// builds with and without circuit-breaker coverage.
@@ -233,7 +233,7 @@ impl Scenario {
         // DoT profile authoring helper: (type, steady-state DPS,
         // applications/s) triples plus one mean duration. Qualitative
         // calibration spans, light (trash) to heaviest (celestial);
-        // documented per preset and in evidence/m23/survivalcorr.md.
+        // documented per preset in the definitions below.
         let dot = |entries: &[(u8, f32, f32)], duration: f32| -> DotProfile {
             let mut p = DotProfile {
                 mean_duration_seconds: duration,
@@ -590,12 +590,12 @@ impl Scenario {
 /// `block`/`block_chance`/`block_recovery_seconds` come from the equipped
 /// shield (`defensiveBlock` / `defensiveBlockChance` / `blockRecoveryTime`,
 /// per-slot items). Fumble is not modeled on the
-/// player side: the installed data carries no player-side fumble stat (M1
-/// coverage: `offensiveFumble*` are attacker stats), so attacker fumble is a
-/// documented approximation of the M1 coverage reference. Dodge is modeled
+/// player side: the installed data carries no player-side fumble stat
+/// (`offensiveFumble*` are attacker stats), so attacker fumble is a
+/// documented approximation. Dodge is modeled
 /// as a percent chance to avoid an attack entirely.
 ///
-/// CC resists are deliberately ABSENT (owner ruling 2026-08-25): the sheet
+/// CC resists are deliberately ABSENT: the sheet
 /// still folds `defensiveCrowdControl`, the six per-type values, and the cap
 /// (all classified Supported in gd-model), but crowd control is
 /// opponent-dependent and not worth modeling, so no survival defense state
@@ -620,8 +620,8 @@ pub struct PlayerDefense {
     /// Percent of each incoming hit absorbed.
     pub damage_absorbed_pct: f32,
     /// Percent of each incoming attack's magnitude converted into energy
-    /// (`characterEnergyAbsorptionPercent`, family 10). RE 2026-08-25
-    /// (knowledge/04): the engine feeds `ea × 0.01 × attack magnitude` to
+    /// (`characterEnergyAbsorptionPercent`). Reverse-engineering verdict:
+    /// the engine feeds `ea × 0.01 × attack magnitude` to
     /// `AddManaSlow` inside `CombatManager::TakeAttack`, while health loss
     /// flows through `ApplyDamage -> SubtractLife` untouched — energy
     /// GENERATION only, never mitigation and never a health-to-energy
@@ -702,9 +702,9 @@ pub struct CbPayload {
     /// Percent absorb while active.
     pub absorb_pct: f32,
     /// Percent energy-absorb while active
-    /// (`characterEnergyAbsorptionPercent`, family 10). Report-only income,
+    /// (`characterEnergyAbsorptionPercent`). Report-only income,
     /// carried with full parity so breaker windows keep the sheet state
-    /// consistent; never a damage term (RE 2026-08-25).
+    /// consistent; never a damage term.
     pub energy_absorb_pct: f32,
     /// Dodge chance while active.
     pub dodge_pct: f32,
@@ -813,19 +813,18 @@ pub struct ScenarioOutcome {
     /// coverage.
     pub incoming_dps_coverage: f32,
     /// Effective sustain per second at the base state: regen + leech (the
-    /// CC-fraction reduction left the model with the CC resists, owner
-    /// ruling 2026-08-25).
+    /// CC-fraction reduction is out of the model with the CC resists).
     pub sustain_per_sec: f32,
     /// Source-aware leech healing per second against this scenario target.
     pub leech_per_sec: f32,
     /// REPORT-ONLY energy income from `characterEnergyAbsorptionPercent`:
     /// landed hits × raw mean hit × pct/100, the `AddManaSlow` rate the
-    /// engine would grant (RE 2026-08-25). Approximate: the exact engine
+    /// engine would grant. Approximate: the exact engine
     /// parameter is unlocated and the regen-derived pool cap is unmodeled.
     /// Never consumed by the simulation or any score.
     pub energy_absorbed_per_sec: f32,
-    /// Mitigated steady-state DoT pressure of this scenario (owner-approved
-    /// 2026-08-25; qualitative calibration, Approximate). Also included in
+    /// Mitigated steady-state DoT pressure of this scenario (qualitative
+    /// calibration, Approximate). Also included in
     /// `incoming_dps_base`, TTW, and the burst window — reported separately
     /// so builds can see the DoT share of their incoming stream.
     pub dot_pressure_per_sec: f32,
@@ -1058,7 +1057,7 @@ fn inv_normal(p: f64) -> f64 {
 /// smoothed per-second tick scale (the engine's true tick cadence is not
 /// modeled; documented approximation).
 ///
-/// Crowd control is absent by ruling (2026-08-25): no CC-resist term exists,
+/// Crowd control is absent: no CC-resist term exists,
 /// and the scenario's descriptive CC stream never alters these rates.
 struct Incoming {
     /// Landed hits per second (after the DA roll and dodge).
@@ -1118,8 +1117,8 @@ fn incoming_process(scenario: &Scenario, d: &PlayerDefense, attacker_cc: f32) ->
         // Block (expected value per hit), then % absorb (damage absorption
         // only), then flat absorb. Energy absorption is NOT a damage term:
         // CombatManager::TakeAttack feeds it to AddManaSlow (energy income)
-        // while ApplyDamage -> SubtractLife never reads it (RE 2026-08-25,
-        // knowledge/04). It is reported per scenario, never folded here.
+        // while ApplyDamage -> SubtractLife never reads it. It is reported
+        // per scenario, never folded here.
         let blocked = block_probability * (d.block.max(0.0) as f64).min(raw);
         let after = ((raw - blocked)
             * (1.0 - (d.damage_absorbed_pct / 100.0).clamp(0.0, 1.0) as f64)
@@ -1130,7 +1129,7 @@ fn incoming_process(scenario: &Scenario, d: &PlayerDefense, attacker_cc: f32) ->
         second += frac as f64 * after * after;
     }
     let mean = mean as f32;
-    // The DoT stream (owner-approved 2026-08-25): mitigated per type by
+    // The DoT stream: mitigated per type by
     // resist + armor only — it bypasses dodge/block/absorb/crit entirely
     // (applications, not strikes).
     let mut dot_pressure = 0.0f64;
@@ -1292,7 +1291,7 @@ impl<'a> HealthSim<'a> {
     /// The expected incoming DPS of the current state, with the on-hit
     /// breakers' attacker CC folded in. (Attacker-side CC — the player's
     /// own procs slowing the enemy — is a distinct mechanic and stays; the
-    /// incoming-CC stream on the player left the model 2026-08-25.)
+    /// incoming-CC stream on the player is out of the model.)
     fn rates(&self, d: &PlayerDefense) -> f32 {
         let base = incoming_process(self.scenario, d, 0.0);
         if !self.cbs_enabled || !self.scenario.cc_eligible {
@@ -1328,7 +1327,7 @@ impl<'a> HealthSim<'a> {
     }
 
     /// The effective sustain: regen + leech. The old CC-fraction reduction
-    /// is gone with the CC model itself (owner ruling 2026-08-25): sustain
+    /// is gone with the CC model itself: sustain
     /// runs at full rate in every scenario.
     fn sustain_eff(&self) -> f64 {
         (self.sustain.life_regen + self.sustain.leech_per_sec).max(0.0) as f64
@@ -1707,10 +1706,10 @@ pub fn evaluate_scenario(
     } else {
         base.incoming
     };
-    // Sustain runs at full rate: the CC-fraction reduction left the model
-    // with the CC resists (owner ruling 2026-08-25).
+    // Sustain runs at full rate: the CC-fraction reduction is out of the
+    // model with the CC resists.
     let sustain_per_sec = sustain.life_regen + sustain.leech_per_sec;
-    // Report-only energy absorption income (family 10): the raw (pre-
+    // Report-only energy absorption income: the raw (pre-
     // mitigation) mean hit × landed rate × pct. The hit-size mixture is
     // normalized to mean 1, so the raw mean per attack is the total DPS
     // divided by the attack rate.
@@ -1792,7 +1791,7 @@ fn is_pressed_buff(type_name: &str) -> bool {
 }
 
 /// Whether a payload carries anything the survival model can use. CC
-/// resists do NOT count (owner ruling 2026-08-25): the survival math no
+/// resists do NOT count: the survival math no
 /// longer consumes them, so a payload of only CC resists is not a breaker.
 fn payload_has_defense(p: &CbPayload) -> bool {
     p.da != 0.0
@@ -1821,8 +1820,8 @@ struct CbRefs {
     dodge: u16,
     deflect: u16,
     block_recovery_reduction_pct: u16,
-    /// Gear/buff retaliation slow-attack-speed riders (M23 fields family
-    /// 11): percent, duration seconds, and the per-hit chance gate.
+    /// Gear/buff retaliation slow-attack-speed riders:
+    /// percent, duration seconds, and the per-hit chance gate.
     retal_slow_pct: u16,
     retal_slow_duration: u16,
     retal_chance: u16,
@@ -1862,10 +1861,10 @@ fn cb_refs(vocab: &gd_model::vocab::StatVocab) -> CbRefs {
         // The CC-resist vocab entries (defensiveCrowdControl, the six
         // defensive*Type fields, defensiveCrowdControlMaxResist) are parsed
         // and classified Supported in gd-model, but deliberately NOT
-        // extracted into breaker payloads: crowd control left the survival
-        // math (owner ruling 2026-08-25, KB note in confidence.rs).
+        // extracted into breaker payloads: crowd control is out of the
+        // survival math.
         block_recovery_reduction_pct: g("characterDefensiveBlockRecoveryReduction"),
-        // M23 fields family 11: retaliation slow-attack-speed riders on
+        // Retaliation slow-attack-speed riders on
         // armor/jewelry/offhands and sheet-folded passives ("X% reduction to
         // enemy attack speed" retaliation payloads). The chance field is
         // authored only on chance-gated affixes; absent means the payload
@@ -2167,7 +2166,7 @@ pub fn circuit_breakers(
             _ => {}
         }
     }
-    // Gear retaliation slow-attack-speed (M23 fields family 11): the
+    // Gear retaliation slow-attack-speed: the
     // aggregated build vector carries the retaliation riders of armor,
     // jewelry, offhands, and sheet-folded passives. They fire on every
     // landed enemy hit (or at their authored chance), so they map onto the
@@ -2968,7 +2967,7 @@ mod tests {
         assert!((outcome.time_to_death_sustain_seconds - expected).abs() < 0.01);
     }
 
-    /// Owner ruling 2026-08-25: crowd control is opponent-dependent and
+    /// Crowd control is opponent-dependent and
     /// not worth modeling. The survival outcomes of a build carrying every
     /// CC resist must equal the bare build's byte-for-byte (the zero-CC
     /// case is unchanged; CC-carrying builds join it). The defense struct
@@ -3015,7 +3014,7 @@ mod tests {
         assert!((plain.sustain_per_sec - 150.0).abs() < 1e-4, "full sustain");
     }
 
-    // ---- DoT pressure (M23 survivalcorr, owner-approved 2026-08-25) ----
+    // ---- DoT pressure ----
 
     /// Every preset authors a DoT profile: positive DPS implies a positive
     /// application rate, the qualitative calibration ordering holds (trash
@@ -3214,7 +3213,7 @@ mod tests {
     }
 
     /// The preset CC-kind assignments survive as descriptive metadata
-    /// after the 2026-08-25 ruling removed their only consumer.
+    /// (their only consumer is the report).
     #[test]
     fn scenario_presets_carry_their_documented_cc_kind() {
         assert_eq!(
@@ -3239,8 +3238,8 @@ mod tests {
         }
     }
 
-    /// CC-resist stats no longer extract into breaker payloads (owner
-    /// ruling 2026-08-25): a payload of only CC resists is not a breaker,
+    /// CC-resist stats no longer extract into breaker payloads: a payload
+    /// of only CC resists is not a breaker,
     /// and the fields stay parsed/classified in gd-model only.
     #[test]
     fn payload_drops_cc_resists() {
@@ -3273,7 +3272,7 @@ mod tests {
         assert!(payload_has_defense(&p));
     }
 
-    /// M23 fields family 11: gear retaliation slow-attack-speed riders
+    /// Gear retaliation slow-attack-speed riders
     /// synthesize an OnHit attacker-CC breaker — full chance when no gate is
     /// authored, the authored gate otherwise, and nothing when the build
     /// carries no slow+duration pair.
@@ -3310,10 +3309,9 @@ mod tests {
         assert_eq!(breaker.trigger, CbTrigger::OnHit { chance_pct: 12.0 });
     }
 
-    /// Family 10 (M23 mech-defense), corrected per the 2026-08-25 RE wave:
-    /// energy absorption NEVER mitigates — `TakeAttack` converts the attack
+    /// Energy absorption NEVER mitigates: `TakeAttack` converts the attack
     /// magnitude into `AddManaSlow` income while
-    /// `ApplyDamage -> SubtractLife` never reads it (knowledge/04). The
+    /// `ApplyDamage -> SubtractLife` never reads it. The
     /// incoming process is unchanged by any absorption value.
     #[test]
     fn energy_absorption_does_not_mitigate() {
@@ -3336,7 +3334,7 @@ mod tests {
         assert!((mean2 - mean0 * 0.5).abs() < 1e-5);
     }
 
-    /// Q5 (2026-08-25): no engine clamp at 100 exists for absorption
+    /// No engine clamp at 100 exists for absorption
     /// (`CharAttributeAccumulator::GetValue` is unbounded; Mirror of
     /// Ereoctes authors 200). Sources >100 must flow verbatim through the
     /// sheet fold and the breaker payload, with no implicit ceiling.

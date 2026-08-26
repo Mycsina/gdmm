@@ -542,8 +542,8 @@ pub fn is_timed_self_buff(type_name: &str) -> bool {
     type_name == "Skill_BuffSelfDuration"
 }
 
-/// The expected duty cycle of a pressed timed self-buff under perfect play
-/// (mechanics family #8): each cycle is one cast animation plus the buff's
+/// The expected duty cycle of a pressed timed self-buff under perfect play:
+/// each cycle is one cast animation plus the buff's
 /// cooldown, and the buff stays up for its authored window, so the steady-
 /// state uptime is `min(1, duration / (cooldown + cast_time))`.
 ///
@@ -3053,7 +3053,7 @@ mod tests {
         assert!((metrics.buff_uptime_min - 10.0 / 24.0).abs() < 1e-4);
     }
 
-    /// Mechanics family #8: the timed-self-buff predicate keys on the
+    /// The timed-self-buff predicate keys on the
     /// `Skill_BuffSelfDuration` template only — toggles and shapeshift forms
     /// carry durations through other machinery and stay always-on.
     #[test]
@@ -3071,7 +3071,7 @@ mod tests {
         }
     }
 
-    /// Mechanics family #8: the uptime formula is
+    /// The uptime formula is
     /// `min(1, duration / (cooldown + cast_time))`; a zero interval means
     /// instant recast (always-on); the result never exceeds 1.
     #[test]
