@@ -872,33 +872,29 @@ impl Evaluator<'_> {
                     // payloads; a pure stat proc's flats are the buff's own
                     // global grant.
                     let exclude_pool = proc.has_damage;
-                    for &(i, v) in proc.damage_stats.iter().chain(proc.buff_stats.iter()) {
-                        if v == 0.0
-                            || w == 0.0
-                            || engine_fields.contains(&i)
-                            || (exclude_pool && is_pool_field(i))
-                        {
+                    let authored: Vec<SparseStat> = proc
+                        .damage_stats
+                        .iter()
+                        .chain(proc.buff_stats.iter())
+                        .copied()
+                        .filter(|&(i, v)| {
+                            v != 0.0
+                                && w != 0.0
+                                && !engine_fields.contains(&i)
+                                && !(exclude_pool && is_pool_field(i))
+                        })
+                        .collect();
+                    let routing = self.bonus_routing(&authored);
+                    for &(i, v) in &authored {
+                        if routing.machinery.contains(&i) {
                             continue;
                         }
-                        term_stats.push((i, v * w));
-                    }
-                    // Pure player-buff payloads are folded into the shared
-                    // base rather than evaluated as a hit. Normalize their
-                    // chance-gated modifier pairs here: retain the expected
-                    // modifier value and discard the chance machinery, so
-                    // the pair is neither full-valued nor counted again by a
-                    // later character-wide scan.
-                    let routing = self.bonus_routing(&term_stats);
-                    if !routing.is_empty() {
-                        let mut normalized = Vec::with_capacity(term_stats.len());
-                        for &(i, v) in &term_stats {
-                            if routing.target(i).is_some() {
-                                normalized.push((i, v * routing.ev_factor(i)));
-                            } else if !routing.machinery.contains(&i) {
-                                normalized.push((i, v));
-                            }
-                        }
-                        term_stats = normalized;
+                        let ev_value = if routing.target(i).is_some() {
+                            v * routing.ev_factor(i)
+                        } else {
+                            v
+                        };
+                        term_stats.push((i, ev_value * w));
                     }
                 }
                 PayloadKind::EnemyDebuff => {
@@ -1347,9 +1343,22 @@ mod buff_fold_tests {
             Vec::new(),
             false,
         );
-        let fold = ev.fold_proc_payloads(&[(proc, 1.0, FORMULA)]);
-        assert!((value_of(&fold.stats, modifier) - 75.0).abs() < 1e-5);
+        let fold = ev.fold_proc_payloads(&[(proc, 0.5, FORMULA)]);
+        assert!((value_of(&fold.stats, modifier) - 37.5).abs() < 1e-5);
         assert_eq!(value_of(&fold.stats, chance), 0.0);
+        let proc = proc_skill(
+            "records/skills/devotion/test_buff_full.dbr",
+            ProcTrigger::OnAttack,
+            100.0,
+            0.0,
+            3.0,
+            "Skill_BuffSelfDuration",
+            vec![(modifier, 250.0), (chance, 100.0)],
+            Vec::new(),
+            false,
+        );
+        let fold = ev.fold_proc_payloads(&[(proc, 0.5, FORMULA)]);
+        assert!((value_of(&fold.stats, modifier) - 125.0).abs() < 1e-5);
     }
 
     #[test]
