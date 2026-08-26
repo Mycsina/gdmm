@@ -3,6 +3,39 @@
 This file records current M23 changes to the feasible set, evaluation output,
 ranking, or search coverage. Detailed evidence stays in `evidence/m23/`.
 
+## 2026-08-26 — M23 ev-sheet: expected-value sheet semantics for chance-gated modifiers
+
+KB 04's static pass proved the engine's display accumulators weight every
+chance-gated `{field}Modifier` entry by chance/100 (expected value), while
+live combat rolls the chance stream per application (Bernoulli-full). The
+family-#5 Modifier stream now carries BOTH readings through one rule split;
+the SHEET-MODE verification line moves to the display reading.
+
+- `SkillInputs` gains `bonus_sheet` next to `bonus` (`player_wide_skill_bonus`
+  returns a matching `StreamBonus { combat, sheet }`). Collection is shared:
+  each gated entry contributes its authored value to `combat` and
+  value x chance/100 to `sheet`; chance >=100 counts as ungated in both,
+  chance 0/absent never routes (existing rule untouched).
+- Consumption split (one principled rule): the per-hit math
+  (`compute_hit::combat_mult`, the rotation scheduler's hits, proc-trigger
+  payloads) stages the AUTHORED bucket — scheduled windows that pass count
+  in full; the tooltip/sheet identity (`tooltip_mult`/`terms_total` via
+  `bonus_scalar`, hence the CLI SHEET-MODE dps line and
+  `MainSkillDps.sheet_dps`) stages the EV bucket. The damage ledger keeps
+  mirroring the per-hit math on the authored bucket, so ledger-vs-evaluator
+  reconciliation is unchanged.
+- Acceptance anchor re-pinned: SHEET-MODE dps 190,485 -> 156,435 on the
+  sorcerer_ZP4m7YGZ carrier (game anchor 160,642: -2.62% residual here,
+  +0.26% under the alternative retaliation-share reading the prior tooltip-EV
+  experiment measured, +18.6% for the numerically refuted full-value model;
+  ambiguity band documented in KB 04). Combat DPS on the same carrier is
+  byte-identical (293,549).
+- No feasible-set change: search scores, fold-path DPS, archetype rows, and
+  the bench optima table are untouched by construction (fast profile 932/932,
+  zero fixture-row edits besides the sheet anchor itself — see
+  fixtures/repin-diff.md). EVALUATOR_SEMANTIC_VERSION not bumped here
+  (orchestrator bumps at merge).
+
 ## 2026-08-25 — M23 survivalcorr: CC leaves the survival model; authored DoT pressure joins it
 
 Two owner rulings implemented together (evidence/m23/survivalcorr.md).

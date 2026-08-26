@@ -364,7 +364,7 @@ fn chance_gated_carriers(
             return;
         }
         let mut types: Vec<String> = Vec::new();
-        for (_, tt) in &routing.routed {
+        for (_, tt, _) in &routing.routed {
             for &t in tt {
                 types.push(gd_model::damage::type_name(t).to_string());
             }
@@ -444,7 +444,7 @@ fn main_chain_carriers(
             return;
         }
         let mut types: Vec<String> = Vec::new();
-        for (_, tt) in &routing.routed {
+        for (_, tt, _) in &routing.routed {
             for &t in tt {
                 types.push(gd_model::damage::type_name(t).to_string());
             }
