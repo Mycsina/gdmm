@@ -1,4 +1,4 @@
-//! Devotion construction and respec sequences (M19).
+//! Devotion construction and respec sequences.
 //!
 //! Given a legal final layout (a set of completed constellations, as
 //! [`crate::devotions::DevotionRules`] defines legality), produce an ordered
@@ -13,7 +13,7 @@
 //! constellation `c` to a legal state `P` is legal iff the completed set
 //! `P ∪ {c}` is legal as a final layout ([`addable`]): the point budget holds,
 //! `c`'s affinity requirement is met by the pool of `P` *plus `c`'s own given
-//! affinity* (the M10 completed-constellation self-support rule), and no
+//! affinity* (the completed-constellation self-support rule), and no
 //! Crossroads color conflict appears. Removing `c` is legal iff `P \ {c}`
 //! stays legal ([`removable`]): the removed constellation's granted affinity
 //! may no longer support the remaining stars.
@@ -27,7 +27,7 @@
 //! iff it is contained in the closure. No BFS/A* is needed for construction —
 //! a BFS over prefixes would explore the same monotone structure and add
 //! nothing (every activation order is optimal at |target| allocations). This
-//! is why the brief's "A* if BFS is slow" never triggers.
+//! is why the documented "A* if BFS is slow" never triggers.
 //!
 //! The interesting failure is the *mutual-dependence stall*: a legal final
 //! layout whose constellations each need more affinity than the pool plus
@@ -40,7 +40,7 @@
 //! # Respec search
 //!
 //! A respec is a shortest path in the add/remove graph over legal subsets of
-//! `from ∪ to` (no temporary third-party constellations: the brief's
+//! `from ∪ to` (no temporary third-party constellations: the documented
 //! minimum-edit removals/additions move only between the current layout and
 //! the target). The edit count is forced — every `from \ to` constellation
 //! must be removed and every `to \ from` must be added — so any successful
@@ -85,7 +85,7 @@ pub struct DevPathPlan {
 /// Why no legal sequence exists.
 #[derive(Debug, Clone, PartialEq)]
 pub enum DevPathFailure {
-    /// The target is not a legal final layout (M10 `DevotionRules`).
+    /// The target is not a legal final layout ( `DevotionRules`).
     IllegalTarget(Vec<DevotionViolation>),
     /// The starting layout is not a legal final layout (no legal prefix to
     /// begin from).
@@ -171,7 +171,7 @@ pub fn addable(rules: &DevotionRules<'_>, layout: &[String], path: &str) -> bool
     (0..5).all(|k| aff[k].1 <= pool[k] + aff[k].0)
 }
 
-/// True iff removing `path` from `layout` keeps the remainder legal (the M10
+/// True iff removing `path` from `layout` keeps the remainder legal (the
 /// removal rule: a removed feeder's granted affinity may no longer support
 /// dependent stars).
 pub fn removable(rules: &DevotionRules<'_>, layout: &[String], path: &str) -> bool {
@@ -628,11 +628,11 @@ mod tests {
         a
     }
 
-    /// The devotions.rs M10 fixture plus a self-supporter and a plain
+    /// The devotions.rs fixture plus a self-supporter and a plain
     /// filler, all with fixed star counts: feeder (1 star, gives Eldritch 1),
     /// strong (8 stars, requires Eldritch 1, gives Eldritch 2), dependent
     /// (2 stars, requires Eldritch 1, gives 0), plain (1 star, no affinity),
-    /// and 51 one-point fillers (the M10 search fixture's universe).
+    /// and 51 one-point fillers (the search fixture's universe).
     fn fixture_maps() -> (ConstellationMap, AffinityMap) {
         let mut constellations = ConstellationMap::new();
         let mut affinity = AffinityMap::new();
@@ -723,7 +723,7 @@ mod tests {
     #[test]
     fn construction_reaches_self_supporting_layouts_without_feeders() {
         let rules = fixture_rules();
-        // The M10 add/remove search's winning layout: strong self-supports,
+        // The add/remove search's winning layout: strong self-supports,
         // and 51 one-point fillers need nothing. Budget 4 + 51 = 55.
         let mut target: Vec<String> = (0..51).map(|i| format!("filler{i:02}")).collect();
         target.push("strong".to_string());

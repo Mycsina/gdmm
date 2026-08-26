@@ -297,7 +297,7 @@ pub struct SheetRefs {
     /// positive values; negative values are enemy debuffs = RR).
     pub elemental_res: u16,
     pub all_res: u16,
-    /// M17 defense stat indices (life leech, absorbed damage, dodge, CC
+    /// defense stat indices (life leech, absorbed damage, dodge, CC
     /// resistance, shield block).
     pub life_leech_min: u16,
     pub life_leech_max: u16,

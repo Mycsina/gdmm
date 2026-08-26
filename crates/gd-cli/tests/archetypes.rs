@@ -1,8 +1,8 @@
-//! M5 archetype regression: `gdmm archetypes` must print the full locked
+//! archetype regression: `gdmm archetypes` must print the full locked
 //! regression table and exit 0. A later evaluator change that moves a row
 //! fails the harness's locked-value check and exits nonzero, because a
 //! perfect optimizer over an archetype-wrong evaluator is unusable (ROADMAP
-//! gate before M8 exact search).
+//! gate before exact search).
 //!
 //! Update robustness (build-pin): the locked rows are pinned per game build.
 //! The `archetypes` command resolves the installed build from the loaded
@@ -11,7 +11,7 @@
 //! `gdmm fixtures repin` message, never with a confusing assertion diff.
 //! Re-pinning is deliberate: `gdmm fixtures repin --plan` writes the diff to
 //! `fixtures/repin-diff.md`, `--yes` applies it, and the commit of the diff
-//! is the human review step. Rows marked `"status": "unresolved-on-<build>"`
+//! is the human human check. Rows marked `"status": "unresolved-on-<build>"`
 //! in the fixtures are reported distinctly and refused by the re-pin.
 //!
 //! Runs the real binary against the installed game data (same convention as

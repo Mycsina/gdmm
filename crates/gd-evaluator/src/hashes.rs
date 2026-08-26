@@ -1,6 +1,6 @@
-//! Canonical build hashes and subsystem signatures (M12).
+//! Canonical build hashes and subsystem signatures.
 //!
-//! Every evaluation cache of this milestone is keyed by a deterministic
+//! Every evaluation cache of this implementation is keyed by a deterministic
 //! hash of the build (or of a subsystem), so that:
 //!
 //! - the **full hash** identifies a whole build: ordered fields folded in a
@@ -9,12 +9,12 @@
 //!   identify the parts the evaluator can fold independently — a gear-slot
 //!   change alters the gear hash and only the gear-dependent slices;
 //! - the **gear hash is Zobrist-style**: XOR of per-slot values, so it is
-//!   order-independent and incrementally updatable per slot (the scheme M10's
-//!   `DevotionHasher` uses for layouts; M13's gear search can reuse this).
+//!  order-independent and incrementally updatable per slot (the scheme
+//!  `DevotionHasher` uses for layouts; gear search can reuse this).
 //!
 //! Collisions are resolved exactly: alongside every hash the caller keeps a
 //! **signature** (the canonical, sorted component list the hash was derived
-//! from) and compares signatures on hash match, exactly like M10's
+//! from) and compares signatures on hash match, exactly like
 //! transposition table compares layouts. A hash collision can only cost a
 //! missed reuse, never a wrong result.
 
@@ -138,7 +138,7 @@ pub fn evaluator_semantics_fingerprint() -> u64 {
 }
 
 /// The semantics identity of one evaluation context: the evaluator semantic
-/// fingerprint mixed with the M1 game-data provenance fingerprint of the
+/// fingerprint mixed with the game-data provenance fingerprint of the
 /// data the evaluator was built over (0 = unknown/synthetic data; in-process
 /// caches are per-evaluator, so a constant is sound — real-data callers set
 /// the provenance fingerprint hash, see

@@ -153,7 +153,7 @@ impl<'a> DevotionRules<'a> {
 /// Each star path receives a fixed 64-bit value (SplitMix64 over the sorted
 /// star universe, so the table is stable across runs and data orders); a
 /// layout hashes to the XOR of its allocated stars' values, which is
-/// order-independent and symmetric. M12's incremental-evaluation cache can
+/// order-independent and symmetric. incremental-evaluation cache can
 /// reuse this scheme for the devotion component of its build-state key.
 pub struct DevotionHasher {
     star: HashMap<String, u64>,
@@ -190,7 +190,7 @@ impl DevotionHasher {
 }
 
 /// SplitMix64 PRNG: the deterministic value source behind the Zobrist tables
-/// (this module's `DevotionHasher` and the M12 canonical build hashes).
+/// (this module's `DevotionHasher` and the canonical build hashes).
 pub struct SplitMix64 {
     state: u64,
 }
@@ -229,7 +229,7 @@ pub struct DevotionDb {
 
 /// The rotation model of one devotion proc: its trigger, activation chance,
 /// internal cooldown, and buff window, plus the star's level-1 damage stats
-/// (the per-trigger payload the M16 scheduler evaluates on the action
+/// (the per-trigger payload the scheduler evaluates on the action
 /// stream). Shared with item-granted skills: the type is
 /// [`crate::procs::ProcSkill`], parsed here for stars and by the item model
 /// for `itemSkillName` grants.
@@ -370,7 +370,7 @@ pub fn build_devotion_db(store: &Store, vocab: &mut StatVocab) -> DevotionDb {
         db.affinity.insert(rec.path.clone(), affinity);
     }
 
-    // Proc metadata (M16): every star reachable through a constellation's
+    // Proc metadata: every star reachable through a constellation's
     // button list that carries a `templateAutoCast` controller (damage procs
     // and buff/debuff procs) gets its trigger class, activation chance,
     // internal cooldown, and buff window parsed. Buff procs link the payload

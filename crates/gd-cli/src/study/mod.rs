@@ -1,4 +1,4 @@
-//! Stable file-format and resume contracts for the M21b convergence study.
+//! Stable file-format and resume contracts for the convergence study.
 //!
 //! This module deliberately contains no CLI, scheduling, signal handling, or
 //! search integration. It defines the versioned data exchanged by those

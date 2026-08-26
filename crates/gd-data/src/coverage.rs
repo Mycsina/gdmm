@@ -40,7 +40,7 @@ pub const CONSUMED_METADATA: &[&str] = &[
     "conversionPercentage2",
     "dualRangedOnly",
     "skillCooldownReductionChance",
-    // M-A button-burden classification metadata (skills.rs button_metadata):
+    // button-burden classification metadata (skills.rs button_metadata):
     // the debuff marker, ground-aim marker, and the defensive-stat fields
     // the classifier reads by name.
     "debufSkill",
@@ -98,7 +98,7 @@ pub const CONSUMED_METADATA_PREFIXES: &[&str] = &[
     "affinityGiven",
     "affinityRequired",
     "skillName",
-    // M-A debuff-field families the button classifier scans (the per-type
+    // debuff-field families the button classifier scans (the per-type
     // RR variants, their Min/Max/Duration siblings, enemy damage reduction,
     // and taunt).
     "offensiveTaunt",

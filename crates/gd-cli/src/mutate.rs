@@ -1,4 +1,4 @@
-//! M21f: the differential mutation engine (`gdmm mutate`).
+//! the differential mutation engine (`gdmm mutate`).
 //!
 //! Eight mutation classes from the review, applied one input at a time to a
 //! parsed build spec. For each mutation the engine reports the model's
@@ -9,7 +9,7 @@
 //!
 //! - `Strict`: the direction is guaranteed by the model under the declared
 //!   preconditions (worked-example style: "removing a component whose stats
-//!   are all non-negative cannot increase DPS, provided ..."). The engine
+//!  are all non-negative cannot increase DPS, provided..."). The engine
 //!   verifies the model's own delta against the claim; a contradiction is a
 //!   hard failure in the report (`strict_violation`).
 //! - `Numerical`: the expected delta is a closed-form calculation (isolated
@@ -23,7 +23,7 @@
 //!   rotation-only in this model).
 //!
 //! The report is a self-contained JSON document: every row carries the
-//! mutated build spec (`mutated_spec`, via the M18 writer) and target so
+//! mutated build spec (`mutated_spec`, via the writer) and target so
 //! Track B can reproduce the exact state in-game.
 
 use std::collections::HashMap;
@@ -256,7 +256,7 @@ pub struct LedgerDiffSummary {
 // Evaluation helpers
 // ---------------------------------------------------------------------------
 
-/// The B milestone's survival scalar: the geometric mean of life, DA, and
+/// The implementation survival scalar: the geometric mean of life, DA, and
 /// effective armor (armor x absorption). The report's Δsurv.
 pub fn survival_scalar(res: &BuildResult) -> f32 {
     gd_search::ablation::survival_scalar(res)
@@ -863,7 +863,7 @@ impl<'a> MutationEngine<'a> {
                     build.devotions.constellations.clone()
                 } else {
                     // Star-based layout: group the stars by constellation and
-                    // remove one whole constellation (M19 is constellation-
+                    // remove one whole constellation ( is constellation-
                     // granular).
                     let mut by_constellation: HashMap<String, Vec<String>> = HashMap::new();
                     for star in &build.devotions.stars {

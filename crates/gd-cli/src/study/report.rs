@@ -15,7 +15,7 @@ use crate::study::path::StudyRelativePath;
 pub const RUN_REPORT_SCHEMA: &str = "gdmm-run-report-v1";
 pub const STUDY_SUMMARY_SCHEMA: &str = "gdmm-study-summary-v1";
 
-/// M13 operator statistics per operator class.
+/// operator statistics per operator class.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OperatorMetrics {
     pub attempts: BTreeMap<String, u64>,
@@ -23,7 +23,7 @@ pub struct OperatorMetrics {
     pub improvements: BTreeMap<String, u64>,
 }
 
-/// M14 oracle statistics.
+/// oracle statistics.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OracleMetrics {
     pub calls: u64,
@@ -32,7 +32,7 @@ pub struct OracleMetrics {
     pub traps_closed: u64,
 }
 
-/// M12 evaluation-cache statistics.
+/// evaluation-cache statistics.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct CacheMetrics {
     pub evaluations: u64,
@@ -40,7 +40,7 @@ pub struct CacheMetrics {
     pub hit_rate: f64,
 }
 
-/// M18 archive statistics. `reference` repeats the declared hypervolume
+/// archive statistics. `reference` repeats the declared hypervolume
 /// reference so the report row is self-contained; it is never derived from
 /// the observed front.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -76,12 +76,12 @@ pub struct RunMetrics {
     pub cache: CacheMetrics,
     pub archive: ArchiveMetrics,
     pub diversity: StructuralDiversityMetrics,
-    /// M21 warm-start: wall time of the per-chain coordinate warm-up init.
+    /// warm-start: wall time of the per-chain coordinate warm-up init.
     /// `#[serde(default)]` keeps v1 reports readable (the v1 schema's
     /// init-only runs report 0).
     #[serde(default)]
     pub init_seconds: f64,
-    /// M21 warm-start: wall time of the ALNS search loop.
+    /// warm-start: wall time of the ALNS search loop.
     #[serde(default)]
     pub search_seconds: f64,
 }

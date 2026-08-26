@@ -10,7 +10,7 @@
 //! components, augments, and sets are fixed, and the Ascended affixes
 //! (GDX3) carry jitter 0.
 //!
-//! The exact seed-to-value mapping is reconstructed by the M20 seed engine
+//! The exact seed-to-value mapping is reconstructed by the seed engine
 //! ([`crate::rollengine`]): an imported item's `roll` seed is replayed
 //! through the game's MINSTD stream over its base/prefix/suffix records in
 //! the game's per-store draw order. The engine's per-item output is a
@@ -35,7 +35,7 @@ pub enum RollMode {
     /// `[min, max]` (0.0 = min, 1.0 = max, 0.5 = nominal). Values below
     /// 0.5 are the conservative (pessimistic) end of the roll range.
     ConservativePercentile(f32),
-    /// The exact value read off an imported build: the M20 seed engine's
+    /// The exact value read off an imported build: the seed engine's
     /// reconstruction from the item's roll seed (see
     /// [`crate::rollengine::roll_item`]). The engine refuses unmodeled
     /// items with an explicit error instead of a value, so a stat under
@@ -122,14 +122,14 @@ impl RollMode {
 }
 
 /// One stat's roll model: the record value, the tooltip roll range it
-/// displays, and the exact value from the M20 seed engine when an imported
+/// displays, and the exact value from the seed engine when an imported
 /// item's seed was replayed over its records.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RolledStat {
     pub nominal: f32,
     pub min: f32,
     pub max: f32,
-    /// Exact value from an imported item (M20 seed reconstruction via
+    /// Exact value from an imported item ( seed reconstruction via
     /// [`crate::rollengine::roll_item`]); `None` until the item's records
     /// and seed are available. The engine refuses unmodeled items with an
     /// explicit error instead of a value.
@@ -175,7 +175,7 @@ impl RolledStat {
         }
     }
 
-    /// A stat with the engine's exact rolled value attached (M20): the
+    /// A stat with the engine's exact rolled value attached: the
     /// value `roll_item` produced for this stat on an imported item.
     pub fn engine_rolled(nominal: f32, jitter_pct: f32, engine_value: f64) -> Self {
         let mut stat = Self::from_jitter(nominal, jitter_pct);

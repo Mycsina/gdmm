@@ -1,4 +1,4 @@
-//! On-disk cache of the parsed [`Store`], keyed by the M1 data fingerprint.
+//! On-disk cache of the parsed [`Store`], keyed by the data fingerprint.
 //!
 //! Every process that loads the game database set re-parses the `.arz`/
 //! `.arc` archives (~82k records, minutes); the parsed store is identical as
@@ -6,7 +6,7 @@
 //! and reused across processes and runs.
 //!
 //! Cache key: SHA-256 over the canonical lines of
-//! - the M1 data fingerprint (`DataProvenance::fingerprint()`: SHA-256 of
+//! - the data fingerprint (`DataProvenance::fingerprint`: SHA-256 of
 //!   the sorted `tag:sha256` lines of every loaded `.arz`/`.arc` plus the
 //!   game executable),
 //! - the detected expansion set,

@@ -1,8 +1,8 @@
-//! Target-ensemble objectives (M15): per-profile scores aggregated into one
+//! Target-ensemble objectives: per-profile scores aggregated into one
 //! objective plus the robustness constraints (profile floor, per-profile
 //! minimum DPS, clear floor).
 //!
-//! The ensemble is the eight M15 target presets (`damage::TargetProfile`),
+//! The ensemble is the eight target presets (`damage::TargetProfile`),
 //! each evaluated independently by the same single-target evaluator. The
 //! aggregation mode turns the per-profile DPS vector into one scalar:
 //!
@@ -15,8 +15,8 @@
 //!   average over the discrete profile set).
 //! - `PrimaryWithFloor`: the primary profile's DPS alone; robustness is
 //!   delegated to the floor *constraint* (every other profile must score at
-//!   least `floor` × the primary's score), which is the review's example:
-//!   "maximize celestial DPS subject to ... no profile below Z% of baseline".
+//! least `floor` × the primary's score), which is the documented example:
+//!  "maximize celestial DPS subject to... no profile below Z% of baseline".
 //!
 //! The floor, per-profile minimums, and the clear floor are hard constraints
 //! (deficits feed the lexicographic rank and the SA fitness), not ranking
@@ -76,7 +76,7 @@ impl ProfileSpec {
     }
 }
 
-/// The default M15 ensemble: all eight presets with unit weights.
+/// The default ensemble: all eight presets with unit weights.
 pub fn default_profiles() -> Vec<ProfileSpec> {
     TargetProfile::PRESETS
         .iter()
@@ -463,10 +463,10 @@ pub fn aggregate(cfg: &EnsembleConfig, scores: &[f32]) -> f32 {
     )
 }
 
-/// The M15 aggregation modes over an arbitrary score vector: the weights are
+/// The aggregation modes over an arbitrary score vector: the weights are
 /// aligned with the scores (already filtered for zero weights), and `primary`
 /// is the primary profile's raw score when one is configured. Shared with the
-/// M17 scenario survival ensemble so both reuse the identical modes.
+/// scenario survival ensemble so both reuse the identical modes.
 pub fn aggregate_with(
     aggregation: Aggregation,
     weighted: &[(f32, f32)],

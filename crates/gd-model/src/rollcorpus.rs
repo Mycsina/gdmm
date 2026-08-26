@@ -1,11 +1,11 @@
-//! M20 roll corpus: the (item instance, rolled value, data min/max) triples
+//! roll corpus: the (item instance, rolled value, data min/max) triples
 //! that seed-to-roll reconstruction is validated against, plus the
 //! distribution fit over the observed positions.
 //!
-//! The corpus is collected through M11's save import: every equipped item's
+//! The corpus is collected through save import: every equipped item's
 //! base + affix + relic-bonus stats that carry a nonzero
 //! `lootRandomizerJitter` are enumerated against the data-derived roll range
-//! (`nominal * (1 ± jitter/100)`), and every triple is pinned by the M1 data
+//! (`nominal * (1 ± jitter/100)`), and every triple is pinned by the data
 //! fingerprint of the load it was collected under. Stats that scale with
 //! the item's offensive scale (`attributeScalePercent` + affix
 //! `lootRandomizerScale`) carry the scaled game-displayed bounds instead
@@ -15,7 +15,7 @@
 //! can read store only the per-item roll *seeds* (`seed`, `componentSeed`,
 //! `augmentSeed`), never the rolled values, and the v11-layout saves are
 //! now cracked but equally seed-only. So `roll` (the observation slot)
-//! stays `None` and the fit machinery reports insufficiency. M20's seed
+//! stays `None` and the fit machinery reports insufficiency. seed
 //! engine ([`crate::rollengine`]) is wired in here: every triple whose
 //! item's records are all resolvable and modeled carries the engine's
 //! reconstructed value in `predicted` (kept separate from `roll` so the
@@ -178,7 +178,7 @@ pub struct CorpusTriple {
     /// seeds, not values); a capture source (in-game tooltip dumps, a cracked
     /// value-carrying save format) attaches `Some`.
     pub roll: Option<f32>,
-    /// The seed-engine's reconstructed value for this stat (M20): the
+    /// The seed-engine's reconstructed value for this stat: the
     /// exact value the game's PRNG stream rolls for this item instance
     /// under the ported draw order. `None` when the engine does not model
     /// the item (unmodeled fields, an unresolved record, or a
@@ -186,7 +186,7 @@ pub struct CorpusTriple {
     /// not an observation — it is kept separate from `roll` so the
     /// observation-based fit machinery never sees engine output.
     pub predicted: Option<f32>,
-    /// M1 data fingerprint + version of the load this triple was collected
+    /// data fingerprint + version of the load this triple was collected
     /// under.
     pub data_fingerprint: String,
     pub game_version: String,
@@ -228,7 +228,7 @@ pub struct CorpusInput<'a> {
 
 /// Collect the corpus of an imported save: every jittered stat on every
 /// equipped item, with the data-defined range and the (unobserved) roll.
-/// Each triple additionally carries the M20 seed-engine's reconstructed
+/// Each triple additionally carries the seed-engine's reconstructed
 /// value for its stat (see [`CorpusTriple::predicted`]) whenever the
 /// item's records are all resolvable and the engine models them.
 /// Returns the triples and per-slot warnings for unresolvable records.
@@ -676,7 +676,7 @@ pub fn jitter_census(
         .collect()
 }
 
-// ---- the four-question roll analysis (M21a) ----
+// ---- the four-question roll analysis ----
 
 /// Pearson correlation over two samples; `None` when either sample has
 /// zero variance or fewer than two points.
@@ -735,7 +735,7 @@ pub fn spearman(x: &[f64], y: &[f64]) -> Option<f64> {
     pearson(&rx, &ry)
 }
 
-/// The M21a four-question analysis over observed rolls: uniformity within
+/// The four-question analysis over observed rolls: uniformity within
 /// the data range (KS), quantization to a discrete grid, same-item
 /// cross-stat correlation (independent vs sequential draws), and
 /// seed-dependence. Every statistic is computed only from triples with an
@@ -769,7 +769,7 @@ pub struct RollAnalysis {
     pub seed_family_spearman: Vec<(StatFamily, f64)>,
 }
 
-/// Minimum observations for the four-question analysis (the M21a brief:
+/// Minimum observations for the four-question analysis (the documented contract:
 /// with fewer than this, report "insufficient — need N more", no
 /// inference).
 pub const ROLL_ANALYSIS_MIN: usize = 100;
@@ -1832,13 +1832,10 @@ mod tests {
 #[cfg(test)]
 mod m22_experiment {
 
-    /// M22 (2026-08-13): the full-build capture oracle — the seed engine
+    /// (2026-08-13): the full-build capture oracle — the seed engine
     /// reproduces the in-game tooltip values of the equipped legendary
     /// pieces exactly (jitter + attribute scale over the base records).
-    /// Evidence: OCR-verified screenshots
-    /// "Captura de ecra 2026-08-13, as 17.26.30.png" (chest),
-    /// "as 17.27.07.png" (hands), "as 17.26.33.png" (legs),
-    /// "as 17.26.37.png" (relic) in /Volumes/Projects/gd/captures/.
+    ///
     #[test]
     fn experiment_roll_legendary_base_stats_against_2026_08_13_tooltips() {
         let home = std::env::var_os("HOME").expect("HOME set");

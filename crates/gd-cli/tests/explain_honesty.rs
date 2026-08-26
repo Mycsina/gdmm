@@ -1,9 +1,9 @@
-//! Milestone B round-trip honesty sweep: `gdmm explain` must produce the
+//! The round-trip honesty sweep: `gdmm explain` must produce the
 //! three ablation sections and exit 0 on the acceptance fixture and on every
-//! M5 archetype fixture. The report's deltas are computed through the M12
+//! archetype fixture. The report's deltas are computed through the
 //! exact incremental path; every reported state is re-evaluated through the
 //! full fold, and ANY disagreement fails the run (nonzero exit + a
-//! "round-trip honesty FAILED" line). This is the milestone's bug-hunting
+//! "round-trip honesty FAILED" line). This is the implementation bug-hunting
 //! deliverable: an evaluator bug that makes the two paths disagree on a
 //! fixture state fails here.
 //!

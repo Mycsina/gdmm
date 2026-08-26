@@ -40,7 +40,7 @@ pub struct GearChoice {
 }
 
 /// Per-slot roll seeds from an imported save (`import-save` attaches them
-/// under the spec's `"rolls"` object). The M20 seed engine replays the
+/// under the spec's `"rolls"` object). The seed engine replays the
 /// item seed over the slot's base/prefix/suffix records to reconstruct the
 /// exact in-game stat values ([`imported_slot_rolls`]); a slot without
 /// seeds (hand-written specs) folds at the nominal values.
@@ -69,7 +69,7 @@ pub struct Build {
     pub rolls: std::collections::BTreeMap<String, SlotRollSeeds>,
 }
 
-/// Reconstruct the exact in-game stat values of every seeded slot: the M20
+/// Reconstruct the exact in-game stat values of every seeded slot: the
 /// seed engine replays the slot's item seed over its base/prefix/suffix
 /// records, returning the merged per-field values keyed by vocab index.
 /// Slots whose records the engine cannot model are refused with an error
@@ -157,7 +157,7 @@ fn find_item<'a>(db: &'a [crate::items::Item], path: &'a str) -> Option<&'a crat
     })
 }
 
-/// The M20 seed engine's input list for one item record: every numeric
+/// The seed engine's input list for one item record: every numeric
 /// stat plus the game's stream markers (`Class` on base records,
 /// `lootRandomizerJitter` on affix records).
 fn record_inputs<'a>(

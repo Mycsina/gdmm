@@ -1,5 +1,5 @@
-//! M21 roll-engine validation against live-game tooltip captures: per-item
-//! seed provenance from the owner's character saves, and the seed engine's
+//! roll-engine validation against live-game tooltip captures: per-item
+//! seed provenance from the reference character saves, and the seed engine's
 //! rolled values compared with the OCR-verified tooltip values of the
 //! captured items (base-record jitter included).
 
@@ -1143,7 +1143,7 @@ const OBSERVED: &[Observed] = &[
         range: "",
         display: Display::Exact,
     },
-    // Unyielding Preserver Amulet of Squalls (sanity; the M20 oracle).
+    // Unyielding Preserver Amulet of Squalls (sanity; the oracle).
     Observed {
         item: "Amulet",
         field: "offensiveLightningModifier",
@@ -1268,8 +1268,8 @@ const OBSERVED_ITEMS: &[(&str, &str)] = &[
     ),
 ];
 
-/// THE M21 ROLL-ENGINE VALIDATION. Every OCR-verified tooltip value of the
-/// eleven captured items (plus the M20 amulet oracle) must equal the seed
+/// THE ROLL-ENGINE VALIDATION. Every OCR-verified tooltip value of the
+/// eleven captured items (plus the amulet oracle) must equal the seed
 /// engine's rolled value for the item's records and save seed. The one
 /// historical mismatch — the Signet's "+31% to All Damage" — was resolved
 /// 2026-08-12: the game scales `offensiveTotalDamageModifier` with the

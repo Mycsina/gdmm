@@ -1,4 +1,4 @@
-//! P2: per-incumbent gear bonus snapshots.
+//! Per-incumbent gear bonus snapshots.
 //!
 //! `Evaluator::gear_skill_bonus` re-resolves every +skill-level source
 //! (base items, affixes, augments, components, the relic bonus, active set

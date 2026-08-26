@@ -45,11 +45,11 @@ pub enum ConfidenceLevel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum EvidenceKind {
-    /// A data-rule audit (M1 coverage).
+    /// A data-rule audit ( coverage).
     DataRule,
     /// A repository unit test.
     UnitTest,
-    /// An in-game capture (M21a campaign).
+    /// An in-game capture ( campaign).
     GameCapture,
 }
 
@@ -81,7 +81,7 @@ pub struct ConfidenceManifest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum InstanceInitialization {
-    /// Reuse an M5 archetype fixture's class/gear seed.
+    /// Reuse an archetype fixture's class/gear seed.
     ArchetypeFixture { fixture: String },
     /// Resolve a GrimTools build link into a spec via the resolve
     /// subcommand before running.
@@ -123,13 +123,13 @@ pub struct SearchDefinition {
     pub hypervolume: HypervolumeDefinition,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rotation: Option<RotationDefinition>,
-    /// M21g gear locks: hard requirements on equipped base items (see the
+    /// gear locks: hard requirements on equipped base items (see the
     /// search's --lock-item). Empty (the default) keeps the search free.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked_items: Vec<LockItemDefinition>,
 }
 
-/// M21g: one declared gear lock ("fragment[:count]" under --lock-item).
+///: one declared gear lock ("fragment[:count]" under --lock-item).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockItemDefinition {
     pub fragment: String,

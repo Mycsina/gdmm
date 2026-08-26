@@ -1,4 +1,4 @@
-//! End-to-end tests for `gdmm roll-corpus`: the M20 corpus report over
+//! End-to-end tests for `gdmm roll-corpus`: the corpus report over
 //! the checked-in fixture save and the auto-discovered real saves. Skipped
 //! (with a note) when the game is not installed.
 
@@ -74,7 +74,7 @@ fn roll_corpus_reports_the_fixture_corpus_pinned_to_the_data_fingerprint_live_da
         stdout.contains("== triples by data version =="),
         "version breakdown prints"
     );
-    // The triples are pinned by the M1 fingerprint of the load.
+    // The triples are pinned by the fingerprint of the load.
     assert!(
         stdout.contains("steam-build-"),
         "game version pinned: {}",
@@ -128,7 +128,7 @@ fn roll_corpus_scans_the_bottle_saves_when_no_paths_are_given_live_data() {
         return;
     };
     let stdout = run(&["dev", "roll-corpus"]);
-    // Every bottle save parses since M21a (both the v4- and the v11-layout
+    // Every bottle save parses since (both the v4- and the v11-layout
     // inventories); each is either imported (jittered stats reported) or
     // loudly rejected, never silently dropped.
     assert!(

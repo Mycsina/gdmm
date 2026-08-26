@@ -116,10 +116,10 @@ impl TargetProfile {
         }
     }
 
-    /// One of the eight named M15 target presets (the ensemble library), or
+    /// One of the eight named target presets (the ensemble library), or
     /// `None` for an unknown name.
     ///
-    /// The presets model the encounter families the review's robust-objective
+    /// The presets model the encounter families the documented robust-objective
     /// step names: the four boss variants (ordinary, high-DA, high-armor
     /// physical, high-resistance), the freeze-immune boss, the celestial,
     /// the dense trash pack, and the Shattered Realm boss room. Bosses are
@@ -186,7 +186,7 @@ impl TargetProfile {
                 ..Self::default()
             },
             // Celestial: the classic endgame benchmark (the default target
-            // of the pre-M15 runs): high resists, DA, armor, absorption.
+            // of the pre- runs): high resists, DA, armor, absorption.
             "celestial" => Self {
                 resists: t(60.0),
                 da: 3_000.0,

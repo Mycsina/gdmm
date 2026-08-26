@@ -62,7 +62,7 @@ use crate::skills::{ClassTree, button_class};
 // ---------------------------------------------------------------------------
 
 /// The user-facing build policy: names and fragments, JSON-parseable.
-/// Every domain defaults to Free, so `UserPolicy::default()` compiles to a
+/// Every domain defaults to Free, so `UserPolicy::default` compiles to a
 /// policy identical to earlier behavior.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UserPolicy {
@@ -314,7 +314,7 @@ pub enum SlotBaseState {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GearPolicy {
     /// Per-slot base-item policy, keyed by slot name ("Head", "Chest",
-    /// ... — case-insensitive at compile).
+    ///... — case-insensitive at compile).
     #[serde(default)]
     pub slots: BTreeMap<String, SlotGearPolicy>,
     /// The legacy `--lock-item` semantics: at least `count` equipped base
@@ -1535,7 +1535,7 @@ pub enum PolicyError {
     MasteryRankOutOfRange { rank: u16 },
     /// A slot name in the policy matches no equipment slot.
     UnknownSlot { name: String },
-    /// A resolved required base item is not player-usable (P0-E).
+    /// A resolved required base item is not player-usable.
     NotPlayerUsableItem { path: String },
     /// A required item belongs to a different equipment slot.
     RequiredGearWrongSlot {
@@ -1955,7 +1955,7 @@ fn parse_slot(name: &str) -> Result<Slot, PolicyError> {
 /// path match, else case-insensitive exact name match, else
 /// case-insensitive name-substring match over the base gear records.
 /// Zero matches is unknown; more than one is ambiguous. The resolved item
-/// must be player-usable (P0-E) — the hook B2's enforcement consumes via
+/// must be player-usable — the hook B2's enforcement consumes via
 /// `ItemDb::is_player_usable`.
 fn resolve_item(query: &str, items: &ItemDb) -> Result<String, PolicyError> {
     if let Some(item) = items.items.iter().find(|i| i.path == query) {

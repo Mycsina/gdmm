@@ -90,10 +90,10 @@ pub struct Skill {
     pub sub_skill: Option<String>,
     /// Strings that identify the skill (for search + display).
     pub name_tag: Option<String>,
-    /// Clear/AoE metadata (M15): radius, projectile count, chain, pierce,
+    /// Clear/AoE metadata: radius, projectile count, chain, pierce,
     /// placement behavior, parsed from the skill's data fields.
     pub clear_meta: ClearMeta,
-    /// Button-burden metadata (M-A), read from the skill chain records:
+    /// Button-burden metadata, read from the skill chain records:
     /// top-level (level-1) values of the numeric metadata fields. These are
     /// classification inputs, distinct from the level-indexed stat vectors.
     /// Cooldown in seconds (`skillCooldownTime`).
@@ -120,7 +120,7 @@ pub struct Skill {
     /// Chosen). Set by `class_trees` once every parsed tree skill is known.
     /// The engine normalizes such skills' per-use energy cost to
     /// base cost / base cooldown at profile load (the 40 = 100 / 2.5
-    /// identity of the owner's Grenado tooltip).
+    /// identity of the reference Grenado tooltip).
     pub is_charge_skill: bool,
 }
 
@@ -256,7 +256,7 @@ impl UptimeSource {
 
 /// Whether a skill is an "active" skill under the DEPRECATED classifier:
 /// one the player presses (attack/cast skills, default-attack replacers) or
-/// toggles on (buffs/exclusives). Superseded by [`button_class`] (M-A);
+/// toggles on (buffs/exclusives). Superseded by [`button_class`];
 /// kept byte-for-byte so the mapping-table test can pin the deprecated
 /// `--actives` semantics to the new classes.
 ///
@@ -304,7 +304,7 @@ pub fn is_toggle_skill(type_name: &str) -> bool {
     )
 }
 
-/// Button-burden classification of one skill (M-A): the player-facing cost
+/// Button-burden classification of one skill: the player-facing cost
 /// class derived from the skill template plus its record fields. The
 /// template families decide first; record fields refine within the pressable
 /// families (cooldown + debuff/defensive fields). Each skill maps to exactly
@@ -317,7 +317,7 @@ pub fn is_toggle_skill(type_name: &str) -> bool {
 /// | `Skill_Modifier*`, `Skill_Transmuter*`, `SkillSecondary*`, `Skill_Passive` (exact), `Skill_Mastery`, `SkillTree`, `SkillBuff*`, `Skill_Disguise` | NotButton | never pressed (nodes, bars, buff implementations) |
 /// | `Skill_OnHit*`, `Skill_PassiveOn*`, `Skill_OnDeath*`, `Skill_WPAttack*`, `Skill_AttackInherent*`, `Skill_RefreshCooldown` | Proc | auto-cast, no button (on-hit procs, weapon-pool attacks, WPS, reset passives) |
 /// | `Skill_Potion*`, `Skill_ChargePotion` | Potion | consumable; no class-tree records in the installed data |
-/// | `Skill_AttackRadiusLeap`, `Skill_AttackRadiusSpin`, `Skill_AttackWave`, `Skill_AttackPathCharge`, `Skill_AttackWeaponBlink`, `Skill_AttackWeaponCharge`, `Skill_Evade`, `Skill_Move`, `Skill_Kick` | Movement | the game's movement templates (leap/charge/blink/spin/wave; matches M15's melee-movement set) |
+/// | `Skill_AttackRadiusLeap`, `Skill_AttackRadiusSpin`, `Skill_AttackWave`, `Skill_AttackPathCharge`, `Skill_AttackWeaponBlink`, `Skill_AttackWeaponCharge`, `Skill_Evade`, `Skill_Move`, `Skill_Kick` | Movement | the game's movement templates (leap/charge/blink/spin/wave; matches melee-movement set) |
 /// | `Skill_Shapeshift` + duration & cooldown | Transformation | bounded form: temporary transformation re-pressed when it expires |
 /// | `Skill_Shapeshift` without both | Toggle | unbounded form (werewolf/wereraven: toggled once, held indefinitely) |
 /// | `Skill_BuffSelfToggled`, `Skill_BuffRadiusToggled`, `Skill_BuffAttackRadiusToggled` | Toggle | set-and-forget auras/stances/exclusives (reserve-eligible wrappers) |
@@ -418,12 +418,12 @@ pub fn button_class(skill: &Skill) -> ButtonClass {
     ButtonClass::NotButton
 }
 
-/// The button-burden metrics of a build (M-A): per-class counts plus the
+/// The button-burden metrics of a build: per-class counts plus the
 /// rate-model-derived estimates. `main` carries the main skill and its
 /// evaluator rate (casts per second) when the search/evaluator has computed
 /// it; the main button's press interval then uses the model rate instead of
 /// the base record cooldown (CDR/cast-speed aware; still approximate until
-/// M16's rotation scheduler).
+/// rotation scheduler).
 #[derive(Debug, Clone, PartialEq)]
 pub struct ButtonMetrics {
     /// Regular press-to-cast rotation buttons (`Rotation` class).
@@ -508,7 +508,7 @@ impl ButtonMetrics {
 }
 
 /// Press interval in seconds for one button-classed skill, from its record
-/// fields (approximate until M16: base cooldown, not post-CDR; a
+/// fields (approximate until base cooldown, not post-CDR; a
 /// no-cooldown skill presses at its cast-animation rate). `None` for skills
 /// that are never re-pressed.
 fn press_interval(skill: &Skill) -> Option<f32> {
@@ -646,7 +646,7 @@ pub fn count_button_metrics_for(skills: &[&Skill], main: Option<(&Skill, f32)>) 
 /// Number of allocated active skills for a build, under the deprecated
 /// `--actives` semantics: the sum over `LEGACY_ACTIVE_CLASSES` (every class
 /// the old `is_active_skill` families map onto, plus the documented
-/// new-button families M-A added).
+/// new-button families added).
 pub fn count_active_skills(build: &crate::build_spec::Build, trees: &[ClassTree]) -> u16 {
     count_button_metrics(build, trees, None).legacy_active_count
 }
@@ -754,7 +754,7 @@ const TYPE_SUFFIXES: &[&str] = &[
     "Chaos",
 ];
 
-/// Button-burden classification metadata (M-A), scanned from the skill's
+/// Button-burden classification metadata, scanned from the skill's
 /// record chain. All numeric checks require a nonzero value: the data pads
 /// skill records with dummy zero arrays, so field presence alone is
 /// meaningless. The scanned fields are listed in `gd-data::coverage`
@@ -1131,7 +1131,7 @@ pub fn parse_skill(rec: &Record, store: &Store, vocab: &mut StatVocab) -> Skill 
     }
 }
 
-/// Clear/AoE metadata (M15) from the skill chain: per field, the maximum
+/// Clear/AoE metadata from the skill chain: per field, the maximum
 /// over the chain records of the top-level (highest-level) array value.
 ///
 /// Field semantics (all data-defined):
@@ -1417,8 +1417,8 @@ fn pet_debuff_stats(
 /// Parse all 10 class trees.
 /// Secondary attack-rider templates that deal their own payload once per
 /// parent activation. These attach to their main skill like tree modifiers
-/// and evaluate inside the parent's per-activation hit (mechanics backlog
-/// Matched by exact type name: `SkillSecondary_AttackRadius`
+/// and evaluate inside the parent's per-activation hit. Matched by exact type
+/// name: `SkillSecondary_AttackRadius`
 /// must not prefix-shadow `SkillSecondary_AttackRadiusLightning`, which is
 /// nonplayer-only. The `SkillSecondary_*` templates with a different engine
 /// cadence — projectile drops/orbits/tethers on authored repeat timers,
@@ -2748,7 +2748,7 @@ mod tests {
 
     /// The old-inactive families classify as Proc/NotButton except the
     /// documented new-button families (timed buffs, charged DARs, summons),
-    /// which the old type list missed and M-A adds.
+    /// which the old type list missed and adds.
     #[test]
     fn old_inactive_families_are_proc_not_button_or_documented_new_buttons() {
         for t in [
@@ -2794,7 +2794,7 @@ mod tests {
             ButtonClass::NotButton,
             "potion modifier nodes are never buttons"
         );
-        // The documented new-button families (old list missed them; M-A adds
+        // The documented new-button families (old list missed them; adds
         // them, which is why the deprecated --actives count can exceed the
         // old count on builds using them).
         for t in [
@@ -3095,7 +3095,7 @@ mod tests {
         assert!((timed_buff_uptime(&s) - 1.0).abs() < 1e-6);
     }
 
-    /// Ground-targeted buttons: the M15 placement marker plus the
+    /// Ground-targeted buttons: the placement marker plus the
     /// `targetingMode = "Point"` ground-aim marker.
     #[test]
     fn button_metrics_count_ground_targeted_buttons() {
@@ -3324,7 +3324,7 @@ mod tests {
         );
     }
 
-    /// P0-A: charge-skill classification on installed data. A skill is a
+    ///: charge-skill classification on installed data. A skill is a
     /// charge skill when it carries its own `cooldownCharges`, when a
     /// charge-carrying skill declares it via `skillDependancy` (Ulzuin's
     /// Chosen declares Grenado/Canister Bomb/Stun Jacks), or when one of

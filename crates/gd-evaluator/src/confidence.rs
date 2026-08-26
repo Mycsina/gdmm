@@ -1,11 +1,11 @@
-//! M23 A3: mechanics confidence metadata.
+//! A3: mechanics confidence metadata.
 //!
 //! A small ordinal classification of how trustworthy an evaluation
 //! component is. This is NOT a probabilistic uncertainty framework:
 //! every component carries exactly one level, and a candidate reports
 //! an absolute confidence plus a baseline-relative confidence.
 //!
-//! The product rule (M23 acceptance gate): a candidate that depends on
+//! The product rule ( acceptance gate): a candidate that depends on
 //! an approximate or unsupported mechanic cannot masquerade as equally
 //! validated. [`ConfidenceReport::absolute`] is the worst level over
 //! all components, so a candidate can never be more trustworthy than
@@ -228,7 +228,7 @@ impl ConfidenceReport {
         self.components.iter().filter(|c| c.confidence.is_flagged())
     }
 
-    /// The default M23 policy verdicts.
+    /// The default policy verdicts.
     ///
     /// - An unsupported mechanism is a hard blocker: the candidate
     ///   cannot rank as trustworthy.
@@ -515,7 +515,7 @@ fn tempest_star_allocated(
         .then(|| constellation_path.clone())
 }
 
-/// Whether the main skill's charge count sits on the owner-pinned
+/// Whether the main skill's charge count sits on the captured
 /// Grenado/Ulzuin breakpoint curve: the main skill is Grenado and every
 /// dependency contributor that adds charges has an effective level of 15
 /// or less (the observation covers ranks 0 to 15; ranks above 15 are not
@@ -553,26 +553,26 @@ fn charge_breakpoint_pinned(
 
 /// Classify the major evaluation components of one evaluated build.
 ///
-/// Every component carries the level and the reason documented by the
-/// pinned external evidence:
+/// Every component carries a level and a reason based on model behavior and
+/// capture checks:
 ///
 /// - the damage pool terms (the skill-side bonus term, the Tempest star
 ///   exclusion) are [`Confidence::Approximate`] with the open capture
-///   requests as evidence;
-/// - the owner-pinned charge breakpoints are [`Confidence::CaptureValidated`],
+///   requests as pending checks;
+/// - the captured charge breakpoints are [`Confidence::CaptureValidated`],
 ///   the generic per-level charge/rate machinery is
 ///   [`Confidence::RuleValidated`] / [`Confidence::Modeled`];
-/// - granted skills consume the A1 report: every explicitly unsupported
-///   grant becomes an [`Confidence::Unsupported`] component with the A1
-///   reason verbatim; evaluated grants are [`Confidence::Modeled`] /
+/// - granted skills use the grant report: every explicitly unsupported
+///   grant becomes an [`Confidence::Unsupported`] component with its
+///   reason; evaluated grants are [`Confidence::Modeled`] /
 ///   [`Confidence::RuleValidated`];
 /// - the display fields are rule-validated/modeled where pinned and
 ///   approximate where a display gap is documented; they are display-only
 ///   and marked as cancelling in a relative comparison;
 /// - survival magnitudes are [`Confidence::Approximate`] (evaluator-only,
 ///   never capture-validated);
-/// - conversion is [`Confidence::RuleValidated`] (verified by the A2
-///   ledger work);
+/// - conversion is [`Confidence::RuleValidated`] (verified by ledger
+///   checks);
 /// - the rotation scheduler is [`Confidence::Modeled`] (expectation-based
 ///   streams).
 pub fn build_confidence_components(
@@ -661,7 +661,7 @@ pub fn build_confidence_components(
         ));
     }
 
-    // Granted skills: consume the A1 report entries. Explicitly
+    // Granted skills: consume the grant report entries. Explicitly
     // unsupported grants surface as unsupported components with the reason
     // verbatim; approximate trigger streams (the encounter-rate
     // assumptions behind defensive families and static attack triggers)
@@ -1155,7 +1155,7 @@ pub fn build_confidence_components(
     // the six defensive*Type fields stay parsed and classified Supported,
     // deliberately unused by survival math.
 
-    // Conversion: verified on the owner's build.
+    // Conversion: verified on the reference build.
     let has_conversion = !ev.gear_conversions(build, true).is_empty()
         || main_skill(ev, main_skill_path).is_some_and(|s| !s.conversions.is_empty());
     if has_conversion {

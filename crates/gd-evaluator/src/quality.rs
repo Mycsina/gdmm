@@ -9,7 +9,7 @@ use gd_model::charsheet::{CONSTRAINT_RESISTS, Sheet};
 use gd_model::damage::{self, N_TYPES};
 use gd_model::skills::ButtonMetrics;
 
-/// Soft complexity ceilings (M-A): when the corresponding hard constraint is
+/// Soft complexity ceilings: when the corresponding hard constraint is
 /// unset, complexity above these ceilings discounts the objective at 50% of
 /// its normalized excess (the overcap-waste pattern) — it never makes a
 /// build infeasible. Each dimension's contribution is capped at
@@ -131,7 +131,7 @@ pub struct BuildConstraints {
     pub max_overcap: [f32; N_TYPES],
     /// Required number of allocated active skills (press-to-cast plus
     /// toggles), inclusive bounds. `None` disables the limiter. DEPRECATED
-    /// (M-A): parsed for compatibility and mapped onto the legacy class
+    ///: parsed for compatibility and mapped onto the legacy class
     /// count; prefer the button-class constraints below.
     pub actives_range: Option<(u16, u16)>,
     /// Maximum allocated rotation buttons (`ButtonClass::Rotation`).
@@ -271,7 +271,7 @@ impl BuildConstraints {
             }
         }
 
-        // Active-skill limiter (DEPRECATED, M-A): the legacy count is the sum
+        // Active-skill limiter (DEPRECATED): the legacy count is the sum
         // over the classes the old classifier mapped onto. Builds that spread
         // points over many actives are unplayable rotations; require the
         // count to stay in range.
@@ -289,7 +289,7 @@ impl BuildConstraints {
             }
         }
 
-        // Button-burden constraints (M-A). The rotation, ground-targeted,
+        // Button-burden constraints. The rotation, ground-targeted,
         // movement, and APM checks mirror the actives-range pattern: a
         // normalized deficit per violation, always below the scalar checks.
         let mut rotation_buttons_deficit = 0.0f32;
@@ -330,7 +330,7 @@ impl BuildConstraints {
             }
         }
 
-        // Soft complexity waste (M-A, the overcap-waste pattern): for every
+        // Soft complexity waste (, the overcap-waste pattern): for every
         // metric whose hard constraint is UNSET, complexity above the soft
         // ceiling is an opportunity-cost penalty, never a legality violation.
         // The objective discounts it at 50% of the normalized excess, with
@@ -531,7 +531,7 @@ pub struct ConstraintReport {
     /// Normalized excess over the max-overcap ceiling (soft opportunity-cost
     /// penalty; never makes a build infeasible).
     pub overcap_waste: f32,
-    /// Normalized complexity excess over the soft ceilings (M-A): rotation
+    /// Normalized complexity excess over the soft ceilings: rotation
     /// buttons above `SOFT_ROTATION_BUTTONS`, APM above `SOFT_APM`,
     /// ground-targeted buttons above `SOFT_GROUND_TARGETED`, each only when
     /// the corresponding hard constraint is unset. Soft penalty: never makes
@@ -545,22 +545,22 @@ pub struct ConstraintReport {
     pub movement_deficit: f32,
     /// APM ceiling deficit (normalized; 0 when unset/satisfied).
     pub apm_deficit: f32,
-    /// The build's button-burden metrics (M-A), always computed.
+    /// The build's button-burden metrics, always computed.
     pub metrics: ButtonMetrics,
-    /// M15 robustness-floor deficit: how far non-primary ensemble profiles
+    /// robustness-floor deficit: how far non-primary ensemble profiles
     /// fall below `floor` x the primary profile's score (normalized; 0 when
     /// no ensemble floor is configured or satisfied).
     pub ensemble_floor_deficit: f32,
-    /// M15 per-profile minimum-DPS deficit (normalized; 0 when unset or
+    /// per-profile minimum-DPS deficit (normalized; 0 when unset or
     /// satisfied).
     pub ensemble_min_dps_deficit: f32,
-    /// M15 clear-floor deficit: how far the aggregated clear score falls
+    /// clear-floor deficit: how far the aggregated clear score falls
     /// below `--min-clear` (0 when unset or satisfied).
     pub clear_deficit: f32,
-    /// M17 survival-floor deficit: the normalized sum of the per-scenario
+    /// survival-floor deficit: the normalized sum of the per-scenario
     /// TTW-with-sustain floor deficits (0 when unset or satisfied).
     pub survival_floor_deficit: f32,
-    /// M21g: the gear-lock fragments the build violates (empty when every
+    ///: the gear-lock fragments the build violates (empty when every
     /// `SearchConfig::locked_items` lock is satisfied or no locks are set).
     pub lock_violations: Vec<String>,
 }

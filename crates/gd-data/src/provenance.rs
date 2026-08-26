@@ -209,7 +209,7 @@ impl DataFile {
 }
 
 /// The full provenance block of a data import: game version + executable
-/// hash, one SHA-256 per loaded .arz/.arc, the detected expansion set, and
+/// hash, one SHA-256 per loaded.arz/.arc, the detected expansion set, and
 /// record counts by template.
 #[derive(Debug, Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DataProvenance {
@@ -220,9 +220,9 @@ pub struct DataProvenance {
     pub version_source: String,
     /// SHA-256 of the game executable.
     pub exe_sha256: String,
-    /// Loaded .arz databases, in load order.
+    /// Loaded.arz databases, in load order.
     pub arz: Vec<DataFile>,
-    /// Loaded .arc text archives, in load order.
+    /// Loaded.arc text archives, in load order.
     pub arcs: Vec<DataFile>,
     /// Expansion set label, e.g. "base+GDX1+GDX2+GDX3(FoA)".
     pub expansions: String,

@@ -165,7 +165,7 @@ pub enum ViolationCode {
     /// `main_skill` does not resolve to a known skill of a selected class.
     MainSkillUnresolved,
     /// The build spec declares a secondary weapon set, which the model does
-    /// not represent (M8 stance: weapon swap is unsupported — the 14-slot
+    /// not represent ( stance: weapon swap is unsupported — the 14-slot
     /// model is one active set). Reported as a warning so a spec with a
     /// secondary set is still evaluated with the primary set.
     WeaponSwapUnsupported,
@@ -598,7 +598,7 @@ impl<'a> BuildValidator<'a> {
                     ),
                 ));
             }
-            // P0-E: actor equipment with no loot-bearing reference is not a
+            // Actor equipment with no loot-bearing reference is not a
             // player item. The record resolves (imports diagnose), but an
             // ordinary player build may not wear it.
             if !self.items.is_player_usable(path) {
@@ -875,7 +875,7 @@ impl<'a> BuildValidator<'a> {
         out
     }
 
-    /// Weapon-swap stance (M8): the 14-slot model represents one active
+    /// Weapon-swap stance: the 14-slot model represents one active
     /// weapon set; the game's secondary set is NOT modeled. A spec that
     /// declares a secondary set (`"weapon_swap": "dual"` or a
     /// `"secondary_gear"` block) is evaluated with the primary set only and

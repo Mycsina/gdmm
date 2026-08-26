@@ -1,4 +1,4 @@
-//! M23 gear-swap advisor live smoke: `gdmm swap` must sweep an owned-item
+//! gear-swap advisor live smoke: `gdmm swap` must sweep an owned-item
 //! pool against a real imported spec on the installed game data — every
 //! equipped slot reports either a ranked upgrade or an honest "no upgrade
 //! found", and the JSON report parses with the pinned format header.

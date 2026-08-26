@@ -3,7 +3,7 @@
 //! One representation (`ProcSkill`) and one binding/evaluation path serve
 //! both sources: devotion stars (`records/skills/devotion/*_skill.dbr`) and
 //! item-granted auto-cast skills (`itemSkillName` + `itemSkillAutoController`
-//! on gear, affixes, addons, relic bonuses, and set tiers). The M23-A1 rule:
+//! on gear, affixes, addons, relic bonuses, and set tiers). The rule:
 //! granted skills enter the same skill/proc/event machinery as native skills
 //! whenever mechanically equivalent; everything else is explicitly flagged
 //! with record, mechanic, expected relevance, and reason.
@@ -101,7 +101,7 @@ impl ProcTrigger {
         self.is_bindable() || self.is_modeled_defensive()
     }
 
-    /// Why a trigger is NOT scheduled, precisely (M23-A1 contract: every
+    /// Why a trigger is NOT scheduled, precisely ( contract: every
     /// unsupported mechanic names its reason). `None` for modeled triggers.
     ///
     /// - LowHealth/LowMana need the fraction of combat time below the
@@ -245,7 +245,7 @@ pub struct TriggerRates {
 }
 
 /// The documented default encounter behind the DPS-path defensive trigger
-/// streams. This distills the M17 survival ensemble calibration (the
+/// streams. This distills the survival ensemble calibration (the
 /// `gd-survival` Scenario presets) into the single attacker profile the
 /// damage paths schedule against; the survival crate keeps its full six
 /// scenarios and remains the owner of that calibration. Evaluator-only

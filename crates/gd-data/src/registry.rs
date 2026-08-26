@@ -37,7 +37,7 @@
 //!   regenerates every locked value against the installed game and writes
 //!   the old-pinned vs new-value diff to `fixtures/repin-diff.md`; the human
 //!   reviews it, then `gdmm fixtures repin --yes` applies the changes (and
-//!   the commit of the diff is the review step). Rows marked unresolved in
+//! the commit of the diff is the human check). Rows marked unresolved in
 //!   the fixtures (`"status": "unresolved-on-<build>"`) are refused and
 //!   abort the repin loudly — they can never be silently re-pinned.
 
@@ -70,7 +70,7 @@ pub struct ArzCounts {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BuildEntry {
     pub game_version: String,
-    /// M1 data fingerprint of the pinned build (see
+    /// data fingerprint of the pinned build (see
     /// `gd_data::provenance::DataProvenance::fingerprint`).
     pub data_fingerprint: String,
     /// Total records across all loaded databases, as reported by the

@@ -1,4 +1,4 @@
-//! Closed-form trigger-stream proc credit for the fast score path (M23).
+//! Closed-form trigger-stream proc credit for the fast score path.
 //!
 //! The fold path (`evaluate_targets_fold`) schedules every modeled proc
 //! through `static_trigger_stream` and pays `compute_hit` per damage-bearing
@@ -230,7 +230,7 @@ pub fn proc_credit_dps(
     }
     let r = &ev.refs;
     // The character-side % read of compute_hit, once per evaluation: the
-    // per-type pool clamped at zero (the same .max(0.0) read), the global
+    // per-type pool clamped at zero (the same.max(0.0) read), the global
     // mult/total pools unclamped, and the elemental modifier folded into
     // fire/cold/lightning. Deviations from compute_hit documented at the
     // call site: conversions/RR and the weapon pool are not applied here.
@@ -289,7 +289,7 @@ pub fn proc_credit_dps(
         }
         // Direct component: per-type scaled flats, phys armored, crit once.
         // The skill-side terms follow compute_hit's damage-math read
-        // (`terms[t].abs()`), applied per type.
+        // (`terms[t].abs`), applied per type.
         let scale_of = |t: usize| (pct_scale[t] + term.terms_pct[t].abs() / 100.0) as f64;
         let mut nonphys = 0.0f64;
         for t in 0..N_TYPES {

@@ -1,4 +1,4 @@
-//! End-to-end tests for `gdmm dump-save` + `gdmm v11-corpus` (M21a): the
+//! End-to-end tests for `gdmm dump-save` + `gdmm v11-corpus`: the
 //! version/block dump over the checked-in v4 and v11 fixture saves and the
 //! corpus preservation command. Skipped (with a note) when the game is not
 //! installed (the CLI resolves the install at startup).

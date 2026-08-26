@@ -299,7 +299,7 @@ fn pc_cast_animation_headers_yield_sane_durations_live_data() {
         return;
     };
     // The player animation definition record resolves the skill-named cast
-    // animations ("FastThrow" etc.) to .anm files in Creatures.arc; the
+    // animations ("FastThrow" etc.) to.anm files in Creatures.arc; the
     // header's frames/fps give the base duration. The record stores virtual
     // "creatures/pc/anm/..." paths while the archive indexes "pc/anm/...".
     let raw_arz = std::fs::read(game.join("database/database.arz")).unwrap();

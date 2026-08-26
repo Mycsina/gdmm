@@ -1,4 +1,4 @@
-//! M21c: objective-diverse Pareto search — parallel ALNS chains with
+//! objective-diverse Pareto search — parallel ALNS chains with
 //! different scalarizations writing into one shared epsilon-dominance
 //! archive, bounded archiving, fixed-reference hypervolume, and
 //! target-cell repair.
@@ -12,25 +12,25 @@
 //! vectors, and an epsilon-constrained combination. Each chain's scalarized
 //! objective is `(v − reference) / epsilon` per dimension (the same fixed
 //! transform the hypervolume uses), so the fitness is expressed in epsilon
-//! cells above the declared reference. Every repair component (the M8 exact
-//! allocator, the M10 devotion layout search, the gear beam's scans, the
+//! cells above the declared reference. Every repair component (the exact
+//! allocator, the devotion layout search, the gear beam's scans, the
 //! affix re-picks) ranks candidates by the chain's own scalarization, so
 //! the chains genuinely explore different regions.
 //!
 //! # Shared archive and bounds
 //!
-//! One `SharedArchive` (M18 machinery behind a mutex — the simplest correct
+//! One `SharedArchive` ( machinery behind a mutex — the simplest correct
 //! design) receives: every new chain incumbent (every accepted candidate),
 //! every accepted state currently nondominated (the archive's own filter),
 //! and every operator-produced candidate whose cheap signature (dps, energy,
 //! buttons, apm, farm) lands in an epsilon-cell no entry occupies — the
 //! gate is exact for "new full cell", since a full-cell match would imply a
-//! matching projection. Bounds: one canonical build per epsilon cell (M18),
+//! matching projection. Bounds: one canonical build per epsilon cell,
 //! a hard maximum entry count (evicting the weakest entry — min dps, then
 //! max farm, then max hash — into a bounded evicted history), periodic
 //! checkpoint writes (never per-candidate), an optional compressed event
 //! journal, and the three reportable views: archive-as-discovered,
-//! archive-after-offline-epsilon-compaction (a fresh M18 pass over the
+//! archive-after-offline-epsilon-compaction (a fresh pass over the
 //! discovered entries plus the evicted history), and
 //! preset-selected-from-archive.
 //!
@@ -80,7 +80,7 @@ use gd_evaluator::build::{Build, Evaluator};
 
 /// The default number of chains: the nine canonical scalarizations.
 pub const DEFAULT_CHAINS: usize = 9;
-/// Default worker pool size (the brief's knob: `min(10, cores - 2)`).
+/// Default worker pool size (the documented knob: `min(10, cores - 2)`).
 pub fn default_workers() -> usize {
     std::thread::available_parallelism()
         .map(|n| n.get().saturating_sub(2).clamp(1, 10))
@@ -101,7 +101,7 @@ pub const DEFAULT_BIAS_STRENGTH: f32 = 4.0;
 /// Default target-cell repair cadence (ALNS iterations).
 pub const DEFAULT_REPAIR_INTERVAL: u64 = 32;
 /// Default exact-hypervolume dimensions. Three dimensions keep the report
-/// comparable with the original M21c output.
+/// comparable with the original output.
 pub const DEFAULT_HV_DIMS: [Dimension; 3] = [Dimension::Dps, Dimension::Survival, Dimension::Clear];
 /// The recursive exact-HV implementation is intentionally limited to four
 /// dimensions. Its cost rises steeply with both points and dimensions; see
@@ -135,7 +135,7 @@ impl ChainSpec {
     }
 }
 
-/// The nine canonical chains (the brief's list, in order). Weights are per
+/// The nine canonical chains (the documented list, in order). Weights are per
 /// archive dimension (dps, clear, survival, burst, energy, buttons, apm,
 /// farm); weights on minimized dimensions subtract in the scalarization.
 pub fn canonical_chains() -> Vec<ChainSpec> {
@@ -309,7 +309,7 @@ pub fn validate_hv_dims(dims: &[Dimension]) -> Result<(), String> {
 
 /// The checkpoint writer's configuration: the archive file path, the wall-
 /// clock interval, and the evaluation context the self-contained archive
-/// file carries (the M18 contract).
+/// file carries (the contract).
 #[derive(Debug, Clone)]
 pub struct CheckpointConfig {
     pub path: std::path::PathBuf,
@@ -335,7 +335,7 @@ pub struct DiverseConfig {
     pub recent_window: usize,
     pub bias_strength: f32,
     pub bias_dims: Option<[f32; 8]>,
-    /// M21 warm-start: the per-chain coordinate warm-up budget cap (see
+    /// warm-start: the per-chain coordinate warm-up budget cap (see
     /// `SearchConfig::init_budget_seconds`). `None` keeps init uncapped.
     pub init_budget_seconds: Option<f64>,
 }
@@ -375,7 +375,7 @@ pub enum InsertResult {
     Rejected,
 }
 
-/// The shared archive: the M18 epsilon archive plus the bounded eviction
+/// The shared archive: the epsilon archive plus the bounded eviction
 /// history, the recent-insert window, per-chain counters, and the optional
 /// journal.
 pub struct SharedArchive {
@@ -939,7 +939,7 @@ impl SharedArchive {
         )
     }
 
-    /// View 2: the offline epsilon-compaction — a fresh M18 pass over the
+    /// View 2: the offline epsilon-compaction — a fresh pass over the
     /// discovered entries plus bounded capacity-eviction history. Replaced
     /// and dominated entries are intentionally excluded because they lost
     /// under the archive semantics rather than the storage cap.
@@ -2472,7 +2472,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------
-    // Fixture proofs (on the M18 known-front instance) and the four
+    // Fixture proofs (on the known-front instance) and the four
     // target-cell bias menus.
     // ---------------------------------------------------------------------
 
@@ -2484,7 +2484,7 @@ mod tests {
         (inst, base)
     }
 
-    /// The tiny instance's epsilon grid (the M18 known-front test's grid).
+    /// The tiny instance's epsilon grid (the known-front test's grid).
     fn tiny_eps() -> ArchiveConfig {
         ArchiveConfig {
             epsilons: [1.0, 1.0, 1.0, 0.1, 0.05, 1.0, 1.0, 1.0],
@@ -2682,7 +2682,7 @@ mod tests {
         run_diverse_search(&base, &inst.evaluator(), items, &cfg).expect("single run")
     }
 
-    /// M21c acceptance (fixture): on the M18 known-front instance the
+    /// acceptance (fixture): on the known-front instance the
     /// objective-diverse run reaches strictly more epsilon cells than the
     /// single-objective run under the identical archiving machinery; the
     /// front is within the enumerated instance space, internally
@@ -2748,15 +2748,15 @@ mod tests {
         }
     }
 
-    /// M21c: the sink archives more states than the M18 restart-finals-only
-    /// hook — the M18 single-cell collapse is broken by the accepted-candidate
+    ///: the sink archives more states than the restart-finals-only
+    /// hook — the single-cell collapse is broken by the accepted-candidate
     /// and new-cheap-cell inserts.
     #[test]
     fn sink_archiving_reaches_more_cells_than_restart_finals() {
         let (inst, _) = tiny_base(10);
         let items = &inst.synthetic.as_ref().expect("synthetic").items;
         let eps = tiny_eps();
-        // M18-mode baseline: the restart-final hook only.
+        // baseline: the restart-final hook only.
         let mut base = inst.search_config(Duration::from_secs(10), 42, false);
         base.search_mode = crate::alns::SearchMode::Alns;
         let mut engine = crate::search::SearchEngine::new(inst.evaluator(), base);
@@ -2775,7 +2775,7 @@ mod tests {
         );
     }
 
-    /// M21c: the archive bounds are enforced on a search run (hard cap,
+    ///: the archive bounds are enforced on a search run (hard cap,
     /// one canonical build per cell, dedup) and the three views are
     /// distinct when the cap bites: the compaction over the evicted history
     /// restores cells the discovered view lost.
@@ -2829,7 +2829,7 @@ mod tests {
         );
     }
 
-    /// M21c: one chain's operator-usage shares (the bias's measurable
+    ///: one chain's operator-usage shares (the bias's measurable
     /// effect).
     fn usage_share(out: &DiverseOutcome, ops: &[&str]) -> f64 {
         let stats = out
@@ -2853,10 +2853,10 @@ mod tests {
         v
     }
 
-    /// M21c: the four target-cell bias menus. Each test runs one seeded
+    ///: the four target-cell bias menus. Each test runs one seeded
     /// chain twice (neutral vs. the menu's direction) on an instance where
     /// the menu's target dimension is live, and asserts the demonstrable
-    /// redirect: the chain's target-signature operators (the M13 weight
+    /// redirect: the chain's target-signature operators (the weight
     /// machinery modulated by the direction vector) measurably gain usage
     /// share, and the repair ran (bias events > 0).
     #[test]
@@ -2913,7 +2913,7 @@ mod tests {
     }
 
     /// A synthetic farm instance: one amulet with affix pools trading dps
-    /// against the M11 farm burden (a cheap low-jitter pair, a high-jitter
+    /// against the farm burden (a cheap low-jitter pair, a high-jitter
     /// pair, an ascended prefix; the ascended grants the most dps and the
     /// most farm cost).
     fn farm_bias_instance() -> crate::bench::Instance {

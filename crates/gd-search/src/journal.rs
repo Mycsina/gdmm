@@ -1,4 +1,4 @@
-//! M21c: the optional compressed archive event journal — one JSON line per
+//! the optional compressed archive event journal — one JSON line per
 //! shared-archive mutation, written into an lz4 frame stream so a long run
 //! never grows the journal unboundedly on disk. Purely diagnostic: the
 //! search never reads it back.

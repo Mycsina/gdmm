@@ -1,4 +1,4 @@
-//! Incremental build evaluation (M12): a `BuildDelta` mutates one build
+//! Incremental build evaluation: a `BuildDelta` mutates one build
 //! while tracking which subsystem slices of the stat fold are dirty, so a
 //! change to one gear slot recomputes only the gear-dependent slice and the
 //! unchanged branches (skills, devotions, attributes) short-circuit.
@@ -11,7 +11,7 @@
 //!   the combat stats and the point totals it produces);
 //! - `devo_part`  — `fold_devotions`.
 //!
-//! `fold()` recombines them in the full path's order (character, gear+sets,
+//! `fold` recombines them in the full path's order (character, gear+sets,
 //! skills, devotions). f32 addition is not associative, so the recombined
 //! base agrees with `fold_build_base` within a few ULPs per index — the
 //! metamorphic test compares evaluations within a relative tolerance of
@@ -54,7 +54,7 @@ pub struct DirtyFlags {
 
 /// One incrementally-evaluated build: the authoritative `Build` plus the
 /// decomposed fold fragments and the dirty flags that decide what the next
-/// `fold()` recomputes.
+/// `fold` recomputes.
 pub struct BuildDelta<'a> {
     ev: &'a Evaluator<'a>,
     cfg: CharConfig,
@@ -566,7 +566,7 @@ impl<'a> BuildDelta<'a> {
                 let grant_reports = self
                     .ev
                     .grant_reports(&self.build, false, &proc_summary.grants);
-                // Mirror the static path's metrics block (M-A): the main
+                // Mirror the static path's metrics block: the main
                 // button pair carries this target's rate.
                 let metrics = gd_model::skills::count_button_metrics(
                     &self.build,
@@ -1029,7 +1029,7 @@ mod tests {
         assert_eq!(ticks.attributes, 1);
     }
 
-    /// The M12 metamorphic test on the installed game data: 1000 random
+    /// The metamorphic test on the installed game data: 1000 random
     /// single-slot mutations, each evaluated incrementally (accumulated
     /// `BuildDelta` mutations) and fully (`Evaluator::evaluate_targets`),
     /// must agree within f32 tolerance. Skipped when the game data is not
@@ -1462,7 +1462,7 @@ mod tests {
         assert!(ticks.devotions >= 1 && ticks.skills >= 1, "{ticks:?}");
     }
 
-    /// M23-A1: a mutation that adds/removes a fixed/min-only flat source
+    ///: a mutation that adds/removes a fixed/min-only flat source
     /// must leave the incremental fold equal to a complete fresh fold on
     /// BOTH the base and the parallel min-only pool.
     #[test]

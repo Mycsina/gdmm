@@ -1,4 +1,4 @@
-//! M23 gear-swap advisor: "I own these items — what do I wear instead of
+//! gear-swap advisor: "I own these items — what do I wear instead of
 //! this one?" The acceptance campaign showed that generic ALNS with
 //! a random one-item neighborhood never beats near-optimal baselines
 //! advice is based on a deterministic exhaustive scan, so gear

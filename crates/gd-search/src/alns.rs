@@ -1,4 +1,4 @@
-//! M13: Adaptive Large Neighborhood Search (ALNS) — the whole-build search
+//! Adaptive Large Neighborhood Search (ALNS) — the whole-build search
 //! controller. The operators themselves (six destroys, nine repairs) live on
 //! `SearchEngine` in `search.rs`; this module owns the adaptive machinery:
 //! weighted roulette operator selection, segment-based rank-driven weight
@@ -12,13 +12,13 @@ use rand::{Rng, SeedableRng};
 
 use crate::archive::FrontierMetric;
 
-/// The top-level search architecture. `Coordinate` is the pre-M13 phase
+/// The top-level search architecture. `Coordinate` is the pre- phase
 /// pipeline (restarts of skills -> devotions -> attributes -> gear -> set
-/// repair -> affixes -> spend); `Alns` is the M13 destroy/repair loop with
-/// adaptive operator selection; `Optimize` (M22) fixes a spec build's gear,
+/// repair -> affixes -> spend); `Alns` is the destroy/repair loop with
+/// adaptive operator selection; `Optimize` fixes a spec build's gear,
 /// skills, devotions, and attributes exactly and searches only the addon
 /// layer (components, augments, relic completion bonus). `Coordinate` stays
-/// the default so existing runs and the M9 benchmark contract are unchanged
+/// the default so existing runs and the benchmark contract are unchanged
 /// unless the mode flag is passed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SearchMode {
@@ -71,11 +71,11 @@ impl OperatorKind {
 /// plus the evaluations and wall time the operator consumed. The success
 /// rates are `improved / uses`, `new_best / uses`, `accepted / uses`.
 ///
-/// M14: `trap_uses` / `trap_closes` count the pairs that ran while a
+///: `trap_uses` / `trap_closes` count the pairs that ran while a
 /// requirements trap held on the incumbent (some candidate-pool item's
 /// requirements unmet at the incumbent's attributes) and the pairs that
 /// moved the incumbent out of the trap. The trap is the joint attrs+gear
-/// deadlock the M14 oracle repairs (see `crate::oracle`).
+/// deadlock the oracle repairs (see `crate::oracle`).
 #[derive(Debug, Clone, Copy)]
 pub struct OperatorStat {
     pub name: &'static str,
@@ -116,8 +116,8 @@ pub struct WeightSample {
     pub repair: Vec<(&'static str, f32)>,
 }
 
-/// The M13 measurement block, returned in `SearchOutcome.alns_stats` and
-/// aggregated by the benchmark harness across seeds/restarts. The M14 trap
+/// The measurement block, returned in `SearchOutcome.alns_stats` and
+/// aggregated by the benchmark harness across seeds/restarts. The trap
 /// counters (see `OperatorStat`) feed the per-repair-class failure table.
 #[derive(Debug, Clone)]
 pub struct AlnsStats {
@@ -139,7 +139,7 @@ pub struct AlnsStats {
     /// Feasible, rejected candidates whose cheap archive projection was
     /// already occupied, so a full archive insertion was unnecessary.
     pub projection_skips: u64,
-    /// M21: restarts whose first incumbent was an injected warm-start build
+    ///: restarts whose first incumbent was an injected warm-start build
     /// (the study's parent-stage best) instead of a coordinate warm-up.
     pub seeded_restarts: u64,
     /// Wall time spent in coordinate warm-up initialization.
@@ -152,17 +152,17 @@ pub struct AlnsStats {
     pub final_destroy_weights: Vec<(&'static str, f32)>,
     /// Final repair weights.
     pub final_repair_weights: Vec<(&'static str, f32)>,
-    /// M14: iterations whose incumbent held a requirements trap.
+    ///: iterations whose incumbent held a requirements trap.
     pub trap_iterations: u64,
-    /// M14: trap iterations whose pair moved the incumbent out of the trap.
+    ///: trap iterations whose pair moved the incumbent out of the trap.
     pub trap_closures: u64,
-    /// M21c: how many times the chain's direction bias was (re)set by the
+    ///: how many times the chain's direction bias was (re)set by the
     /// target-cell repair.
     pub bias_events: u64,
-    /// M21c: how many times the chain re-seeded its incumbent from a
+    ///: how many times the chain re-seeded its incumbent from a
     /// shared-archive entry chosen by the target-cell repair.
     pub reseeds: u64,
-    /// M21d: the oracle-usefulness measurement block (`None` in coordinate
+    ///: the oracle-usefulness measurement block (`None` in coordinate
     /// mode, or when oracle telemetry was not requested).
     pub oracle: Option<crate::oracle::OracleTelemetry>,
 }
@@ -344,7 +344,7 @@ impl AlnsStats {
         out
     }
 
-    /// M14: the failure table per repair class (the brief's measurement
+    /// The failure table per repair class records the measurement
     /// deliverable). Each class aggregates its serving operators' counters;
     /// `failure-rate` is the pair-level failure share (`1 - improved/uses`)
     /// and the trap columns count the joint attrs+gear deadlock
@@ -395,9 +395,9 @@ impl AlnsStats {
     }
 }
 
-/// M14: the brief's candidate repair classes mapped to their serving ALNS
+/// The candidate repair classes map to their serving ALNS
 /// repair operators (a class may be served by several operators; the
-/// `requirements` class is the one the M14 oracle joins).
+/// `requirements` class is the one the oracle joins).
 pub const REPAIR_CLASSES: [(&str, &[&str]); 9] = [
     ("resistance_completion", &["constraint_first"]),
     ("slot_compatibility", &["gear_beam"]),
@@ -413,12 +413,12 @@ pub const REPAIR_CLASSES: [(&str, &[&str]); 9] = [
     ("devotion_layout", &["devotions"]),
 ];
 
-/// M21c: the per-chain direction bias. The chain's target-cell repair
+///: the per-chain direction bias. The chain's target-cell repair
 /// (see `crate::diverse`) sets a direction vector over the eight archive
 /// dimensions plus a strength; the controller then modulates the operator
 /// roulette by each operator's signature overlap with the direction. The
 /// adaptive weights themselves are untouched — the bias is applied at
-/// selection time, so the M13 weight update machinery keeps its semantics.
+/// selection time, so the weight update machinery keeps its semantics.
 #[derive(Debug, Clone, Copy)]
 pub struct DirectionBias {
     /// Per-archive-dimension deficiency direction (all entries >= 0,
@@ -501,7 +501,7 @@ impl DirectionBias {
     }
 }
 
-/// M21c: each operator's signature over the eight archive dimensions
+///: each operator's signature over the eight archive dimensions
 /// (aligned with `crate::archive::DIMENSIONS` order): how strongly the
 /// operator opens up the structure that dimension lives on. Signatures are
 /// qualitative (documented per row), normalized to sum 1, and only ever used
@@ -608,7 +608,7 @@ pub struct AlnsController {
     /// Cumulative use counter per operator.
     total_uses: Vec<u64>,
     temperature: f32,
-    /// M21c: the chain's direction bias (set by the target-cell repair;
+    ///: the chain's direction bias (set by the target-cell repair;
     /// neutral in single-objective mode, where the roulette is unchanged).
     bias: DirectionBias,
     debug: bool,
@@ -657,7 +657,7 @@ impl AlnsController {
         &self.bias
     }
 
-    /// M21c: set the chain's direction bias (the target-cell repair's
+    ///: set the chain's direction bias (the target-cell repair's
     /// outcome). The bias modulates the operator roulette at selection time;
     /// the adaptive weights are untouched. A neutral direction resets the
     /// chain to the unbiased roulette.
@@ -690,7 +690,7 @@ impl AlnsController {
         self.stats.bias_events += 1;
     }
 
-    /// M21c: record one incumbent re-seed from a shared-archive entry (the
+    ///: record one incumbent re-seed from a shared-archive entry (the
     /// target-cell repair's nearest-build selection).
     pub fn record_reseed(&mut self) {
         self.stats.reseeds += 1;
@@ -759,7 +759,7 @@ impl AlnsController {
     /// Record one iteration for the destroy/repair pair: segment scores,
     /// per-operator counters, and the chain-wide counters. `trapped` is
     /// whether a requirements trap held on the incumbent when the pair
-    /// started; `still` whether it held on the pair's candidate (M14).
+    /// started; `still` whether it held on the pair's candidate.
     #[allow(clippy::too_many_arguments)]
     pub fn record(
         &mut self,
@@ -959,7 +959,7 @@ impl AlnsController {
 mod tests {
     use super::*;
 
-    /// M21c: the direction bias multiplies the roulette selection of the
+    ///: the direction bias multiplies the roulette selection of the
     /// operators whose signature overlaps the direction, so the four
     /// target-cell bias menus (survival -> defensive slot packages, buttons
     /// -> rotation branches, farm -> affix burden, clear -> AoE

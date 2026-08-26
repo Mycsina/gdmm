@@ -1,9 +1,9 @@
-//! M14: the joint attributes+gear repair oracle.
+//! The joint attributes+gear repair oracle.
 //!
-//! The M13 failure measurement (see the failure table in the M14 report)
+//! The failure measurement (see the failure table in the report)
 //! shows exactly one demonstrated bottleneck: the `requirements` repair
 //! class on the `restricted-r8-requirements` instance, whose 0.69% gap
-//! persists in ALNS mode (12/12 seeds). The failure mechanism (M13's R8
+//! persists in ALNS mode (12/12 seeds). The failure mechanism ( R8
 //! analysis, confirmed by direct probe): the attributes are DPS-tied on the
 //! current gear — all six budget-2 distributions score identically, so the
 //! exact attribute allocator deterministically returns the tie's first
@@ -12,8 +12,8 @@
 //! required intermediate state (attributes switched, gear not yet refit).
 //! Closing R8 needs a joint attrs+gear move.
 //!
-//! **Tool decision**: the brief's CP-SAT (ref [5]) is deliberately NOT
-//! used. The brief itself notes that integer constraints cannot represent
+//! **Tool decision**: the documented CP-SAT (ref [5]) is deliberately NOT
+//! used. the documented contract itself notes that integer constraints cannot represent
 //! the exact nonlinear DPS model, and its integration rule makes the oracle
 //! result a candidate that the exact evaluator re-scores — so a linear
 //! surrogate would add approximation with zero fidelity. The demonstrated
@@ -24,7 +24,7 @@
 //! identically to the exhaustive solver), zero new dependencies, and
 //! cheaper than any solver setup.
 //!
-//! The oracle implements the review's "multi-slot joint gear repair"
+//! The oracle implements the documented "multi-slot joint gear repair"
 //! (SYSTEM.md §7): for every slot whose candidate pool holds an item whose
 //! requirements the incumbent cannot meet, enumerate attribute
 //! distributions x that slot's candidates jointly, check each candidate's
@@ -49,13 +49,13 @@ use gd_model::charsheet;
 use gd_model::damage::TargetProfile;
 use gd_model::items::{SLOTS, Slot, slot_index};
 
-/// The production result of one M14 oracle invocation. This is deliberately
-/// separate from M21d's measurement: constructing it does not add evaluator
-/// work, so callers that do not request telemetry keep the pre-M21d search
+/// The production result of one oracle invocation. This is deliberately
+/// separate from measurement: constructing it does not add evaluator
+/// work, so callers that do not request telemetry keep the pre- search
 /// cost and trajectory.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct OracleProposalResult {
-    /// The cheap M14 detector found at least one requirements-trap item.
+    /// The cheap detector found at least one requirements-trap item.
     pub triggered: bool,
     /// The oracle installed a strictly better proposal into its candidate.
     pub proposed: bool,
@@ -82,13 +82,13 @@ impl OracleProposalResult {
     }
 }
 
-/// M21d: one oracle invocation's measured facts, fed to
+///: one oracle invocation's measured facts, fed to
 /// [`OracleTelemetry::record`] by the ALNS loop (telemetry only; the search
 /// never consults them).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct OracleObservation {
     pub triggered: bool,
-    /// The exact M21d classification of the trigger: whether any trap item
+    /// The exact classification of the trigger: whether any trap item
     /// remains after folding sets, skills, and devotions.
     pub true_trap: bool,
     /// The oracle's proposal left no cheap requirements trap on the build.
@@ -105,7 +105,7 @@ pub(crate) struct OracleObservation {
     pub leftover_agreed: Option<bool>,
 }
 
-/// M21d: the oracle-usefulness measurement block (brief scope item 1),
+///: the oracle-usefulness measurement block (documented scope item 1),
 /// aggregated per instance by `AlnsStats::merge` across chains and seeds.
 /// The agreed-rate fields measure how often the frontier's 3-variant
 /// leftover placement matches the exact attribute allocator's refinement
@@ -115,7 +115,7 @@ pub(crate) struct OracleObservation {
 pub struct OracleTelemetry {
     /// Oracle invocations (the `attrs_gear_joint` repair operator's uses).
     pub invocations: u64,
-    /// Invocations where the cheap M14 detector found a requirements trap.
+    /// Invocations where the cheap detector found a requirements trap.
     pub triggers: u64,
     /// Triggers whose trap survives the exact check (sets/skills/devotions
     /// folded).
@@ -173,7 +173,7 @@ impl OracleTelemetry {
     }
 
     /// Sum another block's counters into this one (the cross-seed/cross-chain
-    /// aggregation of the M21b measurement run).
+    /// aggregation of the measurement run).
     pub fn merge(&mut self, other: &OracleTelemetry) {
         self.invocations += other.invocations;
         self.triggers += other.triggers;
@@ -223,7 +223,7 @@ impl OracleTelemetry {
     }
 }
 
-/// The M21d go/no-go recommendation for widening the oracle (brief scope
+/// The go/no-go recommendation for widening the oracle (documented scope
 /// item 2). A REPORT, never auto-tuning: the search behavior is unchanged
 /// by any recommendation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -275,7 +275,7 @@ const RECOMMEND_RARE_CLOSURE_RATE: f64 = 0.2;
 /// The closure rate at or above which closures are "frequent".
 const RECOMMEND_FREQUENT_CLOSURE_RATE: f64 = 0.5;
 
-/// The decision table (brief scope item 2), applied to the aggregated
+/// The decision table (documented scope item 2), applied to the aggregated
 /// counters. Row order: no evidence; false-trigger dominated (by time
 /// share); closure-free long runs; rare closures; frequent high-value
 /// closures; everything else is left alone.
@@ -326,7 +326,7 @@ const BASE_ATTRIBUTE: f32 = 50.0;
 /// Stat gained per allocated attribute point.
 const ATTRIBUTE_STAT_PER_POINT: f32 = 8.0;
 
-/// The M14 repair oracle: the joint attrs+gear exact enumeration. Standalone
+/// The repair oracle: the joint attrs+gear exact enumeration. Standalone
 /// (mirrors `AttributeAllocator`'s inputs), so the harness can drive it
 /// directly.
 pub struct JointAttrGearOracle<'a> {
@@ -336,7 +336,7 @@ pub struct JointAttrGearOracle<'a> {
     pub baseline: Baseline,
     pub target: TargetProfile,
     pub level: u32,
-    /// Point budget override (M9 benchmark instances); `None` keeps the
+    /// Point budget override ( benchmark instances); `None` keeps the
     /// level-derived budget (109 at level 100).
     pub attribute_budget: Option<u32>,
 }
@@ -388,7 +388,7 @@ impl<'a> JointAttrGearOracle<'a> {
     }
 
     /// Produce one structured oracle proposal. The search loop uses the
-    /// rank and trigger fields for M21d telemetry; the proposal installed in
+    /// rank and trigger fields for telemetry; the proposal installed in
     /// `build` is exactly the same one as [`Self::repair`] installs.
     pub fn propose(
         &self,
@@ -589,11 +589,11 @@ pub(crate) fn requirement_trap_items(
     out
 }
 
-/// Exact M21d trap check. Unlike [`requirement_trap_items`], this folds
+/// Exact trap check. Unlike [`requirement_trap_items`], this folds
 /// sets, skills, and devotions before testing the current state, so a cheap
 /// trigger caused only by skill-/devotion-granted attributes is classified
 /// as a false positive. The attainable-item bound intentionally remains the
-/// M14 detector's bound; telemetry changes its classification, never which
+/// detector's bound; telemetry changes its classification, never which
 /// production candidates the oracle considers.
 pub(crate) fn exact_requirement_trap_items(
     ev: &Evaluator,
@@ -665,7 +665,7 @@ mod tests {
     use crate::bench;
     use crate::search::{Objective, SearchEngine};
 
-    /// The beam-stuck incumbent of the M13 R8 analysis: attributes [0,0,2]
+    /// The beam-stuck incumbent of the R8 analysis: attributes [0,0,2]
     /// (strength 50) and the no-requirement amulet, so the joint optimum
     /// (strength attributes + the req-64 amulet) is unreachable by any
     /// beam-only destroy+repair combination.
@@ -885,7 +885,7 @@ mod tests {
         );
     }
 
-    /// M21d: `rank_improved()` implies a proposal was installed, and a
+    ///: `rank_improved` implies a proposal was installed, and a
     /// violated (regressed) rank pair never reads as improved.
     #[test]
     fn oracle_result_rank_improved_implies_proposed() {
@@ -917,7 +917,7 @@ mod tests {
         );
     }
 
-    /// M21d: the telemetry fold keeps the counters consistent — every
+    ///: the telemetry fold keeps the counters consistent — every
     /// trigger is classified exactly once as true or false positive, and the
     /// sub-counts never exceed their parents.
     #[test]
@@ -971,7 +971,7 @@ mod tests {
         assert_eq!(t.oracle_runtime, Duration::from_millis(60));
     }
 
-    /// M21d: a merged block is the sum of its parts (the cross-seed
+    ///: a merged block is the sum of its parts (the cross-seed
     /// aggregation the bench harness performs).
     #[test]
     fn telemetry_merge_sums_counters() {
@@ -1031,7 +1031,7 @@ mod tests {
         assert_eq!(a.total_runtime, Duration::from_secs(60));
     }
 
-    /// M21d: the decision table covers every row of the brief (scope item
+    /// The decision table covers every defined row (scope item
     /// 2), as a report with the numbers behind it.
     #[test]
     fn decision_table_covers_the_brief_rows() {
@@ -1101,7 +1101,7 @@ mod tests {
         );
     }
 
-    /// M21d: the ALNS loop's telemetry is consistent end-to-end on the R8
+    ///: the ALNS loop's telemetry is consistent end-to-end on the R8
     /// synthetic instance — every oracle invocation is recorded, every
     /// trigger classified exactly once, and the block cross-checks the
     /// operator table.

@@ -1,4 +1,4 @@
-//! End-to-end tests for the M21a capture tooling: `gdmm compare-capture`,
+//! End-to-end tests for the capture tooling: `gdmm compare-capture`,
 //! `gdmm capture-rolls`, and `gdmm mechanics-matrix`. Skipped (with a note)
 //! when the game is not installed.
 //!
@@ -56,7 +56,7 @@ fn run(args: &[&str]) -> String {
 }
 
 /// The fixture manifest points at the REAL v11 Sorcerer save; its
-/// fingerprint is the M1 fingerprint of the loaded data, so this runs only
+/// fingerprint is the fingerprint of the loaded data, so this runs only
 /// when the game is installed.
 #[test]
 fn compare_capture_renders_the_protocol_table_with_pending_game_values_live_data() {

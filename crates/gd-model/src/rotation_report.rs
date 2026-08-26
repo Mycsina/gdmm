@@ -1,4 +1,4 @@
-//! The M16 rotation report: the pure-data output types of the rotation
+//! The rotation report: the pure-data output types of the rotation
 //! scheduler plus the report printer. These live here (not in the
 //! scheduler) so `BuildResult` (in `crate::build`) can carry
 //! `Option<RotationReport>` without importing the scheduler crate: the
@@ -31,7 +31,7 @@ pub enum ActionKind {
     MovementPause,
     /// A toggle was activated once at engagement start.
     Toggle,
-    /// The energy pool hit zero (the M6 dry-out time).
+    /// The energy pool hit zero (the dry-out time).
     DryOut,
     /// A default-attack filler swing in an idle window: one weapon attack at
     /// the weapon-rate cadence that rolls the
@@ -57,7 +57,7 @@ pub struct FillerStreamReport {
     pub filled_seconds: f64,
 }
 
-/// One point of the energy trace: the M6 integral pool at a decision point.
+/// One point of the energy trace: the integral pool at a decision point.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnergySample {
     pub t: f64,
@@ -138,7 +138,7 @@ pub struct ResetRateRow {
     pub path: String,
     /// The clamped per-cast reset chance actually rolled against.
     pub reset_chance: f64,
-    /// Closed-form expected interval `q·a + (1−q)·max(C,a)` (the M7
+    /// Closed-form expected interval `q·a + (1−q)·max(C,a)` (the
     /// static-path default).
     pub expected_interval: f64,
     /// Achieved mean interval on the stream (`window / casts`).
@@ -172,10 +172,10 @@ pub struct RotationReport {
     pub actions: Vec<Action>,
     /// The energy trace (sampled at every decision point).
     pub energy_trace: Vec<EnergySample>,
-    /// Dry-out time (the exact zero crossing of the integral pool — the M6
+    /// Dry-out time (the exact zero crossing of the integral pool — the
     /// `burst_seconds` semantics); `None` when the rotation is sustainable.
     pub dry_out: Option<f64>,
-    /// Sustained rotation energy cost per second (the M6
+    /// Sustained rotation energy cost per second (the
     /// `sustained_cost_per_sec` on the stream).
     pub energy_cost_per_sec: f64,
     /// Per-skill ledger lines (rates + DPS terms), including the bound
@@ -183,7 +183,7 @@ pub struct RotationReport {
     pub skills: Vec<SkillDpsTerm>,
     /// Per-target proc binding tables (aligned with the target list).
     pub procs: Vec<Vec<ProcBinding>>,
-    /// Per-target pet DPS (M5 model), with the summon uptime each pet's
+    /// Per-target pet DPS ( model), with the summon uptime each pet's
     /// term was scaled by and how it was derived (rotation ledger cadence,
     /// static default, or permanent-by-data).
     pub pet_dps: Vec<f32>,
@@ -289,7 +289,7 @@ pub fn print_report(rot: &RotationReport) {
     }
     if let Some(filler) = &rot.filler {
         println!(
-            "filler stream (family #4): {} attacks at {:.3}/s across {:.2}s of idle windows",
+            "filler stream: {} attacks at {:.3}/s across {:.2}s of idle windows",
             filler.attacks, filler.attacks_per_sec, filler.filled_seconds
         );
     }

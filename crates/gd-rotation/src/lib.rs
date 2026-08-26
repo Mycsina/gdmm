@@ -1,4 +1,4 @@
-//! M16: rotation scheduler + rotation-aware proc/devotion binding.
+//! Rotation scheduler + rotation-aware proc/devotion binding.
 //!
 //! The scheduler simulates a player following a priority list of the
 //! build's active skills and produces the sustained DPS the rotation
@@ -14,7 +14,7 @@
 //! are exact floats; no tick quantization is introduced, so a fixture's
 //! hand-computed expectation matches the simulation exactly.
 //!
-//! # Cooldown-reset passives (M7)
+//! # Cooldown-reset passives
 //!
 //! The static path resolves cooldown-reset passives at their expectation:
 //! each cast of a reset skill schedules the next cast at the expected
@@ -33,7 +33,7 @@
 //! so material divergence is visible; over many seeds the simulated mean
 //! converges to the closed form (pinned by test).
 //!
-//! # Energy (M6 contract)
+//! # Energy ( contract)
 //!
 //! Two selectable accounting modes ([`EnergyModel`]):
 //!
@@ -44,14 +44,14 @@
 //!   drain per held second and die at the exact empty instant. Select
 //!   this mode whenever burst windows or dry-out matter — i.e. any build
 //!   whose stream-average cost exceeds regeneration.
-//! * **Average rate**: the legacy M6 integral model. The finished
+//! * **Average rate**: the legacy integral model. The finished
 //!   stream's average rate `Σ casts_i × cost_i / window` (plus channel
 //!   drain) feeds one linear pool `clamp(available + (regen − cost/sec)·t)`;
-//!   the dry-out is its exact zero crossing, which equals M6's
+//!  the dry-out is its exact zero crossing, which equals
 //!   `burst_seconds` verdict on the same stream, and casts continue past
 //!   it (the marker stays diagnostic). This mode reproduces earlier
 //!   schedules byte-for-byte; select it when comparing against old
-//!   results or when the M6 verdict agreement is the contract under test.
+//!  results or when the verdict agreement is the contract under test.
 //!
 //! In both modes the reported `energy_cost_per_sec` is the achieved spend
 //! over the window, which is what the energy constraint layer
@@ -65,7 +65,7 @@
 //! starts during a pause; an ongoing channel is interrupted at the pause
 //! boundary (its hold time stops there).
 //!
-//! # Max button rate (milestone A's constraint, derived locally)
+//! # Max button rate (button-rate constraint, derived locally)
 //!
 //! `max_actions_per_minute` enforces a minimum interval of `60/MAPM`
 //! seconds between cast starts (a channel counts one press per hold). When
@@ -126,12 +126,12 @@ pub enum EnergyModel {
     /// This models burst windows and dry-out faithfully; it is the default.
     #[default]
     PerCast,
-    /// Stream-average charging: the M6 integral contract. The finished
+    /// Stream-average charging: the integral contract. The finished
     /// stream's average cost/sec feeds one linear pool, casts continue past
     /// dry-out (the marker stays diagnostic), and the scheduler dry-out
-    /// equals the M6 `burst_seconds` verdict on the same stream. Reproduces
+    /// equals the `burst_seconds` verdict on the same stream. Reproduces
     /// earlier schedules byte-for-byte; select it when comparing
-    /// against old results or when the M6 verdict agreement is the contract
+    /// against old results or when the verdict agreement is the contract
     /// under test.
     AverageRate,
 }
@@ -262,7 +262,7 @@ impl RotationConfig {
 
 /// Owned per-skill damage-pipeline inputs: `collect_skill_inputs` returns
 /// borrowed references, but the rotation keeps them past the skill loop.
-/// `borrow()` rebuilds a `SkillInputs` over the owned data.
+/// `borrow` rebuilds a `SkillInputs` over the owned data.
 struct OwnedInputs {
     level: u8,
     main_skill_stats: Vec<SparseStat>,
@@ -354,7 +354,7 @@ struct SimSkill {
     /// Isolated long-run opportunity interval, including charge pooling.
     /// This is used only by sub-perfect utilization profiles.
     mechanical_interval: f64,
-    /// Per-use energy cost (M6's per-use cost, reductions applied); for
+    /// Per-use energy cost ( per-use cost, reductions applied); for
     /// channeled skills the per-second drain.
     energy_cost: f64,
     /// Buff window length (seconds) — the skill is re-pressed when the
@@ -369,7 +369,7 @@ struct SimSkill {
     /// scheduler rolls each cast against this chance instead of charging
     /// the closed-form expectation interval.
     reset_q: f64,
-    /// The closed-form expected interval `q·a + (1−q)·max(C,a)` (the M7
+    /// The closed-form expected interval `q·a + (1−q)·max(C,a)` (the
     /// static-path default); reported next to the simulated achieved mean
     /// so divergences are visible.
     expected_interval: f64,
@@ -739,10 +739,10 @@ impl<'a> Simulator<'a> {
                 .collect();
             (dry_out, trace)
         } else {
-            // The M6 energy model, evaluated on the finished stream: the
+            // The energy model, evaluated on the finished stream: the
             // cost is charged at the stream's average rate, so the pool is
             // the line `clamp(available + (regen - cost/sec) t)` and the
-            // dry-out is its exact zero crossing — the M6 burst_seconds
+            // dry-out is its exact zero crossing — the burst_seconds
             // verdict.
             let cost_per_sec = self.achieved_cost_per_sec();
             let dry_out = if cost_per_sec > self.regen {
@@ -1421,7 +1421,7 @@ pub fn evaluate_rotation_execution_matrix(
 }
 
 /// The castable rotation skills: allocated actives minus toggles. The
-/// shared `is_active_skill` classifier (M5) is extended here with
+/// shared `is_active_skill` classifier is extended here with
 /// `Skill_BuffSelfDuration` (a pressed duration buff such as Arcane
 /// Shield/Ascension — the classifier predates the scheduler); the
 /// classifier itself is untouched so actives counting is unchanged.
@@ -1437,7 +1437,7 @@ fn rotation_castables<'b>(ev: &Evaluator<'b>, build: &Build) -> Vec<&'b Skill> {
                 && !skills::is_toggle_skill(&s.type_name)
         })
         .collect();
-    // M23-A1: item-granted pressable actives (rune skills, component
+    // Item-granted pressable actives (rune skills, component
     // attack-buffs) are buttons in-game and enter the same rotation
     // scheduling as native actives. The `Skill_BuffSelfDuration` special
     // case mirrors the native filter above: a granted duration buff is
@@ -1490,7 +1490,7 @@ fn sim_skill(
         * (1.0 - local_cdr.clamp(0.0, 100.0) / 100.0)
         * (1.0 - global_cdr.clamp(0.0, 100.0) / 100.0)) as f64;
 
-    // Cast/animation time: the M7 `a` (cast-speed scaled). Weapon
+    // Cast/animation time: the `a` (cast-speed scaled). Weapon
     // skills (default-attack replacers) attack at the weapon APS.
     let cast_time = if Evaluator::is_channeled_skill(skill) {
         0.0
@@ -1527,7 +1527,7 @@ fn sim_skill(
         .round()
         .max(1.0) as u32;
 
-    // Per-cast reset chance (M7): any allocated non-exclusive passive
+    // Per-cast reset chance: any allocated non-exclusive passive
     // with `skillCooldownReduction >= 100` and a paired chance applies
     // to this skill's casts (the isolated model's q, capped 0.95).
     // Single-charge skills with a real gate simulate the roll
@@ -1549,7 +1549,7 @@ fn sim_skill(
         // static model (rate = cast speed / 100).
         100.0 / sheet.cast_speed_pct.max(1.0) as f64
     };
-    // The closed-form expectation (the M7 static-path default).
+    // The closed-form expectation (the static-path default).
     let expected_interval = if reset_chance_raw > 0.0 {
         reset_chance_raw * cast_time + (1.0 - reset_chance_raw) * base_interval
     } else {
@@ -1653,7 +1653,7 @@ fn weapon_aps(
     Some((1.0 / aps.max(0.001)) as f64)
 }
 
-/// The build-wide reset chance sum (M7): every allocated non-exclusive
+/// The build-wide reset chance sum: every allocated non-exclusive
 /// skill with `skillCooldownReduction >= 100` and a paired chance.
 fn reset_chance_total(ev: &Evaluator<'_>, build: &Build) -> f32 {
     let r = &ev.refs;
@@ -2056,7 +2056,7 @@ fn rotation_target_dps(
         // The pets term stays out of `dps` (the rotation stream DPS) so
         // `BuildResult::dps_total` folds it exactly like the static
         // mode: `dps + sum(pets)`. The ledger entry keeps the term
-        // attributable (M4); uptime provenance rides in `pet_uptime`.
+        // attributable; uptime provenance rides in `pet_uptime`.
         skills_ledger.push(SkillDpsTerm {
             path: "pets (M5 model)".into(),
             rate: 0.0,
@@ -2139,12 +2139,12 @@ fn rotation_target_dps(
         })
         .unwrap_or_default();
 
-    // The M-A metrics block (the achieved rotation rate stands in for the
+    // The metrics block (the achieved rotation rate stands in for the
     // static rate model's APM term).
     let metrics =
         gd_model::skills::count_button_metrics(build, ev.trees, main.map(|m| (m, main_rate)))
             .merged_with(&ev.grant_button_metrics(build));
-    // The M23-A1 grant report: rotation mode fills the modeled procs' DPS
+    // The grant report: rotation mode fills the modeled procs' DPS
     // (with the rate assumption behind every defensive-family number) and
     // The filler outcomes.
     let grants = ev.grant_reports(build, true, &grant_outcomes);
@@ -3399,7 +3399,7 @@ mod tests {
         );
     }
 
-    /// The search-coverage fix (M9 pet gap): rotation mode keeps the M5 pet
+    /// The search-coverage fix ( pet gap): rotation mode keeps the pet
     /// terms out of `result.dps` (the rotation stream DPS) and folds them
     /// into `dps_total` exactly once — the same invariant as the static
     /// mode — so the search-visible objective never drops or double-counts
@@ -3467,7 +3467,7 @@ mod tests {
     /// A single reset skill (q = 0.27, C = 3.0,
     /// a = 0.5758) now rolls its resets per cast on the seeded stream
     /// instead of charging the closed-form interval. The scheduler path
-    /// therefore reproduces the M7 isolated model *in distribution*: over
+    /// therefore reproduces the isolated model *in distribution*: over
     /// many seeds the achieved mean interval converges to
     /// `q·a + (1-q)·C`, and any single seed is exactly reproducible.
     /// The closed-form remains the static path's default (pinned by the
@@ -3740,9 +3740,9 @@ mod tests {
         );
     }
 
-    /// Average-rate mode (the legacy M6 integral contract) reproduces the
+    /// Average-rate mode (the legacy integral contract) reproduces the
     /// earlier semantics exactly: the stream keeps casting past
-    /// dry-out, the scheduler dry-out equals the M6 burst_seconds verdict
+    /// dry-out, the scheduler dry-out equals the burst_seconds verdict
     /// computed on the same result, and every trace sample is the clamped
     /// integral line. This is the comparison anchor that keeps the old
     /// behavior reproducible.
@@ -3795,7 +3795,7 @@ mod tests {
             report.energy_cost_per_sec
         );
 
-        // The M6 verdict on this very result must reproduce the dry-out.
+        // The verdict on this very result must reproduce the dry-out.
         let constraints = gd_evaluator::quality::BuildConstraints::ascendant();
         let report_m6 = constraints.evaluate(&result);
         assert!(
@@ -3804,7 +3804,7 @@ mod tests {
             report.dry_out,
             report_m6.energy.burst_seconds
         );
-        // The pool is the same integral M6 computes: available/(burn).
+        // The pool is the same integral computes: available/(burn).
         let available = (result.sheet.energy - result.energy_reserved).max(0.0) as f64;
         let burn = report.energy_cost_per_sec - result.sheet.energy_regen as f64;
         assert!(
@@ -5086,7 +5086,7 @@ mod tests {
         assert!(at_50 > 0);
     }
 
-    /// P0-A on the rotation scheduler with installed data (skipped when the
+    /// on the rotation scheduler with installed data (skipped when the
     /// game is absent): the scheduler's charge pool must come from the same
     /// generic dependency machinery as the static rate. Grenado's cast
     /// stream shows the pinned 1/2/2/2/3 charge counts at Ulzuin ranks
@@ -5265,7 +5265,7 @@ mod tests {
         assert!((c10 - 3.0).abs() < 0.01, "Reprisal rank 10: charges {c10}");
     }
 
-    /// M23-A2 regression: the rotation result carries the main skill's
+    /// regression: the rotation result carries the main skill's
     /// sheet-mode diagnostic line (per-hit x isolated rate) exactly like the
     /// static path — it must never print 0.0 under rotation mode. The
     /// achieved rotation rate stays in `rate`; the sheet identity reports
@@ -5480,7 +5480,7 @@ mod tests {
         assert_eq!(results[1].rotation.as_ref().unwrap().window, 60.0);
     }
 
-    // ---- M23-A1: item-granted skills in the rotation ----
+    // ----: item-granted skills in the rotation ----
 
     /// The test evaluator over an injected item db (grants included).
     fn grant_evaluator<'a>(

@@ -1,4 +1,4 @@
-//! Exact mastery/skill/attribute allocator (M8).
+//! Exact mastery/skill/attribute allocator.
 //!
 //! Replaces the skill simulated annealer and the attribute annealer with
 //! deterministic allocation whose every move is decided by the evaluator's
@@ -28,7 +28,7 @@
 //!   construction — it dominates the old 800-step attribute annealer.
 //!
 //! Both allocators are deterministic given a seed (the only randomness is
-//! the seeded initial states) and are standalone components: M9's harness
+//! the seeded initial states) and are standalone components: harness
 //! benchmarks them against exhaustive enumeration on small instances.
 
 use std::collections::HashMap;
@@ -52,7 +52,7 @@ struct AllocSkill {
     mastery_req: u8,
     max_level: u8,
     exclusive: bool,
-    /// Button-burden class (M-A); `active`'s successor.
+    /// Button-burden class; `active`'s successor.
     button: ButtonClass,
     /// Whether the skill is aimed at the ground (placement cost).
     ground_targeted: bool,
@@ -78,7 +78,7 @@ type Move = Vec<(usize, u16)>;
 
 /// Scratch buffers reused across evaluations (the per-eval base buffer is a
 /// ~60KB dense vec; the gear beam established that allocating it per call is
-/// a macOS libmalloc serialization hotspot). Shared with the M14 oracle,
+/// a macOS libmalloc serialization hotspot). Shared with the oracle,
 /// whose per-candidate evaluations reuse the same buffers.
 pub(crate) struct EvalScratch {
     pub(crate) work: Vec<f32>,
@@ -96,7 +96,7 @@ impl EvalScratch {
     }
 }
 
-/// Exact skill/mastery allocator. Standalone and seeded; M9's harness can
+/// Exact skill/mastery allocator. Standalone and seeded; harness can
 /// drive it directly.
 pub struct SkillAllocator<'a> {
     pub ev: &'a Evaluator<'a>,
@@ -902,7 +902,7 @@ impl<'a> SkillAllocator<'a> {
         self.rank_results(results, &scratch.work, cand)
     }
 
-    /// Rank an evaluated state: the M15 ensemble rank (per-profile scores
+    /// Rank an evaluated state: the ensemble rank (per-profile scores
     /// with the robustness/clear deficits folded into the constraint report)
     /// when an ensemble objective is configured, else the single-target
     /// lexicographic rank.
@@ -1035,7 +1035,7 @@ impl<'a> SkillAllocator<'a> {
                     &mut scratch.dps_scratch,
                 ),
                 None => match &self.objective {
-                    // M21c: the scalarized chains evaluate the configured
+                    // the scalarized chains evaluate the configured
                     // target plus the default ensemble profiles and (when the
                     // scalarization reads survival) the default scenario
                     // outgoing targets — the same union the whole-build eval
@@ -1207,7 +1207,7 @@ pub struct AttributeAllocator<'a> {
     pub target: TargetProfile,
     pub main_skill: Option<&'a str>,
     pub level: u32,
-    /// Point budget override (M9 benchmark instances). `None` keeps the
+    /// Point budget override ( benchmark instances). `None` keeps the
     /// level-derived budget (109 at level 100).
     pub budget: Option<u32>,
 }
@@ -1286,11 +1286,11 @@ impl<'a> AttributeAllocator<'a> {
     }
 }
 
-/// Rank one fully evaluated candidate: the M15 ensemble / M17 survival rank
+/// Rank one fully evaluated candidate: the ensemble / survival rank
 /// when those objectives are configured, else the single-target
 /// lexicographic rank. The candidate's base must already be folded into
 /// `scratch.work` (the `score_*_with_sets` paths read it directly). Shared
-/// by the attribute allocator and the M14 joint attrs+gear oracle, so both
+/// by the attribute allocator and the joint attrs+gear oracle, so both
 /// rank identical states identically.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn rank_candidate(
@@ -1369,7 +1369,7 @@ pub(crate) fn rank_candidate(
     }
 }
 
-/// Per-state button-burden counts for the move-generation ceilings (M-A):
+/// Per-state button-burden counts for the move-generation ceilings:
 /// (legacy active, rotation, ground-targeted, movement).
 fn button_counts(table: &[AllocSkill], state: &AllocState) -> (u16, u16, u16, u16) {
     let mut legacy = 0u16;
@@ -1420,7 +1420,7 @@ pub(crate) fn gear_requirements_met(
 /// builds dominate infeasible ones; infeasible builds close constraint
 /// deficits before any DPS is considered. Shared with `SearchEngine::rank`
 /// so the allocator and the search score candidates identically. The DPS
-/// terms include the pet-scaling pets' DPS (M5 model), so an allocation
+/// terms include the pet-scaling pets' DPS ( model), so an allocation
 /// that plants the summon ranks by its pet damage.
 pub(crate) fn rank_build(
     objective: &Objective,
@@ -1485,7 +1485,7 @@ pub(crate) fn ensemble_targets(objective: &Objective) -> Option<Vec<TargetProfil
 }
 
 /// The scenario outgoing targets when the objective is survival (the leech
-/// source profiles of the M17 scenarios).
+/// source profiles of the scenarios).
 pub(crate) fn survival_targets(objective: &Objective) -> Option<Vec<TargetProfile>> {
     match objective {
         Objective::Survival(cfg) => Some(
@@ -1499,7 +1499,7 @@ pub(crate) fn survival_targets(objective: &Objective) -> Option<Vec<TargetProfil
     }
 }
 
-/// M15 ensemble rank used by the allocator passes: the per-profile results
+/// ensemble rank used by the allocator passes: the per-profile results
 /// are bundled exactly like `SearchEngine` bundles them (the primary
 /// profile's result backs the constraint report, the robustness floor and
 /// per-profile minimums and the clear floor fold in as hard violations),
@@ -1580,7 +1580,7 @@ fn bundle_ensemble_results(
     (primary.clone(), scores)
 }
 
-/// M17 survival rank used by the allocator passes: the per-scenario results
+/// survival rank used by the allocator passes: the per-scenario results
 /// (outgoing-target DPS, the leech source), the folded defense, and the
 /// candidate's circuit breakers produce the per-scenario outcomes exactly as
 /// `Evaluator::evaluate_survival` does in the whole-build path; the floor
@@ -1588,9 +1588,9 @@ fn bundle_ensemble_results(
 /// aggregated scenario score is the objective.
 ///
 /// The allocator's fast path is static (rotation mode is a whole-build
-/// concern — the M16 scheduler runs on the final builds), so the active-buff
+/// concern — the scheduler runs on the final builds), so the active-buff
 /// breaker windows use the static cadence here; the whole-build path uses
-/// the M16 action stream.
+/// the action stream.
 #[allow(clippy::too_many_arguments)]
 fn survival_rank(
     objective: &Objective,
@@ -1634,8 +1634,8 @@ fn survival_rank(
     }
 }
 
-/// The M17 scenario scores of a state from its per-scenario outgoing-target
-/// results (the survival rank's shared body; the M21c diverse rank uses the
+/// The scenario scores of a state from its per-scenario outgoing-target
+/// results (the survival rank's shared body; the diverse rank uses the
 /// same machinery over the default scenario ensemble).
 pub(crate) fn survival_scores_from_results(
     cfg: &gd_survival::SurvivalConfig,
@@ -1679,7 +1679,7 @@ pub(crate) fn survival_scores_from_results(
     gd_survival::SurvivalScores::compute(cfg, outcomes)
 }
 
-/// M21c: the scalarized rank of the allocator's fast path. The results are
+///: the scalarized rank of the allocator's fast path. The results are
 /// the union list `eval_state` produced (the configured target, then the
 /// default ensemble's profiles, then the default scenarios' outgoing
 /// targets); the scalarized score is the chain's fixed transform over the
@@ -2464,7 +2464,7 @@ mod tests {
     #[test]
     fn allocator_matches_exhaustive_enumeration_on_compact_instance_at_budget_24() {
         // A compact two-tree model (2 mastery bars + 4 skills) brute-forced
-        // at budget 24 — inside the brief's "budget <= 30" bound with a
+        // at budget 24 — inside the documented "budget <= 30" bound with a
         // tractable enumeration space.
         let mut vocab = StatVocab::new();
         vocab.intern("characterMana");

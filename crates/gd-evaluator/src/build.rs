@@ -201,7 +201,7 @@ pub struct Evaluator<'a> {
     pub affinity: &'a HashMap<String, [(f32, f32); 5]>,
     /// constellation path -> display name (identifies Crossroads variants)
     pub devotion_names: &'a HashMap<String, String>,
-    /// star skill path -> proc metadata (M16 rotation-aware binding),
+    /// star skill path -> proc metadata ( rotation-aware binding),
     /// parsed by `devotions::build_devotion_db`.
     pub procs: &'a HashMap<String, gd_model::procs::ProcSkill>,
     /// set path -> set record
@@ -220,7 +220,7 @@ pub struct Evaluator<'a> {
     /// Affixes, addons, sets, and skill/attribute stats carry jitter 0 and are
     /// unaffected by the mode.
     pub roll_mode: gd_model::rolls::RollMode,
-    /// M20 reconstructed per-slot stat values (vocab index -> exact rolled
+    /// reconstructed per-slot stat values (vocab index -> exact rolled
     /// value) for imported builds evaluated under `RollMode::Imported`
     /// ([`gd_model::build_spec::imported_slot_rolls`]). A slot present here
     /// folds its base/prefix/suffix sources from these merged values
@@ -229,22 +229,22 @@ pub struct Evaluator<'a> {
     /// must replace it wholesale (never mutate it in place) while the cache
     /// is live.
     pub imported_slot_rolls: Arc<HashMap<gd_model::items::Slot, HashMap<u16, f32>>>,
-    /// M1 game-data provenance fingerprint hash of the data this evaluator
+    /// game-data provenance fingerprint hash of the data this evaluator
     /// was built over (0 = unknown/synthetic data; in-process caches are
     /// per-evaluator, so a constant is sound). Real-data callers set
-    /// `crate::hashes::hash_str(0, &store.provenance.fingerprint())`. Mixed
+    /// `crate::hashes::hash_str(0, &store.provenance.fingerprint)`. Mixed
     /// into every cache key: an evaluation can never be served a result
     /// computed over other data or under other evaluator semantics.
     pub data_fingerprint: u64,
     /// Memoized SplitMix64 values of every model path (skills, items,
-    /// affixes, addons, devotions): the M12 canonical hashes read these
+    /// affixes, addons, devotions): the canonical hashes read these
     /// instead of re-hashing path strings per evaluation.
     pub hash_values: HashMap<String, u64>,
-    /// M12 search-side evaluation cache (folded bases, fast-path scores,
+    /// search-side evaluation cache (folded bases, fast-path scores,
     /// damage ledgers). Shared by every rayon worker of a search; the
     /// exhaustive solver constructs a disabled cache.
     pub cache: crate::cache::EvalCache,
-    /// P2 per-incumbent gear bonus snapshot: resolved +skill-level sources,
+    /// per-incumbent gear bonus snapshot: resolved +skill-level sources,
     /// rebuilt only when the gear source paths change between candidates.
     pub bonus_cache: crate::gearbonus::BonusCache,
 }
@@ -343,7 +343,7 @@ pub(crate) struct StreamBonus {
 
 impl<'a> Evaluator<'a> {
     /// The stat source for a slot's own record: under `RollMode::Imported`
-    /// the M20 reconstructed merged values (exact in-game rolls), otherwise
+    /// the reconstructed merged values (exact in-game rolls), otherwise
     /// the record's nominal stats. The pipeline reads the weapon pool
     /// through this so the global-flat subtraction mirrors the fold.
     fn slot_flat_stats<'b>(
@@ -440,7 +440,7 @@ impl<'a> Evaluator<'a> {
                     .sum()
             };
             // VALUE-based fixed detection (matches the ledger's per-source
-            // rule `mx > 0 ? mx : mn`): a source whose max sum is absent or
+            // rule `mx > 0 ? mx: mn`): a source whose max sum is absent or
             // non-positive is FIXED (min = max). Records authored with
             // `offensive{Type}Max = [0]` (Ulzuin's Presence) count here.
             if mn_sum != 0.0 && mx_sum <= 0.0 {
@@ -473,7 +473,7 @@ impl<'a> Evaluator<'a> {
     /// base armor piece (belt applies to every region); all other stats retain
     /// their ordinary global semantics. `jitter` is the stat source's
     /// `lootRandomizerJitter` percent; the evaluator's roll mode maps each
-    /// value into the source's roll range. `imported` carries the M20
+    /// value into the source's roll range. `imported` carries the
     /// reconstructed exact values for the folded source when present.
     /// `min_only` receives the source's fixed/min-only flat contributions
     /// (pass an empty slice to skip tracking).
@@ -551,7 +551,7 @@ impl<'a> Evaluator<'a> {
             }
         }
         self.item_sets = item_sets;
-        // Memoize the M12 canonical path values over every path a build can
+        // Memoize the canonical path values over every path a build can
         // reference, so the search hot path never re-hashes strings.
         let mut values: HashMap<String, u64> = HashMap::new();
         let mut put = |path: &str| {
@@ -1906,7 +1906,7 @@ impl<'a> Evaluator<'a> {
                     .flatten()
             };
             if let Some(map) = merged {
-                // M20 reconstructed values: fold the merged per-field
+                // reconstructed values: fold the merged per-field
                 // engine output once (base + prefix + suffix), then only
                 // the fixed addons (augment/component) on top.
                 let mut stats: Vec<SparseStat> = map.iter().map(|(&idx, &v)| (idx, v)).collect();
@@ -2201,7 +2201,7 @@ impl<'a> Evaluator<'a> {
 
     /// Merge the uptime-weighted contributions of a [`TimedBuffFold`] into a
     /// dense combat base / min-only pool. Callers run this on copies of the
-    /// raw base when `has_stats()` is true — the same pattern as
+    /// raw base when `has_stats` is true — the same pattern as
     /// `BuffFold::combat_vectors`.
     pub fn apply_timed_buff_fold(
         &self,
@@ -2885,7 +2885,7 @@ impl<'a> Evaluator<'a> {
     /// include set bonuses), so it also excludes set conversions here to keep
     /// the two consistent.
     ///
-    /// Results are served from the M12 score cache when the identical
+    /// Results are served from the score cache when the identical
     /// (build, target, base, combat) combination was scored before; the
     /// stored base is compared exactly before a hit is served.
     pub fn score_target(
@@ -2944,7 +2944,7 @@ impl<'a> Evaluator<'a> {
     /// Fast score for a base that already has exact set stat tiers folded.
     /// Unlike [`score_target`](Self::score_target), this also applies the
     /// equipped set's current conversion tier. Results are served from the
-    /// M12 score cache exactly like [`score_target`](Self::score_target).
+    /// score cache exactly like [`score_target`](Self::score_target).
     pub fn score_target_with_sets(
         &self,
         base: &[f32],
@@ -2998,7 +2998,7 @@ impl<'a> Evaluator<'a> {
     /// Fast multi-target score: a pre-folded base with exact set stat tiers
     /// folded, one result per target. All targets share the single scratch
     /// buffer (each call rebuilds its overlay). Used by the gear beam when an
-    /// ensemble objective is configured. Results are served from the M12
+    /// ensemble objective is configured. Results are served from the
     /// score cache exactly like [`score_target`](Self::score_target).
     pub fn score_targets_with_sets(
         &self,
@@ -3065,7 +3065,7 @@ impl<'a> Evaluator<'a> {
     /// The score-path proc credit memo key: the canonical whole-build hash
     /// when the credit is enabled (the wrappers usually computed it already
     /// and pass it straight through), zero otherwise. The disabled-cache
-    /// arms use this so a disabled M12 cache never pays the signature walk
+    /// arms use this so a disabled cache never pays the signature walk
     /// for a disabled credit.
     fn proc_credit_plan_hash(&self, build: &Build) -> u64 {
         if self.cache.proc_credit_enabled() {
@@ -3216,7 +3216,7 @@ impl<'a> Evaluator<'a> {
             );
         }
 
-        // M23: closed-form trigger-stream proc credit for the SEARCH score
+        // Closed-form trigger-stream proc credit for the SEARCH score
         // path. The fold path (`evaluate_targets_fold`) stays the exact
         // final/front number; this approximate credit lets discovery
         // rankings see proc-heavy engines (devotion stars, auto-cast item
@@ -3310,12 +3310,12 @@ impl<'a> Evaluator<'a> {
     /// Full evaluation against a list of target profiles with a single stat
     /// fold: the character/gear/set/skill/devotion folds run once and the
     /// per-target DPS pipeline runs once per profile. The ensemble objective
-    /// (M15) uses this so an 8-profile evaluation costs one fold plus eight
+    /// uses this so an 8-profile evaluation costs one fold plus eight
     /// DPS passes, not eight full folds. Results are in `targets` order; the
     /// sheet/energy fields are target-independent and identical in every
     /// result.
     ///
-    /// Results are served from the M12 fold cache when the identical
+    /// Results are served from the fold cache when the identical
     /// (build, main skill, target list, character config, evaluation
     /// identity) was evaluated before; the canonical build signature and
     /// the evaluation identity are compared exactly before a hit is served.
@@ -3908,7 +3908,7 @@ impl<'a> Evaluator<'a> {
         } else {
             0.0
         };
-        // M15: the clear score of the evaluated target's pack (0 on
+        // The clear score of the evaluated target's pack (0 on
         // single-target profiles and for non-multi-target skills).
         let clear = clear_model::clear_score(
             &self.combined_clear_meta(skill),
@@ -4016,7 +4016,7 @@ impl<'a> Evaluator<'a> {
         // Grenado drops High Impact's fire). The combat hit keeps the flat
         // (the GI overlay shows real fire per hit); only the tooltip hit
         // drops it. The excluded portion runs through the same conversion
-        // chain as the kept flat (the owner's gear converts fire, so the
+        // chain as the kept flat (the reference gear converts fire, so the
         // dropped mod fire splits like the rest).
         let (excluded_flat, _, _) = excluded_tree_mod_flat(inputs);
         let mut excluded_d = excluded_flat;
@@ -4758,7 +4758,7 @@ impl<'a> Evaluator<'a> {
         };
         // "Chance for 100% cooldown reduction" passives (Ulzuin's Chosen)
         // reset the skill on cast, producing chains of consecutive casts.
-        // The sustained rate uses the review's isolated model:
+        // The sustained rate uses the documented isolated model:
         //   a = minimum time between consecutive casts (cast/animation time,
         //       scaled by cast speed)
         //   C = post-CDR cooldown measured from cast initiation
@@ -5796,7 +5796,7 @@ impl<'a> Evaluator<'a> {
             + self.gear_skill_bonus(build, &skill.path))
         .min(skill.ultimate)
         .max(1);
-        // M23-A1: item-granted skills have no allocatable points; their
+        // item-granted skills have no allocatable points; their
         // level is the grant's resolved level (`itemSkillLevelEq`, incl.
         // the item-level formulas) plus any gear +skill bonus, capped at
         // the skill's max level. Tree skills skip the resolution (cheap
@@ -6493,7 +6493,7 @@ pub struct MainSkillDps {
     /// Expected reset-chain casts per cooldown cycle, 1/(1-q) when a reset
     /// passive applies (the extra casts consume energy); 0 otherwise.
     pub reset_chain_casts: f32,
-    /// M15 clear score against the evaluated target's pack (score 0 on
+    /// clear score against the evaluated target's pack (score 0 on
     /// single-target profiles and for non-multi-target skills).
     pub clear: ClearScore,
     /// Target-specific player healing from this skill's eligible direct
@@ -6544,7 +6544,7 @@ pub fn excluded_tree_mod_flat(
     (excluded, excluded_min, excluded_max)
 }
 
-/// Isolated cooldown-reset rate model (expert review, M7):
+/// Isolated cooldown-reset rate model (expert review):
 ///
 /// - `a`: minimum time between consecutive casts (cast/animation time)
 /// - `C`: post-CDR cooldown measured from cast initiation
@@ -6622,14 +6622,14 @@ pub struct BuildResult {
     /// the DEPRECATED `--actives` semantics; equals
     /// `metrics.legacy_active_count`.
     pub active_skills: u16,
-    /// Button-burden metrics (M-A): per-class button counts, estimated APM,
+    /// Button-burden metrics: per-class button counts, estimated APM,
     /// buff maintenance, ground-targeted count.
     pub metrics: gd_model::skills::ButtonMetrics,
     pub resists_ok: bool,
-    /// M15 clear score against the evaluated target's pack (score 0 on
+    /// clear score against the evaluated target's pack (score 0 on
     /// single-target profiles and for non-multi-target skills).
     pub clear: ClearScore,
-    /// M16 rotation report when the build was evaluated in rotation mode
+    /// rotation report when the build was evaluated in rotation mode
     /// (`--rotation`); `None` in static mode.
     pub rotation: Option<gd_model::rotation_report::RotationReport>,
     /// Target-specific source-aware ADCTH result. Survival and every search
@@ -6653,7 +6653,7 @@ pub struct BuildResult {
 
 impl BuildResult {
     /// The search-visible total DPS: the build's own DPS (main skill, or the
-    /// rotation stream in M16 mode) plus the pet-scaling pets' DPS (M5 model
+    /// rotation stream in mode) plus the pet-scaling pets' DPS ( model
     /// with attack speed, crit, and uptime). The
     /// pets term stays a separate field so the ledger reconciles against
     /// the main-skill DPS exactly.
@@ -6765,8 +6765,8 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
             result.sheet_dps, result.sheet_per_hit, result.sheet_rate
         );
     }
-    // M-A button-burden metrics block: per-class button counts, estimated
-    // APM (approximate until M16's rotation scheduler), buff maintenance,
+    // button-burden metrics block: per-class button counts, estimated
+    // APM (approximate until rotation scheduler), buff maintenance,
     // and the deprecated --actives count (the legacy-class sum).
     let m = &result.metrics;
     println!("== button metrics ==");
@@ -6786,7 +6786,7 @@ pub fn print_result(_vocab: &StatVocab, result: &BuildResult) {
         m.buff_uptime_min * 100.0,
         m.legacy_active_count
     );
-    // M15 clear score against the evaluated target's pack.
+    // clear score against the evaluated target's pack.
     let c = &result.clear;
     println!(
         "clear score {:.3}  (radius {:.1}m  projectiles {:.0}  chain {:.0}  pierce {:.0}%  placement util {:.0}%  expected targets/cast {:.1}  dmg/target {:.0})",
@@ -9201,7 +9201,7 @@ mod tests {
 
     #[test]
     fn charge_cycle_rate_reproduces_the_game_identity() {
-        // The owner's Grenado: 3 charges, a = 0.357 s (the default cast
+        // The reference Grenado: 3 charges, a = 0.357 s (the default cast
         // animation scaled by cast speed), displayed recharge 1.2 s. The
         // game's sheet reads 160,642 = 121,646.5 x 3/(3 x 0.357 + 1.2).
         let rate = charge_cycle_rate(3.0, 0.357, 1.2);
@@ -9294,7 +9294,7 @@ mod tests {
         assert!((result.rate - 1.0 / 1.5).abs() < 1e-4);
     }
 
-    /// M23-A2: a devotion star's crit damage folds into the sheet's crit
+    /// A devotion star's crit damage folds into the sheet's crit
     /// damage pool exactly like its other stats (the game sheet shows +7%
     /// for the acceptance build: elemental infusion 2 + the Ultos 14d
     /// star's 5).
@@ -10162,7 +10162,7 @@ mod tests {
         assert_eq!(s1.dps, s2.dps);
     }
 
-    // ---- M5: archetype evaluator mechanics ----
+    // ----: archetype evaluator mechanics ----
 
     fn skill_with(path: &str, type_name: &str, stats: Vec<SparseStat>) -> Skill {
         let mut s = empty_skill();
@@ -10265,7 +10265,7 @@ mod tests {
             "full-uptime record still skipped"
         );
         assert_eq!(base[oa_zero as usize], 0.0);
-        // ...and the permanent records keep their authored values.
+        //...and the permanent records keep their authored values.
         assert_eq!(
             base[oa_partial as usize], 50.0,
             "passive 20 + toggle 30 fold authored; the timed buff does not"
@@ -10388,7 +10388,7 @@ mod tests {
             base[oa as usize], 0.0,
             "granted timed buff stays off the sheet"
         );
-        // ...the timed fold owns it exactly once...
+        //...the timed fold owns it exactly once...
         let fold = ev.timed_buff_fold(&build);
         assert_eq!(fold.rows.len(), 1);
         assert_eq!(fold.rows[0].source, "item grant");
@@ -10398,7 +10398,7 @@ mod tests {
             (combat[oa as usize] - 30.0).abs() < 1e-4,
             "60 x uptime 1/2, applied exactly once"
         );
-        // ...and one full evaluation reports the same single row.
+        //...and one full evaluation reports the same single row.
         let result = ev.evaluate_target(
             &build,
             None::<&str>,
@@ -11004,7 +11004,7 @@ mod tests {
         );
         assert_eq!(pet.hit[damage::FIRE as usize], 0.0);
         assert_eq!(pet.pet_bonus_sources, 1);
-        // The search-visible total (M9 pet-gap fix) folds the pet term
+        // The search-visible total ( pet-gap fix) folds the pet term
         // exactly once in static mode: dps_total = main-skill dps + pets.
         let pet_sum: f32 = res.pets.iter().map(|p| p.dps).sum();
         assert!(pet_sum > 0.0, "the pet must contribute DPS");
@@ -11680,9 +11680,9 @@ mod tests {
         }));
     }
 
-    // --- P0-C cache identity (roll mode + imported rolls + semantics) ----
+    // --- cache identity (roll mode + imported rolls + semantics) ----
 
-    /// The P0-C fixture: one jittered affix on a magical ring, so every roll
+    /// The fixture: one jittered affix on a magical ring, so every roll
     /// mode folds a different `characterLife` value into the sheet.
     fn roll_fixture<'a>(vocab: &'a StatVocab) -> (Evaluator<'a>, Build) {
         let life = vocab.get("characterLife").expect("life interned");
@@ -11865,7 +11865,7 @@ mod tests {
         );
     }
 
-    /// P0-A charge semantics on the installed data (skipped when the game is
+    /// charge semantics on the installed data (skipped when the game is
     /// absent). Every skill has 1 base charge; authored `cooldownCharges`
     /// values ADD (own pool incl. tree modifiers and item modifiers, plus
     /// `skillDependancy` contributors at their own levels). The pinned
@@ -12111,7 +12111,7 @@ mod tests {
         );
     }
 
-    // ---- M23-A1: item-granted skills ----
+    // ----: item-granted skills ----
 
     fn grant_item(
         items: &mut ItemDb,
@@ -12678,7 +12678,7 @@ mod tests {
         assert_eq!(attack_report.proc_dps, Some(1234.5));
     }
 
-    // ---- M23-A1 owner acceptance: fixed/min-only flat pool ----
+    // ---- owner acceptance: fixed/min-only flat pool ----
     //
     // A source whose stats carry `offensive{Type}Min` with NO
     // `offensive{Type}Max` is a FIXED value (min = max). The fold's side

@@ -1,4 +1,4 @@
-//! M22 loot-pool restriction: the gear candidate pool of a search can be
+//! loot-pool restriction: the gear candidate pool of a search can be
 //! restricted to the base records the player owns (the JSON written by
 //! `scripts/gdia-export.py` from the GDIA stash, or any list in the same
 //! schema). Pool entries whose record path does not resolve in the item

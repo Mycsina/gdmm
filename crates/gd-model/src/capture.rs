@@ -1,4 +1,4 @@
-//! Capture campaign manifest (M21a): the `gdmm-capture-set-v1` schema that
+//! Capture campaign manifest: the `gdmm-capture-set-v1` schema that
 //! binds a character's state saves, screenshots, and observed rolls to the
 //! loaded-data fingerprint (docs/capture-protocol.md).
 //!
@@ -22,7 +22,7 @@ pub struct CaptureManifest {
     pub schema: String,
     /// Character label, e.g. "sorcerer-lvl100".
     pub character: String,
-    /// The M1 data fingerprint (64 hex chars) of the game data the capture
+    /// The data fingerprint (64 hex chars) of the game data the capture
     /// was taken against; compare-capture verifies it against the loaded
     /// data before emitting any term.
     pub game_fingerprint: String,

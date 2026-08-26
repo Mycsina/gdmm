@@ -1,4 +1,4 @@
-//! M17: scenario-based survival + circuit breakers.
+//! Scenario-based survival + circuit breakers.
 //!
 //! The old survival scalar (geometric mean of life/DA/armor×absorption) is
 //! replaced by an ensemble over six incoming-damage scenarios. Each scenario
@@ -26,7 +26,7 @@
 //!
 //! # Determinism
 //!
-//! Like the M16 rotation scheduler, the survival model is a deterministic
+//! Like the rotation scheduler, the survival model is a deterministic
 //! event simulation, never Monte Carlo: incoming damage is the expected
 //! process (the OA/DA roll and dodge enter as expected values per hit; shield
 //! block uses its landed-hit renewal rate), the health trajectory is
@@ -47,14 +47,14 @@
 //!   (`skillActiveDuration`) applies its defensive payload (flat/percent
 //!   absorb, DA, resists, deflect, dodge) and it re-arms after its cooldown
 //!   (`skillCooldownTime`). The trigger cadence emerges from the scenario's
-//!   hit process, exactly like the M16 stream.
+//!  hit process, exactly like the stream.
 //! - **On-hit breakers** (`Skill_OnHitAttackRadius`, on-hit/crit buff-self
 //!   procs): trigger per landed hit at `onHitActivationChance` with the
 //!   §8.1 renewal rate `pλ/(1 + pλc)`; their contribution is attacker CC
 //!   (stun/slow/fumble) reducing the attacker's effective attack rate while
 //!   the scenario enemy is CC-eligible.
 //! - **Active defensive buffs** (pressed buffs with absorb payloads, e.g.
-//!   Arcane Shield): their window schedule is taken from the M16 action
+//!  Arcane Shield): their window schedule is taken from the action
 //!   stream when rotation mode is on (exact re-press cadence), else from the
 //!   static isolated rate; the buff's payload applies during its windows.
 //!
@@ -154,7 +154,7 @@ impl DotProfile {
     }
 }
 
-/// One incoming-damage scenario (M17).
+/// One incoming-damage scenario.
 #[derive(Debug, Clone)]
 pub struct Scenario {
     pub name: String,
@@ -194,7 +194,7 @@ pub struct Scenario {
     /// calibration, Approximate).
     pub dot: DotProfile,
     /// The enemy's defensive profile for the player's outgoing damage —
-    /// drives the leech rate via the M16 rotation DPS against this profile.
+    /// drives the leech rate via the rotation DPS against this profile.
     pub outgoing: TargetProfile,
     /// Whether the player's on-hit CC (stun/slow/fumble procs) affects the
     /// attacker (trash yes, bosses no).
@@ -585,7 +585,7 @@ impl Scenario {
     }
 }
 
-/// The player's folded defense model (M17 §3).
+/// The player's folded defense model.
 ///
 /// `block`/`block_chance`/`block_recovery_seconds` come from the equipped
 /// shield (`defensiveBlock` / `defensiveBlockChance` / `blockRecoveryTime`,
@@ -739,7 +739,7 @@ pub enum CbTrigger {
     OnLife { threshold_pct: f32 },
     /// Per-landed-hit proc with an activation chance.
     OnHit { chance_pct: f32 },
-    /// Pressed defensive buff; its windows come from the M16 stream.
+    /// Pressed defensive buff; its windows come from the stream.
     ActiveBuff,
 }
 
@@ -753,7 +753,7 @@ impl CbTrigger {
     }
 }
 
-/// One circuit breaker / defensive event (M17 §4).
+/// One circuit breaker / defensive event.
 #[derive(Debug, Clone)]
 pub struct CircuitBreaker {
     pub path: String,
@@ -767,7 +767,7 @@ pub struct CircuitBreaker {
     /// Attacker CC delivered per trigger (on-hit procs).
     pub attacker_cc: AttackerCc,
     /// Precomputed windows for `ActiveBuff` breakers: `(start, end)` pairs
-    /// from the M16 action stream (or the static cadence in static mode).
+    /// from the action stream (or the static cadence in static mode).
     pub schedule: Vec<(f64, f64)>,
 }
 
@@ -863,7 +863,7 @@ impl ScenarioSpec {
     }
 }
 
-/// The default M17 scenario ensemble: all six presets with unit weights.
+/// The default scenario ensemble: all six presets with unit weights.
 pub fn default_scenarios() -> Vec<ScenarioSpec> {
     Scenario::PRESETS
         .iter()
@@ -871,7 +871,7 @@ pub fn default_scenarios() -> Vec<ScenarioSpec> {
         .collect()
 }
 
-/// Survival ensemble configuration (M17 wiring, reusing the M15 aggregation
+/// Survival ensemble configuration ( wiring, reusing the aggregation
 /// machinery).
 #[derive(Debug, Clone)]
 pub struct SurvivalConfig {
@@ -1947,7 +1947,7 @@ fn cb_payload(refs: &CbRefs, stats: &[SparseStat]) -> CbPayload {
 }
 
 /// The stream-derived window schedule of an active defensive buff: the
-/// M16 action stream's casts of the skill (exact re-press cadence), or
+/// action stream's casts of the skill (exact re-press cadence), or
 /// the static isolated cadence `max(C, a)` when the stream does not
 /// press the skill — static mode, a buff outside the rotation, or a
 /// DPS-ordered auto-priority that never reaches a defensive button (a
@@ -1983,7 +1983,7 @@ fn active_buff_windows(
         // last in the DPS-ordered auto-priority): fall through to the
         // static cadence.
     }
-    // Static cadence: the M7 isolated interval `max(C, a)`.
+    // Static cadence: the isolated interval `max(C, a)`.
     let local_cdr = stat_sum_idx(stats, refs.cdr) + stat_sum_idx(stats, refs.cdr_mod);
     let global_cdr = ev.refs.cooldown_reduction;
     let global_cdr = if global_cdr == u16::MAX {
@@ -2217,10 +2217,10 @@ fn gear_retaliation_slow_breaker(refs: &CbRefs, base: &[f32]) -> Option<CircuitB
     })
 }
 
-/// The full M17 survival report: one fold, per-scenario outgoing DPS for
+/// The full survival report: one fold, per-scenario outgoing DPS for
 /// the leech rate, the circuit-breaker extraction, and the per-scenario
 /// outcome simulation. In rotation mode the per-scenario DPS and the
-/// active-buff window schedules come from the M16 action stream; in
+/// active-buff window schedules come from the action stream; in
 /// static mode from the static per-target pipeline and the isolated
 /// cadence.
 pub fn evaluate_survival(
@@ -2448,7 +2448,7 @@ mod tests {
         assert!(Scenario::parse_list("").is_err());
     }
 
-    /// The M17 acceptance fixture: a build's TTW-with-healing tracks its
+    /// The acceptance fixture: a build's TTW-with-healing tracks its
     /// leech/regen inputs linearly. Against the burst scenario the net
     /// decline is `incoming − sustain`, so `1/TTW = (incoming − sustain) /
     /// life` is exactly linear in sustain.
@@ -2509,7 +2509,7 @@ mod tests {
         assert!((t2 - (incoming - 2_000.0) / 10_000.0).abs() < 1e-6);
     }
 
-    /// The M17 circuit-breaker fixture: a build with a Blast Shield-shaped
+    /// The circuit-breaker fixture: a build with a Blast Shield-shaped
     /// breaker survives the 99th-percentile burst window it dies to without
     /// the breaker.
     #[test]
@@ -2535,7 +2535,7 @@ mod tests {
 
     /// The on-life breaker's refresh is stream-derived: below the threshold
     /// it re-arms exactly at its cooldown (the same cooldown/window cycle
-    /// the M16 scheduler uses for skill readiness), so over the horizon the
+    /// the scheduler uses for skill readiness), so over the horizon the
     /// trigger cadence is the cooldown period and the uptime is
     /// `window/cooldown`-shaped.
     #[test]
@@ -2591,7 +2591,7 @@ mod tests {
         assert!(outcome.time_to_death_sustain_seconds > plain.time_to_death_sustain_seconds);
     }
 
-    /// Active defensive buffs take their windows from the M16 stream: the
+    /// Active defensive buffs take their windows from the stream: the
     /// schedule's windows are the uptime and the payload applies only
     /// inside them.
     #[test]
@@ -2858,7 +2858,7 @@ mod tests {
         assert!(inv_normal(0.999) > 3.0);
     }
 
-    /// Aggregation over synthetic outcomes reuses the M15 modes and the
+    /// Aggregation over synthetic outcomes reuses the modes and the
     /// per-scenario floors fold in as normalized deficits.
     #[test]
     fn survival_scores_aggregate_and_enforce_floors() {
@@ -3348,7 +3348,7 @@ mod tests {
         defense.energy_absorption_pct = 200.0;
         assert_eq!(defense.energy_absorption_pct, 200.0);
 
-        // ...and a breaker payload sums on top without clamping.
+        //...and a breaker payload sums on top without clamping.
         let refs = cb_refs(&vocab);
         let stats = vec![(
             vocab.get("characterEnergyAbsorptionPercent").unwrap(),

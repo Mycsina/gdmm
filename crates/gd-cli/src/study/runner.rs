@@ -1,4 +1,4 @@
-//! The M21b study runner: the CLI layer that wires the declared study
+//! The study runner: the CLI layer that wires the declared study
 //! contracts (the sibling modules) onto the search/evaluator machinery.
 //!
 //! This layer owns the search invocation, the lineage execution, the
@@ -26,7 +26,7 @@
 //! its whole budget completes, checkpoints, and reports normally, with the
 //! init/search breakdown surfaced on the console, in the report metrics
 //! (`init_seconds`/`search_seconds`), and in the ALNS block. Warm-start
-//! stages (M21) inject the parent stage's best build as the search's initial
+//! stages inject the parent stage's best build as the search's initial
 //! incumbent and cap the per-chain init at min(60 s, 20% of the incremental
 //! budget), so the ALNS loop always gets search time.
 
@@ -69,9 +69,9 @@ use crate::study::{
 /// the study's evaluator version until the crates diverge.
 const EVALUATOR_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// The declared build-constraint profile every M21b real-data instance runs
+/// The declared build-constraint profile every real-data instance runs
 /// under: the honest celestial profile of the existing full-scale instance
-/// (the M21b brief's "honest celestial-ish target"). The instance schema
+/// (the documented "honest celestial-ish target"). The instance schema
 /// declares target/search only, so this profile is pinned here rather than
 /// per instance; per-instance constraints would be a schema extension.
 fn honest_celestial_constraints(
@@ -185,7 +185,7 @@ fn make_target(definition: &TargetDefinition) -> Result<TargetProfile, String> {
     })
 }
 
-/// Run the M21b study for one declared instance.
+/// Run the study for one declared instance.
 ///
 /// `budgets_csv` must be a nonempty prefix of the locked cumulative schedule
 /// (`1,5,15,60,300,900`). `cold_seeds` runs single-step cold-start controls:
@@ -990,7 +990,7 @@ fn run_lineage(context: &StudyContext<'_>, task: &LineageTask) -> Result<Lineage
         } else {
             None
         };
-        // M21 warm-start: the stage's search starts from the parent stage's
+        // warm-start: the stage's search starts from the parent stage's
         // best build (the run report's opaque spec is the chain's seed) and
         // caps its per-chain init at min(60 s, 20% of the incremental
         // budget), so the ALNS loop gets search time on real instances.
@@ -1491,7 +1491,7 @@ fn archive_metrics(
     ArchiveMetrics {
         entries: front.map(|front| front.len()).unwrap_or(0),
         hypervolume,
-        // No engine-side coverage metric exists yet (M18 reports
+        // No engine-side coverage metric exists yet ( reports
         // hypervolume and entry counts); kept at 0.0 rather than inventing
         // one (open question for the orchestrator).
         coverage: 0.0,

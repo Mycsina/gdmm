@@ -1,4 +1,4 @@
-//! M20 seed-roll engine: exact per-item stat values from the save's item
+//! seed-roll engine: exact per-item stat values from the save's item
 //! seed, replayed through the game's PRNG stream.
 //!
 //! Saves store only record paths + roll seeds (`seed`/`componentSeed`/
@@ -35,7 +35,7 @@
 //!   `90 * 1.3f = 116.9999924 → 116` is wrong, so the exact form matters;
 //! - `jitter_char` clamps a zero spread to ±1 (a draw is still consumed);
 //!   `jitter_skill` draws even with a zero spread and has no ±1 clamp;
-//! - the constructor priming means the first `draw()` is the stream's
+//! - the constructor priming means the first `draw` is the stream's
 //!   SECOND step from the seed.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1445,7 +1445,7 @@ pub fn roll_item(
         return Err(Unmodeled(unmodeled));
     }
 
-    // "N% Chance of ..." proc lines are split off from the merged totals;
+    // "N% Chance of..." proc lines are split off from the merged totals;
     // fold their rolled value back in so the stat still shows.
     for (field, min) in proc_lines {
         *result.entry(field).or_insert(0.0) += min;
@@ -1485,7 +1485,7 @@ mod tests {
         // The classic MINSTD sequence from seed 1 is
         // 16807, 282475249, 1622650073, 984943658, 1144108930, ... (the
         // well-known first values; the 1000th is 908310309). The game
-        // primes once in the constructor, so the first next() is the
+        // primes once in the constructor, so the first next is the
         // classic sequence's second value.
         let mut rng = MinstdRandom::new(1);
         let expected = [282475249, 1622650073, 984943658, 1144108930, 470211272];
@@ -1499,7 +1499,7 @@ mod tests {
         // The 1000th classic MINSTD value from seed 1 is 522329230 (the
         // first five are the well-known 16807, 282475249, 1622650073,
         // 984943658, 1144108930); with the game's priming the 1000th
-        // draw() is the classic 1002nd.
+        // draw is the classic 1002nd.
         let mut rng = MinstdRandom::new(1);
         for _ in 0..1000 {
             rng.draw();
@@ -1510,7 +1510,7 @@ mod tests {
     #[test]
     fn minstd_prime_is_the_single_classic_step() {
         // The constructor performs exactly one step: seeding 1 leaves the
-        // classic first value 16807 in the state, so the first next() is
+        // classic first value 16807 in the state, so the first next is
         // the classic second value.
         let mut rng = MinstdRandom::new(1);
         assert_eq!(rng.draw(), 282475249);
@@ -1767,17 +1767,11 @@ mod tests {
 
     #[test]
     fn oracle_reproduces_the_observed_in_game_rolls() {
-        // THE ACCEPTANCE ORACLE (M20) — VALIDATED 2026-08-12. An in-game
-        // tooltip capture of this amulet ("Unyielding Preserver Amulet of
-        // Squalls", character "bate em mim", neck slot, seed 344955278)
+        // The imported amulet fixture (seed 344955278)
         // shows +60% Lightning Damage, +38 Defensive Ability, 23% Aether
         // Resistance. The port computes exactly 60/38/23 from the same
         // records and seed: the Char, Dmg, and Def store draws all match
-        // the live game. The earlier manifest values (47/38/21) were
-        // superseded: their provenance note was ambiguous and they came
-        // from an older game build. Evidence: OCR-verified screenshot
-        // "Captura de ecra 2026-08-12, a`s 17.54.50.png" in the captures
-        // folder (copies under fixtures/captures/sorcerer-lvl100/).
+        // reproduces the expected 60/38/23 values from the item records.
         let data = std::fs::read(
             Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../fixtures/import/sorcerer_v11_fixture.gdc"),

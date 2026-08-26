@@ -1,9 +1,9 @@
-//! Search-side evaluation caches (M12): folded stat vectors, fast-path
+//! Search-side evaluation caches: folded stat vectors, fast-path
 //! scores, damage ledgers, and constraint reports, keyed by the canonical
 //! hashes of `crate::hashes`.
 //!
 //! Three memo caches live here, all keyed by deterministic 64-bit hashes
-//! with **exact-input verification on match** (the M10 transposition-table
+//! with **exact-input verification on match** (the transposition-table
 //! pattern: a hash collision can only cost a missed reuse, never a wrong
 //! result):
 //!
@@ -23,7 +23,7 @@
 //!   misses. The roll identity is verified separately because the DPS
 //!   pipeline reads roll-dependent terms (the weapon pool, jittered leech)
 //!   outside the pre-folded base.
-//! - **ledger cache**: full damage ledgers (M4) keyed by the build hash +
+//! - **ledger cache**: full damage ledgers keyed by the build hash +
 //!   main skill + target + set-conversion flag + cfg + roll + semantics
 //!   identity, exact-verified by the build signature, the combat stats, and
 //!   the identity.
@@ -43,7 +43,7 @@
 //!
 //! The counters are atomic: the cache lives inside [`crate::build::Evaluator`]
 //! and is shared by every rayon worker of a search. Requests count every
-//! lookup; hits are the subset served without recomputation. The M9 harness
+//! lookup; hits are the subset served without recomputation. The harness
 //! reads them as `SearchOutcome::cache_hits`.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -69,7 +69,7 @@ pub struct EvalIdentity {
     /// The actual imported slot rolls (merged per-slot stat maps), empty
     /// outside `RollMode::Imported`.
     pub imported_rolls: Arc<HashMap<Slot, HashMap<u16, f32>>>,
-    /// M1 game-data provenance fingerprint hash (0 = unknown/synthetic
+    /// game-data provenance fingerprint hash (0 = unknown/synthetic
     /// data; in-process caches are per-evaluator, so a constant is sound).
     pub data_fingerprint: u64,
 }
@@ -221,7 +221,7 @@ pub struct ScoreKey {
     pub target: u64,
     /// `include_set_conversions` flag of the DpsContext.
     pub flag: bool,
-    /// M23 score-path proc credit toggle (results differ by the closed-form
+    /// score-path proc credit toggle (results differ by the closed-form
     /// credit when on).
     pub proc_credit: bool,
     /// Roll identity: roll mode + actual imported rolls.
@@ -348,12 +348,12 @@ impl EquippedPaths {
 }
 
 /// The evaluation cache of one [`crate::build::Evaluator`]. Defaults to
-/// enabled with the search-sized capacities; `EvalCache::disabled()` pins a
+/// enabled with the search-sized capacities; `EvalCache::disabled` pins a
 /// request-free cache for the exhaustive solver, whose candidates never
 /// repeat (and whose per-candidate evals are too cheap to justify hashing).
 pub struct EvalCache {
     enabled: bool,
-    /// M23 score-path proc credit toggle: when false, `score_target_inner`
+    /// score-path proc credit toggle: when false, `score_target_inner`
     /// adds no closed-form trigger-stream credit and its scores are
     /// bit-identical to the pre-credit pipeline. Atomic because workers
     /// read it on every score call; set once at evaluator setup.
@@ -412,12 +412,12 @@ impl EvalCache {
         self.enabled
     }
 
-    /// The M23 score-path proc credit toggle (default ON).
+    /// The score-path proc credit toggle (default ON).
     pub fn proc_credit_enabled(&self) -> bool {
         self.proc_credit.load(Ordering::Relaxed)
     }
 
-    /// Set the M23 score-path proc credit toggle. Call before any scoring
+    /// Set the score-path proc credit toggle. Call before any scoring
     /// happens; cached score results are keyed by the flag, so a mid-process
     /// switch only re-computes rather than serving stale rows.
     pub fn set_proc_credit_enabled(&self, on: bool) {

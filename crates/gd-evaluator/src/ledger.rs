@@ -342,7 +342,7 @@ pub fn fold_sources(ev: &Evaluator, build: &Build, cfg: &CharConfig) -> Vec<Sour
 }
 
 /// The provenance of one folded stat: every source that contributes to it,
-/// with each source's exact contribution. The B milestone renders
+/// with each source's exact contribution. The implementation renders
 /// `why is fire% 214%` answers from this.
 #[derive(Debug, Clone)]
 pub struct StatProvenance {
@@ -404,7 +404,7 @@ pub fn render_stat_provenance(p: &StatProvenance) -> String {
     out
 }
 
-/// Build the full damage ledger through the M12 ledger cache: identical
+/// Build the full damage ledger through the ledger cache: identical
 /// (build, main skill, target, set-conversion flag, evaluation identity)
 /// requests are served from the evaluator's cache instead of re-folding and
 /// re-deriving every line. Exactness is the cache's usual signature + combat
@@ -2352,7 +2352,7 @@ mod tests {
         }
     }
 
-    /// Synthetic fixture mirroring the M3 conversion-order test, extended
+    /// Synthetic fixture mirroring the conversion-order test, extended
     /// with a global flat source: 100 physical base, 100% phys->fire local
     /// conversion, +100% physical and +300% fire skill-side terms, and a
     /// +50 flat fire item -> the 100 physical converts to fire; (100 fire +
@@ -2592,7 +2592,7 @@ mod tests {
         );
     }
 
-    /// M21a: the capture-comparison table on the M3 conversion fixture —
+    ///: the capture-comparison table on the conversion fixture —
     /// the protocol terms (raw skill damage, flat pool, converted,
     /// % pool, total-damage multiplier, final tooltip min/max) carry the
     /// model's values, the min/max sides average to the pipeline hit, and
@@ -2644,7 +2644,7 @@ mod tests {
         );
     }
 
-    /// M21a: capture_terms refuses a skill with no damage terms (a pure
+    ///: capture_terms refuses a skill with no damage terms (a pure
     /// utility skill cannot produce a tooltip comparison).
     #[test]
     fn capture_terms_rejects_damageless_skills() {
@@ -2667,7 +2667,7 @@ mod tests {
         assert!(err.contains("no damage terms"), "{err}");
     }
 
-    /// M12 provenance: every folded stat's sources sum to its value in the
+    /// provenance: every folded stat's sources sum to its value in the
     /// full fold, and the render answers `why is <stat> <value>?`.
     #[test]
     fn stat_provenance_sources_sum_to_the_folded_value() {
@@ -2737,7 +2737,7 @@ mod tests {
         assert!(render_stat_provenance(&empty).contains("no contributing source"));
     }
 
-    /// M21f pin: an allocated modifier of a permanent sheet skill folds at
+    /// pin: an allocated modifier of a permanent sheet skill folds at
     /// its full-build level inside its parent's source, so the per-source
     /// sum reconciles with the full fold (the level-0 bug under-reported by
     /// the modifier's level delta).
@@ -2821,7 +2821,7 @@ mod tests {
         );
     }
 
-    /// M12 ledger cache: identical (build, skill, target) requests hit; a
+    /// ledger cache: identical (build, skill, target) requests hit; a
     /// skill-state or gear-state change misses.
     #[test]
     fn ledger_cache_serves_repeats_and_misses_on_state_changes() {
@@ -2885,7 +2885,7 @@ mod tests {
         assert_eq!(after_skill_switch.ledger_hits, 1);
     }
 
-    /// P0-C: the ledger cache must not serve a nominal ledger for an
+    ///: the ledger cache must not serve a nominal ledger for an
     /// imported-roll request (or vice versa), and nominal -> imported ->
     /// nominal must reproduce the same nominal ledger.
     #[test]

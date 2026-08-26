@@ -249,7 +249,7 @@ pub fn proc_dot_dps(
 ///   rotation mode reads the ledger's achieved bound-skill stream, static
 ///   mode the main skill's isolated rate;
 /// - defensive side: the documented default [`EncounterAssumptions`]
-///   (midpoint of the M17 ensemble's sustained band) rolled against this
+/// (midpoint of the ensemble's sustained band) rolled against this
 ///   character's sheet DA/dodge/block state;
 /// - `kills_per_sec`: the uniform-clear assumption over the engagement
 ///   window;
@@ -586,7 +586,7 @@ impl Evaluator<'_> {
     }
 
     /// Allocated devotion-star procs (constellation layout resolved).
-    /// Crate-visible: the M23 score-path proc credit plan shares the same
+    /// Crate-visible: the score-path proc credit plan shares the same
     /// star resolution as the static scheduler.
     pub(crate) fn allocated_stars(&self, build: &Build) -> Vec<(String, ProcSkill)> {
         let allocated: Vec<String> = if build.devotions.stars.is_empty() {
@@ -1495,7 +1495,7 @@ mod buff_fold_tests {
         let mut base = vec![0.0f32; vocab.len()];
         ev.fold_devotions(&mut base, &mut [], &build);
         assert_eq!(base[oa as usize], 0.0);
-        // ...and the weighted fold owns its stats instead.
+        //...and the weighted fold owns its stats instead.
         let fold = ev.static_buff_fold(&build, &TargetProfile::default(), &Sheet::default(), 2.0);
         assert!(fold.has_stats());
         let expected = 25.0 * fold.terms[0].uptime as f32;

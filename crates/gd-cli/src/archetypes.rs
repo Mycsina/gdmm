@@ -1,4 +1,4 @@
-//! Archetype evaluator matrix (M5): ten fixture builds, one per evaluation
+//! Archetype evaluator matrix: ten fixture builds, one per evaluation
 //! path the optimizer must be correct on before exact search. Each fixture is
 //! a legal build spec plus a locked reference capture; the `archetypes`
 //! command evaluates every fixture and prints the regression table. A later
@@ -37,7 +37,7 @@ use crate::{new_evaluator, parse_build_spec};
 
 /// One main-skill evaluation of a fixture: the skill path plus an optional
 /// static rotation of cooldown skills evaluated at their isolated rates
-/// (full rotation scheduling is M16).
+/// Full rotation scheduling is handled by the rotation scheduler.
 #[derive(serde::Deserialize, Debug)]
 pub struct FixtureEvaluation {
     pub label: String,
@@ -172,7 +172,7 @@ fn evaluate_row(
 
     let (folded, _, _) = gd_evaluator::build::fold_build_base(ev, build, cfg);
 
-    // Ledger-attributable terms (M4 method): the damage ledger of every
+    // Ledger-attributable terms: the damage ledger of every
     // evaluation must reconcile with the full evaluator exactly; a nonzero
     // residual is an error, never a fudge factor.
     for skill_path in &skills {

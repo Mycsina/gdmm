@@ -1,7 +1,7 @@
 //! Schema coverage: which fields and skill templates the typed model
 //! consumes, and the development-mode rejection of unclassified fields.
 //!
-//! The audit contract (P0-D2 owner decision):
+//! The audit contract:
 //!
 //! - consumed fields: OK;
 //! - deliberately-ignored fields: OK;
@@ -98,7 +98,7 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "__procRrLife",
         "__procRrPoison",
         "__procRrBleeding",
-        // M5: DoT, retaliation, weapon-pool, channel, and form fields.
+        // DoT, retaliation, weapon-pool, channel, and form fields.
         "skillChanceWeight",
         "duration",
         "timeBetweenAttacks",
@@ -116,7 +116,7 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "onHitActivationChance",
         "skillChargeLevel",
         "skillChargeDuration",
-        // M22 charge-cycle fields: the maximum stored charge count and the
+        // charge-cycle fields: the maximum stored charge count and the
         // per-charge recharge time of cooldown-charge skills (Grenado,
         // Canister Bomb, Stun Jacks; +charges passives like Ulzuin's Chosen).
         "cooldownCharges",
@@ -126,7 +126,7 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "retaliationDamageMultModifier",
         "retaliationGlobalChance",
         "isPetDisplayable",
-        // M15: clear/AoE metadata consumed by the skill parser
+        // Clear/AoE metadata consumed by the skill parser
         // (crates/gd-model/src/skills.rs::clear_metadata).
         "projectileExplosionRadius",
         "explosionRadius",
@@ -195,9 +195,9 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "characterRunSpeedMaxModifier",
         "defensiveElementalResistance",
         "defensiveAllResistance",
-        // M17 defense inputs (charsheet::sheet_refs): life leech, absorbed
+        // defense inputs (charsheet::sheet_refs): life leech, absorbed
         // damage, dodge, crowd-control resistance, shield block. The
-        // per-type CC fields are folded beside the generic value since M23
+        // per-type CC fields are folded beside the generic value since
         // mech-defense.
         "offensiveLifeLeechMin",
         "offensiveLifeLeechMax",
@@ -233,7 +233,7 @@ pub fn eval_read_set() -> BTreeSet<String> {
         "defensiveBlockChance",
         "blockRecoveryTime",
         "characterDefensiveBlockRecoveryReduction",
-        // M17 circuit breakers: the life-threshold trigger fields of
+        // circuit breakers: the life-threshold trigger fields of
         // `Skill_PassiveOnLifeBuffSelf` records (Blast Shield, Arcane Will)
         // and the attacker-CC payload of on-hit defensive procs.
         "lifeMonitorPercent",
@@ -413,7 +413,7 @@ impl SkillSupport {
 /// classified.
 const SKILL_RULES: &[(SkillSupport, &[&str])] = &[
     // Channeling: per-tick damage, channel rate, and per-second energy are
-    // modeled (M5). The v1.3 defensive-while-channeling stats are not
+    // modeled. The v1.3 defensive-while-channeling stats are not
     // consumed (field-level coverage gaps remain listed).
     (
         SkillSupport::Supported,
@@ -443,7 +443,7 @@ const SKILL_RULES: &[(SkillSupport, &[&str])] = &[
     // end-to-end in `pet_dps` (briarthorn, hellhound, raven, skeletons,
     // manticore, blightbeast). Spawns whose monster record is
     // `Class = PetPlayerScaling` (Thermite Mines, Storm Totem, Blade Spirit,
-    // ...) inherit player stats by an unmodeled mechanism, so only their
+    //...) inherit player stats by an unmodeled mechanism, so only their
     // debuff RR is extracted - the template stays partial until that
     // inheritance has evidence.
     (
@@ -483,10 +483,10 @@ const SKILL_RULES: &[(SkillSupport, &[&str])] = &[
     ),
     (SkillSupport::Partial, &["Skill_WeaponPool"]),
     // WPS: the weapon-pool distribution with renormalized chances is
-    // modeled (M5).
+    // modeled.
     (SkillSupport::Supported, &["Skill_WPAttack"]),
-    // Secondary skills fire from another skill or a pet (mechanics backlog
-    // Per-activation attack riders evaluate inside their
+    // Secondary skills fire from another skill or a pet. Per-activation
+    // attack riders evaluate inside their
     // parent's hit (class_trees attaches them like tree modifiers), and the
     // PetModifier link nodes resolve to real stat arrays consumed by gear
     // pet bonuses and the pet pool. Everything else keeps a documented
@@ -573,7 +573,7 @@ const SKILL_RULES: &[(SkillSupport, &[&str])] = &[
         ],
     ),
     // Shapeshift: the form state (form stats, granted attack, uptime) is
-    // modeled (M5).
+    // modeled.
     (SkillSupport::Supported, &["Skill_Shapeshift"]),
     (
         SkillSupport::ParsedEvalUnsupported,
@@ -623,7 +623,7 @@ mod tests {
             ("SkillTree", SkillSupport::Supported),
             ("Skill_WeaponPool_BasicAttack", SkillSupport::Supported),
             // WPS family, including the v1.3.0.x additions: the weapon-pool
-            // distribution with renormalized chances is modeled (M5).
+            // distribution with renormalized chances is modeled.
             ("Skill_WPAttack", SkillSupport::Supported),
             ("Skill_WPAttack_Radius", SkillSupport::Supported),
             ("Skill_WPAttack_BasicAttack", SkillSupport::Supported),
@@ -1027,7 +1027,7 @@ mod tests {
     /// The audit contract, one state at a time: consumed and deliberately
     /// ignored fields pass; an unclassified field (no disposition) fails by
     /// name. The explicit-unsupported state is currently unreachable through
-    /// real data — [`KNOWN_UNSUPPORTED`] has been empty since M23
+    /// real data — [`KNOWN_UNSUPPORTED`] has been empty since
     /// mech-defense consumed its only entry — so the debt report is asserted
     /// empty rather than synthesized.
     #[test]

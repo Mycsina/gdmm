@@ -1,23 +1,23 @@
-//! M18: the Pareto archive over the objective dimensions (epsilon-dominance
+//! The Pareto archive over the objective dimensions (epsilon-dominance
 //! grid) plus the user-facing selection rules (presets).
 //!
 //! # Dimensions
 //!
 //! Every final (constraint-feasible) build the search produces is inserted
 //! into the archive; the archive keeps the epsilon-nondominated set. The
-//! eight dimensions span the objective surface the prior milestones
+//! eight dimensions span the objective surface the prior implementations
 //! introduced:
 //!
 //! | dim | direction | source | default epsilon |
 //! |---|---|---|---|
-//! | `dps` | max | the objective's primary DPS (M15 aggregates / the configured target) | 500 |
-//! | `clear` | max | M15 aggregated clear score (default ensemble, clear profiles) | 0.05 |
-//! | `survival` | max | M17 worst-scenario TTW-with-sustain (capped at the 300 s horizon) | 3.0 s |
-//! | `burst` | max | M17 worst-scenario burst-window survival margin: life / 99th-percentile burst damage | 0.25 |
+//! | `dps` | max | the objective's primary DPS ( aggregates / the configured target) | 500 |
+//! | `clear` | max | aggregated clear score (default ensemble, clear profiles) | 0.05 |
+//! | `survival` | max | worst-scenario TTW-with-sustain (capped at the 300 s horizon) | 3.0 s |
+//! | `burst` | max | worst-scenario burst-window survival margin: life / 99th-percentile burst damage | 0.25 |
 //! | `energy` | max | sustained surplus ratio `(regen − cost) / max(regen, cost, 1)` | 0.1 |
 //! | `buttons` | min | A button-burden: allocated rotation buttons | 1.0 |
 //! | `apm` | min | A estimated presses per minute | 10.0 |
-//! | `farm` | min | M11 attainability proxy: affix + jitter burden (see `farmability_score`) | 0.25 |
+//! | `farm` | min | attainability proxy: affix + jitter burden (see `farmability_score`) | 0.25 |
 //!
 //! Minimized dimensions enter the grid normalized (`-floor(v/eps)`), so the
 //! epsilon-dominance relation is uniformly "componentwise ≥ with at least
@@ -30,7 +30,7 @@
 //! an archive member's cell dominates its cell; it removes members whose
 //! cell it dominates; within a cell at most one representative survives,
 //! chosen by the primary dimension (max `dps`, tie: lower canonical hash).
-//! Semantic duplicates are rejected by the M12 canonical build hash (exact
+//! Semantic duplicates are rejected by the canonical build hash (exact
 //! structural equality on hash match). The relation is a partial order over
 //! cells, so the archive is insertion-order independent (pinned by tests).
 //!
@@ -47,7 +47,7 @@
 //!   use `(v - lo) / (hi - lo)`, minimized dimensions use
 //!   `(hi - v) / (hi - lo)`, and degenerate dimensions normalize to 1.0;
 //!   default weights are 1.0 per dimension. This is the documented
-//!   knee/weighted point the M17-deprecated scalar `--objective balanced` now
+//!  knee/weighted point the scalar `--objective balanced` now
 //!   maps to.
 //! - `celestial-killer`: max `dps` among entries with `survival >= 30.0`
 //!   (the worst-scenario TTW floor; 30 s of celestial-class survivability).
@@ -355,12 +355,12 @@ pub struct FrontierProjection {
 pub enum Dimension {
     /// Primary-objective DPS (maximize).
     Dps,
-    /// M15 aggregated clear score (maximize).
+    /// aggregated clear score (maximize).
     Clear,
-    /// M17 worst-scenario TTW-with-sustain, capped at the horizon
+    /// worst-scenario TTW-with-sustain, capped at the horizon
     /// (maximize).
     Survival,
-    /// M17 worst-scenario burst-window survival margin (maximize).
+    /// worst-scenario burst-window survival margin (maximize).
     Burst,
     /// Sustained energy surplus ratio (maximize).
     Energy,
@@ -368,7 +368,7 @@ pub enum Dimension {
     Buttons,
     /// Estimated presses per minute (minimize).
     Apm,
-    /// M11 attainability proxy: affix + roll-jitter burden (minimize).
+    /// attainability proxy: affix + roll-jitter burden (minimize).
     Farm,
 }
 
@@ -435,7 +435,7 @@ fn normalized_selection_value(dim: Dimension, value: f32, lo: f32, hi: f32) -> f
     }
 }
 
-/// The balanced selection's smoothing floor (M22): the effective weight of a
+/// The balanced selection's smoothing floor: the effective weight of a
 /// dimension is `w / (normalized value + KNEE_SMOOTHING)`, bounding how much
 /// any single dimension's weight can outvote the others. A dimension at the
 /// top of its range contributes at most `w / (1 + KNEE_SMOOTHING)`; a
@@ -608,7 +608,7 @@ impl ArchiveConfig {
     }
 }
 
-/// One archived build: the M12 canonical hash, the build, and its point.
+/// One archived build: the canonical hash, the build, and its point.
 #[derive(Debug, Clone)]
 pub struct ArchiveEntry {
     pub hash: u64,
@@ -1048,7 +1048,7 @@ impl Archive {
             .map(|(i, _)| i)
     }
 
-    /// The weighted selection (the M18 `balanced` rule): the entry
+    /// The weighted selection (the `balanced` rule): the entry
     /// maximizing `Σ w_d · norm_d` over the archive, where `norm_d` is the
     /// direction-aware min-max normalization of dimension `d` (degenerate
     /// dimensions — identical across the archive — normalize to 1.0 for every
@@ -1056,7 +1056,7 @@ impl Archive {
     /// Default weights are 1.0 per dimension; `weights` must have 8 entries
     /// aligned with `DIMENSIONS`.
     ///
-    /// M22: each dimension's contribution is bounded to
+    ///: each dimension's contribution is bounded to
     /// `w_d · norm_d / (norm_d + KNEE_SMOOTHING)` — the effective weight
     /// `w_d / (norm_d + KNEE_SMOOTHING)` caps the relative weight
     /// contribution. The unbounded sum lets one dimension's weight
@@ -1278,14 +1278,14 @@ pub fn weights_with_overrides(overrides: &[(String, f32)]) -> Result<[f32; 8], S
     Ok(weights)
 }
 
-/// The M11 attainability (farmability) proxy of a build, documented as a
+/// The attainability (farmability) proxy of a build, documented as a
 /// deterministic burden score over the model's roll data (minimize):
 ///
 /// - 1.0 per equipped ascended affix (`affix_ascended_tier`: the GDX3
 ///   ascendant-mode affixes, the rarest obtainable layer the model knows);
 /// - 0.25 + jitter/100 per other equipped affix (an affix must be farmed;
 ///   its `lootRandomizerJitter` is the width of the roll the game applies —
-///   the M20 jitter census spans 5-55%);
+/// the jitter census spans 5-55%);
 /// - 0 for base gear, components, augments, sets, and relic bonuses (their
 ///   records carry no jitter in the installed data, per `rolls`).
 pub fn farmability_score(ev: &Evaluator, build: &Build) -> f32 {
@@ -1313,8 +1313,8 @@ pub fn farmability_score(ev: &Evaluator, build: &Build) -> f32 {
 
 /// The complete archive point of a build: `dps` is the objective's primary
 /// DPS (caller-supplied; every other dimension is derived here from the
-/// loaded model and the build's own result). The M15 clear score comes from
-/// the default ensemble (the two clear-relevant presets); the M17 survival
+/// loaded model and the build's own result). The clear score comes from
+/// the default ensemble (the two clear-relevant presets); the survival
 /// and burst dimensions come from the default scenario ensemble (all six
 /// presets, worst-profile aggregation — the worst scenario is the binding
 /// survival constraint by construction).
@@ -3026,7 +3026,7 @@ mod tests {
         assert_ne!(a.entries()[eq].point.dps(), 110.0);
     }
 
-    /// M22: the Grenado showcase overshoot — `--balanced-weight survival=3`
+    ///: the Grenado showcase overshoot — `--balanced-weight survival=3`
     /// selected a knee with dps 4,424 against the archive's dps range
     /// 1,752-102,380 (survival 8.1-31.9): the survival dimension's weight
     /// collapsed dps to the bottom decile. The bounded contribution (see
@@ -3511,7 +3511,7 @@ mod tests {
         assert!((hungry.value(Dimension::Energy) - (-3.0 / 4.0)).abs() < 1e-6);
     }
 
-    /// M21 warm-start: `build_from_spec_json` is the exact inverse of
+    /// warm-start: `build_from_spec_json` is the exact inverse of
     /// `build_spec_json` — the opaque spec the run report carries round-trips
     /// back into the build the next stage seeds from.
     #[test]

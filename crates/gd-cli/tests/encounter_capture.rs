@@ -1,4 +1,4 @@
-//! Schema checks for the W5 encounter capture (M21e calibration input).
+//! Schema checks for the W5 encounter capture ( calibration input).
 //!
 //! Pure JSON validation: the capture file's required keys, the confidence
 //! label (never promoted to "measured"), and the event-CSV preservation

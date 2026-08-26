@@ -1,4 +1,4 @@
-//! M23 C3: baseline-relative actionable build deltas.
+//! C3: baseline-relative actionable build deltas.
 //!
 //! This module joins existing build distance, archive metrics, and confidence
 //! data. It does not run a second evaluator or a full ablation for each result.

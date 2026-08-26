@@ -1,14 +1,14 @@
 //! The build-level fuzz harness (fixed-seed corpus in the suite,
 //! `GDMM_FUZZ_ITERS`-gated extended corpus).
 //!
-//! Random but legal builds (per-slot item/addon pools, the M8 allocator's
+//! Random but legal builds (per-slot item/addon pools, the allocator's
 //! legality rules — mastery unlocks, hard caps, the point budgets, one
 //! exclusive, devotion layout legality via the shared `DevotionRules`,
 //! random target profiles) and random mutation sequences, asserting the nine
-//! invariants of the review plus the M21c metamorphic checks:
+//! invariants of the review plus the metamorphic checks:
 //!
 //! 1. full and incremental evaluations agree (`BuildDelta` vs the full fold,
-//!    reusing the B milestone's `evaluate_verified`);
+//! reusing the implementation `evaluate_verified`);
 //! 2. spec JSON serialization round-trips (`build_spec_json` ->
 //!    `parse_build_spec`);
 //! 3. build hash stable across re-evaluation;
@@ -22,7 +22,7 @@
 //! 9. static and one-skill rotation evaluation agree under documented
 //!    conditions.
 //!
-//! Metamorphic checks that pin the M21c repairs:
+//! Metamorphic checks that pin the repairs:
 //! a. mitigation order: physical damage after resistance then armor (the
 //!    `armor_factor_post_resist` contract; the 1000 phys / 50% resist /
 //!    400 armor / 100% absorption example must yield ~100, not ~300);
@@ -535,7 +535,7 @@ impl CheckFail {
     }
 }
 
-/// Tolerance-aware closeness (the B milestone's definition, with equal
+/// Tolerance-aware closeness (the implementation definition, with equal
 /// infinities treated as close: `inf == inf` must not trip the NaN
 /// comparison).
 pub fn close(a: f32, b: f32) -> bool {
@@ -772,7 +772,7 @@ pub fn check_spec_round_trip(
 }
 
 /// Invariant 3: the build hash is stable across re-evaluation (including
-/// the M12 fold-cache path: the second evaluation is a cache-served repeat).
+/// the fold-cache path: the second evaluation is a cache-served repeat).
 pub fn check_hash_stability(
     ctx: &FuzzCtx,
     seed: u64,
@@ -920,9 +920,9 @@ pub fn has_allocated_modifier(ctx: &FuzzCtx, build: &Build) -> bool {
 }
 
 /// Invariant 8: removing a source removes exactly its provenance
-/// contribution. The per-source folds sum to the full fold (the M12
+/// contribution. The per-source folds sum to the full fold (the
 /// provenance contract; allocated modifiers fold at their full-build level
-/// since the M21f fix); removing an isolation-folded source with no
+/// since the fix); removing an isolation-folded source with no
 /// interaction flags subtracts exactly its own fold.
 pub fn check_source_removal(
     ctx: &FuzzCtx,
@@ -1072,7 +1072,7 @@ pub fn check_explain_ablations(
         ));
     }
     // Provenance sums against the full fold for a few sheet stats (allocated
-    // modifiers fold at their full-build level since the M21f fix).
+    // modifiers fold at their full-build level since the fix).
     let full_base = gd_evaluator::build::fold_build_base(&ctx.ev, build, cfg).0;
     for stat in [
         "characterLife",
@@ -1173,10 +1173,10 @@ pub fn has_offensive_procs(ctx: &FuzzCtx, build: &Build) -> bool {
 }
 
 /// Invariant 9: static and one-skill rotation evaluation agree under the
-/// documented conditions. The M16 single-skill equivalence holds for plain
+/// documented conditions. The single-skill equivalence holds for plain
 /// cooldown-driven castables; the corpus has surfaced structural divergences
 /// between the two arms that are excluded by declared preconditions (the
-/// seeds are pinned by the ignored regression tests, M21f findings):
+/// seeds are pinned by the ignored regression tests, findings):
 /// - offensive devotion procs (the static excludes proc damage; the rotation
 ///   binds procs to the stream);
 /// - buff-window mains (`skillActiveDuration`; the rotation recasts on
@@ -1188,7 +1188,7 @@ pub fn has_offensive_procs(ctx: &FuzzCtx, build: &Build) -> bool {
 ///   0 (rate = 1/C), while the sim gates by max(C, cast_time) — asserted
 ///   only when cooldown >= cast_time;
 /// - cooldown-reset passives and channeled mains (the reset expectation and
-///   channel-hold assembly differ between the arms; the M16 synthetic tests
+/// channel-hold assembly differ between the arms; the synthetic tests
 ///   pin the canonical cases).
 ///   Plus: single-skill priority, no MAPM limit, no movement loss, sustainable
 ///   energy (no dry-out), and the window-boundary tolerance — the simulator's
@@ -1713,7 +1713,7 @@ fn synthetic_skill(path: &str, type_name: &str) -> gd_model::skills::Skill {
     }
 }
 
-/// The channeled-DoT fixture pair (mirror of the M16 scheduler tests): the
+/// The channeled-DoT fixture pair (mirror of the scheduler tests): the
 /// channel ticks 4/s with a 0.25 s fire DoT; the interrupter holds the
 /// channel to five held seconds in a ten-second window.
 fn synthetic_channel_setup(
@@ -1969,7 +1969,7 @@ mod tests {
         assert!(failures.is_empty(), "{failures:?}");
     }
 
-    /// PINNED M21f FINDING (xfail; run explicitly to verify the pinned
+    /// PINNED FINDING (xfail; run explicitly to verify the pinned
     /// state): the static rate model and the rotation simulator diverge on
     /// two cadence inputs (the seeds below reconstruct deterministically
     /// from the corpus):
@@ -2022,18 +2022,18 @@ mod tests {
         }
     }
 
-    /// PINNED M21f FINDING (regression pin): `gd_evaluator::ledger::fold_sources`
+    /// PINNED FINDING (regression pin): `gd_evaluator::ledger::fold_sources`
     /// used to fold each skill in isolation, so an allocated modifier (e.g.
     /// blastshield2 of the blastshield1 toggle) folded at level 0 inside its
     /// parent's source instead of its full-build level. The documented
     /// provenance contract ("the per-source values sum exactly to the
     /// full-build fold") was therefore violated on builds with allocated
-    /// modifiers — the M12 provenance sum did not reconcile with the full
+    /// modifiers — the provenance sum did not reconcile with the full
     /// fold, and the removal-delta of such a source was not its isolated
     /// fold. Seed 20260811 (spec below): characterDefensiveAbility folded to
     /// 1651 but the per-source sum was 1551 (deficit 100 = blastshield2's DA
     /// at its full-build level 6 (120) minus its level-0 fold (20) inside
-    /// the parent's source). FIXED in M22 (fold_sources mirrors the
+    /// the parent's source). FIXED in (fold_sources mirrors the
     /// full-build modifier allocations of permanent sheet skills); this test
     /// pins the reconciliation.
     #[test]

@@ -1,4 +1,4 @@
-//! Milestone B: first-class ablation reports.
+//! First-class ablation reports.
 //!
 //! `build_report` answers the three explainability questions for a fixed
 //! build spec:
@@ -17,12 +17,12 @@
 //!    i.e. whether it is a temporary feeder), and the proc binding with its
 //!    expected trigger rate (stream-derived under rotation).
 //!
-//! **Round-trip honesty** (the milestone's real deliverable): every delta is
-//! computed through the M12 exact incremental path (`BuildDelta`) and every
+//! **Round-trip honesty** (the implementation real deliverable): every delta is
+//! computed through the exact incremental path (`BuildDelta`) and every
 //! modified build whose numbers the report prints is ALSO evaluated through
 //! the full fold (`Evaluator::evaluate_target`). The two paths must agree
 //! within f32 tolerance on every state; a disagreement is an evaluator bug
-//! and is reported as an honesty violation, never papered over. The M5
+//! and is reported as an honesty violation, never papered over. The
 //! fixture sweep runs this per slot/skill/constellation and fails on any
 //! line.
 
@@ -39,7 +39,7 @@ use gd_model::items::{SLOTS, Slot, slot_index};
 use gd_model::vocab::SparseStat;
 use gd_rotation::RotationConfig;
 
-/// Tolerance convention for the honesty check, matching the M12 metamorphic
+/// Tolerance convention for the honesty check, matching the metamorphic
 /// test: relative 1e-3 plus a small absolute floor.
 pub fn close(a: f32, b: f32) -> bool {
     let tol = 1e-3 * a.abs().max(b.abs()).max(1.0) + 1e-2;
@@ -287,7 +287,7 @@ pub struct SkillStep {
     /// Survival scalar change (positive: the point helps survival).
     pub survival_delta: f32,
     /// The per-level stat delta of this step changes shape vs the previous
-    /// step (an M8 breakpoint).
+    /// step (an breakpoint).
     pub breakpoint: bool,
     pub honesty_ok: bool,
 }
@@ -346,7 +346,7 @@ pub struct ProcInfo {
     pub uptime: f64,
     /// The binding rationale: which candidate skills and their rates.
     pub rationale: String,
-    /// Whether the binding came from the M16 rotation stream.
+    /// Whether the binding came from the rotation stream.
     pub stream_derived: bool,
 }
 
@@ -384,7 +384,7 @@ pub struct AblationReport {
     /// Base build result (rotation mode when configured, else static).
     pub base: BuildResult,
     pub base_survival: f32,
-    /// M23-A3 mechanics confidence of the base build: absolute (the worst
+    /// mechanics confidence of the base build: absolute (the worst
     /// level over every classified component) and baseline-relative (the
     /// worst level over the non-cancelling components). The candidate
     /// surface: a proposed change on this build can never masquerade as
@@ -1030,7 +1030,7 @@ fn ablate_skill(
             ));
         }
         let dps = verified.result.dps;
-        // The per-level stat delta of this step vs the previous step: the M8
+        // The per-level stat delta of this step vs the previous step: the
         // breakpoint definition (the shape of the per-level stat delta
         // changes).
         let stat_delta: Vec<SparseStat> = if let Some(skill) = ev.find_skill(path) {
@@ -1974,7 +1974,7 @@ mod tests {
         assert!(last.honesty_ok);
     }
 
-    /// M23-A3 + the explain report carries the confidence
+    /// + the explain report carries the confidence
     /// block. The demo fixture's percent terms are BARE (no chance pair), so
     /// they route nowhere near the bonus stage and classify without a
     /// flagged damage-pool component at all — the blanket approximation is
@@ -2007,7 +2007,7 @@ mod tests {
         );
     }
 
-    /// M23-A3: an explicitly unsupported granted skill consumes the A1
+    /// An explicitly unsupported granted skill consumes the grant
     /// report entry (record, mechanic, expected relevance, reason) into an
     /// unsupported confidence component — no duplicated data, no silent
     /// zero.
@@ -2015,7 +2015,7 @@ mod tests {
     fn unsupported_grant_surfaces_as_an_unsupported_component() {
         let (mut vocab, trees, mut items, build, cfg) = fixture();
         // A weapon-pool-attack granted skill: under the non-WPS main skill
-        // the A1 machinery reports it explicitly unsupported.
+        // the grant machinery reports it explicitly unsupported.
         let grant_path = "skills/item_wps.dbr".to_string();
         let mut wps = empty_skill();
         wps.path = grant_path.clone();
@@ -2079,11 +2079,11 @@ mod tests {
         );
     }
 
-    /// M23-A3 + P0-D2: the mechanics-confidence pipeline is independent of
+    /// +: the mechanics-confidence pipeline is independent of
     /// the field-level audit contract. Field dispositions (coverage.rs) feed
     /// only the data audit (dev gate / debt report / release warnings);
     /// A3 components are classified from the candidate's MECHANISMS — grants
-    /// through the A1 report, the damage pool terms, the survival magnitudes.
+    /// through the grant report, the damage pool terms, the survival magnitudes.
     /// So an evaluated candidate whose gear carries an audited defensive
     /// field (characterEnergyAbsorptionPercent, consumed on the survival
     /// path after energy absorption became a supported survival input) still
@@ -2093,7 +2093,7 @@ mod tests {
     /// contract changes a field's disposition.
     #[test]
     fn unsupported_field_dispositions_do_not_silence_the_confidence_pipeline() {
-        // Field leg: the former P0-D explicitly-unsupported disposition is
+        // Field leg: the former explicitly-unsupported disposition is
         // now Supported; the disposition machinery,
         // not the confidence pipeline, owns that classification.
         let read = gd_model::audit::eval_read_set();
@@ -2104,7 +2104,7 @@ mod tests {
             gd_data::coverage::FieldSupport::Supported
         );
         // Mechanics leg: an explicitly unsupported granted skill flows
-        // through the A1 report into the confidence components.
+        // through the grant report into the confidence components.
         let (mut vocab, trees, mut items, build, cfg) = fixture();
         let grant_path = "skills/item_wps.dbr".to_string();
         let mut wps = empty_skill();
@@ -2170,7 +2170,7 @@ mod tests {
         );
     }
 
-    /// M23-A3 relative semantic: a change that only touches components
+    /// relative semantic: a change that only touches components
     /// shared with the baseline keeps a high relative confidence even
     /// where the absolute report is approximate. The fixture's headline
     /// pool term is approximate; adding one point to a stat-less off-skill
@@ -2329,12 +2329,12 @@ mod tests {
         assert!(uptime.reason.contains("static default cadence"));
     }
 
-    /// M23-A3 live-data acceptance on the owner's imported build (the
+    /// live-data acceptance on the owner's imported build (the
     /// acceptance fixture, the same character as the 2026-08-13 save):
     /// the classification matches the evidence — the charge count sits on
-    /// the owner-pinned Ulzuin breakpoint curve (CaptureValidated), the
+    /// the captured Ulzuin breakpoint curve (CaptureValidated), the
     /// Tempest star and the skill-side pool term are Approximate with the
-    /// open captures, every A1-unsupported grant surfaces as an
+    /// open captures, every unsupported grant surfaces as an
     /// Unsupported component, and the absolute confidence cannot
     /// masquerade as validated.
     #[test]
@@ -2461,7 +2461,7 @@ mod tests {
                 .filter(|c| c.mechanic.contains(needle))
                 .collect()
         };
-        // The owner's Ulzuin sits at or below rank 15, on the pinned curve.
+        // The reference Ulzuin sits at or below rank 15, on the pinned curve.
         let charges = by_mechanic("cooldown charges");
         assert_eq!(charges.len(), 1, "{comps:?}");
         assert_eq!(charges[0].confidence, Confidence::CaptureValidated);
@@ -2478,7 +2478,7 @@ mod tests {
         assert_eq!(tempest.len(), 1, "{comps:?}");
         assert_eq!(tempest[0].confidence, Confidence::Approximate);
         assert!(tempest[0].record.ends_with("tier2_13e.dbr"));
-        // Every unsupported grant surfaces with the A1 reason.
+        // Every unsupported grant surfaces with its reason.
         for record in [
             "records/skills/itemskills/legendary/item_barrelsmithcrossfire.dbr",
             "records/skills/itemskills/legendary/item_barrelsmithsalvo.dbr",

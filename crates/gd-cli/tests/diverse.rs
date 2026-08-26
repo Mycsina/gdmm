@@ -33,9 +33,9 @@ fn run(args: &[&str]) -> Output {
     cmd.output().expect("gdmm runs")
 }
 
-/// M21c live smoke: a short objective-diverse run populates the shared
+/// live smoke: a short objective-diverse run populates the shared
 /// archive, writes a parseable compacted front, and reports the three views
-/// and the hypervolume (the brief's real-data verification shape).
+/// and the hypervolume (the documented real-data verification shape).
 #[test]
 fn search_diverse_populates_the_archive_and_reports_views_live_data() {
     let Some(game) = game_dir() else {

@@ -39,8 +39,8 @@
 //!
 //! The save stores each equipped item's record paths and its roll *seeds*
 //! (`seed`, `componentSeed`, `augmentSeed`), not the rolled stat values; the
-//! seed-to-value mapping is the M20 milestone. Until then, imported builds
-//! evaluate at their nominal values and the seeds ride along in the spec.
+//! The seed-to-value mapping is not implemented here. Imported builds
+//! therefore evaluate at nominal values while their seeds remain in the spec.
 
 use std::fmt;
 
@@ -678,7 +678,7 @@ pub struct SaveDump {
 
 /// Walk a `player.gdc` byte stream block by block, recording for every block
 /// its kind, version, declared size, offsets, and the decryption state before
-/// and after its content (per the brief's version/block dump protocol). The
+/// and after its content (per the documented version/block dump protocol). The
 /// walk is shallow: it only reads the version int of each block, then skips
 /// the remaining content, so it needs no per-version field knowledge and
 /// cannot misparse a block it does not understand.
@@ -1812,7 +1812,7 @@ mod tests {
     /// The same decryption cross-check over the real bottle saves, when the
     /// game is installed: every save must dump cleanly (all block checksums
     /// verify), parse, and agree with the GDCX reference walk at every outer
-    /// block. This is the decryption-stream verification of the M21a brief
+    /// block. This is the decryption-stream verification of the documented contract
     /// (seed -> state -> table -> byte-at-position equivalence on the same
     /// file, per block).
     #[test]

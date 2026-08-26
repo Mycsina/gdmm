@@ -1,12 +1,12 @@
-//! Clear/AoE score model (M15).
+//! Clear/AoE score model.
 //!
 //! Clear is scored as a separate, bounded metric: the fraction of a pack's
 //! single-target reference clear rate this build achieves through multi-target
 //! mechanics. A build with no area/radius, no extra projectiles, no pierce,
 //! and no chain scores 0 by construction; the score is monotone in radius and
-//! projectile count, which is what the M15 acceptance fixtures exercise.
+//! projectile count, which is what the acceptance fixtures exercise.
 //!
-//! The model is deliberately coarse (the brief allows and expects that):
+//! The model is deliberately coarse (the documented contract allows and expects that):
 //!
 //! 1. `expected_targets` — per-cast target count from pack geometry and the
 //!    skill's clear mechanics. Pack `size` enemies are assumed uniformly
@@ -71,7 +71,7 @@ impl ClearMeta {
     }
 
     /// Does the skill carry any multi-target mechanic at all? The clear score
-    /// is zero by construction when this is false (M15 acceptance: nonzero
+    /// is zero by construction when this is false ( acceptance: nonzero
     /// only for builds with area/projectile/multi-target mechanics).
     pub fn is_multi_target(&self) -> bool {
         self.radius > 0.0
@@ -190,7 +190,7 @@ mod tests {
 
     #[test]
     fn single_target_build_scores_zero() {
-        // M15 acceptance: nonzero only for builds with area/projectile/
+        // acceptance: nonzero only for builds with area/projectile/
         // multi-target mechanics.
         let meta = single_target_meta();
         let trash = pack(8.0, 6.0);

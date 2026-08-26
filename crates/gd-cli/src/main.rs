@@ -188,7 +188,7 @@ enum Command {
         /// Baseline change-cost weights as name=value (repeatable).
         #[arg(long = "change-cost")]
         change_cost: Vec<String>,
-        /// Disable the score-path trigger-stream proc credit (M23): scores
+        /// Disable the score-path trigger-stream proc credit: scores
         /// revert to the pre-credit pipeline bit-for-bit.
         #[arg(long)]
         no_proc_credit: bool,
@@ -840,7 +840,7 @@ enum DevCommand {
     /// new-value diff to fixtures/repin-diff.md, then applies the changes
     /// with `--yes` (or an interactive confirm). Rows marked unresolved in
     /// the fixtures abort the run loudly. The commit of the diff is the
-    /// human review step.
+    /// human human check.
     Repin {
         /// Apply the re-pin after writing the diff (non-interactive).
         #[arg(long)]
@@ -1238,7 +1238,7 @@ fn rotation_config(
             cfg.movement_uptime_loss = u as f32;
         }
         // Energy accounting mode: "per_cast" (the default)
-        // stutters at dry-out; "average_rate" reproduces the legacy M6
+        // stutters at dry-out; "average_rate" reproduces the legacy
         // integral contract byte-for-byte.
         if let Some(m) = block.get("energy_model").and_then(|v| v.as_str()) {
             cfg.energy_model = match m {
@@ -1500,7 +1500,7 @@ fn warn_unknown_fields(store: &gd_model::store::Store) {
 ///    known model gap, not a value: the run REFUSES them loudly and touches
 ///    nothing.
 /// 4. The old-pinned vs new-value diff is written to
-///    `fixtures/repin-diff.md` (committed by the human as the review step).
+/// `fixtures/repin-diff.md` (committed by the human as the human check).
 ///    `--plan` stops here; `--yes` (or an interactive confirm) applies the
 ///    changes to the fixtures, the manifests, and the registry.
 fn fixtures_repin(game_dir: &Path, yes: bool, plan: bool, force: bool) -> Result<()> {
@@ -1943,7 +1943,7 @@ fn render_row(
     out
 }
 
-/// Render `"key": { ... }` (a value whose children are locked rows) in the
+/// Render `"key": {... }` (a value whose children are locked rows) in the
 /// fixtures' 1-space pretty style, one line per element. `comma` marks
 /// whether the key is followed by a sibling (its closing brace then gets a
 /// trailing comma). `order` optionally fixes the child key order (the
@@ -3248,7 +3248,7 @@ fn build_spec_difficulty(spec: &serde_json::Value) -> Result<gd_evaluator::quali
     }
 }
 
-/// Weapon-swap stance (M8): the 14-slot model represents one active weapon
+/// Weapon-swap stance: the 14-slot model represents one active weapon
 /// set; the game's secondary set is not modeled. The spec format carries an
 /// explicit marker: `"weapon_swap": "single"` (the default and the only
 /// supported value) or `"dual"`. A secondary set is "present" when the
@@ -3363,7 +3363,7 @@ fn parse_execution_options(
     Ok((profiles, aggregation))
 }
 
-/// Build the M15 ensemble config from the CLI ensemble flags. Validates the
+/// Build the ensemble config from the CLI ensemble flags. Validates the
 /// aggregation name, the primary profile, the floor/clear fractions, and the
 /// per-profile name=value pairs.
 fn make_ensemble(
@@ -3458,7 +3458,7 @@ fn parse_name_value(spec: &str, flag: &str) -> Result<(String, f32)> {
     Ok((name.trim().to_string(), value))
 }
 
-/// M21g: parse one --lock-item "fragment[:count]" spec (count defaults to 1).
+///: parse one --lock-item "fragment[:count]" spec (count defaults to 1).
 fn parse_lock_item(spec: &str) -> Result<gd_search::search::LockSpec> {
     let (fragment, count) = match spec.rsplit_once(':') {
         Some((fragment, count)) => (fragment.trim(), count.trim()),
@@ -3479,7 +3479,7 @@ fn parse_lock_item(spec: &str) -> Result<gd_search::search::LockSpec> {
     })
 }
 
-/// M22 warm-start CLI: parse a saved build spec into the search's
+/// warm-start CLI: parse a saved build spec into the search's
 /// initial build. The study runner's inverse parser
 /// (`gd_search::archive::build_from_spec_json`) is reused verbatim; a
 /// spec it cannot turn into a build is a hard error, not a silent
@@ -3557,10 +3557,10 @@ fn print_survival_scores(sv: &gd_survival::SurvivalScores) {
     );
 }
 
-/// Build the M17 survival ensemble config from the CLI flags. `--floor` and
+/// Build the survival ensemble config from the CLI flags. `--floor` and
 /// `--min-survival` both take `scenario=seconds` pairs (the floor is the
 /// scenario's minimum TTW-with-sustain, a hard constraint); `--primary` and
-/// `--aggregation` reuse the M15 machinery over the scenario names.
+/// `--aggregation` reuse the machinery over the scenario names.
 fn make_survival(
     aggregation: &str,
     primary: Option<&str>,
@@ -3622,7 +3622,7 @@ fn make_survival(
     })
 }
 
-/// M9: the search benchmark harness. Resolves the instance list, ensures the
+///: the search benchmark harness. Resolves the instance list, ensures the
 /// optima table is present (solving what is missing when --exhaustive or
 /// --write-table is given), runs the search curve, and prints the metrics.
 #[allow(clippy::too_many_arguments)]
@@ -3962,7 +3962,7 @@ fn render_report(report: &gd_search::bench::BenchReport) -> String {
     out
 }
 
-/// M22 `optimize`: fix the spec's build (gear, skills, devotions,
+/// `optimize`: fix the spec's build (gear, skills, devotions,
 /// attributes) and search only the addon layer. The spec's roll seeds are
 /// honored under the imported roll mode; the report names the mode it used.
 #[allow(clippy::too_many_arguments)]
@@ -4249,7 +4249,7 @@ fn optimize(
     Ok(())
 }
 
-/// Run the M23 C1 baseline-relative improve workflow.
+/// Run the C1 baseline-relative improve workflow.
 #[allow(clippy::too_many_arguments)]
 fn improve(
     game_dir: &std::path::Path,
@@ -4463,7 +4463,7 @@ struct ImproveOptions<'a> {
     frontier_axis: &'a [String],
     change_cost: &'a [String],
     budget_evals: Option<u64>,
-    /// M23: disable the score-path trigger-stream proc credit (scores fall
+    ///: disable the score-path trigger-stream proc credit (scores fall
     /// back to the pre-credit pipeline bit-for-bit).
     no_proc_credit: bool,
 }
@@ -5395,7 +5395,7 @@ fn search(
         devotions,
     } = load_model(game_dir)?;
     let data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
-    // M22 loot pool: the owned-base restriction (resolved against the item
+    // loot pool: the owned-base restriction (resolved against the item
     // database; an empty or unparseable pool fails closed in the resolver).
     let item_pool = match item_pool_path {
         None => None,
@@ -5423,7 +5423,7 @@ fn search(
             Some(pool.paths)
         }
     };
-    // M22: a warm-started build is a starting point, not a candidate source,
+    // a warm-started build is a starting point, not a candidate source,
     // so gear it carries that lies outside the pool is allowed to persist
     // until the search replaces it — but say so loudly.
     if let (Some(pool), Some(init)) = (&item_pool, &initial_build) {
@@ -5485,7 +5485,7 @@ fn search(
         }
     };
 
-    // M18: the archive is enabled when the front is requested explicitly
+    // the archive is enabled when the front is requested explicitly
     // (--front, --preset) or by the balanced objective's selection.
     let eps_overrides = ArchiveConfig::parse_overrides(archive_eps).map_err(anyhow::Error::msg)?;
     let archive_config = ArchiveConfig::default()
@@ -5510,7 +5510,7 @@ fn search(
     let objective_enum = match objective {
         "dps" => Objective::Dps,
         "diverse" => {
-            // M21c: handled by the dedicated driver after the config is
+            // handled by the dedicated driver after the config is
             // built (the chains replace the objective with their own
             // scalarizations).
             diverse_requested = true;
@@ -5794,9 +5794,9 @@ fn search(
     };
     evaluator.build_index();
     cfg.validate_frontier().map_err(anyhow::Error::msg)?;
-    // M21g: fail-closed lock validation and the per-lock header lines (both
+    // fail-closed lock validation and the per-lock header lines (both
     // the diverse driver and the single-engine search share this path; the
-    // M22 item pool restricts the match set to the owned base records). A
+    // item pool restricts the match set to the owned base records). A
     // lock that matches nothing fails with close-name suggestions.
     let policy_locks = cfg
         .policy
@@ -6191,7 +6191,7 @@ fn search(
             secs(energy.recovery_seconds),
             engine.cfg.constraints.recovery_floor * 100.0,
         );
-        // Milestone B: the retained per-slot runner-ups of the gear pass
+        // The retained per-slot runner-ups of the gear pass
         // that produced this build (best candidate, gap vs the chosen item).
         if !slot_ups.is_empty() {
             println!("== per-slot runner-ups (final gear pass) ==");
@@ -6309,7 +6309,7 @@ fn search(
             path.display()
         );
     }
-    // M18: the Pareto archive — the full epsilon-nondominated front over the
+    // the Pareto archive — the full epsilon-nondominated front over the
     // objective dimensions, the preset selection, and the JSON file.
     if let Some(config) = engine.cfg.archive.as_ref() {
         let front = gd_search::archive::Archive::from_entries_with_schema(
@@ -6430,7 +6430,7 @@ fn search(
     Ok(())
 }
 
-/// M21c: the objective-diverse search driver — `--objective diverse` runs
+///: the objective-diverse search driver — `--objective diverse` runs
 /// the parallel scalarized chains into one shared archive, then reports the
 /// three archive views (as-discovered, after offline epsilon-compaction,
 /// preset-selected-from-archive) and the hypervolume against the fixed
@@ -7323,7 +7323,7 @@ fn tooltip(
 /// by search `--save`); when it does not match the loaded data, the roll
 /// interpretation is version-mismatched and this is reported loudly.
 ///
-/// `"weapon_swap"` is the explicit M8 weapon-swap marker: `"single"` (the
+/// `"weapon_swap"` is the explicit weapon-swap marker: `"single"` (the
 /// default; the only modeled configuration — the 14-slot model is one
 /// active weapon set). Any other value, or a `"secondary_gear"` block,
 /// declares a secondary set; the validator emits `WeaponSwapUnsupported`
@@ -7391,7 +7391,7 @@ fn evaluate_spec_file(
     if !errors.is_empty() {
         bail!("invalid build:\n  {}", errors.join("\n  "));
     }
-    // Warning-level spec checks: the M8 weapon-swap stance (a secondary
+    // Warning-level spec checks: the weapon-swap stance (a secondary
     // weapon set is not modeled) and an unresolvable main skill.
     let mut warnings: Vec<String> = violations
         .iter()
@@ -7606,7 +7606,7 @@ fn resolve_devotion_fragment<'a>(
 /// The constellation layout of a build spec: either the `devotions` list
 /// (name fragments resolved to constellation paths) or `devotion_stars`
 /// (exact star paths grouped back into their complete constellations — a
-/// partial selection is rejected because M19 paths are constellation-
+/// partial selection is rejected because paths are constellation-
 /// granular).
 fn layout_from_spec(
     spec: &serde_json::Value,
@@ -7951,7 +7951,7 @@ fn devotion_path(game_dir: &Path, spec_path: &Path, from_path: Option<&Path>) ->
 }
 
 /// Print a blocking-affinity report: which constellation needs which affinity
-/// that the reachable pool cannot supply, and how M10's layout search could
+/// that the reachable pool cannot supply, and how layout search could
 /// use it.
 fn print_blockers(blockers: &[gd_model::devpath::BlockingAffinity]) {
     println!("\n== blocking affinity report (no legal sequence exists) ==");
@@ -8906,7 +8906,7 @@ fn run_ledger_experiments(
 }
 
 /// Construct an evaluator over a loaded model (shared by the ledger paths).
-/// Attach the M20 reconstructed slot rolls to an evaluator running under
+/// Attach the reconstructed slot rolls to an evaluator running under
 /// `RollMode::Imported`: the spec's per-slot seeds are replayed over the
 /// slot records ([`gd_model::build_spec::imported_slot_rolls`]) and stored
 /// on the evaluator, where `fold_gear` substitutes the exact values. A slot
@@ -9169,8 +9169,8 @@ fn why_stat(game_dir: &std::path::Path, spec_path: &std::path::Path, stat: &str)
     Ok(())
 }
 
-/// Milestone B: `gdmm explain <spec>` — the three-section ablation report of
-/// a fixed build spec. The report's numbers come from the M12 exact
+/// `gdmm explain <spec>` produces the three-section ablation report of
+/// a fixed build spec. The report's numbers come from the exact
 /// incremental path; the round-trip honesty check re-evaluates every state
 /// through the full fold and fails the command on any disagreement.
 fn explain(
@@ -9299,7 +9299,7 @@ fn render_explain(
         ));
     }
 
-    // The M23-A3 confidence block: the candidate's absolute and
+    // The confidence block: the candidate's absolute and
     // baseline-relative confidence, plus every approximate/unsupported
     // mechanism the report's proposed improvements depend on.
     out.push_str("\n== confidence ==\n");
@@ -9555,7 +9555,7 @@ fn render_devotion_ablation(
 
 /// Import a Grim Dawn character save (`player.gdc`) into a build spec with
 /// the per-item roll seeds attached. The save stores record paths and the
-/// roll seeds, not the rolled values; seeds ride along so the M20 seed
+/// roll seeds, not the rolled values; seeds ride along so the seed
 /// reconstruction can recover the exact rolls, and the spec evaluates at the
 /// nominal values (or under `--roll-mode min/max` envelopes) until then.
 /// The save does not record the main attack skill: `--main-skill` resolves
@@ -9620,7 +9620,7 @@ fn import_save(
              Pass --main-skill <skill-name-or-record-path> (e.g. --main-skill grenado) to set it."
         );
     }
-    // P0-E: non-player-usable gear stays in the imported spec (preserved for
+    // non-player-usable gear stays in the imported spec (preserved for
     // diagnosis), but the import says so; `gdmm build`/`gdmm validate` then
     // reject it with the NonPlayerItem diagnostic.
     if let Some(gear) = spec.get("gear").and_then(|g| g.as_object()) {
@@ -9685,9 +9685,9 @@ fn discovered_saves(game_dir: &std::path::Path) -> Vec<PathBuf> {
     out
 }
 
-/// M20 corpus collection + distribution fit over the given saves. Every
+/// corpus collection + distribution fit over the given saves. Every
 /// equipped item's jittered stats become a (item instance, roll, data
-/// min/max) triple pinned by the M1 data fingerprint; the fit runs whenever
+/// min/max) triple pinned by the data fingerprint; the fit runs whenever
 /// a source attaches observed rolls. Saves that do not parse (the v11
 /// layout, single-mastery characters) are reported, not dropped silently.
 fn roll_corpus(game_dir: &std::path::Path, saves: &[PathBuf], report: bool) -> Result<()> {
@@ -9730,7 +9730,7 @@ fn roll_corpus(game_dir: &std::path::Path, saves: &[PathBuf], report: bool) -> R
                 continue;
             }
         };
-        // The corpus works on parsed save items; M11's full import also
+        // The corpus works on parsed save items; full import also
         // builds a spec, which some parses reject (single-mastery
         // characters). Note that so the report does not overstate coverage.
         let spec_status =
@@ -9924,7 +9924,7 @@ fn manifest_path_resolve(manifest_dir: &Path, p: &str) -> PathBuf {
     }
 }
 
-/// M21a: `gdmm compare-capture <manifest.json>` — for every state, import
+///: `gdmm compare-capture <manifest.json>` — for every state, import
 /// the save, run the ledger, and render the per-term model-vs-game table
 /// exactly per docs/capture-protocol.md. `game-derived` is filled ONLY from
 /// the manifest's recorded values; unsupplied fields render "pending" and
@@ -10246,7 +10246,7 @@ fn compare_capture(
     }
 }
 
-/// M21a: `gdmm capture-rolls <manifest.json>` — ingest the manifest's
+///: `gdmm capture-rolls <manifest.json>` — ingest the manifest's
 /// `rolls_observed` into the roll corpus (each observation attaches to the
 /// corpus triple it uniquely describes, as `roll: Some(value)`), report the
 /// corpus stats, and run the four-question roll analysis when >= 100
@@ -10556,8 +10556,8 @@ fn write_roll_analysis_verdict(
 }
 
 /// One row of the mechanics/confidence matrix: a mechanic, the data fields
-/// its rule reads (for the M1 coverage audit), the unit tests that lock its
-/// behavior, the capture state that arbitrates it in-game, and the M5
+/// its rule reads (for the coverage audit), the unit tests that lock its
+/// behavior, the capture state that arbitrates it in-game, and the
 /// archetype tags covering it.
 struct MechanicRow {
     mechanic: &'static str,
@@ -10567,7 +10567,7 @@ struct MechanicRow {
     /// The 11-state protocol state that arbitrates this mechanic in-game
     /// (None = no capture state arbitrates it directly).
     capture_state: Option<&'static str>,
-    /// M5 archetype fixture tags covering the mechanic.
+    /// archetype fixture tags covering the mechanic.
     tags: &'static [&'static str],
 }
 
@@ -10951,17 +10951,17 @@ const MECHANICS: &[MechanicRow] = &[
     },
 ];
 
-/// M21a: regenerate the mechanics/confidence matrix document — one row per
+///: regenerate the mechanics/confidence matrix document — one row per
 /// mechanic, one column per source of truth (data rule / unit test /
-/// in-game capture). Data-rule cells come from the M1 coverage audit,
+/// in-game capture). Data-rule cells come from the coverage audit,
 /// unit-test cells from the repo's own test names, archetype cells from the
-/// M5 fixture tags, and capture cells are "pending capture" until the M21a
+/// fixture tags, and capture cells are "pending capture" until the
 /// campaign fills them.
 fn mechanics_matrix(game_dir: &Path, output: &Path) -> Result<()> {
     let LoadedModel { store, .. } = load_model(game_dir)?;
     let audit = gd_model::audit::audit_fields(&store);
 
-    // M5 archetype fixture tags: fixture name -> mechanics tags.
+    // archetype fixture tags: fixture name -> mechanics tags.
     let mut fixture_tags: Vec<(String, Vec<String>)> = Vec::new();
     if let Ok(dir) = archetypes::fixtures_dir()
         && let Ok(entries) = std::fs::read_dir(&dir)
@@ -11102,7 +11102,7 @@ fn mechanics_matrix(game_dir: &Path, output: &Path) -> Result<()> {
     Ok(())
 }
 
-/// M21a version/block dump: for every save (given paths, or the bottle's
+/// version/block dump: for every save (given paths, or the bottle's
 /// saves), walk the archive-level block stream and print the header and
 /// archive versions plus, per block, its kind, version, declared size,
 /// content offsets, and the decryption-state checksum verdict. The walk
@@ -11195,7 +11195,7 @@ fn dump_saves(game_dir: &std::path::Path, saves: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
-/// M21a corpus preservation: copy the ORIGINAL save files into
+/// corpus preservation: copy the ORIGINAL save files into
 /// `<out>/v11-corpus/<character>/player.gdc` and write one decoded summary
 /// JSON per save (per-slot items, affixes, seeds, reroll counters, block
 /// versions) plus a README. The summaries are produced from the parsed
@@ -11621,7 +11621,7 @@ fn gear_choice(
 
 /// Per-slot roll seeds: the save stores the item, component, and augment
 /// seeds of every equipped piece. These identify the exact roll instances for
-/// the M20 seed reconstruction; until then the spec evaluates at nominal.
+/// the seed reconstruction; until then the spec evaluates at nominal.
 fn gear_rolls(character: &gd_model::save::SaveCharacter) -> serde_json::Value {
     let mut rolls = serde_json::Map::new();
     let mut add = |slot: &str, entry: &gd_model::save::SaveEquipmentSlot| {
@@ -13562,7 +13562,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// P0-E real-data gate: a direct spec wearing a proven NPC-only item
+    /// real-data gate: a direct spec wearing a proven NPC-only item
     /// resolves (imports preserve the path) but the player-build validator
     /// rejects it with the NonPlayerItem diagnostic. Skipped when the game
     /// is not installed.
@@ -13856,7 +13856,7 @@ mod tests {
             report.feasible || report.violation_count <= 1,
             "the allocated build must not regress constraints: {report:?}"
         );
-        // M22 dps calibration moved the landscape (charge-cycle rate, sheet
+        // dps calibration moved the landscape (charge-cycle rate, sheet
         // mode): the fixture's own allocation is no longer the raw-dps
         // optimum, so the lock is the allocator's OBJECTIVE improvement —
         // the found allocation must rank above the fixture's own (the rank
@@ -13881,7 +13881,7 @@ mod tests {
         );
     }
 
-    /// The shared-term acceptance of the M22 dps calibration, on the owner's
+    /// The shared-term acceptance of the dps calibration, on the owner's
     /// imported build (`import-save` of the checked-in fixture, Grenado main,
     /// `--roll-mode imported`). Pins, against the game's captured anchors
     /// (tooltip mean 121,646.5; sheet DPS 160,642 = 121,646.5 x 3/(3 x
@@ -13989,12 +13989,12 @@ mod tests {
         assert!((result.energy_cost_per_use - 40.0).abs() < 0.01);
     }
 
-    /// P0-A allocator surface on installed data (skipped when the game is
+    /// allocator surface on installed data (skipped when the game is
     /// absent): the exact skill allocator ranks every move by the
     /// evaluator's exact charge semantics. Rank 1 is reachable by hard
     /// points (0 -> 1 adds the second charge); rank 15 is reachable only at
     /// the effective level (Ulzuin's hard cap is 10, so the third charge
-    /// needs +5 gear skill bonus, exactly like the owner's fixture
+    /// needs +5 gear skill bonus, exactly like the reference fixture
     /// 10 + 5 = 15). The allocator must invest the rank-1 breakpoint from a
     /// 1-point budget, and must push Ulzuin to its hard cap when +5 gear
     /// makes the last point cross effective rank 15.
@@ -14016,7 +14016,7 @@ mod tests {
         let grenado = "records/skills/playerclass02/grenado1.dbr";
         let ulzuin = "records/skills/playerclass02/passive2.dbr";
         // +5 Ulzuin's Chosen on the head slot: effective rank 15 = 10 hard
-        // + 5 gear, the owner's fixture configuration.
+        // + 5 gear, the reference fixture configuration.
         let gear_head = "p0a-ulzuin-head";
         {
             let helm = gd_model::items::Item {
@@ -14214,8 +14214,8 @@ mod tests {
         );
     }
 
-    /// Real-data M23 probe: the score-path proc credit must fire on the
-    /// owner Sorcerer fixture (Crossfire/Salvo/Duelist attack-trigger stars)
+    /// Real-data probe: the score-path proc credit must fire on the
+    /// reference Sorcerer fixture (Crossfire/Salvo/Duelist attack-trigger stars)
     /// through `score_target`, and the OFF toggle must return the exact
     /// pre-credit number (the score cache keys on the flag, so the pair is
     /// computed fresh both ways). Skipped unless GDMM_REAL_TEST=1 and the
@@ -14297,8 +14297,8 @@ mod tests {
         })
     }
 
-    /// Real-data M19 tests over the checked-in fixtures (skipped unless
-    /// GDMM_REAL_TEST=1 and the game is present), mirroring the M10 smoke
+    /// Real-data tests over the checked-in fixtures (skipped unless
+    /// GDMM_REAL_TEST=1 and the game is present), mirroring the smoke
     /// test's gating: the acceptance fixture's devotion layout must have a
     /// prefix-legal construction sequence, and the A -> B respec fixture
     /// must emit a legal edit sequence hitting B exactly.
@@ -14370,7 +14370,7 @@ mod tests {
             )
             .unwrap();
             // The acceptance spec is a star-level selection whose Ultos
-            // constellation is partial in the loaded data; the M19 layout is
+            // constellation is partial in the loaded data; the layout is
             // defined by the whole-constellation fixture A. Build the target
             // from fixture A so the test exercises the CLI's real path.
             let spec_a: serde_json::Value = serde_json::from_str(
@@ -14839,7 +14839,7 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("gdmm-archive-render-{}.json", std::process::id()));
         std::fs::write(&dir, &json).expect("write archive file");
-        // The command's own read+parse+render path (main()'s Archive arm).
+        // The command's own read+parse+render path (main's Archive arm).
         let raw: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&dir).unwrap())
             .expect("bad archive file");
         let parsed: ArchiveFile = serde_json::from_value(raw)

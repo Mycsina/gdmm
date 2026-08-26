@@ -1,5 +1,5 @@
-//! M22 black-box warm-start CLI tests: `gdmm search --init-build` seeds
-//! ALNS restart 0 from the saved spec (the M21b warm-start chain's
+//! black-box warm-start CLI tests: `gdmm search --init-build` seeds
+//! ALNS restart 0 from the saved spec (the warm-start chain's
 //! injection path, previously study-only), reports the seeded restart in
 //! the headline log line and the ALNS stats, and saves a parseable spec.
 //!
@@ -33,7 +33,7 @@ fn run(args: &[&str]) -> Output {
     cmd.output().expect("gdmm runs")
 }
 
-/// M22 warm-start smoke: seeding from a saved spec must take restart 0
+/// warm-start smoke: seeding from a saved spec must take restart 0
 /// through the injection path (seeded restarts >= 1), say so in the
 /// headline, and write a spec the inverse parser accepts.
 #[test]

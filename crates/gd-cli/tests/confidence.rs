@@ -1,6 +1,6 @@
-//! M23-A3 confidence wiring: `gdmm explain` prints the confidence block
+//! confidence wiring: `gdmm explain` prints the confidence block
 //! (absolute + baseline-relative + every approximate/unsupported
-//! mechanism the report's proposed improvements depend on). The A1
+//! mechanism the report's proposed improvements depend on). The grant
 //! unsupported grant flags (record, mechanic, expected relevance, reason)
 //! surface as confidence components — no silently-zero headline mechanic.
 //! Runs the real binary against the installed game data (same convention
@@ -55,7 +55,7 @@ fn explain(game_dir: &Path, spec: &Path, rotation: bool) -> (bool, String) {
     (out.status.success(), stdout)
 }
 
-/// The five granted skills the owner's build cannot evaluate: three
+/// The five granted skills the reference build cannot evaluate: three
 /// weapon-pool attacks under a non-WPS main and two when-hit procs. Every
 /// one must surface in the confidence block with record, mechanic,
 /// expected relevance, and reason.
@@ -113,7 +113,7 @@ fn explain_prints_the_confidence_block_live_data() {
 }
 
 /// The owner-build acceptance: no headline-relevant item skill is silently
-/// zero. Every unsupported grant (the A1 flags) surfaces as a confidence
+/// zero. Every unsupported grant flag surfaces as a confidence
 /// component with its record, mechanic, expected relevance, and reason.
 #[test]
 fn owner_build_flags_every_unsupported_grant_live_data() {

@@ -1459,7 +1459,7 @@ pub struct ItemDb {
     pub ascended_tables: std::collections::HashMap<String, AscendedTier>,
     /// Set records by path.
     pub sets: std::collections::HashMap<String, SetRecord>,
-    /// The parsed granted-skill database (M23-A1): every skill record
+    /// The parsed granted-skill database: every skill record
     /// reachable through an item/set grant and every auto-cast controller
     /// the grants reference. Built once by `build_item_db`.
     pub grants: crate::procs::GrantDb,
@@ -1592,7 +1592,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
             for f in &rec.fields {
                 // Only recognized slot-applicability flags that are actually
                 // enabled; other 1.0 fields (itemLevel, soulbound, physicsMass,
-                // ...) are not applicability flags. This is what picks up
+                //...) are not applicability flags. This is what picks up
                 // `ranged1h`/`ranged2h` (guns) — the pre-hardcoding missed them.
                 if is_slot_flag(&f.name) && f.values.iter().find_map(as_float) == Some(1.0) {
                     flags.push((f.name.clone(), true));
@@ -1651,7 +1651,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
             let skill_modifiers = extract_skill_modifiers(rec, store, vocab);
             let mut flags = Vec::new();
             for f in &rec.fields {
-                // The previous `f.name.len() < 24` heuristic captured junk
+                // The previous `f.name.len < 24` heuristic captured junk
                 // fields set to 1.0 (physicsMass, scale, craftingMaterial,
                 // completedRelicLevel, itemLevel, levelRequirement, ...) as
                 // "flags"; restrict to the real slot-applicability vocabulary,
@@ -1789,7 +1789,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
             }
             item.id = db.items.len() as u32;
             db.by_path.insert(item.path.clone(), item.id);
-            // P0-E: non-player-usable records (actor equipment with no
+            // Non-player-usable records (actor equipment with no
             // loot-bearing reference) resolve through `by_path` for imports
             // and diagnostics but never enter the search slot pools.
             if !db.not_player_usable.contains(&item.path) {
@@ -2845,7 +2845,7 @@ mod tests {
 
     #[test]
     fn item_grants_parse_levels_controllers_and_formulas() {
-        // M23-A1: `ItemGrant::from_record` reads the parallel
+        // `ItemGrant::from_record` reads the parallel
         // `itemSkillName` / `itemSkillLevelEq` / `itemSkillAutoController`
         // fields (unnumbered and numbered variants), with the numbered
         // per-level literals (`itemSkillLevelN`) as the fallback.
@@ -2897,7 +2897,7 @@ mod tests {
 
     #[test]
     fn set_tier_grants_carry_control_levels_and_controllers() {
-        // M23-A1: a tier-level control above 1 is the literal grant level;
+        // A tier-level control above 1 is the literal grant level;
         // a 1-level control defers to `itemSkillLevelEq` (the mythic
         // Barrelsmith set's Duelist grant is the pinned `"1"` case).
         let set_path = "records/items/lootsets/itemset_tiered.dbr";
