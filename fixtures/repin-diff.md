@@ -274,3 +274,11 @@ or newly consumed fields move at this bump; the sorcerer acceptance
 anchor moves with the #5 correction (sheet pools reconcile to ±1 per
 type; the old -4.7% was two defects cancelling). Post-bump fixture
 re-run follows in the same commit series.
+
+## 2026-08-26 — wave bump v5→v6: sheet EV semantics (family #5 display parity)
+
+Chance-gated modifiers stage at value x chance/100 in the sheet
+identity only; combat keeps authored full values. One pin moved: the
+in-repo acceptance expectation 190485 -> 156435 (-2.62% vs the game
+tooltip 160642; +0.26% under the alternative rata reading — see KB 04
+static-pass verdict and evidence on m23/poolbonus-ev).
