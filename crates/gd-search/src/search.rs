@@ -38,7 +38,7 @@ pub struct Baseline {
 
 impl Default for Baseline {
     fn default() -> Self {
-        // Model-side values of the acceptance build (the owner's Sorcerer);
+        // Model-side values of the acceptance build.
         // dps re-baselined 2026-08-13 (the Grenado showcase re-model).
         Self {
             dps: 207_908.0,
@@ -62,21 +62,21 @@ pub enum Objective {
         dps_weight: f32,
         survival_weight: f32,
     },
-    /// M15 ensemble objective: the per-profile DPS scores of the configured
+    /// The ensemble objective: the per-profile DPS scores of the configured
     /// profile list, aggregated per `EnsembleConfig::aggregation`. The
     /// robustness floor, per-profile minimums, and the clear floor are
     /// constraints (see `EnsembleConfig`).
     Ensemble(gd_evaluator::ensemble::EnsembleConfig),
-    /// M15 clear objective: maximize the aggregated clear score over the
+    /// Maximize the aggregated clear score over the
     /// clear-relevant profiles (dense trash pack, SR boss room). The clear
     /// score is the separate AoE model (`gd_model::clear`), never collapsed
     /// into single-target DPS.
     Clear(gd_evaluator::ensemble::EnsembleConfig),
-    /// M17 survival objective: the scenario ensemble over the per-scenario
+    /// The scenario ensemble over the per-scenario
     /// TTW-with-sustain scores (M15 aggregation machinery reused). The
     /// per-scenario floors are hard constraints.
     Survival(gd_survival::SurvivalConfig),
-    /// M21c: the scalarized objective of one diverse chain — a weight vector
+    /// The scalarized objective of one diverse chain — a weight vector
     /// over the eight archive dimensions plus optional hard floors. The
     /// per-dimension score is the same fixed transform the hypervolume uses
     /// (`(v − reference) / epsilon` for maximized dimensions, the negated
@@ -88,7 +88,7 @@ pub enum Objective {
     Diverse(DiverseScalar),
 }
 
-/// M21c: one diverse chain's scalarization (see `Objective::Diverse`). The
+/// One diverse chain's scalarization (see `Objective::Diverse`). The
 /// driver constructs one per chain from the canonical chain list (see
 /// `crate::diverse::canonical_chains`); `epsilons` and `reference` are the
 /// archive's grid and the fixed per-dimension hypervolume reference,
