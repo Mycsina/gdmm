@@ -13,9 +13,15 @@ The same EV path is used by `compute_hit`, rotation-owned inputs,
 staged `|Value| * (1 + Modifier / 100)` operation and separate sheet bucket
 are removed. The evaluator semantic identity is v7.
 
+Scope limit: the installed data contains `offensiveSlow{Type}ModifierChance`
+families, but the available engine verdict covers the direct offensive
+modifier accumulator only. DoT chance fields remain outside this EV change
+and are not claimed as parity-validated; they require a separate capture and
+source-aware implementation.
+
 Validation completed:
 
-- `cargo test -p gd-evaluator --lib` — 184 passed.
+- `cargo test -p gd-evaluator --lib` — 186 passed.
 - `cargo test -p gd-rotation --lib` — 38 passed.
 - `cargo test -p gd-cli --tests --no-run` — passed.
 - `cargo test -p gd-cli --release --test import_save

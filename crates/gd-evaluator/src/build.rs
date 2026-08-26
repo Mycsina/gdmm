@@ -478,6 +478,7 @@ impl<'a> Evaluator<'a> {
         let bonus_armor = self.vocab.get("defensiveBonusProtection");
         let armor = self.vocab.get("defensiveProtection");
         let dbg = crate::build::dbg_enabled();
+        let routing = self.bonus_routing(stats);
         let spd_names = [
             "characterRunSpeedModifier",
             "characterTotalSpeedModifier",
@@ -485,6 +486,9 @@ impl<'a> Evaluator<'a> {
             "characterSpellCastSpeedModifier",
         ];
         for &(idx, value) in stats {
+            if routing.is_stream_entry(idx) {
+                continue;
+            }
             let value =
                 self.roll_mode
                     .apply(value, jitter, imported.and_then(|m| m.get(&idx)).copied());
@@ -691,6 +695,20 @@ impl<'a> Evaluator<'a> {
                 ChanceRoute {
                     modifier: ele_pct,
                     types: vec![damage::FIRE, damage::COLD, damage::LIGHTNING],
+                },
+            );
+        }
+        // Global damage modifiers use the same additive routing as typed
+        // modifiers. `offensiveTotalDamageModifierChance` is the only
+        // global variant present in the supported data vocabulary.
+        if let Some(chance) = self.vocab.get("offensiveTotalDamageModifierChance")
+            && refs.total_dmg != u16::MAX
+        {
+            refs.chance_routes.insert(
+                chance,
+                ChanceRoute {
+                    modifier: refs.total_dmg,
+                    types: (0..N_TYPES as u8).collect(),
                 },
             );
         }
@@ -1338,12 +1356,14 @@ impl<'a> Evaluator<'a> {
             match self.refs.chance_routes.get(&i) {
                 // The gate only exists when the level's chance is non-zero;
                 // the gate's magnitude is that chance value.
-                Some(route) if v != 0.0 => {
-                    routing
-                        .routed
-                        .push((route.modifier, route.types.clone(), v))
+                Some(route) => {
+                    routing.machinery.push(i);
+                    if v != 0.0 {
+                        routing
+                            .routed
+                            .push((route.modifier, route.types.clone(), v));
+                    }
                 }
-                Some(_) => routing.machinery.push(i),
                 None => {}
             }
         }
@@ -1393,6 +1413,50 @@ impl<'a> Evaluator<'a> {
                 continue;
             }
             if let Some(stats) = self.star_stats.get(*star) {
+                scan(stats, &mut out);
+            }
+        }
+        // Direct gear, affixes, addons, relic completion bonuses, and active
+        // set tiers contribute to every damaging skill through the same
+        // player-wide pool. Their chance fields are excluded from the base
+        // fold and added here at expected value.
+        for slot in SLOTS {
+            if let Some(path) = build.gear.items.get(slot)
+                && let Some(item) = self
+                    .items
+                    .by_path
+                    .get(path)
+                    .and_then(|&id| self.items.items.get(id as usize))
+            {
+                scan(&item.stats, &mut out);
+            }
+            for map in [&build.gear.prefix, &build.gear.suffix] {
+                if let Some(path) = map.get(slot) {
+                    if let Some(affix) = self.find_affix(path) {
+                        scan(&affix.stats, &mut out);
+                    }
+                }
+            }
+            if let Some(path) = build.gear.augment.get(slot)
+                && let Some(addon) = self.find_augment(path)
+            {
+                scan(&addon.stats, &mut out);
+            }
+            if let Some(path) = build.gear.component.get(slot)
+                && let Some(addon) = self.find_component(path)
+            {
+                scan(&addon.stats, &mut out);
+            }
+        }
+        if let Some(path) = build.gear.relic_bonus.as_deref()
+            && let Some(bonus) = self.items.relic_bonuses.iter().find(|b| b.path == path)
+        {
+            scan(&bonus.stats, &mut out);
+        }
+        for (set_path, count) in self.set_piece_counts(build) {
+            if let Some(set) = self.sets.get(set_path)
+                && let Some(stats) = set.stats.get((count as usize).saturating_sub(1))
+            {
                 scan(stats, &mut out);
             }
         }
@@ -9574,6 +9638,70 @@ mod tests {
                 "type {t}: expected value 60 x 20%, got {}",
                 bonus.bonus[t as usize]
             );
+        }
+    }
+
+    /// Gear-side completion records use the same additive chance route as
+    /// devotion and skill records. Exercise a base item, suffix, augment,
+    /// component, and relic completion record with the data-shaped global
+    /// total-damage fields.
+    #[test]
+    fn gear_addon_and_relic_global_chance_route_to_expected_value() {
+        let mut vocab = StatVocab::new();
+        let total = vocab.intern("offensiveTotalDamageModifier");
+        let chance = vocab.intern("offensiveTotalDamageModifierChance");
+        let stats = || vec![(total, 100.0), (chance, 30.0)];
+        let base_path = "records/items/test_relic_base.dbr";
+        let suffix_path = "records/items/lootaffixes/test_enchant.dbr";
+        let augment_path = "records/items/augments/test_addon.dbr";
+        let component_path = "records/items/components/test_component.dbr";
+        let relic_path = "records/items/lootaffixes/completionrelics/test_relic_bonus.dbr";
+        let mut items = empty_items();
+        let mut base_item = item(base_path, Slot::Head, Vec::new());
+        base_item.stats = stats();
+        items.items.push(base_item);
+        items.by_path.insert(base_path.to_string(), 0);
+        let mut suffix = item(suffix_path, Slot::Head, Vec::new());
+        suffix.stats = stats();
+        items.suffixes.push(suffix);
+        items.affix_by_path.insert(suffix_path.to_string(), (1, 0));
+        let mut augment = item(augment_path, Slot::Head, Vec::new());
+        augment.stats = stats();
+        items.augments.push(augment);
+        items.augment_by_path.insert(augment_path.to_string(), 0);
+        let mut component = item(component_path, Slot::Head, Vec::new());
+        component.stats = stats();
+        items.components.push(component);
+        items
+            .component_by_path
+            .insert(component_path.to_string(), 0);
+        let mut relic = item(relic_path, Slot::Head, Vec::new());
+        relic.stats = stats();
+        items.relic_bonuses.push(relic);
+        let trees = [tree0()];
+        let sets = HashMap::new();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.gear.items.insert(Slot::Head, base_path.to_string());
+        build
+            .gear
+            .suffix
+            .insert(Slot::Head, suffix_path.to_string());
+        build
+            .gear
+            .augment
+            .insert(Slot::Head, augment_path.to_string());
+        build
+            .gear
+            .component
+            .insert(Slot::Head, component_path.to_string());
+        build.gear.relic_bonus = Some(relic_path.to_string());
+        let mut folded = vec![0.0; vocab.len()];
+        ev.fold_gear(&mut folded, &mut [], &build);
+        assert_eq!(folded[total as usize], 0.0);
+        let bonus = ev.player_wide_skill_bonus(&build);
+        for t in 0..N_TYPES {
+            assert!((bonus.bonus[t] - 150.0).abs() < 1e-3, "type {t}");
         }
     }
 

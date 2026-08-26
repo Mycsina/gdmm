@@ -190,7 +190,14 @@ pub fn proc_payload(
     sheet: &gd_model::charsheet::Sheet,
     proc: &ProcSkill,
 ) -> (f64, f32, Vec<LeechRateSource>) {
-    let (inputs, dummy) = proc_inputs(ev, proc);
+    let (mut inputs, dummy) = proc_inputs(ev, proc);
+    // The payload sees the same player-wide expected-value modifier pool as
+    // the main hit and the closed-form proc-credit path. Keep it at the
+    // payload boundary so each proc receives it exactly once.
+    let player_wide = ev.player_wide_skill_bonus(build);
+    for t in 0..N_TYPES {
+        inputs.bonus[t] += player_wide.bonus[t];
+    }
     let gear_convs = ev.gear_conversions(build, true);
     let hit = ev.compute_hit(base, min_only, &inputs, &gear_convs, build, 1, &dummy);
     let rr = ev.compute_rr(base, build, target.freeze_eligible);
@@ -875,6 +882,24 @@ impl Evaluator<'_> {
                         }
                         term_stats.push((i, v * w));
                     }
+                    // Pure player-buff payloads are folded into the shared
+                    // base rather than evaluated as a hit. Normalize their
+                    // chance-gated modifier pairs here: retain the expected
+                    // modifier value and discard the chance machinery, so
+                    // the pair is neither full-valued nor counted again by a
+                    // later character-wide scan.
+                    let routing = self.bonus_routing(&term_stats);
+                    if !routing.is_empty() {
+                        let mut normalized = Vec::with_capacity(term_stats.len());
+                        for &(i, v) in &term_stats {
+                            if routing.target(i).is_some() {
+                                normalized.push((i, v * routing.ev_factor(i)));
+                            } else if !routing.machinery.contains(&i) {
+                                normalized.push((i, v));
+                            }
+                        }
+                        term_stats = normalized;
+                    }
                 }
                 PayloadKind::EnemyDebuff => {
                     // Only RR-mappable fields are consumed:
@@ -1131,6 +1156,7 @@ mod buff_fold_tests {
             "offensiveLightningMin",
             "offensiveLightningMax",
             "offensiveLightningModifier",
+            "offensiveLightningModifierChance",
             "characterOffensiveAbility",
             "characterTotalSpeedModifier",
             "weaponDamagePct",
@@ -1302,6 +1328,28 @@ mod buff_fold_tests {
         // Full uptime: the authored payload.
         let full = ev.fold_proc_payloads(&[(proc.clone(), 1.0, FORMULA)]);
         assert!((value_of(&full.stats, oa) - 25.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn pure_player_buff_chance_modifier_is_expected_value_once() {
+        let vocab = test_vocab();
+        let modifier = vocab.get("offensiveLightningModifier").unwrap();
+        let chance = vocab.get("offensiveLightningModifierChance").unwrap();
+        let ev = harness(vocab, HashMap::new(), HashMap::new());
+        let proc = proc_skill(
+            "records/skills/devotion/test_buff.dbr",
+            ProcTrigger::OnAttack,
+            100.0,
+            0.0,
+            3.0,
+            "Skill_BuffSelfDuration",
+            vec![(modifier, 250.0), (chance, 30.0)],
+            Vec::new(),
+            false,
+        );
+        let fold = ev.fold_proc_payloads(&[(proc, 1.0, FORMULA)]);
+        assert!((value_of(&fold.stats, modifier) - 75.0).abs() < 1e-5);
+        assert_eq!(value_of(&fold.stats, chance), 0.0);
     }
 
     #[test]

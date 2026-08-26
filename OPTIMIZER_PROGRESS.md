@@ -12,6 +12,9 @@ bare; chance >=100 is full). Deterministic evaluator, rotation, ledger,
 procstream, and closed-form proc-credit paths all consume this same EV read.
 The evaluator semantic identity is v7. No current path models Bernoulli
 variance; full authored values remain a future actual-roll concern.
+The data also exposes `offensiveSlow{Type}ModifierChance`; direct offensive
+accumulator evidence does not establish its DoT semantics, so those fields
+remain explicitly outside this change and require a separate capture.
 
 The debug acceptance command is blocked by the existing unclassified-field
 audit. The release binary evaluates the imported acceptance build at
