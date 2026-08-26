@@ -3324,7 +3324,7 @@ mod tests {
         );
     }
 
-    ///: charge-skill classification on installed data. A skill is a
+    /// Charge-skill classification on installed data. A skill is a
     /// charge skill when it carries its own `cooldownCharges`, when a
     /// charge-carrying skill declares it via `skillDependancy` (Ulzuin's
     /// Chosen declares Grenado/Canister Bomb/Stun Jacks), or when one of

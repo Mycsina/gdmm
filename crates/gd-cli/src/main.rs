@@ -3458,7 +3458,7 @@ fn parse_name_value(spec: &str, flag: &str) -> Result<(String, f32)> {
     Ok((name.trim().to_string(), value))
 }
 
-///: parse one --lock-item "fragment[:count]" spec (count defaults to 1).
+/// parse one --lock-item "fragment[:count]" spec (count defaults to 1).
 fn parse_lock_item(spec: &str) -> Result<gd_search::search::LockSpec> {
     let (fragment, count) = match spec.rsplit_once(':') {
         Some((fragment, count)) => (fragment.trim(), count.trim()),
@@ -3622,7 +3622,7 @@ fn make_survival(
     })
 }
 
-///: the search benchmark harness. Resolves the instance list, ensures the
+/// the search benchmark harness. Resolves the instance list, ensures the
 /// optima table is present (solving what is missing when --exhaustive or
 /// --write-table is given), runs the search curve, and prints the metrics.
 #[allow(clippy::too_many_arguments)]
@@ -4463,7 +4463,7 @@ struct ImproveOptions<'a> {
     frontier_axis: &'a [String],
     change_cost: &'a [String],
     budget_evals: Option<u64>,
-    ///: disable the score-path trigger-stream proc credit (scores fall
+    /// disable the score-path trigger-stream proc credit (scores fall
     /// back to the pre-credit pipeline bit-for-bit).
     no_proc_credit: bool,
 }
@@ -6430,7 +6430,7 @@ fn search(
     Ok(())
 }
 
-///: the objective-diverse search driver — `--objective diverse` runs
+/// the objective-diverse search driver — `--objective diverse` runs
 /// the parallel scalarized chains into one shared archive, then reports the
 /// three archive views (as-discovered, after offline epsilon-compaction,
 /// preset-selected-from-archive) and the hypervolume against the fixed
@@ -9924,7 +9924,7 @@ fn manifest_path_resolve(manifest_dir: &Path, p: &str) -> PathBuf {
     }
 }
 
-///: `gdmm compare-capture <manifest.json>` — for every state, import
+/// `gdmm compare-capture <manifest.json>` — for every state, import
 /// the save, run the ledger, and render the per-term model-vs-game table
 /// exactly per docs/capture-protocol.md. `game-derived` is filled ONLY from
 /// the manifest's recorded values; unsupplied fields render "pending" and
@@ -10246,7 +10246,7 @@ fn compare_capture(
     }
 }
 
-///: `gdmm capture-rolls <manifest.json>` — ingest the manifest's
+/// `gdmm capture-rolls <manifest.json>` — ingest the manifest's
 /// `rolls_observed` into the roll corpus (each observation attaches to the
 /// corpus triple it uniquely describes, as `roll: Some(value)`), report the
 /// corpus stats, and run the four-question roll analysis when >= 100
@@ -10951,7 +10951,7 @@ const MECHANICS: &[MechanicRow] = &[
     },
 ];
 
-///: regenerate the mechanics/confidence matrix document — one row per
+/// regenerate the mechanics/confidence matrix document — one row per
 /// mechanic, one column per source of truth (data rule / unit test /
 /// in-game capture). Data-rule cells come from the coverage audit,
 /// unit-test cells from the repo's own test names, archetype cells from the
@@ -14016,7 +14016,7 @@ mod tests {
         let grenado = "records/skills/playerclass02/grenado1.dbr";
         let ulzuin = "records/skills/playerclass02/passive2.dbr";
         // +5 Ulzuin's Chosen on the head slot: effective rank 15 = 10 hard
-        // + 5 gear, the reference fixture configuration.
+        // 5 gear, the reference fixture configuration.
         let gear_head = "p0a-ulzuin-head";
         {
             let helm = gd_model::items::Item {

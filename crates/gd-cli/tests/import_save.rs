@@ -138,7 +138,7 @@ fn import_save_round_trips_the_fixture_into_a_buildable_spec_live_data() {
     std::fs::remove_file(&tmp).ok();
 }
 
-///: the current-format (inventory block v11, skills v8, play summary
+/// the current-format (inventory block v11, skills v8, play summary
 /// v12) level-100 Sorcerer save imports into the same spec shape as the
 /// v4-era fixture: gear with affixes, per-item seeds, reroll counters.
 #[test]
@@ -373,7 +373,7 @@ fn imported_build_reproduces_the_2026_08_13_capture_sheet_live_data() {
     assert_eq!(stats["armor"], 1779.0, "armor matches the capture exactly");
 }
 
-/// + the acceptance fixture now carries the real
+/// The acceptance fixture now carries the real
 /// character's roll seeds (attached from
 /// `fixtures/import/sorcerer_v11_fixture.gdc`, the same character, gear
 /// 1:1). With `--roll-mode imported` the build must reproduce the captured

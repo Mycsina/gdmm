@@ -1462,7 +1462,7 @@ mod tests {
         assert!(ticks.devotions >= 1 && ticks.skills >= 1, "{ticks:?}");
     }
 
-    ///: a mutation that adds/removes a fixed/min-only flat source
+    /// A mutation that adds/removes a fixed/min-only flat source
     /// must leave the incremental fold equal to a complete fresh fold on
     /// BOTH the base and the parallel min-only pool.
     #[test]

@@ -131,7 +131,7 @@ pub struct BuildConstraints {
     pub max_overcap: [f32; N_TYPES],
     /// Required number of allocated active skills (press-to-cast plus
     /// toggles), inclusive bounds. `None` disables the limiter. DEPRECATED
-    ///: parsed for compatibility and mapped onto the legacy class
+    /// parsed for compatibility and mapped onto the legacy class
     /// count; prefer the button-class constraints below.
     pub actives_range: Option<(u16, u16)>,
     /// Maximum allocated rotation buttons (`ButtonClass::Rotation`).
@@ -560,7 +560,7 @@ pub struct ConstraintReport {
     /// survival-floor deficit: the normalized sum of the per-scenario
     /// TTW-with-sustain floor deficits (0 when unset or satisfied).
     pub survival_floor_deficit: f32,
-    ///: the gear-lock fragments the build violates (empty when every
+    /// the gear-lock fragments the build violates (empty when every
     /// `SearchConfig::locked_items` lock is satisfied or no locks are set).
     pub lock_violations: Vec<String>,
 }

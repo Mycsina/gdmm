@@ -129,7 +129,7 @@ pub struct SearchDefinition {
     pub locked_items: Vec<LockItemDefinition>,
 }
 
-///: one declared gear lock ("fragment[:count]" under --lock-item).
+/// one declared gear lock ("fragment[:count]" under --lock-item).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LockItemDefinition {
     pub fragment: String,

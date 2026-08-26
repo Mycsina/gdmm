@@ -1056,7 +1056,7 @@ impl Archive {
     /// Default weights are 1.0 per dimension; `weights` must have 8 entries
     /// aligned with `DIMENSIONS`.
     ///
-    ///: each dimension's contribution is bounded to
+    /// each dimension's contribution is bounded to
     /// `w_d · norm_d / (norm_d + KNEE_SMOOTHING)` — the effective weight
     /// `w_d / (norm_d + KNEE_SMOOTHING)` caps the relative weight
     /// contribution. The unbounded sum lets one dimension's weight
@@ -3026,7 +3026,7 @@ mod tests {
         assert_ne!(a.entries()[eq].point.dps(), 110.0);
     }
 
-    ///: the Grenado showcase overshoot — `--balanced-weight survival=3`
+    /// the Grenado showcase overshoot — `--balanced-weight survival=3`
     /// selected a knee with dps 4,424 against the archive's dps range
     /// 1,752-102,380 (survival 8.1-31.9): the survival dimension's weight
     /// collapsed dps to the bottom decile. The bounded contribution (see

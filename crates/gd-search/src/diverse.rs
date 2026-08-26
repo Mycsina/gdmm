@@ -2748,7 +2748,7 @@ mod tests {
         }
     }
 
-    ///: the sink archives more states than the restart-finals-only
+    /// the sink archives more states than the restart-finals-only
     /// hook — the single-cell collapse is broken by the accepted-candidate
     /// and new-cheap-cell inserts.
     #[test]
@@ -2775,7 +2775,7 @@ mod tests {
         );
     }
 
-    ///: the archive bounds are enforced on a search run (hard cap,
+    /// the archive bounds are enforced on a search run (hard cap,
     /// one canonical build per cell, dedup) and the three views are
     /// distinct when the cap bites: the compaction over the evicted history
     /// restores cells the discovered view lost.
@@ -2829,7 +2829,7 @@ mod tests {
         );
     }
 
-    ///: one chain's operator-usage shares (the bias's measurable
+    /// one chain's operator-usage shares (the bias's measurable
     /// effect).
     fn usage_share(out: &DiverseOutcome, ops: &[&str]) -> f64 {
         let stats = out
@@ -2853,7 +2853,7 @@ mod tests {
         v
     }
 
-    ///: the four target-cell bias menus. Each test runs one seeded
+    /// the four target-cell bias menus. Each test runs one seeded
     /// chain twice (neutral vs. the menu's direction) on an instance where
     /// the menu's target dimension is live, and asserts the demonstrable
     /// redirect: the chain's target-signature operators (the weight

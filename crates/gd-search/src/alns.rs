@@ -71,7 +71,7 @@ impl OperatorKind {
 /// plus the evaluations and wall time the operator consumed. The success
 /// rates are `improved / uses`, `new_best / uses`, `accepted / uses`.
 ///
-///: `trap_uses` / `trap_closes` count the pairs that ran while a
+/// `trap_uses` / `trap_closes` count the pairs that ran while a
 /// requirements trap held on the incumbent (some candidate-pool item's
 /// requirements unmet at the incumbent's attributes) and the pairs that
 /// moved the incumbent out of the trap. The trap is the joint attrs+gear
@@ -139,7 +139,7 @@ pub struct AlnsStats {
     /// Feasible, rejected candidates whose cheap archive projection was
     /// already occupied, so a full archive insertion was unnecessary.
     pub projection_skips: u64,
-    ///: restarts whose first incumbent was an injected warm-start build
+    /// restarts whose first incumbent was an injected warm-start build
     /// (the study's parent-stage best) instead of a coordinate warm-up.
     pub seeded_restarts: u64,
     /// Wall time spent in coordinate warm-up initialization.
@@ -152,17 +152,17 @@ pub struct AlnsStats {
     pub final_destroy_weights: Vec<(&'static str, f32)>,
     /// Final repair weights.
     pub final_repair_weights: Vec<(&'static str, f32)>,
-    ///: iterations whose incumbent held a requirements trap.
+    /// iterations whose incumbent held a requirements trap.
     pub trap_iterations: u64,
-    ///: trap iterations whose pair moved the incumbent out of the trap.
+    /// trap iterations whose pair moved the incumbent out of the trap.
     pub trap_closures: u64,
-    ///: how many times the chain's direction bias was (re)set by the
+    /// how many times the chain's direction bias was (re)set by the
     /// target-cell repair.
     pub bias_events: u64,
-    ///: how many times the chain re-seeded its incumbent from a
+    /// how many times the chain re-seeded its incumbent from a
     /// shared-archive entry chosen by the target-cell repair.
     pub reseeds: u64,
-    ///: the oracle-usefulness measurement block (`None` in coordinate
+    /// the oracle-usefulness measurement block (`None` in coordinate
     /// mode, or when oracle telemetry was not requested).
     pub oracle: Option<crate::oracle::OracleTelemetry>,
 }
@@ -413,7 +413,7 @@ pub const REPAIR_CLASSES: [(&str, &[&str]); 9] = [
     ("devotion_layout", &["devotions"]),
 ];
 
-///: the per-chain direction bias. The chain's target-cell repair
+/// the per-chain direction bias. The chain's target-cell repair
 /// (see `crate::diverse`) sets a direction vector over the eight archive
 /// dimensions plus a strength; the controller then modulates the operator
 /// roulette by each operator's signature overlap with the direction. The
@@ -501,7 +501,7 @@ impl DirectionBias {
     }
 }
 
-///: each operator's signature over the eight archive dimensions
+/// each operator's signature over the eight archive dimensions
 /// (aligned with `crate::archive::DIMENSIONS` order): how strongly the
 /// operator opens up the structure that dimension lives on. Signatures are
 /// qualitative (documented per row), normalized to sum 1, and only ever used
@@ -608,7 +608,7 @@ pub struct AlnsController {
     /// Cumulative use counter per operator.
     total_uses: Vec<u64>,
     temperature: f32,
-    ///: the chain's direction bias (set by the target-cell repair;
+    /// the chain's direction bias (set by the target-cell repair;
     /// neutral in single-objective mode, where the roulette is unchanged).
     bias: DirectionBias,
     debug: bool,
@@ -657,7 +657,7 @@ impl AlnsController {
         &self.bias
     }
 
-    ///: set the chain's direction bias (the target-cell repair's
+    /// set the chain's direction bias (the target-cell repair's
     /// outcome). The bias modulates the operator roulette at selection time;
     /// the adaptive weights are untouched. A neutral direction resets the
     /// chain to the unbiased roulette.
@@ -690,7 +690,7 @@ impl AlnsController {
         self.stats.bias_events += 1;
     }
 
-    ///: record one incumbent re-seed from a shared-archive entry (the
+    /// record one incumbent re-seed from a shared-archive entry (the
     /// target-cell repair's nearest-build selection).
     pub fn record_reseed(&mut self) {
         self.stats.reseeds += 1;
@@ -959,7 +959,7 @@ impl AlnsController {
 mod tests {
     use super::*;
 
-    ///: the direction bias multiplies the roulette selection of the
+    /// the direction bias multiplies the roulette selection of the
     /// operators whose signature overlaps the direction, so the four
     /// target-cell bias menus (survival -> defensive slot packages, buttons
     /// -> rotation branches, farm -> affix burden, clear -> AoE

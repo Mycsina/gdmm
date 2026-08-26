@@ -1974,7 +1974,7 @@ mod tests {
         assert!(last.honesty_ok);
     }
 
-    /// + the explain report carries the confidence
+    /// the explain report carries the confidence
     /// block. The demo fixture's percent terms are BARE (no chance pair), so
     /// they route nowhere near the bonus stage and classify without a
     /// flagged damage-pool component at all — the blanket approximation is
@@ -2079,7 +2079,7 @@ mod tests {
         );
     }
 
-    /// +: the mechanics-confidence pipeline is independent of
+    /// the mechanics-confidence pipeline is independent of
     /// the field-level audit contract. Field dispositions (coverage.rs) feed
     /// only the data audit (dev gate / debt report / release warnings);
     /// A3 components are classified from the candidate's MECHANISMS — grants

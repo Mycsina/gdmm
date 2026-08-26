@@ -408,7 +408,7 @@ pub fn render_stat_provenance(p: &StatProvenance) -> String {
 /// (build, main skill, target, set-conversion flag, evaluation identity)
 /// requests are served from the evaluator's cache instead of re-folding and
 /// re-deriving every line. Exactness is the cache's usual signature + combat
-/// + identity verification.
+/// identity verification.
 pub fn build_ledger_cached(
     ev: &Evaluator,
     build: &Build,
@@ -2592,7 +2592,7 @@ mod tests {
         );
     }
 
-    ///: the capture-comparison table on the conversion fixture —
+    /// the capture-comparison table on the conversion fixture —
     /// the protocol terms (raw skill damage, flat pool, converted,
     /// % pool, total-damage multiplier, final tooltip min/max) carry the
     /// model's values, the min/max sides average to the pipeline hit, and
@@ -2644,7 +2644,7 @@ mod tests {
         );
     }
 
-    ///: capture_terms refuses a skill with no damage terms (a pure
+    /// capture_terms refuses a skill with no damage terms (a pure
     /// utility skill cannot produce a tooltip comparison).
     #[test]
     fn capture_terms_rejects_damageless_skills() {
@@ -2885,7 +2885,7 @@ mod tests {
         assert_eq!(after_skill_switch.ledger_hits, 1);
     }
 
-    ///: the ledger cache must not serve a nominal ledger for an
+    /// the ledger cache must not serve a nominal ledger for an
     /// imported-roll request (or vice versa), and nominal -> imported ->
     /// nominal must reproduce the same nominal ledger.
     #[test]

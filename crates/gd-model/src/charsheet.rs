@@ -202,13 +202,13 @@ pub fn fold_character(base: &mut [f32], vocab: &StatVocab, cfg: &CharConfig) {
     // ACCEPTANCE-CORRECTED 2026-08 against the level-100 Demo+Arcanist build:
     //   base attributes flat: phys 50, cunn 50, spir 50
     //   life   = 250 + 2.5*(phys-50)
-    //            + 1.0*(cunn-50) + 1.5*(spir-50)
+    // 1.0*(cunn-50) + 1.5*(spir-50)
     //   energy = 250 + 2.0*(spir-50)
     //   OA     = (65 + 12*level + flat OA + 0.5*cunning) * OA% + 53
     //   DA     = (65 + 12*level + flat DA + 0.5*physique) * DA% + 53
     //   hregen = 0.04*(physique-50) + flat_regen*regen%
     //   eregen = 6.5 + 0.01*(spirit-50)
-    //            + flat_regen*regen%*(1 + spirit/384)
+    // flat_regen*regen%*(1 + spirit/384)
     // Attribute-derived life/energy/OA/DA is applied in `compute_sheet_refs`
     // after all mastery, item, devotion, and percentage attribute bonuses are
     // known. Life and energy have a flat 250 base; level progression is

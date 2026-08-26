@@ -1679,7 +1679,7 @@ pub(crate) fn survival_scores_from_results(
     gd_survival::SurvivalScores::compute(cfg, outcomes)
 }
 
-///: the scalarized rank of the allocator's fast path. The results are
+/// the scalarized rank of the allocator's fast path. The results are
 /// the union list `eval_state` produced (the configured target, then the
 /// default ensemble's profiles, then the default scenarios' outgoing
 /// targets); the scalarized score is the chain's fixed transform over the

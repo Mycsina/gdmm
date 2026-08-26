@@ -17,7 +17,7 @@
 //!   DoT, pet, retaliation RATA, shapeshift form. The static two-skill
 //!   rotation fixture is deliberately not in the search-benchmark library:
 //!   the current pipeline scores one main skill (rotation scheduling is
-//!  ), so no search-visible optimum exists for it.
+//!   outside this library), so no search-visible optimum exists for it.
 //! - **One full-scale instance** (`full-scale-grenado`): real data, full
 //!   budgets, no known optimum — time-quality curves only. Materialized by
 //!   the CLI, not by this module.
@@ -672,7 +672,7 @@ fn restricted_r9_button_burden() -> Instance {
     inst
 }
 
-///: the tiny archive-front instance — a two-button tradeoff space whose
+/// the tiny archive-front instance — a two-button tradeoff space whose
 /// known epsilon-front is computable by enumeration (the regression
 /// pins the archive against it). One mastery, four skills, budget 8:
 ///
@@ -3046,7 +3046,7 @@ pub struct SeedRun {
     pub cache_hits: u64,
     /// per-tier cache counters of the run's search.
     pub cache_stats: gd_evaluator::cache::CacheStats,
-    ///: the run's ALNS measurement (per-operator counters of the search
+    /// the run's ALNS measurement (per-operator counters of the search
     /// chain); `None` in coordinate mode.
     pub alns_stats: Option<crate::alns::AlnsStats>,
 }
@@ -3073,9 +3073,9 @@ pub struct BenchReport {
     /// per-tier cache counters aggregated over the runs (present when
     /// the runs were produced by the search).
     pub cache_breakdown: Option<gd_evaluator::cache::CacheStats>,
-    ///: the search architecture the runs used.
+    /// the search architecture the runs used.
     pub search_mode: crate::alns::SearchMode,
-    ///: per-operator ALNS measurement aggregated over the runs (present
+    /// per-operator ALNS measurement aggregated over the runs (present
     /// in alns mode).
     pub alns: Option<crate::alns::AlnsStats>,
 }
@@ -3949,7 +3949,7 @@ mod tests {
         }
     }
 
-    ///: rotation-mode search on the single-skill instances holds the
+    /// rotation-mode search on the single-skill instances holds the
     /// static-mode floors. The scheduler with one castable skill reproduces
     /// the isolated rate (the interval), so the rotation evaluation must
     /// not move the search away from the exhaustive optima.
@@ -3983,7 +3983,7 @@ mod tests {
         }
     }
 
-    ///: ALNS must close the plateau gaps. The five instances whose
+    /// ALNS must close the plateau gaps. The five instances whose
     /// coordinate search plateaus (R3 2.12%, grenado 3.16%, spam 4.53%,
     /// aar 3.41%, R8 0.69%) must reach within 1% of the exhaustive optimum
     /// in ALNS mode. The plateau escapes are the destroy/repair mechanics:
@@ -4021,7 +4021,7 @@ mod tests {
         }
     }
 
-    ///: the ALNS measurement contract — the reported block carries
+    /// the ALNS measurement contract — the reported block carries
     /// per-operator success rates, evals, runtimes, and a non-empty weight
     /// evolution, with every operator visited (the weight floor keeps the
     /// roulette from starving anyone) and the counters consistent.
@@ -4090,7 +4090,7 @@ mod tests {
         }
     }
 
-    ///: no feasible-set regressions — every build the ALNS chain reports
+    /// no feasible-set regressions — every build the ALNS chain reports
     /// must pass the shared validator (the destroy operators legalize before
     /// repair, so gated skill points and broken devotion layouts never reach
     /// the reported builds).
@@ -4128,7 +4128,7 @@ mod tests {
         }
     }
 
-    ///: ALNS must not regress the instances the coordinate pipeline
+    /// ALNS must not regress the instances the coordinate pipeline
     /// already solves exactly: the search-mode flag keeps the default
     /// behavior unchanged (SearchConfig default is coordinate), and the
     /// ALNS chain includes the coordinate warm-up, so the optimum instances
@@ -4160,7 +4160,7 @@ mod tests {
         }
     }
 
-    ///: the joint attrs+gear oracle must close the demonstrated R8 gap
+    /// the joint attrs+gear oracle must close the demonstrated R8 gap
     /// completely — the ALNS chain reaches the exhaustive optimum, where
     /// the beam-only repairs stalled at 0.69% (194.92 vs 196.28) on every
     /// seed before.
@@ -4193,7 +4193,7 @@ mod tests {
         }
     }
 
-    ///: every build the ALNS chain reports on R8 (the oracle-repaired
+    /// every build the ALNS chain reports on R8 (the oracle-repaired
     /// instance) passes the shared validator — the oracle result is a
     /// candidate, and the candidate is guarded by the full validator.
     #[test]
@@ -4232,7 +4232,7 @@ mod tests {
         }
     }
 
-    ///: the failure-table measurement — the requirements-trap counters
+    /// the failure-table measurement — the requirements-trap counters
     /// quantify the beam failure (the attribute/gear-beam repairs never
     /// close the trap; only the joint oracle repair does), and the rendered
     /// per-class table carries every class of the documented contract.
@@ -4408,7 +4408,7 @@ mod tests {
         assert_eq!(archive_cells, reversed_cells);
     }
 
-    ///: the search's archive never fabricates candidates — every
+    /// the search's archive never fabricates candidates — every
     /// archived point matches an enumerated candidate of the instance space
     /// exactly (the archive only records builds the search actually
     /// produced), the archive's own entries are internally

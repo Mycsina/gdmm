@@ -82,7 +82,7 @@ impl OracleProposalResult {
     }
 }
 
-///: one oracle invocation's measured facts, fed to
+/// one oracle invocation's measured facts, fed to
 /// [`OracleTelemetry::record`] by the ALNS loop (telemetry only; the search
 /// never consults them).
 #[derive(Debug, Clone, Copy)]
@@ -105,7 +105,7 @@ pub(crate) struct OracleObservation {
     pub leftover_agreed: Option<bool>,
 }
 
-///: the oracle-usefulness measurement block (documented scope item 1),
+/// the oracle-usefulness measurement block (documented scope item 1),
 /// aggregated per instance by `AlnsStats::merge` across chains and seeds.
 /// The agreed-rate fields measure how often the frontier's 3-variant
 /// leftover placement matches the exact attribute allocator's refinement
@@ -885,7 +885,7 @@ mod tests {
         );
     }
 
-    ///: `rank_improved` implies a proposal was installed, and a
+    /// `rank_improved` implies a proposal was installed, and a
     /// violated (regressed) rank pair never reads as improved.
     #[test]
     fn oracle_result_rank_improved_implies_proposed() {
@@ -917,7 +917,7 @@ mod tests {
         );
     }
 
-    ///: the telemetry fold keeps the counters consistent — every
+    /// the telemetry fold keeps the counters consistent — every
     /// trigger is classified exactly once as true or false positive, and the
     /// sub-counts never exceed their parents.
     #[test]
@@ -971,7 +971,7 @@ mod tests {
         assert_eq!(t.oracle_runtime, Duration::from_millis(60));
     }
 
-    ///: a merged block is the sum of its parts (the cross-seed
+    /// a merged block is the sum of its parts (the cross-seed
     /// aggregation the bench harness performs).
     #[test]
     fn telemetry_merge_sums_counters() {
@@ -1101,7 +1101,7 @@ mod tests {
         );
     }
 
-    ///: the ALNS loop's telemetry is consistent end-to-end on the R8
+    /// the ALNS loop's telemetry is consistent end-to-end on the R8
     /// synthetic instance — every oracle invocation is recorded, every
     /// trigger classified exactly once, and the block cross-checks the
     /// operator table.

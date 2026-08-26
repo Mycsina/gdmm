@@ -289,7 +289,7 @@ pub fn print_report(rot: &RotationReport) {
     }
     if let Some(filler) = &rot.filler {
         println!(
-            "filler stream: {} attacks at {:.3}/s across {:.2}s of idle windows",
+            "filler stream (family #4): {} attacks at {:.3}/s across {:.2}s of idle windows",
             filler.attacks, filler.attacks_per_sec, filler.filled_seconds
         );
     }
