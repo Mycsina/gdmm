@@ -597,6 +597,12 @@ pub struct AlnsController {
     rng: StdRng,
     destroy_weights: Vec<f32>,
     repair_weights: Vec<f32>,
+    /// Operators available to the current narrow improve preset. Disabled
+    /// operators are excluded at selection time instead of being retired
+    /// through mutable zero weights (which can otherwise be resurrected by
+    /// the weight update floor).
+    destroy_enabled: Vec<bool>,
+    repair_enabled: Vec<bool>,
     /// Segment-local score accumulator per operator (destroy then repair).
     segment_scores: Vec<f32>,
     /// Segment-local use counter per operator.
@@ -629,6 +635,8 @@ impl AlnsController {
             rng: StdRng::seed_from_u64(seed),
             destroy_weights: vec![1.0; destroy_names.len()],
             repair_weights: vec![1.0; repair_names.len()],
+            destroy_enabled: vec![true; destroy_names.len()],
+            repair_enabled: vec![true; repair_names.len()],
             segment_scores: vec![0.0; n],
             segment_uses: vec![0; n],
             total_scores: vec![0.0; n],
@@ -650,6 +658,31 @@ impl AlnsController {
 
     pub fn repair_weights(&self) -> &[f32] {
         &self.repair_weights
+    }
+
+    /// Restrict roulette selection to operators that can modify an open
+    /// domain in a narrow improve run. At least one operator must remain
+    /// enabled in each pool; invalid all-disabled requests fail closed to the
+    /// first operator so the controller never divides by zero.
+    pub fn set_operator_availability(&mut self, name: &str, enabled: bool) {
+        if let Some(index) = self
+            .stats
+            .operators
+            .iter()
+            .position(|operator| operator.name == name)
+        {
+            if index < self.destroy_enabled.len() {
+                self.destroy_enabled[index] = enabled;
+            } else {
+                self.repair_enabled[index - self.destroy_enabled.len()] = enabled;
+            }
+        }
+        if self.destroy_enabled.iter().all(|enabled| !enabled) {
+            self.destroy_enabled[0] = true;
+        }
+        if self.repair_enabled.iter().all(|enabled| !enabled) {
+            self.repair_enabled[0] = true;
+        }
     }
 
     /// The chain's current direction bias.
@@ -708,10 +741,14 @@ impl AlnsController {
     /// Weighted roulette over `weights` with the direction bias applied.
     /// `offset` is 0 for destroys and `n_destroy` for repairs (the operator
     /// names live in `stats.operators`).
-    fn choose(&mut self, weights: &[f32], offset: usize) -> usize {
+    fn choose(&mut self, weights: &[f32], enabled: &[bool], offset: usize) -> usize {
         let mut total = 0.0f32;
         let mut scaled: Vec<f32> = Vec::with_capacity(weights.len());
         for (i, w) in weights.iter().enumerate() {
+            if !enabled[i] {
+                scaled.push(0.0);
+                continue;
+            }
             let name = self.stats.operators[offset + i].name;
             let s = w * self.selection_multiplier(name);
             scaled.push(s);
@@ -724,18 +761,18 @@ impl AlnsController {
                 return i;
             }
         }
-        weights.len() - 1
+        enabled.iter().rposition(|enabled| *enabled).unwrap_or(0)
     }
 
     pub fn choose_destroy(&mut self) -> usize {
         let weights = self.destroy_weights.clone();
-        self.choose(&weights, 0)
+        self.choose(&weights, &self.destroy_enabled.clone(), 0)
     }
 
     pub fn choose_repair(&mut self) -> usize {
         let n_destroy = self.destroy_weights.len();
         let weights = self.repair_weights.clone();
-        self.choose(&weights, n_destroy)
+        self.choose(&weights, &self.repair_enabled.clone(), n_destroy)
     }
 
     /// SA acceptance on the fitness delta of the candidate vs the incumbent.
@@ -1113,6 +1150,19 @@ mod tests {
                     > 1.0,
                 "typed signal must affect {metric:?}"
             );
+        }
+    }
+
+    #[test]
+    fn operator_availability_excludes_frozen_domains_from_roulette() {
+        let destroys = ["gear", "skills"];
+        let repairs = ["gear-repair", "skill-repair"];
+        let mut controller = AlnsController::new(7, 100.0, &destroys, &repairs, false);
+        controller.set_operator_availability("skills", false);
+        controller.set_operator_availability("skill-repair", false);
+        for _ in 0..128 {
+            assert_eq!(controller.choose_destroy(), 0);
+            assert_eq!(controller.choose_repair(), 0);
         }
     }
 }

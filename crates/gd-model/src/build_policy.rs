@@ -1428,10 +1428,9 @@ impl CompiledBuildPolicy {
 }
 
 fn mastery_rank(build: &Build, trees: &[ClassTree], path: &str) -> Option<u16> {
-    trees
-        .iter()
-        .position(|tree| tree.mastery.path == path)
-        .map(|idx| build.mastery.get(idx).copied().unwrap_or(0))
+    let tree = trees.iter().find(|tree| tree.mastery.path == path)?;
+    let slot = build.classes.iter().position(|&class| class == tree.id)?;
+    build.mastery.get(slot).copied()
 }
 
 fn build_layout(build: &Build, constellations: &HashMap<String, Vec<String>>) -> Vec<String> {
@@ -2449,6 +2448,24 @@ mod tests {
                 selected_domain != Subsystem::Augments
             );
         }
+    }
+
+    #[test]
+    fn mastery_rank_uses_owning_class_slot_not_global_tree_position() {
+        let (mut trees, _, _) = fixture_context();
+        // Policy validation receives all loaded class trees, while a build
+        // stores only one mastery rank per selected class. An unrelated tree
+        // before the selected classes must not shift those rank lookups.
+        trees.insert(0, tree(99, "Other", Vec::new()));
+        let build = Build {
+            classes: [1, 2],
+            mastery: [7, 11],
+            ..Default::default()
+        };
+
+        assert_eq!(mastery_rank(&build, &trees, "trees/A-mastery"), Some(7));
+        assert_eq!(mastery_rank(&build, &trees, "trees/B-mastery"), Some(11));
+        assert_eq!(mastery_rank(&build, &trees, "trees/Other-mastery"), None);
     }
 
     #[test]

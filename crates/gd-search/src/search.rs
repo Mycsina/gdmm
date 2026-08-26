@@ -475,6 +475,10 @@ pub struct SearchEngine<'a> {
     /// at construction; hot paths borrow this value and never clone it.
     compiled_policy: Option<gd_model::build_policy::CompiledBuildPolicy>,
     pub rng: StdRng,
+    /// Next gear slot visited by the bounded ALNS gear repair. Each repair
+    /// scans one slot's complete eligible pool, so later slots are reachable
+    /// even when a full multi-slot beam cannot finish before the deadline.
+    gear_swap_cursor: usize,
     /// Per-vocab-id weights for the cheap gear pre-score. Each item's score
     /// is a weighted stat sum approximating its value to the sheet/DPS; the
     /// per-slot pools are truncated to the top-K before the expensive exact
@@ -992,6 +996,7 @@ impl<'a> SearchEngine<'a> {
             evals_used: std::sync::atomic::AtomicU64::new(0),
             compiled_policy,
             rng: StdRng::seed_from_u64(0),
+            gear_swap_cursor: 0,
             approx_weights,
             set_members,
             affix_prefix_pools,
@@ -3587,6 +3592,43 @@ impl<'a> SearchEngine<'a> {
                 &Self::REPAIR_OPERATORS,
                 debug,
             );
+            if let Some(selected) = &self.cfg.improve_subsystems {
+                let has = |domain: gd_model::build_policy::Subsystem| selected.contains(&domain);
+                let gear = has(gd_model::build_policy::Subsystem::Gear);
+                let skills = has(gd_model::build_policy::Subsystem::Skills);
+                let devotions = has(gd_model::build_policy::Subsystem::Devotions);
+                let attributes = has(gd_model::build_policy::Subsystem::Attributes);
+                let addons = has(gd_model::build_policy::Subsystem::Components)
+                    || has(gd_model::build_policy::Subsystem::Augments);
+                for name in Self::DESTROY_OPERATORS {
+                    let enabled = match name {
+                        "random_slots" | "resist_deficit" | "set_package" => gear,
+                        "skill_branch" => skills,
+                        "devotion_region" => devotions,
+                        "components_augments" => addons,
+                        _ => false,
+                    };
+                    ctl.set_operator_availability(name, enabled);
+                }
+                let farm_axis = self.cfg.frontier_schema.is_some_and(|schema| {
+                    schema
+                        .axes()
+                        .iter()
+                        .any(|axis| axis.metric == crate::archive::FrontierMetric::Farm)
+                });
+                for name in Self::REPAIR_OPERATORS {
+                    let enabled = match name {
+                        "constraint_first" | "set_completion" | "gear_beam" => gear,
+                        "skills_exact" | "skills_greedy" | "energy" | "button_burden" => skills,
+                        "devotions" => devotions,
+                        "attributes" => attributes,
+                        "attrs_gear_joint" => gear || attributes,
+                        "farmability_repair" => gear && farm_axis,
+                        _ => false,
+                    };
+                    ctl.set_operator_availability(name, enabled);
+                }
+            }
             if debug {
                 eprintln!(
                     "[alns] restart {restart} {} fitness {incumbent_f:.2}, evals {evals}",
@@ -4228,7 +4270,11 @@ impl<'a> SearchEngine<'a> {
                 None
             }
             5 => {
-                self.gear_beam(build, pools, evals, deadline);
+                if self.cfg.improve_subsystems.is_some() {
+                    self.gear_swap_repair(build, pools, evals, deadline);
+                } else {
+                    self.gear_beam(build, pools, evals, deadline);
+                }
                 None
             }
             6 => {
@@ -4249,6 +4295,78 @@ impl<'a> SearchEngine<'a> {
                 None
             }
         }
+    }
+
+    /// Replace one gear slot for an ALNS repair iteration.
+    ///
+    /// A full gear beam must visit slots in fixed order, and its expensive
+    /// early scans can consume the chain budget before later slots run. ALNS
+    /// therefore visits one mutable slot per `gear_beam` repair, in a
+    /// deterministic round-robin. The selected slot's complete eligible pool
+    /// is evaluated against the intact loadout; advancing the cursor gives
+    /// every eligible item in every mutable slot a bounded reachability path
+    /// without rebuilding the other slots.
+    fn gear_swap_repair(
+        &mut self,
+        build: &mut Build,
+        pools: &Pools,
+        evals: &mut u64,
+        deadline: Instant,
+    ) {
+        self.telemetry.lock().unwrap().gear_phase_calls += 1;
+        let slot_idx = self.gear_swap_cursor % SLOTS.len();
+        let slot = SLOTS[slot_idx];
+        self.gear_swap_cursor = (self.gear_swap_cursor + 1) % SLOTS.len();
+        if self.slot_gear_fixed(build, slot) || self.slot_is_locked(build, slot) {
+            return;
+        }
+        let raw_pool = &pools.items[slot_idx];
+        if raw_pool.is_empty() {
+            return;
+        }
+
+        let original = build.clone();
+        let baseline_out = self.eval(&original);
+        *evals += 1;
+        let mut best_rank = self.rank(&baseline_out);
+        let mut best = original.clone();
+        let cfg = self.char_config(&original);
+        let mut base = vec![0.0; self.ev.vocab.len()];
+        charsheet::fold_character(&mut base, self.ev.vocab, &cfg);
+        self.ev.fold_skills(&mut base, &mut [], &original);
+        self.ev.fold_devotions(&mut base, &mut [], &original);
+        let mut requirements_build = original.clone();
+        requirements_build.gear.items.remove(&slot);
+        self.ev.fold_gear(&mut base, &mut [], &requirements_build);
+
+        for &item_id in raw_pool {
+            if Instant::now() >= deadline || self.out_of_budget() {
+                break;
+            }
+            let Some(item) = self.ev.items.items.get(item_id as usize) else {
+                continue;
+            };
+            let mut candidate = original.clone();
+            candidate.gear.items.insert(slot, item.path.clone());
+            // This operator changes only the base item. Keep the complete
+            // slot state intact; a later addon/affix operator owns those
+            // layers, and frozen layers must never be dropped as a side
+            // effect of a base replacement.
+            if !self.policy_is_valid_partial(&candidate)
+                || !item_requirements_met(item, &base, self.ev.vocab, self.cfg.level)
+                || !loadout_legal(self.ev.items, &candidate.gear.items)
+            {
+                continue;
+            }
+            let out = self.eval(&candidate);
+            *evals += 1;
+            let rank = self.rank(&out);
+            if rank > best_rank {
+                best_rank = rank;
+                best = candidate;
+            }
+        }
+        *build = best;
     }
 
     /// Remove one equipped slot's item, affixes, and addons. A slot whose
@@ -11934,6 +12052,117 @@ mod tests {
         spec.gear.items.insert(Slot::MainHand, "gun".to_string());
         spec.gear.items.insert(Slot::Head, "helm".to_string());
         (vocab, trees, db, spec)
+    }
+
+    #[test]
+    fn alns_gear_repair_reaches_later_pool_members_without_changing_frozen_domains() {
+        let (mut vocab, trees, mut db, mut baseline) = optimize_fixture();
+        let flat_min = vocab.intern("offensivePhysicalMin");
+        let flat_max = vocab.intern("offensivePhysicalMax");
+        let mut better = gear_item("better-helm", Slot::Head, false);
+        better.stats = vec![(flat_min, 500.0), (flat_max, 500.0)];
+        let mut herald = gear_item(
+            "records/items/gearaccessories/necklaces/d011_necklace.dbr",
+            Slot::Amulet,
+            false,
+        );
+        herald.stats = vec![(flat_min, 500.0), (flat_max, 500.0)];
+        let old_amulet = gear_item("old-amulet", Slot::Amulet, false);
+        baseline
+            .gear
+            .items
+            .insert(Slot::Amulet, "old-amulet".to_string());
+        db.items.push(better);
+        db.items.push(old_amulet);
+        // Keep the diagnosed record beyond the normal 64-item prefilter cap.
+        // The ALNS repair scans the selected slot's raw pool, so this record
+        // remains reachable even when cheap prefilter ordering would omit it.
+        for index in 0..64 {
+            db.items.push(gear_item(
+                &format!("amulet-filler-{index}"),
+                Slot::Amulet,
+                false,
+            ));
+        }
+        db.items.push(herald);
+        db = db_with(db.items, HashMap::new());
+        let sets = HashMap::new();
+        let policy = gd_model::build_policy::CompiledBuildPolicy {
+            masteries: gd_model::build_policy::MasteryPolicy::Fixed([0, 1]),
+            attributes: gd_model::build_policy::CompiledAttributePolicy::FrozenToBaseline(
+                baseline.attributes,
+            ),
+            rotation: gd_model::build_policy::CompiledRotationPolicy::FrozenToBaseline {
+                main_skill: Some("main".to_string()),
+                buttons: Vec::new(),
+            },
+            ..Default::default()
+        };
+        let make_cfg = || SearchConfig {
+            classes: [0, 1],
+            main_skill: Some("main".to_string()),
+            constraints: noop_constraints(),
+            search_mode: SearchMode::Alns,
+            policy: Some(policy.clone()),
+            ..Default::default()
+        };
+        let mut first = SearchEngine::new(evaluator(trees, &vocab, &sets, &db), make_cfg());
+        let mut second = SearchEngine::new(evaluator(trees, &vocab, &sets, &db), make_cfg());
+        let pools = first.build_pools(&db);
+        let mut candidate = baseline.clone();
+        let mut evals = 0;
+        first.gear_swap_repair(
+            &mut candidate,
+            &pools,
+            &mut evals,
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert!(
+            evals >= 2,
+            "repair must evaluate the incumbent and pool members"
+        );
+        assert_eq!(
+            candidate.gear.items.get(&Slot::Head).map(String::as_str),
+            Some("better-helm")
+        );
+        assert_eq!(candidate.classes, baseline.classes);
+        assert_eq!(candidate.mastery, baseline.mastery);
+        assert_eq!(candidate.skills, baseline.skills);
+        assert_eq!(candidate.attributes, baseline.attributes);
+        assert!(policy.is_valid(&candidate, &db, trees, &HashMap::new()));
+
+        // Empty intervening slots still consume cursor positions. The eighth
+        // repair reaches Amulet and must expose the Herald candidate.
+        for _ in 0..7 {
+            first.gear_swap_repair(
+                &mut candidate,
+                &pools,
+                &mut evals,
+                Instant::now() + Duration::from_secs(5),
+            );
+        }
+        assert_eq!(
+            candidate.gear.items.get(&Slot::Amulet).map(String::as_str),
+            Some("records/items/gearaccessories/necklaces/d011_necklace.dbr")
+        );
+        assert!(evals >= 60, "Amulet repair must scan the complete raw pool");
+        assert!(policy.is_valid(&candidate, &db, trees, &HashMap::new()));
+
+        let pools = second.build_pools(&db);
+        let mut repeat = baseline;
+        let mut repeat_evals = 0;
+        for _ in 0..8 {
+            second.gear_swap_repair(
+                &mut repeat,
+                &pools,
+                &mut repeat_evals,
+                Instant::now() + Duration::from_secs(5),
+            );
+        }
+        assert_eq!(
+            candidate, repeat,
+            "gear repair is deterministic and does not use RNG"
+        );
     }
 
     #[test]
