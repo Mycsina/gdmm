@@ -44,8 +44,8 @@ pub const CONSUMED_METADATA: &[&str] = &[
     // the debuff marker, ground-aim marker, and the defensive-stat fields
     // the classifier reads by name.
     "debufSkill",
-    // M23 fields family 11 truth fix: skills.rs reads the instant-cast flag
-    // by name to zero the cast time of the skill's cadence model.
+    // skills.rs reads the instant-cast flag by name to zero the cast time
+    // of the skill's cadence model.
     "instantCast",
     "targetingMode",
     "damageAbsorption",
@@ -108,7 +108,7 @@ pub const CONSUMED_METADATA_PREFIXES: &[&str] = &[
     "offensiveElementalResistanceReduction",
     "offensivePhysicalResistanceReduction",
     "offensiveTotalResistanceReduction",
-    // M23 fields family 11: the MI/affix bonus-damage pools. The item
+    // The MI/affix bonus-damage pools. The item
     // extractor translates `offensiveBonus{Type}{Min,Max}` onto the consumed
     // `offensive{Type}{Min,Max}` flat pools (same engine draw order, GDIA
     // FLAT: Physical then BonusPhysical); `{Type}Chance` companions gate the
@@ -574,12 +574,12 @@ pub const KNOWN_IRRELEVANT: &[&str] = &[
     "devotionLinks6",
     "devotionLinks7",
     "devotionLinks8",
-    // M23 fields family 11 triage — deliberately-ignored clusters. Every
+    // Deliberately-ignored clusters. Every
     // remaining unclassified field was inspected and dispositioned; the
     // reasons below are the one-line contracts for each cluster.
     //
     // Pet/player level axes of PetPlayerScaling tables: the model evaluates
-    // at fixed level with authored base values (family 3), so the level
+    // at fixed level with authored pet base values, so the level
     // axis is never consumed.
     "minLevel",
     "maxLevel",
@@ -637,7 +637,7 @@ pub const KNOWN_IRRELEVANT: &[&str] = &[
     "waveStartWidth",
     "waveTime",
     // Skill-system plumbing: activation/lock/targeting flags, secondary-
-    // skill machinery (family 12 is parked), spawn variety weights, and UI
+    // skill machinery, spawn variety weights, and UI
     // tiles. None carry combat-stat values.
     "allowedSkillTypes",
     "bgTile",
@@ -697,19 +697,16 @@ pub const KNOWN_IRRELEVANT: &[&str] = &[
 /// unsupported) stays unclassified — unseen semantics — and fails the
 /// development audit until it is disposed by inspection.
 ///
-/// Disposition history: the list was EMPTY from M23 mech-defense (family 10,
-/// `characterEnergyAbsorptionPercent` consumed) until M23 fields family 11,
-/// the pragmatic triage of every remaining unclassified pair. The blocks
-/// below are one-line contracts per cluster; the owner ruling of record is
-/// "support enough to make a good approximation of what matters: finding a
+/// Scope ruling behind this list: "support enough to make a good
+/// approximation of what matters: finding a
 /// good build that balances DPS and survivability. We don't need to support
-/// EVERYTHING."
+/// EVERYTHING." The blocks below are one-line contracts per cluster.
 pub const KNOWN_UNSUPPORTED: &[&str] = &[
     // --- Cooldown/duration refresh procs (Skill_Modifier machinery).
     // "X% chance on <trigger> to refresh cooldowns/durations by Y s". The
-    // trigger enums mirror family #1's triggerType set. Consuming them needs
-    // rotation-scheduler cooldown-reset streams (adjacent to families #6/#7),
-    // not a pipeline fold; expected-value treatment would move pins.
+    // trigger enums mirror the modeled auto-cast trigger streams' triggerType
+    // set. Consuming them needs rotation-scheduler cooldown-reset / energy
+    // streams, not a pipeline fold; expected-value treatment would move pins.
     "refreshCooldownAmount",
     "refreshCooldownChance",
     "refreshCooldownTrigger",
@@ -718,7 +715,7 @@ pub const KNOWN_UNSUPPORTED: &[&str] = &[
     "refreshDurationMax",
     "refreshDurationTrigger",
     "refreshTime",
-    // --- Pet-domain base values (family 3 approximation). On model-visited
+    // --- Pet-domain base values. On model-visited
     // records these appear only on Pet/PetPlayerScaling records: pet run /
     // cast speed, the pet healer's cast delay, and the pet-bonus-scaling
     // marker. The player base values are engine constants absent from DBR.
@@ -729,10 +726,10 @@ pub const KNOWN_UNSUPPORTED: &[&str] = &[
     "characterSpellCastSpeed",
     "healSkillDelay",
     "isPetBonusScaling",
-    // --- Crowd control, excluded by owner ruling ("CC out of calculations
-    // entirely"). Covers attacker CC families beyond the modeled Stun /
-    // SlowAttackSpeed / Fumble trio, their retaliation carriers, and the
-    // defensive resists/max-resists outside family 9's six consumed fields.
+    // --- Crowd control: out of calculations entirely. Covers attacker CC
+    // beyond the modeled Stun / SlowAttackSpeed / Fumble trio, their
+    // retaliation carriers, and the defensive resists/max-resists not among
+    // the six consumed defensive fields.
     "defensiveConfusion",
     "defensiveDisruption",
     "defensiveFear",
@@ -811,8 +808,8 @@ pub const KNOWN_UNSUPPORTED: &[&str] = &[
     "defensiveSlowManaLeachDuration",
     "defensiveSlowManaLeachMaxResist",
     // --- Attacker-debuff riders without an existing consumption channel:
-    // OA/DA shred and speed-slow riders need an enemy-OA/DA/speed model
-    // (the family #2 leftover surfaced verbatim on term rows); attack-skill
+    // OA/DA shred and speed-slow riders need an enemy-OA/DA/speed model;
+    // attack-skill
     // fumble riders have no path into the survival attacker-CC channel;
     // retaliation slow-of-type riders are DoT-style retaliation pools.
     // The global chance companion of the consumed retaliation
@@ -1042,14 +1039,6 @@ impl FieldSupport {
 /// fields (`offensiveBase{X}`) are translated onto their consumed
 /// counterpart (`offensive{X}`) before the read check, mirroring the item
 /// extractor.
-///
-/// Disposition history: the per-type crowd-control
-/// resists `defensiveStun/Freeze/Knockdown/Trap/Petrify/Sleep` moved from
-/// unclassified to Supported by joining the model read set (family 9), and
-/// `characterEnergyAbsorptionPercent` moved out of [`KNOWN_UNSUPPORTED`]
-/// into the read set as a survival defense input (family 10). M23 fields
-/// family 11 then populated [`KNOWN_UNSUPPORTED`] with the inspected
-/// declined clusters and closed every other unclassified pair.
 pub fn classify_field(name: &str, is_read: impl Fn(&str) -> bool) -> FieldSupport {
     let translated = name
         .strip_prefix("offensiveBase")

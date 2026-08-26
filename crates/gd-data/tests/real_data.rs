@@ -186,7 +186,7 @@ fn finds_game_content_records_live_data() {
 }
 
 /// The weapon speed tags VeryFast/VerySlow are reachable on many player
-/// weapons (M23 mechanics backlog family 15). The `base_aps` factors are
+/// weapons. The `base_aps` factors are
 /// validated per tag by sheet observation; this test pins the cheaper data
 /// fact that every tag occurs in the equipped-weapon pool at all, so a
 /// future evaluator change cannot dismiss either extreme tag as dead data.
