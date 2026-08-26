@@ -39,7 +39,7 @@ pub struct Baseline {
 impl Default for Baseline {
     fn default() -> Self {
         // Model-side values of the acceptance build.
-        // dps re-baselined 2026-08-13 (the Grenado showcase re-model).
+        // DPS baseline values for the acceptance build.
         Self {
             dps: 207_908.0,
             life: 12_006.0,
@@ -73,7 +73,7 @@ pub enum Objective {
     /// into single-target DPS.
     Clear(gd_evaluator::ensemble::EnsembleConfig),
     /// The scenario ensemble over the per-scenario
-    /// TTW-with-sustain scores (M15 aggregation machinery reused). The
+    /// TTW-with-sustain scores from the configured scenario ensemble. The
     /// per-scenario floors are hard constraints.
     Survival(gd_survival::SurvivalConfig),
     /// The scalarized objective of one diverse chain — a weight vector
@@ -205,8 +205,8 @@ pub struct SearchConfig {
     /// Path of the main skill (damage source).
     pub main_skill: Option<String>,
     /// Hard stop once the engine's own evaluation counter reaches this
-    /// value. `None` keeps pure wall-clock termination. The funnel stages
-    /// set it so a stage means a fixed amount of search work.
+    /// value. `None` keeps pure wall-clock termination. The configured limit
+    /// gives each run a fixed amount of search work.
     pub budget_evals: Option<u64>,
     pub objective: Objective,
     /// Baseline used by the `Balanced` objective (ignored otherwise).
@@ -235,22 +235,22 @@ pub struct SearchConfig {
     /// scored under this mode; `rerank` re-scores a saved result under
     /// another mode without re-running the search.
     pub roll_mode: gd_model::rolls::RollMode,
-    /// M9 benchmark scoping: the skill/mastery point budget of the instance
+    /// Skill/mastery point budget of the instance
     /// the search runs on. `None` keeps the level-derived budget (250 at
     /// level 100). Setting it does not change any search algorithm; it
-    /// re-scopes the feasible set to the benchmark instance's own space so
+    /// re-scopes the feasible set to the configured instance's own space so
     /// the search and the exhaustive solver agree on the optimum.
     pub skill_budget: Option<u32>,
-    /// M9 benchmark scoping: the attribute point budget of the instance.
+    /// Attribute point budget of the instance.
     /// `None` keeps the level-derived budget (109 at level 100). An instance
     /// whose space has no attribute dimension sets this to 0 (the single
     /// zero distribution); an instance with attribute interactions sets a
     /// small budget the exhaustive solver can enumerate jointly.
     pub attribute_budget: Option<u32>,
-    /// M9 benchmark scoping: the devotion star-point budget of the instance.
+    /// Devotion star-point budget of the instance.
     /// `None` keeps the standard 55.
     pub devotion_budget: Option<u32>,
-    /// M16 rotation mode: when set, every evaluation replaces the static
+    /// When set, every evaluation replaces the static
     /// per-skill rate DPS with the rotation scheduler's DPS on the action
     /// stream (rotation-aware proc binding included). `None` keeps the
     /// static model.
@@ -264,13 +264,12 @@ pub struct SearchConfig {
     pub execution_primary: Option<String>,
     /// Minimum ratio for every non-primary matrix cell.
     pub execution_floor: Option<f32>,
-    /// M13: the top-level search architecture. `SearchMode::Coordinate`
-    /// (the default) is the pre-M13 phase pipeline; `SearchMode::Alns` runs
-    /// the M13 destroy/repair loop with adaptive operator selection. The
-    /// coordinate pipeline remains fully available for the benchmark
-    /// comparison.
+    /// Top-level search architecture. `SearchMode::Coordinate` is the
+    /// default phase pipeline; `SearchMode::Alns` runs the destroy/repair
+    /// loop with adaptive operator selection. The coordinate pipeline remains
+    /// available for comparison.
     pub search_mode: SearchMode,
-    /// M18 Pareto archive: when set, every restart-final constraint-feasible
+    /// Pareto archive: when set, every restart-final constraint-feasible
     /// build is inserted into the epsilon-dominance archive (see
     /// `crate::archive`). `None` keeps the search free of the archive
     /// evaluation cost.
@@ -280,31 +279,30 @@ pub struct SearchConfig {
     pub frontier_schema: Option<crate::archive::FrontierSchema>,
     pub frontier_cost_weights: Option<gd_model::build_policy::ChangeCostWeights>,
     pub frontier_baseline: Option<Build>,
-    /// M21c: the diverse-chain sink — the shared epsilon-dominance archive
+    /// Diverse-chain sink — the shared epsilon-dominance archive
     /// plus the target-cell repair parameters (see `crate::diverse`). When
     /// set, the chain archives every accepted incumbent and every candidate
     /// whose cheap signature lands in a new epsilon cell into the shared
     /// archive, and re-weights its operator roulette toward the
     /// underrepresented region at a fixed interval.
     pub diverse: Option<DiverseSink>,
-    /// M21 warm-start: an injected starting incumbent (the study's
-    /// parent-stage best build). When set, ALNS restart 0 skips its own
+    /// Injected starting incumbent. When set, ALNS restart 0 skips its own
     /// coordinate warm-up and enters the destroy/repair loop from this build
     /// directly. The injected build still passes spend/legalize and the full
     /// constraint report on entry, so injection cannot bypass the chain's
     /// constraints. `None` keeps the chain's own random-init warm-up
     /// (unchanged behavior).
     pub initial_build: Option<Build>,
-    /// C1 improve mode: keep the injected baseline exact before ALNS starts.
+    /// Improve mode: keep the injected baseline exact before ALNS starts.
     /// Ordinary warm starts keep the legacy spend, legalize, and lock steps.
     pub preserve_initial_build: bool,
-    /// M21 init budget cap: the per-restart wall-clock bound of the
+    /// Per-restart wall-clock bound of the
     /// coordinate warm-up (ALNS only). When the cap expires mid-init, the
     /// chain proceeds to the destroy/repair loop with the partial build as
     /// its starting incumbent instead of aborting. `None` keeps the whole
     /// budget available to init (unchanged behavior).
     pub init_budget_seconds: Option<f64>,
-    /// M21g gear locks: hard requirements on equipped base items. A
+    /// Gear locks: hard requirements on equipped base items. A
     /// candidate build satisfies a lock when at least `count` equipped
     /// items' base names contain `fragment` (case-insensitive substring).
     /// The lock is enforced three ways: the init force-equips matching
@@ -314,26 +312,26 @@ pub struct SearchConfig {
     /// that lose a locked piece infeasible.
     /// Empty (the default) keeps the search exactly as before.
     pub locked_items: Vec<LockSpec>,
-    /// M22 loot pool: when set, the per-slot gear candidate pools contain
+    /// Loot pool: when set, the per-slot gear candidate pools contain
     /// only base records owned by the player (record paths from a pool JSON
     /// written by `scripts/gdia-export.py`; see `crate::item_pool`). Affix
     /// rolls, components, and augments stay unrestricted (farmable /
     /// craftable). Lock validation becomes pool-aware and fails closed when
     /// a lock matches no owned item. `None` keeps the full game database.
     pub item_pool: Option<std::collections::HashSet<String>>,
-    /// M23 B1: the compiled build policy (canonical IDs only, baseline-
+    /// Compiled build policy (canonical IDs only, baseline-
     /// anchored). `None` (the default) means unrestricted and behaves
-    /// exactly as pre-Wave-2. B1 defines the type and the compile path;
-    /// enforcement lands in B2.
+    /// `None` (the default) means unrestricted. The policy is enforced during
+    /// candidate validation.
     pub policy: Option<gd_model::build_policy::CompiledBuildPolicy>,
-    /// C2 narrow phase selection. This is set only with `SearchMode::Subsystem`.
+    /// Narrow phase selection. This is set only with `SearchMode::Subsystem`.
     pub improve_subsystems: Option<Vec<gd_model::build_policy::Subsystem>>,
 }
 
-/// M21g: one gear-lock requirement (see [`LockSpec`]). The type is the
+/// One gear-lock requirement (see [`LockSpec`]). The type is the
 /// absorbed policy definition (`gd_model::build_policy::LockSpec`);
 /// re-exported here so `gd_search::search::LockSpec` keeps resolving for
-/// existing call sites until the B2 migration routes locks through
+/// existing call sites while callers route locks through
 /// `BuildPolicy`.
 pub use gd_model::build_policy::LockSpec;
 
@@ -347,7 +345,7 @@ pub struct LockMatch {
     pub matched: Vec<(String, u8, Slot)>,
 }
 
-/// M21c: a diverse chain's hook into the shared archive (see
+/// A diverse chain's hook into the shared archive (see
 /// `crate::diverse::SharedArchive`). One per chain; the archive is shared
 /// across chains behind a mutex (the simplest correct design; the archive's
 /// own invariants are insertion-order independent, the cap/eviction policy
@@ -513,24 +511,25 @@ pub struct SearchEngine<'a> {
     /// `_skill.dbr` payloads excluded, matching `fold_devotions`); feeds the
     /// dominance pruner.
     devotion_stats: HashMap<String, Vec<(u16, f32)>>,
-    /// M12 constraint-report memo, keyed by the canonical full build hash
+    /// Constraint-report memo, keyed by the canonical full build hash
     /// (only whole-build `EvalOutcome`s carry a hash). Shared by the rayon
     /// workers, hence the mutex.
     constraint_cache: std::sync::Mutex<HashMap<u64, ConstraintReport>>,
     /// Policy validity memo, keyed by the same canonical full-build hash as
     /// the evaluation and constraint caches.
     policy_cache: std::sync::Mutex<HashMap<u64, bool>>,
-    /// Milestone B: the per-slot runner-ups of the most recent gear pass,
+    /// Per-slot runner-ups of the most recent gear pass,
     /// captured per reported build by `run` (purely additive bookkeeping —
     /// the beam's decisions never read this field).
     runner_ups: Vec<SlotRunnerUps>,
-    /// M21d: record oracle-usefulness telemetry during ALNS runs (the
+    /// Record oracle-usefulness telemetry during ALNS runs (the
     /// exact trap classification and the leftover-placement agree-rate
     /// measurement). Off by default: the search trajectory, `evals`, and
     /// outputs are unchanged while false.
     pub oracle_telemetry: bool,
     /// Why restart-final builds failed the archive-eligibility gate
-    /// (constraints / validator / user policy). Pure evidence bookkeeping.
+    /// (constraints / validator / user policy). This does not affect search
+    /// decisions.
     pub(crate) restart_gate_rejections: RestartGateRejections,
     /// Test-only observation that an otherwise archive-eligible candidate was
     /// stopped by the structural validator. This keeps archive-gate tests
@@ -634,7 +633,7 @@ pub struct Pools {
 }
 
 /// How many rejected candidates per slot a gear pass retains for the
-/// per-slot runner-up table (milestone B). Pure bookkeeping: retention reads
+/// per-slot runner-up table. Retention reads
 /// the already-computed scan scores and never influences beam decisions, so
 /// search results are unchanged (only extra memory).
 pub const RUNNER_UP_CAP: usize = 8;
@@ -650,7 +649,7 @@ pub struct RunnerUp {
     pub rank: RankKey,
 }
 
-/// The retained per-slot runner-ups of one gear pass (milestone B).
+/// The retained per-slot runner-ups of one gear pass.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlotRunnerUps {
     pub slot: Slot,
@@ -667,35 +666,35 @@ pub struct SearchOutcome {
     /// Per-build ensemble scores (aligned with `builds`; `None` when no
     /// ensemble objective is configured).
     pub ensemble_scores: Vec<Option<gd_evaluator::ensemble::EnsembleScores>>,
-    /// Per-build M17 survival scores (aligned with `builds`; `None` when no
+    /// Per-build survival scores (aligned with `builds`; `None` when no
     /// survival objective is configured).
     pub survival_scores: Vec<Option<gd_survival::SurvivalScores>>,
     pub evals: u64,
     pub elapsed: Duration,
     /// Wall-clock time from `run` start to the first restart whose final
     /// build is constraint-feasible (`None` when no feasible build was
-    /// found). The feasible-solution time metric of the M9 harness.
+    /// found).
     pub first_feasible: Option<Duration>,
     /// Total restarts whose final build was constraint-feasible.
     pub feasible_restarts: u32,
-    /// M12 incremental-evaluation cache hits (the sum of every tier's hits).
+    /// Incremental-evaluation cache hits (the sum of every tier's hits).
     pub cache_hits: u64,
-    /// M12 per-tier cache counters (requests/hits per fold/score/ledger
-    /// cache, plus evictions) for the benchmark report.
+    /// Per-tier cache counters (requests/hits per fold/score/ledger
+    /// cache, plus evictions).
     pub cache_stats: gd_evaluator::cache::CacheStats,
-    /// Milestone B: per-build per-slot runner-up tables (aligned with
+    /// Per-build per-slot runner-up tables (aligned with
     /// `builds`), retained from the gear pass that produced each build.
     pub slot_runner_ups: Vec<Vec<SlotRunnerUps>>,
-    /// M13: the ALNS measurement block (per-operator success rates, evals,
+    /// ALNS measurement block (per-operator success rates, evals,
     /// runtimes, and the weight evolution samples). `None` in coordinate
     /// mode.
     pub alns_stats: Option<AlnsStats>,
-    /// M18: the Pareto archive built over the restart-final feasible builds
-    /// (empty when no archive is configured). Entries are unique by the M12
+    /// Pareto archive built over the restart-final feasible builds
+    /// (empty when no archive is configured). Entries are unique by the
     /// canonical build hash and epsilon-nondominated over the archive
     /// dimensions (see `crate::archive`).
     pub archive: Vec<crate::archive::ArchiveEntry>,
-    /// M22: the optimize-mode report (baseline vs final plus the per-slot
+    /// Optimize-mode report (baseline vs final plus the per-slot
     /// addon changes with marginal score deltas). `None` outside optimize
     /// mode.
     pub optimize: Option<OptimizeReport>,
@@ -713,7 +712,7 @@ pub struct SearchOutcome {
     pub found_at: std::collections::BTreeMap<u64, Duration>,
 }
 
-/// M22 optimize-mode report: the spec build's baseline evaluation, the final
+/// Optimize-mode report: the spec build's baseline evaluation, the final
 /// build's evaluation, and the per-slot addon changes with their marginal
 /// score deltas (each measured in the final context — the final build with
 /// that one change reverted).
@@ -746,7 +745,7 @@ pub struct AddonChange {
 
 /// Restart-final gate accounting: why completed restarts' final builds
 /// failed the archive-eligibility test (game constraints, structural
-/// validity, user policy). Pure bookkeeping for evidence summaries — it
+/// validity, user policy). This does not affect search decisions; it
 /// never influences search decisions.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RestartGateRejections {
@@ -768,7 +767,7 @@ pub enum AddonKind {
 
 /// One entry of the search's reported-top list: the rank, the build, its
 /// primary result, the per-profile/survival scores when configured, and the
-/// gear pass's per-slot runner-up retention (milestone B).
+/// gear pass's per-slot runner-up retention.
 type TopEntry = (
     RankKey,
     Build,
@@ -789,9 +788,9 @@ pub struct EvalOutcome {
     pub execution_aggregate: Option<f32>,
     /// Matrix floor deficit, when configured.
     pub execution_floor_deficit: Option<f32>,
-    /// M17 survival scores when the objective is `Objective::Survival`.
+    /// Survival scores when the objective is `Objective::Survival`.
     pub survival: Option<gd_survival::SurvivalScores>,
-    /// M21c: the build's M11 farmability cost when the outcome came from a
+    /// The build's farmability cost when the outcome came from a
     /// whole-build evaluation (the cheap per-build affix scan; `None` on the
     /// gear beam's fast-path outcomes).
     pub farm: Option<f32>,
@@ -800,7 +799,7 @@ pub struct EvalOutcome {
     /// fast-path outcomes, whose pre-folded base is not a function of the
     /// build. The constraint-report cache is keyed on it.
     pub hash: Option<u64>,
-    /// M21g: the gear-lock fragments this build violates (empty when all
+    /// The gear-lock fragments this build violates (empty when all
     /// locks are satisfied or no locks are configured). Computed from the
     /// build's gear at evaluation time and folded into the constraint
     /// report as hard violations.
@@ -885,7 +884,7 @@ type ScoredBeamState = (
 );
 
 /// One gear-scan task's output: the materialized beam states plus the
-/// retained top scored candidates (milestone B).
+/// retained top scored candidates.
 type PrefixScanResult = (Vec<BeamState>, Vec<(RankKey, u32)>);
 
 /// Feasibility is lexicographically dominant. For infeasible builds the next
@@ -947,7 +946,7 @@ impl<'a> SearchEngine<'a> {
         // Zobrist hashes keying the transposition table: one u64 per
         // constellation over its allocated stars, so a layout hashes to the
         // XOR of its members' values (equal to the hash of its star set).
-        // The scheme is reusable by M12's incremental-evaluation cache.
+        // The scheme is reusable by the incremental-evaluation cache.
         let devotion_hasher =
             gd_model::devotions::DevotionHasher::new(ev.star_stats.keys().cloned());
         let mut devotion_paths: Vec<String> = ev.constellations.keys().cloned().collect();
@@ -1057,8 +1056,8 @@ impl<'a> SearchEngine<'a> {
         self.archive_point_for(build, outcome)
     }
 
-    /// Build one compact, baseline-relative C3 report from two scored states.
-    /// The rotation arguments are explicit for Wave 4. C1 and C2 pass the
+    /// Build one compact, baseline-relative report from two scored states.
+    /// The rotation arguments are explicit. Both comparison paths pass the
     /// same static value for both sides.
     #[allow(clippy::too_many_arguments)]
     pub fn actionable_delta(
@@ -1085,7 +1084,7 @@ impl<'a> SearchEngine<'a> {
         )
     }
 
-    /// Build a C3 report with post-search practical DPS while retaining the
+    /// Build a report with post-search practical DPS while retaining the
     /// actual search outcomes and rotations for structural and confidence
     /// reporting.
     #[allow(clippy::too_many_arguments)]
@@ -1526,18 +1525,17 @@ impl<'a> SearchEngine<'a> {
         validate_locks(self.legacy_locks(), items, self.cfg.item_pool.as_ref())
     }
 
-    /// M21g init force-equip: for each unsatisfied lock, equip a matching
+    /// Init force-equip: for each unsatisfied lock, equip a matching
     /// pool item into a legal slot of the current loadout. The legality is
     /// the same the repair phase applies (`loadout_legal` plus per-item
     /// requirements against the character fold). A lock that cannot be
     /// placed stays unsatisfied; the constraint report then keeps the build
     /// infeasible.
     ///
-    /// M22: the pool iterates highest `itemLevel` first (path ascending on
+    /// The pool iterates highest `itemLevel` first (path ascending on
     /// ties) instead of path order, so a locked search starts on the best
-    /// tier of each match. The 2026-08-13 tier audit showed the path sort
-    /// (`records/items/gearweapons/...` before `records/items/upgraded/...`)
-    /// pinned the lvl 65 Barrelsmith pistols over the lvl 94s.
+    /// tier of each match. Path order is used only to break equal-level ties,
+    /// so the highest-level match is selected.
     fn force_equip_locks(&mut self, build: &mut Build, items: &ItemDb) {
         let locks = self.legacy_locks();
         if locks.is_empty() {
@@ -1682,12 +1680,12 @@ impl<'a> SearchEngine<'a> {
     }
 
     /// The ensemble profiles' target list (the single-profile case keeps the
-    /// configured target). Under the M21c diverse objective the fast paths
+    /// configured target). Under the diverse objective the fast paths
     /// score the configured target plus the default ensemble's profiles when
     /// the chain's scalarization reads the clear dimension (the beam's
     /// candidate ranking then sees the clear signal; the survival signal
     /// reaches the beam only through the whole-build evaluation, exactly
-    /// like the M17 survival objective's beam).
+    /// like the survival objective's beam).
     fn ensemble_targets(&self) -> Vec<TargetProfile> {
         match self.ensemble_config() {
             Some(cfg) => cfg.profiles.iter().map(|p| p.target).collect(),
@@ -1706,10 +1704,10 @@ impl<'a> SearchEngine<'a> {
     /// Full evaluation: one stat fold plus one DPS pass per profile. The
     /// primary result (first profile, or the primary when named) backs the
     /// constraint report; the sheet/energy fields are target-independent.
-    /// The M12 eval cache serves repeats of the identical build.
-    /// In rotation mode (M16) the DPS pass is the rotation scheduler's:
+    /// The evaluation cache serves repeats of the identical build.
+    /// In rotation mode the DPS pass is the rotation scheduler's:
     /// the action stream replaces the static per-skill rate model. The
-    /// M16 stream is deterministic per build, so the M12 cache hash
+    /// stream is deterministic per build, so the cache hash
     /// covers both arms.
     fn eval(&self, build: &Build) -> EvalOutcome {
         self.evals_used
@@ -1781,7 +1779,7 @@ impl<'a> SearchEngine<'a> {
                 lock_violations: self.lock_violations_for(&build.gear.items),
             };
         }
-        // M21c: the scalarized chain's whole-build evaluation. The primary
+        // The scalarized chain's whole-build evaluation. The primary
         // result is the configured target's (the archive's dps dimension);
         // the default ensemble and the default scenario ensemble are
         // evaluated exactly when the scalarization reads them, so the
@@ -1877,10 +1875,10 @@ impl<'a> SearchEngine<'a> {
         let execution_aggregate = execution.map(|scores| scores.0);
         let execution_floor_deficit = execution.map(|scores| scores.1);
         let Some(ecfg) = self.ensemble_config() else {
-            // M21c: the diverse fast path (the gear beam) scores the
+            // The diverse fast path (the gear beam) scores the
             // configured target plus the default ensemble's profiles (the
             // split is the scalarization's clear need; the beam is
-            // survival-blind exactly like the M17 survival beam). The
+            // survival-blind exactly like the survival beam). The
             // survival/farm slots stay `None` on the fast path (zero in the
             // scalarization); the whole-build evaluation carries them.
             if let Objective::Diverse(sc) = &self.cfg.objective {
@@ -1944,8 +1942,8 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
-    /// The default ensemble's aggregated clear score of a build (the M21c
-    /// chains' clear dimension; the same evaluation the M18 archive point
+    /// The default ensemble's aggregated clear score of a build (the
+    /// chains' clear dimension; the same evaluation the archive point
     /// performs).
     fn diverse_ensemble_scores(
         &self,
@@ -2042,8 +2040,8 @@ impl<'a> SearchEngine<'a> {
     }
 
     /// Raw objective value (unconstrained). The DPS terms include the
-    /// pet-scaling pets' DPS (M5 model): a build that allocates the summon
-    /// scores its pet damage, exactly like the M5 archetype fixture row.
+    /// pet-scaling pets' DPS: a build that allocates the summon
+    /// scores its pet damage, exactly like the archetype fixture row.
     pub(crate) fn objective(&self, out: &EvalOutcome) -> f32 {
         match &self.cfg.objective {
             Objective::Dps => out
@@ -2075,7 +2073,7 @@ impl<'a> SearchEngine<'a> {
 
     /// Objective score discounted by the soft waste terms: excess overcap
     /// beyond the configured ceiling and excess button complexity over the
-    /// soft ceilings (M-A) each cost 50% of their normalized amount in score,
+    /// soft ceilings each cost 50% of their normalized amount in score,
     /// so the search prefers not wasting resistance budget or player input
     /// without ever rejecting an otherwise good build for it.
     fn objective_with_waste(&self, out: &EvalOutcome, report: &ConstraintReport) -> f32 {
@@ -2112,11 +2110,11 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
-    /// The M18 archive point of a final build: the objective's primary DPS
-    /// plus the M15 default-ensemble clear score, the M17 default-scenario
+    /// The archive point of a final build: the objective's primary DPS
+    /// plus the default-ensemble clear score, the default-scenario
     /// survival ensemble (worst-scenario TTW-with-sustain and the
     /// worst-scenario burst-window survival margin), the sustained energy
-    /// surplus, the A button metrics, and the M11 farmability proxy. The
+    /// surplus, the A button metrics, and the farmability proxy. The
     /// evaluation mode (rotation vs static) matches the search's own.
     fn archive_point(
         &self,
@@ -2233,7 +2231,7 @@ impl<'a> SearchEngine<'a> {
             .map(|projection| point.with_projection(projection))
     }
 
-    /// M21c: the archive point derivable from a chain's own `EvalOutcome`
+    /// The archive point derivable from a chain's own `EvalOutcome`
     /// alone (dps, energy, buttons, apm, farm). The clear/survival/burst
     /// slots read zero — this point is only ever used for the cheap
     /// signature gate: a candidate whose cheap signature lands in an
@@ -2286,10 +2284,10 @@ impl<'a> SearchEngine<'a> {
         self.with_frontier_projection(build, point, out)
     }
 
-    /// M21c: the full archive point of a build, reusing the outcome's own
+    /// The full archive point of a build, reusing the outcome's own
     /// default-ensemble and default-scenario scores when the chain computed
     /// them (`Objective::Diverse` chains compute exactly the default configs,
-    /// so the outcome's pieces are the archive's dimensions); the M18
+    /// so the outcome's pieces are the archive's dimensions); the
     /// evaluation fills any missing piece.
     fn archive_point_for(
         &self,
@@ -2398,7 +2396,7 @@ impl<'a> SearchEngine<'a> {
     fn constraint_report_uncached(&self, out: &EvalOutcome) -> ConstraintReport {
         let mut report = self.cfg.constraints.evaluate(&out.result);
         report = self.execution_floor_constraint_report(out, report);
-        // M21g: gear locks fold in as hard violations (one per violated
+        // Gear locks fold in as hard violations (one per violated
         // fragment, deficit 1 each — the build simply lacks the piece).
         if !out.lock_violations.is_empty() {
             let target = report.total_normalized_deficit.max(1.0);
@@ -2460,7 +2458,7 @@ impl<'a> SearchEngine<'a> {
         report
     }
 
-    /// M21c: the diverse chains' hard scalar floors — worst-scenario
+    /// The diverse chains' hard scalar floors — worst-scenario
     /// survival, aggregated clear, rotation buttons, APM, and farm cost.
     /// Each folds in like the ensemble floors: the deficit adds a violation
     /// and a normalized deficit term, so a chain never trades a floor away
@@ -2531,7 +2529,7 @@ impl<'a> SearchEngine<'a> {
         report
     }
 
-    /// The M17 survival side of the constraint report: the per-scenario
+    /// The survival side of the constraint report: the per-scenario
     /// TTW-with-sustain floors fold in as hard violations, mirroring the
     /// ensemble floor pattern.
     fn survival_constraint_report(
@@ -2605,8 +2603,8 @@ impl<'a> SearchEngine<'a> {
     }
 
     /// The top-level search entry. Dispatches to the coordinate phase
-    /// pipeline (the pre-M13 architecture, default), the M13 ALNS loop, or
-    /// the M22 optimize mode according to `cfg.search_mode`.
+    /// pipeline (the default), the ALNS loop, or the optimize mode according
+    /// to `cfg.search_mode`.
     /// Enable per-candidate result timing. Off by default; improve turns
     /// this on to report time-to-first-improvement and time-to-best.
     pub fn enable_result_timing(&mut self) {
@@ -2620,7 +2618,7 @@ impl<'a> SearchEngine<'a> {
 
     /// Why this run's restart-final builds failed the archive-eligibility
     /// gate: constraints, structural validity, or user policy. All zeros
-    /// are meaningful (every final passed); the funnel's empty-cell
+    /// are meaningful (every final passed); empty-cell
     /// summaries read this after `run`.
     pub fn restart_gate_rejections(&self) -> RestartGateRejections {
         self.restart_gate_rejections
@@ -2643,7 +2641,7 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
-    /// C2 narrow dispatcher. It calls only the selected existing coordinate
+    /// Narrow dispatcher. It calls only the selected existing coordinate
     /// phase. The phase counters are incremented inside the phase methods.
     fn run_subsystem(&mut self, _items: &ItemDb) -> SearchOutcome {
         use gd_model::build_policy::Subsystem;
@@ -2711,7 +2709,7 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
-    /// M22 optimize mode: fix the spec's build (gear, skills, devotions,
+    /// Optimize mode: fix the spec's build (gear, skills, devotions,
     /// attributes — the user's build) and search ONLY the addon layer:
     /// per-slot components and augments plus the relic completion-bonus
     /// leaf. The search is a coordinate descent: each round scans every
@@ -2805,7 +2803,7 @@ impl<'a> SearchEngine<'a> {
         // rank therefore rises monotonically and the loop terminates; a
         // round with no accepted pick is a true fixpoint (its scans were
         // against the final build). The scans themselves evaluate the exact
-        // candidate builds, so the acceptance checks hit the M12 cache.
+        // candidate builds, so the acceptance checks hit the evaluation cache.
         let addon_evals = std::sync::atomic::AtomicU64::new(0);
         let mut current_rank = self.rank(&baseline);
         let descent_deadline = deadline
@@ -3055,7 +3053,7 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
-    /// M22 optimize-mode exact-equip init: plant the spec's exact gear (base
+    /// Optimize-mode exact-equip init: plant the spec's exact gear (base
     /// items, affixes, addons, relic bonus) into the working build and
     /// verify every equipped base path resolves in the item db. A slot whose
     /// path does not resolve is reported and left unequipped (fail-closed at
@@ -3085,7 +3083,7 @@ impl<'a> SearchEngine<'a> {
 
     /// Whether a slot's base item may not be mutated by the search: the
     /// optimize mode's exact-gear fix (every equipped slot of the spec
-    /// build). Lock-bound slots are NOT fixed here — the M22 tier fix
+    /// build). Lock-bound slots are NOT fixed here — the tier-selection fix
     /// re-decides them from their fragment-filtered pools so a pinned tier
     /// can climb. The optimize mode still re-decides the addon layer, so
     /// the addon scans keep their own narrower guard.
@@ -3117,10 +3115,10 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
-    /// The pre-M13 coordinate pipeline: restarts of three passes of
+    /// The coordinate pipeline: restarts of three passes of
     /// skills -> devotions -> attributes -> gear beam -> set repair ->
     /// affixes -> spend. Kept verbatim (behind `--search-mode coordinate`)
-    /// as the benchmark comparison baseline.
+    /// as a comparison baseline.
     fn run_coordinate(&mut self, items: &ItemDb) -> SearchOutcome {
         let pools = self.build_pools(items);
         let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.devotion_rules);
@@ -3133,7 +3131,7 @@ impl<'a> SearchEngine<'a> {
         // Distinct top builds across restarts, kept sorted by the full rank
         // tuple (capped flag first, then fitness) and trimmed to top_n.
         let mut top: Vec<TopEntry> = Vec::new();
-        // M18: the epsilon-dominance archive over the restart-final feasible
+        // The epsilon-dominance archive over the restart-final feasible
         // builds (insertion after every completed restart, i.e. the search
         // result pipeline's per-iteration hook).
         let mut found_at: std::collections::BTreeMap<u64, Duration> = Default::default();
@@ -3153,7 +3151,7 @@ impl<'a> SearchEngine<'a> {
             } else {
                 self.random_init(restart)
             };
-            // M21g: equip the gear locks into the fresh init (the beam's
+            // Equip the gear locks into the fresh init (the beam's
             // locked-slot guards preserve them through every pass).
             self.force_equip_locks(&mut build, items);
             let pass_start = Instant::now();
@@ -3181,8 +3179,8 @@ impl<'a> SearchEngine<'a> {
                         first_feasible = Some(start.elapsed());
                     }
                 } else {
-                    // Evidence-only attribution of the failed eligibility
-                    // gate; no search decision reads this.
+                    // Record why the final failed the eligibility gate; this
+                    // does not affect search decisions.
                     let gate = &mut self.restart_gate_rejections;
                     if !report.feasible {
                         gate.constraint_infeasible += 1;
@@ -3231,7 +3229,7 @@ impl<'a> SearchEngine<'a> {
                     restart += 1;
                     continue;
                 }
-                // M18: archive insertion is downstream of the shared build
+                // Archive insertion is downstream of the shared build
                 // validator. An infeasible candidate must never enter the
                 // result archive, even when its constraint report is stale or
                 // incomplete for a newly added legality rule.
@@ -3352,13 +3350,12 @@ impl<'a> SearchEngine<'a> {
     }
 
     // ---------------------------------------------------------------------
-    // M13: ALNS — the whole-build destroy/repair loop with adaptive operator
-    // selection (ref [6]). The six destroys are the review's initial
-    // operator set; the repairs reuse the M8/M10 exact components plus the
-    // constraint-driven and DPS-biased reconstructions.
+    // ALNS — the whole-build destroy/repair loop with adaptive operator
+    // selection. The six destroys use the exact skill and devotion components
+    // plus constraint-driven and DPS-biased reconstructions.
     // ---------------------------------------------------------------------
 
-    /// The initial destroy operator set (M13 scope: no more than six).
+    /// The initial destroy operator set.
     pub const DESTROY_OPERATORS: [&'static str; 6] = [
         "random_slots",
         "resist_deficit",
@@ -3368,14 +3365,12 @@ impl<'a> SearchEngine<'a> {
         "components_augments",
     ];
 
-    /// The repair pool: exact skill allocator (M8), devotion layout search
-    /// (M10), the gear beam, set completion, the attribute allocator,
-    /// constraint-first resistance completion, the DPS-biased reconstruction
-    /// (the review's repair list), the M6 energy / M-A button-burden
-    /// repairs, M14's joint attrs+gear oracle repair (the demonstrated
-    /// requirements-class bottleneck: R8's joint move), and M21c's
-    /// farmability-biased affix repair (the review's list; the M21c
-    /// target-cell bias menu for poor attainability).
+    /// The repair pool: exact skill allocator, devotion layout search, the
+    /// gear beam, set completion, the attribute allocator,
+    /// constraint-first resistance completion, DPS-biased reconstruction,
+    /// energy and button-burden repairs, joint attrs+gear oracle repair, and
+    /// farmability-biased affix repair and target-cell bias for poor
+    /// attainability.
     pub const REPAIR_OPERATORS: [&'static str; 11] = [
         "constraint_first",
         "set_completion",
@@ -3419,7 +3414,7 @@ impl<'a> SearchEngine<'a> {
     /// Randomized top-K of the greedy's placement ranking.
     const GREEDY_TOP_K: usize = 3;
 
-    /// The M13 top-level loop. Per restart: one coordinate warm-up pass
+    /// The top-level loop. Per restart: one coordinate warm-up pass
     /// (skills -> devotions -> attributes -> gear -> set repair -> affixes)
     /// seeds a strong incumbent; the ALNS chain then destroys and repairs
     /// it until the deadline. The chain's best is reported like a coordinate
@@ -3438,10 +3433,10 @@ impl<'a> SearchEngine<'a> {
         let debug = gd_evaluator::build::dbg_enabled();
         let mut global: AlnsStats =
             AlnsStats::new(&Self::DESTROY_OPERATORS, &Self::REPAIR_OPERATORS);
-        // M21d: the oracle-usefulness block, accumulated across restarts and
+        // The oracle-usefulness block, accumulated across restarts and
         // installed into `global` before the outcome is returned.
         let mut oracle_block = crate::oracle::OracleTelemetry::default();
-        // M18: the epsilon-dominance archive over the restart-final feasible
+        // The epsilon-dominance archive over the restart-final feasible
         // builds (the same insertion hook the coordinate pipeline uses, so
         // the ALNS chain's finals are archived identically).
         let mut found_at: std::collections::BTreeMap<u64, Duration> = Default::default();
@@ -3449,7 +3444,7 @@ impl<'a> SearchEngine<'a> {
             self.cfg.archive.as_ref().map(|config| {
                 crate::archive::Archive::new_with_schema(config.clone(), self.cfg.frontier_schema)
             });
-        // M21c: the shared diverse archive (the chains' insertion hook; the
+        // The shared diverse archive (the chains' insertion hook; the
         // per-chain sink carries the repair parameters).
         let diverse: Option<std::sync::Arc<std::sync::Mutex<crate::diverse::SharedArchive>>> =
             self.cfg.diverse.as_ref().map(|d| d.shared.clone());
@@ -3471,8 +3466,8 @@ impl<'a> SearchEngine<'a> {
                 .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
         {
             let pass_start = Instant::now();
-            // M21 warm-start: restart 0 may seed from an injected build (the
-            // study's parent-stage best) instead of a coordinate warm-up.
+            // Warm-start: restart 0 may seed from an injected build (the
+            // injected incumbent) instead of a coordinate warm-up.
             // The injected build still passes spend/legalize and the full
             // constraint report on entry, so injection cannot bypass the
             // chain's constraints.
@@ -3485,7 +3480,7 @@ impl<'a> SearchEngine<'a> {
             let mut build = if let Some(seed) = self.cfg.initial_build.as_ref().filter(|_| injected)
             {
                 if self.cfg.preserve_initial_build {
-                    // C1 starts from the exact pristine baseline. The central
+                    // Starts from the exact pristine baseline. The central
                     // validator preflights this build, so no spend or legalize
                     // step is allowed to change the warm-start identity.
                     seed.clone()
@@ -3513,9 +3508,9 @@ impl<'a> SearchEngine<'a> {
             if injected && let Some(seed) = self.cfg.initial_build.as_ref() {
                 self.telemetry.lock().unwrap().warm_start_identity = Some(build == *seed);
             }
-            // M21g: equip the gear locks into the starting build (the
+            // Equip the gear locks into the starting build (the
             // injected warm-start build too — the locks are the chain's own
-            // constraint, not the parent stage's).
+            // constraint, not an inherited setting).
             if !injected || !self.cfg.preserve_initial_build {
                 self.force_equip_locks(&mut build, items);
             }
@@ -3567,7 +3562,7 @@ impl<'a> SearchEngine<'a> {
             let mut incumbent_f = self.fitness(&warm);
             let mut best = incumbent.clone();
             let mut best_f = incumbent_f;
-            // M21c: the warm-up final is the chain's first incumbent —
+            // The warm-up final is the chain's first incumbent —
             // archive it like every accepted state.
             let warm_valid = validator.is_valid(&incumbent);
             let warm_policy_valid = self.policy_is_valid(&incumbent);
@@ -3662,7 +3657,7 @@ impl<'a> SearchEngine<'a> {
             {
                 let di = ctl.choose_destroy();
                 let ri = ctl.choose_repair();
-                // M14: the requirements-trap measurement (the per-class
+                // The requirements-trap measurement (the per-class
                 // failure table): whether the incumbent holds a joint
                 // attrs+gear deadlock when the pair starts, and whether the
                 // pair's candidate is still trapped afterwards.
@@ -3679,7 +3674,7 @@ impl<'a> SearchEngine<'a> {
                 self.legalize_devotions(&mut cand);
                 let d_evals = evals - d_evals0;
                 let d_runtime = d_start.elapsed();
-                // M21d: classify the trap the oracle is about to see with
+                // Classify the trap the oracle is about to see with
                 // the exact check (sets/skills/devotions folded), so a cheap
                 // trigger caused only by skill-/devotion-granted attributes
                 // counts as a false positive. Telemetry-only; the oracle
@@ -3706,7 +3701,7 @@ impl<'a> SearchEngine<'a> {
                 let r_evals = evals - r_evals0;
                 let r_runtime = r_start.elapsed();
                 let still = self.requirements_trap(&cand, &pools);
-                // M21d: the leftover-placement agree-rate measurement — the
+                // The leftover-placement agree-rate measurement — the
                 // exact attribute allocator's refinement on the oracle's own
                 // state vs the frontier's 3-variant sample. Runs on the
                 // pre-spend candidate (the state the coordinate pipeline's
@@ -3750,7 +3745,7 @@ impl<'a> SearchEngine<'a> {
                         leftover_agreed: oracle_agree,
                     });
                 }
-                // M21c: archive more states — every accepted incumbent and
+                // Archive more states — every accepted incumbent and
                 // every operator-produced candidate whose cheap signature
                 // lands in an epsilon-cell no archive entry occupies (the
                 // gate is exact for "new full cell": a full-cell match
@@ -3899,9 +3894,9 @@ impl<'a> SearchEngine<'a> {
                 if first_feasible.is_none() {
                     first_feasible = Some(start.elapsed());
                 }
-                // M18: archive insertion hook — every restart-final feasible
+                // Archive insertion hook — every restart-final feasible
                 // build is a candidate for the front (same hook as the
-                // coordinate pipeline's). M21c: the diverse chains archive
+                // coordinate pipeline's). The diverse chains archive
                 // their finals into the shared sink (the hash dedup makes
                 // the already-inserted accepted states a no-op).
                 if let Some(shared) = &diverse {
@@ -3965,8 +3960,8 @@ impl<'a> SearchEngine<'a> {
                 top.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
                 top.truncate(top_n);
             } else {
-                // Evidence-only attribution of the failed eligibility gate;
-                // no search decision reads this.
+                // Record why the final failed the eligibility gate; this does
+                // not affect search decisions.
                 let gate = &mut self.restart_gate_rejections;
                 if !feasible {
                     gate.constraint_infeasible += 1;
@@ -4109,7 +4104,7 @@ impl<'a> SearchEngine<'a> {
         true
     }
 
-    /// M21c: one target-cell repair step. Selects an absent one-step frontier
+    /// One target-cell repair step. Selects an absent one-step frontier
     /// target plus its nearest archive-visible-floor-compatible seed, then
     /// re-seeds only after the chain's full constraint report passes. The
     /// selected oriented axis shifts operator selection; hard floors remain
@@ -4226,7 +4221,7 @@ impl<'a> SearchEngine<'a> {
     /// supporting constellations: repeatedly drop constellations whose
     /// affinity requirement is unmet by the remaining pool (the
     /// self-support rule included, matching `DevotionRules::violations`).
-    /// The M10 layout repair can re-add better feeders afterwards.
+    /// The layout repair can re-add better feeders afterwards.
     fn legalize_devotions(&self, build: &mut Build) -> u32 {
         let mut removed = 0u32;
         loop {
@@ -4484,7 +4479,7 @@ impl<'a> SearchEngine<'a> {
     }
 
     /// The equipped slots contributing least to the current resistance
-    /// deficits (the review's "resistance-deficit items"). Falls back to
+    /// deficits. Falls back to
     /// `destroy_random_slots` when no deficit exists.
     fn destroy_resist_deficit_slots(&mut self, build: &mut Build) -> u32 {
         let out = self.eval(build);
@@ -4602,7 +4597,7 @@ impl<'a> SearchEngine<'a> {
     }
 
     /// A devotion region: 1-3 randomly selected constellations. The devotion
-    /// repair (M10's layout search) re-solves the layout from the reduced
+    /// repair re-solves the layout from the reduced
     /// star set.
     fn destroy_devotion_region(&mut self, build: &mut Build) -> u32 {
         let n = build.devotions.constellations.len();
@@ -4794,26 +4789,26 @@ impl<'a> SearchEngine<'a> {
         *evals += eval_count.load(std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Exact skill allocator (M8) as a repair: full beam (not refine mode).
+    /// Exact skill allocator as a repair: full beam (not refine mode).
     fn repair_skills_exact(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
         self.pass_index = 0;
         self.skills_exact(build, evals, deadline);
     }
 
-    /// Exact skill allocator (M8) in refine mode: the cheap re-optimization
+    /// Exact skill allocator in refine mode: the cheap re-optimization
     /// used after a local perturbation (energy/button repairs).
     fn repair_skills_refine(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
         self.pass_index = 1;
         self.skills_exact(build, evals, deadline);
     }
 
-    /// DPS-biased reconstruction (the review's first repair operator): from
+    /// DPS-biased reconstruction: from
     /// the current — possibly destroyed — allocation, spend the remaining
     /// budget one placement at a time, every placement evaluated exactly
     /// (multi-point: +1 and to-cap, so the level-1 clamp cannot hide a
     /// real marginal), picking among the randomized top-K by rank. The
     /// randomization keeps the reconstruction from deterministically
-    /// re-converging to the exact allocator's basin (the M9 plateau
+    /// re-converging to the exact allocator's basin (the plateau
     /// escapes).
     fn repair_skills_greedy(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
         let budget = self.skill_budget();
@@ -4893,7 +4888,7 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
-    /// M6 energy-aware repair: when the energy verdicts carry a deficit,
+    /// Energy-aware repair: when the energy verdicts carry a deficit,
     /// drop the most expensive allocated skill (per-use mana cost) and
     /// re-allocate with the exact allocator, whose constraint-first ranking
     /// enforces the energy verdicts (sustained/burst/recovery/reserve).
@@ -4932,7 +4927,7 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
-    /// M-A button-burden-aware repair: close the rotation/ground-targeted/
+    /// Button-burden-aware repair: close the rotation/ground-targeted/
     /// APM/movement deficits by zeroing excess button skills (never the main
     /// skill) and planting the required movement skill, then re-allocate
     /// with the exact allocator.
@@ -4998,7 +4993,7 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
-    /// M14: the joint attrs+gear oracle repair (the demonstrated
+    /// Joint attrs+gear oracle repair. It handles the
     /// requirements-class bottleneck). Consults
     /// [`crate::oracle::JointAttrGearOracle`]: when a candidate-pool item's
     /// requirements are unmet at the build's attributes, the oracle jointly
@@ -5007,7 +5002,7 @@ impl<'a> SearchEngine<'a> {
     /// the prefilter dropped) and applies the exact-rank winner. The oracle
     /// result is a candidate — the loop's exact evaluation and SA acceptance
     /// decide; the oracle itself never ranks against the incumbent. Returns
-    /// the structured proposal result the M21d telemetry consumes.
+    /// the structured proposal result used by optional telemetry.
     fn repair_attrs_gear_joint(
         &mut self,
         build: &mut Build,
@@ -5033,7 +5028,7 @@ impl<'a> SearchEngine<'a> {
             self.cfg.level,
             self.cfg.attribute_budget,
         );
-        // M21g: the oracle proposes slot replacements without knowing the
+        // The oracle proposes slot replacements without knowing the
         // locks; snapshot the locked slots and restore any it touches (the
         // attribute proposal stands — attributes cannot violate a gear lock).
         let locked_snapshot: Vec<(Slot, String)> = SLOTS
@@ -5056,8 +5051,8 @@ impl<'a> SearchEngine<'a> {
         result
     }
 
-    /// M21c: the farmability-biased affix repair (the review's repair list).
-    /// On the two equipped slots with the highest M11 farm burden (ascended
+    /// Farmability-biased affix repair. On the two equipped slots with the
+    /// highest farm burden (ascended
     /// affixes first, then high-jitter affixes), re-pick the prefix/suffix
     /// pair minimizing the farm cost among the pairs that do not regress the
     /// slot's rank (the empty pair included — a slot can shed its affixes
@@ -5254,9 +5249,9 @@ impl<'a> SearchEngine<'a> {
         }
     }
 
-    /// M14: whether a requirements trap holds: some candidate-pool item
+    /// Whether a requirements trap holds: some candidate-pool item
     /// cannot be equipped at the build's current attributes while some
-    /// distribution could (the R8 deadlock). Feeds the per-repair-class
+    /// distribution could. Feeds the per-repair-class
     /// failure measurement and the oracle's trigger.
     fn requirements_trap(&self, build: &Build, pools: &Pools) -> bool {
         let budget = self
@@ -5269,7 +5264,7 @@ impl<'a> SearchEngine<'a> {
 
     /// One restart's coordinate passes: three iterations of skills ->
     /// devotions -> attributes -> gear beam -> set repair -> affixes ->
-    /// spend (the pre-M13 phase sequence, shared by `run_coordinate` and the
+    /// spend (the phase sequence, shared by `run_coordinate` and the
     /// ALNS warm-up). Returns whether at least one gear pass completed — a
     /// restart killed before its first gear pass is a stat-poor skeleton,
     /// not a build worth reporting. A gear pass that overshoots the deadline
@@ -5338,8 +5333,8 @@ impl<'a> SearchEngine<'a> {
         gear_done
     }
 
-    /// The skill/mastery point budget of the current run: the benchmark
-    /// instance's scoped budget when set (M9), else the level-derived
+    /// The skill/mastery point budget of the current run: the configured
+    /// instance budget when set, else the level-derived
     /// budget.
     fn skill_budget(&self) -> u32 {
         self.cfg
@@ -5362,7 +5357,7 @@ impl<'a> SearchEngine<'a> {
             ..Default::default()
         };
         // Split mastery ~50/50 (budget 100 total for both at level 100; the
-        // M9 benchmark instances scope the budget instead).
+        // configured instances scope the budget instead).
         let total = self.skill_budget();
         let mut budget = total as i32;
         for i in 0..2 {
@@ -5502,7 +5497,7 @@ impl<'a> SearchEngine<'a> {
         // whole per-slot scan stops together instead of only the prefix that
         // tripped it. Leaving it unset keeps the scan fully deterministic.
         let stop = std::sync::atomic::AtomicBool::new(false);
-        // Milestone B: this pass's per-slot runner-up retention. Cleared per
+        // This pass's per-slot runner-up retention. Cleared per
         // pass so a deadline-interrupted pass never leaves stale entries.
         self.runner_ups.clear();
         // Per-slot best ranks, keyed by candidate item id, gathered during
@@ -5510,10 +5505,10 @@ impl<'a> SearchEngine<'a> {
         // after the beam completes.
         let mut retained: Vec<(Slot, HashMap<u32, RankKey>)> = Vec::new();
         let cfg = self.char_config(build);
-        // M22: lock-bound slots are re-decided each pass instead of frozen.
+        // Lock-bound slots are re-decided each pass instead of frozen.
         // Their pools are restricted to items matching the same lock
         // fragments, so a pinned tier can climb to a better tier without
-        // ever dropping the lock (the tier audit's 65→94 transition).
+        // ever dropping the lock, including when a higher-level tier exists.
         // Snapshot the fragments before the slots are cleared.
         let lock_fragments: HashMap<Slot, Vec<String>> = SLOTS
             .iter()
@@ -5524,7 +5519,7 @@ impl<'a> SearchEngine<'a> {
             })
             .collect();
         for slot in SLOTS {
-            // M22 optimize mode: an exact-gear slot is never re-decided (its
+            // Optimize mode: an exact-gear slot is never re-decided (its
             // item survives; the addon layer stays re-decidable below).
             if self.base_item_fixed(build, *slot) {
                 self.clear_free_addons(build, *slot);
@@ -5580,7 +5575,7 @@ impl<'a> SearchEngine<'a> {
                 break;
             }
             let raw_pool = &pools.items[slot_idx];
-            // M22 optimize mode: an exact-gear slot is never re-scanned (its
+            // Optimize mode: an exact-gear slot is never re-scanned (its
             // item survives in every beam state).
             if self.base_item_fixed(build, *slot) {
                 continue;
@@ -5588,7 +5583,7 @@ impl<'a> SearchEngine<'a> {
             if raw_pool.is_empty() {
                 continue;
             }
-            // M22: a lock-bound slot scans only the items matching the same
+            // A lock-bound slot scans only the items matching the same
             // lock fragments (every tier of the match), so the beam can climb
             // a pinned tier. The fragment pool is small; skip the pre-filter.
             let pool: Vec<u32> = match lock_fragments.get(slot) {
@@ -5827,7 +5822,7 @@ impl<'a> SearchEngine<'a> {
                     (states, retained)
                 })
                 .collect();
-            // Milestone B retention: merge the per-prefix top candidates
+            // Merge the per-prefix top candidates
             // into a per-slot best-rank map (best rank per item id across
             // every prefix). Pure bookkeeping over the scan's own scores —
             // the beam's decisions above do not read it. A scan the deadline
@@ -5894,13 +5889,13 @@ impl<'a> SearchEngine<'a> {
         if let Some((b, _, _, _, _)) = beam.first() {
             *build = b.clone();
         }
-        // M22: a deadline-cut scan can end with a lock-bound slot still
+        // A deadline-cut scan can end with a lock-bound slot still
         // empty (its scan never ran). Re-equip the locks so a cut pass
         // cannot leak them; the next pass's fragment snapshot then keeps
         // the slot lock-bound.
         let items = self.ev.items;
         self.force_equip_locks(build, items);
-        // Milestone B: commit the retained runner-ups with each slot's
+        // Commit the retained runner-ups with each slot's
         // chosen item resolved against the pass-final build (the item the
         // beam ended with; `None` when the slot is empty or a later repair
         // swapped in an item this scan never evaluated).
@@ -6403,7 +6398,7 @@ impl<'a> SearchEngine<'a> {
         best
     }
 
-    /// Exact skill/mastery allocation (M8): a seeded beam of allocations
+    /// Exact skill/mastery allocation: a seeded beam of allocations
     /// refined by greedy local search where every move is decided by the
     /// evaluator's exact rank (see `crate::allocator::SkillAllocator`).
     /// Replaces the retired skill simulated annealer.
@@ -6448,7 +6443,7 @@ impl<'a> SearchEngine<'a> {
     }
 
     /// The exact attribute allocator with the run's configured budget (the
-    /// refinement M21d's leftover-placement measurement compares the
+    /// refinement measurement compares the
     /// oracle's frontier sample against; identical construction to
     /// `attributes_exact`).
     fn attribute_allocator(&self) -> AttributeAllocator<'_> {
@@ -6465,7 +6460,7 @@ impl<'a> SearchEngine<'a> {
         allocator
     }
 
-    /// Exact attribute allocation (M8): exhaustive enumeration of every
+    /// Exact attribute allocation: exhaustive enumeration of every
     /// legal distribution of the attribute budget, each evaluated exactly
     /// with gear requirements enforced (see
     /// `crate::allocator::AttributeAllocator`). Replaces the retired
@@ -6517,8 +6512,8 @@ impl<'a> SearchEngine<'a> {
     /// does not count toward its own requirement at allocation time). The
     /// final layout is the search's starting point for the add/remove pass.
     fn growing_devotion_beam(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
-        // The star-point budget: the standard 55, or the benchmark
-        // instance's scoped budget (M9). The layout search below shares the
+        // The star-point budget: the standard 55, or the configured
+        // instance budget. The layout search below shares the
         // same budget via `self.devotion_rules`.
         let max_pts = self.devotion_rules.budget;
         // Carry over the build's existing constellations with their true
@@ -6956,12 +6951,12 @@ impl<'a> SearchEngine<'a> {
                 if members.contains(member) {
                     continue;
                 }
-                // P0-E: never equip a non-player-usable set member (actor
+                // Never equip a non-player-usable set member (actor
                 // equipment with no loot-bearing reference cannot be worn).
                 if !items.is_player_usable(member) {
                     continue;
                 }
-                // M22: under an item-pool restriction only owned set members
+                // Under an item-pool restriction only owned set members
                 // may be equipped (owned pieces still count toward the set
                 // tiers through the normal fold).
                 if self
@@ -6993,7 +6988,7 @@ impl<'a> SearchEngine<'a> {
                         Slot::Ring2
                     };
                 }
-                // M21g: never overwrite a locked slot; rings may fall back to
+                // Never overwrite a locked slot; rings may fall back to
                 // the other ring.
                 if self.slot_gear_fixed(&cand, slot) || self.slot_is_locked(&cand, slot) {
                     let alternate = match slot {
@@ -7272,13 +7267,13 @@ pub(crate) fn slot_candidates(engine: &SearchEngine, items: &ItemDb, pool: &[u32
     scored.into_iter().map(|(_, id)| id).chain(exempt).collect()
 }
 
-/// M21g fail-closed lock validation: resolve every lock fragment against
+/// Fail-closed lock validation: resolve every lock fragment against
 /// the gear pool. A fragment matching zero base items is an error (the
-/// search could never satisfy the lock). Under an M22 item-pool restriction
+/// search could never satisfy the lock). Under an item-pool restriction
 /// the match set is the pool's intersection with the owned base records; a
 /// lock whose matches all lie outside the stash fails closed here. The
-/// per-lock match lists back the search header's lock lines. P0-E:
-/// non-player-usable records (actor equipment) never count as lock matches,
+/// per-lock match lists back the search header's lock lines. Non-player-usable
+/// records (actor equipment) never count as lock matches,
 /// so a lock that only matches NPC gear fails closed too.
 pub fn validate_locks(
     locked: &[LockSpec],
@@ -7324,7 +7319,7 @@ pub fn validate_locks(
 ///
 /// `augments`/`components` hold indices into the db's own `augments` and
 /// `components` collections (separate from `items`), filtered by each
-/// slot's applicability flags. The M22 loot-pool restriction (`item_pool`)
+/// slot's applicability flags. The loot-pool restriction (`item_pool`)
 /// filters only the base-gear pools to the owned base records; components
 /// and augments are craftable and stay unrestricted.
 fn build_pools(items: &ItemDb, item_pool: Option<&std::collections::HashSet<String>>) -> Pools {
@@ -7496,7 +7491,7 @@ pub(crate) fn loadout_legal(items: &ItemDb, gear: &HashMap<Slot, String>) -> boo
 
 /// Requirements are checked against the character and already-equipped
 /// prefix, before applying the candidate item's own stats. Public so the
-/// M23 gear-swap advisor shares the beam's exact eligibility semantics.
+/// gear-swap advisor shares the beam's exact eligibility semantics.
 pub fn item_requirements_met(
     item: &gd_model::items::Item,
     base: &[f32],
@@ -7887,10 +7882,8 @@ mod tests {
         let started = Instant::now();
         let outcome = engine.run(&items);
         let elapsed = started.elapsed();
-        // Granularity floor: the ALNS initialisation block is atomic
-        // between checks, so a fresh run may exceed a tiny budget by one
-        // init sweep. Funnel stages start at 50k evaluations, where this
-        // slack is proportionally small.
+        // The ALNS initialisation block is atomic between checks, so a fresh
+        // run may exceed a tiny budget by one init sweep.
         assert!(
             engine.evals_used() <= 30 + 25_000,
             "overshoot must stay within one init block, got {}",
@@ -9585,7 +9578,7 @@ mod tests {
         }
     }
 
-    /// The M17 survival objective: the scenario ensemble over the
+    /// The survival objective: the scenario ensemble over the
     /// per-scenario TTW-with-sustain scores, with the per-scenario floors as
     /// hard constraints. The tankier build (physique attributes) outranks
     /// the glass cannon (cunning attributes) under `Objective::Survival`
@@ -10551,7 +10544,7 @@ mod tests {
         );
     }
 
-    /// Real-data smoke test: run the devotion layout search on the installed
+    /// Live-data smoke test: run the devotion layout search on the installed
     /// game data (skipped unless GDMM_REAL_TEST=1 and the game is present).
     /// Verifies the add/remove/swap pass runs on real data, improves on the
     /// growing beam, and that its output passes the shared legality rules.
@@ -10642,11 +10635,10 @@ mod tests {
         eprintln!("real-data layout DPS {}", result.dps);
     }
 
-    /// P0-E real-data gate: NPC-only records are absent from the search slot
+    /// Real-data check: NPC-only records are absent from the search slot
     /// pools, while loot-referenced enemy drops and the whole player item
     /// namespace stay. Skipped unless GDMM_REAL_TEST=1 and the game is
-    /// present. The counts pin the installed-data classification so a future
-    /// game update that adds a drop reference or a new family is caught.
+    /// present. The counts verify the installed-data classification.
     #[test]
     fn player_eligibility_pools_exclude_npc_only_records_live_data() {
         if std::env::var("GDMM_REAL_TEST").is_err() {
@@ -10739,7 +10731,7 @@ mod tests {
         assert!(!items.components.is_empty() && !items.augments.is_empty());
     }
 
-    /// Real-data integration test: run a short loot-pool-restricted search
+    /// Live-data integration test: run a short loot-pool-restricted search
     /// and verify the best build's gear uses only owned base records.
     /// Skipped unless GDMM_REAL_TEST=1 and the game is present. The pool is
     /// a deterministic ~1/7 sample of the installed item database (a strict
@@ -10885,7 +10877,7 @@ mod tests {
         }
     }
 
-    /// A two-profile ensemble over custom targets named like the M15 presets
+    /// A two-profile ensemble over custom targets named like the default
     /// (the names are what the primary/floor lookup uses). Zero DA so the
     /// naked fixture builds get the same crit multiplier on both profiles
     /// (only the resists differ).
@@ -11211,7 +11203,7 @@ mod tests {
                 constraints: noop_constraints(),
                 // Keep this report-accounting test independent of machine
                 // startup jitter. Its assertion is about the one explicit
-                // C3 report, not a 100 ms search deadline.
+                // report, not a 100 ms search deadline.
                 timeout: Duration::from_secs(1),
                 top_n: 1,
                 beam_width: 2,
@@ -11231,14 +11223,14 @@ mod tests {
         assert_eq!(crate::delta::test_report_count(), before + 1);
     }
 
-    /// The soft APM term (M-A): with --max-apm unset, two equally-damaging
+    /// The soft APM term: with --max-apm unset, two equally-damaging
     /// builds rank differently by their estimated presses per minute, and
     /// both stay feasible; with the constraint set, the high-APM build
     /// becomes infeasible.
-    /// Milestone B: the per-slot runner-up retention is aligned with each
+    /// Per-slot runner-up retention is aligned with each
     /// reported build (the retained chosen item is the build's actual item)
     /// and deterministic across identical runs. Retention is additive
-    /// bookkeeping over the scan's own scores; the M9 bench run pins that
+    /// bookkeeping over the scan's own scores; repeated runs verify that
     /// the search results themselves are unchanged.
     #[test]
     fn runner_up_retention_aligns_with_the_reported_builds() {
@@ -11582,7 +11574,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------
-    // M21g: gear locks (feasibility, mutation guards, init force-equip).
+    // Gear locks (feasibility, mutation guards, init force-equip).
     // ---------------------------------------------------------------------
 
     /// A db with a named one-hand pistol (main hand), a helmet, and a chest.
@@ -11953,7 +11945,7 @@ mod tests {
     /// Two tiers of one locked item: the base record path sorts before the
     /// upgraded path (`records/items/gearweapons/...` <
     /// `records/items/upgraded/...`), which pinned the lvl 65 tier before
-    /// the M22 tier pick (2026-08-13 tier audit). Init must equip the
+    /// tier-selection rule. Init must equip the
     /// highest itemLevel.
     #[test]
     fn force_equip_locks_picks_the_highest_tier() {
@@ -12096,7 +12088,7 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------
-    // M22: optimize mode (exact-gear init, frozen build, addon-only scan).
+    // Optimize mode (exact-gear init, frozen build, addon-only scan).
     // ---------------------------------------------------------------------
 
     /// An optimize-mode engine over a fixture: one main-hand gun, one helm,
@@ -13483,7 +13475,7 @@ mod tests {
         );
     }
 
-    /// The production restart-gate counters attribute why finals missed the
+    /// The restart-gate counters attribute why finals missed the
     /// archive. Same fixture as the test above, which proves feasible
     /// validator-invalid finals occur here.
     #[test]
@@ -13654,8 +13646,8 @@ mod tests {
         );
     }
 
-    /// M23-A1 live-data acceptance: import the owner's real spec (gear,
-    /// skills, attributes, roll seeds from the 2026-08-13 save) and verify
+    /// Live-data acceptance: import the configured spec (gear,
+    /// skills, attributes, and roll seeds) and verify
     /// that every granted skill is either evaluated through the shared
     /// machinery or explicitly reported unsupported — no headline-relevant
     /// item skill is silently zero.
@@ -13769,7 +13761,7 @@ mod tests {
             &gd_evaluator::procstream::ProcStreamOutcomes::none(),
         );
         assert_eq!(static_reports.len(), grants.len());
-        // Acceptance: every report names record, mechanic, and expected
+        // Every report names the record, mechanic, and expected
         // relevance, and carries an explicit state (evaluated / approximate
         // / unsupported).
         for report in &static_reports {
@@ -13798,7 +13790,7 @@ mod tests {
                 }
             }
         }
-        // Rotation-mode acceptance: the modeled auto-cast procs are
+        // In rotation mode, modeled auto-cast procs are
         // evaluated (the binder schedules them); every remaining
         // unsupported grant keeps an explicit reason.
         let mut outcomes = gd_evaluator::procstream::ProcStreamOutcomes::none();
