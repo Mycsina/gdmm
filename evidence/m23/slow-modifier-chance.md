@@ -54,7 +54,7 @@ now protects that classification.
 The local x64 binary identifies itself as Steam build `24619876`:
 
 - `Game.dll` SHA-256:
-  `d91c389b65ace035672403a00eb7ba4f67dc506e635b6090d77c1d54b91e48d7`
+  `d91c184b65ace035672403a00eb7ba4f67dc506e635b6090d77c1d54b91e48d7`
 - `database.arz` SHA-256:
   `2ad6d379285cfb745462316949e8d59e9450cb58a13f9ffa2fdeb70193183bfd`
 
