@@ -140,7 +140,7 @@ impl OwnedItemInstance {
             relic_completion_bonus_record: item.relic_bonus.clone(),
             augment_record: item.augment_name.clone(),
             ascended_affix_record: item.ascended_name.clone(),
-            ascended_affix_2h_record: String::new(),
+            ascended_affix_2h_record: item.ascended_2h_name.clone(),
             item_seed: item.seed,
             component_seed: item.component_seed,
             augment_seed: item.augment_seed,

@@ -66,11 +66,15 @@ pub struct SaveItem {
     pub unknown1: u32,
     pub augment_seed: u32,
     pub ascended_name: String,
+    pub ascended_2h_name: String,
     pub unknown2: String,
     pub completion: u32,
     pub stack_size: u32,
     pub seed_rerolls: u32,
     pub affix_rerolls: u32,
+    /// A v11 transfer-stash value after the X/Y coordinates. Its meaning is
+    /// not established; preserve the raw value instead of interpreting it.
+    pub unknown_post_coordinate: u32,
 }
 
 /// An equipped slot: the item plus whether the slot is in use.
@@ -964,11 +968,13 @@ fn read_item(r: &mut Reader, item_version: u32) -> Result<SaveItem, SaveError> {
         unknown1,
         augment_seed,
         ascended_name,
+        ascended_2h_name: String::new(),
         unknown2,
         completion,
         stack_size,
         seed_rerolls,
         affix_rerolls,
+        unknown_post_coordinate: 0,
     })
 }
 
