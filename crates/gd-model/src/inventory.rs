@@ -10,6 +10,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::save::{SaveCharacter, SaveItem};
 
+/// Stable serialized envelope for a complete inventory union.
+pub const INVENTORY_SCHEMA: &str = "gdmm-inventory-v1";
+
 /// Where one physical item came from. Transfer variants are the boundary for
 /// the separate transfer-file parser; this module does not parse those files.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -117,6 +120,19 @@ impl OwnedItemInstance {
         !matches!(self.source, InventorySource::LegacyPool { .. })
     }
 
+    /// Reject a serialized row whose explicit ID does not match its typed
+    /// source identity.
+    pub fn validate_identity(&self) -> Result<(), String> {
+        let source_instance_id = self.source.instance_id();
+        if self.instance_id != source_instance_id {
+            return Err(format!(
+                "instance ID {:?} does not match typed source ID {:?}",
+                self.instance_id, source_instance_id
+            ));
+        }
+        Ok(())
+    }
+
     pub fn from_save(item: &SaveItem, source: InventorySource) -> Self {
         Self::from_save_at(item, source, None)
     }
@@ -170,6 +186,82 @@ pub struct InventorySnapshot {
     pub unresolved: Vec<UnresolvedItem>,
 }
 
+/// A versioned, self-describing serialization of an [`InventorySnapshot`].
+/// The `items` array contains exact physical rows, while `unresolved` retains
+/// rows that could not be mapped to a game record. A legacy path-only row is
+/// represented by an item whose source is [`InventorySource::LegacyPool`]; it
+/// does not acquire ownership semantics by being placed in this envelope.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct InventoryEnvelope {
+    pub schema: String,
+    pub source_fingerprints: BTreeMap<String, String>,
+    pub items: Vec<OwnedItemInstance>,
+    pub unresolved: Vec<UnresolvedItem>,
+}
+
+impl InventoryEnvelope {
+    /// Construct the stable envelope for a snapshot.
+    pub fn from_snapshot(snapshot: &InventorySnapshot) -> Self {
+        snapshot.to_envelope()
+    }
+
+    /// Consume the envelope after checking its schema identifier.
+    pub fn into_snapshot(self) -> Result<InventorySnapshot, String> {
+        InventorySnapshot::from_envelope(self)
+    }
+}
+
+/// Information about identical physical rows removed by a checked merge.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InventoryMergeReport {
+    /// Instance IDs that appeared more than once and were retained once.
+    pub deduplicated_instance_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InventoryMergeError {
+    /// The same fingerprint name referred to different source bytes.
+    ConflictingSourceFingerprint {
+        source_name: String,
+        existing: String,
+        incoming: String,
+    },
+    /// The same instance ID carried different physical item data.
+    ConflictingInstance { instance_id: String },
+    /// An item's serialized identity did not agree with its typed source.
+    InvalidInstanceIdentity {
+        instance_id: String,
+        source_instance_id: String,
+    },
+}
+
+impl std::fmt::Display for InventoryMergeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ConflictingSourceFingerprint {
+                source_name,
+                existing,
+                incoming,
+            } => write!(
+                f,
+                "source fingerprint {source_name:?} conflicts ({existing:?} vs {incoming:?})"
+            ),
+            Self::ConflictingInstance { instance_id } => {
+                write!(f, "physical instance {instance_id:?} has conflicting data")
+            }
+            Self::InvalidInstanceIdentity {
+                instance_id,
+                source_instance_id,
+            } => write!(
+                f,
+                "instance ID {instance_id:?} does not match typed source ID {source_instance_id:?}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for InventoryMergeError {}
+
 impl InventorySnapshot {
     /// Add a source fingerprint and preserve every physical instance. The
     /// caller is responsible for resolving the source format before adding it.
@@ -184,6 +276,131 @@ impl InventorySnapshot {
 
     pub fn add_unresolved(&mut self, item: UnresolvedItem) {
         self.unresolved.push(item);
+    }
+
+    /// Return this snapshot in the stable `gdmm-inventory-v1` envelope.
+    pub fn to_envelope(&self) -> InventoryEnvelope {
+        InventoryEnvelope {
+            schema: INVENTORY_SCHEMA.to_string(),
+            source_fingerprints: self.source_fingerprints.clone(),
+            items: self.items.clone(),
+            unresolved: self.unresolved.clone(),
+        }
+    }
+
+    /// Decode a versioned envelope and reject unknown schema versions.
+    pub fn from_envelope(envelope: InventoryEnvelope) -> Result<Self, String> {
+        if envelope.schema != INVENTORY_SCHEMA {
+            return Err(format!(
+                "unknown inventory schema {:?} (expected {:?})",
+                envelope.schema, INVENTORY_SCHEMA
+            ));
+        }
+        let snapshot = Self {
+            source_fingerprints: envelope.source_fingerprints,
+            items: envelope.items,
+            unresolved: envelope.unresolved,
+        };
+        snapshot
+            .normalized()
+            .map_err(|error| format!("invalid inventory envelope: {error}"))
+    }
+
+    /// Serialize this snapshot as the stable inventory envelope.
+    pub fn to_json(&self) -> Result<String, serde_json::Error> {
+        serde_json::to_string(&self.to_envelope())
+    }
+
+    /// Deserialize the stable inventory envelope.
+    pub fn from_json(raw: &str) -> Result<Self, String> {
+        let envelope: InventoryEnvelope =
+            serde_json::from_str(raw).map_err(|e| format!("invalid inventory envelope: {e}"))?;
+        Self::from_envelope(envelope)
+    }
+
+    /// Merge two snapshots without mutating either input. Equal duplicate
+    /// rows are retained once; conflicting instance IDs fail closed.
+    pub fn try_merge(
+        &self,
+        other: &InventorySnapshot,
+    ) -> Result<(Self, InventoryMergeReport), InventoryMergeError> {
+        let mut merged = self.clone();
+        let report = merged.try_extend(other)?;
+        Ok((merged, report))
+    }
+
+    /// Checked, transactional extension of this snapshot. The receiver is
+    /// unchanged when a fingerprint or physical identity conflict occurs.
+    pub fn try_extend(
+        &mut self,
+        other: &InventorySnapshot,
+    ) -> Result<InventoryMergeReport, InventoryMergeError> {
+        let mut candidate = self.clone();
+        let mut duplicate_ids = std::collections::BTreeSet::new();
+
+        for (name, fingerprint) in &other.source_fingerprints {
+            if let Some(existing) = candidate.source_fingerprints.get(name) {
+                if existing != fingerprint {
+                    return Err(InventoryMergeError::ConflictingSourceFingerprint {
+                        source_name: name.clone(),
+                        existing: existing.clone(),
+                        incoming: fingerprint.clone(),
+                    });
+                }
+            } else {
+                candidate
+                    .source_fingerprints
+                    .insert(name.clone(), fingerprint.clone());
+            }
+        }
+
+        let existing_items = std::mem::take(&mut candidate.items);
+        let mut positions = std::collections::HashMap::new();
+        for item in existing_items {
+            validate_instance_identity(&item)?;
+            if let Some(&previous) = positions.get(&item.instance_id) {
+                if candidate.items[previous] == item {
+                    duplicate_ids.insert(item.instance_id.clone());
+                } else {
+                    return Err(InventoryMergeError::ConflictingInstance {
+                        instance_id: item.instance_id.clone(),
+                    });
+                }
+            } else {
+                positions.insert(item.instance_id.clone(), candidate.items.len());
+                candidate.items.push(item);
+            }
+        }
+        for item in &other.items {
+            validate_instance_identity(item)?;
+            if let Some(&previous) = positions.get(&item.instance_id) {
+                if candidate.items[previous] == *item {
+                    duplicate_ids.insert(item.instance_id.clone());
+                    continue;
+                }
+                return Err(InventoryMergeError::ConflictingInstance {
+                    instance_id: item.instance_id.clone(),
+                });
+            }
+            positions.insert(item.instance_id.clone(), candidate.items.len());
+            candidate.items.push(item.clone());
+        }
+        candidate
+            .unresolved
+            .extend(other.unresolved.iter().cloned());
+        *self = candidate;
+        Ok(InventoryMergeReport {
+            deduplicated_instance_ids: duplicate_ids.into_iter().collect(),
+        })
+    }
+
+    fn normalized(&self) -> Result<Self, InventoryMergeError> {
+        let mut normalized = Self {
+            source_fingerprints: self.source_fingerprints.clone(),
+            ..Default::default()
+        };
+        normalized.try_extend(self)?;
+        Ok(normalized)
     }
 
     pub fn from_save(save: &SaveCharacter, save_sha256: impl Into<String>) -> Self {
@@ -256,9 +473,44 @@ impl InventorySnapshot {
     }
 }
 
+fn validate_instance_identity(item: &OwnedItemInstance) -> Result<(), InventoryMergeError> {
+    let source_instance_id = item.source.instance_id();
+    if item.instance_id != source_instance_id {
+        return Err(InventoryMergeError::InvalidInstanceIdentity {
+            instance_id: item.instance_id.clone(),
+            source_instance_id,
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn instance(source: InventorySource, base_record: &str, item_seed: u32) -> OwnedItemInstance {
+        OwnedItemInstance {
+            instance_id: source.instance_id(),
+            source,
+            position: None,
+            base_record: base_record.into(),
+            prefix_record: String::new(),
+            suffix_record: String::new(),
+            modifier_record: String::new(),
+            transmute_record: String::new(),
+            component_record: String::new(),
+            relic_completion_bonus_record: String::new(),
+            augment_record: String::new(),
+            ascended_affix_record: String::new(),
+            ascended_affix_2h_record: String::new(),
+            item_seed,
+            component_seed: 0,
+            augment_seed: 0,
+            seed_rerolls: 0,
+            affix_rerolls: 0,
+            stack_count: 1,
+        }
+    }
 
     #[test]
     fn fixed_owner_fixture_keeps_all_character_items() {
@@ -324,5 +576,147 @@ mod tests {
             snapshot.items.iter().map(|i| &i.instance_id).collect();
         assert_eq!(snapshot.items.len(), 3);
         assert_eq!(ids.len(), 3);
+    }
+
+    #[test]
+    fn checked_merge_keeps_same_base_from_different_sources() {
+        let mut save = InventorySnapshot::default();
+        save.add_item(instance(
+            InventorySource::SaveInventory {
+                save_sha256: "save".into(),
+                bag: 0,
+                index: 0,
+            },
+            "records/items/a.dbr",
+            1,
+        ));
+        let mut transfer = InventorySnapshot::default();
+        transfer.add_item(instance(
+            InventorySource::SharedTransfer {
+                transfer_sha256: "transfer".into(),
+                file_kind: "transfer.gst".into(),
+                tab: 0,
+                index: 0,
+            },
+            "records/items/a.dbr",
+            2,
+        ));
+        let report = save.try_extend(&transfer).unwrap();
+        assert!(report.deduplicated_instance_ids.is_empty());
+        assert_eq!(save.items.len(), 2);
+    }
+
+    #[test]
+    fn checked_merge_deduplicates_identical_identity_and_reports_it() {
+        let item = instance(
+            InventorySource::Gdia {
+                db_sha256: "db".into(),
+                gdia_id: 42,
+            },
+            "records/items/a.dbr",
+            7,
+        );
+        let mut left = InventorySnapshot {
+            items: vec![item.clone()],
+            ..Default::default()
+        };
+        let right = InventorySnapshot {
+            items: vec![item],
+            ..Default::default()
+        };
+        let report = left.try_extend(&right).unwrap();
+        assert_eq!(left.items.len(), 1);
+        assert_eq!(report.deduplicated_instance_ids, vec!["gdia:db:42"]);
+    }
+
+    #[test]
+    fn checked_merge_normalizes_identical_duplicates_already_in_receiver() {
+        let item = instance(
+            InventorySource::Gdia {
+                db_sha256: "db".into(),
+                gdia_id: 42,
+            },
+            "records/items/a.dbr",
+            7,
+        );
+        let mut snapshot = InventorySnapshot {
+            items: vec![item.clone(), item],
+            ..Default::default()
+        };
+        let report = snapshot.try_extend(&InventorySnapshot::default()).unwrap();
+        assert_eq!(snapshot.items.len(), 1);
+        assert_eq!(report.deduplicated_instance_ids, vec!["gdia:db:42"]);
+    }
+
+    #[test]
+    fn checked_merge_rejects_conflicting_identity_without_mutation() {
+        let source = InventorySource::Gdia {
+            db_sha256: "db".into(),
+            gdia_id: 42,
+        };
+        let mut left = InventorySnapshot {
+            items: vec![instance(source.clone(), "records/items/a.dbr", 1)],
+            ..Default::default()
+        };
+        let right = InventorySnapshot {
+            items: vec![instance(source, "records/items/a.dbr", 2)],
+            ..Default::default()
+        };
+        let before = left.clone();
+        assert!(matches!(
+            left.try_extend(&right),
+            Err(InventoryMergeError::ConflictingInstance { .. })
+        ));
+        assert_eq!(left, before);
+    }
+
+    #[test]
+    fn inventory_envelope_round_trip_preserves_typed_source_and_unresolved() {
+        let source = InventorySource::SharedTransfer {
+            transfer_sha256: "transfer".into(),
+            file_kind: "transfer.gst".into(),
+            tab: 1,
+            index: 2,
+        };
+        let snapshot = InventorySnapshot {
+            source_fingerprints: [("transfer.gst".into(), "transfer".into())]
+                .into_iter()
+                .collect(),
+            items: vec![instance(source.clone(), "records/items/a.dbr", 3)],
+            unresolved: vec![UnresolvedItem {
+                source: Some(source),
+                base_record: "records/items/missing.dbr".into(),
+                reason: "not in ARZ".into(),
+            }],
+        };
+        let json = snapshot.to_json().unwrap();
+        assert!(json.contains(INVENTORY_SCHEMA));
+        assert_eq!(InventorySnapshot::from_json(&json).unwrap(), snapshot);
+        assert!(
+            InventorySnapshot::from_json(&json.replace(INVENTORY_SCHEMA, "gdmm-inventory-v2"))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn inventory_json_normalizes_identical_duplicates_and_rejects_conflicts() {
+        let item = instance(
+            InventorySource::Gdia {
+                db_sha256: "db".into(),
+                gdia_id: 42,
+            },
+            "records/items/a.dbr",
+            7,
+        );
+        let mut envelope = InventorySnapshot {
+            items: vec![item.clone(), item],
+            ..Default::default()
+        }
+        .to_envelope();
+        let json = serde_json::to_string(&envelope).unwrap();
+        assert_eq!(InventorySnapshot::from_json(&json).unwrap().items.len(), 1);
+        envelope.items[1].item_seed = 8;
+        let json = serde_json::to_string(&envelope).unwrap();
+        assert!(InventorySnapshot::from_json(&json).is_err());
     }
 }

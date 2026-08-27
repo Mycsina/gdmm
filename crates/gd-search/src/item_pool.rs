@@ -13,9 +13,12 @@
 //! (MI/rare rolls are farmable), components, and augments (craftable) stay
 //! fully searchable.
 
-use gd_model::inventory::{InventorySource, OwnedItemInstance, UnresolvedItem};
+use gd_model::inventory::{
+    INVENTORY_SCHEMA, InventoryEnvelope, InventoryMergeError, InventoryMergeReport,
+    InventorySnapshot, InventorySource, OwnedItemInstance, UnresolvedItem,
+};
 use gd_model::items::ItemDb;
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 /// The resolved restriction: the owned base-record paths (resolved against
 /// the item database) plus the accounting for the search header.
@@ -37,6 +40,36 @@ pub struct PhysicalPoolResolution {
     pub entries: usize,
     pub resolved: usize,
     pub unresolved: Vec<UnresolvedItem>,
+    /// Fingerprints copied into a snapshot created by
+    /// [`PhysicalPoolResolution::into_inventory_snapshot`].
+    pub source_fingerprints: BTreeMap<String, String>,
+}
+
+impl PhysicalPoolResolution {
+    /// Convert the resolution without deduplicating physical rows. GDIA rows
+    /// with the same base record remain separate items in the snapshot.
+    pub fn into_inventory_snapshot(self) -> InventorySnapshot {
+        InventorySnapshot {
+            source_fingerprints: self.source_fingerprints,
+            items: self.items,
+            unresolved: self.unresolved,
+        }
+    }
+
+    /// Merge this pool into an existing snapshot with checked identity
+    /// collision handling.
+    pub fn merge_into(
+        self,
+        snapshot: &InventorySnapshot,
+    ) -> Result<(InventorySnapshot, InventoryMergeReport), InventoryMergeError> {
+        snapshot.try_merge(&self.into_inventory_snapshot())
+    }
+}
+
+/// Convert a resolved physical pool into an inventory snapshot without
+/// collapsing duplicate bases or physical rows.
+pub fn inventory_snapshot_from_physical_pool(pool: PhysicalPoolResolution) -> InventorySnapshot {
+    pool.into_inventory_snapshot()
 }
 
 /// Resolve a GDIA v2 (or compatible) pool into physical item instances.
@@ -46,7 +79,68 @@ pub struct PhysicalPoolResolution {
 pub fn resolve_physical_pool(raw: &str, items: &ItemDb) -> Result<PhysicalPoolResolution, String> {
     let value: serde_json::Value =
         serde_json::from_str(raw).map_err(|e| format!("--item-pool is not valid JSON: {e}"))?;
-    let entries: Vec<&serde_json::Value> = match &value {
+    if let serde_json::Value::Object(map) = &value {
+        if let Some(schema) = map.get("schema") {
+            let Some(schema) = schema.as_str() else {
+                return Err("--item-pool schema must be a string".to_string());
+            };
+            return match schema {
+                INVENTORY_SCHEMA => resolve_inventory_envelope(&value, items),
+                "gdmm-item-pool-v2" => resolve_gdia_pool(&value, items),
+                other => Err(format!("unknown item-pool schema {other:?}")),
+            };
+        }
+    }
+    resolve_gdia_pool(&value, items)
+}
+
+fn resolve_inventory_envelope(
+    value: &serde_json::Value,
+    items: &ItemDb,
+) -> Result<PhysicalPoolResolution, String> {
+    let envelope: InventoryEnvelope = serde_json::from_value(value.clone())
+        .map_err(|e| format!("invalid {INVENTORY_SCHEMA} envelope: {e}"))?;
+    let snapshot = InventorySnapshot::from_envelope(envelope)?;
+    let entries = snapshot.items.len();
+    let mut resolved = Vec::new();
+    let mut unresolved = snapshot.unresolved;
+    for item in snapshot.items {
+        item.validate_identity()
+            .map_err(|error| format!("invalid {INVENTORY_SCHEMA} item: {error}"))?;
+        if item.base_record.is_empty() {
+            unresolved.push(UnresolvedItem {
+                source: Some(item.source),
+                base_record: String::new(),
+                reason: "item has no base_record".into(),
+            });
+        } else if !items.by_path.contains_key(&item.base_record) {
+            unresolved.push(UnresolvedItem {
+                source: Some(item.source),
+                base_record: item.base_record,
+                reason: "base record is absent from item database".into(),
+            });
+        } else {
+            resolved.push(item);
+        }
+    }
+    if entries == 0 && unresolved.is_empty() {
+        return Err(format!("{INVENTORY_SCHEMA} contains no exact items"));
+    }
+    let resolved_count = resolved.len();
+    Ok(PhysicalPoolResolution {
+        items: resolved,
+        entries,
+        resolved: resolved_count,
+        unresolved,
+        source_fingerprints: snapshot.source_fingerprints,
+    })
+}
+
+fn resolve_gdia_pool(
+    value: &serde_json::Value,
+    items: &ItemDb,
+) -> Result<PhysicalPoolResolution, String> {
+    let entries: Vec<&serde_json::Value> = match value {
         serde_json::Value::Array(entries) => entries.iter().collect(),
         serde_json::Value::Object(map) => map
             .get("items")
@@ -56,20 +150,60 @@ pub fn resolve_physical_pool(raw: &str, items: &ItemDb) -> Result<PhysicalPoolRe
         _ => return Err("--item-pool JSON must be an array or object".to_string()),
     };
     let total = entries.len();
-    let source_db_sha256 = value
-        .get("source_db_sha256")
-        .and_then(serde_json::Value::as_str)
-        .unwrap_or("legacy")
-        .to_string();
+    let source_db_sha256 = match value.get("source_db_sha256") {
+        None => "legacy".to_string(),
+        Some(value) => value
+            .as_str()
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "item-pool source_db_sha256 must be a non-empty string".to_string())?
+            .to_string(),
+    };
+    let has_gdia_id = entries.iter().any(|entry| entry.get("gdia_id").is_some())
+        || value
+            .get("unresolved")
+            .and_then(serde_json::Value::as_array)
+            .is_some_and(|rows| rows.iter().any(|row| row.get("gdia_id").is_some()));
+    if has_gdia_id && source_db_sha256 == "legacy" {
+        return Err(
+            "item-pool rows with gdia_id require a non-empty source_db_sha256 fingerprint"
+                .to_string(),
+        );
+    }
+    let mut source_fingerprints = BTreeMap::new();
+    if source_db_sha256 != "legacy" {
+        source_fingerprints.insert("gdia".to_string(), source_db_sha256.clone());
+    }
+    if let Some(wal) = value.get("source_wal_sha256") {
+        if !wal.is_null() {
+            let wal_sha256 = wal
+                .as_str()
+                .filter(|value| !value.is_empty())
+                .ok_or_else(|| {
+                    "item-pool source_wal_sha256 must be a string or null".to_string()
+                })?;
+            source_fingerprints.insert("gdia-wal".to_string(), wal_sha256.to_string());
+        }
+    }
     let mut resolved = Vec::new();
     let mut unresolved = Vec::new();
     for (index, entry) in entries.into_iter().enumerate() {
-        let base = entry
-            .get("base_record")
-            .or_else(|| entry.get("record_path"))
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("");
-        let gdia_id = entry.get("gdia_id").and_then(serde_json::Value::as_i64);
+        if !entry.is_object() {
+            return Err(format!("item-pool row {index} must be an object"));
+        }
+        let base_record = optional_text(entry, index, "base_record")?;
+        let record_path = optional_text(entry, index, "record_path")?;
+        let base = if base_record.is_empty() {
+            record_path
+        } else {
+            base_record
+        };
+        let gdia_id =
+            match entry.get("gdia_id") {
+                None => None,
+                Some(value) => Some(value.as_i64().ok_or_else(|| {
+                    format!("item-pool entry {index} gdia_id must be an integer")
+                })?),
+            };
         let source = gdia_id.map_or_else(
             || InventorySource::LegacyPool {
                 pool_id: source_db_sha256.clone(),
@@ -88,82 +222,113 @@ pub fn resolve_physical_pool(raw: &str, items: &ItemDb) -> Result<PhysicalPoolRe
             });
             continue;
         }
-        if !items.by_path.contains_key(base) {
+        if !items.by_path.contains_key(&base) {
             unresolved.push(UnresolvedItem {
                 source: Some(source),
-                base_record: base.into(),
+                base_record: base.clone(),
                 reason: "base record is absent from item database".into(),
             });
             continue;
         }
-        let text = |key: &str| {
-            entry
-                .get(key)
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("")
-                .to_string()
-        };
-        let number = |keys: &[&str]| {
-            keys.iter()
-                .find_map(|key| entry.get(*key).and_then(serde_json::Value::as_u64))
-                .unwrap_or(0) as u32
-        };
         resolved.push(OwnedItemInstance {
             instance_id: source.instance_id(),
             source,
             position: None,
-            base_record: base.into(),
-            prefix_record: text("prefix_record"),
-            suffix_record: text("suffix_record"),
-            modifier_record: text("modifier_record"),
-            transmute_record: text("transmute_record"),
-            component_record: text("component_record"),
-            relic_completion_bonus_record: text("relic_completion_bonus_record"),
-            augment_record: text("augment_record"),
-            ascended_affix_record: text("ascended_affix_record"),
-            ascended_affix_2h_record: text("ascended_affix_2h_record"),
-            item_seed: number(&["item_seed", "seed"]),
-            component_seed: number(&["component_seed", "relic_seed"]),
-            augment_seed: number(&["augment_seed", "enchantment_seed"]),
-            seed_rerolls: number(&["seed_rerolls"]),
-            affix_rerolls: number(&["affix_rerolls"]),
-            stack_count: number(&["stack_count"]),
+            base_record: base,
+            prefix_record: optional_text(entry, index, "prefix_record")?,
+            suffix_record: optional_text(entry, index, "suffix_record")?,
+            modifier_record: optional_text(entry, index, "modifier_record")?,
+            transmute_record: optional_text(entry, index, "transmute_record")?,
+            component_record: optional_text(entry, index, "component_record")?,
+            relic_completion_bonus_record: optional_text(
+                entry,
+                index,
+                "relic_completion_bonus_record",
+            )?,
+            augment_record: optional_text(entry, index, "augment_record")?,
+            ascended_affix_record: optional_text(entry, index, "ascended_affix_record")?,
+            ascended_affix_2h_record: optional_text(entry, index, "ascended_affix_2h_record")?,
+            item_seed: optional_u32(entry, index, &["item_seed", "seed"])?,
+            component_seed: optional_u32(entry, index, &["component_seed", "relic_seed"])?,
+            augment_seed: optional_u32(entry, index, &["augment_seed", "enchantment_seed"])?,
+            seed_rerolls: optional_u32(entry, index, &["seed_rerolls"])?,
+            affix_rerolls: optional_u32(entry, index, &["affix_rerolls"])?,
+            stack_count: optional_u32(entry, index, &["stack_count"])?,
         });
     }
-    if let Some(rows) = value
-        .get("unresolved")
-        .and_then(serde_json::Value::as_array)
-    {
-        for row in rows {
-            let base = row
-                .get("base_record")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("");
-            let id = row
-                .get("gdia_id")
-                .and_then(serde_json::Value::as_i64)
-                .unwrap_or(0);
+    if let Some(raw_rows) = value.get("unresolved") {
+        let rows = raw_rows
+            .as_array()
+            .ok_or_else(|| "item-pool unresolved must be an array".to_string())?;
+        for (index, row) in rows.iter().enumerate() {
+            if !row.is_object() {
+                return Err(format!(
+                    "item-pool unresolved row {index} must be an object"
+                ));
+            }
+            let base = optional_text(row, index, "base_record")?;
+            let id = match row.get("gdia_id") {
+                None => None,
+                Some(value) => Some(value.as_i64().ok_or_else(|| {
+                    format!("item-pool unresolved row {index} field gdia_id must be an integer")
+                })?),
+            };
+            let source = id.map(|gdia_id| InventorySource::Gdia {
+                db_sha256: source_db_sha256.clone(),
+                gdia_id,
+            });
             unresolved.push(UnresolvedItem {
-                source: Some(InventorySource::Gdia {
-                    db_sha256: source_db_sha256.clone(),
-                    gdia_id: id,
-                }),
-                base_record: base.to_string(),
-                reason: row
-                    .get("reason")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("unresolved pool row")
-                    .to_string(),
+                source,
+                base_record: base,
+                reason: optional_text(row, index, "reason").map(|reason| {
+                    if reason.is_empty() {
+                        "unresolved pool row".into()
+                    } else {
+                        reason
+                    }
+                })?,
             });
         }
     }
     let resolved_count = resolved.len();
+    if total == 0 && unresolved.is_empty() {
+        return Err("item pool contains no exact items".to_string());
+    }
     Ok(PhysicalPoolResolution {
         items: resolved,
         entries: total,
         resolved: resolved_count,
         unresolved,
+        source_fingerprints,
     })
+}
+
+fn optional_text(entry: &serde_json::Value, row: usize, field: &str) -> Result<String, String> {
+    match entry.get(field) {
+        None => Ok(String::new()),
+        Some(value) => value
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| format!("item-pool row {row} field {field} must be a string")),
+    }
+}
+
+fn optional_u32(entry: &serde_json::Value, row: usize, fields: &[&str]) -> Result<u32, String> {
+    let mut selected = None;
+    for field in fields {
+        let Some(value) = entry.get(*field) else {
+            continue;
+        };
+        let value = value.as_u64().ok_or_else(|| {
+            format!("item-pool row {row} field {field} must be an unsigned integer")
+        })?;
+        let value = u32::try_from(value)
+            .map_err(|_| format!("item-pool row {row} field {field} exceeds u32::MAX"))?;
+        if selected.is_none() {
+            selected = Some(value);
+        }
+    }
+    Ok(selected.unwrap_or(0))
 }
 
 /// Parse a loot-pool JSON (either `{"items": [...]}` or a bare entry array)
@@ -233,6 +398,30 @@ pub fn resolve_pool(raw: &str, items: &ItemDb) -> Result<PoolResolution, String>
 mod tests {
     use super::*;
     use gd_model::items::Item;
+
+    fn owned(source: InventorySource, base: &str, seed: u32) -> OwnedItemInstance {
+        OwnedItemInstance {
+            instance_id: source.instance_id(),
+            source,
+            position: None,
+            base_record: base.into(),
+            prefix_record: String::new(),
+            suffix_record: String::new(),
+            modifier_record: String::new(),
+            transmute_record: String::new(),
+            component_record: String::new(),
+            relic_completion_bonus_record: String::new(),
+            augment_record: String::new(),
+            ascended_affix_record: String::new(),
+            ascended_affix_2h_record: String::new(),
+            item_seed: seed,
+            component_seed: 0,
+            augment_seed: 0,
+            seed_rerolls: 0,
+            affix_rerolls: 0,
+            stack_count: 1,
+        }
+    }
 
     fn item(path: &str) -> Item {
         Item {
@@ -348,7 +537,7 @@ mod tests {
     #[test]
     fn physical_pool_preserves_unresolved_rows() {
         let pool = resolve_physical_pool(
-            r#"{"items":[{"gdia_id":7,"base_record":"records/items/missing.dbr"}]}"#,
+            r#"{"source_db_sha256":"db","items":[{"gdia_id":7,"base_record":"records/items/missing.dbr"}]}"#,
             &db(),
         )
         .unwrap();
@@ -356,12 +545,150 @@ mod tests {
         assert_eq!(pool.unresolved.len(), 1);
         assert_eq!(
             pool.unresolved[0].source.as_ref().unwrap().instance_id(),
-            "gdia:legacy:7"
+            "gdia:db:7"
         );
     }
 
     #[test]
     fn physical_pool_rejects_malformed_json() {
         assert!(resolve_physical_pool("not json", &db()).is_err());
+    }
+
+    #[test]
+    fn typed_inventory_envelope_preserves_source_and_rolls() {
+        let source = InventorySource::SharedTransfer {
+            transfer_sha256: "transfer".into(),
+            file_kind: "transfer.gst".into(),
+            tab: 2,
+            index: 3,
+        };
+        let snapshot = InventorySnapshot {
+            source_fingerprints: [("transfer.gst".into(), "transfer".into())]
+                .into_iter()
+                .collect(),
+            items: vec![owned(source.clone(), "records/items/a.dbr", 77)],
+            unresolved: Vec::new(),
+        };
+        let pool = resolve_physical_pool(&snapshot.to_json().unwrap(), &db()).unwrap();
+        assert_eq!(pool.items.len(), 1);
+        assert_eq!(pool.items[0].source, source);
+        assert_eq!(pool.items[0].item_seed, 77);
+        assert_eq!(pool.source_fingerprints["transfer.gst"], "transfer");
+    }
+
+    #[test]
+    fn typed_inventory_envelope_retains_unresolved_rows() {
+        let snapshot = InventorySnapshot {
+            unresolved: vec![UnresolvedItem {
+                source: Some(InventorySource::Gdia {
+                    db_sha256: "db".into(),
+                    gdia_id: 9,
+                }),
+                base_record: "records/items/missing.dbr".into(),
+                reason: "not found".into(),
+            }],
+            ..Default::default()
+        };
+        let pool = resolve_physical_pool(&snapshot.to_json().unwrap(), &db()).unwrap();
+        assert!(pool.items.is_empty());
+        assert_eq!(pool.unresolved.len(), 1);
+        assert_eq!(pool.unresolved[0].reason, "not found");
+    }
+
+    #[test]
+    fn typed_inventory_envelope_rejects_unknown_schema_and_empty_pool() {
+        assert!(resolve_physical_pool(
+            r#"{"schema":"gdmm-inventory-v9","source_fingerprints":{},"items":[],"unresolved":[]}"#,
+            &db()
+        )
+        .is_err());
+        assert!(resolve_physical_pool(
+            r#"{"schema":"gdmm-inventory-v1","source_fingerprints":{},"items":[],"unresolved":[]}"#,
+            &db()
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn physical_pool_snapshot_conversion_keeps_duplicate_gdia_rows() {
+        let pool = resolve_physical_pool(
+            r#"{"schema":"gdmm-item-pool-v2","source_db_sha256":"db","items":[
+                {"gdia_id":1,"base_record":"records/items/a.dbr","item_seed":10},
+                {"gdia_id":2,"base_record":"records/items/a.dbr","item_seed":20}
+            ]}"#,
+            &db(),
+        )
+        .unwrap();
+        let snapshot = inventory_snapshot_from_physical_pool(pool);
+        assert_eq!(snapshot.items.len(), 2);
+        assert_ne!(snapshot.items[0].instance_id, snapshot.items[1].instance_id);
+        assert_eq!(snapshot.items[0].base_record, snapshot.items[1].base_record);
+    }
+
+    #[test]
+    fn legacy_base_only_rows_are_not_exact_owned_items() {
+        let pool = resolve_physical_pool(
+            r#"{"schema":"gdmm-item-pool-v2","items":[{"record_path":"records/items/a.dbr"}]}"#,
+            &db(),
+        )
+        .unwrap();
+        let snapshot = pool.into_inventory_snapshot();
+        assert_eq!(snapshot.items.len(), 1);
+        assert!(!snapshot.items[0].is_exact_physical());
+        assert!(snapshot.source_fingerprints.is_empty());
+    }
+
+    #[test]
+    fn gdia_rows_require_a_source_fingerprint() {
+        let error = resolve_physical_pool(
+            r#"{"schema":"gdmm-item-pool-v2","items":[{"gdia_id":1,"base_record":"records/items/a.dbr"}]}"#,
+            &db(),
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("source_db_sha256"));
+    }
+
+    #[test]
+    fn physical_pool_rejects_wrong_types_and_u32_overflow() {
+        let wrong_text = resolve_physical_pool(
+            r#"{"schema":"gdmm-item-pool-v2","source_db_sha256":"db","items":[{"gdia_id":1,"base_record":"records/items/a.dbr","prefix_record":4}]}"#,
+            &db(),
+        )
+        .err()
+        .unwrap();
+        assert!(wrong_text.contains("row 0") && wrong_text.contains("prefix_record"));
+        let overflow = resolve_physical_pool(
+            r#"{"schema":"gdmm-item-pool-v2","source_db_sha256":"db","items":[{"gdia_id":1,"base_record":"records/items/a.dbr","item_seed":4294967296}]}"#,
+            &db(),
+        )
+        .err()
+        .unwrap();
+        assert!(overflow.contains("row 0") && overflow.contains("item_seed"));
+        let wrong_alias = resolve_physical_pool(
+            r#"{"schema":"gdmm-item-pool-v2","source_db_sha256":"db","items":[{"gdia_id":1,"base_record":"records/items/a.dbr","item_seed":4,"seed":"bad"}]}"#,
+            &db(),
+        )
+        .err()
+        .unwrap();
+        assert!(wrong_alias.contains("row 0") && wrong_alias.contains("seed"));
+    }
+
+    #[test]
+    fn physical_pool_rejects_wrong_typed_base_record() {
+        let error = resolve_physical_pool(
+            r#"{"schema":"gdmm-item-pool-v2","source_db_sha256":"db","items":[{"gdia_id":1,"base_record":false}]}"#,
+            &db(),
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("row 0") && error.contains("base_record"));
+        let error = resolve_physical_pool(
+            r#"{"schema":"gdmm-item-pool-v2","source_db_sha256":"db","items":[{"gdia_id":1,"base_record":"records/items/a.dbr","record_path":false}]}"#,
+            &db(),
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("row 0") && error.contains("record_path"));
     }
 }
