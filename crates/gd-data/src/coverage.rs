@@ -227,10 +227,6 @@ pub const KNOWN_IRRELEVANT: &[&str] = &[
     "skillChargeLevel",
     "skillChargeDuration",
     "skillChargeMultipliers",
-    "skillComboChargeMultipliers",
-    "skillComboChargeSpendReduction",
-    "skillComboChargeDuration",
-    "skillComboChargeLevel",
     "skillDamagePercentage",
     "ProjectileSpeedFactor",
     "skillConnectionOff",
@@ -702,6 +698,15 @@ pub const KNOWN_IRRELEVANT: &[&str] = &[
 /// good build that balances DPS and survivability. We don't need to support
 /// EVERYTHING." The blocks below are one-line contracts per cluster.
 pub const KNOWN_UNSUPPORTED: &[&str] = &[
+    // --- Combo-charge stacks (for example Onslaught). The level and
+    // duration metadata remain available to identify affected active
+    // records, but the shared stack pool, expiry, consumption, eligibility,
+    // and damage scope are not evaluated. Multiplier and spend-reduction
+    // fields remain metadata outside ordinary stat vectors.
+    "skillComboChargeLevel",
+    "skillComboChargeDuration",
+    "skillComboChargeMultipliers",
+    "skillComboChargeSpendReduction",
     // --- Cooldown/duration refresh procs (Skill_Modifier machinery).
     // "X% chance on <trigger> to refresh cooldowns/durations by Y s". The
     // trigger enums mirror the modeled auto-cast trigger streams' triggerType

@@ -476,6 +476,94 @@ fn main_chain_carriers(
     out
 }
 
+const COMBO_CHARGE_FIELDS: [&str; 2] = ["skillComboChargeLevel", "skillComboChargeDuration"];
+
+/// Return the authored combo-charge fields that are non-zero at one
+/// effective skill level. These fields are kept in the sparse level tables so
+/// the confidence report can identify the exact source without applying the
+/// stack mechanic to damage or rotation calculations. The multiplier and
+/// spend-reduction fields are metadata-only and are not interned as stats.
+fn combo_charge_fields_at_level(
+    ev: &crate::build::Evaluator<'_>,
+    skill: &gd_model::skills::Skill,
+    level: u8,
+) -> Vec<&'static str> {
+    combo_charge_fields_in_stats(&ev.vocab, ev.skill_at(skill, level))
+}
+
+fn combo_charge_fields_in_stats(
+    vocab: &gd_model::vocab::StatVocab,
+    stats: &[gd_model::vocab::SparseStat],
+) -> Vec<&'static str> {
+    COMBO_CHARGE_FIELDS
+        .into_iter()
+        .filter(|field| {
+            vocab
+                .get(field)
+                .is_some_and(|idx| stats.iter().any(|(i, value)| *i == idx && *value != 0.0))
+        })
+        .collect()
+}
+
+/// Find allocated active skills and their allocated modifiers that carry
+/// meaningful combo-charge metadata at the level folded by the evaluator.
+/// This deliberately keys only on authored combo fields and button/point
+/// activity; ordinary offensive skills and unrelated records are not
+/// classified.
+fn active_combo_charge_sources(
+    ev: &crate::build::Evaluator<'_>,
+    build: &crate::build::Build,
+    main_skill_path: Option<&str>,
+) -> Vec<(String, u8, Vec<&'static str>, Relevance)> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let active_exclusive = ev.active_exclusive_path(build);
+    for skill in ev.trees.iter().flat_map(|tree| &tree.skills) {
+        let points = build.skills.points.get(&skill.path).copied().unwrap_or(0);
+        if points == 0
+            || !gd_model::skills::button_class(skill).is_button()
+            || (skill.exclusive && active_exclusive != Some(skill.path.as_str()))
+        {
+            continue;
+        }
+        let level = (points + ev.gear_skill_bonus(build, &skill.path))
+            .min(skill.ultimate)
+            .max(1);
+        let relevance = if main_skill_path == Some(skill.path.as_str()) {
+            Relevance::Headline
+        } else {
+            Relevance::Supporting
+        };
+        let fields = combo_charge_fields_at_level(ev, skill, level);
+        if !fields.is_empty() && seen.insert(skill.path.clone()) {
+            out.push((skill.path.clone(), level, fields, relevance));
+        }
+        for modifier_path in &skill.modifiers {
+            let modifier_points = build.skills.points.get(modifier_path).copied().unwrap_or(0);
+            if modifier_points == 0 {
+                continue;
+            }
+            let Some(modifier) = ev.find_skill(modifier_path) else {
+                continue;
+            };
+            let level = (modifier_points + ev.gear_skill_bonus(build, modifier_path))
+                .min(modifier.ultimate)
+                .max(1);
+            let fields = combo_charge_fields_at_level(ev, modifier, level);
+            if fields.is_empty() || !seen.insert(modifier.path.clone()) {
+                continue;
+            }
+            let relevance = if main_skill_path == Some(skill.path.as_str()) {
+                Relevance::Headline
+            } else {
+                Relevance::Supporting
+            };
+            out.push((modifier.path.clone(), level, fields, relevance));
+        }
+    }
+    out
+}
+
 /// Whether the allocated Tempest star (tier2_13e, the star the game's
 /// sheet excludes from the damage pool) is present in the build's layout.
 /// Returns the star path for the report (the constellation path when the
@@ -617,6 +705,25 @@ pub fn build_confidence_components(
             Confidence::Modeled,
             "The decompiled cast-gate formula; the 0.19% cast-speed residual is \
              documented and attributed.",
+        ));
+    }
+
+    // Combo-charge metadata is retained for auditability, but the shared
+    // stack mechanic is not evaluated. Report only allocated active sources
+    // and allocated modifiers at their effective levels; ordinary offensive
+    // skills without these fields remain unclassified here.
+    for (record, level, fields, relevance) in
+        active_combo_charge_sources(ev, build, main_skill_path)
+    {
+        components.push(ComponentConfidence::new(
+            record,
+            "combo-charge stacks",
+            relevance,
+            Confidence::Unsupported,
+            format!(
+                "Fields {} are active at effective level {level}. The evaluator does not model shared stacks, expiry, consumption, eligibility, or damage scope.",
+                fields.join(", ")
+            ),
         ));
     }
 
@@ -1301,6 +1408,194 @@ pub fn relative_components_for_delta(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combo_charge_detection_names_only_nonzero_authored_fields() {
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        let level = vocab.intern("skillComboChargeLevel");
+        let duration = vocab.intern("skillComboChargeDuration");
+        let multipliers = vocab.intern("skillComboChargeMultipliers");
+        let spend_reduction = vocab.intern("skillComboChargeSpendReduction");
+        let weapon = vocab.intern("weaponDamagePct");
+        let stats = vec![
+            (level, 3.0),
+            (duration, 5.0),
+            (multipliers, 15.0),
+            (spend_reduction, 1.0),
+            (weapon, 100.0),
+        ];
+
+        assert_eq!(
+            combo_charge_fields_in_stats(&vocab, &stats),
+            vec!["skillComboChargeLevel", "skillComboChargeDuration",]
+        );
+    }
+
+    #[test]
+    fn combo_charge_detection_has_no_offensive_field_false_positive() {
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        let weapon = vocab.intern("weaponDamagePct");
+        let level = vocab.intern("skillComboChargeLevel");
+
+        assert!(combo_charge_fields_in_stats(&vocab, &[(weapon, 100.0)]).is_empty());
+        assert!(combo_charge_fields_in_stats(&vocab, &[(level, 0.0)]).is_empty());
+    }
+
+    #[test]
+    fn combo_charge_component_is_an_explicit_policy_blocker() {
+        let component = ComponentConfidence::new(
+            "records/example/active.dbr",
+            "combo-charge stacks",
+            Relevance::Headline,
+            Confidence::Unsupported,
+            "Fields skillComboChargeLevel are active at effective level 3. The evaluator does not model shared stacks, expiry, consumption, eligibility, or damage scope.",
+        );
+        let report = ConfidenceReport::new(vec![component]);
+
+        assert_eq!(report.absolute(), Confidence::Unsupported);
+        assert_eq!(report.relative(), Confidence::Unsupported);
+        assert!(report.policy_flags()[0].contains("BLOCKED"));
+        assert!(report.render().contains("skillComboChargeLevel"));
+        assert!(report.render().contains("records/example/active.dbr"));
+    }
+
+    #[test]
+    fn combo_charge_traversal_flags_allocated_button_only() {
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        let combo_level = vocab.intern("skillComboChargeLevel");
+        let weapon_damage = vocab.intern("weaponDamagePct");
+        let skill = |path: &str, type_name: &str, stats, modifiers| gd_model::skills::Skill {
+            path: path.to_string(),
+            type_name: type_name.to_string(),
+            name: path.to_string(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 3,
+            ultimate: 3,
+            links: vec![],
+            modifiers,
+            conversions: vec![],
+            level_stats: vec![stats],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
+            charge_level: 0,
+            pet_spawn: None,
+            granted_attack: None,
+            sub_skill: None,
+            name_tag: None,
+            clear_meta: gd_model::clear::ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
+            is_charge_skill: false,
+        };
+        let active_path = "records/synthetic/active.dbr";
+        let ordinary_path = "records/synthetic/ordinary.dbr";
+        let unallocated_path = "records/synthetic/unallocated.dbr";
+        let active = skill(
+            active_path,
+            "Skill_WeaponPool_BasicAttack",
+            vec![(combo_level, 2.0), (weapon_damage, 100.0)],
+            vec![],
+        );
+        let ordinary = skill(
+            ordinary_path,
+            "Skill_Attack",
+            vec![(weapon_damage, 100.0)],
+            vec![],
+        );
+        let unallocated = skill(
+            unallocated_path,
+            "Skill_WeaponPool_BasicAttack",
+            vec![(combo_level, 2.0)],
+            vec![],
+        );
+        let trees = vec![
+            gd_model::skills::ClassTree {
+                id: 1,
+                name: "synthetic one".to_string(),
+                mastery: active.clone(),
+                skills: vec![active, ordinary, unallocated],
+            },
+            gd_model::skills::ClassTree {
+                id: 2,
+                name: "synthetic two".to_string(),
+                mastery: skill(
+                    "records/synthetic/mastery.dbr",
+                    "Skill_Mastery",
+                    vec![],
+                    vec![],
+                ),
+                skills: vec![],
+            },
+        ];
+        let items = gd_model::items::ItemDb::default();
+        let constellations = std::collections::HashMap::new();
+        let star_stats = std::collections::HashMap::new();
+        let affinity = std::collections::HashMap::new();
+        let devotion_names = std::collections::HashMap::new();
+        let procs = std::collections::HashMap::new();
+        let mut ev = crate::build::Evaluator {
+            trees: &trees,
+            items: &items,
+            vocab: &vocab,
+            constellations: &constellations,
+            star_stats: &star_stats,
+            affinity: &affinity,
+            devotion_names: &devotion_names,
+            procs: &procs,
+            sets: &items.sets,
+            skill_index: Default::default(),
+            item_sets: Default::default(),
+            refs: Default::default(),
+            sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
+            roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
+            data_fingerprint: 0,
+            hash_values: Default::default(),
+            cache: Default::default(),
+            bonus_cache: Default::default(),
+        };
+        ev.build_index();
+
+        let mut build = gd_model::build_spec::Build {
+            level: 100,
+            classes: [1, 2],
+            mastery: [50, 50],
+            main_skill: Some(active_path.to_string()),
+            ..Default::default()
+        };
+        build.skills.points.insert(active_path.to_string(), 2);
+        build.skills.points.insert(ordinary_path.to_string(), 1);
+        build.skills.points.insert(unallocated_path.to_string(), 0);
+
+        let sources = active_combo_charge_sources(&ev, &build, Some(active_path));
+        assert_eq!(sources.len(), 1);
+        assert_eq!(sources[0].0, active_path);
+        assert_eq!(sources[0].1, 2);
+        assert_eq!(sources[0].2, vec!["skillComboChargeLevel"]);
+
+        let result = ev.evaluate(
+            &build,
+            Some(active_path),
+            &[0.0; gd_model::damage::N_TYPES],
+            &gd_model::charsheet::CharConfig::default(),
+        );
+        let components = build_confidence_components(&ev, &build, Some(active_path), &result);
+        let combo: Vec<_> = components
+            .iter()
+            .filter(|component| component.mechanic == "combo-charge stacks")
+            .collect();
+        assert_eq!(combo.len(), 1);
+        assert_eq!(combo[0].record, active_path);
+        assert_eq!(combo[0].confidence, Confidence::Unsupported);
+    }
 
     fn comp(mechanic: &str, relevance: Relevance, confidence: Confidence) -> ComponentConfidence {
         ComponentConfidence::new(

@@ -1119,6 +1119,18 @@ mod tests {
                 "DoT modifier chance field must remain unsupported: {name}"
             );
         }
+        for name in [
+            "skillComboChargeLevel",
+            "skillComboChargeDuration",
+            "skillComboChargeMultipliers",
+            "skillComboChargeSpendReduction",
+        ] {
+            assert_eq!(
+                classify_field(name, |n| read.contains(n)),
+                gd_data::coverage::FieldSupport::Unsupported,
+                "combo-charge metadata must remain unsupported: {name}"
+            );
+        }
         assert_eq!(
             classify_field("defensiveStunMax", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Unclassified

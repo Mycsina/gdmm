@@ -2665,6 +2665,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn combo_active_predicate_accepts_weapon_pool_and_modifier_fixture() {
+        let active = skill_of("Skill_WeaponPool_BasicAttack");
+        assert_eq!(button_class(&active), ButtonClass::HeldMain);
+        assert!(button_class(&active).is_button());
+
+        let modifier = skill_of("Skill_Modifier");
+        assert!(!button_class(&modifier).is_button());
+    }
+
     /// Every type family the deprecated `is_active_skill` classifier counts
     /// must map onto exactly one legacy ButtonClass (the mapping-table
     /// guarantee: nothing previously counted stops being counted).

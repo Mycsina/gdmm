@@ -62,6 +62,22 @@ The parser currently retains `skillComboChargeLevel` and
 not in `NON_STAT_FIELDS` in `crates/gd-model/src/skills.rs`. This is data
 retention only. No evaluator applies the Onslaught stack rules.
 
+The live model-store census (the same CrossOver database fingerprint) also
+found the two metadata-only fields outside the Onslaught records:
+
+- `skillComboChargeMultipliers`: one `Float` array on
+  `records/game/gameengine.dbr`, values 15 through 600 in 15-point steps;
+- `skillComboChargeSpendReduction`: four `Float` arrays on
+  `records/items/lootsets/itemset_d108.dbr`,
+  `records/skills/playerclass10/passive01.dbr`,
+  `records/items/gearhands/d305_hands.dbr`, and
+  `records/skills/itemskills/legendary/item_harbinger.dbr`.
+
+Neither metadata-only field occurs on the active Onslaught skill or its
+Endless Rage modifier. They remain explicit unsupported field classifications
+without entering evaluated sparse stats. The confidence component therefore
+reports the level/duration fields actually present on active records.
+
 The parser explicitly excludes these combo metadata fields from ordinary
 stats:
 
@@ -148,7 +164,8 @@ inside rotation scoring therefore cannot change standard discovery rank,
 confidence, or frontier membership.
 
 The confidence report consumes explicit grant statuses in
-`crates/gd-evaluator/src/confidence.rs`. It has no Onslaught component today.
+`crates/gd-evaluator/src/confidence.rs`. It now includes the generic
+combo-charge confidence component described below.
 Adding rotation DPS does not change those statuses.
 
 ## Smallest discriminating capture
@@ -171,32 +188,50 @@ consume, skill record path, cooldown, debuff/summon classification, trigger
 mode, and direct versus duration damage events. This distinguishes every
 remaining rule without exploring unrelated mechanics.
 
-## Conservative confidence correction proposal
+## Conservative confidence correction
 
-Do not implement this correction in the current task.
+The evaluator now reports an explicit `Unsupported` confidence component when
+an allocated button skill or one of its allocated modifiers carries a
+non-zero `skillComboChargeLevel` or `skillComboChargeDuration` value at its
+effective level. Each component names the exact record path and fields. Its
+reason states that shared stacks, expiry, consumption, eligibility, and damage
+scope are not modeled. Ordinary offensive skills without combo fields are not
+classified, and the ordinary Onslaught weapon damage remains unchanged.
 
-When a build has a meaningful Onslaught combo field, confidence should report
-an explicit `Unsupported` component until the stack mechanic is evaluated.
-The component should name the exact fields and record paths, for example
-`skillComboChargeLevel` or `skillComboChargeDuration` on an active skill or
-modifier. It should not mark every skill with an unrelated offensive field
-as unsupported.
-
-This keeps combo fields from being silently treated as ordinary ignored
-metadata. It also preserves a precise reason for later review. The correction
-should cover the shared pool, consumer rules, expiration, and damage scope
-as one coherent unsupported mechanic. It should not claim that the ordinary
-Onslaught weapon damage is unsupported.
+The four combo fields are explicit Unsupported audit classifications. Level
+and duration remain in level-indexed sparse metadata so the confidence scan
+can resolve the effective rank. Multipliers and spend reduction remain
+metadata-only and do not enter evaluated sparse stats.
 
 ## Expected affected-cohort result
 
 The historical Onslaught finalists already remain `unsupported` because of
-their recorded item-granted proc causes. The proposed correction would add an
-explicit Onslaught reason to those results; it would not prove that the old
-rank values are acceptance targets.
+their recorded item-granted proc causes. The correction adds an explicit
+Onslaught reason when its active combo fields are present; it does not treat
+old rank values as acceptance targets.
 
-The current Onslaught results marked `approximate` would become
-`unsupported` when their active builds use the unmodeled combo fields. The
-current DPS values should not change from this confidence-only correction.
+Onslaught results with active combo fields are reported as `unsupported`.
+Their DPS values do not change from this confidence-only correction.
 The confidence gate may demote those results from the final frontier, so the
 cohort must be rerun before reporting rank or frontier membership.
+
+## Bounded cohort rerun
+
+The affected class-pair cohort was rerun against the same live data with:
+
+```text
+gdmm --game-dir <CrossOver Grim Dawn> discover \
+  --class-pair 5,10 --style attacker \
+  --sweep-evals 3000 --survivor-evals 6000 --final-evals 12000 \
+  --top-survivors 2 --top-finalists 1 --seconds 90
+```
+
+The filter matched three of 513 generated skeletons. The bounded budgets
+produced no feasible candidate in stage 1, stage 3, or stage 4. Onslaught was
+one of the two stage-3 rows, but its row had zero DPS and no confidence label;
+there was therefore no current rank, confidence transition, or frontier
+membership effect to report from this run. Historical values in the earlier
+discovery funnels are retained as context only, not as acceptance targets.
+
+The negative control is the confidence unit test for a sparse record carrying
+`weaponDamagePct` but no combo fields: it produces no combo-charge component.
