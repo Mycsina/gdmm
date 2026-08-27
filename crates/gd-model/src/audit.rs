@@ -1103,6 +1103,22 @@ mod tests {
             classify_field("refreshCooldownTrigger", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Unsupported
         );
+        // Direct offensive modifier chances use a separate route. Their DoT
+        // siblings do not use this route and remain unsupported.
+        for name in [
+            "offensiveSlowBleedingModifierChance",
+            "offensiveSlowColdModifierChance",
+            "offensiveSlowFireModifierChance",
+            "offensiveSlowLightningModifierChance",
+            "offensiveSlowPhysicalModifierChance",
+            "offensiveSlowPoisonModifierChance",
+        ] {
+            assert_eq!(
+                classify_field(name, |n| read.contains(n)),
+                gd_data::coverage::FieldSupport::Unsupported,
+                "DoT modifier chance field must remain unsupported: {name}"
+            );
+        }
         assert_eq!(
             classify_field("defensiveStunMax", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Unclassified
