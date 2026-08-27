@@ -10,6 +10,7 @@ pub mod damage;
 pub mod devotions;
 pub mod devpath;
 pub mod execution;
+pub mod inventory;
 pub mod items;
 pub mod leech;
 pub mod procs;

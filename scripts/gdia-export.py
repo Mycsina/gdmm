@@ -5,20 +5,27 @@ Usage: gdia-export.py <userdata.db> <out.json>
 
 Reads the GDIA SQLite database (WAL mode) strictly read-only via the
 Python sqlite3 driver (the macOS /usr/bin/sqlite3 CLI cannot open this
-file; see evidence/m22/gdia-format.md §6). One output entry per distinct
-owned base record; copies of the same base are merged, their affixes
-collected into distinct lists. Rows whose base record is unresolved in
-IA's own ARZ index (DatabaseItem_v2) are skipped and reported.
+file; see evidence/m22/gdia-format.md §6). One output entry is emitted per
+physical PlayerItem row. Rows whose base record is unresolved in IA's own ARZ
+index (DatabaseItem_v2) remain in an explicit unresolved list. Read-only
+SQLite mode includes a live WAL when present; output records main/WAL hashes
+and a content hash for the exact snapshot consumed.
 """
 
-import collections
+import hashlib
 import json
+import os
 import sqlite3
 import sys
 
 QUERY = """
 SELECT pi.Id, pi.Name, d.name, pi.baserecord, pi.PrefixRecord, pi.SuffixRecord,
-       pi.MateriaRecord, pi.EnchantmentRecord, pi.LevelRequirement, pi.Seed
+       pi.ModifierRecord, pi.TransmuteRecord, pi.MateriaRecord,
+       pi.RelicCompletionBonusRecord, pi.EnchantmentRecord, pi.Seed,
+       pi.RelicSeed, pi.EnchantmentSeed, pi.StackCount,
+       pi.LevelRequirement, pi.Rarity, pi.PrefixRarity, pi.IsHardcore, pi.Mod,
+       pi.AscendantAffixNameRecord, pi.AscendantAffix2hNameRecord,
+       pi.RerollsUsed, pi.AffixRerollsUsed
 FROM PlayerItem pi
 LEFT JOIN DatabaseItem_v2 d ON d.baserecord = pi.baserecord
 """
@@ -31,93 +38,88 @@ def export(db_path: str, out_path: str) -> None:
     finally:
         con.close()
 
-    by_base = collections.OrderedDict()
-    skipped_unresolved = []
+    items = []
+    unresolved = []
     skipped_empty_base = 0
     for (
         gdia_id,
         item_name,
         base_name,
         base,
-        prefix,
-        suffix,
-        materia,
-        enchant,
-        level,
-        seed,
+        prefix, suffix, modifier, transmute, materia, completion_bonus,
+        enchant, seed, relic_seed, enchant_seed, stack_count, level,
+        rarity, prefix_rarity, is_hardcore, mod, ascendant, ascendant_2h,
+        rerolls, affix_rerolls,
     ) in rows:
         if not base:
             skipped_empty_base += 1
             continue
         if base_name is None:
-            skipped_unresolved.append((gdia_id, base))
+            unresolved.append({"gdia_id": gdia_id, "base_record": base,
+                               "reason": "unresolved in GDIA DatabaseItem_v2"})
             continue
-        entry = by_base.get(base)
-        if entry is None:
-            entry = {
-                "record_path": base,
-                "name": base_name,
-                "level": 0.0,
-                "prefixes": set(),
-                "suffixes": set(),
-                "has_component": False,
-                "has_augment": False,
-                "copies": 0,
-                "gdia_ids": [],
-                "seeds": set(),
-            }
-            by_base[base] = entry
-        entry["copies"] += 1
-        entry["gdia_ids"].append(gdia_id)
-        entry["seeds"].add(seed)
-        entry["level"] = max(entry["level"], float(level or 0.0))
-        if prefix:
-            entry["prefixes"].add(prefix)
-        if suffix:
-            entry["suffixes"].add(suffix)
-        if materia:
-            entry["has_component"] = True
-        if enchant:
-            entry["has_augment"] = True
-
-    items = []
-    for base, entry in by_base.items():
         items.append(
             {
+                "gdia_id": gdia_id,
+                "name": item_name or base_name,
+                "base_record": base,
                 "record_path": base,
-                "name": entry["name"],
-                "level": entry["level"],
-                "prefixes": sorted(entry["prefixes"]),
-                "suffixes": sorted(entry["suffixes"]),
-                "has_component": entry["has_component"],
-                "has_augment": entry["has_augment"],
-                "copies": entry["copies"],
-                "gdia_ids": entry["gdia_ids"],
-                "seeds": sorted(entry["seeds"]),
+                "prefix_record": prefix or "", "suffix_record": suffix or "",
+                "modifier_record": modifier or "", "transmute_record": transmute or "",
+                "component_record": materia or "",
+                "relic_completion_bonus_record": completion_bonus or "",
+                "augment_record": enchant or "",
+                "item_seed": int(seed or 0), "component_seed": int(relic_seed or 0),
+                "augment_seed": int(enchant_seed or 0), "stack_count": int(stack_count or 0),
+                "level_requirement": float(level or 0.0), "rarity": rarity or "",
+                "prefix_rarity": int(prefix_rarity or 0), "is_hardcore": bool(is_hardcore),
+                "mod": mod or "", "ascended_affix_record": ascendant or "",
+                "ascended_affix_2h_record": ascendant_2h or "",
+                "seed_rerolls": int(rerolls or 0), "affix_rerolls": int(affix_rerolls or 0),
             }
         )
-    items.sort(key=lambda e: e["record_path"])
+    items.sort(key=lambda e: e["gdia_id"])
+    base_counts = {}
+    for entry in items:
+        base_counts[entry["base_record"]] = base_counts.get(entry["base_record"], 0) + 1
 
     stats = {
         "rows": len(rows),
         "entries": len(items),
-        "skipped_unresolved": len(skipped_unresolved),
+        "resolved_rows": len(items),
+        "unresolved_rows": len(unresolved),
+        "skipped_unresolved": len(unresolved),
         "skipped_empty_base": skipped_empty_base,
-        "duplicate_rows_merged": len(rows)
-        - len(skipped_unresolved)
-        - skipped_empty_base
-        - len(items),
-        "with_component": sum(1 for e in items if e["has_component"]),
-        "with_augment": sum(1 for e in items if e["has_augment"]),
-        "with_affix": sum(
-            1 for e in items if e["prefixes"] or e["suffixes"]
-        ),
+        "duplicate_rows_merged": 0,
+        "duplicate_base_groups": sum(c > 1 for c in base_counts.values()),
+        "with_component": sum(bool(e["component_record"]) for e in items),
+        "with_augment": sum(bool(e["augment_record"]) for e in items),
+        "with_affix": sum(bool(e["prefix_record"] or e["suffix_record"]) for e in items),
     }
+    def file_sha256(path):
+        digest = hashlib.sha256()
+        with open(path, "rb") as fh:
+            for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+                digest.update(chunk)
+        return digest.hexdigest()
 
+    db_sha256 = file_sha256(db_path)
+    wal_path = db_path + "-wal"
+    wal_sha256 = file_sha256(wal_path) if os.path.isfile(wal_path) else None
+
+    content = {"items": items, "unresolved": unresolved}
+    snapshot_sha256 = hashlib.sha256(
+        json.dumps(content, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
     doc = {
-        "schema": "gdmm-item-pool-v1",
+        "schema": "gdmm-item-pool-v2",
         "source_db": db_path,
+        "source_db_sha256": db_sha256,
+        "source_wal": wal_path if wal_sha256 else None,
+        "source_wal_sha256": wal_sha256,
+        "snapshot_sha256": snapshot_sha256,
         "items": items,
+        "unresolved": unresolved,
         "stats": stats,
     }
     with open(out_path, "w", encoding="utf-8") as fh:
@@ -125,11 +127,10 @@ def export(db_path: str, out_path: str) -> None:
         fh.write("\n")
 
     print(f"rows read: {stats['rows']}")
-    print(f"pool entries (distinct owned bases): {stats['entries']}")
-    print(f"duplicate rows merged: {stats['duplicate_rows_merged']}")
-    print(f"skipped unresolved in IA index: {stats['skipped_unresolved']}")
-    for gdia_id, base in skipped_unresolved:
-        print(f"  gdia_id {gdia_id}: {base}")
+    print(f"physical rows exported: {stats['resolved_rows']}")
+    print(f"unresolved in IA index: {stats['unresolved_rows']}")
+    for row in unresolved:
+        print(f"  gdia_id {row['gdia_id']}: {row['base_record']}")
     print(f"skipped empty base record: {stats['skipped_empty_base']}")
     print(f"entries with component: {stats['with_component']}")
     print(f"entries with augment: {stats['with_augment']}")

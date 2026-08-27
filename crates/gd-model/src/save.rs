@@ -80,6 +80,54 @@ pub struct SaveEquipmentSlot {
     pub used: bool,
 }
 
+/// One item in a character inventory bag. Coordinates are retained as the
+/// game's grid coordinates; the index is the stable order within the bag.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SaveInventoryItem {
+    pub item: SaveItem,
+    pub index: usize,
+    pub x: u32,
+    pub y: u32,
+}
+
+/// A character inventory bag and its physical items.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SaveInventoryBag {
+    pub bag: usize,
+    /// Character-bag dimensions are not serialized in the v11 bag frame.
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub items: Vec<SaveInventoryItem>,
+}
+
+/// v11 personal-stash tab presentation metadata.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SaveStashTheme {
+    pub border: u32,
+    pub background: u32,
+    pub icon: u32,
+    pub foreground: u32,
+    pub title: String,
+}
+
+/// One personal-stash tab and its physical items.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SaveStashItem {
+    pub item: SaveItem,
+    pub index: usize,
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SaveStashTab {
+    pub tab: usize,
+    pub width: u32,
+    pub height: u32,
+    pub theme: Option<SaveStashTheme>,
+    pub items: Vec<SaveStashItem>,
+}
+
 /// A skill as stored: record path + points. `locked` is only set on skills
 /// block version 8: locked skills are not shown to the player (potion
 /// modifiers).
@@ -119,6 +167,8 @@ pub struct SaveCharacter {
     pub health: f32,
     pub energy: f32,
     pub equipment: Vec<SaveEquipmentSlot>,
+    pub inventory_bags: Vec<SaveInventoryBag>,
+    pub stash_tabs: Vec<SaveStashTab>,
     pub weapons1: Vec<SaveEquipmentSlot>,
     pub weapons2: Vec<SaveEquipmentSlot>,
     pub skills: Vec<SaveSkill>,
@@ -229,11 +279,12 @@ pub fn parse_save(data: &[u8]) -> Result<SaveCharacter, SaveError> {
     }
     let item_version = if inventory_version >= 11 { 2 } else { 1 };
     let (mut equipment, mut weapons1, mut weapons2) = (Vec::new(), Vec::new(), Vec::new());
+    let mut inventory_bags = Vec::new();
     if r.read_byte()? != 0 {
         let bags = r.read_int()?;
         let _focused = r.read_int()?;
         let _selected = r.read_int()?;
-        for _ in 0..bags {
+        for bag in 0..bags as usize {
             let (ret, end) = r.block_start()?;
             if ret != 0 {
                 return Err(SaveError::Format(format!(
@@ -242,12 +293,20 @@ pub fn parse_save(data: &[u8]) -> Result<SaveCharacter, SaveError> {
             }
             r.read_byte()?;
             let count = r.read_int()?;
-            for _ in 0..count {
-                let _item = read_item(&mut r, item_version)?;
-                let _x = r.read_int()?;
-                let _y = r.read_int()?;
+            let mut items = Vec::with_capacity(count as usize);
+            for index in 0..count as usize {
+                let item = read_item(&mut r, item_version)?;
+                let x = r.read_int()?;
+                let y = r.read_int()?;
+                items.push(SaveInventoryItem { item, index, x, y });
             }
             r.block_end(end)?;
+            inventory_bags.push(SaveInventoryBag {
+                bag,
+                width: None,
+                height: None,
+                items,
+            });
         }
         r.read_byte()?; // use alternate
         equipment = read_equipment(&mut r, 12, item_version)?;
@@ -276,27 +335,41 @@ pub fn parse_save(data: &[u8]) -> Result<SaveCharacter, SaveError> {
     }
     let stash_item_version = if stash_version >= 11 { 2 } else { 1 };
     let stash_count = r.read_int()?;
-    for _ in 0..stash_count {
+    let mut stash_tabs = Vec::with_capacity(stash_count as usize);
+    for tab in 0..stash_count as usize {
         let (ret, end) = r.block_start()?;
         if ret != 0 {
             return Err(SaveError::Format(format!("stash tab id {ret}, expected 0")));
         }
-        let _width = r.read_int()?;
-        let _height = r.read_int()?;
+        let width = r.read_int()?;
+        let height = r.read_int()?;
         let count = r.read_int()?;
-        for _ in 0..count {
-            let _item = read_item(&mut r, stash_item_version)?;
-            let _x = r.read_float()?;
-            let _y = r.read_float()?;
+        let mut items = Vec::with_capacity(count as usize);
+        for index in 0..count as usize {
+            let item = read_item(&mut r, stash_item_version)?;
+            let x = r.read_float()?;
+            let y = r.read_float()?;
+            items.push(SaveStashItem { item, index, x, y });
         }
-        if stash_version >= 11 {
-            let _border = r.read_int()?;
-            let _background = r.read_int()?;
-            let _icon = r.read_int()?;
-            let _foreground = r.read_int()?;
-            let _title = r.read_wstring()?;
-        }
+        let theme = if stash_version >= 11 {
+            Some(SaveStashTheme {
+                border: r.read_int()?,
+                background: r.read_int()?,
+                icon: r.read_int()?,
+                foreground: r.read_int()?,
+                title: r.read_wstring()?,
+            })
+        } else {
+            None
+        };
         r.block_end(end)?;
+        stash_tabs.push(SaveStashTab {
+            tab,
+            width,
+            height,
+            theme,
+            items,
+        });
     }
     r.block_end(end)?;
 
@@ -608,6 +681,8 @@ pub fn parse_save(data: &[u8]) -> Result<SaveCharacter, SaveError> {
         health,
         energy,
         equipment,
+        inventory_bags,
+        stash_tabs,
         weapons1,
         weapons2,
         skills,
