@@ -14,6 +14,7 @@ pub(crate) mod campaign;
 pub(crate) mod discover;
 pub(crate) mod funnel;
 mod gearswap;
+mod inventory_build;
 
 /// Evaluator over an already-loaded model, for harnesses that drive the
 /// search engine directly.
@@ -247,6 +248,22 @@ enum Command {
         /// skill and `gdmm build` evaluates its dps as 0 (a warning prints).
         #[arg(long)]
         main_skill: Option<String>,
+    },
+    /// Merge player, shared-transfer, and GDIA owned-item sources into one
+    /// versioned physical-inventory envelope.
+    InventoryBuild {
+        /// Path to a player.gdc save file.
+        #[arg(long)]
+        player: Option<PathBuf>,
+        /// Path to a transfer.gst, transfer.dst, or transfer.cst file; repeatable.
+        #[arg(long = "transfer")]
+        transfers: Vec<PathBuf>,
+        /// Path to a gdmm-item-pool-v2 GDIA export JSON.
+        #[arg(long)]
+        gdia: Option<PathBuf>,
+        /// Output path for the gdmm-inventory-v1 envelope.
+        #[arg(long)]
+        output: PathBuf,
     },
     /// Print a devotion construction/respec sequence for a build spec's
     /// final devotion layout: an ordered allocation order from zero points
@@ -2361,6 +2378,7 @@ fn main() -> Result<()> {
         Command::Completions { .. } | Command::Guide { .. } => {
             cli.game_dir.clone().unwrap_or_default()
         }
+        Command::InventoryBuild { gdia: None, .. } => PathBuf::new(),
         _ => resolve_game_dir(cli.game_dir)?,
     };
     if !game_dir.as_os_str().is_empty() {
@@ -2505,6 +2523,18 @@ fn main() -> Result<()> {
             output,
             main_skill,
         } => import_save(&game_dir, &save, output.as_deref(), main_skill.as_deref())?,
+        Command::InventoryBuild {
+            player,
+            transfers,
+            gdia,
+            output,
+        } => inventory_build::run(
+            &game_dir,
+            player.as_deref(),
+            &transfers,
+            gdia.as_deref(),
+            &output,
+        )?,
         Command::Respec { spec, from_layout } => {
             devotion_path(&game_dir, &spec, from_layout.as_deref())?
         }
