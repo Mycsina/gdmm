@@ -159,6 +159,16 @@ impl<'a> SkillAllocator<'a> {
     /// Deterministic given `self.seed`; the beam stops at the deadline with
     /// the best allocation found so far.
     pub fn allocate(&self, start: &Build, evals: &mut u64, deadline: Instant) -> Build {
+        self.allocate_inner(start, evals, Some(deadline))
+    }
+
+    /// Allocate without a wall-clock cutoff. The finite beam and fixed move
+    /// sets make this path deterministic for repeated inputs.
+    pub fn allocate_unbounded(&self, start: &Build, evals: &mut u64) -> Build {
+        self.allocate_inner(start, evals, None)
+    }
+
+    fn allocate_inner(&self, start: &Build, evals: &mut u64, deadline: Option<Instant>) -> Build {
         let alloc_start = Instant::now();
         let table = self.table();
         let base_const = self.base_const(start);
@@ -166,12 +176,12 @@ impl<'a> SkillAllocator<'a> {
         let mut beam = self.initial_states(start, &table);
         let mut round = 0;
         while round < self.max_rounds {
-            if Instant::now() >= deadline {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
                 break;
             }
             let mut next: Vec<AllocState> = Vec::with_capacity(beam.len());
             for st in &beam {
-                if Instant::now() >= deadline {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
                     break;
                 }
                 let mut s = st.clone();
@@ -237,10 +247,10 @@ impl<'a> SkillAllocator<'a> {
         start: &Build,
         scratch: &mut EvalScratch,
         evals: &mut u64,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) {
         for _ in 0..4 {
-            if Instant::now() >= deadline {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
                 break;
             }
             let mut state = state_of(build, table);
@@ -278,7 +288,7 @@ impl<'a> SkillAllocator<'a> {
         cand: &mut Build,
         scratch: &mut EvalScratch,
         evals: &mut u64,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) -> Option<Move> {
         let mut moves: Vec<Move> = Vec::new();
         let (active_count, rotation_count, ground_count, _) = button_counts(table, state);
@@ -376,7 +386,7 @@ impl<'a> SkillAllocator<'a> {
         let mut best: Option<Move> = None;
         let mut best_rank = cur_rank;
         for mv in moves {
-            if Instant::now() >= deadline {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
                 break;
             }
             let r = self.eval_move(table, base_const, state, &mv, cand, scratch, evals);
@@ -868,12 +878,12 @@ impl<'a> SkillAllocator<'a> {
         start: &Build,
         scratch: &mut EvalScratch,
         evals: &mut u64,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) -> bool {
         let mut cand = self.state_build(start, state, table);
         let mut changed = false;
         for _ in 0..self.improvements_per_round {
-            if Instant::now() >= deadline {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
                 break;
             }
             let cur_rank = self.rank_state(table, base_const, state, &cand, scratch, evals);
@@ -981,12 +991,12 @@ impl<'a> SkillAllocator<'a> {
         cand: &mut Build,
         scratch: &mut EvalScratch,
         evals: &mut u64,
-        deadline: Instant,
+        deadline: Option<Instant>,
     ) -> Option<Move> {
         let mut best: Option<Move> = None;
         let mut best_rank = cur_rank;
         for mv in self.candidate_moves(table, state) {
-            if Instant::now() >= deadline {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
                 break;
             }
             let r = self.eval_move(table, base_const, state, &mv, cand, scratch, evals);
@@ -1101,7 +1111,7 @@ impl<'a> SkillAllocator<'a> {
     /// improves — the least-harmful spend, and strictly better than the old
     /// pipeline's priority-ordered dump). At most `MAX_FILL_STEPS`
     /// evaluation rounds; the pipeline's `spend_remaining` covers the rest.
-    fn fill_to_budget(&self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+    fn fill_to_budget(&self, build: &mut Build, evals: &mut u64, deadline: Option<Instant>) {
         const MAX_FILL_STEPS: usize = 40;
         let table = self.table();
         let base_const = self.base_const(build);
@@ -1109,7 +1119,7 @@ impl<'a> SkillAllocator<'a> {
         let mut s = state_of(build, &table);
         let mut iterations = 0;
         while self.spent(&s) < self.budget && iterations < MAX_FILL_STEPS {
-            if Instant::now() >= deadline {
+            if deadline.is_some_and(|d| Instant::now() >= d) {
                 break;
             }
             let mut best: Option<(Move, RankKey)> = None;

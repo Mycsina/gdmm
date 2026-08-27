@@ -194,18 +194,19 @@ enum Command {
         #[arg(long)]
         no_proc_credit: bool,
     },
-    /// Deterministic per-slot gear-swap advice: for every equipped slot,
-    /// every legal base record from an owned-item pool (the GDIA export
-    /// written by scripts/gdia-export.py) is swapped into the build,
-    /// evaluated once with the practical execution profile, and restored.
-    /// No RNG, no time budget; the pairs pass sweeps top alternatives of
-    /// two slots at a time under an evaluation cap.
+    /// Deterministic per-slot gear-swap advice. Owned mode requires exact
+    /// physical GDIA rows; --general explicitly scans player-usable bases.
+    /// Repairs are local to the replacement and the affected slot.
     Swap {
         /// Path to a JSON build spec.
         spec: PathBuf,
-        /// Path to the owned-items pool JSON (gdia-export.py format).
-        #[arg(long)]
-        stash: PathBuf,
+        /// Path to the exact owned-items pool JSON (gdia-export.py format).
+        #[arg(long, conflicts_with = "general")]
+        stash: Option<PathBuf>,
+        /// Scan every player-usable base in the loaded ItemDb. This mode is
+        /// not an ownership claim and is never selected implicitly.
+        #[arg(long, conflicts_with = "stash")]
+        general: bool,
         /// Also sweep the top-K × top-K grid across improving slot pairs.
         #[arg(long)]
         pairs: bool,
@@ -2464,6 +2465,7 @@ fn main() -> Result<()> {
         Command::Swap {
             spec,
             stash,
+            general,
             pairs,
             pair_top,
             max_evals,
@@ -2475,7 +2477,8 @@ fn main() -> Result<()> {
                 .with_context(|| format!("bad build spec {}", spec.display()))?;
             let model = load_model(&game_dir)?;
             let options = gearswap::SwapOptions {
-                stash_path: &stash,
+                stash_path: stash.as_deref(),
+                general,
                 execution_profile: execution_profile.as_deref(),
                 pairs,
                 pair_top,

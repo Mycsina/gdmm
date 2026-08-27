@@ -1,33 +1,18 @@
-//! gear-swap advisor: "I own these items — what do I wear instead of
-//! this one?" The acceptance campaign showed that generic ALNS with
-//! a random one-item neighborhood never beats near-optimal baselines
-//! advice is based on a deterministic exhaustive scan, so gear
-//! advice is a deterministic exhaustive scan instead of a search: for every
-//! gear slot, every legal stash base record is swapped into the imported
-//! build exactly like `improve` would (same evaluator construction,
-//! practical execution profile, same policy/lock enforcement), evaluated
-//! once, and restored. No RNG anywhere; identical inputs produce identical
-//! output bytes.
-//!
-//! Pool ingestion reuses `gd_search::item_pool::resolve_pool` (the
-//! `scripts/gdia-export.py` document). A swap matches on the base record
-//! only: the owned copies' affixes and roll seeds are not carried by the
-//! resolved pool, so the replaced slot's prefix/suffix are dropped and the
-//! alternative folds at nominal values. Every reported alternative carries
-//! an explicit roll-uncertainty note rather than guessing rolls.
-//!
-//! Socketed components/augments stay on the slot (they are movable and
-//! craftable, exactly like the search's unrestricted addon layers).
+//! Deterministic one-slot gear advice. Owned mode evaluates exact physical
+//! inventory rows, including their affixes, addons, and roll seeds. General
+//! mode scans every player-usable base record and uses nominal values.
 
 use anyhow::{Context, Result, bail};
 use gd_model::build_spec::Build;
+use gd_model::inventory::{InventorySource, OwnedItemInstance};
 use gd_model::items::{ItemDb, SLOTS, Slot};
 
 use super::LoadedModel;
 
 /// `gdmm swap` configuration (see the CLI flags).
 pub(crate) struct SwapOptions<'a> {
-    pub stash_path: &'a std::path::Path,
+    pub stash_path: Option<&'a std::path::Path>,
+    pub general: bool,
     pub execution_profile: Option<&'a str>,
     pub pairs: bool,
     pub pair_top: usize,
@@ -41,6 +26,7 @@ pub(crate) struct SwapOptions<'a> {
 pub(crate) struct Scored {
     pub path: String,
     pub name: String,
+    pub instance_id: String,
     pub primary: f32,
     pub survival: f32,
 }
@@ -61,14 +47,32 @@ struct CandidateRejection {
 #[derive(serde::Serialize)]
 struct AlternativeReport {
     item: String,
+    instance_id: String,
+    base: String,
+    prefix: String,
+    suffix: String,
+    component: String,
+    augment: String,
+    relic_bonus: String,
+    ascended_affix: String,
+    ascended_affix_2h: String,
+    modifier: String,
+    transmute: String,
+    item_seed: u32,
+    component_seed: u32,
+    augment_seed: u32,
+    seed_rerolls: u32,
+    affix_rerolls: u32,
     name: String,
     dps_delta: f32,
     survival_delta: f32,
     confidence_absolute: String,
     confidence_relative: String,
-    /// True for every base-record swap: the owned copy's affixes/rolls are
-    /// unknown, so the alternative folds at nominal values.
+    /// True only for general-mode base scans; owned rows use reconstructed
+    /// physical rolls or are rejected with a precise uncertainty reason.
     roll_uncertain: bool,
+    repair_tier: u8,
+    secondary_changes: Vec<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -80,6 +84,7 @@ struct SlotReport {
     baseline_survival: f32,
     candidates_evaluated: usize,
     rejected: Vec<CandidateRejection>,
+    rejection_buckets: std::collections::BTreeMap<String, usize>,
     upgrade_found: bool,
     alternatives: Vec<AlternativeReport>,
 }
@@ -110,10 +115,9 @@ pub(crate) struct SwapReport {
     best_pair: Option<PairReport>,
 }
 
-/// Run the gear-swap sweep over an already-loaded model. The construction
-/// mirrors improve exactly (same parse, validation, policy compile, and
-/// practical-profile evaluator), so a swap verdict and an improve verdict
-/// are always comparable.
+/// Run the gear-swap sweep over an already-loaded model. It shares improve's
+/// build parsing, validation, policy compilation, and practical-profile
+/// evaluator, while using its own deterministic one-slot sweep.
 pub(crate) fn run_swap(
     raw: &serde_json::Value,
     model: LoadedModel,
@@ -123,6 +127,7 @@ pub(crate) fn run_swap(
 
     let SwapOptions {
         stash_path,
+        general,
         execution_profile,
         pairs,
         pair_top,
@@ -132,14 +137,26 @@ pub(crate) fn run_swap(
     if *top == 0 {
         bail!("--top must be at least 1");
     }
+    if *general == stash_path.is_some() {
+        bail!("choose exactly one candidate mode: --stash for owned items or --general");
+    }
     if *pairs && *pair_top == 0 {
         bail!("--pair-top must be at least 1");
     }
     if *pairs && *max_evals == 0 {
         bail!("--max-evals must be at least 1");
     }
-    let stash_raw = std::fs::read_to_string(stash_path)
-        .with_context(|| format!("cannot read --stash {}", stash_path.display()))?;
+    if *pairs {
+        bail!(
+            "physical two-slot advice is unavailable until the dedicated two-slot implementation; --pairs was not run"
+        );
+    }
+    let stash_raw = stash_path
+        .map(|path| {
+            std::fs::read_to_string(path)
+                .with_context(|| format!("cannot read --stash {}", path.display()))
+        })
+        .transpose()?;
 
     let LoadedModel {
         store,
@@ -195,7 +212,10 @@ pub(crate) fn run_swap(
     )
     .map_err(|error| anyhow::anyhow!("invalid top-level policy: {error}"))?;
 
-    let roll_mode = if build.rolls.is_empty() {
+    // Owned rows carry exact per-instance seeds and therefore always require
+    // imported evaluation, even when the baseline spec has no seeds. General
+    // mode is intentionally nominal for its changed slot.
+    let roll_mode = if *general {
         gd_model::rolls::RollMode::Nominal
     } else {
         gd_model::rolls::RollMode::Imported
@@ -254,8 +274,11 @@ pub(crate) fn run_swap(
         frontier_cost_weights: Some(frontier_cost_weights),
         frontier_baseline: Some(build.clone()),
         diverse: None,
-        initial_build: Some(build.clone()),
-        preserve_initial_build: true,
+        // Keep every candidate's own imported seeds. The normal improve
+        // normalization strips seeds when records change; that is incorrect
+        // for an exact physical owned row whose seed belongs to the new item.
+        initial_build: None,
+        preserve_initial_build: false,
         init_budget_seconds: None,
         locked_items: Vec::new(),
         item_pool: None,
@@ -276,17 +299,73 @@ pub(crate) fn run_swap(
     let baseline_primary = baseline_point.primary_value();
     let baseline_survival = baseline_point.value(gd_search::archive::Dimension::Survival);
 
-    // Pool ingestion: the existing GDIA item-pool path, fail-closed.
-    let pool =
-        gd_search::item_pool::resolve_pool(&stash_raw, &items).map_err(anyhow::Error::msg)?;
-    let mut pool_paths: Vec<String> = pool.paths.iter().cloned().collect();
-    pool_paths.sort();
+    // Candidate ingestion is deliberately explicit. Owned mode accepts only
+    // exact GDIA instances; path-only legacy rows are accounting failures.
+    // General mode is a separate, opt-in scan over player-usable bases.
+    let (candidates, stash): (Vec<CandidateRow>, StashAccounting) = if *general {
+        let mut rows: Vec<CandidateRow> = items
+            .items
+            .iter()
+            .filter(|item| items.is_player_usable(&item.path))
+            .map(|item| CandidateRow::General {
+                instance_id: format!("general:{}", item.path),
+                base_record: item.path.clone(),
+            })
+            .collect();
+        rows.sort_by(|a, b| a.base_record().cmp(b.base_record()));
+        let count = rows.len();
+        (
+            rows,
+            StashAccounting {
+                entries: count,
+                resolved: count,
+                skipped: Vec::new(),
+            },
+        )
+    } else {
+        let raw = stash_raw.as_deref().expect("owned mode requires stash");
+        let pool =
+            gd_search::item_pool::resolve_physical_pool(raw, &items).map_err(anyhow::Error::msg)?;
+        if pool.items.iter().any(|row| !row.is_exact_physical())
+            || pool
+                .unresolved
+                .iter()
+                .any(|row| matches!(row.source, Some(InventorySource::LegacyPool { .. })))
+        {
+            bail!("owned mode rejects legacy path-only pool entries; provide exact GDIA instances");
+        }
+        let mut rows: Vec<CandidateRow> = pool
+            .items
+            .into_iter()
+            .filter(|row| row.is_exact_physical())
+            .map(|row| CandidateRow::Physical(Box::new(row)))
+            .collect();
+        if rows.is_empty() {
+            bail!("owned pool resolves to zero exact physical item instances");
+        }
+        rows.sort_by(|a, b| {
+            a.base_record()
+                .cmp(b.base_record())
+                .then(a.instance_id().cmp(b.instance_id()))
+        });
+        let skipped: Vec<String> = pool
+            .unresolved
+            .iter()
+            .map(|u| u.base_record.clone())
+            .collect();
+        (
+            rows,
+            StashAccounting {
+                entries: pool.entries,
+                resolved: pool.resolved,
+                skipped,
+            },
+        )
+    };
 
     let mut evaluations = 0u64;
     let mut slot_reports = Vec::new();
-    // Per-slot ranked candidates (with evaluated state) feeding --pairs.
     let mut improving: Vec<(Slot, Vec<CandEval>)> = Vec::new();
-
     for slot in SLOTS.iter().copied() {
         let Some(current_path) = baseline.gear.items.get(&slot).cloned() else {
             continue; // nothing equipped: replacement advice needs a piece to replace
@@ -298,74 +377,99 @@ pub(crate) fn run_swap(
             .and_then(|path| items.by_path.get(path))
             .map(|&id| items.items[id as usize].name.clone());
 
-        // Requirement checks fold the rest-build (the slot removed) once,
-        // matching the search beam's eligibility semantics.
-        let mut rest = baseline.clone();
-        rest.gear.items.remove(&slot);
-        rest.gear.prefix.remove(&slot);
-        rest.gear.suffix.remove(&slot);
-        rest.gear.component.remove(&slot);
-        rest.gear.augment.remove(&slot);
-        if slot == Slot::Relic {
-            rest.gear.relic_bonus = None;
-        }
-        let char_cfg = gd_model::charsheet::CharConfig::from_allocations(
-            build.level.max(1),
-            rest.attributes,
-            rest.mastery,
-        );
-        let (rest_base, _, _) = gd_evaluator::build::fold_build_base(&engine.ev, &rest, &char_cfg);
-
         let mut rejected: Vec<CandidateRejection> = Vec::new();
+        let mut rejection_buckets = std::collections::BTreeMap::new();
         let mut scored: Vec<CandEval> = Vec::new();
-        for path in &pool_paths {
-            let Some(&item_id) = items.by_path.get(path) else {
+        let mut candidates_evaluated = 0usize;
+        for row in &candidates {
+            let Some(&item_id) = items.by_path.get(row.base_record()) else {
                 continue;
             };
             let item = &items.items[item_id as usize];
-            if !gd_model::items::item_fills_slot(item, slot) || item.path == current_path {
+            if !gd_model::items::item_fills_slot(item, slot) {
                 continue;
             }
-            let mut cand = baseline.clone();
-            cand.gear.items.insert(slot, item.path.clone());
-            cand.gear.prefix.remove(&slot);
-            cand.gear.suffix.remove(&slot);
-            if slot == Slot::Relic {
-                cand.gear.relic_bonus = None;
+            if !items.is_player_usable(&item.path) {
+                reject(
+                    &mut rejected,
+                    &mut rejection_buckets,
+                    &item.name,
+                    "non-player-usable base record",
+                );
+                continue;
             }
+            // A base-path match is not an instance match: duplicate physical
+            // copies are intentionally retained and independently scored.
+            let cand_result = match row {
+                CandidateRow::Physical(physical) => {
+                    if let Err(reason) = equipped_source_matches_slot(&physical.source, slot) {
+                        reject(&mut rejected, &mut rejection_buckets, &item.name, reason);
+                        continue;
+                    }
+                    apply_physical(&baseline, slot, physical, &items, !*general)
+                }
+                CandidateRow::General { base_record, .. } => {
+                    apply_general(&baseline, slot, base_record)
+                }
+            };
+            let cand = match cand_result {
+                Ok(cand) => cand,
+                Err(reason) => {
+                    reject(&mut rejected, &mut rejection_buckets, &item.name, reason);
+                    continue;
+                }
+            };
             if !gd_model::items::loadout_legal(&items, &cand.gear.items) {
-                rejected.push(CandidateRejection {
-                    item: item.name.clone(),
-                    reason: "illegal loadout (two-handed/off-hand or dual-wield rules)".to_string(),
-                });
-                continue;
-            }
-            if !gd_search::search::item_requirements_met(
-                item,
-                &rest_base,
-                engine.ev.vocab,
-                build.level.max(1),
-            ) {
-                rejected.push(CandidateRejection {
-                    item: item.name.clone(),
-                    reason: "level/attribute requirements not met".to_string(),
-                });
+                reject(
+                    &mut rejected,
+                    &mut rejection_buckets,
+                    &item.name,
+                    "illegal loadout (two-handed/off-hand or dual-wield rules)",
+                );
                 continue;
             }
             if !engine.policy_report(&cand).is_none_or(|r| r.is_ok()) {
-                rejected.push(CandidateRejection {
-                    item: item.name.clone(),
-                    reason: "rejected by the build policy or locks".to_string(),
-                });
+                reject(
+                    &mut rejected,
+                    &mut rejection_buckets,
+                    &item.name,
+                    "rejected by the build policy or locks",
+                );
                 continue;
             }
-            let normalized = engine.normalize_build_for_evaluation(&cand);
+            if !*general
+                && let Err(problems) =
+                    gd_model::build_spec::imported_slot_rolls(&items, engine.ev.vocab, &cand)
+            {
+                let detail = problems
+                    .into_iter()
+                    .map(|(_, msg)| msg)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                reject(
+                    &mut rejected,
+                    &mut rejection_buckets,
+                    &item.name,
+                    format!("roll reconstruction uncertainty: {detail}"),
+                );
+                continue;
+            }
+            candidates_evaluated += 1;
+            let repaired = engine.repair_one_slot(&baseline, &cand, slot, 4);
+            evaluations += repaired.evaluations;
+            if let Some(reason) = repaired.rejection {
+                reject(&mut rejected, &mut rejection_buckets, &item.name, reason);
+                continue;
+            }
+            let normalized = repaired.build;
             let outcome = engine.evaluate_once(&normalized);
             let Ok(point) = engine.archive_point_for_build(&normalized, &outcome) else {
-                rejected.push(CandidateRejection {
-                    item: item.name.clone(),
-                    reason: "frontier projection failed".to_string(),
-                });
+                reject(
+                    &mut rejected,
+                    &mut rejection_buckets,
+                    &item.name,
+                    "frontier projection failed",
+                );
                 continue;
             };
             evaluations += 1;
@@ -373,12 +477,16 @@ pub(crate) fn run_swap(
                 scored: Scored {
                     path: item.path.clone(),
                     name: item.name.clone(),
+                    instance_id: row.instance_id().to_string(),
                     primary: point.primary_value(),
                     survival: point.value(gd_search::archive::Dimension::Survival),
                 },
                 outcome,
                 point,
                 normalized,
+                repair_tier: repaired.highest_tier,
+                secondary_changes: repaired.secondary_changes,
+                metadata: row.metadata(),
             });
         }
         scored.sort_by(|a, b| {
@@ -408,14 +516,35 @@ pub(crate) fn run_swap(
                         candidate: cand_eval.outcome.result.dps_total(),
                     }),
                 );
+                let metadata = cand_eval
+                    .metadata
+                    .from_final_build(&cand_eval.normalized, slot);
                 alternatives.push(AlternativeReport {
                     item: cand_eval.scored.path.clone(),
+                    instance_id: cand_eval.scored.instance_id.clone(),
+                    base: metadata.base,
+                    prefix: metadata.prefix,
+                    suffix: metadata.suffix,
+                    component: metadata.component,
+                    augment: metadata.augment,
+                    relic_bonus: metadata.relic_bonus,
+                    ascended_affix: cand_eval.metadata.ascended_affix.clone(),
+                    ascended_affix_2h: cand_eval.metadata.ascended_affix_2h.clone(),
+                    modifier: cand_eval.metadata.modifier.clone(),
+                    transmute: cand_eval.metadata.transmute.clone(),
+                    item_seed: cand_eval.metadata.item_seed,
+                    component_seed: cand_eval.metadata.component_seed,
+                    augment_seed: cand_eval.metadata.augment_seed,
+                    seed_rerolls: cand_eval.metadata.seed_rerolls,
+                    affix_rerolls: cand_eval.metadata.affix_rerolls,
                     name: cand_eval.scored.name.clone(),
                     dps_delta: cand_eval.scored.primary - baseline_primary,
                     survival_delta: cand_eval.scored.survival - baseline_survival,
                     confidence_absolute: delta.confidence.absolute,
                     confidence_relative: delta.confidence.relative,
-                    roll_uncertain: true,
+                    roll_uncertain: *general,
+                    repair_tier: cand_eval.repair_tier,
+                    secondary_changes: cand_eval.secondary_changes.clone(),
                 });
             }
         }
@@ -425,13 +554,14 @@ pub(crate) fn run_swap(
             current_name,
             baseline_dps: baseline_primary,
             baseline_survival,
-            candidates_evaluated: scored.len(),
+            candidates_evaluated,
             rejected,
+            rejection_buckets,
             upgrade_found,
             alternatives,
         });
         if upgrade_found {
-            improving.push((slot, scored.into_iter().take(*pair_top).collect()));
+            improving.push((slot, scored.into_iter().take(options.pair_top).collect()));
         }
     }
 
@@ -440,16 +570,15 @@ pub(crate) fn run_swap(
             .iter()
             .map(|(slot, evals)| (*slot, evals.iter().map(|e| e.scored.clone()).collect()))
             .collect();
-        let (pair, capped, skipped) = pairs_pass(
+        pairs_pass(
             &engine,
             &items,
             &baseline,
             baseline_primary,
             baseline_survival,
             &seeds,
-            *max_evals,
-        );
-        (pair, capped, skipped)
+            options.max_evals,
+        )
     } else {
         (None, false, 0)
     };
@@ -457,13 +586,9 @@ pub(crate) fn run_swap(
     Ok(SwapReport {
         format: "gdmm-gear-swap".to_string(),
         version: 1,
-        generated: super::today_string(),
+        generated: "deterministic".to_string(),
         execution_profile: profile_name.to_string(),
-        stash: StashAccounting {
-            entries: pool.entries,
-            resolved: pool.resolved,
-            skipped: pool.skipped,
-        },
+        stash,
         evaluations,
         pairs_capped,
         pairs_skipped_combinations,
@@ -478,6 +603,357 @@ struct CandEval {
     outcome: gd_search::search::EvalOutcome,
     point: gd_search::archive::ArchivePoint,
     normalized: Build,
+    repair_tier: u8,
+    secondary_changes: Vec<String>,
+    metadata: CandidateMetadata,
+}
+
+#[derive(Clone)]
+struct CandidateMetadata {
+    base: String,
+    prefix: String,
+    suffix: String,
+    component: String,
+    augment: String,
+    relic_bonus: String,
+    ascended_affix: String,
+    ascended_affix_2h: String,
+    modifier: String,
+    transmute: String,
+    item_seed: u32,
+    component_seed: u32,
+    augment_seed: u32,
+    seed_rerolls: u32,
+    affix_rerolls: u32,
+}
+
+impl CandidateMetadata {
+    /// Render the addon/affix fields from the final repaired build. Physical
+    /// row metadata remains the source for identity-only fields such as
+    /// seeds and cosmetic transmute records.
+    fn from_final_build(&self, build: &Build, slot: Slot) -> Self {
+        let mut metadata = self.clone();
+        metadata.base = build.gear.items.get(&slot).cloned().unwrap_or_default();
+        metadata.prefix = build.gear.prefix.get(&slot).cloned().unwrap_or_default();
+        metadata.suffix = build.gear.suffix.get(&slot).cloned().unwrap_or_default();
+        metadata.component = build.gear.component.get(&slot).cloned().unwrap_or_default();
+        metadata.augment = build.gear.augment.get(&slot).cloned().unwrap_or_default();
+        metadata.relic_bonus = (slot == Slot::Relic)
+            .then(|| build.gear.relic_bonus.clone().unwrap_or_default())
+            .unwrap_or_default();
+        metadata
+    }
+}
+
+enum CandidateRow {
+    Physical(Box<OwnedItemInstance>),
+    General {
+        instance_id: String,
+        base_record: String,
+    },
+}
+
+impl CandidateRow {
+    fn base_record(&self) -> &str {
+        match self {
+            Self::Physical(item) => &item.base_record,
+            Self::General { base_record, .. } => base_record,
+        }
+    }
+
+    fn instance_id(&self) -> &str {
+        match self {
+            Self::Physical(item) => &item.instance_id,
+            Self::General { instance_id, .. } => instance_id,
+        }
+    }
+
+    fn metadata(&self) -> CandidateMetadata {
+        match self {
+            Self::Physical(item) => CandidateMetadata {
+                base: item.base_record.clone(),
+                prefix: item.prefix_record.clone(),
+                suffix: item.suffix_record.clone(),
+                component: item.component_record.clone(),
+                augment: item.augment_record.clone(),
+                relic_bonus: item.relic_completion_bonus_record.clone(),
+                ascended_affix: item.ascended_affix_record.clone(),
+                ascended_affix_2h: item.ascended_affix_2h_record.clone(),
+                modifier: item.modifier_record.clone(),
+                transmute: item.transmute_record.clone(),
+                item_seed: item.item_seed,
+                component_seed: item.component_seed,
+                augment_seed: item.augment_seed,
+                seed_rerolls: item.seed_rerolls,
+                affix_rerolls: item.affix_rerolls,
+            },
+            Self::General { base_record, .. } => CandidateMetadata {
+                base: base_record.clone(),
+                prefix: String::new(),
+                suffix: String::new(),
+                component: String::new(),
+                augment: String::new(),
+                relic_bonus: String::new(),
+                ascended_affix: String::new(),
+                ascended_affix_2h: String::new(),
+                modifier: String::new(),
+                transmute: String::new(),
+                item_seed: 0,
+                component_seed: 0,
+                augment_seed: 0,
+                seed_rerolls: 0,
+                affix_rerolls: 0,
+            },
+        }
+    }
+}
+
+fn reject(
+    rejected: &mut Vec<CandidateRejection>,
+    buckets: &mut std::collections::BTreeMap<String, usize>,
+    item: &str,
+    reason: impl Into<String>,
+) {
+    let reason = reason.into();
+    let bucket = reason
+        .split_once(':')
+        .map_or(reason.as_str(), |(head, _)| head)
+        .to_string();
+    *buckets.entry(bucket).or_default() += 1;
+    rejected.push(CandidateRejection {
+        item: item.to_string(),
+        reason,
+    });
+}
+
+fn apply_physical(
+    baseline: &Build,
+    slot: Slot,
+    physical: &OwnedItemInstance,
+    items: &ItemDb,
+    exact_rolls: bool,
+) -> Result<Build, String> {
+    let base = items
+        .by_path
+        .get(&physical.base_record)
+        .and_then(|&id| items.items.get(id as usize))
+        .ok_or_else(|| format!("unresolved base record: {}", physical.base_record))?;
+    for (label, path, pool) in [
+        (
+            "prefix",
+            physical.prefix_record.as_str(),
+            items.prefixes.as_slice(),
+        ),
+        (
+            "suffix",
+            physical.suffix_record.as_str(),
+            items.suffixes.as_slice(),
+        ),
+        (
+            "component",
+            physical.component_record.as_str(),
+            items.components.as_slice(),
+        ),
+        (
+            "augment",
+            physical.augment_record.as_str(),
+            items.augments.as_slice(),
+        ),
+    ] {
+        if !path.is_empty() && !pool.iter().any(|item| item.path == path) {
+            return Err(format!("unresolved {label} record: {path}"));
+        }
+    }
+    if !physical.prefix_record.is_empty()
+        && !gd_model::items::affix_reachable(items, &physical.prefix_record, true, base)
+    {
+        return Err(format!(
+            "prefix record is not reachable from a legal affix pool: {}",
+            physical.prefix_record
+        ));
+    }
+    if !physical.suffix_record.is_empty()
+        && !gd_model::items::affix_reachable(items, &physical.suffix_record, false, base)
+    {
+        return Err(format!(
+            "suffix record is not reachable from a legal affix pool: {}",
+            physical.suffix_record
+        ));
+    }
+    if !physical.relic_completion_bonus_record.is_empty()
+        && !items
+            .relic_bonuses
+            .iter()
+            .any(|item| item.path == physical.relic_completion_bonus_record)
+    {
+        return Err(format!(
+            "unresolved relic completion bonus record: {}",
+            physical.relic_completion_bonus_record
+        ));
+    }
+    if !physical.relic_completion_bonus_record.is_empty()
+        && (slot != Slot::Relic
+            || !gd_model::items::relic_bonus_matches_item(
+                items,
+                &physical.relic_completion_bonus_record,
+                base,
+            ))
+    {
+        return Err(format!(
+            "relic completion bonus is not legal on {}: {}",
+            slot.name(),
+            physical.relic_completion_bonus_record
+        ));
+    }
+    // TransmuteRecord is the item's appearance/illusion metadata and has no
+    // gameplay contribution. ModifierRecord is the old crafting-bonus field;
+    // no corresponding gameplay source exists in ItemDb, so fail closed when
+    // it is populated instead of claiming an exact score.
+    if !physical.modifier_record.is_empty() {
+        return Err(format!(
+            "unmodeled crafting modifier record: {}",
+            physical.modifier_record
+        ));
+    }
+    let mut ascended = Vec::new();
+    for (label, path) in [
+        ("ascended affix", physical.ascended_affix_record.as_str()),
+        (
+            "second ascended affix",
+            physical.ascended_affix_2h_record.as_str(),
+        ),
+    ] {
+        if path.is_empty() {
+            continue;
+        }
+        let in_prefix = items.prefixes.iter().any(|item| item.path == path);
+        let in_suffix = items.suffixes.iter().any(|item| item.path == path);
+        if !in_prefix && !in_suffix {
+            return Err(format!("unresolved {label} record: {path}"));
+        }
+        let prefix_legal = in_prefix && gd_model::items::affix_reachable(items, path, true, base);
+        let suffix_legal = in_suffix && gd_model::items::affix_reachable(items, path, false, base);
+        if !gd_model::items::ascended_affix_allowed_on(items, path, base)
+            || (!prefix_legal && !suffix_legal)
+        {
+            return Err(format!("{label} is not legal on base item: {path}"));
+        }
+        ascended.push((path.to_string(), prefix_legal, suffix_legal));
+    }
+    let mut candidate = baseline.clone();
+    candidate
+        .gear
+        .items
+        .insert(slot, physical.base_record.clone());
+    candidate.gear.prefix.remove(&slot);
+    candidate.gear.suffix.remove(&slot);
+    candidate.gear.component.remove(&slot);
+    candidate.gear.augment.remove(&slot);
+    if !physical.prefix_record.is_empty() {
+        candidate
+            .gear
+            .prefix
+            .insert(slot, physical.prefix_record.clone());
+    }
+    if !physical.suffix_record.is_empty() {
+        candidate
+            .gear
+            .suffix
+            .insert(slot, physical.suffix_record.clone());
+    }
+    for (path, in_prefix, in_suffix) in ascended {
+        if !candidate.gear.prefix.contains_key(&slot) && in_prefix {
+            candidate.gear.prefix.insert(slot, path);
+        } else if !candidate.gear.suffix.contains_key(&slot) && in_suffix {
+            candidate.gear.suffix.insert(slot, path);
+        } else {
+            return Err("ascended affix has no compatible free affix slot".to_string());
+        }
+    }
+    if !physical.component_record.is_empty() {
+        candidate
+            .gear
+            .component
+            .insert(slot, physical.component_record.clone());
+    }
+    if !physical.augment_record.is_empty() {
+        candidate
+            .gear
+            .augment
+            .insert(slot, physical.augment_record.clone());
+    }
+    if slot == Slot::Relic {
+        candidate.gear.relic_bonus = (!physical.relic_completion_bonus_record.is_empty())
+            .then(|| physical.relic_completion_bonus_record.clone());
+    }
+    if exact_rolls {
+        candidate.rolls.insert(
+            slot.name().to_string(),
+            gd_model::build_spec::SlotRollSeeds {
+                item_seed: physical.item_seed,
+                component_seed: physical.component_seed,
+                augment_seed: physical.augment_seed,
+                seed_rerolls: physical.seed_rerolls,
+                affix_rerolls: physical.affix_rerolls,
+            },
+        );
+    } else {
+        candidate.rolls.remove(slot.name());
+    }
+    Ok(candidate)
+}
+
+/// An equipped physical row remains owned by its current slot. It can be
+/// considered only for that same slot; unknown equipment labels fail closed
+/// because the active one-slot model cannot prove that the copy is free.
+fn equipped_source_matches_slot(source: &InventorySource, target: Slot) -> Result<(), String> {
+    let InventorySource::Equipped { slot, .. } = source else {
+        return Ok(());
+    };
+    let normalized = slot.to_ascii_lowercase();
+    let equipped = match normalized.as_str() {
+        "head" => Slot::Head,
+        "shoulders" => Slot::Shoulders,
+        "chest" => Slot::Chest,
+        "hands" => Slot::Hands,
+        "legs" => Slot::Legs,
+        "waist" => Slot::Waist,
+        "feet" => Slot::Feet,
+        "amulet" => Slot::Amulet,
+        "medal" => Slot::Medal,
+        "relic" => Slot::Relic,
+        "ring 1" => Slot::Ring1,
+        "ring 2" => Slot::Ring2,
+        "primary weapon 0" | "alternate weapon 0" => Slot::MainHand,
+        "primary weapon 1" | "alternate weapon 1" => Slot::OffHand,
+        _ => {
+            return Err(format!(
+                "equipped physical source slot is unknown: {slot:?}; refusing to duplicate it"
+            ));
+        }
+    };
+    if equipped == target {
+        Ok(())
+    } else {
+        Err(format!(
+            "physical item is already equipped in {}; cannot place it in {}",
+            equipped.name(),
+            target.name()
+        ))
+    }
+}
+
+fn apply_general(baseline: &Build, slot: Slot, base_record: &str) -> Result<Build, String> {
+    let mut candidate = baseline.clone();
+    candidate.gear.items.insert(slot, base_record.to_string());
+    candidate.gear.prefix.remove(&slot);
+    candidate.gear.suffix.remove(&slot);
+    candidate.gear.component.remove(&slot);
+    candidate.gear.augment.remove(&slot);
+    if slot == Slot::Relic {
+        candidate.gear.relic_bonus = None;
+    }
+    Ok(candidate)
 }
 
 /// The two-slot pass: for every unordered pair of improving slots (slot
@@ -533,8 +1009,8 @@ fn pairs_pass(
                         capped = true;
                         break 'budget;
                     }
-                    if a.path == b.path {
-                        continue; // one owned copy cannot go into both slots
+                    if a.instance_id == b.instance_id {
+                        continue; // one physical copy cannot go into both slots
                     }
                     let mut cand = baseline.clone();
                     for (slot, alt) in [(slot_a, a), (slot_b, b)] {
@@ -667,21 +1143,28 @@ pub(crate) fn render_markdown(report: &SwapReport) -> String {
         if !slot.alternatives.is_empty() {
             let _ = writeln!(
                 out,
-                "\n| alternative | Δ practical dps | Δ survival | confidence (absolute/relative) | rolls |"
+                "\n| alternative | instance | Δ practical dps | Δ survival | confidence (absolute/relative) | repair | secondary changes | rolls |"
             );
-            let _ = writeln!(out, "|---|---|---|---|---|");
+            let _ = writeln!(out, "|---|---|---|---|---|---|---|---|");
             for alt in &slot.alternatives {
                 let _ = writeln!(
                     out,
-                    "| {} (`{}`) | {:+.0} | {:+.3} | {}/{} | {} |",
+                    "| {} (`{}`) | `{}` | {:+.0} | {:+.3} | {}/{} | {} | {} | {} |",
                     alt.name,
                     alt.item,
+                    alt.instance_id,
                     alt.dps_delta,
                     alt.survival_delta,
                     alt.confidence_absolute,
                     alt.confidence_relative,
+                    alt.repair_tier,
+                    if alt.secondary_changes.is_empty() {
+                        "-".to_string()
+                    } else {
+                        alt.secondary_changes.join("; ")
+                    },
                     if alt.roll_uncertain {
-                        "base-record only; owned affixes/rolls not modeled"
+                        "general base scan; no physical roll identity"
                     } else {
                         "-"
                     }
@@ -899,9 +1382,14 @@ mod tests {
     fn write_stash(paths: &[&str]) -> std::path::PathBuf {
         let entries: Vec<serde_json::Value> = paths
             .iter()
-            .map(|path| serde_json::json!({"record_path": path, "name": "stash item"}))
+            .enumerate()
+            .map(|(index, path)| serde_json::json!({"gdia_id": index, "base_record": path, "name": "stash item"}))
             .collect();
-        let document = serde_json::json!({ "schema": "gdmm-item-pool-v1", "items": entries });
+        write_stash_entries(entries)
+    }
+
+    fn write_stash_entries(entries: Vec<serde_json::Value>) -> std::path::PathBuf {
+        let document = serde_json::json!({ "schema": "gdmm-item-pool-v2", "source_db_sha256": "test", "items": entries });
         let path = std::env::temp_dir().join(format!(
             "gdmm-gearswap-test-{}-{}.json",
             std::process::id(),
@@ -911,13 +1399,36 @@ mod tests {
         path
     }
 
+    fn write_legacy_stash(path_value: &str) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!(
+            "gdmm-gearswap-legacy-test-{}-{}.json",
+            std::process::id(),
+            STASH_FILE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::write(&path, serde_json::to_string(&[path_value]).unwrap()).unwrap();
+        path
+    }
+
     fn swap_options(stash: &std::path::Path, pairs: bool) -> SwapOptions<'_> {
         SwapOptions {
-            stash_path: stash,
+            stash_path: Some(stash),
+            general: false,
             execution_profile: None,
             pairs,
             pair_top: 6,
             max_evals: 20000,
+            top: 3,
+        }
+    }
+
+    fn general_options() -> SwapOptions<'static> {
+        SwapOptions {
+            stash_path: None,
+            general: true,
+            execution_profile: None,
+            pairs: false,
+            pair_top: 6,
+            max_evals: 20_000,
             top: 3,
         }
     }
@@ -946,7 +1457,7 @@ mod tests {
         assert!(head.upgrade_found);
         assert_eq!(head.alternatives[0].name, "Tiny Better Head");
         assert!(head.alternatives[0].dps_delta > 0.0);
-        assert!(head.alternatives[0].roll_uncertain);
+        assert!(!head.alternatives[0].roll_uncertain);
         // The unknown stash path is accounted for, never searched.
         assert_eq!(
             report.stash.skipped,
@@ -1024,7 +1535,7 @@ mod tests {
     }
 
     #[test]
-    fn pairs_pass_finds_the_best_pair_and_respects_the_cap() {
+    fn pairs_flag_fails_clearly_until_physical_two_slot_advice_exists() {
         let model = tiny_model();
         let raw = spec_with_gear(
             serde_json::json!({
@@ -1037,16 +1548,12 @@ mod tests {
             "records/items/gearhead/tiny_head_better.dbr",
             "records/items/gearchest/tiny_chest_better.dbr",
         ]);
-        let mut options = swap_options(&stash, true);
-        options.max_evals = 1;
-        let report = run_swap(&raw, model, &options).unwrap();
-        // One improving pair exists; with a cap of one evaluation it is
-        // still found (it is first in the deterministic order), and the cap
-        // is reported honestly.
-        let pair = report.best_pair.as_ref().expect("best pair reported");
-        assert_eq!(pair.slot_a, "Head");
-        assert!(pair.dps_delta > 0.0);
-        assert!(report.pairs_capped || report.pairs_skipped_combinations == 0);
+        let options = swap_options(&stash, true);
+        let error = match run_swap(&raw, model, &options) {
+            Ok(_) => panic!("physical pair advice must fail closed"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("two-slot implementation"));
         let _ = std::fs::remove_file(&stash);
     }
 
@@ -1067,5 +1574,170 @@ mod tests {
         assert_eq!(head.candidates_evaluated, 1);
         assert!(head.alternatives.is_empty());
         let _ = std::fs::remove_file(&stash);
+    }
+
+    #[test]
+    fn duplicate_physical_copies_remain_distinct_candidates() {
+        let model = tiny_model();
+        let raw = spec_with_gear(
+            serde_json::json!({
+                "Head": {"item": "records/items/gearhead/tiny_head.dbr"}
+            }),
+            None,
+        );
+        let stash = write_stash(&[
+            "records/items/gearhead/tiny_head_better.dbr",
+            "records/items/gearhead/tiny_head_better.dbr",
+        ]);
+        let report = run_swap(&raw, model, &swap_options(&stash, false)).unwrap();
+        let head = head_slot(&report);
+        assert_eq!(head.candidates_evaluated, 2);
+        assert_eq!(head.alternatives.len(), 2);
+        assert_ne!(
+            head.alternatives[0].instance_id,
+            head.alternatives[1].instance_id
+        );
+        let markdown = render_markdown(&report);
+        assert!(markdown.contains("gdia:test:0"));
+        assert!(markdown.contains("gdia:test:1"));
+        let _ = std::fs::remove_file(stash);
+    }
+
+    #[test]
+    fn equipped_physical_rows_cannot_be_duplicated_into_another_slot() {
+        let source = InventorySource::Equipped {
+            save_sha256: "save".to_string(),
+            slot: "Ring 1".to_string(),
+        };
+        assert!(equipped_source_matches_slot(&source, Slot::Ring1).is_ok());
+        let reason = equipped_source_matches_slot(&source, Slot::Ring2).unwrap_err();
+        assert!(reason.contains("already equipped in Ring 1"));
+
+        let alternate_weapon = InventorySource::Equipped {
+            save_sha256: "save".to_string(),
+            slot: "alternate weapon 1".to_string(),
+        };
+        assert!(equipped_source_matches_slot(&alternate_weapon, Slot::OffHand).is_ok());
+
+        let unknown = InventorySource::Equipped {
+            save_sha256: "save".to_string(),
+            slot: "weapon mystery".to_string(),
+        };
+        let reason = equipped_source_matches_slot(&unknown, Slot::MainHand).unwrap_err();
+        assert!(reason.contains("source slot is unknown"));
+    }
+
+    #[test]
+    fn final_repair_metadata_uses_build_addons_instead_of_source_row() {
+        let mut build = Build::default();
+        build
+            .gear
+            .items
+            .insert(Slot::MainHand, "final-base".to_string());
+        build
+            .gear
+            .component
+            .insert(Slot::MainHand, "final-component".to_string());
+        build
+            .gear
+            .augment
+            .insert(Slot::MainHand, "final-augment".to_string());
+        build.gear.relic_bonus = Some("baseline-relic-bonus".to_string());
+        let source = CandidateMetadata {
+            base: "source-base".to_string(),
+            prefix: "source-prefix".to_string(),
+            suffix: "source-suffix".to_string(),
+            component: "source-component".to_string(),
+            augment: "source-augment".to_string(),
+            relic_bonus: "source-relic".to_string(),
+            ascended_affix: String::new(),
+            ascended_affix_2h: String::new(),
+            modifier: String::new(),
+            transmute: String::new(),
+            item_seed: 1,
+            component_seed: 2,
+            augment_seed: 3,
+            seed_rerolls: 0,
+            affix_rerolls: 0,
+        };
+        let final_metadata = source.from_final_build(&build, Slot::MainHand);
+        assert_eq!(final_metadata.base, "final-base");
+        assert_eq!(final_metadata.component, "final-component");
+        assert_eq!(final_metadata.augment, "final-augment");
+        assert_eq!(final_metadata.prefix, "");
+        assert_eq!(final_metadata.relic_bonus, "");
+        assert_eq!(final_metadata.item_seed, 1);
+    }
+
+    #[test]
+    fn physical_seed_identities_are_reconstructed_and_scored_independently() {
+        let model = tiny_model();
+        let raw = spec_with_gear(
+            serde_json::json!({
+                "Head": {"item": "records/items/gearhead/tiny_head.dbr"}
+            }),
+            None,
+        );
+        let stash = write_stash_entries(vec![
+            serde_json::json!({
+                "gdia_id": 1,
+                "base_record": "records/items/gearhead/tiny_head_better.dbr",
+                "item_seed": 1
+            }),
+            serde_json::json!({
+                "gdia_id": 2,
+                "base_record": "records/items/gearhead/tiny_head_better.dbr",
+                "item_seed": 2
+            }),
+        ]);
+        let report = run_swap(&raw, model, &swap_options(&stash, false)).unwrap();
+        let head = head_slot(&report);
+        assert_eq!(head.candidates_evaluated, 2);
+        assert_eq!(head.alternatives.len(), 2);
+        assert_ne!(
+            head.alternatives[0].instance_id,
+            head.alternatives[1].instance_id
+        );
+        assert_ne!(
+            head.alternatives[0].item_seed, head.alternatives[1].item_seed,
+            "reports must retain each physical roll identity"
+        );
+        assert_ne!(
+            head.alternatives[0].dps_delta, head.alternatives[1].dps_delta,
+            "distinct physical seeds must reach evaluation, not only reporting"
+        );
+        let _ = std::fs::remove_file(stash);
+    }
+
+    #[test]
+    fn general_mode_is_explicit_and_scans_player_usable_bases() {
+        let raw = spec_with_gear(
+            serde_json::json!({
+                "Head": {"item": "records/items/gearhead/tiny_head.dbr"}
+            }),
+            None,
+        );
+        let report = run_swap(&raw, tiny_model(), &general_options()).unwrap();
+        let head = head_slot(&report);
+        assert!(head.upgrade_found);
+        assert!(head.alternatives[0].instance_id.starts_with("general:"));
+        assert!(head.alternatives[0].roll_uncertain);
+    }
+
+    #[test]
+    fn owned_mode_rejects_legacy_pool_rows() {
+        let raw = spec_with_gear(
+            serde_json::json!({
+                "Head": {"item": "records/items/gearhead/tiny_head.dbr"}
+            }),
+            None,
+        );
+        let stash = write_legacy_stash("records/items/gearhead/tiny_head_better.dbr");
+        let error = match run_swap(&raw, tiny_model(), &swap_options(&stash, false)) {
+            Ok(_) => panic!("legacy owned rows must fail closed"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("rejects legacy"));
+        let _ = std::fs::remove_file(stash);
     }
 }
