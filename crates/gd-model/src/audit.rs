@@ -430,7 +430,7 @@ const SKILL_RULES: &[(SkillSupport, &[&str])] = &[
             // The `Skill_Attack*SpawnPet` templates deal their own attack
             // (generic attack path) AND summon a pet through the same
             // spawnObjects chain as `Skill_SpawnPet` (verified on Reap
-            // Spirit's wraiths, steam-build-24619876); the spawned pet's
+            // Spirit's wraiths); the spawned pet's
             // damage evaluates in `pet_dps`. Must precede the generic
             // `Skill_Attack` prefix rule.
             "Skill_AttackProjectileSpawnPet",
@@ -676,11 +676,10 @@ mod tests {
         }
     }
 
-    /// Census: every SkillSecondary_*/Skill_PetAttack template
-    /// observed in root+GDX databases (steam-build-24619876, fingerprint
-    /// d53bac85…) with its record count and required classification. A new
-    /// game patch adding a template fails this test loudly, forcing a
-    /// conscious classification.
+    /// Census: every SkillSecondary_*/Skill_PetAttack template in the loaded
+    /// root and expansion databases, with its record count and required
+    /// classification. A new game patch adding a template fails this test
+    /// loudly, forcing a conscious classification.
     #[test]
     fn secondary_template_census_matches_the_classification() {
         let census: &[(&str, usize, SkillSupport)] = &[

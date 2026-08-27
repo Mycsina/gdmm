@@ -110,8 +110,8 @@ pub const CONSUMED_METADATA_PREFIXES: &[&str] = &[
     "offensiveTotalResistanceReduction",
     // The MI/affix bonus-damage pools. The item
     // extractor translates `offensiveBonus{Type}{Min,Max}` onto the consumed
-    // `offensive{Type}{Min,Max}` flat pools (same engine draw order, GDIA
-    // FLAT: Physical then BonusPhysical); `{Type}Chance` companions gate the
+    // `offensive{Type}{Min,Max}` flat pools (same engine draw order: Physical,
+    // then BonusPhysical); `{Type}Chance` companions gate the
     // fold (chance payloads stay out of the deterministic baseline).
     "offensiveBonus",
 ];

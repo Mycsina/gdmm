@@ -316,8 +316,7 @@ pub fn armor_factor_post_resist(armor: f32, absorption: f32, post_resistance_hit
 
 /// Baseline attacks-per-second factor for a weapon speed tag.
 ///
-/// VALIDATED against the in-game sheet (user measurements, 2026-08-01):
-/// the sheet's "Attack Speed %" is the weapon's speed factor relative to a
+/// The sheet's "Attack Speed %" is the weapon's speed factor relative to a
 /// 1.5 baseline, and sheet APS = 1.5 * factor. Measured factors:
 ///   - unarmed: 1.5 APS (sheet, no weapon)
 ///   - a12_sword001 "Cutlass" (tagAttackSpeedFast, offset -0.04):
@@ -334,15 +333,10 @@ pub fn armor_factor_post_resist(armor: f32, absorption: f32, post_resistance_hit
 ///
 /// The weapon tooltip shows sheet APS * 21/16 (constant, unexplained).
 ///
-/// # Reachability in the live data (ARZ scan of steam-build-24619876)
+/// # Reachability
 ///
-/// Both extreme tags are populated on many player weapons, so every tag
-/// below is reachable by evaluation even where it cannot be obtained for
-/// measurement: e.g. root database gearweapons records carry VeryFast x222
-/// (`records/items/gearweapons/swords1h/b000_sword.dbr`) and VerySlow x189
-/// (`records/items/gearweapons/guns2h/b008c_gun2h.dbr`); GDX1/GDX2/GDX3 are
-/// similar (VeryFast 171/155, VerySlow 163/117). Reproduce with
-/// `gd-data`'s `weapon_speed_tags_reach_player_weapons_live_data`.
+/// Both extreme tags occur on player-usable weapons, so every tag below is
+/// reachable by evaluation even where it cannot be obtained for measurement.
 ///
 /// Per-record offsets overlap between adjacent bins (Slow -0.08..-0.16 vs
 /// VerySlow -0.14..-0.24; VeryFast spans 0..+0.01), consistent with the
@@ -361,7 +355,7 @@ pub fn armor_factor_post_resist(armor: f32, absorption: f32, post_resistance_hit
 ///     drop (e.g. the sword/dagger records above).
 ///   - VerySlow: the single decisive test. `100 * (0.94 + o)` confirms
 ///     the current 0.94; any other value names the real factor and
-///     retires the contradictory 2026-08-01 session.
+///     updates the current provisional factor.
 ///   - Fast / Average / Slow are already validated at 1.00 (above); a
 ///     re-read would only re-confirm them.
 ///
@@ -387,7 +381,7 @@ pub fn base_aps(tag: &str) -> f32 {
 ///
 /// The record's `characterBaseAttackSpeed` offset is a *fractional factor on
 /// the 1.5 baseline*, not a raw APS addition: sheet APS =
-/// `1.5 * (tag_factor + offset)`. VALIDATED against the in-game sheet:
+/// `1.5 * (tag_factor + offset)`:
 ///   - Fast offset -0.04 -> 1.5 * 0.96 = 1.44
 ///   - Average offset -0.10 -> 1.5 * 0.90 = 1.35
 ///   - Slow offset -0.14 -> 1.5 * 0.86 = 1.29
