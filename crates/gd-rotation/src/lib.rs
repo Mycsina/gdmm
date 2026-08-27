@@ -47,11 +47,11 @@
 //! * **Average rate**: the legacy integral model. The finished
 //!   stream's average rate `Σ casts_i × cost_i / window` (plus channel
 //!   drain) feeds one linear pool `clamp(available + (regen − cost/sec)·t)`;
-//!  the dry-out is its exact zero crossing, which equals
+//!   the dry-out is its exact zero crossing, which equals
 //!   `burst_seconds` verdict on the same stream, and casts continue past
 //!   it (the marker stays diagnostic). This mode reproduces earlier
 //!   schedules byte-for-byte; select it when comparing against old
-//!  results or when the verdict agreement is the contract under test.
+//!   results or when the verdict agreement is the contract under test.
 //!
 //! In both modes the reported `energy_cost_per_sec` is the achieved spend
 //! over the window, which is what the energy constraint layer
@@ -191,7 +191,7 @@ impl Default for RotationConfig {
 }
 
 impl RotationConfig {
-    /// Sanity-validate the configuration (returns a human-readable problem,
+    /// Sanity-validate the configuration (returns a readable problem,
     /// `None` when the config is usable).
     pub fn validate(&self) -> Option<String> {
         if let Some(profile) = &self.execution_profile {

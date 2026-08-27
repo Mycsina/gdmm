@@ -5,7 +5,7 @@
 //! every component carries exactly one level, and a candidate reports
 //! an absolute confidence plus a baseline-relative confidence.
 //!
-//! The product rule ( acceptance gate): a candidate that depends on
+//! The acceptance rule: a candidate that depends on
 //! an approximate or unsupported mechanic cannot masquerade as equally
 //! validated. [`ConfidenceReport::absolute`] is the worst level over
 //! all components, so a candidate can never be more trustworthy than
@@ -38,7 +38,7 @@ pub enum Confidence {
     /// Derived from the game rules, with the behavior established by
     /// record/tooltip tests; no in-game capture pins this exact term.
     RuleValidated,
-    /// Pinned by external capture or owner observation (for example
+    /// Pinned by external capture or direct observation (for example
     /// the 160,642 sheet-DPS anchor or the Ulzuin charge breakpoints).
     CaptureValidated,
 }

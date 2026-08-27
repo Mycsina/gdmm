@@ -117,7 +117,7 @@ fn import_save_round_trips_the_fixture_into_a_buildable_spec_live_data() {
         gear["Relic"]["relic_bonus"],
         serde_json::json!("records/items/lootaffixes/completionrelics/ademo_18a.dbr")
     );
-    // Per-item roll seeds ride along for the M20 seed reconstruction.
+    // Per-item roll seeds support seed reconstruction.
     let rolls = spec["rolls"].as_object().unwrap();
     assert!(rolls.contains_key("Amulet"));
     assert!(rolls["Amulet"]["item_seed"].as_u64().unwrap() > 0);
@@ -138,7 +138,7 @@ fn import_save_round_trips_the_fixture_into_a_buildable_spec_live_data() {
     std::fs::remove_file(&tmp).ok();
 }
 
-/// M21a: the current-format (inventory block v11, skills v8, play summary
+/// The current-format (inventory block v11, skills v8, play summary
 /// v12) level-100 Sorcerer save imports into the same spec shape as the
 /// v4-era fixture: gear with affixes, per-item seeds, reroll counters.
 #[test]
@@ -302,9 +302,9 @@ fn imported_build_reproduces_the_2026_08_13_capture_sheet_live_data() {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");
         return;
     };
-    // M22 full-build anchor (2026-08-13, character "BATE EM MIM", Ultimate):
-    // with the M20 seed reconstruction the imported build's sheet must lie
-    // within one display unit of the owner's captured character sheet
+    // The full-build anchor (2026-08-13, character "BATE EM MIM", Ultimate):
+    // with seed reconstruction the imported build's sheet must lie
+    // within one display unit of the captured character sheet
     // (OCR-verified screenshots in /Volumes/Projects/gd/captures/).
     let stdout = run(&[
         "import-save",
@@ -373,7 +373,7 @@ fn imported_build_reproduces_the_2026_08_13_capture_sheet_live_data() {
     assert_eq!(stats["armor"], 1779.0, "armor matches the capture exactly");
 }
 
-/// M23-A2 + the acceptance fixture now carries the real
+/// The acceptance fixture carries the real
 /// character's roll seeds (attached from
 /// `fixtures/import/sorcerer_v11_fixture.gdc`, the same character, gear
 /// 1:1). With `--roll-mode imported` the build must reproduce the captured
@@ -382,8 +382,7 @@ fn imported_build_reproduces_the_2026_08_13_capture_sheet_live_data() {
 /// lightning 120), the game's crit damage display (+7%), and the
 /// documented SHEET-MODE diagnostic line.
 ///
-/// Sheet-line history moved it 153,043 -> 190,459 -> 190,485
-/// (the superseded staged interpretation). The additive damage verdict now
+/// The additive damage verdict now
 /// produces 125,914: Reckless Tempest's +250% lightning @30% contributes
 /// +75 typed percent points to every deterministic path. The game anchor is
 /// 160,642; the remaining -21.6% residual is now an explicit flat/composition

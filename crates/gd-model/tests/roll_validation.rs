@@ -136,13 +136,14 @@ fn record_inputs<'a>(rec: &'a gd_data::record::Record, is_base: bool) -> Vec<Inp
         if f.name.starts_with("defensive") && f.name.ends_with("MaxResist") {
             continue;
         }
-        let text = match f.values.iter().find_map(|v| match v {
-            FieldValue::Str(s) => Some(s.as_str()),
-            _ => None,
-        }) {
-            Some(s) => s,
-            None => "",
-        };
+        let text = f
+            .values
+            .iter()
+            .find_map(|v| match v {
+                FieldValue::Str(s) => Some(s.as_str()),
+                _ => None,
+            })
+            .unwrap_or_default();
         let value = f
             .values
             .iter()
@@ -169,7 +170,7 @@ fn record_inputs<'a>(rec: &'a gd_data::record::Record, is_base: bool) -> Vec<Inp
     stats
 }
 
-fn roll_item<'a>(
+fn roll_item(
     store: &Store,
     item: &gd_model::save::SaveItem,
 ) -> Result<BTreeMap<String, f64>, Vec<String>> {

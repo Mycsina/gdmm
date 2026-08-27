@@ -15,8 +15,8 @@
 //!   average over the discrete profile set).
 //! - `PrimaryWithFloor`: the primary profile's DPS alone; robustness is
 //!   delegated to the floor *constraint* (every other profile must score at
-//! least `floor` × the primary's score), which is the documented example:
-//!  "maximize celestial DPS subject to... no profile below Z% of baseline".
+//!   least `floor` × the primary's score), which is the documented example:
+//!   "maximize celestial DPS subject to... no profile below Z% of baseline".
 //!
 //! The floor, per-profile minimums, and the clear floor are hard constraints
 //! (deficits feed the lexicographic rank and the SA fitness), not ranking

@@ -9,8 +9,8 @@
 //!   identify the parts the evaluator can fold independently — a gear-slot
 //!   change alters the gear hash and only the gear-dependent slices;
 //! - the **gear hash is Zobrist-style**: XOR of per-slot values, so it is
-//!  order-independent and incrementally updatable per slot (the scheme
-//!  `DevotionHasher` uses for layouts; gear search can reuse this).
+//!   order-independent and incrementally updatable per slot (the scheme
+//!   `DevotionHasher` uses for layouts; gear search can reuse this).
 //!
 //! Collisions are resolved exactly: alongside every hash the caller keeps a
 //! **signature** (the canonical, sorted component list the hash was derived

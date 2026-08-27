@@ -4,7 +4,7 @@
 //!
 //! Everything is fail-closed: required fields must be present (state
 //! discipline is enforced, unknown schema versions are rejected), and a
-//! field the owner has not supplied stays "pending" — nothing is ever
+//! field absent from the capture stays "pending" — nothing is ever
 //! inferred or fabricated.
 
 use serde::{Deserialize, Serialize};
@@ -58,7 +58,7 @@ pub struct CaptureState {
     pub form: FormState,
     /// One-line state note (may be empty; the key must be present).
     pub notes: String,
-    /// Owner-recorded game values per term key (docs/capture-protocol.md).
+    /// Game values recorded for each term key (docs/capture-protocol.md).
     /// A missing key means "pending" — never inferred.
     #[serde(default)]
     pub game_derived: serde_json::Map<String, serde_json::Value>,

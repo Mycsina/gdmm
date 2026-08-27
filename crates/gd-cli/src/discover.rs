@@ -1,8 +1,8 @@
 //! The discovery policy command (`gdmm discover`,
 //! One user workflow over the loaded model:
-//! generate the build skeletons (F1), filter them by playstyle and
-//! mastery pair, and hand the matched list to the same staged funnel as
-//! `gdmm dev funnel` (F2) — this module owns no funnel logic of its own.
+//! generate the build skeletons, filter them by playstyle and mastery pair,
+//! and hand the matched list to the staged funnel as `gdmm dev funnel` —
+//! this module owns no funnel logic of its own.
 //!
 //! Only filters the parsed data supports today are exposed: playstyle,
 //! pet exclusion, and mastery pair. Damage types are not on
@@ -51,7 +51,7 @@ pub(crate) struct DiscoverConfig {
     pub top_survivors: usize,
     pub top_finalists: usize,
     pub seconds: Option<u64>,
-    /// F4 confidence gate passthrough.
+    /// Confidence gate passthrough.
     pub allow_approximate: bool,
 }
 

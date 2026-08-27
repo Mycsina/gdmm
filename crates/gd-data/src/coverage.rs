@@ -4,7 +4,7 @@
 //! the unclassified fields so development builds can reject them and the
 //! `coverage` command can report them.
 //!
-//! The review principle this enforces: a parser that silently ignores a new
+//! The coverage principle this enforces: a parser that silently ignores a new
 //! stat field produces plausible but wrong builds. Unclassified fields are
 //! therefore a warning in release mode and a test failure in development
 //! builds. Explicitly-unsupported fields are known debt: reported by name and

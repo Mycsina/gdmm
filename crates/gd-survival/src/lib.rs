@@ -47,14 +47,14 @@
 //!   (`skillActiveDuration`) applies its defensive payload (flat/percent
 //!   absorb, DA, resists, deflect, dodge) and it re-arms after its cooldown
 //!   (`skillCooldownTime`). The trigger cadence emerges from the scenario's
-//!  hit process, exactly like the stream.
+//!   hit process, exactly like the stream.
 //! - **On-hit breakers** (`Skill_OnHitAttackRadius`, on-hit/crit buff-self
 //!   procs): trigger per landed hit at `onHitActivationChance` with the
 //!   §8.1 renewal rate `pλ/(1 + pλc)`; their contribution is attacker CC
 //!   (stun/slow/fumble) reducing the attacker's effective attack rate while
 //!   the scenario enemy is CC-eligible.
 //! - **Active defensive buffs** (pressed buffs with absorb payloads, e.g.
-//!  Arcane Shield): their window schedule is taken from the action
+//!   Arcane Shield): their window schedule is taken from the action
 //!   stream when rotation mode is on (exact re-press cadence), else from the
 //!   static isolated rate; the buff's payload applies during its windows.
 //!

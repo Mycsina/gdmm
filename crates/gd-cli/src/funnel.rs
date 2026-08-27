@@ -364,7 +364,7 @@ fn demoted(demote_unsupported: bool, confidence: &str) -> bool {
     demote_unsupported && confidence == "unsupported"
 }
 
-/// Rank cells by the F4 rank key: non-empty results first, undemoted
+/// Rank cells by the confidence rank key: non-empty results first, undemoted
 /// before demoted within that group, then descending DPS. Stable, so
 /// equal keys keep their input order.
 fn rank_cells(cells: &[(usize, FunnelCell)], demote_unsupported: bool) -> Vec<(usize, FunnelCell)> {
@@ -463,7 +463,7 @@ pub(crate) fn funnel_over(
         stage4.push((idx, cell));
     }
     // The final table obeys the same confidence gate as every promotion:
-    // the summary is ranked by the F4 rank key, not by stage-3 order.
+    // the summary is ranked by the confidence rank key, not by stage-3 order.
     let finals_ranked = rank_cells(&stage4, demote_unsupported);
     write_summary(config, &stage1, &stage3, &finals_ranked)?;
     Ok(())
@@ -491,7 +491,7 @@ fn write_summary(
         text.push('\n');
     }
     // The confidence column keeps approximate/unsupported labels visible
-    // at the survivor boundary too (F4: visibly flagged everywhere).
+    // at the survivor boundary too (labels stay visible everywhere).
     text.push_str(
         "\n## Stage 3 survivors\n\n| pair | main skill | dps | confidence |\n|---|---|---|---|\n",
     );
@@ -552,7 +552,7 @@ mod tests {
         ranked.iter().map(|(_, c)| c.confidence.as_str()).collect()
     }
 
-    /// The core F4 rule: an unsupported headline cannot outrank a
+    /// The core confidence rule: an unsupported headline cannot outrank a
     /// capture-validated row, no matter how much higher its DPS is.
     #[test]
     fn unsupported_demotes_below_validated() {

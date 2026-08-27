@@ -773,7 +773,7 @@ enum Command {
         /// Output directory (matched skeletons, cells, funnel.md).
         #[arg(long, default_value = "evidence/m23/discovery")]
         out: PathBuf,
-        /// Lift the F4 confidence gate: unsupported-confidence candidates
+        /// Lift the confidence gate: unsupported-confidence candidates
         /// rank by DPS instead of last. Labels stay visible either way.
         #[arg(long)]
         allow_approximate: bool,
@@ -839,8 +839,7 @@ enum DevCommand {
     /// capture-manifest fingerprint/version pins. Writes the old-pinned vs
     /// new-value diff to fixtures/repin-diff.md, then applies the changes
     /// with `--yes` (or an interactive confirm). Rows marked unresolved in
-    /// the fixtures abort the run loudly. The commit of the diff is the
-    /// human human check.
+    /// the fixtures abort the run loudly. The diff records every change.
     Repin {
         /// Apply the re-pin after writing the diff (non-interactive).
         #[arg(long)]
@@ -908,7 +907,7 @@ enum DevCommand {
         /// Comma-separated skeleton filter by index (default: all).
         #[arg(long, value_delimiter = ',')]
         limit: Vec<usize>,
-        /// Lift the F4 confidence gate: unsupported-confidence cells rank
+        /// Lift the confidence gate: unsupported-confidence cells rank
         /// by DPS instead of last. Labels stay visible either way.
         #[arg(long)]
         allow_approximate: bool,
@@ -1488,9 +1487,9 @@ fn warn_unknown_fields(store: &gd_model::store::Store) {
 
 /// The `gdmm fixtures repin` implementation: regenerate every locked
 /// live-data fixture against the installed game build and apply the changes
-/// only after a reviewed diff.
+/// only after writing the diff.
 ///
-/// Flow (deliberate and reviewable by construction):
+/// Flow:
 /// 1. The installed build's provenance is loaded and must NOT already be
 ///    pinned in the build registry (a pinned build is a no-op).
 /// 2. Every locked value is regenerated: the archetype regression rows
@@ -1500,7 +1499,7 @@ fn warn_unknown_fields(store: &gd_model::store::Store) {
 ///    known model gap, not a value: the run REFUSES them loudly and touches
 ///    nothing.
 /// 4. The old-pinned vs new-value diff is written to
-/// `fixtures/repin-diff.md` (committed by the human as the human check).
+///    `fixtures/repin-diff.md` before any fixture changes are applied.
 ///    `--plan` stops here; `--yes` (or an interactive confirm) applies the
 ///    changes to the fixtures, the manifests, and the registry.
 fn fixtures_repin(game_dir: &Path, yes: bool, plan: bool, force: bool) -> Result<()> {
@@ -1766,7 +1765,7 @@ fn fixtures_repin(game_dir: &Path, yes: bool, plan: bool, force: bool) -> Result
         );
     }
 
-    // 3. Write the diff file (always; the human commits it with the re-pin).
+    // 3. Write the diff file before applying the re-pin.
     let diff_text = diff.join("\n");
     std::fs::write(&diff_path, format!("{diff_text}\n"))
         .with_context(|| format!("writing {}", diff_path.display()))?;
@@ -1986,7 +1985,7 @@ fn render_keyed_object(
 /// Surgical JSON patch of an archetype fixture: replace the `expected`
 /// block with `new_expected` and the `expected_by_build`/`pinned_build`/
 /// `pinned_fingerprint` fields (inserting them when absent), leaving every
-/// other byte of the fixture untouched (minimal, reviewable diffs). The
+/// other byte of the fixture untouched (minimal diffs). The
 /// result is re-parsed and verified against the typed fixture before it is
 /// written.
 fn patch_fixture_json(
@@ -12804,7 +12803,7 @@ mod tests {
         // saved and archived outputs now carry gdmm-front-v1 ids, kind
         // discriminators, improve.subsystems metadata, canonical change-cost
         // keys, and a single improve.execution_profile location. The archive
-        // a wall-clock "timing" block to archives, which this test strips
+        // has a wall-clock "timing" block, which this test strips
         // alongside "generated" so the fingerprint stays about build and
         // delta semantics.
         // The static-mode weapon-pool
@@ -12812,8 +12811,7 @@ mod tests {
         // so there is no default-attack filler stream on this path") and
         // rotation-mode explain output carries the filler ledger line and
         // per-grant cadence notes. Archive points and entry hashes are
-        // unchanged (asserted above); only reporting prose moved. See
-        // fixtures/repin-diff.md.
+        // unchanged (asserted above); only reporting prose moved.
         const TERMINOLOGY_REFERENCE_DIGEST: u64 = 0x079a_2a96_9ff0_7d2e;
         assert_eq!(digest, TERMINOLOGY_REFERENCE_DIGEST);
         let saved: serde_json::Value =
@@ -13467,7 +13465,7 @@ mod tests {
     }
 
     /// Real-data test (skipped when the game is not installed): optimize the
-    /// imported owner save under the showcase target. The gear paths must not
+    /// imported save under the showcase target. The gear paths must not
     /// change (the addon layer is the only searchable dimension), the report
     /// must exist, and the saved spec must parse as a build spec.
     #[test]

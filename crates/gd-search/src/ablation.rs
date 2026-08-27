@@ -2329,7 +2329,7 @@ mod tests {
         assert!(uptime.reason.contains("static default cadence"));
     }
 
-    /// live-data acceptance on the owner's imported build (the
+    /// live-data acceptance on the imported build (the
     /// acceptance fixture, the same character as the 2026-08-13 save):
     /// the classification matches the evidence — the charge count sits on
     /// the captured Ulzuin breakpoint curve (CaptureValidated), the
@@ -2469,7 +2469,7 @@ mod tests {
         // the Tempest star is an authored chance-gated carrier —
         // its bonus-stage component is Modeled per source (structure
         // confirmed statically), while the sheet-exclusion component stays
-        // approximate pending the owner capture.
+        // approximate pending the capture.
         let stage = by_mechanic("chance-gated skill-side bonus stage");
         assert_eq!(stage.len(), 1, "{comps:?}");
         assert_eq!(stage[0].confidence, Confidence::Modeled);
