@@ -319,8 +319,8 @@ pub struct GearPolicy {
     pub slots: BTreeMap<String, SlotGearPolicy>,
     /// The legacy `--lock-item` semantics: at least `count` equipped base
     /// items whose names contain `fragment`. Carried into the compiled
-    /// policy; the search-side pool validation (formerly
-    /// `gd-search::search::validate_locks`) stays the owner of the
+    /// policy; the search-side pool validation in
+    /// `gd-search::search::validate_locks` performs the
     /// fail-closed match check.
     #[serde(default)]
     pub legacy_locks: Vec<LockSpec>,

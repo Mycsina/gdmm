@@ -1,6 +1,6 @@
 //! the differential mutation engine (`gdmm mutate`).
 //!
-//! Eight mutation classes from the review, applied one input at a time to a
+//! Eight mutation classes, applied one input at a time to a
 //! parsed build spec. For each mutation the engine reports the model's
 //! predicted delta (DPS, survival scalar), the predicted direction per
 //! metric, the source attribution (the per-source folds of
@@ -9,7 +9,7 @@
 //!
 //! - `Strict`: the direction is guaranteed by the model under the declared
 //!   preconditions (worked-example style: "removing a component whose stats
-//!  are all non-negative cannot increase DPS, provided..."). The engine
+//!   are all non-negative cannot increase DPS, provided..."). The engine
 //!   verifies the model's own delta against the claim; a contradiction is a
 //!   hard failure in the report (`strict_violation`).
 //! - `Numerical`: the expected delta is a closed-form calculation (isolated
@@ -45,7 +45,7 @@ use gd_model::skills::{self, ClassTree};
 use gd_model::validation::BuildValidator;
 use gd_search::search::{Pools, SearchConfig, SearchEngine};
 
-/// The eight mutation classes of the review.
+/// The eight mutation classes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum MutationClass {

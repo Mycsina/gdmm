@@ -14,7 +14,7 @@
 //! comes from weapon-scaling signals (the weapon-attack template families
 //! plus nonzero `weaponDamagePct`/`weaponDamageMultiplier` levels). Where
 //! the parsed data does not answer a question, the value stays `Unknown` —
-//! the confidence gate (F4) depends on that honesty. The per-weapon-type
+//! the confidence gate depends on that honesty. The per-weapon-type
 //! requirement flags (`Axe`, `Sword2h`, `dualWieldOnly`, ...) are not parsed
 //! onto [`Skill`] records, so [`WeaponRequirement`] is `Unknown` for every
 //! skeleton today.

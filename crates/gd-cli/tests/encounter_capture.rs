@@ -1,8 +1,8 @@
-//! Schema checks for the W5 encounter capture ( calibration input).
+//! Schema checks for the encounter capture (calibration input).
 //!
 //! Pure JSON validation: the capture file's required keys, the confidence
 //! label (never promoted to "measured"), and the event-CSV preservation
-//! status (complete after the orchestrator restored the owner transcription,
+//! status (complete after the capture transcription was restored,
 //! with the row count asserted so a truncation cannot pass silently). No
 //! game data needed.
 

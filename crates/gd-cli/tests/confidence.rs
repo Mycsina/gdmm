@@ -112,7 +112,7 @@ fn explain_prints_the_confidence_block_live_data() {
     assert!(stdout.contains("all consistent"));
 }
 
-/// The owner-build acceptance: no headline-relevant item skill is silently
+/// The imported-build acceptance: no headline-relevant item skill is silently
 /// zero. Every unsupported grant flag surfaces as a confidence
 /// component with its record, mechanic, expected relevance, and reason.
 #[test]
@@ -187,7 +187,7 @@ fn rotation_explain_keeps_evaluated_procs_out_of_the_flagged_list_live_data() {
     assert!(stdout.contains("all consistent"));
 }
 
-/// The owner-fixture acceptance gate: the stormfield
+/// The imported-fixture acceptance gate: the stormfield
 /// and Stormcage Chain Lightning rows print modeled/approximate numbers
 /// instead of the old unsupported reasons, in both modes.
 #[test]

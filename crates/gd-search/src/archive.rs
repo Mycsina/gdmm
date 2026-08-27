@@ -47,7 +47,7 @@
 //!   use `(v - lo) / (hi - lo)`, minimized dimensions use
 //!   `(hi - v) / (hi - lo)`, and degenerate dimensions normalize to 1.0;
 //!   default weights are 1.0 per dimension. This is the documented
-//!  knee/weighted point the scalar `--objective balanced` now
+//!   knee/weighted point the scalar `--objective balanced` now
 //!   maps to.
 //! - `celestial-killer`: max `dps` among entries with `survival >= 30.0`
 //!   (the worst-scenario TTW floor; 30 s of celestial-class survivability).
@@ -1285,7 +1285,7 @@ pub fn weights_with_overrides(overrides: &[(String, f32)]) -> Result<[f32; 8], S
 ///   ascendant-mode affixes, the rarest obtainable layer the model knows);
 /// - 0.25 + jitter/100 per other equipped affix (an affix must be farmed;
 ///   its `lootRandomizerJitter` is the width of the roll the game applies —
-/// the jitter census spans 5-55%);
+///   the jitter census spans 5-55%);
 /// - 0 for base gear, components, augments, sets, and relic bonuses (their
 ///   records carry no jitter in the installed data, per `rolls`).
 pub fn farmability_score(ev: &Evaluator, build: &Build) -> f32 {

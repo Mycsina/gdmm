@@ -248,7 +248,7 @@ pub struct TriggerRates {
 /// streams. This distills the survival ensemble calibration (the
 /// `gd-survival` Scenario presets) into the single attacker profile the
 /// damage paths schedule against; the survival crate keeps its full six
-/// scenarios and remains the owner of that calibration. Evaluator-only
+/// scenarios and remains the source of that calibration. Evaluator-only
 /// numbers, never capture-validated — every proc scheduled on these
 /// assumptions is reported APPROXIMATE, never modeled.
 ///

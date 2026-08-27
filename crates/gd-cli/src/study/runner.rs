@@ -1493,7 +1493,7 @@ fn archive_metrics(
         hypervolume,
         // No engine-side coverage metric exists yet ( reports
         // hypervolume and entry counts); kept at 0.0 rather than inventing
-        // one (open question for the orchestrator).
+        // one (the fallback keeps the summary valid when no final exists).
         coverage: 0.0,
         reference,
     }

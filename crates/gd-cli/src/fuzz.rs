@@ -5,10 +5,10 @@
 //! legality rules — mastery unlocks, hard caps, the point budgets, one
 //! exclusive, devotion layout legality via the shared `DevotionRules`,
 //! random target profiles) and random mutation sequences, asserting the nine
-//! invariants of the review plus the metamorphic checks:
+//! invariants plus the metamorphic checks:
 //!
 //! 1. full and incremental evaluations agree (`BuildDelta` vs the full fold,
-//! reusing the implementation `evaluate_verified`);
+//!    reusing the implementation `evaluate_verified`);
 //! 2. spec JSON serialization round-trips (`build_spec_json` ->
 //!    `parse_build_spec`);
 //! 3. build hash stable across re-evaluation;
@@ -1188,7 +1188,7 @@ pub fn has_offensive_procs(ctx: &FuzzCtx, build: &Build) -> bool {
 ///   0 (rate = 1/C), while the sim gates by max(C, cast_time) — asserted
 ///   only when cooldown >= cast_time;
 /// - cooldown-reset passives and channeled mains (the reset expectation and
-/// channel-hold assembly differ between the arms; the synthetic tests
+///   channel-hold assembly differ between the arms; the synthetic tests
 ///   pin the canonical cases).
 ///   Plus: single-skill priority, no MAPM limit, no movement loss, sustainable
 ///   energy (no dry-out), and the window-boundary tolerance — the simulator's

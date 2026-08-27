@@ -1,4 +1,4 @@
-//! Closed-form trigger-stream proc credit for the fast score path (M23).
+//! Closed-form trigger-stream proc credit for the fast score path.
 //!
 //! The fold path (`evaluate_targets_fold`) schedules every modeled proc
 //! through `static_trigger_stream` and pays `compute_hit` per damage-bearing

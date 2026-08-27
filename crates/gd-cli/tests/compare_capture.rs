@@ -6,8 +6,8 @@
 //! game version of the build the capture was taken against. A fingerprint
 //! mismatch fails with the actionable `gdmm fixtures repin` message (the
 //! build registry `fixtures/registry.json` governs every live-data fixture);
-//! re-pinning the manifests is part of the deliberate `gdmm fixtures repin`
-//! flow, whose diff is reviewed and committed.
+//! re-pinning the manifests uses the `gdmm fixtures repin` flow, whose diff
+//! records each changed value.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -89,7 +89,7 @@ fn compare_capture_renders_the_protocol_table_with_pending_game_values_live_data
     // The v11 save imported: the real Sorcerer's Grenado terms are present.
     assert!(stdout.contains("converted Physical -> Lightning"));
     assert!(stdout.contains("Lightning percentage pool"));
-    // Game-derived is pending (the owner has not supplied values), never
+    // Game-derived is pending when the capture has no values, never
     // inferred.
     assert!(
         stdout.contains("pending"),

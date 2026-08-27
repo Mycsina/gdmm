@@ -33,10 +33,10 @@
 //!   fingerprint that does not match the entry) fails with the actionable
 //!   message from [`unpinned_message`] — never with a confusing assertion
 //!   diff, and never with a silent pass.
-//! - Re-pinning is deliberate and reviewable: `gdmm fixtures repin --plan`
-//!   regenerates every locked value against the installed game and writes
-//!   the old-pinned vs new-value diff to `fixtures/repin-diff.md`; after review,
-//!   `gdmm fixtures repin --yes` applies the changes. Rows marked unresolved in
+//! - `gdmm fixtures repin --plan` regenerates every locked value against the
+//!   installed game and writes the old-pinned vs new-value diff to
+//!   `fixtures/repin-diff.md`; `gdmm fixtures repin --yes` applies the changes.
+//!   Rows marked unresolved in
 //!   the fixtures (`"status": "unresolved-on-<build>"`) are refused and
 //!   abort the repin loudly — they can never be silently re-pinned.
 
@@ -55,7 +55,7 @@ pub const REPIN_COMMAND: &str = "gdmm fixtures repin";
 /// The registry file name inside the fixtures directory.
 pub const REGISTRY_FILE: &str = "registry.json";
 
-/// The diff file `repin` writes for human review.
+/// The diff file that `repin` writes before applying changes.
 pub const REPIN_DIFF_FILE: &str = "repin-diff.md";
 
 /// ARZ census counts of one database file.

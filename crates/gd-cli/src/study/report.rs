@@ -1,4 +1,4 @@
-//! Per-run reports and the final study summary: the metric rows the review
+//! Per-run reports and the final study summary: the metric rows the study
 //! requires and the convergence assessment. The CLI layer fills these from
 //! search/evaluator instrumentation; this module only declares the schema
 //! and its validation.
@@ -59,7 +59,7 @@ pub struct StructuralDiversityMetrics {
     pub mean_pairwise_slot_distance: f64,
 }
 
-/// The eight review metrics for one completed run (one seed x one budget).
+/// The eight metrics for one completed run (one seed x one budget).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunMetrics {
     pub best_score: f64,

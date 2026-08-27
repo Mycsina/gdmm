@@ -248,7 +248,7 @@ pub fn proc_dot_dps(
 ///   rotation mode reads the ledger's achieved bound-skill stream, static
 ///   mode the main skill's isolated rate;
 /// - defensive side: the documented default [`EncounterAssumptions`]
-/// (midpoint of the ensemble's sustained band) rolled against this
+///   (midpoint of the ensemble's sustained band) rolled against this
 ///   character's sheet DA/dodge/block state;
 /// - `kills_per_sec`: the uniform-clear assumption over the engagement
 ///   window;

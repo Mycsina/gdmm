@@ -6573,7 +6573,7 @@ pub fn excluded_tree_mod_flat(
     (excluded, excluded_min, excluded_max)
 }
 
-/// Isolated cooldown-reset rate model (expert review):
+/// Isolated cooldown-reset rate model:
 ///
 /// - `a`: minimum time between consecutive casts (cast/animation time)
 /// - `C`: post-CDR cooldown measured from cast initiation
@@ -12798,7 +12798,7 @@ mod tests {
         assert_eq!(attack_report.proc_dps, Some(1234.5));
     }
 
-    // ---- owner acceptance: fixed/min-only flat pool ----
+    // ---- fixed/min-only flat pool acceptance ----
     //
     // A source whose stats carry `offensive{Type}Min` with NO
     // `offensive{Type}Max` is a FIXED value (min = max). The fold's side

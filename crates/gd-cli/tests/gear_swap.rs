@@ -5,7 +5,7 @@
 //!
 //! The stash fixture (`fixtures/swap/owner-stash.json`) is a synthetic
 //! GDIA-format list whose record paths are real game records harvested
-//! from the owner specs and live-data evidence, so the test has genuine
+//! from the imported specs and live-data captures, so the test has genuine
 //! items even without GDIA installed.
 //!
 //! Same skip-if-no-data convention as archetypes.rs; release-profile only,

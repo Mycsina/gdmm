@@ -166,7 +166,7 @@ fn discover_smoke_channel_live_data() {
     );
 
     // funnel.md records the filters, and every confidence label it renders
-    // is a known label (F4 visibility; robust to whatever the data holds).
+    // is a known label (visibility is robust to whatever the data holds).
     let md = std::fs::read_to_string(out.join("funnel.md")).unwrap();
     assert!(md.contains("## Stage 4 finals"));
     assert!(
