@@ -1,4 +1,4 @@
-# M23 gear-neighborhood profile
+# Gear-neighborhood profile
 
 Date: 2026-08-27
 
@@ -36,7 +36,7 @@ Both source files were read only.
 
 ### The historical empty result is stale on this commit
 
-The checked-in Wave 6 cell records an empty result for the old acceptance
+The checked-in historical gear campaign records an empty result for the old acceptance
 fixture at a 60-second budget:
 
 | Input | Result |
@@ -233,6 +233,25 @@ This is the direct blocker for the requested union of in-game stash and GDIA
 stash. The nine personal-stash items and 67 inventory items cannot enter an
 owned-item candidate pool today.
 
+The shared in-game stash is stored outside `player.gdc`. The CrossOver cloud
+save contains these transfer files:
+
+| file | size | modified | SHA-256 |
+|---|---:|---|---|
+| `transfer.gst` | 7,840 | 2026-08-01 18:25:31 +0100 | `d1eec867db0b015a0ef4bba58c6c8e27a0b6e94b0805bf06544d133e40856e98` |
+| `transfer.dst` | 14,675 | 2026-07-23 15:28:24 +0100 | `d4ab31f3fe752ef25b34b583c8f4b83e6ab39624254d47dbdd146a941557dc0f` |
+| `transfer.cst` | 61 | 2020-05-11 10:11:59 +0100 | `dc282fa3e3cf29ad8fa41b30184533bfb9759ac8b7f8dda0555e5884b7b90f26` |
+
+The repository does not parse these files. Their file types can represent
+different game modes or expansion states. The implementation must identify
+the applicable formats from their headers and contents. It must not select a
+file from its modification time or extension alone.
+
+The owned inventory is the union of equipped items, character bags, the
+personal stash, the applicable shared transfer stashes, and GDIA. Each item
+keeps its source identity. The resolver must not merge items from different
+sources only because their base records match.
+
 ## Root causes
 
 The empty or weak result has five separate causes:
@@ -355,8 +374,10 @@ InventorySnapshot {
 
 OwnedItemInstance {
     instance_id,
-    source: SaveStash { save_sha256, tab, index }
+    source: Equipped { save_sha256, slot }
+          | SaveStash { save_sha256, tab, index }
           | SaveInventory { save_sha256, bag, index }
+          | SharedTransfer { transfer_sha256, file_kind, tab, index }
           | Gdia { db_sha256, gdia_id },
     base_record,
     prefix_record,
@@ -379,6 +400,8 @@ Required changes:
 
 - Extend the save parser to return inventory-bag and personal-stash items,
   including tab, bag, index, dimensions, and v11 theme metadata.
+- Add a read-only transfer-stash parser that identifies supported file
+  formats from file contents and preserves tab and item positions.
 - Keep the current equipped-build import separate from the ownership
   snapshot.
 - Replace the base-path-only pool resolver with a physical-instance resolver.
@@ -403,9 +426,13 @@ Required changes:
    more than one seed.
 4. The current save fixture exposes two stash tabs and nine stash items.
 5. The current save fixture exposes six inventory bags and 67 bag items.
-6. The same base path can fill both ring slots only when two owned physical
+6. A transfer-stash fixture identifies its format from file contents and
+   exposes each physical item with its source file, tab, and position.
+7. The inventory union keeps equipped, bag, personal-stash, shared-stash, and
+   GDIA instances separate when their base records match.
+8. The same base path can fill both ring slots only when two owned physical
    instances exist in `OwnedOnly` mode.
-7. `GeneralUpgrade` can use a player-usable base absent from GDIA.
+9. `GeneralUpgrade` can use a player-usable base absent from GDIA.
 
 ### One-slot behavior
 
@@ -470,7 +497,8 @@ the v11 block layout and the fixed save hash. The current public parser
 deliberately discards stash and bag records, so it cannot yet provide a typed
 inventory snapshot.
 
-The next implementation experiment is therefore narrow: add an inventory
-snapshot seam and test it against the nine save-stash items and the GDIA
-physical-copy fixture. Do not change ALNS or global search until the local
-one-slot and two-slot contracts pass these tests.
+The next implementation experiment is narrow. Add an inventory-snapshot seam
+for equipped items, bags, the personal stash, shared transfer stashes, and
+GDIA. Test it against fixed physical-copy fixtures. Do not change ALNS or
+global search until the local one-slot and two-slot contracts pass these
+tests.
