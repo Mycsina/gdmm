@@ -1405,7 +1405,8 @@ mod tests {
             std::process::id(),
             STASH_FILE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
-        std::fs::write(&path, serde_json::to_string(&[path_value]).unwrap()).unwrap();
+        let rows = [serde_json::json!({ "record_path": path_value })];
+        std::fs::write(&path, serde_json::to_string(&rows).unwrap()).unwrap();
         path
     }
 
