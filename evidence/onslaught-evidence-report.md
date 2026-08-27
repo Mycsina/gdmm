@@ -235,3 +235,109 @@ discovery funnels are retained as context only, not as acceptance targets.
 
 The negative control is the confidence unit test for a sparse record carrying
 `weaponDamagePct` but no combo fields: it produces no combo-charge component.
+
+## Engine trace: shared pool, timer, multiplier, and spending
+
+This section is a static trace of the installed `Game.dll`, SHA-256
+`d91c184b65ace035672403a00eb7ba4f67dc506e635b6090d77c1d54b91e48d7`.
+Addresses below are image addresses for that exact binary. The trace was
+read from exported/decorated functions and their call sites; no game code was
+changed.
+
+### Proven state and call chain
+
+`SkillManager::GetComboCharge` (`0x180080390`) returns the dword at
+`SkillManager + 0x428`. This is manager state associated with the character,
+not state stored on the generator skill. `Character` reaches the manager via
+its skill-manager member at `Character + 0x850`.
+
+`Skill::IncrementComboCharge` (`0x18046c4a0`) forwards to the manager. The
+weapon-pool override `Skill_WPAttack_BasicAttack::IncrementComboCharge`
+(`0x180501190`) first resolves its linked skill and forwards only when that
+object is a `SkillActivatedWeaponPool` by RTTI. This is the proven
+generator-specific gate for the Onslaught weapon-pool path.
+
+`SkillManager::IncrementComboCharge` (`0x180529770`) has this relevant
+behavior:
+
+```text
+if input-vector-size < 4 or manager + 0x430 > 0: return
+modifier = skill.GetSkillModifierData(...)
+if modifier.combo-level <= 0: return
+manager + 0x430 = truncate(combo-time / character-attack-speed)
+manager + 0x428 = min(manager + 0x428 + 1, modifier.combo-level)
+manager + 0x42c = truncate(modifier.combo-duration)
+```
+
+The combo-level and duration are obtained through the skill modifier-data
+path, which merges the skill profile and attached modifier data. The trace
+proves that the resolved level is the cap used by each increment. It does not
+prove an independent per-generator pool or the exact arithmetic used when
+different generators contribute different caps.
+
+`SkillManager::Update` (`0x18051bc70`) subtracts the update delta from
+`+0x42c`. If the result is zero or negative while `+0x428` is nonzero, it
+sets `+0x428` to zero and calls the skill-service update with a zero count.
+The same function independently subtracts the update delta from `+0x430`.
+Thus expiry is a shared pool reset driven by the stored duration; the trace
+does not establish a refresh operation beyond the fact that a successful
+increment overwrites `+0x42c`.
+
+`GameEngine::GetComboChargeMultiplier` (`0x1802c4880`) treats its argument as
+one-based: zero returns zero; otherwise it reads the table at
+`GameEngine + 0x10a0`, indexes `level - 1`, and clamps to the last entry.
+The installed `gameengine.dbr` table is 15, 30, ... 600. The collector
+`Skill::CollectComboMultiplier` (`0x1804839f0`) writes
+`100.0 + table-value` to `DamageScaleInfo + 4`. The damage processors multiply
+that scale by `0.01`, so the proven factor is `1 + 0.15 * stack-count` for
+the first table entries.
+
+`CombatAttributeAbsDamage::Process` (`0x180100250`) and
+`CombatAttributeDurDamage::Process` (`0x180100d30`) both consume
+`DamageScaleInfo + 4`. Therefore the combo scale reaches both direct and
+duration damage payloads that pass through these processors. This trace does
+not prove that retaliation uses this same `DamageScaleInfo`, nor does it
+classify every pet payload.
+
+### Proven spending path and ordering
+
+`Character::SpendComboCharges` (`0x180060240`) reads
+`ParametersCombat + 0xa8`, computes a deterministic LCG roll, and compares
+it with `100.0 - ParametersCombat + 0xa8`. On the spend branch it calls the
+character skill service's combo update with a zero count. That update reaches
+`SkillManager::SkillComboChargeUpdateCommand` (`0x18051bab0`), which writes
+`SkillManager + 0x428 = 0`. On the other branch it calls
+`Character::PlayComboChargeRemainFX`; no zero-count update is made.
+
+The same `ParametersCombat` object carries the combo-present gates at
+`+0xa4` and `+0xac`. `Character::AttackTarget` (`0x180067240`) calls
+`SpendComboCharges` only after its target attack-processing virtual call has
+returned. This proves spending is after that hit-processing call. It does not
+identify the first internal damage substep within the target callback.
+
+The spend-reduction attribute is loaded by the skill-attribute store as
+`skillComboChargeSpendReduction` and its chance companion. The trace proves
+that the resolved value reaches `ParametersCombat + 0xa8` and changes the
+spend-roll threshold. It does not prove the full aggregation operator for
+multiple sources.
+
+### Exact remaining unknowns
+
+Static artifacts do not safely settle the complete consumer predicate:
+
+- the exact cooldown threshold and the virtual predicates surrounding
+  `CollectComboMultiplier`;
+- the precise debuff, pet-scaling summon, auto-cast, and brief-cooldown
+  branches;
+- the cap-combination operator for multiple generators/modifiers;
+- whether one action can generate and consume in the same event;
+- whether retaliation and every pet payload receive the same scale;
+- the exact source aggregation semantics of spend reduction.
+
+The minimum discriminating live capture is one character with an Onslaught
+generator, a normal cooldown damaging skill, a debuff, a pet-scaling summon,
+an auto-cast cooldown proc, and a brief-cooldown skill. Log
+`+0x428/+0x42c/+0x430`, increment, multiplier collection, spending, and the
+target damage callback while testing unequal generator caps, refresh just
+before and after expiry, direct/DoT/retaliation payloads, each exclusion, and
+one spend-reduction value.
