@@ -698,6 +698,34 @@ pub const KNOWN_IRRELEVANT: &[&str] = &[
 /// good build that balances DPS and survivability. We don't need to support
 /// EVERYTHING." The blocks below are one-line contracts per cluster.
 pub const KNOWN_UNSUPPORTED: &[&str] = &[
+    // --- Damage conversion and qualifier fields. The typed evaluator does
+    // not have a pinned conversion-source/target rule for the conversion
+    // fields, or a typed scope/gating rule for the qualifier fields, so these
+    // values remain visible debt rather than ordinary damage stats.
+    // `defensiveConvert` has no defensive conversion fold, and
+    // `offensiveConvertMin` has no offensive conversion target mapping.
+    "defensiveConvert",
+    "offensiveConvertMin",
+    // Qualifier fields occur alongside damage-family fields. Their typed
+    // scope and gating semantics are not represented by the evaluator.
+    "aetherDamageQualifier",
+    "bleedingDamageQualifier",
+    "coldDamageQualifier",
+    "chaosDamageQualifier",
+    "elementalDamageQualifier",
+    "fireDamageQualifier",
+    "lightningDamageQualifier",
+    "lifeDamageQualifier",
+    "physicalDamageQualifier",
+    "pierceDamageQualifier",
+    "poisonDamageQualifier",
+    // --- Modifier context fields. `modifierPotency` has no modeled source
+    // scope, `negativeDamageMult` has no signed-damage fold, and `purity`
+    // has no modeled interaction contract. Their scope and sign/purity
+    // interactions are therefore explicit debt.
+    "modifierPotency",
+    "negativeDamageMult",
+    "purity",
     // --- Combo-charge stacks (for example Onslaught). The level and
     // duration metadata remain available to identify affected active
     // records, but the shared stack pool, expiry, consumption, eligibility,

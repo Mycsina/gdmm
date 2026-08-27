@@ -1025,10 +1025,8 @@ mod tests {
 
     /// The audit contract, one state at a time: consumed and deliberately
     /// ignored fields pass; an unclassified field (no disposition) fails by
-    /// name. The explicit-unsupported state is currently unreachable through
-    /// real data — [`KNOWN_UNSUPPORTED`] has been empty since
-    /// mech-defense consumed its only entry — so the debt report is asserted
-    /// empty rather than synthesized.
+    /// name. Explicitly unsupported fields remain visible in the debt report
+    /// and do not fail the audit.
     #[test]
     fn the_audit_contract_maps_every_disposition_to_its_outcome() {
         // Consumed + deliberately ignored: OK.
@@ -1075,11 +1073,8 @@ mod tests {
 
     /// The contract states come straight out of the classifier: consumed,
     /// deliberately ignored, explicitly unsupported (known debt), and
-    /// unclassified (fall-through — no disposition exists). The Unsupported
-    /// state was unreachable through real data while [`KNOWN_UNSUPPORTED`]
-    /// stayed empty; additional fields populated it with
-    /// the inspected-and-declined clusters, so the state is now exercised
-    /// with a real debt entry.
+    /// unclassified (fall-through — no disposition exists). Unsupported
+    /// fields are listed debt and remain visible without failing the audit.
     #[test]
     fn classify_field_returns_each_contract_state() {
         let read = eval_read_set();
@@ -1091,18 +1086,42 @@ mod tests {
             classify_field("physicsMass", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Ignored
         );
-        // Formerly the sole Unsupported entry; now consumed by the model.
+        // Consumed by the model.
         assert_eq!(
             classify_field("characterEnergyAbsorptionPercent", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Supported
         );
-        // the debt list is populated; a listed field classifies
-        // Unsupported even when nothing reads it.
+        // The debt list classifies listed fields as Unsupported even when
+        // nothing reads them.
         assert!(!gd_data::coverage::KNOWN_UNSUPPORTED.is_empty());
         assert_eq!(
             classify_field("refreshCooldownTrigger", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Unsupported
         );
+        for name in [
+            "aetherDamageQualifier",
+            "bleedingDamageQualifier",
+            "coldDamageQualifier",
+            "chaosDamageQualifier",
+            "defensiveConvert",
+            "elementalDamageQualifier",
+            "fireDamageQualifier",
+            "lightningDamageQualifier",
+            "lifeDamageQualifier",
+            "modifierPotency",
+            "negativeDamageMult",
+            "offensiveConvertMin",
+            "physicalDamageQualifier",
+            "pierceDamageQualifier",
+            "poisonDamageQualifier",
+            "purity",
+        ] {
+            assert_eq!(
+                classify_field(name, |n| read.contains(n)),
+                gd_data::coverage::FieldSupport::Unsupported,
+                "installed-build field must remain explicit audit debt: {name}"
+            );
+        }
         // Direct offensive modifier chances use a separate route. Their DoT
         // siblings do not use this route and remain unsupported.
         for name in [
@@ -1134,6 +1153,58 @@ mod tests {
         assert_eq!(
             classify_field("defensiveStunMax", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Unclassified
+        );
+    }
+
+    #[test]
+    fn installed_build_residual_fields_are_visible_as_unsupported_debt() {
+        let names = [
+            "aetherDamageQualifier",
+            "bleedingDamageQualifier",
+            "coldDamageQualifier",
+            "chaosDamageQualifier",
+            "defensiveConvert",
+            "elementalDamageQualifier",
+            "fireDamageQualifier",
+            "lightningDamageQualifier",
+            "lifeDamageQualifier",
+            "modifierPotency",
+            "negativeDamageMult",
+            "offensiveConvertMin",
+            "physicalDamageQualifier",
+            "pierceDamageQualifier",
+            "poisonDamageQualifier",
+            "purity",
+        ];
+        let fields = names
+            .iter()
+            .map(|name| field(name, vec![FieldValue::Float(0.0)]))
+            .collect();
+        let audit = audit_fields(&store_with(vec![record(
+            "records/skills/playerclass04/residual.dbr",
+            "Skill_Passive",
+            fields,
+        )]));
+        assert!(audit.unknown_records.is_empty());
+        let debt = unsupported_debt(&audit);
+        assert_eq!(debt.len(), names.len());
+        for name in names {
+            assert!(
+                debt.iter()
+                    .any(|(field, count, _)| field == name && *count == 1),
+                "missing explicit debt for {name}"
+            );
+        }
+        assert!(
+            reject_unknown(&store_with(vec![record(
+                "records/skills/playerclass04/residual.dbr",
+                "Skill_Passive",
+                names
+                    .iter()
+                    .map(|name| field(name, vec![FieldValue::Float(0.0)]))
+                    .collect(),
+            )]))
+            .is_ok()
         );
     }
 
@@ -1183,26 +1254,6 @@ mod tests {
     #[cfg(debug_assertions)]
     #[test]
     fn dev_mode_rejects_unknown_fields_on_installed_data_live_data() {
-        // The documented residual: semantics genuinely unresolved pending
-        // binary evidence.
-        const KNOWN_RESIDUAL: &[&str] = &[
-            "defensiveConvert",
-            "offensiveConvertMin",
-            "physicalDamageQualifier",
-            "pierceDamageQualifier",
-            "fireDamageQualifier",
-            "coldDamageQualifier",
-            "lightningDamageQualifier",
-            "aetherDamageQualifier",
-            "chaosDamageQualifier",
-            "lifeDamageQualifier",
-            "poisonDamageQualifier",
-            "elementalDamageQualifier",
-            "bleedingDamageQualifier",
-            "modifierPotency",
-            "negativeDamageMult",
-            "purity",
-        ];
         let home = std::env::var_os("HOME").expect("HOME set");
         let game_dir = std::path::PathBuf::from(home).join(
             "Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
@@ -1217,13 +1268,10 @@ mod tests {
             !unsupported_debt(&audit).is_empty(),
             "family 11 debt clusters are reported"
         );
-        let unexpected: Vec<&str> = audit
-            .unknown_fields()
-            .filter(|name| !KNOWN_RESIDUAL.contains(name))
-            .collect();
+        let unexpected: Vec<&str> = audit.unknown_fields().collect();
         assert!(
             unexpected.is_empty(),
-            "unclassified fields outside the documented residual: {unexpected:?}"
+            "unclassified fields remain after explicit dispositions: {unexpected:?}"
         );
     }
 }
