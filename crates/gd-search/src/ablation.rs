@@ -2079,9 +2079,9 @@ mod tests {
         );
     }
 
-    /// the mechanics-confidence pipeline is independent of
+    /// The mechanics-confidence pipeline is independent of
     /// the field-level audit contract. Field dispositions (coverage.rs) feed
-    /// only the data audit (dev gate / debt report / release warnings);
+    /// only the data audit (development gate and release warnings);
     /// A3 components are classified from the candidate's MECHANISMS — grants
     /// through the grant report, the damage pool terms, the survival magnitudes.
     /// So an evaluated candidate whose gear carries an audited defensive
@@ -2329,12 +2329,11 @@ mod tests {
         assert!(uptime.reason.contains("static default cadence"));
     }
 
-    /// live-data acceptance on the imported build (the
-    /// acceptance fixture, the same character as the 2026-08-13 save):
-    /// the classification matches the evidence — the charge count sits on
-    /// the captured Ulzuin breakpoint curve (CaptureValidated), the
+    /// The imported build's confidence classification:
+    /// the charge count sits on
+    /// the Ulzuin breakpoint curve (CaptureValidated), the
     /// Tempest star and the skill-side pool term are Approximate with the
-    /// open captures, every unsupported grant surfaces as an
+    /// available data, every unsupported grant surfaces as an
     /// Unsupported component, and the absolute confidence cannot
     /// masquerade as validated.
     #[test]

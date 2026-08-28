@@ -184,7 +184,7 @@ impl ProcCreditPlan {
     }
 }
 
-/// The thread-local single-entry plan memo content:
+/// The thread-local single-entry cached plan:
 /// ((items ptr, vocab ptr, build hash), plan).
 type MemoSlot = ((usize, usize, u64), Arc<ProcCreditPlan>);
 

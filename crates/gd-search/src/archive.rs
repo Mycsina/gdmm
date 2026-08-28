@@ -1438,7 +1438,7 @@ pub struct ArchiveBuildJson {
     pub hash: String,
     pub build: serde_json::Value,
     pub scores: std::collections::BTreeMap<String, f32>,
-    /// C3 baseline delta, present only in improvement-front files.
+    /// Baseline delta, present only in improvement-front files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delta: Option<crate::delta::ActionableDelta>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1459,7 +1459,7 @@ pub struct ImprovementFile {
     pub frontier_schema: Option<FrontierSchema>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub change_cost_weights: Option<gd_model::build_policy::ChangeCostWeights>,
-    /// C2 selector. `None` means that the ordinary C1 improve search ran.
+    /// Selected subsystem. `None` means that the ordinary improve search ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset: Option<Vec<String>>,
     /// Source metadata copied from the input spec.

@@ -2240,7 +2240,7 @@ mod tests {
         base.frontier_cost_weights =
             Some(gd_model::build_policy::ChangeCostWeights::from_pairs(["mastery=1"]).unwrap());
         let path = std::env::temp_dir().join(format!(
-            "gdmm-wave5-selected-diverse-{}-{}.json",
+            "gdmm-selected-diverse-{}-{}.json",
             std::process::id(),
             base.seed
         ));

@@ -1,4 +1,4 @@
-//! C3: baseline-relative actionable build deltas.
+//! Baseline-relative actionable build deltas.
 //!
 //! This module joins existing build distance, archive metrics, and confidence
 //! data. It does not run a second evaluator or a full ablation for each result.
@@ -83,7 +83,7 @@ impl From<&RotationConfig> for RotationConfigView {
 }
 
 /// Rotation changes accept explicit configurations so callers can compare
-/// different execution profiles. C1 and C2 pass the same static input.
+/// different execution profiles. Both improve modes pass the same static input.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct RotationDelta {
     pub changed: bool,
@@ -122,7 +122,7 @@ impl MetricDelta {
     }
 }
 
-/// All C3 metric comparisons. Minimized dimensions keep their raw candidate
+/// All metric comparisons. Minimized dimensions keep their raw candidate
 /// minus current sign and expose the direction separately.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MetricDeltas {
@@ -147,8 +147,8 @@ pub struct PracticalDpsPair {
     pub candidate: f32,
 }
 
-/// The existing B3 baseline-distance vector. No invented scalar total is
-/// included because B3 defines components, not preference weights.
+/// The existing baseline-distance vector. No invented scalar total is
+/// included because the vector defines components, not preference weights.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChangeCost {
     pub vector: ChangeCounts,
@@ -187,7 +187,7 @@ pub struct ExplainLink {
     pub note: String,
 }
 
-/// Reusable C3 report for one current-to-candidate comparison.
+/// Reusable report for one current-to-candidate comparison.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActionableDelta {
     pub current_hash: String,
@@ -203,7 +203,7 @@ impl ActionableDelta {
     /// Build a report from two already-scored states.
     ///
     /// The archive points provide the hot metrics. The results provide the
-    /// confidence inputs. The evaluator is used only for existing B3 counts
+    /// confidence inputs. The evaluator is used only for existing distance counts
     /// and the existing confidence classifier.
     #[allow(clippy::too_many_arguments)]
     pub fn from_evaluated(

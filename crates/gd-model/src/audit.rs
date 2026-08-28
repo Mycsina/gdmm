@@ -319,9 +319,9 @@ pub fn unsupported_debt(audit: &FieldAudit) -> Vec<(String, usize, Vec<String>)>
 /// field name instead.
 ///
 /// The error summarizes by field name (record count + example paths), the
-/// same shape as the release warning: a sorted per-pair listing was
-/// misleading because record paths sort by family, so the first entries all
-/// came from one DBR family (the npcgear misdiagnosis).
+/// same shape as the release warning. A per-pair listing is misleading
+/// because record paths sort by family and can make one DBR family dominate
+/// the first entries.
 pub fn reject_unknown(store: &Store) -> Result<(), String> {
     let audit = audit_fields(store);
     let debt = unsupported_debt(&audit);
@@ -443,9 +443,8 @@ const SKILL_RULES: &[(SkillSupport, &[&str])] = &[
     // end-to-end in `pet_dps` (briarthorn, hellhound, raven, skeletons,
     // manticore, blightbeast). Spawns whose monster record is
     // `Class = PetPlayerScaling` (Thermite Mines, Storm Totem, Blade Spirit,
-    //...) inherit player stats by an unmodeled mechanism, so only their
-    // debuff RR is extracted - the template stays partial until that
-    // inheritance has evidence.
+    //...) inherit player stats through an unmodeled mechanism, so only their
+    // debuff RR is extracted and the template stays partial.
     (
         SkillSupport::ParsedEvalUnsupported,
         &[
@@ -990,10 +989,10 @@ mod tests {
             classify_field("armorClassification", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Ignored
         );
-        // Energy absorption appeared on playerclass skills and player gear
-        // as explicit unsupported debt until energy absorption was consumed
-        // it as a survival defense input mirroring damageAbsorptionPercent;
-        // it is supported through the model read set now.
+        // Energy absorption appeared on playerclass skills and player gear.
+        // It is now consumed as a survival defense input that mirrors
+        // damageAbsorptionPercent, so it is supported through the model read
+        // set.
         assert_eq!(
             classify_field("characterEnergyAbsorptionPercent", |n| read.contains(n)),
             gd_data::coverage::FieldSupport::Supported
@@ -1250,7 +1249,7 @@ mod tests {
     /// Every field pair is dispositioned: the inspected-and-declined
     /// clusters are explicit debt (reported, not failing), and the only
     /// acceptable residual is the documented unknown-semantics set below
-    /// (fields needing live/binary evidence before they can be disposed).
+    /// (fields whose semantics are not represented by the evaluator).
     #[cfg(debug_assertions)]
     #[test]
     fn dev_mode_rejects_unknown_fields_on_installed_data_live_data() {
@@ -1266,7 +1265,7 @@ mod tests {
         let audit = audit_fields(&store);
         assert!(
             !unsupported_debt(&audit).is_empty(),
-            "family 11 debt clusters are reported"
+            "unsupported field clusters are reported"
         );
         let unexpected: Vec<&str> = audit.unknown_fields().collect();
         assert!(

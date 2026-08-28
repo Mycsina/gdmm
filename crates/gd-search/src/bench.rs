@@ -3640,18 +3640,18 @@ mod tests {
         let _ = builds;
     }
 
-    /// B1 parity: a `SearchConfig` without a meaningful BuildPolicy behaves
+    /// A `SearchConfig` without a meaningful BuildPolicy behaves
     /// exactly as earlier. The policy field is optional; `None` means
-    /// unrestricted, and no search code branches on it. This pins the
-    /// contract: the default is `None`, and two policy-less full-pipeline
-    /// runs on the same bounded fixture agree exactly (the pre-B1 path is
-    /// deterministic given a seed) and still meet the pre-B1 known-optimum
+    /// unrestricted, and no search code branches on it. The default is
+    /// `None`, and two policy-less full-pipeline runs on the same bounded
+    /// fixture agree exactly (the path is deterministic given a seed) and
+    /// still meet the known-optimum
     /// floor from the optima table.
     #[test]
     fn policy_none_preserves_the_pre_wave2_search_path() {
         assert!(
             SearchConfig::default().policy.is_none(),
-            "B1: the default policy must be unrestricted (None == pre-Wave-2)"
+            "the default policy must be unrestricted (None means unrestricted)"
         );
         let lib = library();
         let r1 = lib
@@ -3681,16 +3681,15 @@ mod tests {
         assert_eq!(
             archive.iter().map(|e| e.hash).collect::<Vec<_>>(),
             vec![6392583962100540797_u64],
-            "R1 archive build fingerprint changed from pre-B2 reference"
+            "R1 archive build fingerprint changed from reference"
         );
-        // The policy-less result still meets the pre-B1 ground truth (the
-        // optima table was computed before B1 existed).
+        // The policy-less result still meets the table's ground truth.
         let table = load_table(&default_table_path()).expect("fixtures/bench/optima.json");
         let entry = table_entry(&table, "restricted-r1-skills").expect("R1 table entry");
         assert_eq!(a.best_score.to_bits(), entry.score.to_bits());
     }
 
-    /// B2: ALNS must run with a compatible, non-empty policy on the
+    /// ALNS must run with a compatible, non-empty policy on the
     /// restricted corpus. The main skill stays pinned while other domains
     /// remain movable. Both fixed seeds must generate and accept candidates;
     /// every reported or archived build must pass the same policy.

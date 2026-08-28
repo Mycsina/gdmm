@@ -3292,7 +3292,7 @@ impl<'a> Evaluator<'a> {
         // final/front number; this approximate credit lets discovery
         // rankings see proc-heavy engines (devotion stars, auto-cast item
         // grants) that the per-candidate pipeline cannot afford to schedule.
-        // λ provenance mirrors `static_term`; the plan memo keeps the
+        // λ source mirrors `static_term`; the cached plan keeps the
         // per-eval cost a key compare plus arithmetic. `--no-proc-credit`
         // (or `set_proc_credit_enabled(false)`) restores pre-change scores
         // bit-for-bit. Reported APPROXIMATE by construction; no report rows,

@@ -693,10 +693,8 @@ pub const KNOWN_IRRELEVANT: &[&str] = &[
 /// unsupported) stays unclassified — unseen semantics — and fails the
 /// development audit until it is disposed by inspection.
 ///
-/// Scope ruling behind this list: "support enough to make a good
-/// approximation of what matters: finding a
-/// good build that balances DPS and survivability. We don't need to support
-/// EVERYTHING." The blocks below are one-line contracts per cluster.
+/// These fields are outside the evaluator's supported mechanic set. The blocks
+/// below state the reason for each unsupported field cluster.
 pub const KNOWN_UNSUPPORTED: &[&str] = &[
     // --- Damage conversion and qualifier fields. The typed evaluator does
     // not have a pinned conversion-source/target rule for the conversion
@@ -773,7 +771,7 @@ pub const KNOWN_UNSUPPORTED: &[&str] = &[
     "defensiveTaunt",
     "defensiveTrapMaxResist",
     // Slow-resist: the defensive counterpart of speed slows, which the CC
-    // ruling also takes out of scope.
+    // these fields are also outside the supported scope.
     "defensiveTotalSpeedResistance",
     "offensiveConfusionChance",
     "offensiveConfusionGlobal",
@@ -1004,7 +1002,7 @@ pub const KNOWN_UNSUPPORTED: &[&str] = &[
     // --- "+1 to All Skills" gear (epics/endless-dungeon): build-relevant,
     // but consuming it needs wildcard plumbing in effective-level resolution
     // (per-path skill_bonus maps cannot express "all"), which exceeds this
-    // family's fold-through mandate. Left visible as debt for a follow-up.
+    // evaluator's per-path skill representation. Left visible as debt.
     "augmentAllLevel",
 ];
 

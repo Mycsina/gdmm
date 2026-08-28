@@ -2055,7 +2055,7 @@ fn rotation_target_dps(
         // mode: `dps + sum(pets)`. The ledger entry keeps the term
         // attributable; uptime provenance rides in `pet_uptime`.
         skills_ledger.push(SkillDpsTerm {
-            path: "pets (M5 model)".into(),
+            path: "pets".into(),
             rate: 0.0,
             per_cast: 0.0,
             dot: 0.0,
@@ -3797,7 +3797,7 @@ mod tests {
         let report_m6 = constraints.evaluate(&result);
         assert!(
             (report.dry_out.unwrap() - report_m6.energy.burst_seconds as f64).abs() < 1e-5,
-            "scheduler dry-out {:?} vs M6 burst_seconds {}",
+            "scheduler dry-out {:?} vs burst_seconds {}",
             report.dry_out,
             report_m6.energy.burst_seconds
         );

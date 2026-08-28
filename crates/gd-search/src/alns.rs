@@ -26,7 +26,7 @@ pub enum SearchMode {
     Coordinate,
     Alns,
     Optimize,
-    /// C2: run only the selected existing coordinate phase.
+    /// Run only the selected existing coordinate phase.
     Subsystem,
 }
 

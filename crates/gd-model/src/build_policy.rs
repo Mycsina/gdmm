@@ -92,8 +92,8 @@ pub struct UserPolicy {
 
 /// A subsystem that an existing-build improve run can change.
 ///
-/// Masteries and rotation do not have a C2 selector. The preset freezes both
-/// domains to the baseline for every C2 run.
+/// Masteries and rotation are not selectable subsystems. The preset freezes
+/// both domains to the baseline for every subsystem run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Subsystem {
     Skills,
@@ -172,7 +172,7 @@ pub fn parse_subsystems(input: &str) -> Result<BTreeSet<Subsystem>, String> {
     Ok(selected)
 }
 
-/// Build the fail-closed policy preset for a C2 selector.
+/// Build the fail-closed policy preset for selected subsystems.
 pub fn subsystem_preset(selected: &BTreeSet<Subsystem>, baseline: &Build) -> UserPolicy {
     let mut policy = UserPolicy {
         masteries: MasteryPolicy::Fixed(baseline.classes),
@@ -387,7 +387,7 @@ pub struct LockSpec {
 // ---------------------------------------------------------------------------
 
 /// The compiled build policy: canonical IDs only, baseline-anchored where
-/// it must be. This is the only layer the optimizer (B2) touches.
+/// it must be. This is the only layer the optimizer touches.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CompiledBuildPolicy {
     pub masteries: MasteryPolicy,
@@ -405,7 +405,7 @@ pub struct CompiledBuildPolicy {
 
 /// Compiled skills: canonical skill path -> every pin on it (consistent
 /// pins coexist, e.g. `Minimum(10)` AND `Maximum(12)`); absent path =
-/// free. Every kind is kept as-is so B2's enforcement checks each pin
+/// free. Every kind is kept as-is so enforcement checks each pin
 /// against the candidate's hard rank.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CompiledSkillPolicy {
@@ -630,7 +630,7 @@ fn canonical_change_cost_name(name: &str) -> Option<&'static str> {
 }
 
 /// The weighted baseline distance. The vector remains available for display;
-/// `total` is a preference score and never participates in B3 validation.
+/// `total` is a preference score and never participates in policy validation.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct WeightedChangeCost {
     pub gear_replacement: f32,
@@ -707,7 +707,7 @@ impl WeightedChangeCost {
 }
 
 impl ChangeCounts {
-    /// Measure the existing B3 baseline distance between two builds.
+    /// Measure the baseline distance between two builds.
     ///
     /// The result is a vector of semantic counts. It has no scalar weight.
     /// Callers that display change cost must keep these components visible.
@@ -1954,7 +1954,7 @@ fn parse_slot(name: &str) -> Result<Slot, PolicyError> {
 /// path match, else case-insensitive exact name match, else
 /// case-insensitive name-substring match over the base gear records.
 /// Zero matches is unknown; more than one is ambiguous. The resolved item
-/// must be player-usable — the hook B2's enforcement consumes via
+/// must be player-usable — policy enforcement consumes this result via
 /// `ItemDb::is_player_usable`.
 fn resolve_item(query: &str, items: &ItemDb) -> Result<String, PolicyError> {
     if let Some(item) = items.items.iter().find(|i| i.path == query) {
@@ -3234,7 +3234,7 @@ mod tests {
             Some(&vec![SkillPinKind::Minimum(10)])
         );
         // Required and Forbidden keep their own kinds (not folded into
-        // min/max), so B2 can distinguish >0 from >=n.
+        // min/max), so enforcement can distinguish >0 from >=n.
         assert_eq!(
             compiled.skills.pins.get("skills/b1"),
             Some(&vec![SkillPinKind::Maximum(4), SkillPinKind::Required])
@@ -4315,7 +4315,7 @@ mod tests {
     #[test]
     fn compiled_policy_is_deterministic_and_ordered() {
         // BTree-backed maps/sets: the compiled policy's canonical ordering
-        // is stable, so B2 can diff two compiled policies or hash them.
+        // is stable, so callers can diff two compiled policies or hash them.
         let (trees, items, devotions) = fixture_context();
         let user = UserPolicy::default();
         let a = compile_ok(&user, &base_ctx(&trees, &items, &devotions, None));

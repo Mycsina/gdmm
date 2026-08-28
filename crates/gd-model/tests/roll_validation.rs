@@ -1269,13 +1269,11 @@ const OBSERVED_ITEMS: &[(&str, &str)] = &[
     ),
 ];
 
-/// THE ROLL-ENGINE VALIDATION. Every OCR-verified tooltip value of the
-/// eleven captured items (plus the amulet oracle) must equal the seed
-/// engine's rolled value for the item's records and save seed. The one
-/// historical mismatch — the Signet's "+31% to All Damage" — was resolved
-/// 2026-08-12: the game scales `offensiveTotalDamageModifier` with the
-/// item's attributeScalePercent (31 = 24 x 1.3), the engine's NON_SCALING
-/// list was corrected, and the line now matches.
+/// THE ROLL-ENGINE VALIDATION. The expected value for every listed item and
+/// the amulet must equal the seed engine's rolled value for its record and
+/// save seed. The Signet's
+/// "+31% to All Damage" uses `attributeScalePercent` (31 = 24 x 1.3), so
+/// `offensiveTotalDamageModifier` is scaled with the other item attributes.
 #[test]
 fn seed_engine_reproduces_ocr_tooltips_live_data() {
     let store = store();

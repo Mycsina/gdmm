@@ -1473,7 +1473,7 @@ pub struct ItemDb {
 impl ItemDb {
     /// Whether a gear record is player-usable: `false` only for records the
     /// player can never legitimately obtain (see
-    /// [`not_player_usable_paths`]). BuildPolicy (B1) item resolution must
+    /// [`not_player_usable_paths`]). Build-policy item resolution must
     /// call this predicate before admitting an item.
     pub fn is_player_usable(&self, path: &str) -> bool {
         !self.not_player_usable.contains(path)
@@ -1591,7 +1591,7 @@ pub fn build_item_db(store: &Store, vocab: &mut StatVocab) -> ItemDb {
                 // Only recognized slot-applicability flags that are actually
                 // enabled; other 1.0 fields (itemLevel, soulbound, physicsMass,
                 //...) are not applicability flags. This is what picks up
-                // `ranged1h`/`ranged2h` (guns) — the pre-hardcoding missed them.
+                // `ranged1h`/`ranged2h` (guns) are recognized as slot flags.
                 if is_slot_flag(&f.name) && f.values.iter().find_map(as_float) == Some(1.0) {
                     flags.push((f.name.clone(), true));
                 }
@@ -2941,14 +2941,9 @@ mod tests {
 
     #[test]
     fn per_weapon_granted_skill_enables_dual_wield_for_mixed_tiers() {
-        // Evidence for the per-gun grant: both Barrelsmith pistols' granted
-        // skills carry `dualRangedOnly = 1`
-        // (records/skills/itemskills/legendary/item_barrelsmithsalvo.dbr and
-        // item_barrelsmithcrossfire.dbr), and the 2026-08-13 tooltip captures
-        // (OCR-verified) read "Also enables the ability to dual wield ranged
-        // weapons" under each gun's own granted skill. A mixed-tier pair
-        // (one piece in each of the two set records) must therefore be legal
-        // without a same-set 2-piece tier.
+        // Both Barrelsmith pistols grant skills with `dualRangedOnly = 1`.
+        // A mixed-tier pair, with one piece from each set record, must
+        // therefore be legal without a same-set 2-piece tier.
         let salvo = "records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr";
         let crossfire = "records/items/gearweapons/guns1h/d009_gun1h.dbr";
         let salvo_skill = "records/skills/itemskills/legendary/item_barrelsmithsalvo.dbr";
