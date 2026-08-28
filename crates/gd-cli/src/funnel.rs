@@ -477,7 +477,7 @@ fn write_summary(
 ) -> Result<()> {
     let preamble = config.preamble.as_deref().unwrap_or("");
     let mut text = format!(
-        "# Wave 7 discovery funnel\n\n{preamble}## Stage 4 finals\n\n\
+        "# Discovery funnel\n\n{preamble}## Stage 4 finals\n\n\
          | pair | main skill | dps | survival | confidence |\n|---|---|---|---|---|\n",
     );
     for (_, cell) in stage4 {

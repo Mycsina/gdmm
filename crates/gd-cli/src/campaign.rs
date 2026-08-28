@@ -387,7 +387,7 @@ pub(crate) struct UlzuinRow {
 
 fn write_markdown(out_dir: &Path, reports: &[CellReport]) -> Result<()> {
     let mut text = String::from(
-        "# Wave 6 restricted-optimization acceptance campaign\n\n\
+        "# Restricted-optimization acceptance campaign\n\n\
          | build | mode | baseline dps | best dps | gain | front | ttfi s | ttcb s | cost total (vector) | confidence |\n\
          |---|---|---|---|---|---|---|---|---|---|\n",
     );

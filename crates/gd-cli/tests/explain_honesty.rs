@@ -80,7 +80,7 @@ fn explain_round_trip_honesty_on_every_m5_archetype_fixture_live_data() {
         .filter(|p| p.extension().is_some_and(|x| x == "json"))
         .collect();
     files.sort();
-    assert!(!files.is_empty(), "no M5 fixture files found");
+    assert!(!files.is_empty(), "no fixture files found");
     for spec in &files {
         let name = spec.file_name().unwrap().to_string_lossy().to_string();
         // The archetype files are fixture wrappers ({name, spec,

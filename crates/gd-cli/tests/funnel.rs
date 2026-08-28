@@ -20,7 +20,7 @@ fn binary() -> &'static str {
 }
 
 #[test]
-#[ignore = "long: promoted to the wave evidence run"]
+#[ignore = "long-running full-matrix coverage"]
 fn funnel_full_matrix_live_data() {
     let Some(_game) = game_dir() else {
         eprintln!("SKIP: Grim Dawn not found under CrossOver");

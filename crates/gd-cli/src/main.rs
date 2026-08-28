@@ -986,10 +986,10 @@ enum DevCommand {
     },
     /// Regenerate the mechanics/confidence matrix
     /// (docs/mechanics-matrix.md): one row per mechanic, with the source of
-    /// truth per column (data rule / unit test / in-game capture). Data-rule
+    /// truth per column (data rule, unit test, or in-game capture). Data-rule
     /// cells come from the coverage audit, unit-test cells from the
-    /// repo's test names, and capture cells stay "pending capture" until a
-    /// capture campaign fills them.
+    /// repo's test names, and capture cells stay "pending capture" until the
+    /// required captures exist.
     MechanicsMatrix {
         /// Output path (default: docs/mechanics-matrix.md).
         #[arg(long, default_value = "docs/mechanics-matrix.md")]
@@ -7713,7 +7713,7 @@ fn layout_from_spec(
             if stars.len() != full.len() {
                 bail!(
                     "devotion star selection touches constellation {cpath:?} partially \
-                     ({}/{} stars); M19 paths are constellation-granular — select whole \
+                     ({}/{} stars); devotion paths are constellation-granular — select whole \
                      constellations or use the devotions list",
                     stars.len(),
                     full.len()
@@ -8016,7 +8016,7 @@ fn print_blockers(blockers: &[gd_model::devpath::BlockingAffinity]) {
     println!(
         "  The layout is legal as a final layout but cannot be reached by pure \
          additions (a mutual-dependence stall); in-game it would need temporary \
-         feeders and a respec. M10's layout search could prune or downgrade \
+         feeders and a respec. The layout search could prune or downgrade \
          layouts that fail the add-only closure check."
     );
 }
@@ -9837,10 +9837,9 @@ fn roll_corpus(game_dir: &std::path::Path, saves: &[PathBuf], report: bool) -> R
     println!("    values (v11 adds only the ascended affix record and reroll counters),");
     println!("    and no in-game tooltip captures exist in this repo");
     println!("  - the built-in roll engine predicts per-item values by");
-    println!("    replaying the seeds through the game's MINSTD PRNG (constants ported from");
-    println!("    the GDIA engine) and the GDIA-derived per-store draw order; the port is");
-    println!("    pinned to GDIA reference outputs, but the Dmg/Def draw order is not yet");
-    println!("    validated against fresh in-game captures (the oracle test stays ignored)");
+    println!("    replaying the seeds through the game's MINSTD PRNG and the");
+    println!("    per-store draw order; the damage and defense draw order is not");
+    println!("    validated against fresh in-game captures");
     println!("  - still missing for exact reproduction: observed values and the value");
     println!("    quantization (grid/rounding) vs the game");
 
@@ -9853,8 +9852,8 @@ fn roll_corpus(game_dir: &std::path::Path, saves: &[PathBuf], report: bool) -> R
         println!("  The nominal/imported/min/max/conservative modes remain the roll model;");
         println!("  the roll ranges they use are data-defined (lootRandomizerJitter), not fitted.");
         println!("seed optimization: explicitly out of scope (brief non-goal); with no observed");
-        println!("  values there is nothing to optimize against, and a prior review already");
-        println!("  judged exact-seed search unnecessary (robustness stays a rerank).");
+        println!("  values there is nothing to optimize against. Exact-seed search is");
+        println!("  disabled, and robustness stays a rerank.");
     } else {
         let (_, p) = fit.ks_held_out.unwrap_or((f64::MAX, 0.0));
         if p >= 0.05 {
@@ -9930,8 +9929,8 @@ fn report_corpus(
         println!("  (inventory blocks v4 and v11, GDCX-documented) stores only the roll seeds");
         println!("  (`item_seed`/`component_seed`/`augment_seed`) plus reroll counters, never");
         println!("  rolled values, so every corpus triple's `roll` is unobserved. Observed");
-        println!("  per-item values need in-game v1.3 tooltip captures of the acceptance");
-        println!("  character's items (an owner-recorded capture campaign).");
+        println!("  per-item values need in-game v1.3 tooltip captures of the");
+        println!("  character's items from the owner.");
     } else {
         let p = |x: Option<(f64, f64)>| match x {
             Some((d, p)) => format!("D = {d:.4}, p = {p:.4}"),
@@ -10997,11 +10996,11 @@ const MECHANICS: &[MechanicRow] = &[
 ];
 
 /// regenerate the mechanics/confidence matrix document — one row per
-/// mechanic, one column per source of truth (data rule / unit test /
+/// mechanic, one column per source of truth (data rule, unit test,
 /// in-game capture). Data-rule cells come from the coverage audit,
 /// unit-test cells from the repo's own test names, archetype cells from the
 /// fixture tags, and capture cells are "pending capture" until the
-/// campaign fills them.
+/// required captures exist.
 fn mechanics_matrix(game_dir: &Path, output: &Path) -> Result<()> {
     let LoadedModel { store, .. } = load_model(game_dir)?;
     let audit = gd_model::audit::audit_fields(&store);
@@ -13900,8 +13899,8 @@ mod tests {
             report.feasible || report.violation_count <= 1,
             "the allocated build must not regress constraints: {report:?}"
         );
-        // dps calibration moved the landscape (charge-cycle rate, sheet
-        // mode): the fixture's own allocation is no longer the raw-dps
+        // The charge-cycle rate and sheet mode mean that the fixture's own
+        // allocation is no longer the raw-DPS
         // optimum, so the lock is the allocator's OBJECTIVE improvement —
         // the found allocation must rank above the fixture's own (the rank
         // folds the complexity waste) without collapsing the dps.
@@ -13925,13 +13924,12 @@ mod tests {
         );
     }
 
-    /// The v7 shared-term live-data acceptance imports the checked-in save and
-    /// evaluates Grenado with imported rolls. It pins the charge count,
-    /// structural charge-cycle identity, sheet-mode formula, and v7 sheet
-    /// values (125,914 DPS and 95,167 per hit). The captured tooltip mean is
-    /// 121,646.5 and its 160,642 sheet line is a separate game anchor. The
-    /// resulting -21.8% difference remains an explicit flat/composition
-    /// residual; it is not hidden by widening the v7 output tolerance.
+    /// The shared-term live-data test imports the checked-in save and evaluates
+    /// Grenado with imported rolls. It pins the charge count, charge-cycle
+    /// identity, sheet formula, and sheet values (125,914 DPS and 95,167 per
+    /// hit). The captured tooltip mean is 121,646.5, and its 160,642 sheet
+    /// line is a separate game anchor. The resulting -21.8% difference remains
+    /// an explicit flat/composition residual, not a widened output tolerance.
     #[test]
     fn imported_sorc_fixture_shared_terms_match_the_game_anchors_live_data() {
         let Some(game_dir) = default_game_dir() else {
@@ -14007,31 +14005,31 @@ mod tests {
             result.sheet_per_hit,
             result.rate
         );
-        // v7 pins the deterministic imported-data output. The release
-        // acceptance prints these values rounded to display units.
+        // These constants pin the deterministic imported-data output. The
+        // command prints these values rounded to display units.
         const EXPECTED_SHEET_DPS: f32 = 125_914.0;
         const EXPECTED_SHEET_PER_HIT: f32 = 95_167.0;
         assert!(
             (result.sheet_dps - EXPECTED_SHEET_DPS).abs() < 1.0,
-            "v7 sheet dps {:.3} must match the release anchor {:.0}",
+            "sheet dps {:.3} must match the reference value {:.0}",
             result.sheet_dps,
             EXPECTED_SHEET_DPS
         );
         assert!(
             (result.sheet_per_hit - EXPECTED_SHEET_PER_HIT).abs() < 1.0,
-            "v7 sheet per-hit {:.3} must match the release anchor {:.0}",
+            "sheet per-hit {:.3} must match the reference value {:.0}",
             result.sheet_per_hit,
             EXPECTED_SHEET_PER_HIT
         );
 
-        // Keep the game comparison visible. The current v7 value is about
-        // 21.8% below the captured tooltip mean; this is the documented
+        // Keep the game comparison visible. The current value is about 21.8%
+        // below the captured tooltip mean; this is the documented
         // flat/composition residual, not a tolerance for an unknown value.
         const GAME_TOOLTIP_MEAN: f32 = 121_646.5;
         let ratio = result.sheet_per_hit / GAME_TOOLTIP_MEAN;
         assert!(
             (0.781..=0.784).contains(&ratio),
-            "v7 sheet per-hit {:.0} is {:.1}% of the game tooltip mean {:.1}; \
+            "sheet per-hit {:.0} is {:.1}% of the game tooltip mean {:.1}; \
              the unexplained flat/composition residual must remain explicit",
             result.sheet_per_hit,
             ratio * 100.0,

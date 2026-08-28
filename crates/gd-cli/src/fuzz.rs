@@ -1175,8 +1175,8 @@ pub fn has_offensive_procs(ctx: &FuzzCtx, build: &Build) -> bool {
 /// Invariant 9: static and one-skill rotation evaluation agree under the
 /// documented conditions. The single-skill equivalence holds for plain
 /// cooldown-driven castables; the corpus has surfaced structural divergences
-/// between the two arms that are excluded by declared preconditions (the
-/// seeds are pinned by the ignored regression tests, findings):
+/// between the two arms that are excluded by declared preconditions. The
+/// ignored regression tests cover these cases:
 /// - offensive devotion procs (the static excludes proc damage; the rotation
 ///   binds procs to the stream);
 /// - buff-window mains (`skillActiveDuration`; the rotation recasts on
@@ -1969,10 +1969,9 @@ mod tests {
         assert!(failures.is_empty(), "{failures:?}");
     }
 
-    /// PINNED FINDING (xfail; run explicitly to verify the pinned
-    /// state): the static rate model and the rotation simulator diverge on
-    /// two cadence inputs (the seeds below reconstruct deterministically
-    /// from the corpus):
+    /// The static rate model and the rotation simulator diverge on two
+    /// cadence inputs. The seeds below reconstruct deterministically
+    /// from the corpus:
     /// - seed 5464936303824224913 (purifyingflame1, Skill_AttackSpellCone,
     ///   cooldown 0.3 s, cast 0.63 s): the static plain rate is 1/cooldown
     ///   and ignores the cast/animation gate, the simulator gates by
@@ -1985,7 +1984,7 @@ mod tests {
     ///   Invariant 9 asserts the equivalence only under the declared
     ///   preconditions excluding these classes (see `check_static_rotation`).
     #[test]
-    #[ignore = "pinned M21f findings: static/rotation cadence divergences (attack-speed display, cast-time gate); orchestrator fix pending"]
+    #[ignore = "static/rotation cadence divergences (attack-speed display, cast-time gate); fix pending"]
     fn fuzz_pinned_static_rotation_divergences() {
         let Some(model) = model() else {
             return;
@@ -2022,7 +2021,7 @@ mod tests {
         }
     }
 
-    /// PINNED FINDING (regression pin): `gd_evaluator::ledger::fold_sources`
+    /// Regression test for `gd_evaluator::ledger::fold_sources`.
     /// used to fold each skill in isolation, so an allocated modifier (e.g.
     /// blastshield2 of the blastshield1 toggle) folded at level 0 inside its
     /// parent's source instead of its full-build level. The documented
@@ -2030,12 +2029,11 @@ mod tests {
     /// full-build fold") was therefore violated on builds with allocated
     /// modifiers — the provenance sum did not reconcile with the full
     /// fold, and the removal-delta of such a source was not its isolated
-    /// fold. Seed 20260811 (spec below): characterDefensiveAbility folded to
+    /// fold. Seed 20260811 (spec below) produces this case: characterDefensiveAbility folded to
     /// 1651 but the per-source sum was 1551 (deficit 100 = blastshield2's DA
     /// at its full-build level 6 (120) minus its level-0 fold (20) inside
-    /// the parent's source). FIXED in (fold_sources mirrors the
-    /// full-build modifier allocations of permanent sheet skills); this test
-    /// pins the reconciliation.
+    /// the parent's source). The current implementation mirrors full-build
+    /// modifier allocations for permanent sheet skills; this test checks it.
     #[test]
     fn fuzz_pinned_ledger_provenance_modifier_level() {
         let Some(model) = model() else {
