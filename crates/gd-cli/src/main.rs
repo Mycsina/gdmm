@@ -194,19 +194,24 @@ enum Command {
         #[arg(long)]
         no_proc_credit: bool,
     },
-    /// Deterministic per-slot gear-swap advice. Owned mode requires exact
-    /// physical GDIA rows; --general explicitly scans player-usable bases.
+    /// Deterministic per-slot gear-swap advice. Owned mode reads exact
+    /// inventory rows and uses stash-and-gdia sources by default. The
+    /// --ownership-scope all-owned mode also includes equipped and inventory
+    /// rows. The --general flag scans player-usable bases as a separate mode.
     /// Repairs are local to the replacement and the affected slot.
     Swap {
         /// Path to a JSON build spec.
         spec: PathBuf,
-        /// Path to the exact owned-items pool JSON (gdia-export.py format).
+        /// Path to an exact owned-inventory envelope from inventory-build.
         #[arg(long, conflicts_with = "general")]
         stash: Option<PathBuf>,
         /// Scan every player-usable base in the loaded ItemDb. This mode is
         /// not an ownership claim and is never selected implicitly.
         #[arg(long, conflicts_with = "stash")]
         general: bool,
+        /// Owned source scope (default: stash-and-gdia).
+        #[arg(long, value_enum, default_value_t = gearswap::OwnershipScope::StashAndGdia)]
+        ownership_scope: gearswap::OwnershipScope,
         /// Also sweep the top-K × top-K grid across improving slot pairs.
         #[arg(long)]
         pairs: bool,
@@ -2470,6 +2475,7 @@ fn main() -> Result<()> {
             spec,
             stash,
             general,
+            ownership_scope,
             pairs,
             pair_top,
             max_evals,
@@ -2484,6 +2490,7 @@ fn main() -> Result<()> {
             let options = gearswap::SwapOptions {
                 stash_path: stash.as_deref(),
                 general,
+                ownership_scope,
                 execution_profile: execution_profile.as_deref(),
                 pairs,
                 pair_top,

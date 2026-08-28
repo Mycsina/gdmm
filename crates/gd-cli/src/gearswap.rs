@@ -13,12 +13,51 @@ use super::LoadedModel;
 pub(crate) struct SwapOptions<'a> {
     pub stash_path: Option<&'a std::path::Path>,
     pub general: bool,
+    pub ownership_scope: OwnershipScope,
     pub execution_profile: Option<&'a str>,
     pub pairs: bool,
     pub pair_top: usize,
     pub max_evals: u64,
     pub top: usize,
     pub repair_beam: usize,
+}
+
+/// The physical sources that an owned swap scan can use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum OwnershipScope {
+    /// Use character stash, shared transfer, and GDIA items.
+    #[value(name = "stash-and-gdia")]
+    StashAndGdia,
+    /// Use every exact physical item source.
+    #[value(name = "all-owned")]
+    AllOwned,
+}
+
+impl Default for OwnershipScope {
+    fn default() -> Self {
+        Self::StashAndGdia
+    }
+}
+
+impl OwnershipScope {
+    fn name(self) -> &'static str {
+        match self {
+            Self::StashAndGdia => "stash-and-gdia",
+            Self::AllOwned => "all-owned",
+        }
+    }
+
+    fn allows(self, source: &InventorySource) -> bool {
+        match self {
+            Self::StashAndGdia => matches!(
+                source,
+                InventorySource::SaveStash { .. }
+                    | InventorySource::SharedTransfer { .. }
+                    | InventorySource::Gdia { .. }
+            ),
+            Self::AllOwned => !matches!(source, InventorySource::LegacyPool { .. }),
+        }
+    }
 }
 
 /// One scored alternative: the raw sweep numbers. Deltas and confidence
@@ -34,9 +73,15 @@ pub(crate) struct Scored {
 
 #[derive(serde::Serialize)]
 struct StashAccounting {
+    ownership_scope: String,
     entries: usize,
     resolved: usize,
+    included: usize,
+    unresolved: usize,
+    source_counts: std::collections::BTreeMap<String, usize>,
+    excluded_by_policy: std::collections::BTreeMap<String, usize>,
     skipped: Vec<String>,
+    unresolved_reasons: Vec<String>,
 }
 
 pub(crate) const DEFAULT_REPAIR_BEAM: usize = 1;
@@ -158,6 +203,7 @@ pub(crate) fn run_swap_with_repair_beam(
     let SwapOptions {
         stash_path,
         general,
+        ownership_scope,
         execution_profile,
         pairs,
         pair_top,
@@ -346,9 +392,15 @@ pub(crate) fn run_swap_with_repair_beam(
         (
             rows,
             StashAccounting {
+                ownership_scope: "general".to_string(),
                 entries: count,
                 resolved: count,
+                included: count,
+                unresolved: 0,
+                source_counts: std::collections::BTreeMap::new(),
+                excluded_by_policy: std::collections::BTreeMap::new(),
                 skipped: Vec::new(),
+                unresolved_reasons: Vec::new(),
             },
         )
     } else {
@@ -363,12 +415,40 @@ pub(crate) fn run_swap_with_repair_beam(
         {
             bail!("owned mode rejects legacy path-only pool entries; provide exact GDIA instances");
         }
-        let mut rows: Vec<CandidateRow> = pool
-            .items
-            .into_iter()
-            .filter(|row| row.is_exact_physical())
-            .map(|row| CandidateRow::Physical(Box::new(row)))
-            .collect();
+        let gd_search::item_pool::PhysicalPoolResolution {
+            items: pool_items,
+            entries,
+            resolved,
+            unresolved,
+            source_fingerprints: _,
+        } = pool;
+        let mut source_counts = source_count_map();
+        let mut excluded_by_policy = source_count_map();
+        for row in &pool_items {
+            *source_counts
+                .entry(source_kind(&row.source).to_string())
+                .or_default() += 1;
+        }
+        for row in &unresolved {
+            if let Some(source) = &row.source {
+                *source_counts
+                    .entry(source_kind(source).to_string())
+                    .or_default() += 1;
+            }
+        }
+        let mut rows = Vec::new();
+        for row in pool_items {
+            if !row.is_exact_physical() {
+                continue;
+            }
+            if !ownership_scope.allows(&row.source) {
+                *excluded_by_policy
+                    .entry(source_kind(&row.source).to_string())
+                    .or_default() += 1;
+                continue;
+            }
+            rows.push(CandidateRow::Physical(Box::new(row)));
+        }
         if rows.is_empty() {
             bail!("owned pool resolves to zero exact physical item instances");
         }
@@ -377,17 +457,30 @@ pub(crate) fn run_swap_with_repair_beam(
                 .cmp(b.base_record())
                 .then(a.instance_id().cmp(b.instance_id()))
         });
-        let skipped: Vec<String> = pool
-            .unresolved
+        let skipped: Vec<String> = unresolved.iter().map(|u| u.base_record.clone()).collect();
+        let unresolved_reasons: Vec<String> = unresolved
             .iter()
-            .map(|u| u.base_record.clone())
+            .map(|u| {
+                if u.base_record.is_empty() {
+                    u.reason.clone()
+                } else {
+                    format!("{}: {}", u.base_record, u.reason)
+                }
+            })
             .collect();
+        let included = rows.len();
         (
             rows,
             StashAccounting {
-                entries: pool.entries,
-                resolved: pool.resolved,
+                ownership_scope: ownership_scope.name().to_string(),
+                entries,
+                resolved,
+                included,
+                unresolved: unresolved.len(),
+                source_counts,
+                excluded_by_policy,
                 skipped,
+                unresolved_reasons,
             },
         )
     };
@@ -824,6 +917,40 @@ impl CandidateRow {
             },
         }
     }
+}
+
+fn source_kind(source: &InventorySource) -> &'static str {
+    match source {
+        InventorySource::Equipped { .. } => "Equipped",
+        InventorySource::SaveStash { .. } => "SaveStash",
+        InventorySource::SaveInventory { .. } => "SaveInventory",
+        InventorySource::SharedTransfer { .. } => "SharedTransfer",
+        InventorySource::Gdia { .. } => "Gdia",
+        InventorySource::LegacyPool { .. } => "LegacyPool",
+    }
+}
+
+fn source_count_map() -> std::collections::BTreeMap<String, usize> {
+    [
+        "Equipped",
+        "SaveStash",
+        "SaveInventory",
+        "SharedTransfer",
+        "Gdia",
+        "LegacyPool",
+    ]
+    .into_iter()
+    .map(|kind| (kind.to_string(), 0))
+    .collect()
+}
+
+fn format_source_counts(counts: &std::collections::BTreeMap<String, usize>) -> String {
+    counts
+        .iter()
+        .filter(|(_, count)| **count > 0)
+        .map(|(source, count)| format!("{source}={count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 fn reject(
@@ -1301,10 +1428,40 @@ pub(crate) fn render_markdown(report: &SwapReport) -> String {
     );
     let _ = writeln!(
         out,
-        "- stash: {} entries, {} resolved, {} dropped (unknown record paths)",
+        "- ownership scope: `{}`\n- owned pool: {} entries, {} resolved, {} included, {} unresolved rows",
+        report.stash.ownership_scope,
         report.stash.entries,
         report.stash.resolved,
-        report.stash.skipped.len()
+        report.stash.included,
+        report.stash.unresolved,
+    );
+    if !report.stash.unresolved_reasons.is_empty() {
+        let _ = writeln!(
+            out,
+            "- unresolved details: {}",
+            report.stash.unresolved_reasons.join("; ")
+        );
+    }
+    let _ = writeln!(
+        out,
+        "- source counts: {}",
+        format_source_counts(&report.stash.source_counts)
+    );
+    let excluded = report
+        .stash
+        .excluded_by_policy
+        .iter()
+        .filter(|(_, count)| **count > 0)
+        .map(|(source, count)| format!("{source}={count}"))
+        .collect::<Vec<_>>();
+    let _ = writeln!(
+        out,
+        "- excluded by ownership policy: {}",
+        if excluded.is_empty() {
+            "none".to_string()
+        } else {
+            excluded.join(", ")
+        }
     );
     if let Some(pair) = &report.best_pair {
         let _ = writeln!(
@@ -1648,6 +1805,7 @@ mod tests {
         SwapOptions {
             stash_path: Some(stash),
             general: false,
+            ownership_scope: OwnershipScope::StashAndGdia,
             execution_profile: None,
             pairs,
             pair_top: 6,
@@ -1661,6 +1819,7 @@ mod tests {
         SwapOptions {
             stash_path: None,
             general: true,
+            ownership_scope: OwnershipScope::StashAndGdia,
             execution_profile: None,
             pairs: false,
             pair_top: 6,
@@ -2098,6 +2257,167 @@ mod tests {
         };
         let reason = equipped_source_matches_slot(&unknown, Slot::MainHand).unwrap_err();
         assert!(reason.contains("source slot is unknown"));
+    }
+
+    #[test]
+    fn ownership_scopes_cover_every_inventory_source() {
+        let sources = [
+            (
+                InventorySource::Equipped {
+                    save_sha256: "save".into(),
+                    slot: "Head".into(),
+                },
+                false,
+                true,
+            ),
+            (
+                InventorySource::SaveStash {
+                    save_sha256: "save".into(),
+                    tab: 0,
+                    index: 0,
+                },
+                true,
+                true,
+            ),
+            (
+                InventorySource::SaveInventory {
+                    save_sha256: "save".into(),
+                    bag: 0,
+                    index: 0,
+                },
+                false,
+                true,
+            ),
+            (
+                InventorySource::SharedTransfer {
+                    transfer_sha256: "transfer".into(),
+                    file_kind: "stash.gst".into(),
+                    tab: 0,
+                    index: 0,
+                },
+                true,
+                true,
+            ),
+            (
+                InventorySource::Gdia {
+                    db_sha256: "db".into(),
+                    gdia_id: 1,
+                },
+                true,
+                true,
+            ),
+            (
+                InventorySource::LegacyPool {
+                    pool_id: "legacy".into(),
+                    index: 0,
+                },
+                false,
+                false,
+            ),
+        ];
+        for (source, default_allowed, all_owned_allowed) in sources {
+            assert_eq!(
+                OwnershipScope::StashAndGdia.allows(&source),
+                default_allowed,
+                "unexpected default policy for {}",
+                source_kind(&source)
+            );
+            assert_eq!(
+                OwnershipScope::AllOwned.allows(&source),
+                all_owned_allowed,
+                "unexpected all-owned policy for {}",
+                source_kind(&source)
+            );
+        }
+    }
+
+    #[test]
+    fn default_scope_reports_excluded_exact_sources() {
+        let raw = spec_with_gear(
+            serde_json::json!({
+                "Head": {"item": "records/items/gearhead/tiny_head.dbr"}
+            }),
+            None,
+        );
+        let sources = [
+            InventorySource::Equipped {
+                save_sha256: "save".into(),
+                slot: "Head".into(),
+            },
+            InventorySource::SaveStash {
+                save_sha256: "save".into(),
+                tab: 0,
+                index: 1,
+            },
+            InventorySource::SaveInventory {
+                save_sha256: "save".into(),
+                bag: 0,
+                index: 2,
+            },
+            InventorySource::SharedTransfer {
+                transfer_sha256: "transfer".into(),
+                file_kind: "stash.gst".into(),
+                tab: 0,
+                index: 3,
+            },
+            InventorySource::Gdia {
+                db_sha256: "db".into(),
+                gdia_id: 4,
+            },
+        ];
+        let items = sources
+            .into_iter()
+            .map(|source| {
+                serde_json::json!({
+                    "instance_id": source.instance_id(),
+                    "source": source,
+                    "position": null,
+                    "base_record": "records/items/gearhead/tiny_head_better.dbr",
+                    "prefix_record": "", "suffix_record": "", "modifier_record": "",
+                    "transmute_record": "", "component_record": "",
+                    "relic_completion_bonus_record": "", "augment_record": "",
+                    "ascended_affix_record": "", "ascended_affix_2h_record": "",
+                    "item_seed": 0, "component_seed": 0, "augment_seed": 0,
+                    "seed_rerolls": 0, "affix_rerolls": 0, "stack_count": 1
+                })
+            })
+            .collect::<Vec<_>>();
+        let pool = std::env::temp_dir().join(format!(
+            "gdmm-gearswap-policy-{}-{}.json",
+            std::process::id(),
+            STASH_FILE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        let document = serde_json::json!({
+            "schema": "gdmm-inventory-v1",
+            "source_fingerprints": {},
+            "items": items,
+            "unresolved": []
+        });
+        std::fs::write(&pool, serde_json::to_string(&document).unwrap()).unwrap();
+        let report = run_swap(&raw, tiny_model(), &swap_options(&pool, false)).unwrap();
+        assert_eq!(report.stash.ownership_scope, "stash-and-gdia");
+        assert_eq!(report.stash.included, 3);
+        assert_eq!(report.stash.excluded_by_policy["Equipped"], 1);
+        assert_eq!(report.stash.excluded_by_policy["SaveInventory"], 1);
+        assert_eq!(report.stash.source_counts["Gdia"], 1);
+        assert_eq!(report.stash.source_counts["SharedTransfer"], 1);
+        assert_eq!(report.stash.source_counts["SaveStash"], 1);
+        let markdown = render_markdown(&report);
+        assert!(markdown.contains("ownership scope: `stash-and-gdia`"));
+        assert!(markdown.contains("excluded by ownership policy: Equipped=1, SaveInventory=1"));
+        let mut all_owned = swap_options(&pool, false);
+        all_owned.ownership_scope = OwnershipScope::AllOwned;
+        let report = run_swap(&raw, tiny_model(), &all_owned).unwrap();
+        assert_eq!(report.stash.ownership_scope, "all-owned");
+        assert_eq!(report.stash.included, 5);
+        assert!(
+            report
+                .stash
+                .excluded_by_policy
+                .values()
+                .all(|count| *count == 0)
+        );
+        let _ = std::fs::remove_file(pool);
     }
 
     #[test]
