@@ -7148,6 +7148,29 @@ mod tests {
     }
 
     #[test]
+    fn gear_bonus_cache_reuses_one_snapshot_for_concurrent_equal_builds() {
+        let vocab = StatVocab::new();
+        let trees = [tree0()];
+        let sets = HashMap::new();
+        let items = empty_items();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let build = Build::default();
+
+        let snapshots = std::thread::scope(|scope| {
+            (0..8)
+                .map(|_| scope.spawn(|| ev.bonus_cache.get(&ev, &build)))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .map(|thread| thread.join().expect("cache worker"))
+                .collect::<Vec<_>>()
+        });
+
+        for snapshot in &snapshots[1..] {
+            assert!(std::sync::Arc::ptr_eq(&snapshots[0], snapshot));
+        }
+    }
+
+    #[test]
     fn secondary_rider_pools_fold_into_the_parent_hit() {
         // an allocated SkillSecondary_AttackRadius node attached
         // as its parent's modifier contributes its flat pools to the

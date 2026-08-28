@@ -6,6 +6,7 @@
 | Checkpoint JSON and I/O under archive mutex | `crates/gd-search/src/diverse.rs` (`SharedArchive::maybe_checkpoint`) | Remove serialization and durable-I/O contention | Medium | `cargo test --release -p gd-search diverse::tests::checkpoint_lock_hold_baseline -- --ignored --nocapture` | 1,024 entries / 954,829 bytes: 43.041-44.667 ms lock wait | 40.739-40.817 ms snapshot-only lock wait (5.2-8.8% lower); writer is lock-free | ✅ Applied |
 | Unbounded exact-HV dimensions | `crates/gd-search/src/diverse.rs` (`hv_recursive`) | Prevent impractical recursive growth | Low | `cargo test --release -p gd-search diverse::tests::exact_hypervolume_dimension_baseline -- --ignored --nocapture` | 64 points: 3D 0.77 ms; 4D 11.34 ms; 5D 165.22 ms; 6D 2.75 s | Exact-HV requests capped at 4 dimensions; default remains 3 | ✅ Applied |
 | Repeated archive bounds scans | `crates/gd-search/src/archive.rs` (`Archive::weighted_best`) | O(n²·d) to O(n·d) | Low | `cargo test --release -p gd-search archive::tests::weighted_best_large_archive_benchmark -- --ignored --nocapture` | 125.08 ms/selection | 42.000 µs/selection (host variance) | ✅ Applied |
+| Gear-bonus snapshot lock contention | `crates/gd-evaluator/src/gearbonus.rs` (`BonusCache::get`) | Resolve independent addon candidates in parallel | Low | Release `gd-cli swap` with `/tmp/gear-one-14-env.json` and a 120 s cap | No report in 120.02 s | 68.45 s, 96,979 evaluations, report written | ✅ Applied (>43% faster) |
 
 The exact-hypervolume baseline uses 64 deterministic points with distinct
 coordinates. Two warm runs on 2026-08-11 measured 0.67-0.77 ms at 3D,
@@ -33,3 +34,14 @@ The optimized implementation precomputes each dimension's bounds once; two
 post-change runs measured 47.71 µs and 41.79 µs. The table uses the slower
 post-change result. The focused selector tests returned the same entries before
 and after this performance-only change.
+
+The gear-swap benchmark uses 14 exact physical rows, one for each equipped
+slot. This keeps candidate count fixed while exercising the complete
+augment-by-component repair grid. The old single-entry cache held one mutex
+while it resolved every distinct gear state, so parallel candidates ran in
+series. The replacement uses 16 bounded shards. Equal source lists still
+resolve once, while independent source lists can resolve in parallel. The
+baseline produced no report before the 120.02-second cap. The changed build
+completed the same command in 68.45 seconds and wrote a 96,979-evaluation
+report. Cache identity, concurrent reuse, evaluator tests, and gear-swap tests
+guard result equivalence.

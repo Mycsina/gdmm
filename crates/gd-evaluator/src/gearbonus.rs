@@ -16,6 +16,7 @@
 use crate::build::Evaluator;
 use gd_model::build_spec::Build;
 use gd_model::items::{Classification, Item, SLOTS, Slot};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
 /// Which record pool a resolved source lives in.
@@ -154,6 +155,19 @@ impl GearSourcesKey {
             component: slots_vec(&build.gear.component),
             relic_bonus: build.gear.relic_bonus.clone(),
         }
+    }
+
+    fn hash_build(build: &Build) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        for slot in SLOTS {
+            build.gear.items.get(slot).hash(&mut hasher);
+            build.gear.prefix.get(slot).hash(&mut hasher);
+            build.gear.suffix.get(slot).hash(&mut hasher);
+            build.gear.augment.get(slot).hash(&mut hasher);
+            build.gear.component.get(slot).hash(&mut hasher);
+        }
+        build.gear.relic_bonus.hash(&mut hasher);
+        hasher.finish()
     }
 
     /// Exact equality against the candidate's sources. Iterates the
@@ -421,18 +435,27 @@ impl GearBonusSources {
     }
 }
 
-/// Single-entry snapshot cache keyed by the exact gear source list.
-#[derive(Default)]
+const BONUS_CACHE_SHARDS: usize = 16;
+
+/// Bounded snapshot cache keyed by the exact gear source list.
 pub struct BonusCache {
-    entry: Mutex<Option<(GearSourcesKey, Arc<GearBonusSources>)>>,
+    entries: [Mutex<Option<(GearSourcesKey, Arc<GearBonusSources>)>>; BONUS_CACHE_SHARDS],
+}
+
+impl Default for BonusCache {
+    fn default() -> Self {
+        Self {
+            entries: std::array::from_fn(|_| Mutex::new(None)),
+        }
+    }
 }
 
 impl BonusCache {
     /// The resolved snapshot for `build`'s gear state, rebuilt only when the
     /// source paths changed since the cached snapshot was taken.
     pub fn get(&self, ev: &Evaluator<'_>, build: &Build) -> Arc<GearBonusSources> {
-        let mut guard = self
-            .entry
+        let shard = GearSourcesKey::hash_build(build) as usize & (BONUS_CACHE_SHARDS - 1);
+        let mut guard = self.entries[shard]
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some((key, snap)) = guard.as_ref()
@@ -443,5 +466,28 @@ impl BonusCache {
         let snap = Arc::new(GearBonusSources::resolve(ev, build));
         *guard = Some((GearSourcesKey::of(build), Arc::clone(&snap)));
         snap
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_key_hash_tracks_every_cached_gear_source() {
+        let base = Build::default();
+        let mut changed = base.clone();
+        changed.gear.component.insert(
+            Slot::Head,
+            "records/items/materia/test_component.dbr".to_string(),
+        );
+
+        let key = GearSourcesKey::of(&base);
+        assert!(key.matches(&base));
+        assert!(!key.matches(&changed));
+        assert_ne!(
+            GearSourcesKey::hash_build(&base),
+            GearSourcesKey::hash_build(&changed)
+        );
     }
 }
