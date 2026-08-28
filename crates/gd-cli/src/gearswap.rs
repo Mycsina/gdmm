@@ -413,7 +413,9 @@ pub(crate) fn run_swap_with_repair_beam(
                 .iter()
                 .any(|row| matches!(row.source, Some(InventorySource::LegacyPool { .. })))
         {
-            bail!("owned mode rejects legacy path-only pool entries; provide exact GDIA instances");
+            bail!(
+                "owned mode rejects legacy path-only pool entries; provide exact physical inventory instances"
+            );
         }
         let gd_search::item_pool::PhysicalPoolResolution {
             items: pool_items,

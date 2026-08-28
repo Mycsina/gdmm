@@ -86,6 +86,34 @@ Each line marks a slot `OWNED` (already in the stash) or `FARM` (not
 owned; go farm it). Feed a FARM item name to `gdmm resolve` for its
 record, or look it up on GrimTools to see where it drops.
 
+## Improve gear from owned items
+
+First, build one inventory file from the sources that you want to use:
+
+    gdmm inventory-build --player player.gdc \
+      --transfer transfer.gst --gdia pool.json --output owned.json
+
+Then compare each gear slot with the exact physical items in that file:
+
+    gdmm swap current.json --stash owned.json --save swaps.json
+
+The default ownership scope uses the personal stash, shared transfer stash,
+and GDIA. It does not use equipped items or character inventory bags. Use
+`--ownership-scope all-owned` when you also want those sources.
+
+Each physical copy is a separate candidate. Its affixes, components,
+augments, and roll seeds affect its score. The solver can also repair the
+changed slot's addons, attributes, and skills. The report states the repair
+level for each result.
+
+Use `--pairs` to check two-item changes:
+
+    gdmm swap current.json --stash owned.json --pairs \
+      --pair-top 6 --max-evals 20000 --save pairs.json
+
+The pair evaluation cap includes coupled repair work. If the cap stops the
+run, the report gives the number of combinations that it did not check.
+
 ## Constrained search
 
 Search flags let you pin gear, warm-start from a build, choose what
