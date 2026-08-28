@@ -219,6 +219,10 @@ enum Command {
         /// Alternatives listed per slot (default 3).
         #[arg(long, default_value_t = 3)]
         top: usize,
+        /// Number of exact Tier-0 candidates per slot sent to coupled repair
+        /// (default 1). A bounded run reports skipped candidates explicitly.
+        #[arg(long, default_value_t = gearswap::DEFAULT_REPAIR_BEAM)]
+        repair_beam: usize,
         /// Named execution profile for scoring (default practical).
         #[arg(long)]
         execution_profile: Option<String>,
@@ -2470,6 +2474,7 @@ fn main() -> Result<()> {
             pair_top,
             max_evals,
             top,
+            repair_beam,
             execution_profile,
             save,
         } => {
@@ -2484,6 +2489,7 @@ fn main() -> Result<()> {
                 pair_top,
                 max_evals,
                 top,
+                repair_beam,
             };
             let report = gearswap::run_swap(&raw, model, &options)?;
             print!("{}", gearswap::render_markdown(&report));

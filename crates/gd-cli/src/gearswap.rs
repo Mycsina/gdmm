@@ -18,6 +18,7 @@ pub(crate) struct SwapOptions<'a> {
     pub pair_top: usize,
     pub max_evals: u64,
     pub top: usize,
+    pub repair_beam: usize,
 }
 
 /// One scored alternative: the raw sweep numbers. Deltas and confidence
@@ -37,6 +38,8 @@ struct StashAccounting {
     resolved: usize,
     skipped: Vec<String>,
 }
+
+pub(crate) const DEFAULT_REPAIR_BEAM: usize = 1;
 
 #[derive(serde::Serialize)]
 struct CandidateRejection {
@@ -83,6 +86,9 @@ struct SlotReport {
     baseline_dps: f32,
     baseline_survival: f32,
     candidates_evaluated: usize,
+    tier0_evaluated: usize,
+    repair_evaluated: usize,
+    repair_skipped: usize,
     rejected: Vec<CandidateRejection>,
     rejection_buckets: std::collections::BTreeMap<String, usize>,
     upgrade_found: bool,
@@ -109,6 +115,7 @@ pub(crate) struct SwapReport {
     execution_profile: String,
     stash: StashAccounting,
     evaluations: u64,
+    repair_beam: usize,
     pairs_capped: bool,
     pairs_skipped_combinations: u64,
     slots: Vec<SlotReport>,
@@ -123,6 +130,19 @@ pub(crate) fn run_swap(
     model: LoadedModel,
     options: &SwapOptions,
 ) -> Result<SwapReport> {
+    run_swap_with_repair_beam(raw, model, options, options.repair_beam)
+}
+
+/// Run the one-slot sweep with a bounded exact-repair beam. Every eligible
+/// physical row receives one exact Tier-0 evaluator score, but only the top K
+/// per slot enters coupled addon and allocator repair. The report carries the
+/// exact counts; a bounded run is never presented as complete advice.
+pub(crate) fn run_swap_with_repair_beam(
+    raw: &serde_json::Value,
+    model: LoadedModel,
+    options: &SwapOptions,
+    repair_beam: usize,
+) -> Result<SwapReport> {
     use gd_model::build_policy::{PolicyCompile, UserPolicy, compile};
 
     let SwapOptions {
@@ -133,9 +153,13 @@ pub(crate) fn run_swap(
         pair_top,
         max_evals,
         top,
+        repair_beam: _,
     } = options;
     if *top == 0 {
         bail!("--top must be at least 1");
+    }
+    if repair_beam == 0 {
+        bail!("--repair-beam must be at least 1");
     }
     if *general == stash_path.is_some() {
         bail!("choose exactly one candidate mode: --stash for owned items or --general");
@@ -379,7 +403,7 @@ pub(crate) fn run_swap(
 
         let mut rejected: Vec<CandidateRejection> = Vec::new();
         let mut rejection_buckets = std::collections::BTreeMap::new();
-        let mut scored: Vec<CandEval> = Vec::new();
+        let mut eligible: Vec<RepairCandidate> = Vec::new();
         let mut candidates_evaluated = 0usize;
         for row in &candidates {
             let Some(&item_id) = items.by_path.get(row.base_record()) else {
@@ -455,10 +479,40 @@ pub(crate) fn run_swap(
                 continue;
             }
             candidates_evaluated += 1;
-            let repaired = engine.repair_one_slot(&baseline, &cand, slot, 4);
+            let tier0_outcome = engine.evaluate_once(&cand);
+            evaluations += 1;
+            eligible.push(RepairCandidate {
+                tier0_rank: engine.tier0_rank_for_outcome(&tier0_outcome),
+                cand,
+                path: item.path.clone(),
+                name: item.name.clone(),
+                instance_id: row.instance_id().to_string(),
+                metadata: row.metadata(),
+            });
+        }
+        eligible.sort_by(|a, b| {
+            b.tier0_rank
+                .0
+                .cmp(&a.tier0_rank.0)
+                .then(b.tier0_rank.1.total_cmp(&a.tier0_rank.1))
+                .then(b.tier0_rank.2.total_cmp(&a.tier0_rank.2))
+                .then(b.tier0_rank.3.total_cmp(&a.tier0_rank.3))
+                .then(a.instance_id.cmp(&b.instance_id))
+                .then(a.path.cmp(&b.path))
+        });
+        let repair_evaluated = eligible.len().min(repair_beam);
+        let repair_skipped = eligible.len().saturating_sub(repair_evaluated);
+        let mut scored: Vec<CandEval> = Vec::new();
+        for candidate in eligible.into_iter().take(repair_beam) {
+            let repaired = engine.repair_one_slot(&baseline, &candidate.cand, slot, 4);
             evaluations += repaired.evaluations;
             if let Some(reason) = repaired.rejection {
-                reject(&mut rejected, &mut rejection_buckets, &item.name, reason);
+                reject(
+                    &mut rejected,
+                    &mut rejection_buckets,
+                    &candidate.name,
+                    reason,
+                );
                 continue;
             }
             let normalized = repaired.build;
@@ -467,7 +521,7 @@ pub(crate) fn run_swap(
                 reject(
                     &mut rejected,
                     &mut rejection_buckets,
-                    &item.name,
+                    &candidate.name,
                     "frontier projection failed",
                 );
                 continue;
@@ -475,9 +529,9 @@ pub(crate) fn run_swap(
             evaluations += 1;
             scored.push(CandEval {
                 scored: Scored {
-                    path: item.path.clone(),
-                    name: item.name.clone(),
-                    instance_id: row.instance_id().to_string(),
+                    path: candidate.path,
+                    name: candidate.name,
+                    instance_id: candidate.instance_id,
                     primary: point.primary_value(),
                     survival: point.value(gd_search::archive::Dimension::Survival),
                 },
@@ -486,7 +540,7 @@ pub(crate) fn run_swap(
                 normalized,
                 repair_tier: repaired.highest_tier,
                 secondary_changes: repaired.secondary_changes,
-                metadata: row.metadata(),
+                metadata: candidate.metadata,
             });
         }
         scored.sort_by(|a, b| {
@@ -555,6 +609,9 @@ pub(crate) fn run_swap(
             baseline_dps: baseline_primary,
             baseline_survival,
             candidates_evaluated,
+            tier0_evaluated: candidates_evaluated,
+            repair_evaluated,
+            repair_skipped,
             rejected,
             rejection_buckets,
             upgrade_found,
@@ -590,6 +647,7 @@ pub(crate) fn run_swap(
         execution_profile: profile_name.to_string(),
         stash,
         evaluations,
+        repair_beam,
         pairs_capped,
         pairs_skipped_combinations,
         slots: slot_reports,
@@ -605,6 +663,15 @@ struct CandEval {
     normalized: Build,
     repair_tier: u8,
     secondary_changes: Vec<String>,
+    metadata: CandidateMetadata,
+}
+
+struct RepairCandidate {
+    tier0_rank: gd_search::search::RankKey,
+    cand: Build,
+    path: String,
+    name: String,
+    instance_id: String,
     metadata: CandidateMetadata,
 }
 
@@ -1094,8 +1161,8 @@ pub(crate) fn render_markdown(report: &SwapReport) -> String {
     let _ = writeln!(out, "# gdmm gear swap");
     let _ = writeln!(
         out,
-        "\n- execution profile: `{}`\n- evaluations: {}",
-        report.execution_profile, report.evaluations
+        "\n- execution profile: `{}`\n- evaluations: {}\n- repair beam: {} exact Tier-0 candidates per slot; advice is not complete",
+        report.execution_profile, report.evaluations, report.repair_beam
     );
     let _ = writeln!(
         out,
@@ -1140,6 +1207,11 @@ pub(crate) fn render_markdown(report: &SwapReport) -> String {
                 slot.candidates_evaluated
             );
         }
+        let _ = writeln!(
+            out,
+            "\nTier-0: {} exact, repair: {} evaluated, {} skipped by exact Tier-0 beam (bounded; not complete)",
+            slot.tier0_evaluated, slot.repair_evaluated, slot.repair_skipped
+        );
         if !slot.alternatives.is_empty() {
             let _ = writeln!(
                 out,
@@ -1419,6 +1491,7 @@ mod tests {
             pair_top: 6,
             max_evals: 20000,
             top: 3,
+            repair_beam: 8,
         }
     }
 
@@ -1431,6 +1504,7 @@ mod tests {
             pair_top: 6,
             max_evals: 20_000,
             top: 3,
+            repair_beam: 8,
         }
     }
 

@@ -1144,6 +1144,22 @@ impl<'a> SearchEngine<'a> {
         self.eval(build)
     }
 
+    /// Rank an exact Tier-0 evaluation for a one-slot repair beam.
+    ///
+    /// This key keeps the exact configured objective, including waste terms,
+    /// ahead of constraint margins. The caller rejects independently illegal
+    /// loadouts and policies before the beam. Repairable gear requirements are
+    /// handled by the coupled repair after selection.
+    pub fn tier0_rank_for_outcome(&self, out: &EvalOutcome) -> RankKey {
+        let report = self.constraint_report(out);
+        (
+            0,
+            self.objective_with_waste(out, &report),
+            report.minimum_normalized_margin,
+            out.result.dps_total(),
+        )
+    }
+
     /// Return the build form that the evaluator and archive must use.
     /// Imported seeds are kept only for unchanged base, prefix, and suffix
     /// records from the injected baseline.
@@ -12567,6 +12583,54 @@ mod tests {
             Some(&"head_comp".to_string()),
             "tier 2 must retain the beneficial tier 1 addon"
         );
+    }
+
+    #[test]
+    fn tier0_objective_order_promotes_attribute_gated_candidate_for_repair() {
+        let (mut vocab, trees, mut db, mut baseline) = optimize_fixture();
+        baseline.skills.points.insert("main".to_string(), 1);
+        vocab.intern("characterStrength");
+        vocab.intern("characterDexterity");
+        vocab.intern("characterIntelligence");
+        let damage = vocab.get("offensivePhysicalMin").unwrap();
+        let damage_max = vocab.get("offensivePhysicalMax").unwrap();
+        let mut gated = gear_item("gated-helm", Slot::Head, false);
+        gated.stats = vec![(damage, 1_000.0), (damage_max, 1_000.0)];
+        gated.reqs[1] = 100;
+        let gated_id = db.items.len() as u32;
+        gated.id = gated_id;
+        db.by_path.insert(gated.path.clone(), gated_id);
+        db.by_slot[gd_model::items::slot_index(Slot::Head)].push(gated_id);
+        db.items.push(gated);
+        let mut candidate = baseline.clone();
+        candidate
+            .gear
+            .items
+            .insert(Slot::Head, "gated-helm".to_string());
+        let sets = HashMap::new();
+        let engine = SearchEngine::new(
+            evaluator(trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                attribute_budget: Some(50),
+                ..Default::default()
+            },
+        );
+        let baseline_outcome = engine.evaluate_once(&baseline);
+        let candidate_outcome = engine.evaluate_once(&candidate);
+        let baseline_rank = engine.tier0_rank_for_outcome(&baseline_outcome);
+        let candidate_rank = engine.tier0_rank_for_outcome(&candidate_outcome);
+        assert_eq!(candidate_rank.0, 0);
+        assert!(
+            candidate_rank.1 > baseline_rank.1,
+            "exact Tier-0 objective must retain the higher-DPS gated candidate"
+        );
+        let repaired = engine.repair_one_slot(&baseline, &candidate, Slot::Head, 2);
+        assert!(repaired.rejection.is_none(), "repair: {repaired:?}");
+        assert_eq!(repaired.highest_tier, 2);
+        assert!(repaired.build.attributes[0] > 0);
     }
 
     #[test]

@@ -7,6 +7,7 @@
 | Unbounded exact-HV dimensions | `crates/gd-search/src/diverse.rs` (`hv_recursive`) | Prevent impractical recursive growth | Low | `cargo test --release -p gd-search diverse::tests::exact_hypervolume_dimension_baseline -- --ignored --nocapture` | 64 points: 3D 0.77 ms; 4D 11.34 ms; 5D 165.22 ms; 6D 2.75 s | Exact-HV requests capped at 4 dimensions; default remains 3 | ✅ Applied |
 | Repeated archive bounds scans | `crates/gd-search/src/archive.rs` (`Archive::weighted_best`) | O(n²·d) to O(n·d) | Low | `cargo test --release -p gd-search archive::tests::weighted_best_large_archive_benchmark -- --ignored --nocapture` | 125.08 ms/selection | 42.000 µs/selection (host variance) | ✅ Applied |
 | Gear-bonus snapshot lock contention | `crates/gd-evaluator/src/gearbonus.rs` (`BonusCache::get`) | Resolve independent addon candidates in parallel | Low | Release `gd-cli swap` with `/tmp/gear-one-14-env.json` and a 120 s cap | No report in 120.02 s | 68.45 s, 96,979 evaluations, report written | ✅ Applied (>43% faster) |
+| Owner gear repair breadth | `crates/gd-cli/src/gearswap.rs` (`DEFAULT_REPAIR_BEAM`) | Bound coupled repair after exact Tier-0 scoring | Low | Release `gd-cli swap` with the 4,281-row owner inventory | Beam 8: no report in 180.02 s | Beam 1: 101.35 s, 135,014 evaluations, report written | ✅ Applied (>43% faster) |
 
 The exact-hypervolume baseline uses 64 deterministic points with distinct
 coordinates. Two warm runs on 2026-08-11 measured 0.67-0.77 ms at 3D,
@@ -45,3 +46,11 @@ baseline produced no report before the 120.02-second cap. The changed build
 completed the same command in 68.45 seconds and wrote a 96,979-evaluation
 report. Cache identity, concurrent reuse, evaluator tests, and gear-swap tests
 guard result equivalence.
+
+The owner gear-swap benchmark scores all 4,281 exact physical rows at Tier 0.
+Coupled addon, attribute, and skill repair then runs for the configured number
+of candidates in each slot. A repair beam of eight did not finish before the
+180.02-second cap. A beam of one completed in 101.35 seconds and wrote a
+135,014-evaluation report. The JSON and Markdown reports include the selected
+beam and the exact evaluated and skipped counts. Users can request a wider,
+slower repair beam explicitly.
