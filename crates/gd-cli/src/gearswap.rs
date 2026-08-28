@@ -103,6 +103,16 @@ struct PairReport {
     slot_b: String,
     item_b: String,
     name_b: String,
+    instance_id_a: String,
+    instance_id_b: String,
+    component_a: String,
+    augment_a: String,
+    component_b: String,
+    augment_b: String,
+    relic_bonus_a: String,
+    relic_bonus_b: String,
+    repair_tier: u8,
+    secondary_changes: Vec<String>,
     dps_delta: f32,
     survival_delta: f32,
 }
@@ -169,11 +179,6 @@ pub(crate) fn run_swap_with_repair_beam(
     }
     if *pairs && *max_evals == 0 {
         bail!("--max-evals must be at least 1");
-    }
-    if *pairs {
-        bail!(
-            "physical two-slot advice is unavailable until the dedicated two-slot implementation; --pairs was not run"
-        );
     }
     let stash_raw = stash_path
         .map(|path| {
@@ -389,11 +394,12 @@ pub(crate) fn run_swap_with_repair_beam(
 
     let mut evaluations = 0u64;
     let mut slot_reports = Vec::new();
-    let mut improving: Vec<(Slot, Vec<CandEval>)> = Vec::new();
+    let mut pair_seeds: Vec<(Slot, Vec<CandEval>)> = Vec::new();
     for slot in SLOTS.iter().copied() {
-        let Some(current_path) = baseline.gear.items.get(&slot).cloned() else {
-            continue; // nothing equipped: replacement advice needs a piece to replace
-        };
+        if !*pairs && !baseline.gear.items.contains_key(&slot) {
+            continue; // one-slot advice replaces an equipped piece
+        }
+        let current_path = baseline.gear.items.get(&slot).cloned().unwrap_or_default();
         let current_name = baseline
             .gear
             .items
@@ -404,6 +410,7 @@ pub(crate) fn run_swap_with_repair_beam(
         let mut rejected: Vec<CandidateRejection> = Vec::new();
         let mut rejection_buckets = std::collections::BTreeMap::new();
         let mut eligible: Vec<RepairCandidate> = Vec::new();
+        let mut pair_scored: Vec<CandEval> = Vec::new();
         let mut candidates_evaluated = 0usize;
         for row in &candidates {
             let Some(&item_id) = items.by_path.get(row.base_record()) else {
@@ -443,7 +450,7 @@ pub(crate) fn run_swap_with_repair_beam(
                     continue;
                 }
             };
-            if !gd_model::items::loadout_legal(&items, &cand.gear.items) {
+            if !*pairs && !gd_model::items::loadout_legal(&items, &cand.gear.items) {
                 reject(
                     &mut rejected,
                     &mut rejection_buckets,
@@ -452,7 +459,19 @@ pub(crate) fn run_swap_with_repair_beam(
                 );
                 continue;
             }
-            if !engine.policy_report(&cand).is_none_or(|r| r.is_ok()) {
+            if *pairs
+                && engine.gear_slot_is_fixed(&baseline, slot)
+                && cand.gear.items.get(&slot) != baseline.gear.items.get(&slot)
+            {
+                reject(
+                    &mut rejected,
+                    &mut rejection_buckets,
+                    &item.name,
+                    "rejected by a frozen slot policy",
+                );
+                continue;
+            }
+            if !*pairs && !engine.policy_report(&cand).is_none_or(|r| r.is_ok()) {
                 reject(
                     &mut rejected,
                     &mut rejection_buckets,
@@ -479,10 +498,34 @@ pub(crate) fn run_swap_with_repair_beam(
                 continue;
             }
             candidates_evaluated += 1;
-            let tier0_outcome = engine.evaluate_once(&cand);
+            let tier0_normalized = engine.normalize_build_for_evaluation(&cand);
+            let tier0_outcome = engine.evaluate_once(&tier0_normalized);
             evaluations += 1;
+            let tier0_rank = engine.tier0_rank_for_outcome(&tier0_outcome);
+            // Pair search keeps an absolute per-slot beam, including rows
+            // that are not useful alone. The complete physical build is
+            // retained so pair-only set and loadout effects survive.
+            if *pairs
+                && let Ok(point) = engine.archive_point_for_build(&tier0_normalized, &tier0_outcome)
+            {
+                pair_scored.push(CandEval {
+                    scored: Scored {
+                        path: item.path.clone(),
+                        name: item.name.clone(),
+                        instance_id: row.instance_id().to_string(),
+                        primary: point.primary_value(),
+                        survival: point.value(gd_search::archive::Dimension::Survival),
+                    },
+                    outcome: tier0_outcome,
+                    point,
+                    normalized: tier0_normalized,
+                    repair_tier: 0,
+                    secondary_changes: Vec::new(),
+                    metadata: row.metadata(),
+                });
+            }
             eligible.push(RepairCandidate {
-                tier0_rank: engine.tier0_rank_for_outcome(&tier0_outcome),
+                tier0_rank,
                 cand,
                 path: item.path.clone(),
                 name: item.name.clone(),
@@ -604,7 +647,7 @@ pub(crate) fn run_swap_with_repair_beam(
         }
         slot_reports.push(SlotReport {
             slot: slot.name().to_string(),
-            current: Some(current_path),
+            current: (!current_path.is_empty()).then_some(current_path),
             current_name,
             baseline_dps: baseline_primary,
             baseline_survival,
@@ -617,28 +660,36 @@ pub(crate) fn run_swap_with_repair_beam(
             upgrade_found,
             alternatives,
         });
-        if upgrade_found {
-            improving.push((slot, scored.into_iter().take(options.pair_top).collect()));
+        if *pairs {
+            pair_scored.sort_by(|a, b| {
+                b.scored
+                    .primary
+                    .total_cmp(&a.scored.primary)
+                    .then(b.scored.survival.total_cmp(&a.scored.survival))
+                    .then(a.scored.path.cmp(&b.scored.path))
+                    .then(a.scored.instance_id.cmp(&b.scored.instance_id))
+            });
+            pair_seeds.push((
+                slot,
+                pair_scored.into_iter().take(options.pair_top).collect(),
+            ));
         }
     }
 
-    let (best_pair, pairs_capped, pairs_skipped_combinations) = if *pairs {
-        let seeds: Vec<(Slot, Vec<Scored>)> = improving
-            .iter()
-            .map(|(slot, evals)| (*slot, evals.iter().map(|e| e.scored.clone()).collect()))
-            .collect();
+    let (best_pair, pairs_capped, pairs_skipped_combinations, pair_evaluations) = if *pairs {
         pairs_pass(
             &engine,
             &items,
             &baseline,
             baseline_primary,
             baseline_survival,
-            &seeds,
+            &pair_seeds,
             options.max_evals,
         )
     } else {
-        (None, false, 0)
+        (None, false, 0, 0)
     };
+    evaluations += pair_evaluations;
 
     Ok(SwapReport {
         format: "gdmm-gear-swap".to_string(),
@@ -1023,11 +1074,69 @@ fn apply_general(baseline: &Build, slot: Slot, base_record: &str) -> Result<Buil
     Ok(candidate)
 }
 
-/// The two-slot pass: for every unordered pair of improving slots (slot
-/// order), sweep the top alternatives of one against the other, gated and
-/// evaluated exactly like the singles. Stops at `max_evals`; the skipped
-/// combination count is reported so a capped run is never mistaken for a
-/// complete one.
+fn copy_pair_slot(mut out: Build, slot: Slot, source: &Build) -> Build {
+    for (dst, src) in [(&mut out.gear.items, &source.gear.items)] {
+        if let Some(path) = src.get(&slot) {
+            dst.insert(slot, path.clone());
+        } else {
+            dst.remove(&slot);
+        }
+    }
+    for (dst, src) in [
+        (&mut out.gear.prefix, &source.gear.prefix),
+        (&mut out.gear.suffix, &source.gear.suffix),
+        (&mut out.gear.component, &source.gear.component),
+        (&mut out.gear.augment, &source.gear.augment),
+    ] {
+        if let Some(path) = src.get(&slot) {
+            dst.insert(slot, path.clone());
+        } else {
+            dst.remove(&slot);
+        }
+    }
+    if slot == Slot::Relic {
+        out.gear.relic_bonus = source.gear.relic_bonus.clone();
+    }
+    out.rolls
+        .retain(|name, _| !slot.name().eq_ignore_ascii_case(name));
+    if let Some((name, seeds)) = source
+        .rolls
+        .iter()
+        .find(|(name, _)| slot.name().eq_ignore_ascii_case(name))
+    {
+        out.rolls.insert(name.clone(), *seeds);
+    }
+    out
+}
+
+fn pair_build_from_candidates(
+    baseline: &Build,
+    slot_a: Slot,
+    a: &CandEval,
+    slot_b: Slot,
+    b: &CandEval,
+) -> Build {
+    let out = copy_pair_slot(baseline.clone(), slot_a, &a.normalized);
+    copy_pair_slot(out, slot_b, &b.normalized)
+}
+
+fn repair_pair_chain(
+    engine: &gd_search::search::SearchEngine<'_>,
+    baseline: &Build,
+    working: &mut Build,
+    slot_a: Slot,
+    slot_b: Slot,
+    eval_budget: u64,
+) -> gd_search::search::LocalGearRepair {
+    let repaired =
+        engine.repair_gear_slots_bounded(baseline, working, &[slot_a, slot_b], 3, eval_budget);
+    *working = repaired.working.clone();
+    repaired
+}
+
+/// Sweep each unordered slot pair over its best exact first-pass candidates.
+/// Stops at `max_evals`; the skipped combination count shows when the result
+/// is incomplete.
 #[allow(clippy::too_many_arguments)]
 fn pairs_pass(
     engine: &gd_search::search::SearchEngine<'_>,
@@ -1035,89 +1144,75 @@ fn pairs_pass(
     baseline: &Build,
     baseline_primary: f32,
     baseline_survival: f32,
-    seeds: &[(Slot, Vec<Scored>)],
+    seeds: &[(Slot, Vec<CandEval>)],
     max_evals: u64,
-) -> (Option<PairReport>, bool, u64) {
+) -> (Option<PairReport>, bool, u64, u64) {
     let total_combinations: u64 = (0..seeds.len())
         .flat_map(|i| (i + 1..seeds.len()).map(move |j| (i, j)))
-        .map(|(i, j)| (seeds[i].1.len() * seeds[j].1.len()) as u64)
+        .map(|(i, j)| {
+            seeds[i]
+                .1
+                .iter()
+                .flat_map(|a| {
+                    seeds[j].1.iter().filter(move |b| {
+                        a.scored.instance_id.starts_with("general:")
+                            || a.scored.instance_id != b.scored.instance_id
+                    })
+                })
+                .count() as u64
+        })
         .sum();
     let mut evals = 0u64;
     let mut best: Option<(f32, f32, PairReport)> = None; // (primary, survival, report)
     let mut capped = false;
+    let mut combinations_seen = 0u64;
     'budget: for i in 0..seeds.len() {
         for j in i + 1..seeds.len() {
             let (slot_a, alts_a) = &seeds[i];
             let (slot_b, alts_b) = &seeds[j];
-            // Requirement checks fold the rest-build with both slots
-            // removed once per slot pair.
-            let mut rest = baseline.clone();
-            for slot in [slot_a, slot_b] {
-                rest.gear.items.remove(slot);
-                rest.gear.prefix.remove(slot);
-                rest.gear.suffix.remove(slot);
-                rest.gear.component.remove(slot);
-                rest.gear.augment.remove(slot);
-                if *slot == Slot::Relic {
-                    rest.gear.relic_bonus = None;
-                }
-            }
-            let char_cfg = gd_model::charsheet::CharConfig::from_allocations(
-                baseline.level.max(1),
-                rest.attributes,
-                rest.mastery,
-            );
-            let (rest_base, _, _) =
-                gd_evaluator::build::fold_build_base(&engine.ev, &rest, &char_cfg);
-
             for a in alts_a {
                 for b in alts_b {
+                    if !a.scored.instance_id.starts_with("general:")
+                        && a.scored.instance_id == b.scored.instance_id
+                    {
+                        continue; // one physical copy cannot go into both slots
+                    }
+                    combinations_seen += 1;
                     if evals >= max_evals {
                         capped = true;
                         break 'budget;
                     }
-                    if a.instance_id == b.instance_id {
-                        continue; // one physical copy cannot go into both slots
-                    }
-                    let mut cand = baseline.clone();
-                    for (slot, alt) in [(slot_a, a), (slot_b, b)] {
-                        cand.gear.items.insert(*slot, alt.path.clone());
-                        cand.gear.prefix.remove(slot);
-                        cand.gear.suffix.remove(slot);
-                        if *slot == Slot::Relic {
-                            cand.gear.relic_bonus = None;
-                        }
-                    }
-                    if !gd_model::items::loadout_legal(items, &cand.gear.items)
-                        || !engine.policy_report(&cand).is_none_or(|r| r.is_ok())
-                    {
+                    let mut working = pair_build_from_candidates(baseline, *slot_a, a, *slot_b, b);
+                    let repaired = repair_pair_chain(
+                        engine,
+                        baseline,
+                        &mut working,
+                        *slot_a,
+                        *slot_b,
+                        max_evals.saturating_sub(evals),
+                    );
+                    evals += repaired.evaluations;
+                    let repair_tier = repaired.working_tier;
+                    if !engine.gear_build_is_legal(&working) {
                         continue;
+                    }
+                    if evals >= max_evals {
+                        capped = true;
+                        break 'budget;
                     }
                     let item_a = items
                         .by_path
-                        .get(&a.path)
+                        .get(&a.scored.path)
                         .map(|&id| &items.items[id as usize]);
                     let item_b = items
                         .by_path
-                        .get(&b.path)
+                        .get(&b.scored.path)
                         .map(|&id| &items.items[id as usize]);
                     let (Some(item_a), Some(item_b)) = (item_a, item_b) else {
                         continue;
                     };
-                    if !gd_search::search::item_requirements_met(
-                        item_a,
-                        &rest_base,
-                        engine.ev.vocab,
-                        baseline.level.max(1),
-                    ) || !gd_search::search::item_requirements_met(
-                        item_b,
-                        &rest_base,
-                        engine.ev.vocab,
-                        baseline.level.max(1),
-                    ) {
-                        continue;
-                    }
-                    let normalized = engine.normalize_build_for_evaluation(&cand);
+                    let normalized = engine.normalize_build_for_evaluation(&working);
+                    let secondary_changes = engine.gear_secondary_changes(baseline, &normalized);
                     let outcome = engine.evaluate_once(&normalized);
                     let point = match engine.archive_point_for_build(&normalized, &outcome) {
                         Ok(point) => point,
@@ -1136,11 +1231,45 @@ fn pairs_pass(
                             survival,
                             PairReport {
                                 slot_a: slot_a.name().to_string(),
-                                item_a: a.path.clone(),
+                                item_a: a.scored.path.clone(),
                                 name_a: item_a.name.clone(),
+                                instance_id_a: a.scored.instance_id.clone(),
                                 slot_b: slot_b.name().to_string(),
-                                item_b: b.path.clone(),
+                                item_b: b.scored.path.clone(),
                                 name_b: item_b.name.clone(),
+                                instance_id_b: b.scored.instance_id.clone(),
+                                component_a: working
+                                    .gear
+                                    .component
+                                    .get(slot_a)
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                augment_a: working
+                                    .gear
+                                    .augment
+                                    .get(slot_a)
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                component_b: working
+                                    .gear
+                                    .component
+                                    .get(slot_b)
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                augment_b: working
+                                    .gear
+                                    .augment
+                                    .get(slot_b)
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                relic_bonus_a: (*slot_a == Slot::Relic)
+                                    .then(|| working.gear.relic_bonus.clone().unwrap_or_default())
+                                    .unwrap_or_default(),
+                                relic_bonus_b: (*slot_b == Slot::Relic)
+                                    .then(|| working.gear.relic_bonus.clone().unwrap_or_default())
+                                    .unwrap_or_default(),
+                                repair_tier,
+                                secondary_changes,
                                 dps_delta: primary - baseline_primary,
                                 survival_delta: survival - baseline_survival,
                             },
@@ -1150,8 +1279,14 @@ fn pairs_pass(
             }
         }
     }
-    let skipped = total_combinations.saturating_sub(evals);
-    (best.map(|(_, _, report)| report), capped, skipped)
+    let skipped = if capped {
+        total_combinations
+            .saturating_sub(combinations_seen)
+            .saturating_add(1)
+    } else {
+        0
+    };
+    (best.map(|(_, _, report)| report), capped, skipped, evals)
 }
 
 /// Render the markdown report printed to stdout.
@@ -1174,9 +1309,36 @@ pub(crate) fn render_markdown(report: &SwapReport) -> String {
     if let Some(pair) = &report.best_pair {
         let _ = writeln!(
             out,
-            "- best pair: {} `{}` × {} `{}` (Δdps {:+.0}, Δsurvival {:+.3})",
-            pair.slot_a, pair.name_a, pair.slot_b, pair.name_b, pair.dps_delta, pair.survival_delta
+            "- best pair: {} `{}` [{}] × {} `{}` [{}] (Δdps {:+.0}, Δsurvival {:+.3}, repair tier {})",
+            pair.slot_a,
+            pair.name_a,
+            pair.instance_id_a,
+            pair.slot_b,
+            pair.name_b,
+            pair.instance_id_b,
+            pair.dps_delta,
+            pair.survival_delta,
+            pair.repair_tier
         );
+        let _ = writeln!(
+            out,
+            "  final addons: {} component `{}` augment `{}` relic bonus `{}`; {} component `{}` augment `{}` relic bonus `{}`",
+            pair.slot_a,
+            pair.component_a,
+            pair.augment_a,
+            pair.relic_bonus_a,
+            pair.slot_b,
+            pair.component_b,
+            pair.augment_b,
+            pair.relic_bonus_b
+        );
+        if !pair.secondary_changes.is_empty() {
+            let _ = writeln!(
+                out,
+                "  secondary changes: {}",
+                pair.secondary_changes.join("; ")
+            );
+        }
     } else if report.pairs_capped {
         let _ = writeln!(out, "- best pair: none found before the evaluation cap");
     }
@@ -1268,7 +1430,7 @@ mod tests {
     use super::*;
     use gd_data::record::{Field, FieldValue, Record};
     use gd_model::devotions::DevotionDb;
-    use gd_model::items::{Classification, Item};
+    use gd_model::items::{Classification, Item, SetRecord};
     use gd_model::skills::ClassTree;
 
     fn skill_record() -> Record {
@@ -1610,7 +1772,7 @@ mod tests {
     }
 
     #[test]
-    fn pairs_flag_fails_clearly_until_physical_two_slot_advice_exists() {
+    fn pairs_passes_complete_physical_candidates() {
         let model = tiny_model();
         let raw = spec_with_gear(
             serde_json::json!({
@@ -1624,12 +1786,248 @@ mod tests {
             "records/items/gearchest/tiny_chest_better.dbr",
         ]);
         let options = swap_options(&stash, true);
-        let error = match run_swap(&raw, model, &options) {
-            Ok(_) => panic!("physical pair advice must fail closed"),
-            Err(error) => error,
-        };
-        assert!(error.to_string().contains("two-slot implementation"));
+        let report = run_swap(&raw, model, &options).unwrap();
+        let pair = report
+            .best_pair
+            .as_ref()
+            .expect("pair advice should find both upgrades");
+        assert_eq!(pair.slot_a, "Head");
+        assert_eq!(pair.slot_b, "Chest");
+        assert_ne!(pair.instance_id_a, pair.instance_id_b);
+        assert!(pair.dps_delta > 0.0);
+        assert!(!pair.secondary_changes.is_empty());
+        let markdown = render_markdown(&report);
+        assert!(markdown.contains(&pair.instance_id_a));
+        assert!(markdown.contains(&pair.instance_id_b));
         let _ = std::fs::remove_file(&stash);
+
+        let mut general = general_options();
+        general.pairs = true;
+        let report = run_swap(&raw, tiny_model(), &general).unwrap();
+        let pair = report.best_pair.expect("general pair advice should run");
+        assert!(pair.instance_id_a.starts_with("general:"));
+        assert!(pair.instance_id_b.starts_with("general:"));
+    }
+
+    #[test]
+    fn pairs_find_synergy_that_neither_single_can_improve() {
+        let mut model = tiny_model();
+        let flat_min = model.vocab.intern("offensivePhysicalMin");
+        let flat_max = model.vocab.intern("offensivePhysicalMax");
+        for path in [
+            "records/items/gearhead/tiny_head_better.dbr",
+            "records/items/gearchest/tiny_chest_better.dbr",
+        ] {
+            let id = *model.items.by_path.get(path).unwrap() as usize;
+            model.items.items[id].stats.clear();
+            model.items.items[id].set = Some("pair-set".to_string());
+        }
+        model.items.sets.insert(
+            "pair-set".to_string(),
+            SetRecord {
+                path: "pair-set".to_string(),
+                name: "Pair Set".to_string(),
+                members: vec![
+                    "records/items/gearhead/tiny_head_better.dbr".to_string(),
+                    "records/items/gearchest/tiny_chest_better.dbr".to_string(),
+                ],
+                stats: vec![Vec::new(), vec![(flat_min, 20_000.0), (flat_max, 20_000.0)]],
+                conversions: Vec::new(),
+                skill_bonuses: Vec::new(),
+                mastery_bonuses: Vec::new(),
+                skill_modifiers: Vec::new(),
+                granted_skills: Vec::new(),
+                dual_wield_melee: Vec::new(),
+                dual_wield_ranged: Vec::new(),
+            },
+        );
+        let raw = spec_with_gear(
+            serde_json::json!({
+                "Head": {"item": "records/items/gearhead/tiny_head.dbr"},
+                "Chest": {"item": "records/items/gearchest/tiny_chest.dbr"}
+            }),
+            None,
+        );
+        let stash = write_stash(&[
+            "records/items/gearhead/tiny_head_better.dbr",
+            "records/items/gearchest/tiny_chest_better.dbr",
+        ]);
+        let report = run_swap(&raw, model, &swap_options(&stash, true)).unwrap();
+        let pair = report
+            .best_pair
+            .as_ref()
+            .expect("pair-only set synergy should be found");
+        assert!(pair.dps_delta > 0.0);
+        assert!(
+            pair.repair_tier >= 2,
+            "pair should report its final repair layer"
+        );
+        assert!(!head_slot(&report).upgrade_found);
+        let _ = std::fs::remove_file(stash);
+    }
+
+    #[test]
+    fn pairs_allow_two_physical_copies_of_the_same_base() {
+        let mut model = tiny_model();
+        let flat_min = model.vocab.intern("offensivePhysicalMin");
+        let flat_max = model.vocab.intern("offensivePhysicalMax");
+        let mut ring = gear_item(
+            6,
+            "records/items/gearring/ring.dbr",
+            "Ring",
+            Slot::Ring1,
+            false,
+        );
+        let mut better = gear_item(
+            7,
+            "records/items/gearring/ring_better.dbr",
+            "Better Ring",
+            Slot::Ring1,
+            false,
+        );
+        ring.stats = vec![(flat_min, 1.0), (flat_max, 1.0)];
+        better.stats = vec![(flat_min, 5_000.0), (flat_max, 5_000.0)];
+        for item in [ring, better] {
+            model.items.by_path.insert(item.path.clone(), item.id);
+            model.items.by_slot[gd_model::items::slot_index(item.slot)].push(item.id);
+            model.items.items.push(item);
+        }
+        let raw = spec_with_gear(
+            serde_json::json!({
+                "Ring 1": {"item": "records/items/gearring/ring.dbr"},
+                "Ring 2": {"item": "records/items/gearring/ring.dbr"}
+            }),
+            None,
+        );
+        let stash = write_stash(&[
+            "records/items/gearring/ring_better.dbr",
+            "records/items/gearring/ring_better.dbr",
+        ]);
+        let report = run_swap(&raw, model, &swap_options(&stash, true)).unwrap();
+        let pair = report
+            .best_pair
+            .as_ref()
+            .expect("two copies of one base should form a pair");
+        assert_eq!(pair.item_a, pair.item_b);
+        assert_ne!(pair.instance_id_a, pair.instance_id_b);
+        let _ = std::fs::remove_file(stash);
+    }
+
+    #[test]
+    fn pairs_do_not_count_same_instance_rejection_as_cap_skips() {
+        let mut model = tiny_model();
+        let flat_min = model.vocab.intern("offensivePhysicalMin");
+        let flat_max = model.vocab.intern("offensivePhysicalMax");
+        let mut ring = gear_item(
+            6,
+            "records/items/gearring/ring.dbr",
+            "Ring",
+            Slot::Ring1,
+            false,
+        );
+        ring.stats = vec![(flat_min, 5_000.0), (flat_max, 5_000.0)];
+        model.items.by_path.insert(ring.path.clone(), ring.id);
+        model.items.by_slot[gd_model::items::slot_index(ring.slot)].push(ring.id);
+        model.items.items.push(ring);
+        let raw = spec_with_gear(
+            serde_json::json!({
+                "Ring 1": {"item": "records/items/gearring/ring.dbr"},
+                "Ring 2": {"item": "records/items/gearring/ring.dbr"}
+            }),
+            None,
+        );
+        let stash = write_stash(&["records/items/gearring/ring.dbr"]);
+        let mut options = swap_options(&stash, true);
+        options.max_evals = 1;
+        let report = run_swap(&raw, model, &options).unwrap();
+        assert!(report.best_pair.is_none());
+        assert!(!report.pairs_capped);
+        assert_eq!(report.pairs_skipped_combinations, 0);
+        let _ = std::fs::remove_file(stash);
+    }
+
+    #[test]
+    fn pairs_report_cap_when_repair_budget_is_exhausted() {
+        let model = tiny_model();
+        let raw = spec_with_gear(
+            serde_json::json!({
+                "Head": {"item": "records/items/gearhead/tiny_head.dbr"},
+                "Chest": {"item": "records/items/gearchest/tiny_chest.dbr"}
+            }),
+            None,
+        );
+        let stash = write_stash(&[
+            "records/items/gearhead/tiny_head_better.dbr",
+            "records/items/gearchest/tiny_chest_better.dbr",
+        ]);
+        let mut options = swap_options(&stash, true);
+        options.max_evals = 1;
+        let report = run_swap(&raw, model, &options).unwrap();
+        assert!(report.pairs_capped);
+        assert!(report.pairs_skipped_combinations > 0);
+        let _ = std::fs::remove_file(stash);
+    }
+
+    #[test]
+    fn pairs_retain_two_hand_to_one_hand_plus_offhand_transition() {
+        let mut model = tiny_model();
+        let flat_min = model.vocab.intern("offensivePhysicalMin");
+        let flat_max = model.vocab.intern("offensivePhysicalMax");
+        let mut sword = gear_item(
+            6,
+            "records/items/gearweapon/tiny_sword.dbr",
+            "Tiny Sword",
+            Slot::MainHand,
+            false,
+        );
+        sword.type_name = "WeaponMelee_Sword".to_string();
+        sword.dual_wield_melee = true;
+        sword.base_attack_speed = 1.0;
+        sword.set = Some("weapon-pair".to_string());
+        sword.stats = vec![(flat_min, 30_000.0), (flat_max, 30_000.0)];
+        model.items.by_path.insert(sword.path.clone(), sword.id);
+        model.items.by_slot[gd_model::items::slot_index(sword.slot)].push(sword.id);
+        model.items.items.push(sword);
+        model.items.sets.insert(
+            "weapon-pair".to_string(),
+            SetRecord {
+                path: "weapon-pair".to_string(),
+                name: "Weapon Pair".to_string(),
+                members: vec!["records/items/gearweapon/tiny_sword.dbr".to_string()],
+                stats: vec![
+                    Vec::new(),
+                    vec![(flat_min, 100_000.0), (flat_max, 100_000.0)],
+                ],
+                conversions: Vec::new(),
+                skill_bonuses: Vec::new(),
+                mastery_bonuses: Vec::new(),
+                skill_modifiers: Vec::new(),
+                granted_skills: Vec::new(),
+                dual_wield_melee: vec![false, true],
+                dual_wield_ranged: Vec::new(),
+            },
+        );
+        let raw = spec_with_gear(
+            serde_json::json!({
+                "Main Hand": {"item": "records/items/gearweapon/tiny_maul.dbr"}
+            }),
+            None,
+        );
+        let stash = write_stash(&[
+            "records/items/gearweapon/tiny_sword.dbr",
+            "records/items/gearweapon/tiny_sword.dbr",
+        ]);
+        let report = run_swap(&raw, model, &swap_options(&stash, true)).unwrap();
+        let pair = report.best_pair.as_ref().unwrap_or_else(|| {
+            panic!(
+                "pair should retain individually illegal weapon transition\n{}",
+                render_markdown(&report)
+            )
+        });
+        assert_eq!(pair.slot_a, "Main Hand");
+        assert_eq!(pair.slot_b, "Off Hand");
+        assert!(pair.dps_delta > 0.0);
+        let _ = std::fs::remove_file(stash);
     }
 
     #[test]

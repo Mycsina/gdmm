@@ -898,9 +898,18 @@ pub type RankKey = (u8, f32, f32, f32);
 #[derive(Debug, Clone)]
 pub struct LocalGearRepair {
     pub build: Build,
+    /// Final stage-chain state, even when no legal strict improvement was
+    /// found. Pair advice uses this to carry a tier-1/2 state into the next
+    /// slot's repair without discarding a not-yet-improving intermediate.
+    pub working: Build,
+    /// Highest repair layer that changed the final stage-chain state.
+    pub working_tier: u8,
     pub highest_tier: u8,
     pub evaluations: u64,
     pub secondary_changes: Vec<String>,
+    /// Changes in the final stage-chain state. Pair advice consumes this
+    /// state after both replacements have been repaired together.
+    pub working_secondary_changes: Vec<String>,
     pub rejection: Option<String>,
 }
 
@@ -1257,6 +1266,56 @@ impl<'a> SearchEngine<'a> {
         affected_slot: Slot,
         max_tier: u8,
     ) -> LocalGearRepair {
+        self.repair_gear_slots(baseline, candidate, &[affected_slot], max_tier)
+    }
+
+    /// Repair a complete one- or two-slot replacement through the narrow,
+    /// deterministic ladder. Addons are optimized once for every affected
+    /// slot, attributes once for the whole state, and skills once when the
+    /// combined effective gear-skill signature changes. The stage state is
+    /// carried forward even when it is temporarily illegal or not yet a
+    /// strict improvement. Devotions and unrelated gear slots are never
+    /// rewritten.
+    pub fn repair_gear_slots(
+        &self,
+        baseline: &Build,
+        candidate: &Build,
+        affected_slots: &[Slot],
+        max_tier: u8,
+    ) -> LocalGearRepair {
+        self.repair_gear_slots_inner(baseline, candidate, affected_slots, max_tier, None)
+    }
+
+    /// Budgeted form used by pair advice. No evaluator call made by the
+    /// repair ladder can consume more than `eval_budget` slots.
+    pub fn repair_gear_slots_bounded(
+        &self,
+        baseline: &Build,
+        candidate: &Build,
+        affected_slots: &[Slot],
+        max_tier: u8,
+        eval_budget: u64,
+    ) -> LocalGearRepair {
+        self.repair_gear_slots_inner(
+            baseline,
+            candidate,
+            affected_slots,
+            max_tier,
+            Some(eval_budget),
+        )
+    }
+
+    fn repair_gear_slots_inner(
+        &self,
+        baseline: &Build,
+        candidate: &Build,
+        affected_slots: &[Slot],
+        max_tier: u8,
+        eval_limit: Option<u64>,
+    ) -> LocalGearRepair {
+        let mut affected_slots = affected_slots.to_vec();
+        affected_slots.sort_by_key(|slot| gd_model::items::slot_index(*slot));
+        affected_slots.dedup();
         let mut evaluations = 0u64;
         let baseline_out = self.eval(baseline);
         let baseline_rank = self.rank(&baseline_out);
@@ -1264,6 +1323,7 @@ impl<'a> SearchEngine<'a> {
         // illegal or does not yet beat baseline; `best_legal` is kept
         // separately for final selection.
         let mut working = candidate.clone();
+        let mut working_tier = 0u8;
         let mut best_legal: Option<(Build, RankKey, u8)> = None;
         let mut rejection = None;
 
@@ -1272,7 +1332,7 @@ impl<'a> SearchEngine<'a> {
                 && self.gear_requirements_met(build)
                 && gd_model::items::loadout_legal(self.ev.items, &build.gear.items)
         };
-        if candidate_legal(&working) {
+        if candidate_legal(&working) && eval_limit.is_none_or(|limit| evaluations < limit) {
             let out = self.eval(&working);
             evaluations += 1;
             let rank = self.rank(&out);
@@ -1285,46 +1345,52 @@ impl<'a> SearchEngine<'a> {
 
         if max_tier >= 1 {
             let pools = self.build_pools(self.ev.items);
-            let atomic = std::sync::atomic::AtomicU64::new(0);
-            let slot_index = gd_model::items::slot_index(affected_slot);
-            let (augment, component) = self.pick_addon_best_with_deadline(
-                affected_slot,
-                &pools.augments[slot_index],
-                &pools.components[slot_index],
-                &working,
-                &atomic,
-                None,
-            );
-            evaluations += atomic.load(std::sync::atomic::Ordering::Relaxed);
             let mut repaired = working.clone();
-            if !self
-                .effective_policy()
-                .is_some_and(|p| p.augments.frozen.contains_key(&affected_slot))
-            {
-                match augment {
-                    Some(path) => {
-                        repaired.gear.augment.insert(affected_slot, path);
+            for slot in &affected_slots {
+                let atomic = std::sync::atomic::AtomicU64::new(0);
+                let slot_index = gd_model::items::slot_index(*slot);
+                let (augment, component) = self.pick_addon_best_with_deadline(
+                    *slot,
+                    &pools.augments[slot_index],
+                    &pools.components[slot_index],
+                    &repaired,
+                    &atomic,
+                    None,
+                    eval_limit.map(|limit| limit.saturating_sub(evaluations)),
+                );
+                evaluations += atomic.load(std::sync::atomic::Ordering::Relaxed);
+                if !self
+                    .effective_policy()
+                    .is_some_and(|p| p.augments.frozen.contains_key(slot))
+                {
+                    match augment {
+                        Some(path) => {
+                            repaired.gear.augment.insert(*slot, path);
+                        }
+                        None => {
+                            repaired.gear.augment.remove(slot);
+                        }
                     }
-                    None => {
-                        repaired.gear.augment.remove(&affected_slot);
+                }
+                if !self
+                    .effective_policy()
+                    .is_some_and(|p| p.components.frozen.contains_key(slot))
+                {
+                    match component {
+                        Some(path) => {
+                            repaired.gear.component.insert(*slot, path);
+                        }
+                        None => {
+                            repaired.gear.component.remove(slot);
+                        }
                     }
                 }
             }
-            if !self
-                .effective_policy()
-                .is_some_and(|p| p.components.frozen.contains_key(&affected_slot))
-            {
-                match component {
-                    Some(path) => {
-                        repaired.gear.component.insert(affected_slot, path);
-                    }
-                    None => {
-                        repaired.gear.component.remove(&affected_slot);
-                    }
-                }
+            if repaired != working {
+                working_tier = working_tier.max(1);
             }
             working = repaired;
-            if candidate_legal(&working) {
+            if candidate_legal(&working) && eval_limit.is_none_or(|limit| evaluations < limit) {
                 let out = self.eval(&working);
                 evaluations += 1;
                 let rank = self.rank(&out);
@@ -1349,11 +1415,16 @@ impl<'a> SearchEngine<'a> {
                 self.cfg.level,
             );
             allocator.budget = self.cfg.attribute_budget;
+            allocator.eval_limit = eval_limit.map(|limit| limit.saturating_sub(evaluations));
             let mut allocator_evals = 0;
+            let before = working.clone();
             let repaired = allocator.allocate(&working, &mut allocator_evals);
             evaluations += allocator_evals;
             working = repaired;
-            if candidate_legal(&working) {
+            if working != before {
+                working_tier = working_tier.max(2);
+            }
+            if candidate_legal(&working) && eval_limit.is_none_or(|limit| evaluations < limit) {
                 let out = self.eval(&working);
                 evaluations += 1;
                 let rank = self.rank(&out);
@@ -1382,13 +1453,17 @@ impl<'a> SearchEngine<'a> {
                 gd_evaluator::hashes::hash_str(
                     self.ev.build_hash(&working),
                     &serde_json::to_string(&working.rolls).unwrap_or_default(),
-                ) ^ u64::from(gd_model::items::slot_index(affected_slot) as u8),
+                ) ^ affected_slots.iter().fold(0u64, |seed, slot| {
+                    seed ^ u64::from(gd_model::items::slot_index(*slot) as u8)
+                }),
                 self.cfg.classes,
             );
+            allocator.eval_limit = eval_limit.map(|limit| limit.saturating_sub(evaluations));
             allocator.beam_width = 3;
             allocator.max_rounds = 4;
             allocator.improvements_per_round = 2;
             let mut allocator_evals = 0;
+            let before = working.clone();
             let mut repaired = allocator.allocate_unbounded(&working, &mut allocator_evals);
             // The one-slot repair is deliberately not allowed to rewrite
             // devotion layout or any other gear slot. Reapply only the
@@ -1396,7 +1471,10 @@ impl<'a> SearchEngine<'a> {
             self.seed_skill_policy(&mut repaired);
             evaluations += allocator_evals;
             working = repaired;
-            if candidate_legal(&working) {
+            if working != before {
+                working_tier = working_tier.max(3);
+            }
+            if candidate_legal(&working) && eval_limit.is_none_or(|limit| evaluations < limit) {
                 let out = self.eval(&working);
                 evaluations += 1;
                 let rank = self.rank(&out);
@@ -1411,20 +1489,28 @@ impl<'a> SearchEngine<'a> {
         }
 
         let Some((best, _, highest_tier)) = best_legal else {
+            let working_secondary_changes = local_secondary_changes(baseline, &working);
             return LocalGearRepair {
                 build: candidate.clone(),
+                working,
+                working_tier,
                 highest_tier: 0,
                 evaluations,
                 secondary_changes: Vec::new(),
+                working_secondary_changes,
                 rejection: rejection
                     .or_else(|| Some("candidate does not strictly improve baseline".into())),
             };
         };
+        let working_secondary_changes = local_secondary_changes(baseline, &working);
         LocalGearRepair {
             secondary_changes: local_secondary_changes(baseline, &best),
             build: best,
+            working,
+            working_tier,
             highest_tier,
             evaluations,
+            working_secondary_changes,
             rejection: None,
         }
     }
@@ -1516,6 +1602,26 @@ impl<'a> SearchEngine<'a> {
         } else {
             Some(policy.validate(build, self.ev.items, self.ev.trees, self.ev.constellations))
         }
+    }
+
+    /// Check the structural and compiled-policy legality used by local gear
+    /// repair. Pair advice uses this after carrying both slot chains forward.
+    pub fn gear_build_is_legal(&self, build: &Build) -> bool {
+        self.policy_is_valid(build)
+            && self.gear_requirements_met(build)
+            && gd_model::items::loadout_legal(self.ev.items, &build.gear.items)
+    }
+
+    /// Whether replacing this slot is independently forbidden by the active
+    /// base-item policy. Other policy constraints can depend on both slots
+    /// and must be checked only after a pair has been assembled.
+    pub fn gear_slot_is_fixed(&self, build: &Build, slot: Slot) -> bool {
+        self.slot_gear_fixed(build, slot)
+    }
+
+    /// Describe every secondary field changed by a repaired build.
+    pub fn gear_secondary_changes(&self, baseline: &Build, candidate: &Build) -> Vec<String> {
+        local_secondary_changes(baseline, candidate)
     }
 
     fn policy_is_valid(&self, build: &Build) -> bool {
@@ -6327,7 +6433,15 @@ impl<'a> SearchEngine<'a> {
         evals: &std::sync::atomic::AtomicU64,
         deadline: Instant,
     ) -> (Option<String>, Option<String>) {
-        self.pick_addon_best_with_deadline(slot, aug_pool, comp_pool, build, evals, Some(deadline))
+        self.pick_addon_best_with_deadline(
+            slot,
+            aug_pool,
+            comp_pool,
+            build,
+            evals,
+            Some(deadline),
+            None,
+        )
     }
 
     fn pick_addon_best_with_deadline(
@@ -6338,6 +6452,7 @@ impl<'a> SearchEngine<'a> {
         build: &Build,
         evals: &std::sync::atomic::AtomicU64,
         deadline: Option<Instant>,
+        limit: Option<u64>,
     ) -> (Option<String>, Option<String>) {
         let (augment_frozen, fixed_augment, component_frozen, fixed_component) = self
             .effective_policy()
@@ -6464,7 +6579,16 @@ impl<'a> SearchEngine<'a> {
                     {
                         cand.gear.component.insert(slot, path);
                     }
-                    evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let claimed = evals.fetch_update(
+                        std::sync::atomic::Ordering::Relaxed,
+                        std::sync::atomic::Ordering::Relaxed,
+                        |count| {
+                            limit.map_or(Some(count + 1), |max| (count < max).then_some(count + 1))
+                        },
+                    );
+                    if claimed.is_err() {
+                        break;
+                    }
                     if !self.policy_is_valid(&cand) {
                         continue;
                     }
@@ -12677,6 +12801,29 @@ mod tests {
             repaired.build.devotions.constellations, candidate.devotions.constellations,
             "repair must not rewrite devotion layout"
         );
+    }
+
+    #[test]
+    fn multi_slot_repair_honors_a_hard_evaluation_budget() {
+        let (vocab, trees, db, baseline) = optimize_fixture();
+        let sets = HashMap::new();
+        let engine = SearchEngine::new(
+            evaluator(trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                ..Default::default()
+            },
+        );
+        let repaired = engine.repair_gear_slots_bounded(
+            &baseline,
+            &baseline,
+            &[Slot::MainHand, Slot::Head],
+            3,
+            1,
+        );
+        assert!(repaired.evaluations <= 1);
     }
 
     #[test]

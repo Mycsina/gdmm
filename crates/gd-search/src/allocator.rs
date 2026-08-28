@@ -120,6 +120,8 @@ pub struct SkillAllocator<'a> {
     /// skills, exclusives, and toggles (used for the later coordinate passes
     /// when the allocation from the first pass is already close).
     pub refine: bool,
+    /// Optional hard cap used by deterministic gear-repair callers.
+    pub eval_limit: Option<u64>,
 }
 
 impl<'a> SkillAllocator<'a> {
@@ -151,6 +153,7 @@ impl<'a> SkillAllocator<'a> {
             max_rounds: 8,
             improvements_per_round: 3,
             refine: false,
+            eval_limit: None,
         }
     }
 
@@ -908,6 +911,9 @@ impl<'a> SkillAllocator<'a> {
         scratch: &mut EvalScratch,
         evals: &mut u64,
     ) -> RankKey {
+        if self.eval_limit.is_some_and(|limit| *evals >= limit) {
+            return (0, f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+        }
         let results = self.eval_state(table, base_const, state, cand, scratch, evals);
         self.rank_results(results, &scratch.work, cand)
     }
@@ -1220,6 +1226,8 @@ pub struct AttributeAllocator<'a> {
     /// Point budget override ( benchmark instances). `None` keeps the
     /// level-derived budget (109 at level 100).
     pub budget: Option<u32>,
+    /// Optional hard cap for deterministic callers with an external budget.
+    pub eval_limit: Option<u64>,
 }
 
 impl<'a> AttributeAllocator<'a> {
@@ -1242,6 +1250,7 @@ impl<'a> AttributeAllocator<'a> {
             main_skill,
             level,
             budget: None,
+            eval_limit: None,
         }
     }
 
@@ -1274,6 +1283,9 @@ impl<'a> AttributeAllocator<'a> {
                 charsheet::fold_character(&mut scratch.work, self.ev.vocab, &cfg);
                 if !gear_requirements_met(self.ev, &cand, &scratch.work, self.level) {
                     continue;
+                }
+                if self.eval_limit.is_some_and(|limit| *evals >= limit) {
+                    return best;
                 }
                 *evals += 1;
                 let r = rank_candidate(
