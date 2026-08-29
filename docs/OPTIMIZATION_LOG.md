@@ -57,12 +57,12 @@ beam and the exact evaluated and skipped counts. Users can request a wider,
 slower repair beam explicitly.
 
 The owner pair oracle is a validation path, not a production optimization.
-Its first representative real-data shard was started with the same exact
-physical rows and shared tier-3 repair, but did not finish within the local
-120-second observation window. No speculative ordering, pruning, or cap
-change was applied. The command supports deterministic independent shards so
-the complete oracle can run on a separate high-memory host. Its report counts
-the actual evaluator calls and records the production beam/cap replay.
+The smallest real owner shard covered Ring 1 by Ring 2. It contained 23,409
+raw assignments. The run took 15,889 seconds, used 52.1 CPU-hours, and reached
+3.34 GB of resident memory. It published no shard because output is atomic.
+The complete owner oracle is deferred after owner review. It is not required
+to trust the bounded production path. No speculative ordering, pruning, or
+production cap change was applied.
 
 The oracle now evaluates independent outer candidate groups in parallel. Each
 group keeps the shared repair and evaluator path. The groups are collected in
@@ -70,3 +70,6 @@ candidate order, and the final counters and best-pair selection use the same
 deterministic reduction as the serial reference. A release test with 256
 synthetic pairs measured 0.965 seconds in the serial path and 0.304 seconds
 in the parallel path. The counters, pair ordinals, and best tie-break matched.
+Before another complete owner run, the validation command needs observable
+progress and finer resumable shards. This is validation infrastructure work,
+not a player-facing gear-search blocker.

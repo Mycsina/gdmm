@@ -41,25 +41,26 @@ The current live sheet has not yet been captured. The historical owner sheet
 value `160642` remains a regression reference, not the target for the changed
 owner state.
 
-The approved work order is:
+The checkpoint result is:
 
-1. Reconcile the current owner's sheet from the fixed save and the smallest
-   required live capture. Keep any unresolved residual named and bounded.
-2. Complete the Onslaught blocker that discovery has already encountered.
-   Model the smallest generic Onslaught behavior needed by the affected
-   builds. Do not broaden this into a survey of unrelated mechanics.
-3. Run the complete two-item owner oracle while keeping the production pair
-   cap unchanged. Compare the oracle with the bounded solver and change
-   candidate ordering only when the evidence supports a general fix.
-4. Run the focused regression review, including the current owner, historical
-   owner fixture, affected discovery results, gear advice, pet, damage-over-
-   time, rotation, and one unaffected control.
+1. The static sheet ledger is complete. Current live evidence is still
+   required before the first live/model divergence can be identified.
+2. The supported Onslaught generator subset is generic and evidence-backed.
+   Unknown consumer behavior now fails closed and cannot create a trusted
+   finalist.
+3. The bounded one-item and two-item production advice paths remain valid.
+   A complete two-item oracle is deferred. Its smallest owner shard took
+   4.41 hours and produced no partial result, so it is not a checkpoint gate.
+4. The focused regression review covers the current owner, historical owner
+   fixture, affected discovery results, gear advice, pet, damage-over-time,
+   rotation, and one unaffected control.
 5. Stop for owner approval.
 
-The current capture, Onslaught, and pair-oracle reports must record their data
-and build fingerprints. No owner evidence may be invented. Timing failures
-caused by competing workspace workloads must be reproduced in isolation before
-they are treated as product failures.
+The current capture and Onslaught reports record their data and build
+fingerprints. No owner evidence may be invented. The complete pair oracle can
+resume only when its progress and restart behavior make the cost observable.
+Timing failures caused by competing workspace workloads must be reproduced in
+isolation before they are treated as product failures.
 
 ## After owner approval
 
