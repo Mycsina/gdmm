@@ -23,20 +23,15 @@ pub(crate) struct SwapOptions<'a> {
 }
 
 /// The physical sources that an owned swap scan can use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, clap::ValueEnum)]
 pub(crate) enum OwnershipScope {
     /// Use character stash, shared transfer, and GDIA items.
+    #[default]
     #[value(name = "stash-and-gdia")]
     StashAndGdia,
     /// Use every exact physical item source.
     #[value(name = "all-owned")]
     AllOwned,
-}
-
-impl Default for OwnershipScope {
-    fn default() -> Self {
-        Self::StashAndGdia
-    }
 }
 
 impl OwnershipScope {
@@ -710,7 +705,7 @@ pub(crate) fn run_swap_with_repair_beam(
                 );
                 let metadata = cand_eval
                     .metadata
-                    .from_final_build(&cand_eval.normalized, slot);
+                    .with_final_build(&cand_eval.normalized, slot);
                 alternatives.push(AlternativeReport {
                     item: cand_eval.scored.path.clone(),
                     instance_id: cand_eval.scored.instance_id.clone(),
@@ -844,16 +839,18 @@ impl CandidateMetadata {
     /// Render the addon/affix fields from the final repaired build. Physical
     /// row metadata remains the source for identity-only fields such as
     /// seeds and cosmetic transmute records.
-    fn from_final_build(&self, build: &Build, slot: Slot) -> Self {
+    fn with_final_build(&self, build: &Build, slot: Slot) -> Self {
         let mut metadata = self.clone();
         metadata.base = build.gear.items.get(&slot).cloned().unwrap_or_default();
         metadata.prefix = build.gear.prefix.get(&slot).cloned().unwrap_or_default();
         metadata.suffix = build.gear.suffix.get(&slot).cloned().unwrap_or_default();
         metadata.component = build.gear.component.get(&slot).cloned().unwrap_or_default();
         metadata.augment = build.gear.augment.get(&slot).cloned().unwrap_or_default();
-        metadata.relic_bonus = (slot == Slot::Relic)
-            .then(|| build.gear.relic_bonus.clone().unwrap_or_default())
-            .unwrap_or_default();
+        metadata.relic_bonus = if slot == Slot::Relic {
+            build.gear.relic_bonus.clone().unwrap_or_default()
+        } else {
+            String::new()
+        };
         metadata
     }
 }
@@ -1391,12 +1388,16 @@ fn pairs_pass(
                                     .get(slot_b)
                                     .cloned()
                                     .unwrap_or_default(),
-                                relic_bonus_a: (*slot_a == Slot::Relic)
-                                    .then(|| working.gear.relic_bonus.clone().unwrap_or_default())
-                                    .unwrap_or_default(),
-                                relic_bonus_b: (*slot_b == Slot::Relic)
-                                    .then(|| working.gear.relic_bonus.clone().unwrap_or_default())
-                                    .unwrap_or_default(),
+                                relic_bonus_a: if *slot_a == Slot::Relic {
+                                    working.gear.relic_bonus.clone().unwrap_or_default()
+                                } else {
+                                    String::new()
+                                },
+                                relic_bonus_b: if *slot_b == Slot::Relic {
+                                    working.gear.relic_bonus.clone().unwrap_or_default()
+                                } else {
+                                    String::new()
+                                },
                                 repair_tier,
                                 secondary_changes,
                                 dps_delta: primary - baseline_primary,
@@ -2455,7 +2456,7 @@ mod tests {
             seed_rerolls: 0,
             affix_rerolls: 0,
         };
-        let final_metadata = source.from_final_build(&build, Slot::MainHand);
+        let final_metadata = source.with_final_build(&build, Slot::MainHand);
         assert_eq!(final_metadata.base, "final-base");
         assert_eq!(final_metadata.component, "final-component");
         assert_eq!(final_metadata.augment, "final-augment");

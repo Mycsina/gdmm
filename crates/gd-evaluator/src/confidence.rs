@@ -488,7 +488,7 @@ fn combo_charge_fields_at_level(
     skill: &gd_model::skills::Skill,
     level: u8,
 ) -> Vec<&'static str> {
-    combo_charge_fields_in_stats(&ev.vocab, ev.skill_at(skill, level))
+    combo_charge_fields_in_stats(ev.vocab, ev.skill_at(skill, level))
 }
 
 fn combo_charge_fields_in_stats(

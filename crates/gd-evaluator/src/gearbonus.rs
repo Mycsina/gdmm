@@ -436,10 +436,11 @@ impl GearBonusSources {
 }
 
 const BONUS_CACHE_SHARDS: usize = 16;
+type BonusCacheEntry = Mutex<Option<(GearSourcesKey, Arc<GearBonusSources>)>>;
 
 /// Bounded snapshot cache keyed by the exact gear source list.
 pub struct BonusCache {
-    entries: [Mutex<Option<(GearSourcesKey, Arc<GearBonusSources>)>>; BONUS_CACHE_SHARDS],
+    entries: [BonusCacheEntry; BONUS_CACHE_SHARDS],
 }
 
 impl Default for BonusCache {

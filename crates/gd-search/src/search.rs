@@ -971,32 +971,32 @@ fn local_secondary_changes(baseline: &Build, candidate: &Build) -> Vec<String> {
         ));
     }
     for slot in gd_model::items::SLOTS {
-        if baseline.gear.component.get(&slot) != candidate.gear.component.get(&slot) {
+        if baseline.gear.component.get(slot) != candidate.gear.component.get(slot) {
             changes.push(format!(
                 "{slot:?} component: {:?} -> {:?}",
-                baseline.gear.component.get(&slot),
-                candidate.gear.component.get(&slot)
+                baseline.gear.component.get(slot),
+                candidate.gear.component.get(slot)
             ));
         }
-        if baseline.gear.augment.get(&slot) != candidate.gear.augment.get(&slot) {
+        if baseline.gear.augment.get(slot) != candidate.gear.augment.get(slot) {
             changes.push(format!(
                 "{slot:?} augment: {:?} -> {:?}",
-                baseline.gear.augment.get(&slot),
-                candidate.gear.augment.get(&slot)
+                baseline.gear.augment.get(slot),
+                candidate.gear.augment.get(slot)
             ));
         }
-        if baseline.gear.prefix.get(&slot) != candidate.gear.prefix.get(&slot) {
+        if baseline.gear.prefix.get(slot) != candidate.gear.prefix.get(slot) {
             changes.push(format!(
                 "{slot:?} prefix: {:?} -> {:?}",
-                baseline.gear.prefix.get(&slot),
-                candidate.gear.prefix.get(&slot)
+                baseline.gear.prefix.get(slot),
+                candidate.gear.prefix.get(slot)
             ));
         }
-        if baseline.gear.suffix.get(&slot) != candidate.gear.suffix.get(&slot) {
+        if baseline.gear.suffix.get(slot) != candidate.gear.suffix.get(slot) {
             changes.push(format!(
                 "{slot:?} suffix: {:?} -> {:?}",
-                baseline.gear.suffix.get(&slot),
-                candidate.gear.suffix.get(&slot)
+                baseline.gear.suffix.get(slot),
+                candidate.gear.suffix.get(slot)
             ));
         }
     }
@@ -6444,6 +6444,7 @@ impl<'a> SearchEngine<'a> {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn pick_addon_best_with_deadline(
         &self,
         slot: Slot,
