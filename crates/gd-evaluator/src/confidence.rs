@@ -479,10 +479,7 @@ fn main_chain_carriers(
 const COMBO_CHARGE_FIELDS: [&str; 2] = ["skillComboChargeLevel", "skillComboChargeDuration"];
 
 /// Return the authored combo-charge fields that are non-zero at one
-/// effective skill level. These fields are kept in the sparse level tables so
-/// the confidence report can identify the exact source without applying the
-/// stack mechanic to damage or rotation calculations. The multiplier and
-/// spend-reduction fields are metadata-only and are not interned as stats.
+/// effective skill level.
 fn combo_charge_fields_at_level(
     ev: &crate::build::Evaluator<'_>,
     skill: &gd_model::skills::Skill,
@@ -506,10 +503,7 @@ fn combo_charge_fields_in_stats(
 }
 
 /// Find allocated active skills and their allocated modifiers that carry
-/// meaningful combo-charge metadata at the level folded by the evaluator.
-/// This deliberately keys only on authored combo fields and button/point
-/// activity; ordinary offensive skills and unrelated records are not
-/// classified.
+/// combo-charge metadata at the level folded by the evaluator.
 fn active_combo_charge_sources(
     ev: &crate::build::Evaluator<'_>,
     build: &crate::build::Build,
@@ -562,6 +556,60 @@ fn active_combo_charge_sources(
         }
     }
     out
+}
+
+fn combo_generator_caps_are_resolved(
+    ev: &crate::build::Evaluator<'_>,
+    build: &crate::build::Build,
+) -> bool {
+    let mut caps = std::collections::HashSet::new();
+    for skill in ev.trees.iter().flat_map(|tree| &tree.skills) {
+        let points = build.skills.points.get(&skill.path).copied().unwrap_or(0);
+        if points == 0
+            || !(skill.type_name.starts_with("Skill_WeaponPool")
+                || skill.type_name.starts_with("Skill_WPAttack"))
+        {
+            continue;
+        }
+        let level = (points + ev.gear_skill_bonus(build, &skill.path))
+            .min(skill.ultimate)
+            .max(1);
+        let cap = ev.combo_generator_cap(build, skill, level);
+        if cap > 0 {
+            caps.insert(cap);
+        }
+    }
+    !caps.is_empty() && caps.len() <= 1
+}
+
+fn combo_generator_mode_is_known(
+    ev: &crate::build::Evaluator<'_>,
+    build: &crate::build::Build,
+) -> bool {
+    let Some(path) = build.gear.items.get(&gd_model::items::Slot::MainHand) else {
+        return false;
+    };
+    let Some(&id) = ev.items.by_path.get(path) else {
+        return false;
+    };
+    let Some(item) = ev.items.items.get(id as usize) else {
+        return false;
+    };
+    item.type_name.starts_with("WeaponHunting_Ranged") || item.type_name.starts_with("WeaponMelee_")
+}
+
+fn rotation_is_generator_only(
+    actions: &[gd_model::rotation_report::Action],
+    supported_paths: &std::collections::HashSet<String>,
+) -> bool {
+    !actions.is_empty()
+        && actions.iter().all(|action| {
+            action.kind == gd_model::rotation_report::ActionKind::Cast
+                && action
+                    .skill
+                    .as_deref()
+                    .is_some_and(|path| supported_paths.contains(path))
+        })
 }
 
 /// Whether the allocated Tempest star (tier2_13e, the star the game's
@@ -708,22 +756,49 @@ pub fn build_confidence_components(
         ));
     }
 
-    // Combo-charge metadata is retained for auditability, but the shared
-    // stack mechanic is not evaluated. Report only allocated active sources
-    // and allocated modifiers at their effective levels; ordinary offensive
-    // skills without these fields remain unclassified here.
+    // Combo-charge fields on unsupported paths remain unsupported.
+    let supported_combo_paths: std::collections::HashSet<String> = main_skill(ev, main_skill_path)
+        .filter(|skill| {
+            skill.type_name.starts_with("Skill_WeaponPool")
+                || skill.type_name.starts_with("Skill_WPAttack")
+        })
+        .map(|skill| {
+            std::iter::once(skill.path.clone())
+                .chain(skill.modifiers.iter().cloned())
+                .collect()
+        })
+        .unwrap_or_default();
     for (record, level, fields, relevance) in
         active_combo_charge_sources(ev, build, main_skill_path)
     {
+        let generator_only = result.rotation.as_ref().is_some_and(|rotation| {
+            rotation_is_generator_only(&rotation.actions, &supported_combo_paths)
+        });
+        let supported = result.rotation.is_some()
+            && supported_combo_paths.contains(&record)
+            && generator_only
+            && combo_generator_mode_is_known(ev, build)
+            && combo_generator_caps_are_resolved(ev, build);
         components.push(ComponentConfidence::new(
             record,
             "combo-charge stacks",
             relevance,
-            Confidence::Unsupported,
-            format!(
-                "Fields {} are active at effective level {level}. The evaluator does not model shared stacks, expiry, consumption, eligibility, or damage scope.",
-                fields.join(", ")
-            ),
+            if supported {
+                Confidence::RuleValidated
+            } else {
+                Confidence::Unsupported
+            },
+            if supported {
+                format!(
+                    "Fields {} are active at effective level {level}. The rotation contains only the weapon-pool generator; no consuming action is modeled.",
+                    fields.join(", ")
+                )
+            } else {
+                format!(
+                    "Fields {} are active at effective level {level}, but the rotation has an unsupported combo path, generator gate, cap, or consuming action.",
+                    fields.join(", ")
+                )
+            },
         ));
     }
 
@@ -1439,6 +1514,35 @@ mod tests {
 
         assert!(combo_charge_fields_in_stats(&vocab, &[(weapon, 100.0)]).is_empty());
         assert!(combo_charge_fields_in_stats(&vocab, &[(level, 0.0)]).is_empty());
+    }
+
+    #[test]
+    fn combo_rotation_confidence_rejects_non_generator_actions() {
+        let generator = "records/skills/onslaught.dbr".to_string();
+        let paths = std::collections::HashSet::from([generator.clone()]);
+        let cast = gd_model::rotation_report::Action {
+            t: 0.0,
+            skill: Some(generator),
+            kind: gd_model::rotation_report::ActionKind::Cast,
+        };
+        assert!(rotation_is_generator_only(
+            std::slice::from_ref(&cast),
+            &paths
+        ));
+
+        let filler = gd_model::rotation_report::Action {
+            t: 0.0,
+            skill: Some("records/skills/default/defaultwpbasicattack.dbr".to_string()),
+            kind: gd_model::rotation_report::ActionKind::FillerAttack,
+        };
+        assert!(!rotation_is_generator_only(&[filler], &paths));
+
+        let toggle = gd_model::rotation_report::Action {
+            t: 0.0,
+            skill: None,
+            kind: gd_model::rotation_report::ActionKind::Toggle,
+        };
+        assert!(!rotation_is_generator_only(&[toggle], &paths));
     }
 
     #[test]

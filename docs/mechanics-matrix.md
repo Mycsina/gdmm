@@ -52,6 +52,7 @@ records game values in a capture manifest.
 | attribute progression — level-derived attribute/stat progression (the model's level table, VALIDATED against live data) | — (rule only) | `level_100_progression_matches_live_game_data` | — | `+spirit` — pending capture |
 | retaliation — on-hit retaliation attacks and RATA | `retaliationGlobalChance` ✓ (6 records) | — | `retaliation.json` | `equipped` — pending capture |
 | rotation multi-skill rate — priority rotation scheduling over multiple skills | — (rule only) | `two_skill_rotation_matches_hand_computed_schedule` | `rotation.json` | — (no capture state arbitrates this directly) |
+| combo-charge pool — weapon-pool generation with authored gate, equal-cap handling, and expiry; consumer damage and static scoring remain unsupported | `skillComboChargeLevel` ✓ (38 records)<br>`skillComboChargeDuration` ✓ (32 records)<br>`skillComboChargeMultipliers` ✓ (engine data reference) | `combo_pool_generates_with_gate_caps_and_expiry` | — | pending capture |
 
 ## Legend
 

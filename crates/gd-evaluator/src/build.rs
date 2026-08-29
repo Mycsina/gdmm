@@ -871,6 +871,38 @@ impl<'a> Evaluator<'a> {
         &skill.level_stats[lvl]
     }
 
+    /// Resolve the authored combo-charge cap for one skill and its allocated
+    /// tree modifiers at an effective level.
+    pub fn combo_generator_cap(&self, build: &Build, skill: &Skill, level: u8) -> u32 {
+        let Some(index) = self.vocab.get("skillComboChargeLevel") else {
+            return 0;
+        };
+        let value_at = |source: &Skill, source_level: u8| {
+            self.skill_at(source, source_level)
+                .iter()
+                .filter(|(stat, _)| *stat == index)
+                .map(|(_, value)| *value)
+                .sum::<f32>()
+        };
+        let own = value_at(skill, level);
+        let modifiers = skill
+            .modifiers
+            .iter()
+            .filter_map(|path| {
+                let points = build.skills.points.get(path).copied().unwrap_or(0);
+                (points > 0).then(|| {
+                    let modifier = self.find_skill(path)?;
+                    let level = (points + self.gear_skill_bonus(build, path))
+                        .min(modifier.ultimate)
+                        .max(1);
+                    Some(value_at(modifier, level))
+                })
+            })
+            .flatten()
+            .sum::<f32>();
+        (own + modifiers).round().max(0.0) as u32
+    }
+
     pub fn leech_rate_from_stats(&self, stats: &[SparseStat], jitter: f32) -> (f32, f32) {
         let sum = |idx: u16| {
             if idx == u16::MAX {
@@ -7576,6 +7608,41 @@ mod tests {
         build.gear.relic_bonus = Some("relic-bonus".to_string());
 
         assert_eq!(ev.gear_skill_bonus(&build, skill), 11);
+    }
+
+    #[test]
+    fn combo_generator_cap_includes_allocated_modifier() {
+        let mut vocab = StatVocab::new();
+        let combo_level = vocab.intern("skillComboChargeLevel");
+        let modifier_path = "records/skills/test/combo_modifier.dbr";
+        let mut generator = empty_skill();
+        generator.path = "records/skills/test/combo_generator.dbr".to_string();
+        generator.type_name = "Skill_WeaponPool_BasicAttack".to_string();
+        generator.ultimate = 3;
+        generator.level_stats = vec![
+            vec![(combo_level, 3.0)],
+            vec![(combo_level, 3.0)],
+            vec![(combo_level, 3.0)],
+        ];
+        generator.modifiers = vec![modifier_path.to_string()];
+        let mut modifier = empty_skill();
+        modifier.path = modifier_path.to_string();
+        modifier.ultimate = 1;
+        modifier.level_stats = vec![vec![(combo_level, 2.0)]];
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".to_string(),
+            mastery: empty_skill(),
+            skills: vec![generator.clone(), modifier],
+        }];
+        let sets = HashMap::new();
+        let items = empty_items();
+        let ev = evaluator(&trees, &vocab, &sets, &items);
+        let mut build = Build::default();
+        build.skills.points.insert(generator.path.clone(), 2);
+        build.skills.points.insert(modifier_path.to_string(), 1);
+
+        assert_eq!(ev.combo_generator_cap(&build, &generator, 2), 5);
     }
 
     #[test]

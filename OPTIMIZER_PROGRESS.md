@@ -950,3 +950,22 @@ Ascension carrier (installed data): static 973 -> 622 DPS at uptime 0.417,
 rotation 986 -> 630, full-uptime control byte-identical
 (evidence/m23/mech-buffup.md). One coordinated EVALUATOR_SEMANTIC_VERSION
 bump remains pending for the wave.
+
+## 2026-08-29 — M23 Onslaught combo-charge blocker
+
+The practical rotation scheduler models the supported generator subset. A
+weapon-pool activation adds one stack to shared state when the authored
+melee/ranged gate is resolved. The pool uses one cap when all active generator
+caps agree, expires using the authored duration, and does not apply a damage
+multiplier because the dynamic consumer predicate and target-event timing are
+not represented by the scheduler.
+
+Generator-only rotations with a known weapon mode and one/equal cap receive a
+rule-validated component. A possible consuming action, an unknown weapon
+mode, unequal caps, static scoring, spend reduction, or same-action ordering
+keeps the component unsupported. The authored multiplier table remains an
+evidence-only data reference and is not used by this subset. No fixture
+repins were used. The evaluator semantic identity was bumped because
+confidence and practical rotation behavior changed.
+
+Evidence: `evidence/m23/onslaught-blocker.md`.

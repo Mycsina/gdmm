@@ -116,6 +116,9 @@ const FILLER_PATH: &str = "records/skills/default/defaultwpbasicattack.dbr";
 /// The ledger/binding label of the filler stream.
 const FILLER_LABEL: &str = "default-attack filler";
 
+const COMBO_CHARGE_TIME: f64 = 0.35;
+const COMBO_CHARGE_TIME_RANGED: f64 = 0.25;
+
 /// Energy accounting mode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum EnergyModel {
@@ -373,6 +376,12 @@ struct SimSkill {
     /// Isolated DPS (against a reference profile) used by auto-priority.
     isolated_dps: f32,
     inputs: OwnedInputs,
+    /// Non-zero for a weapon-pool skill that adds combo stacks.
+    combo_generator_cap: u32,
+    /// Shared-pool expiry duration for this generator.
+    combo_duration: f64,
+    /// Delay before this generator can add its next stack.
+    combo_gate_delay: Option<f64>,
 }
 
 /// The default-attack filler plan: target-
@@ -405,6 +414,36 @@ struct SimState {
     casts: u64,
     /// Channeled hold seconds accumulated.
     hold_seconds: f64,
+}
+
+/// Update the shared combo pool for one scheduled cast.
+#[allow(clippy::too_many_arguments)]
+fn apply_combo_event(
+    stacks: &mut u32,
+    expires_at: &mut f64,
+    gate_ready_at: &mut f64,
+    pool_cap: u32,
+    generator_cap: u32,
+    generator_duration: f64,
+    generator_gate_delay: Option<f64>,
+    at: f64,
+) -> bool {
+    if *stacks > 0 && at >= *expires_at {
+        *stacks = 0;
+    }
+    let Some(gate_delay) = generator_gate_delay else {
+        return false;
+    };
+    if generator_cap == 0 || at + 1e-9 < *gate_ready_at {
+        return false;
+    }
+    if pool_cap == 0 {
+        return false;
+    }
+    *stacks = (*stacks + 1).min(pool_cap.min(generator_cap));
+    *expires_at = at + generator_duration;
+    *gate_ready_at = at + gate_delay;
+    true
 }
 
 /// The simulation's output.
@@ -458,6 +497,11 @@ struct Simulator<'a> {
     window: f64,
     available: f64,
     regen: f64,
+    /// Shared per-character combo-charge state.
+    combo_stacks: u32,
+    combo_cap: u32,
+    combo_expires_at: f64,
+    combo_gate_ready_at: f64,
 }
 
 impl<'a> Simulator<'a> {
@@ -507,6 +551,20 @@ impl<'a> Simulator<'a> {
             window: profile.duration_seconds,
             available,
             regen: regen.max(0.0) as f64,
+            combo_stacks: 0,
+            combo_cap: {
+                let mut caps = skills
+                    .iter()
+                    .filter_map(|s| (s.combo_generator_cap > 0).then_some(s.combo_generator_cap));
+                let first = caps.next().unwrap_or(0);
+                if caps.all(|cap| cap == first) {
+                    first
+                } else {
+                    0
+                }
+            },
+            combo_expires_at: 0.0,
+            combo_gate_ready_at: 0.0,
         }
     }
 
@@ -1065,6 +1123,16 @@ impl<'a> Simulator<'a> {
     /// there; the priority scan has already run).
     fn cast(&mut self, si: usize, start: f64) {
         let ss = &self.skills[si];
+        apply_combo_event(
+            &mut self.combo_stacks,
+            &mut self.combo_expires_at,
+            &mut self.combo_gate_ready_at,
+            self.combo_cap,
+            ss.combo_generator_cap,
+            ss.combo_duration,
+            ss.combo_gate_delay,
+            start,
+        );
         self.last_press = start;
         // Per-cast energy: the press spends its cost from the
         // live pool. A lump spend crossing zero does so exactly here.
@@ -1564,6 +1632,32 @@ fn sim_skill(
     let channel = Evaluator::is_channeled_skill(skill);
     let energy_cost = skill_energy_cost(ev, skill, stats, base, channel);
 
+    // Only weapon-pool skills with combo fields add stacks.
+    let combo_duration = ev
+        .vocab
+        .get("skillComboChargeDuration")
+        .map(at)
+        .unwrap_or(0.0)
+        .max(0.0) as f64;
+    let combo_level = ev
+        .vocab
+        .get("skillComboChargeLevel")
+        .map(at)
+        .unwrap_or(0.0)
+        .max(0.0)
+        .round() as u32;
+    let combo_generator_cap = if combo_level > 0
+        && (skill.type_name.starts_with("Skill_WeaponPool")
+            || skill.type_name.starts_with("Skill_WPAttack"))
+    {
+        ev.combo_generator_cap(build, skill, inputs.level)
+    } else {
+        0
+    };
+    let combo_gate_delay = (combo_generator_cap > 0)
+        .then(|| combo_gate_delay(ev, build, skill, sheet))
+        .flatten();
+
     // The ready-time policy after a cast:
     // - multi-charge skills (max_charges > 1) can chain casts back to
     //   back through their charge pool: the animation is the only gate,
@@ -1627,6 +1721,9 @@ fn sim_skill(
         expected_interval: expected_interval.max(1e-9),
         isolated_dps,
         inputs: OwnedInputs::from(inputs),
+        combo_generator_cap,
+        combo_duration,
+        combo_gate_delay,
     }
 }
 
@@ -1648,6 +1745,35 @@ fn weapon_aps(
     }
     let aps = ev.main_hand_base_aps(build) * sheet.attack_speed_pct / 100.0;
     Some((1.0 / aps.max(0.001)) as f64)
+}
+
+/// Return the delay between weapon-pool combo increments.
+fn combo_gate_delay(
+    ev: &Evaluator<'_>,
+    build: &Build,
+    skill: &Skill,
+    sheet: &gd_model::charsheet::Sheet,
+) -> Option<f64> {
+    if !(skill.type_name.starts_with("Skill_WeaponPool")
+        || skill.type_name.starts_with("Skill_WPAttack"))
+    {
+        return None;
+    }
+    let item = build
+        .gear
+        .items
+        .get(&gd_model::items::Slot::MainHand)
+        .and_then(|path| ev.items.by_path.get(path))
+        .and_then(|&id| ev.items.items.get(id as usize))?;
+    let authored_time: f64 = if item.type_name.starts_with("WeaponHunting_Ranged") {
+        COMBO_CHARGE_TIME_RANGED
+    } else if item.type_name.starts_with("WeaponMelee_") {
+        COMBO_CHARGE_TIME
+    } else {
+        return None;
+    };
+    let aps = (ev.main_hand_base_aps(build) * sheet.attack_speed_pct / 100.0) as f64;
+    (aps > 0.0).then_some(authored_time / aps)
 }
 
 /// The build-wide reset chance sum: every allocated non-exclusive
@@ -2618,6 +2744,114 @@ mod tests {
     use gd_model::skills::ClassTree;
     use gd_model::vocab::StatVocab;
     use std::collections::HashMap;
+
+    #[test]
+    fn combo_pool_generates_with_gate_caps_and_expiry() {
+        let mut stacks = 0;
+        let mut expires = 0.0;
+        let mut gate_ready = 0.0;
+        assert!(apply_combo_event(
+            &mut stacks,
+            &mut expires,
+            &mut gate_ready,
+            3,
+            3,
+            5.0,
+            Some(1.0),
+            0.0
+        ));
+        assert_eq!(stacks, 1);
+        assert!(!apply_combo_event(
+            &mut stacks,
+            &mut expires,
+            &mut gate_ready,
+            3,
+            3,
+            5.0,
+            Some(1.0),
+            0.5
+        ));
+        apply_combo_event(
+            &mut stacks,
+            &mut expires,
+            &mut gate_ready,
+            3,
+            3,
+            5.0,
+            Some(1.0),
+            1.0,
+        );
+        apply_combo_event(
+            &mut stacks,
+            &mut expires,
+            &mut gate_ready,
+            3,
+            3,
+            5.0,
+            Some(1.0),
+            2.0,
+        );
+        assert_eq!(stacks, 3);
+        apply_combo_event(
+            &mut stacks,
+            &mut expires,
+            &mut gate_ready,
+            3,
+            3,
+            5.0,
+            Some(1.0),
+            3.0,
+        );
+        assert_eq!(stacks, 3);
+        assert!(apply_combo_event(
+            &mut stacks,
+            &mut expires,
+            &mut gate_ready,
+            3,
+            3,
+            5.0,
+            Some(1.0),
+            4.0
+        ));
+        assert_eq!(stacks, 3);
+        assert!(apply_combo_event(
+            &mut stacks,
+            &mut expires,
+            &mut gate_ready,
+            3,
+            3,
+            5.0,
+            Some(1.0),
+            5.0
+        ));
+        assert_eq!(stacks, 3);
+
+        let mut expired_stacks = 1;
+        let mut expired_at = 5.0;
+        let mut delayed_gate = 10.0;
+        assert!(!apply_combo_event(
+            &mut expired_stacks,
+            &mut expired_at,
+            &mut delayed_gate,
+            3,
+            3,
+            5.0,
+            Some(1.0),
+            5.0
+        ));
+        assert_eq!(expired_stacks, 0);
+
+        assert!(!apply_combo_event(
+            &mut stacks,
+            &mut expires,
+            &mut gate_ready,
+            0,
+            3,
+            5.0,
+            Some(1.0),
+            6.0
+        ));
+    }
 
     fn empty_item_db() -> ItemDb {
         ItemDb {
