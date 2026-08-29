@@ -1373,6 +1373,7 @@ fn compare_production_pair_seed(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 fn oracle_process_shard(
     engine: &gd_search::search::SearchEngine<'_>,
     baseline: &Build,
@@ -1394,8 +1395,101 @@ fn oracle_process_shard(
     slot_b: Slot,
     candidates_b: &[OracleCandidate],
 ) -> OracleShardReport {
+    oracle_process_shard_impl(
+        engine,
+        baseline,
+        baseline_primary,
+        baseline_survival,
+        negligible_relative_threshold,
+        shard,
+        total_shards,
+        input_hash,
+        owner_save_hash,
+        data_fingerprint,
+        semantic_fingerprint,
+        evaluator_semantic_version,
+        candidate_order_hash,
+        candidate_counts,
+        source_fingerprints,
+        slot_a,
+        candidates_a,
+        slot_b,
+        candidates_b,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn oracle_process_shard_parallel(
+    engine: &gd_search::search::SearchEngine<'_>,
+    baseline: &Build,
+    baseline_primary: f32,
+    baseline_survival: f32,
+    negligible_relative_threshold: f32,
+    shard: usize,
+    total_shards: usize,
+    input_hash: &str,
+    owner_save_hash: Option<&str>,
+    data_fingerprint: &str,
+    semantic_fingerprint: &str,
+    evaluator_semantic_version: &str,
+    candidate_order_hash: &str,
+    candidate_counts: &BTreeMap<String, usize>,
+    source_fingerprints: &BTreeMap<String, String>,
+    slot_a: Slot,
+    candidates_a: &[OracleCandidate],
+    slot_b: Slot,
+    candidates_b: &[OracleCandidate],
+) -> OracleShardReport {
+    oracle_process_shard_impl(
+        engine,
+        baseline,
+        baseline_primary,
+        baseline_survival,
+        negligible_relative_threshold,
+        shard,
+        total_shards,
+        input_hash,
+        owner_save_hash,
+        data_fingerprint,
+        semantic_fingerprint,
+        evaluator_semantic_version,
+        candidate_order_hash,
+        candidate_counts,
+        source_fingerprints,
+        slot_a,
+        candidates_a,
+        slot_b,
+        candidates_b,
+        true,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn oracle_process_shard_impl(
+    engine: &gd_search::search::SearchEngine<'_>,
+    baseline: &Build,
+    baseline_primary: f32,
+    baseline_survival: f32,
+    negligible_relative_threshold: f32,
+    shard: usize,
+    total_shards: usize,
+    input_hash: &str,
+    owner_save_hash: Option<&str>,
+    data_fingerprint: &str,
+    semantic_fingerprint: &str,
+    evaluator_semantic_version: &str,
+    candidate_order_hash: &str,
+    candidate_counts: &BTreeMap<String, usize>,
+    source_fingerprints: &BTreeMap<String, String>,
+    slot_a: Slot,
+    candidates_a: &[OracleCandidate],
+    slot_b: Slot,
+    candidates_b: &[OracleCandidate],
+    parallel: bool,
+) -> OracleShardReport {
     let raw_assignments = (candidates_a.len() as u64).saturating_mul(candidates_b.len() as u64);
-    let mut counters = OracleCounterReport {
+    let counters_template = OracleCounterReport {
         slot_a: slot_a.name().to_string(),
         slot_b: slot_b.name().to_string(),
         raw_assignments,
@@ -1412,11 +1506,12 @@ fn oracle_process_shard(
         best: None,
     };
     let started = std::time::Instant::now();
-    let mut pair_ordinal = 0u64;
-    for (candidate_index_a, candidate_a) in candidates_a.iter().enumerate() {
+    let process = |(candidate_index_a, candidate_a): (usize, &OracleCandidate)| {
+        let mut counters = counters_template.clone();
+        counters.raw_assignments = candidates_b.len() as u64;
         for (candidate_index_b, candidate_b) in candidates_b.iter().enumerate() {
-            let current_ordinal = pair_ordinal;
-            pair_ordinal += 1;
+            let current_ordinal =
+                (candidate_index_a * candidates_b.len() + candidate_index_b) as u64;
             if candidate_a.instance_id == candidate_b.instance_id {
                 counters.same_instance_rejected += 1;
                 continue;
@@ -1496,6 +1591,35 @@ fn oracle_process_shard(
             {
                 counters.best = Some(best);
             }
+        }
+        counters
+    };
+    let groups: Vec<OracleCounterReport> = if parallel {
+        use rayon::prelude::*;
+        candidates_a.par_iter().enumerate().map(process).collect()
+    } else {
+        candidates_a.iter().enumerate().map(process).collect()
+    };
+    let mut counters = counters_template;
+    counters.raw_assignments = raw_assignments;
+    for group in groups {
+        counters.same_instance_rejected += group.same_instance_rejected;
+        counters.legality_rejected += group.legality_rejected;
+        counters.policy_rejected += group.policy_rejected;
+        counters.repair_stage_rejections += group.repair_stage_rejections;
+        counters.frontier_rejected += group.frontier_rejected;
+        counters.feasible_pairs += group.feasible_pairs;
+        counters.strict_improvements += group.strict_improvements;
+        counters.negligible_improvements += group.negligible_improvements;
+        counters.reported_repair_evaluations += group.reported_repair_evaluations;
+        counters.actual_evaluator_calls += group.actual_evaluator_calls;
+        if let Some(best) = group.best
+            && counters
+                .best
+                .as_ref()
+                .is_none_or(|old| oracle_best_is_better(&best, old))
+        {
+            counters.best = Some(best);
         }
     }
     OracleShardReport {
@@ -1771,7 +1895,7 @@ pub(crate) fn run_owner_pair_oracle(
         let candidates_b = candidates_by_slot
             .get(slot_b.name())
             .expect("non-empty slot candidate list");
-        let report = oracle_process_shard(
+        let report = oracle_process_shard_parallel(
             &engine,
             &baseline,
             baseline_primary,
@@ -3822,6 +3946,32 @@ mod tests {
             &heads,
             Slot::Chest,
             &chests,
+        );
+        let parallel_report = oracle_process_shard_parallel(
+            &engine,
+            &baseline,
+            baseline_primary,
+            baseline_survival,
+            0.001,
+            0,
+            1,
+            "input",
+            None,
+            "data",
+            "semantic",
+            gd_evaluator::hashes::EVALUATOR_SEMANTIC_VERSION,
+            "order",
+            &candidate_counts,
+            &source_fingerprints,
+            Slot::Head,
+            &heads,
+            Slot::Chest,
+            &chests,
+        );
+        assert_eq!(
+            serde_json::to_string(&report.counters).unwrap(),
+            serde_json::to_string(&parallel_report.counters).unwrap(),
+            "parallel oracle must preserve counters, ordinals, and tie-breaking"
         );
         assert_eq!(report.counters.raw_assignments, 2);
         assert_eq!(report.counters.same_instance_rejected, 1);

@@ -8,6 +8,7 @@
 | Repeated archive bounds scans | `crates/gd-search/src/archive.rs` (`Archive::weighted_best`) | O(n²·d) to O(n·d) | Low | `cargo test --release -p gd-search archive::tests::weighted_best_large_archive_benchmark -- --ignored --nocapture` | 125.08 ms/selection | 42.000 µs/selection (host variance) | ✅ Applied |
 | Gear-bonus snapshot lock contention | `crates/gd-evaluator/src/gearbonus.rs` (`BonusCache::get`) | Resolve independent addon candidates in parallel | Low | Release `gd-cli swap` with `/tmp/gear-one-14-env.json` and a 120 s cap | No report in 120.02 s | 68.45 s, 96,979 evaluations, report written | ✅ Applied (>43% faster) |
 | Owner gear repair breadth | `crates/gd-cli/src/gearswap.rs` (`DEFAULT_REPAIR_BEAM`) | Bound coupled repair after exact Tier-0 scoring | Low | Release `gd-cli swap` with the 4,281-row owner inventory | Beam 8: no report in 180.02 s | Beam 1: 101.35 s, 135,014 evaluations, report written | ✅ Applied (>43% faster) |
+| Complete owner pair oracle outer loop | `crates/gd-cli/src/gearswap.rs` (`oracle_process_shard`) | Use idle cores while preserving exact pair results | Medium | Release focused oracle test, 256 synthetic pairs | Serial: 0.965 s | Parallel: 0.304 s, same counters and best pair | ✅ Applied (68.5% lower wall time) |
 
 The exact-hypervolume baseline uses 64 deterministic points with distinct
 coordinates. Two warm runs on 2026-08-11 measured 0.67-0.77 ms at 3D,
@@ -62,3 +63,10 @@ physical rows and shared tier-3 repair, but did not finish within the local
 change was applied. The command supports deterministic independent shards so
 the complete oracle can run on a separate high-memory host. Its report counts
 the actual evaluator calls and records the production beam/cap replay.
+
+The oracle now evaluates independent outer candidate groups in parallel. Each
+group keeps the shared repair and evaluator path. The groups are collected in
+candidate order, and the final counters and best-pair selection use the same
+deterministic reduction as the serial reference. A release test with 256
+synthetic pairs measured 0.965 seconds in the serial path and 0.304 seconds
+in the parallel path. The counters, pair ordinals, and best tie-break matched.
