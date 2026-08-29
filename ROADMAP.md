@@ -1,57 +1,71 @@
 # gdmm current roadmap
 
-This file is a short map of the current work. The active specifications are
-`tasks/m23.md` and `tasks/m23-wave2.md`. The old expert-review roadmap is not
-an active task list.
+This file records the product state and the next approved work. The research
+backlog in `RESEARCH_BACKLOG.md` contains work that is not part of the current
+checkpoint.
+
+## Accepted product capabilities
+
+The accepted build through `db15c0c` can:
+
+- import a real Grim Dawn save with exact item identity and imported rolls;
+- evaluate skills, devotions, attributes, components, augments, gear, pets,
+  damage-over-time effects, procs, and rotations through shared evaluator
+  paths;
+- find baseline-relative improvements with explicit change budgets;
+- use practical damage and target-by-execution evaluation;
+- produce typed two- to four-dimension fronts and baseline-relative change
+  costs;
+- discover new build skeletons through a bounded search funnel;
+- attach confidence and clear reasons to supported, approximate, and
+  unsupported mechanics;
+- give exact one-item and bounded two-item advice from personal stash, shared
+  transfer stash, and GDIA data;
+- preserve physical item identity, duplicate copies, exact rolls, ownership
+  source, legality, and local coupled repair for gear advice.
+
+These capabilities use one shared evaluation model. A restricted workflow
+does not create a second evaluator or search system.
 
 ## Current checkpoint
 
-The current implementation checkpoint is the M23 Wave 4 execution-profile
-work on `m23/wave4-execution-profiles`. It includes the merged Wave 3 work and
-the Wave 4 scheduler and matrix surfaces.
+The current owner build is the fixed save
+`fixtures/import/owner_60420b38.gdc`. Its current model output is:
 
-Completed before this checkpoint:
+```text
+combat DPS: 300596
+sheet DPS: 125914
+```
 
-- Wave 0 charge, cache, data-audit, and item-eligibility work.
-- Wave 1 granted-skill, DPS-fidelity, and confidence work.
-- Wave 2 B1 BuildPolicy representation and compilation.
-- P0-E2 legality checks before archive insertion and optimize results.
-- Wave 2 B2 policy enforcement across optimizer mutation and result paths.
-- Wave 2 B3 baseline-relative change budgets.
-- The Wave 2 branch gate and its recorded audit disposition.
+The current live sheet has not yet been captured. The historical owner sheet
+value `160642` remains a regression reference, not the target for the changed
+owner state.
 
-The unrestricted search path matches the pre-B2 reference. B3 adds the
-baseline-relative policy limits for restricted searches.
+The approved work order is:
 
-## Active order
+1. Reconcile the current owner's sheet from the fixed save and the smallest
+   required live capture. Keep any unresolved residual named and bounded.
+2. Complete the Onslaught blocker that discovery has already encountered.
+   Model the smallest generic Onslaught behavior needed by the affected
+   builds. Do not broaden this into a survey of unrelated mechanics.
+3. Run the complete two-item owner oracle while keeping the production pair
+   cap unchanged. Compare the oracle with the bounded solver and change
+   candidate ordering only when the evidence supports a general fix.
+4. Run the focused regression review, including the current owner, historical
+   owner fixture, affected discovery results, gear advice, pet, damage-over-
+   time, rotation, and one unaffected control.
+5. Stop for owner approval.
 
-| Order | Work | Status |
-|---|---|---|
-| P0-D | Dev-audit investigation and field dispositions | Investigation complete; explicit Unsupported debt and Unclassified failures remain visible |
-| P0-D2 | Audit contract: Unsupported debt vs Unclassified failure | Complete |
-| P0-E | Player-item eligibility boundary | Complete; required before B2 enforcement |
-| B1 | BuildPolicy representation and canonical compilation | Complete at `f2c72f6` |
-| P0-E2 | Validate candidates before archive insertion; reject non-player optimize imports | Complete at `34306e7` |
-| B2 | Enforce policy on every mutation and result path | Complete at `405a959` |
-| B3 | Add baseline-relative change budgets | Complete at `5fc54f2`; merged at `23bb60b` |
-| Wave 2 gate | Run full tests, audit, fuzz, parity, and owner-build smoke | Complete after `23bb60b` |
-| Wave 3 C1 | Build the baseline-relative `improve` workflow | Complete |
-| Wave 3 C2 | Add subsystem policy presets | Complete |
-| Wave 3 C3 | Add actionable baseline deltas | Complete |
-| Wave 4 D1-D3 | Add execution profiles, utilization, and target×execution evaluation | Complete; two unrelated search fixtures remain visible in the affected fast gate |
+The current capture, Onslaught, and pair-oracle reports must record their data
+and build fingerprints. No owner evidence may be invented. Timing failures
+caused by competing workspace workloads must be reproduced in isolation before
+they are treated as product failures.
 
-Wave 3 is complete in this checkout. Do not add a second optimizer for a
-restricted workflow.
+## After owner approval
 
-## Later work
+The next likely product milestone is the interactive evaluation and mutation
+backbone. Do not start it during this checkpoint.
 
-After Wave 4, follow the sequence in `tasks/m23.md`:
-
-1. Query-selected Pareto fronts and change cost.
-2. Restricted real-build acceptance.
-3. Outer build discovery.
-4. Interactive evaluation sessions.
-5. Optional save writing and UI integration.
-
-The research backlog remains in `RESEARCH_BACKLOG.md`. Owner-dependent game
-captures are non-blocking and must not be inferred.
+Do not automatically start broad survival calibration, another mechanics
+survey, a full discovery campaign, save writing, or UI work. Those items and
+other deferred research remain in `RESEARCH_BACKLOG.md`.
