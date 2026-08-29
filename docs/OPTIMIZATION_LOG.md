@@ -54,3 +54,11 @@ of candidates in each slot. A repair beam of eight did not finish before the
 135,014-evaluation report. The JSON and Markdown reports include the selected
 beam and the exact evaluated and skipped counts. Users can request a wider,
 slower repair beam explicitly.
+
+The owner pair oracle is a validation path, not a production optimization.
+Its first representative real-data shard was started with the same exact
+physical rows and shared tier-3 repair, but did not finish within the local
+120-second observation window. No speculative ordering, pruning, or cap
+change was applied. The command supports deterministic independent shards so
+the complete oracle can run on a separate high-memory host. Its report counts
+the actual evaluator calls and records the production beam/cap replay.

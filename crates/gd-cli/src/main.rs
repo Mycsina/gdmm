@@ -939,6 +939,30 @@ enum DevCommand {
         #[arg(long)]
         allow_approximate: bool,
     },
+    /// Exhaustively validate every owned two-slot replacement pair. This is
+    /// a development oracle and does not change bounded gear advice.
+    OwnerPairOracle {
+        /// Path to the current JSON build spec.
+        spec: PathBuf,
+        /// Path to an exact owned-inventory envelope.
+        #[arg(long)]
+        stash: PathBuf,
+        /// Directory for deterministic shard and aggregate JSON reports.
+        #[arg(long)]
+        out: PathBuf,
+        /// Run one deterministic slot-pair shard (otherwise run all shards).
+        #[arg(long)]
+        shard: Option<usize>,
+        /// Reuse completed shard files in the output directory.
+        #[arg(long)]
+        resume: bool,
+        /// Production pair beam size used for the reachability comparison.
+        #[arg(long, default_value_t = 6)]
+        production_pair_top: usize,
+        /// Production pair evaluation cap used for the reachability comparison.
+        #[arg(long, default_value_t = 20_000)]
+        production_max_evals: u64,
+    },
     /// Collect the roll corpus: every jittered stat on every equipped
     /// item of the given saves, each pinned by the data fingerprint and
     /// carrying its data-defined roll range, plus the held-out distribution
@@ -2905,6 +2929,26 @@ fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
                 preamble: None,
             };
             funnel::run(&config, &skeletons)?;
+        }
+        DevCommand::OwnerPairOracle {
+            spec,
+            stash,
+            out,
+            shard,
+            resume,
+            production_pair_top,
+            production_max_evals,
+        } => {
+            gearswap::run_owner_pair_oracle(
+                game_dir,
+                &spec,
+                &stash,
+                &out,
+                shard,
+                resume,
+                production_pair_top,
+                production_max_evals,
+            )?;
         }
         DevCommand::Census => census(game_dir)?,
         DevCommand::Index => {
