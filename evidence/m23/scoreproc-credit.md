@@ -10,7 +10,7 @@ number.
 
 credit = Σ_terms `renewal_trigger_rate(p, λ, icd)` · [ crit ·
 (Σ_{t≠phys} D̄[t]·S[t] + armor·D̄[phys]·S[phys] + wdshare · Σ_t
-breakdown[t]) + Σ_t dotDps[t](sat) ]
+breakdown[t]) + Σ_t `dotDps[t](sat)` ]
 
 - λ provenance mirrors `static_term` exactly: OnAttack → the main skill's
   isolated rate; OnCrit → rate × crit_fraction(sheet OA vs target DA);

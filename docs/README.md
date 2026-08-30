@@ -23,6 +23,11 @@ facts, task requirements, test commands, and historical evidence separate.
 - [M23 evidence](../evidence/m23/) contains milestone reports and owner-data
   evidence. Treat each report as fixed evidence for its named commit and data
   fingerprint.
+- The current checkpoint handoff is
+  [post-gear validation](../evidence/m23/post-gear-validation-report.md).
+  The current Wave 7 discovery output is
+  [the v5 funnel](../evidence/m23/discovery-v5/funnel.md); the sibling
+  `evidence/m23/discovery/` tree is preserved v4-era evidence.
 - [User guide](user-guide.md) documents player-facing commands and workflows.
 - [Capture protocol](capture-protocol.md) and [mechanics matrix](mechanics-matrix.md)
   define live-game evidence workflows.

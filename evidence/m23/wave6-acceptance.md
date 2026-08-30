@@ -1,7 +1,7 @@
 # M23 Wave 6 — restricted optimization acceptance campaign
 
-Status: results pending the live run; this file records method first, then
-the observed numbers.
+Status: completed; PASS with notes. This file records the method and the
+observed numbers for the completed campaign.
 
 ## What the campaign tests
 

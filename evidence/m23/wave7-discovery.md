@@ -1,7 +1,7 @@
 # M23 Wave 7 — discovery: skeletons, funnel, discover
 
-Status: F1-F4 merged. The full acceptance run (513 skeletons) is
-executing; numbers land here when it completes.
+Status: F1-F4 merged. The full acceptance run (513 skeletons) is complete.
+The v4 and v5 outputs are preserved and labelled in the evidence index.
 
 ## What shipped
 
@@ -29,9 +29,11 @@ funnel stages start at 30k+, so the slack stays proportionally small.
 
 ## Results
 
-Run completed: 513 stage-1 cells, 24 survivors, 12 finals. Full summary
-in `evidence/m23/discovery/funnel.md`; per-cell checkpoints under
-`stage1/`, `stage3/`, `stage4/`. Total sweep evaluations: 15.4M.
+Run completed: 513 stage-1 cells, 24 survivors, 12 finals. The v4 summary is
+in `evidence/m23/discovery/funnel.md`; the current v5 summary is in
+`evidence/m23/discovery-v5/funnel.md`. Per-cell checkpoints are preserved
+under each run's `stage1/`, `stage3/`, and `stage4/` directories. Total sweep
+evaluations: 15.4M.
 
 ### Stage 1 sweep reality check
 
