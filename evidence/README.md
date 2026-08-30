@@ -19,7 +19,7 @@ limitations. Use the current protocol and task documents for procedures.
 
 ## Discovery output lineage
 
-- `m23/discovery-v5/` is the current Wave 7 rediscovery output. Its funnel
+- `m23/discovery-v5/` is the current rediscovery output. Its funnel
   and stage files are generated evidence for the v5 evaluator semantics.
 - `m23/discovery/` is the preserved v4-era discovery output. It is historical
   and superseded by `discovery-v5/`; do not use it as the current result.

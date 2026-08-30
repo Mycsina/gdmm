@@ -15,7 +15,7 @@ registry. Completed work is recorded in `OPTIMIZER_PROGRESS.md`.
 | Roll observations | The current corpus does not prove the full roll distribution. Add observed rolls from real captures. | Owner evidence |
 | Exact seed-to-roll inversion | Exact PRNG reconstruction is not a Wave 2 goal. | `RESEARCH_BACKLOG.md` |
 | GrimTools differential checks | Direction and magnitude checks need owner-provided builds and captures. | Owner evidence |
-| Evaluation session | The cache identity fix is complete. The interactive `EvaluationSession` remains future work. | Wave 8, G1/G2 |
+| Evaluation session | The cache identity fix is complete. The interactive `EvaluationSession` remains future work. | Next product milestone |
 | Archive life dimension | Life can remain an optional frontier dimension. Do not make it permanent. | Wave 5, E1 |
 | Save writer | Save writing is useful UX but is not on the recommendation critical path. | Wave 9, H1 |
 | General CP-SAT solver | Add an oracle only after measured repair failures justify it. | `RESEARCH_BACKLOG.md` |

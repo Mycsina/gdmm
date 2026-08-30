@@ -51,9 +51,9 @@ audit remains red by contract. It reports 30,062 unclassified record-field
 pairs across 335 fields, plus one explicitly unsupported debt field on 102
 records. The audit did not hide or mass relabel this debt.
 
-This brief is retained as historical Wave 2 task context. Waves 3 through 7
-have since completed; do not use this old sequencing note as the current work
-order. The current next milestone is Wave 8 after owner review.
+This brief is retained as historical task context. The later optimizer stages
+are complete. Do not use this old sequence as the current work order. The
+next milestone is the interactive `EvaluationSession` after owner review.
 
 ## P0-D — pre-wave hygiene
 

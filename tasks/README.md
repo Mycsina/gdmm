@@ -2,8 +2,8 @@
 
 The active task documents are:
 
-- `m23.md` — the M23 product plan and shared agent rules.
-- `m23-wave2.md` — the current BuildPolicy work order.
+- `m23.md` — the product plan and shared agent rules.
+- `m23-wave2.md` — the historical BuildPolicy work order.
 - `m23-carryover.md` — unresolved items from earlier plans.
 
 Older task briefs were removed because their status and dependencies no longer
@@ -22,7 +22,7 @@ Write a short implementation map before code changes. Include existing types,
 tests, semantics, proposed changes, duplicate implementations, and files to
 touch. Do not implement a feature that already exists under another name.
 
-## Work order
+## Historical work order
 
 Wave 2 uses this order:
 
@@ -30,10 +30,10 @@ Wave 2 uses this order:
 P0-D -> P0-D2 -> P0-E -> B1 -> P0-E2 -> B2 -> B3 -> Wave 2 gate
 ```
 
-At the current checkpoint, Waves 1 through 7 are complete. The current
-owner-review disposition is in `ROADMAP.md` and
-`evidence/m23/post-gear-validation-report.md`. The next planned product
-milestone is Wave 8, the interactive evaluation backbone, after owner review.
+The planned optimizer stages through post-gear validation are complete. The
+current owner-review disposition is in `ROADMAP.md` and
+`evidence/m23/post-gear-validation-report.md`. The next product milestone is
+the interactive `EvaluationSession` after owner review.
 
 The final Wave 2 gate recorded 733 fast tests passed and 63 skipped. The full
 branch run recorded 792 passed, 14 slow, and 4 skipped. Workspace doc tests

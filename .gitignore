@@ -1,6 +1,8 @@
 /target
+/target-gear-one-slot/
 /.cache
 /.metrics
+.DS_Store
 *.profraw
 /results
 
