@@ -985,3 +985,23 @@ feasible incumbent, despite 87 ALNS iterations (30 accepted, 57 rejected) and
 9 restarts. The rejected candidate commit `23eb8e2` is not integrated, and no
 initializer setting, default, or ordering change is retained. See
 `evidence/m24/stage-b.md` and `evidence/m24/checkpoint-report.md`.
+
+## 2026-08-31 — M24-C2 constructive-greedy initializer rejected
+
+The selected M24-C direction is constructive domain-by-domain greedy (A).
+The clean implementation at `bf282ef` preserved the ordinary complete `Build`
+boundary and central legality/policy/search machinery, but failed acceptance:
+the fixed 32-cell cohort produced 0/32 productive cells, the Grenado probe
+first became feasible at 30.15 seconds / evaluation 33,727, and the mandated
+three-seed run produced 0 ALNS iterations with only 33.3% aggregate
+feasibility. No behavior from that commit is integrated.
+
+The feasibility beam (B) remains explicitly deferred; corpus seeding (C) is an
+optional future shortcut only. Disposable width-1/width-16 traces show gear
+removing the dominant resistance deficit in the greedy path while width 16
+spends its budget before gear, which is insufficient evidence for a beam
+fallback. Acceptance also exposed an evaluation-accounting gap: exact
+allocator probes call evaluator fast paths without fully incrementing engine
+evaluation counters. The next evidence need is an isolated, unified-accounting
+reprofile that can establish or reject a <=15-second feasible Grenado seed
+followed by ALNS iterations. See `evidence/m24/c2-negative/report.md`.

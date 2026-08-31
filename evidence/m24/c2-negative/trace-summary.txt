@@ -1,0 +1,19 @@
+M24-C2 disposable trace summary
+Source: /private/tmp/m24c-trace-w1-1788181160/ and
+        /private/tmp/m24c-trace-rw16-1788181561/
+
+Fields are `phase: total_normalized_deficit / violations`; gear rows include
+the number of equipped slots. These are compact rows copied from the
+temporary M24C_TRACE stderr captures, not retained production telemetry.
+
+greedy width 1
+cell 0: skills 12.2250/9; devotions 5.6375/6; attributes 5.6375/6; gear feasible, 13 slots
+cell 6: skills 12.2250/9; devotions 5.4375/6; attributes 5.4375/6; gear feasible, 13 slots
+cell 17: skills 10.3500/9; devotions 4.8125/8; attributes 4.8125/8; gear feasible, 13 slots
+cell 22: skills 11.8500/9; devotions 5.0625/6; attributes 5.0625/6; gear feasible, 14 slots
+
+width 16
+cell 0: skills 12.2250/9; devotions 7.3625/9; gear not reached
+cell 6: skills 12.2250/9; devotions 7.3625/9; gear not reached
+cell 17: skills 10.3500/9; devotions 7.0125/8; gear not reached
+cell 22: skills 11.8500/9; devotions 7.9250/9; gear not reached
