@@ -5,10 +5,12 @@ facts, task requirements, test commands, and historical evidence separate.
 
 ## Read first
 
-- [Current search architecture](current-search-architecture.md) is the source
-  of truth for the implementation at the audited checkout. It records the
-  search modes, evaluator boundaries, cache identity, confidence metadata, and
-  the current B1/B2/B3 policy state.
+- [Current search architecture](current-search-architecture.md) records the
+  implementation at the audited checkout. It records search modes, evaluator
+  boundaries, cache identity, confidence metadata, and policy state.
+- [System architecture](../SYSTEM.md) records the stable semantic,
+  feasibility, evaluator, and search-controller boundaries.
+- [Invariants](INVARIANTS.md) records cross-cutting build and search rules.
 - [TESTING](../TESTING.md) is the source for test commands, nextest profiles,
   category filters, and checkout-specific count rules.
 - [M23 task](../tasks/m23.md) is the active product mission and operating
@@ -36,13 +38,13 @@ facts, task requirements, test commands, and historical evidence separate.
 
 - `ROADMAP.md` is the current short roadmap and checkpoint map. The active
   specifications are the M23 task briefs.
+- `STATE.md` is the current checkpoint and decision state.
 - `tasks/README.md` is the active task map and verification protocol. The M23
   task briefs contain the detailed work orders.
 - [M21 historical report](../evidence/m21-final-report.md) records an older
   checkpoint. Its branch and test counts are not current checkout facts.
-- `SYSTEM.md` was removed because it duplicated older architecture and
-  evaluator claims. Current system facts now live in
-  [Current search architecture](current-search-architecture.md).
+- `SYSTEM.md` records stable architecture boundaries. Checkout-specific search
+  details remain in [Current search architecture](current-search-architecture.md).
 
 Wave 5 adds optional typed frontier projections over the fixed archive point.
 Improve uses practical DPS by default and keeps old archive JSON readable.

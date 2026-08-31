@@ -18,3 +18,16 @@ later. They do not block the optimizer.
 | Full weapon-swap optimization | Weapon-swap state stays out of the inner optimizer. |
 | Full GrimTools differential campaign | Requires owner-provided builds and in-game direction checks. |
 | Every unsupported obscure skill mechanic | Handle each one when the product meets it. Do not pre-build. |
+
+## M24 deferred architecture work
+
+| Item | Current disposition |
+|---|---|
+| Monolithic full-build constraint model | Rejected for now. Use a hybrid kernel with specialized skill and devotion solvers. |
+| Solver backend selection | Deferred to the production design milestone. E2 used HiGHS `1.15.1` in an ephemeral environment and added no dependency. |
+| Solver-backed restricted repair | Next milestone. Repair must return a complete canonical `Build` or a typed failure. |
+| ALNS adequacy gate | Deferred. ALNS remains `UNPROVEN` until feasibility uses solver-backed repair. |
+| Search Space Compiler | Deferred. Measure independent value after kernel presolve and propagation exist. |
+| Feasibility beam fallback | Deferred. Require specific greedy or kernel failures that multiple partial states resolve. |
+| Corpus seed discovery | Optional warm start only. It is never a discovery prerequisite. |
+| Attribute, skill, and devotion kernel layers | Deferred. Expand only after the gear and defensive layer passes parity and cost review. |

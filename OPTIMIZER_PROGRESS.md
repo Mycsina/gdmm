@@ -1025,3 +1025,38 @@ the legacy engine count. Meter-disabled and meter-enabled evaluation outputs
 remain identical. No solver or constraint-kernel work started.
 
 Evidence: `evidence/m24/work-accounting.md`.
+
+## 2026-08-31 — M24-E constraint-kernel pivot
+
+M24-E0 made raw search work visible through the shared opt-in `WorkMeter`.
+M24-E1 classified the current hard constraints. Its 22/25 value is
+source-level model-family coverage only. It is not runtime coverage, solver
+readiness, or validator completeness.
+
+M24-E2 ran a disposable HiGHS 1.15.1 prototype. The corrected Layer 1 model
+used 8,846 variables, 2,270 constraints, and 96,494 nonzeros. Layer 2 used
+9,834 variables, 3,282 constraints, and 588,823 nonzeros. Both layers solved
+38/38 bounded contexts, including the fixed 32-cell cohort at 32/32. Grenado
+reached a validator-feasible Build in 3.82 seconds at Layer 1 and 4.59 seconds
+at Layer 2 on the recorded host. These totals include model and context work;
+solver wall time and authoritative validation time are recorded separately.
+
+The corrected prototype recorded zero solver/validator mismatches across its
+76 assignments. The first model missed direct resistance fields because it
+searched only for names ending in `Resistance`; that defect was fixed before
+the accepted result. The E2 cohort uses synthetic bounded policies and
+contexts. It has no attribute, skill, devotion, affix, or quality model, and
+the broad Layer 2 cohort selected no addons.
+
+M24-E3 adopts a hybrid feasibility architecture. The first production kernel
+domain is gear, defensive totals, and restricted resource repair. Existing
+specialized skill and devotion solvers remain. The central validator and
+`CompiledBuildPolicy` remain authoritative. The evaluator remains the source
+of numerical quality. Private partial or infeasible states are allowed, but
+the evaluator and archive accept complete canonical `Build` values only.
+
+Constructive initializer experiments are closed negative. No beam fallback is
+added. Corpus seeding stays optional. ALNS remains `UNPROVEN` and moves behind
+solver-backed restricted repair. Search Space Compiler and broad mechanics
+work remain deferred. No production `ConstraintKernel` or solver dependency
+was added. See `evidence/m24/constraint-kernel-decision.md`.

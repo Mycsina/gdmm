@@ -70,3 +70,32 @@ backbone. Do not start it during this checkpoint.
 Do not automatically start broad survival calibration, another mechanics
 survey, a full discovery campaign, save writing, or UI work. Those items and
 other deferred research remain in `RESEARCH_BACKLOG.md`.
+
+## M24 feasibility architecture
+
+M24-A telemetry and M24-E0 raw work accounting are complete. M24-B and M24-C
+constructive initializer experiments are negative and closed. No behavior from
+the rejected initializer commit is retained.
+
+M24-E1 extracted the explicit and evaluator-dependent constraint families.
+Its 22/25 value is source-level model-family coverage only. It is not a
+runtime or solver-readiness percentage.
+
+M24-E2 is a positive bounded prototype. HiGHS produced validator-feasible
+assignments for 38/38 bounded contexts at Layers 1 and 2. The fixed 32-cell
+cohort was 32/32 at both layers. The contexts and policies are synthetic and
+bounded, and Layer 2 did not select addons in the broad cohort.
+
+M24-E3 adopts a hybrid feasibility architecture. The first production domain
+is gear, defensive totals, and restricted resource repair. Existing
+specialized skill and devotion solvers remain. The central validator,
+`CompiledBuildPolicy`, and evaluator keep their existing authority.
+
+The next milestone is production design and integration of a narrow gear and
+defensive kernel. It must define a reviewed solver backend boundary,
+solver-backed restricted repair, solver-to-`Build` parity tests, and typed
+fallback behavior. M24-E3 does not start this work.
+
+ALNS remains `UNPROVEN` and moves behind solver-backed repair. Search Space
+Compiler, beam fallback, corpus seeding, and broad mechanics work remain
+deferred.
