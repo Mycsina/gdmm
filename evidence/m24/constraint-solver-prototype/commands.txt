@@ -1,0 +1,4 @@
+uv run --with highspy python -c 'import highspy, importlib.metadata; print(importlib.metadata.version("highspy"), highspy.Highs().version())'
+cargo run --manifest-path tools/prototypes/Cargo.toml --release -- '/Users/mycsina/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn' evidence/m24/constraint-solver-prototype/model.json
+uv run --with highspy python tools/prototypes/run_cohort.py /private/tmp/gdmm-m24e2 evidence/m24/constraint-solver-prototype/model.json
+target/release/gd-cli build evidence/m24/constraint-solver-prototype/validator-control-spec.json
