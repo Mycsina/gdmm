@@ -67,24 +67,9 @@
   "requirements": {
     "items": [
       {
-        "item": "records/items/upgraded/gearweapons/guns1h/d007_gun1h.dbr",
+        "item": "records/items/upgraded/gearaccessories/necklaces/d016_necklace.dbr",
         "ok": true,
-        "slot": "Main Hand"
-      },
-      {
-        "item": "records/items/upgraded/geartorso/d011_torso.dbr",
-        "ok": true,
-        "slot": "Chest"
-      },
-      {
-        "item": "records/items/faction/accessories/medals/f202a_medal.dbr",
-        "ok": true,
-        "slot": "Medal"
-      },
-      {
-        "item": "records/items/upgraded/gearhead/d010_head.dbr",
-        "ok": true,
-        "slot": "Head"
+        "slot": "Amulet"
       },
       {
         "item": "records/items/awakened/gearfeet/c209_feet.dbr",
@@ -92,34 +77,9 @@
         "slot": "Feet"
       },
       {
-        "item": "records/items/upgraded/gearlegs/c022_legs.dbr",
+        "item": "records/items/faction/accessories/medals/f202a_medal.dbr",
         "ok": true,
-        "slot": "Legs"
-      },
-      {
-        "item": "records/items/gearhands/d106_hands.dbr",
-        "ok": true,
-        "slot": "Hands"
-      },
-      {
-        "item": "records/items/upgraded/gearweapons/shields/d006_shield.dbr",
-        "ok": true,
-        "slot": "Off Hand"
-      },
-      {
-        "item": "records/items/gearaccessories/rings/d206_ring.dbr",
-        "ok": true,
-        "slot": "Ring 1"
-      },
-      {
-        "item": "records/items/gearaccessories/rings/d206_ring.dbr",
-        "ok": true,
-        "slot": "Ring 2"
-      },
-      {
-        "item": "records/items/gearshoulders/c017_shoulder.dbr",
-        "ok": true,
-        "slot": "Shoulders"
+        "slot": "Medal"
       },
       {
         "item": "records/items/gearrelic/d306_relic.dbr",
@@ -127,14 +87,54 @@
         "slot": "Relic"
       },
       {
+        "item": "records/items/gearaccessories/rings/d206_ring.dbr",
+        "ok": true,
+        "slot": "Ring 1"
+      },
+      {
+        "item": "records/items/gearhands/d106_hands.dbr",
+        "ok": true,
+        "slot": "Hands"
+      },
+      {
+        "item": "records/items/upgraded/gearhead/d010_head.dbr",
+        "ok": true,
+        "slot": "Head"
+      },
+      {
+        "item": "records/items/upgraded/gearweapons/shields/d006_shield.dbr",
+        "ok": true,
+        "slot": "Off Hand"
+      },
+      {
+        "item": "records/items/gearshoulders/c017_shoulder.dbr",
+        "ok": true,
+        "slot": "Shoulders"
+      },
+      {
         "item": "records/items/upgraded/gearaccessories/waist/d011_waist.dbr",
         "ok": true,
         "slot": "Waist"
       },
       {
-        "item": "records/items/upgraded/gearaccessories/necklaces/d016_necklace.dbr",
+        "item": "records/items/gearaccessories/rings/d206_ring.dbr",
         "ok": true,
-        "slot": "Amulet"
+        "slot": "Ring 2"
+      },
+      {
+        "item": "records/items/upgraded/geartorso/d011_torso.dbr",
+        "ok": true,
+        "slot": "Chest"
+      },
+      {
+        "item": "records/items/upgraded/gearlegs/c022_legs.dbr",
+        "ok": true,
+        "slot": "Legs"
+      },
+      {
+        "item": "records/items/upgraded/gearweapons/guns1h/d007_gun1h.dbr",
+        "ok": true,
+        "slot": "Main Hand"
       }
     ],
     "ok": true

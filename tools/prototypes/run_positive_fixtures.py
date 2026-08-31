@@ -69,10 +69,10 @@ def write_json(path, value):
     path.write_text(json.dumps(value, indent=2) + "\n")
 
 
-def make_spec(gear, layer, addon_slot=None):
+def make_spec(gear, layer, addon_slot=None, addon_path=None):
     encoded = dict(gear)
     if addon_slot:
-        encoded[addon_slot] = {"item": gear[addon_slot], "component": ADDON}
+        encoded[addon_slot] = {"item": gear[addon_slot], "component": addon_path}
     return {
         "context": CONTEXT | {"layer": layer},
         "classes": CONTEXT["classes"],
@@ -122,22 +122,31 @@ def main():
         "items": [item for item in set_items if item["path"] not in set_record["members"]],
         "sets": [], "components": [], "augments": [],
     }
+    retained_items = [by_path[path] for path in BASE_SET_GEAR.values()]
+    retained_model = {"items": retained_items, "sets": [], "components": [], "augments": []}
+    retained_tier_model = {
+        "items": retained_items, "sets": [set_record], "components": [], "augments": [],
+    }
     addon_items = [by_path[path] for path in ADDON_GEAR.values()]
     addon = addon_by_path[ADDON]
     addon_model = {"items": addon_items, "sets": [], "components": [addon], "augments": []}
     write_json(model_dir / "set-required.json", set_model)
     write_json(model_dir / "set-without-tier.json", no_set_model)
+    write_json(model_dir / "set-retained-base-no-tier.json", retained_model)
+    write_json(model_dir / "set-retained-base-with-tier.json", retained_tier_model)
     write_json(model_dir / "addon-required.json", addon_model)
 
     set_context = CONTEXT | {"required_full_sets": [0]}
     cases = [
-        ("set-without-tier", no_set_model, CONTEXT, None, None),
-        ("set-required", set_model, set_context, None, BASE_SET_GEAR),
-        ("addon-required-L1", addon_model, CONTEXT, (None, None), ADDON_GEAR),
-        ("addon-required-L2", addon_model, CONTEXT, ([addon], []), ADDON_GEAR),
+        ("set-without-tier", no_set_model, CONTEXT, None),
+        ("set-required", set_model, set_context, None),
+        ("set-retained-base-no-tier", retained_model, CONTEXT, None),
+        ("set-retained-base-with-tier", retained_tier_model, set_context, None),
+        ("addon-required-L1", addon_model, CONTEXT, (None, None)),
+        ("addon-required-L2", addon_model, CONTEXT, ([addon], [])),
     ]
     rows = []
-    for case, model, context, layer_args, fixed_gear in cases:
+    for case, model, context, layer_args in cases:
         started = time.perf_counter()
         chosen, info = solve(
             model["items"],
@@ -155,12 +164,17 @@ def main():
             "mismatch_reason": "solver infeasible",
         }
         if chosen is not None:
-            gear = fixed_gear or {slot: chosen[("base", slot)]["path"] for slot in SLOTS}
-            layer = "L2" if layer_args else "L1"
-            addon_slot = "Head" if case == "addon-required-L2" else None
+            gear = {slot: chosen[("base", slot)]["path"] for slot in SLOTS}
+            layer = "L2" if layer_args and any(value is not None for value in layer_args) else "L1"
+            addon_slot = next(
+                (slot for (kind, slot) in chosen if kind == "component"), None
+            )
+            addon_path = (
+                chosen[("component", addon_slot)]["path"] if addon_slot else None
+            )
             spec_path = spec_dir / f"{case}.json"
             result_path = result_dir / f"{case}.json"
-            write_json(spec_path, make_spec(gear, layer, addon_slot))
+            write_json(spec_path, make_spec(gear, layer, addon_slot, addon_path))
             details, validation_s, returncode = validate(validator, game_dir, spec_path)
             write_json(result_path, details)
             row.update({
@@ -174,15 +188,34 @@ def main():
                 "mismatch_reason": "none" if details["all_gates"] and returncode == 0 else "authoritative gate failure",
                 "spec": str(spec_path.relative_to(ROOT)),
                 "validation_result": str(result_path.relative_to(ROOT)),
+                "chosen_base": gear,
+                "chosen_addons": {
+                    kind: {slot: value["path"] for (selected_kind, slot), value in chosen.items() if selected_kind == kind}
+                    for kind in ("component", "augment")
+                },
             })
+            if case == "set-required" and gear != BASE_SET_GEAR:
+                raise AssertionError("set fixture did not return the retained-base assignment")
         rows.append(row)
 
     summary = {
         "set_without_tier_infeasible": rows[0]["solver_feasible"] is False,
-        "set_required": rows[1],
-        "addon_without_addon_infeasible": rows[2]["solver_feasible"] is False,
-        "addon_required": rows[3],
-        "all_positive_gates": rows[1]["all_gates"] and rows[3]["all_gates"],
+        "set_required": next(row for row in rows if row["case"] == "set-required"),
+        "set_retained_base_no_tier_infeasible": next(
+            row for row in rows if row["case"] == "set-retained-base-no-tier"
+        )["solver_feasible"] is False,
+        "set_retained_base_with_tier": next(
+            row for row in rows if row["case"] == "set-retained-base-with-tier"
+        ),
+        "addon_without_addon_infeasible": next(
+            row for row in rows if row["case"] == "addon-required-L1"
+        )["solver_feasible"] is False,
+        "addon_required": next(row for row in rows if row["case"] == "addon-required-L2"),
+        "all_positive_gates": (
+            next(row for row in rows if row["case"] == "set-required")["all_gates"]
+            and next(row for row in rows if row["case"] == "set-retained-base-with-tier")["all_gates"]
+            and next(row for row in rows if row["case"] == "addon-required-L2")["all_gates"]
+        ),
         "rows": rows,
     }
     write_json(EVIDENCE / "positive-fixture-summary.json", summary)

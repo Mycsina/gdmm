@@ -114,8 +114,11 @@ positive `set-required` fixture selects all four real `itemset_d007b` members
 and tier 4; removing those members makes the L1 model infeasible. Its ordinary
 Build passes all gates, and evaluator set-fold deltas match the exported direct
 `defensiveChaos` and `defensiveLife` tier values with zero mismatches. The
-positive `addon-required-L2` fixture is L1-infeasible and selects
-`compa_ugdenbogleather` on Head at L2, passing all gates.
+retained-base control keeps the exact selected base assignment and disables
+only tier folding; it is infeasible, while enabling the real tier on those
+same bases passes all gates. The positive `addon-required-L2` fixture is
+L1-infeasible and selects `compa_ugdenbogleather` on Head at L2, passing all
+gates.
 
 The authoritative validation order remains:
 
@@ -131,17 +134,18 @@ diagnostic only.
 ## Expansion boundary
 
 Layer 1 is sufficient for the 38 tested contexts. Layer 2 adds conditional
-component and augment choices and is also sufficient for those contexts. The
-necessity fixtures separately show that a real set tier and a legal component
-can be required for closure. No affixes are required for this result. Addon
-rows are conditioned on the selected base item's applicability flags, rather
-than only on the slot.
+component and augment variables and is also sufficient for those contexts,
+but no L2 cohort solution selected an addon. The necessity fixtures separately
+show that a real set tier and a legal component can be required for closure.
+No affixes are required for this result. Addon rows are conditioned on the
+selected base item's applicability flags, rather than only on the slot.
 
 Attribute allocation is not a solver variable. Item requirements were checked
 against each context's fixed level and folded character state. Layer 4,
 structural skill legality, and Layer 5, devotion affinity, were not modeled as
 solver domains; the authoritative validator still checked the generated
-skill/devotion context.
+skill/devotion context. The policy and contexts are bounded synthetic shells
+for this feasibility study, not complete user-policy or style-quality models.
 
 ## Architecture conclusion
 

@@ -1,0 +1,158 @@
+{
+  "all_gates": true,
+  "constraint_report": {
+    "deficits": [
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0,
+      0.0
+    ],
+    "effective_resists": [
+      31.0,
+      86.0,
+      126.0,
+      106.0,
+      106.0,
+      83.0,
+      86.0,
+      92.0,
+      89.0,
+      84.0
+    ],
+    "ok": true,
+    "violation_count": 0
+  },
+  "context": {
+    "attributes": [
+      0,
+      0,
+      0
+    ],
+    "categories": [
+      "Grenado",
+      "feasibility"
+    ],
+    "classes": [
+      2,
+      5
+    ],
+    "devotions": {
+      "constellations": [],
+      "points_spent": 0,
+      "stars": []
+    },
+    "id": "positive-fixture",
+    "kind": "necessity-fixture",
+    "layer": "L1",
+    "level": 100,
+    "main_skill": "records/skills/playerclass02/grenado1.dbr",
+    "mastery": [
+      50,
+      50
+    ],
+    "skills": {
+      "records/skills/playerclass02/grenado1.dbr": 16
+    }
+  },
+  "policy": {
+    "ok": true,
+    "violations": []
+  },
+  "requirements": {
+    "items": [
+      {
+        "item": "records/items/gearaccessories/rings/d206_ring.dbr",
+        "ok": true,
+        "slot": "Ring 2"
+      },
+      {
+        "item": "records/items/awakened/gearfeet/c209_feet.dbr",
+        "ok": true,
+        "slot": "Feet"
+      },
+      {
+        "item": "records/items/upgraded/gearlegs/c022_legs.dbr",
+        "ok": true,
+        "slot": "Legs"
+      },
+      {
+        "item": "records/items/upgraded/gearaccessories/necklaces/d016_necklace.dbr",
+        "ok": true,
+        "slot": "Amulet"
+      },
+      {
+        "item": "records/items/upgraded/geartorso/d011_torso.dbr",
+        "ok": true,
+        "slot": "Chest"
+      },
+      {
+        "item": "records/items/upgraded/gearweapons/shields/d006_shield.dbr",
+        "ok": true,
+        "slot": "Off Hand"
+      },
+      {
+        "item": "records/items/gearrelic/d306_relic.dbr",
+        "ok": true,
+        "slot": "Relic"
+      },
+      {
+        "item": "records/items/gearaccessories/rings/d206_ring.dbr",
+        "ok": true,
+        "slot": "Ring 1"
+      },
+      {
+        "item": "records/items/upgraded/gearhead/d010_head.dbr",
+        "ok": true,
+        "slot": "Head"
+      },
+      {
+        "item": "records/items/upgraded/gearaccessories/waist/d011_waist.dbr",
+        "ok": true,
+        "slot": "Waist"
+      },
+      {
+        "item": "records/items/upgraded/gearweapons/guns1h/d007_gun1h.dbr",
+        "ok": true,
+        "slot": "Main Hand"
+      },
+      {
+        "item": "records/items/gearshoulders/c017_shoulder.dbr",
+        "ok": true,
+        "slot": "Shoulders"
+      },
+      {
+        "item": "records/items/faction/accessories/medals/f202a_medal.dbr",
+        "ok": true,
+        "slot": "Medal"
+      },
+      {
+        "item": "records/items/gearhands/d106_hands.dbr",
+        "ok": true,
+        "slot": "Hands"
+      }
+    ],
+    "ok": true
+  },
+  "set_tier_parity": {
+    "active_sets": [
+      {
+        "count": 4,
+        "set": "records/items/lootsets/itemset_d007b.dbr",
+        "tier": 4
+      }
+    ],
+    "mismatches": [],
+    "ok": true
+  },
+  "structural_validator": {
+    "errors": [],
+    "ok": true,
+    "warnings": []
+  }
+}

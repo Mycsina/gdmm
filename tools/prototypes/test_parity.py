@@ -63,11 +63,16 @@ def main():
     assert set_result["set_tier_parity"]["mismatches"] == []
     fixtures = json.loads((EVIDENCE / "positive-fixture-summary.json").read_text())
     assert fixtures["set_without_tier_infeasible"]
+    assert fixtures["set_retained_base_no_tier_infeasible"]
     assert fixtures["addon_without_addon_infeasible"]
     assert fixtures["all_positive_gates"]
     assert fixtures["set_required"]["selected_set_tiers"] == [{"set_index": 0, "tier": 4}]
     assert fixtures["set_required"]["all_gates"]
+    assert fixtures["set_retained_base_with_tier"]["all_gates"]
     assert fixtures["addon_required"]["all_gates"]
+    assert fixtures["addon_required"]["chosen_addons"]["component"]["Head"].endswith(
+        "compa_ugdenbogleather.dbr"
+    )
 
     print("direct/elemental/all coefficients: pass")
     print("Grenado solver -> ordinary validator parity: pass")
