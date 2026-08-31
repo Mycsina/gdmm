@@ -439,6 +439,14 @@ fn reject_unsupported(request: &Layer1ServiceRequest<'_>) -> Result<(), Layer1Er
         });
     }
     if let Some(policy) = request.policy {
+        if policy.change_budgets.max_component_changes.is_some()
+            || policy.change_budgets.max_augment_changes.is_some()
+        {
+            return Err(Layer1Error::UnsupportedPolicy {
+                code: "NON_BASE_CHANGE_BUDGET",
+                message: "Layer 1 models only the base-gear change budget".into(),
+            });
+        }
         if !policy.gear.legacy_locks.is_empty() {
             return Err(Layer1Error::UnsupportedPolicy {
                 code: "LEGACY_LOCK",
@@ -492,6 +500,29 @@ fn reject_unsupported(request: &Layer1ServiceRequest<'_>) -> Result<(), Layer1Er
             }
         }
     }
+    for &slot in CANONICAL_SLOTS {
+        let has_roll_identity = request
+            .template
+            .rolls
+            .keys()
+            .any(|name| slot.name().eq_ignore_ascii_case(name));
+        let preserve_roll_identity = is_full_frozen(request, slot)
+            || (request
+                .policy
+                .is_some_and(|policy| policy.gear.prefix.contains_key(&slot))
+                && request
+                    .policy
+                    .is_some_and(|policy| policy.gear.suffix.contains_key(&slot)));
+        if has_roll_identity && preserve_roll_identity {
+            return Err(Layer1Error::UnsupportedField {
+                code: "IMPORTED_ROLL_IDENTITY",
+                message: format!(
+                    "imported roll identity must be preserved in {}",
+                    slot.name()
+                ),
+            });
+        }
+    }
     Ok(())
 }
 
@@ -501,6 +532,29 @@ fn is_base_fixed(request: &Layer1ServiceRequest<'_>, slot: Slot) -> bool {
             .policy
             .and_then(|policy| policy.gear.base.get(&slot))
             .is_some_and(|state| !matches!(state, CompiledSlotBase::Free))
+}
+
+fn is_full_frozen(request: &Layer1ServiceRequest<'_>, slot: Slot) -> bool {
+    request
+        .policy
+        .and_then(|policy| policy.gear.base.get(&slot))
+        .is_some_and(|state| matches!(state, CompiledSlotBase::Frozen(_)))
+        && request
+            .policy
+            .is_some_and(|policy| policy.components.frozen.contains_key(&slot))
+        && request
+            .policy
+            .is_some_and(|policy| policy.augments.frozen.contains_key(&slot))
+}
+
+fn preserve_affixes(request: &Layer1ServiceRequest<'_>, slot: Slot) -> bool {
+    is_full_frozen(request, slot)
+        || request
+            .policy
+            .is_some_and(|policy| policy.gear.prefix.contains_key(&slot))
+        || request
+            .policy
+            .is_some_and(|policy| policy.gear.suffix.contains_key(&slot))
 }
 
 fn filter_fixed_addons(
@@ -522,22 +576,28 @@ fn filter_fixed_addons(
         let Some(item) = find_item(request.evaluator.items, &candidate.id) else {
             continue;
         };
-        let affix_ok = |value: Option<&Option<String>>| -> Result<bool, Layer1Error> {
-            let Some(value) = value else { return Ok(true) };
-            let Some(path) = value else { return Ok(true) };
-            let Some(affix) = request.evaluator.find_affix(path) else {
-                return Err(Layer1Error::InvalidRequest {
-                    code: "UNKNOWN_AFFIX",
-                    message: format!("frozen affix {path} is not in ItemDb"),
-                });
+        let affix_ok =
+            |value: Option<&Option<String>>, is_prefix: bool| -> Result<bool, Layer1Error> {
+                let Some(value) = value else { return Ok(true) };
+                let Some(path) = value else { return Ok(true) };
+                let Some(affix) = request.evaluator.find_affix(path) else {
+                    return Err(Layer1Error::InvalidRequest {
+                        code: "UNKNOWN_AFFIX",
+                        message: format!("frozen affix {path} is not in ItemDb"),
+                    });
+                };
+                Ok(
+                    items::affix_reachable(request.evaluator.items, path, is_prefix, item)
+                        && items::ascended_affix_allowed_on(request.evaluator.items, path, item)
+                        && matches!(
+                            item.classification,
+                            items::Classification::Common
+                                | items::Classification::Magical
+                                | items::Classification::Rare
+                        )
+                        && affix.jitter >= 0.0,
+                )
             };
-            Ok(matches!(
-                item.classification,
-                items::Classification::Common
-                    | items::Classification::Magical
-                    | items::Classification::Rare
-            ) && affix.jitter >= 0.0)
-        };
         let addon_ok = |value: Option<&Option<String>>, pool: &str| -> Result<bool, Layer1Error> {
             let Some(value) = value else { return Ok(true) };
             let Some(path) = value else { return Ok(true) };
@@ -552,8 +612,8 @@ fn filter_fixed_addons(
             })?;
             Ok(items::addon_matches_item(addon, item))
         };
-        if !affix_ok(prefix)?
-            || !affix_ok(suffix)?
+        if !affix_ok(prefix, true)?
+            || !affix_ok(suffix, false)?
             || !addon_ok(component, "component")?
             || !addon_ok(augment, "augment")?
         {
@@ -715,12 +775,15 @@ fn authoritative_candidate(
         id: item.path.clone(),
         slot,
         resistances,
-        // Item::set is a denormalized convenience field.  The evaluator's
-        // precomputed SetRecord.members index is authoritative for membership.
-        set: evaluator
+        // Item::set is a denormalized convenience field. The evaluator's
+        // precomputed SetRecord.members index is authoritative for all
+        // memberships, including items in more than one set.
+        set_memberships: evaluator
             .item_sets
             .get(&item.path)
-            .and_then(|sets| sets.iter().min().cloned()),
+            .cloned()
+            .unwrap_or_default(),
+        set: None,
         weapon_kind,
         two_handed: item.two_hand,
         dual_wield_melee: item.dual_wield_melee,
@@ -735,7 +798,11 @@ fn extract_set_tiers(
 ) -> Result<BTreeMap<String, Vec<SetTier>>, Layer1Error> {
     let used: BTreeSet<String> = domains
         .values()
-        .flat_map(|domain| domain.iter().filter_map(|candidate| candidate.set.clone()))
+        .flat_map(|domain| {
+            domain
+                .iter()
+                .flat_map(|candidate| candidate.set_memberships.iter().cloned())
+        })
         .collect();
     used.into_iter()
         .map(|path| {
@@ -889,28 +956,25 @@ fn translate_build(
                 message: format!("assignment omitted {}", slot.name()),
             });
         };
-        let base_frozen = request
-            .policy
-            .and_then(|policy| policy.gear.base.get(&slot))
-            .is_some_and(|state| matches!(state, CompiledSlotBase::Frozen(_)));
-        let preserve_prefix = base_frozen
-            || request
+        let full_frozen = is_full_frozen(request, slot);
+        let preserve_prefix = preserve_affixes(request, slot)
+            && request
                 .policy
-                .is_some_and(|p| p.gear.prefix.contains_key(&slot));
-        let preserve_suffix = base_frozen
-            || request
+                .is_some_and(|p| p.gear.prefix.contains_key(&slot) || full_frozen);
+        let preserve_suffix = preserve_affixes(request, slot)
+            && request
                 .policy
-                .is_some_and(|p| p.gear.suffix.contains_key(&slot));
-        let preserve_component = base_frozen
+                .is_some_and(|p| p.gear.suffix.contains_key(&slot) || full_frozen);
+        let preserve_component = full_frozen
             || request
                 .policy
                 .is_some_and(|p| p.components.frozen.contains_key(&slot));
-        let preserve_augment = base_frozen
+        let preserve_augment = full_frozen
             || request
                 .policy
                 .is_some_and(|p| p.augments.frozen.contains_key(&slot));
         build.gear.items.insert(slot, path.clone());
-        if base_frozen {
+        if full_frozen {
             disposition.slots.insert(
                 slot,
                 SlotDisposition {
@@ -1090,10 +1154,10 @@ fn set_parity(
     }
     let mut counts = BTreeMap::<String, usize>::new();
     for path in build.gear.items.values() {
-        if let Some(item) = find_item(request.evaluator.items, path)
-            && let Some(set) = &item.set
-        {
-            *counts.entry(set.clone()).or_default() += 1;
+        if let Some(sets) = request.evaluator.item_sets.get(path) {
+            for set in sets {
+                *counts.entry(set.clone()).or_default() += 1;
+            }
         }
     }
     for (set, count) in counts {
@@ -1130,4 +1194,38 @@ fn find_item<'a>(items: &'a ItemDb, path: &str) -> Option<&'a Item> {
                     && head.as_bytes()[head.len() - path.len() - 1] == b'/'
             })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layer_one_resistance_projection_matches_canonical_expansion() {
+        let mut values = [0_i64; 9];
+        add_resistance_stat(&mut values, "defensiveFire", 10.0);
+        add_resistance_stat(&mut values, "defensiveLife", 11.0);
+        add_resistance_stat(&mut values, "defensiveElementalResistance", 12.0);
+        add_resistance_stat(&mut values, "defensiveAllResistance", 13.0);
+        assert_eq!(values[0], 35_000);
+        assert_eq!(values[1], 25_000);
+        assert_eq!(values[2], 25_000);
+        assert_eq!(values[7], 24_000);
+        assert_eq!(values[8], 13_000);
+    }
+
+    #[test]
+    fn defensive_modifiers_are_not_accepted_as_additive_fields() {
+        let mut vocab = gd_model::vocab::StatVocab::new();
+        let index = vocab.intern("defensiveFireModifier");
+        let mut values = [0_i64; 9];
+        let error = add_raw_resistances(&mut values, &[(index, 5.0)], &vocab).unwrap_err();
+        assert!(matches!(
+            error,
+            Layer1Error::UnsupportedField {
+                code: "DEFENSIVE_MODIFIER",
+                ..
+            }
+        ));
+    }
 }

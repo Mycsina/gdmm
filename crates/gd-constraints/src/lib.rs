@@ -75,6 +75,11 @@ pub struct GearCandidate {
     /// `Vitality` entry before creating this projection; the kernel does not
     /// parse raw character-sheet field names.
     pub resistances: ResourceVector,
+    /// Every authoritative set containing this item. The solver must count a
+    /// selected item in each membership; this is not limited to one set.
+    pub set_memberships: Vec<String>,
+    /// Legacy single-set field retained for source compatibility with the
+    /// disposable prototype. New adapters must populate `set_memberships`.
     pub set: Option<String>,
     pub weapon_kind: Option<WeaponKind>,
     pub two_handed: bool,
@@ -654,7 +659,7 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
 
     let used_sets: BTreeSet<String> = candidates
         .values()
-        .flat_map(|domain| domain.iter().filter_map(|c| c.set.clone()))
+        .flat_map(|domain| domain.iter().flat_map(candidate_sets).map(str::to_owned))
         .collect();
     let mut set_vars: BTreeMap<(String, u16), usize> = BTreeMap::new();
     for set in &used_sets {
@@ -691,7 +696,7 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
             .values()
             .flat_map(|domain| {
                 domain.iter().filter_map(|c| {
-                    (c.set.as_deref() == Some(set.as_str())).then_some(LinearTerm {
+                    candidate_belongs_to(c, set).then_some(LinearTerm {
                         variable: gear_vars[&(c.slot, c.id.clone())],
                         coefficient: 1,
                     })
@@ -839,6 +844,28 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
     })
 }
 
+fn candidate_sets(candidate: &GearCandidate) -> impl Iterator<Item = &str> {
+    if candidate.set_memberships.is_empty() {
+        candidate
+            .set
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .into_iter()
+    } else {
+        candidate
+            .set_memberships
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+}
+
+fn candidate_belongs_to(candidate: &GearCandidate, set: &str) -> bool {
+    candidate_sets(candidate).any(|candidate_set| candidate_set == set)
+}
+
 fn validate_request(request: &Layer1Request) -> Result<(), RequestError> {
     for &slot in CANONICAL_SLOTS {
         if !request.domains.contains_key(&slot) {
@@ -862,10 +889,12 @@ fn validate_request(request: &Layer1Request) -> Result<(), RequestError> {
                     candidate: candidate.id.clone(),
                 });
             }
-            if let Some(set) = &candidate.set
-                && !request.set_tiers.contains_key(set)
-            {
-                return Err(RequestError::UnknownSet { set: set.clone() });
+            for set in candidate_sets(candidate) {
+                if !request.set_tiers.contains_key(set) {
+                    return Err(RequestError::UnknownSet {
+                        set: set.to_string(),
+                    });
+                }
             }
         }
         if domain.iter().all(|c| request.forbidden.contains(&c.id)) {
@@ -953,11 +982,11 @@ fn effective_set_max_count(request: &Layer1Request, set: &str) -> u16 {
                 return domain.iter().any(|candidate| {
                     candidate.id == *fixed
                         && !request.forbidden.contains(&candidate.id)
-                        && candidate.set.as_deref() == Some(set)
+                        && candidate_belongs_to(candidate, set)
                 });
             }
             domain.iter().any(|candidate| {
-                !request.forbidden.contains(&candidate.id) && candidate.set.as_deref() == Some(set)
+                !request.forbidden.contains(&candidate.id) && candidate_belongs_to(candidate, set)
             })
         })
         .count() as u16
@@ -1009,6 +1038,7 @@ mod tests {
             id: id.into(),
             slot,
             resistances: [0; 9],
+            set_memberships: Vec::new(),
             set: None,
             weapon_kind: None,
             two_handed: false,
@@ -1030,6 +1060,46 @@ mod tests {
         Layer1Request {
             domains,
             ..Default::default()
+        }
+    }
+
+    #[test]
+    fn candidate_counts_in_every_authoritative_set_membership() {
+        let mut r = request();
+        r.domains.get_mut(&Slot::Head).unwrap()[0].set_memberships =
+            vec!["set-a".into(), "set-b".into()];
+        r.domains.get_mut(&Slot::Head).unwrap()[0].set = Some("stale-denormalized".into());
+        r.set_tiers.insert(
+            "set-a".into(),
+            vec![SetTier {
+                pieces: 1,
+                resistances: [0; 9],
+                dual_wield_melee: false,
+                dual_wield_ranged: false,
+            }],
+        );
+        r.set_tiers.insert(
+            "set-b".into(),
+            vec![SetTier {
+                pieces: 1,
+                resistances: [0; 9],
+                dual_wield_melee: false,
+                dual_wield_ranged: false,
+            }],
+        );
+        let model = compile_layer1(&r).unwrap().model;
+        let selected = model
+            .variables
+            .iter()
+            .position(|v| v.name == "gear/Head/z")
+            .unwrap();
+        for set in ["set-a", "set-b"] {
+            let row = model
+                .rows
+                .iter()
+                .find(|row| row.name == format!("set/{set}/exact_piece_tier"))
+                .unwrap();
+            assert!(row.terms.iter().any(|term| term.variable == selected));
         }
     }
 
