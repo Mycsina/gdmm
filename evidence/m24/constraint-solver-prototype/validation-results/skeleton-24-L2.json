@@ -15,13 +15,13 @@
     ],
     "effective_resists": [
       29.0,
-      93.0,
-      82.0,
-      82.0,
-      82.0,
-      87.0,
-      84.0,
-      80.0,
+      83.0,
+      98.0,
+      98.0,
+      98.0,
+      85.0,
+      94.0,
+      81.0,
       85.0,
       86.0
     ],
@@ -63,19 +63,14 @@
   "requirements": {
     "items": [
       {
-        "item": "records/items/faction/torso/f111b_torso.dbr",
+        "item": "records/items/gearaccessories/medals/d112_medal.dbr",
         "ok": true,
-        "slot": "Chest"
+        "slot": "Medal"
       },
       {
-        "item": "records/items/gearaccessories/rings/c111_ring.dbr",
+        "item": "records/items/upgraded/gearaccessories/rings/d007_ring.dbr",
         "ok": true,
         "slot": "Ring 2"
-      },
-      {
-        "item": "records/items/awakened/gearlegs/c019_legs.dbr",
-        "ok": true,
-        "slot": "Legs"
       },
       {
         "item": "records/items/gearshoulders/c017_shoulder.dbr",
@@ -83,14 +78,19 @@
         "slot": "Shoulders"
       },
       {
-        "item": "records/items/gearrelic/d306_relic.dbr",
+        "item": "records/items/upgraded/gearaccessories/necklaces/c014_necklace.dbr",
         "ok": true,
-        "slot": "Relic"
+        "slot": "Amulet"
       },
       {
-        "item": "records/items/gearaccessories/waist/d118_waist.dbr",
+        "item": "records/items/gearweapons/caster/b013e_scepter.dbr",
         "ok": true,
-        "slot": "Waist"
+        "slot": "Main Hand"
+      },
+      {
+        "item": "records/items/gearlegs/d307_legs.dbr",
+        "ok": true,
+        "slot": "Legs"
       },
       {
         "item": "records/items/upgraded/gearfeet/c022_feet.dbr",
@@ -98,9 +98,24 @@
         "slot": "Feet"
       },
       {
+        "item": "records/items/faction/torso/f111b_torso.dbr",
+        "ok": true,
+        "slot": "Chest"
+      },
+      {
+        "item": "records/items/gearaccessories/waist/b003_waist.dbr",
+        "ok": true,
+        "slot": "Waist"
+      },
+      {
         "item": "records/items/gearhead/c115_head.dbr",
         "ok": true,
         "slot": "Head"
+      },
+      {
+        "item": "records/items/awakened/gearhands/c010_hands.dbr",
+        "ok": true,
+        "slot": "Hands"
       },
       {
         "item": "records/items/gearweapons/shields/d203_shield.dbr",
@@ -108,46 +123,20 @@
         "slot": "Off Hand"
       },
       {
-        "item": "records/items/upgraded/gearaccessories/rings/d007_ring.dbr",
+        "item": "records/items/gearrelic/d306_relic.dbr",
+        "ok": true,
+        "slot": "Relic"
+      },
+      {
+        "item": "records/items/gearaccessories/rings/d206_ring.dbr",
         "ok": true,
         "slot": "Ring 1"
-      },
-      {
-        "item": "records/items/gearaccessories/medals/d106_medal.dbr",
-        "ok": true,
-        "slot": "Medal"
-      },
-      {
-        "item": "records/items/upgraded/gearaccessories/necklaces/c014_necklace.dbr",
-        "ok": true,
-        "slot": "Amulet"
-      },
-      {
-        "item": "records/items/gearhands/d204_hands.dbr",
-        "ok": true,
-        "slot": "Hands"
-      },
-      {
-        "item": "records/items/gearweapons/caster/b013e_scepter.dbr",
-        "ok": true,
-        "slot": "Main Hand"
       }
     ],
     "ok": true
   },
   "set_tier_parity": {
-    "active_sets": [
-      {
-        "count": 1,
-        "set": "records/items/awakened/lootsets/itemset_d300.dbr",
-        "tier": 1
-      },
-      {
-        "count": 1,
-        "set": "records/items/lootsets/itemset_d107.dbr",
-        "tier": 1
-      }
-    ],
+    "active_sets": [],
     "mismatches": [],
     "ok": true
   },

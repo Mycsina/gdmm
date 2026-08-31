@@ -34,6 +34,18 @@ def main():
     # The recorded Grenado output is the authoritative end-to-end check. The
     # validator log contains the same raw and post-penalty vectors.
     rows = json.loads((EVIDENCE / "cases.json").read_text())
+    specs = [
+        json.loads((ROOT / x["spec"]).read_text())["context"]
+        for x in rows if x["layer"] == "L1"
+    ]
+    assert len(specs) == 38
+    assert len({json.dumps(x, sort_keys=True) for x in specs}) == 38
+    for row in rows:
+        assert all(row[gate] == "pass" for gate in (
+            "structural_validator", "policy", "requirements",
+            "constraint_report", "set_tier_parity",
+        ))
+        assert row["mismatch_reason"] == "none"
     grenado = next(x for x in rows if x["case"] == "grenado-real" and x["layer"] == "L1")
     assert grenado["structural_validator"] == "pass"
     assert grenado["policy"] == "pass"
@@ -49,10 +61,18 @@ def main():
     active = next(x for x in set_result["set_tier_parity"]["active_sets"] if x["set"].endswith("itemset_d007b.dbr"))
     assert active["count"] == 4 and active["tier"] == 4
     assert set_result["set_tier_parity"]["mismatches"] == []
+    fixtures = json.loads((EVIDENCE / "positive-fixture-summary.json").read_text())
+    assert fixtures["set_without_tier_infeasible"]
+    assert fixtures["addon_without_addon_infeasible"]
+    assert fixtures["all_positive_gates"]
+    assert fixtures["set_required"]["selected_set_tiers"] == [{"set_index": 0, "tier": 4}]
+    assert fixtures["set_required"]["all_gates"]
+    assert fixtures["addon_required"]["all_gates"]
 
     print("direct/elemental/all coefficients: pass")
     print("Grenado solver -> ordinary validator parity: pass")
     print("active set tier -> evaluator fold parity: pass")
+    print("set/addon necessity fixtures: pass")
 
 
 if __name__ == "__main__":

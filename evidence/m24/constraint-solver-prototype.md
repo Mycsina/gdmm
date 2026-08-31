@@ -5,8 +5,9 @@ solver or a production dependency.
 
 ## Decision
 
-The corrected model produces validator-feasible builds for Grenado and every
-cohort context at Layer 1 and Layer 2. The first model had a prototype bug.
+The corrected model produces validator-feasible gear assignments for Grenado
+and every cohort context at Layer 1 and Layer 2. The first model had a
+prototype bug.
 It searched only for fields ending in `Resistance`, while gdmm uses direct
 fields such as `defensiveFire` and `defensiveLife`.
 
@@ -39,30 +40,37 @@ pierce. The required raw floors are 105 for aether, chaos, vitality, and
 bleeding. The objective is a deterministic tie-break only. It is not a
 quality objective.
 
+For a set with member count m, size n, and threshold q, the binary threshold
+variable uses the exact equivalence m - q*y_q >= 0 and m - n*y_q <= q - 1.
+Exact tier variables are z_q = y_q - y_(q+1), with z_n = y_n. Thus one tier
+is active and lower tiers are not accumulated.
+
 | Layer | Domain | Variables | Constraints | Nonzeros | Cases | Feasible |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | L1 | base gear, set tiers, and nine floors | 8,842 | 2,270 | 96,434 | 38 | 38/38 |
 | L2 | L1 plus conditional addons | 9,830 | 3,282 | 588,509 | 38 | 38/38 |
 
 The 38 contexts are the full-scale Grenado case, all 32 fixed stage-1
-skeleton cells, and five style controls: pet, WPS/DAR, channeler, DoT, and
+skeleton cells, and five labeled controls: pet, WPS/DAR, channeler, DoT, and
 retaliation/RATA. Each context carries its own classes, main skill, legal
 hard-skill ranks, mastery, attributes, devotions, and generated Build spec.
-The exact identities and spec paths are in `constraint-solver-prototype/cases.csv`.
+These controls exercise context preservation only; they do not establish
+style-quality coverage. Exact identities and spec paths are in
+`constraint-solver-prototype/cases.csv`.
 
 ## Results
 
 HiGHS reports optimal for every case at both active layers. Mean HiGHS solve
-wall time is 3.14 s for Layer 1 and 2.85 s for Layer 2. Mean authoritative
-validation time is 2.53 s for both layers. The full measured context, model
-construction, solve, translation, and validation path averages 6.25 s for
-Layer 1 and 7.14 s for Layer 2.
+wall time is 1.79 s for Layer 1 and 1.90 s for Layer 2. Mean authoritative
+validation time is 1.68 s for both layers. The full measured context, model
+construction, solve, translation, and validation path averages 3.84 s for
+Layer 1 and 4.65 s for Layer 2.
 
-Grenado reaches a validator-feasible Build in 2.53 s of authoritative
-validation after a 3.13 s Layer 1 solve (6.23 s total measured path). Layer 2
-takes 2.53 s of validation after a 2.83 s solve (7.08 s total measured path).
+Grenado reaches a validator-feasible Build in 1.67 s of authoritative
+validation after a 1.78 s Layer 1 solve (3.82 s total measured path). Layer 2
+takes 1.67 s of validation after a 1.87 s solve (4.59 s total measured path).
 The fixed cohort rate is 32/32 at both layers. Grenado uses 83 MIP nodes and
-26,528 simplex iterations at Layer 1, and 139 MIP nodes and 23,371 simplex
+22,854 simplex iterations at Layer 1, and 99 MIP nodes and 20,370 simplex
 iterations at Layer 2. The prototype does not run full DPS search.
 
 The source export contains the following canonical resistance fields:
@@ -90,20 +98,24 @@ HiGHS returned an optimal assignment for all 38 contexts at both active
 layers. The prototype-only Rust harness calls `BuildValidator`, compiles and
 applies the fixed skeleton `CompiledBuildPolicy`, checks each equipped item
 with the shared folded requirement predicate, and computes the central
-`BuildConstraints` report. All 76 assignments passed every gate. No mismatch
+`BuildConstraints` report. It also includes the set-tier parity gate in
+`all_gates`. All 76 assignments passed all five recorded gates. No mismatch
 occurred. Generated specs are retained under
 `constraint-solver-prototype/generated-specs/`.
 
 For Grenado Layer 1, the solver's raw vector in
 `[fire,cold,lightning,poison,pierce,aether,chaos,vitality,bleeding]` order was
-`[133, 133, 133, 131, 136, 108, 107, 107, 117]`. After Ultimate penalties,
-the effective vector was `[83, 83, 83, 81, 86, 83, 82, 82, 92]`. The ordinary
+`[176, 156, 156, 139, 132, 108, 111, 117, 109]`. After Ultimate penalties,
+the effective vector was `[126, 106, 106, 89, 82, 83, 86, 92, 84]`. The ordinary
 evaluator sheet reports the same values (its report includes physical first)
 and `resists_ok: true`.
-This is the focused coefficient and solver-to-evaluator parity check. A
-separate known four-piece `itemset_d007b` spec selects tier 4; its evaluator
-set-fold delta matches the exported direct `defensiveChaos` and
-`defensiveLife` tier values with zero mismatches.
+This is the focused coefficient and solver-to-evaluator parity check. The
+positive `set-required` fixture selects all four real `itemset_d007b` members
+and tier 4; removing those members makes the L1 model infeasible. Its ordinary
+Build passes all gates, and evaluator set-fold deltas match the exported direct
+`defensiveChaos` and `defensiveLife` tier values with zero mismatches. The
+positive `addon-required-L2` fixture is L1-infeasible and selects
+`compa_ugdenbogleather` on Head at L2, passing all gates.
 
 The authoritative validation order remains:
 
@@ -112,15 +124,18 @@ complete required slots -> BuildValidator -> CompiledBuildPolicy -> requirements
 ```
 
 The prototype does not weaken any validator rule. It does not run full DPS or
-ALNS. The set parity fixture is a diagnostic and is not included as a cohort
-feasibility result.
+ALNS. Necessity-fixture metrics and authoritative results are in
+`positive-fixture-summary.json`; the separate set parity fixture remains a
+diagnostic only.
 
 ## Expansion boundary
 
-Layer 1 is sufficient for every tested context. Layer 2 adds conditional
-component and augment choices and is also sufficient for every tested context.
-No affixes are required for this result. The addon rows are conditioned on the
-selected base item's applicability flags, rather than only on the slot.
+Layer 1 is sufficient for the 38 tested contexts. Layer 2 adds conditional
+component and augment choices and is also sufficient for those contexts. The
+necessity fixtures separately show that a real set tier and a legal component
+can be required for closure. No affixes are required for this result. Addon
+rows are conditioned on the selected base item's applicability flags, rather
+than only on the slot.
 
 Attribute allocation is not a solver variable. Item requirements were checked
 against each context's fixed level and folded character state. Layer 4,

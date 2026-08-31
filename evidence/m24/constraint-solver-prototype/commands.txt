@@ -3,4 +3,5 @@ cargo run --manifest-path tools/prototypes/Cargo.toml --release --bin export-mod
 uv run --with highspy python tools/prototypes/run_cohort.py /private/tmp/gdmm-m24e2 '/Users/mycsina/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn' evidence/m24/constraint-solver-prototype/model.json
 tools/prototypes/target/release/validate-builds '/Users/mycsina/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn' evidence/m24/constraint-solver-prototype/generated-specs/grenado-real-L1.json
 tools/prototypes/target/release/validate-builds '/Users/mycsina/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn' evidence/m24/constraint-solver-prototype/set-parity-spec.json
+uv run --with highspy python tools/prototypes/run_positive_fixtures.py '/Users/mycsina/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn'
 uv run --with highspy python tools/prototypes/test_parity.py

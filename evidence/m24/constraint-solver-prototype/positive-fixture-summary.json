@@ -1,0 +1,173 @@
+{
+  "set_without_tier_infeasible": true,
+  "set_required": {
+    "case": "set-required",
+    "status": "HighsModelStatus.kOptimal",
+    "variables": 28,
+    "constraints": 36,
+    "nonzeros": 327,
+    "solver_wall_s": 0.0001372919999999972,
+    "selected_set_tiers": [
+      {
+        "set_index": 0,
+        "tier": 4
+      }
+    ],
+    "raw_resists": [
+      176.0,
+      156.0,
+      156.0,
+      139.0,
+      136.0,
+      108.0,
+      111.0,
+      117.0,
+      109.0
+    ],
+    "solve_call_s": 0.0011532500000000015,
+    "solver_feasible": true,
+    "all_gates": true,
+    "mismatch_reason": "none",
+    "validation_s": 1.668729708,
+    "structural_validator": "pass",
+    "policy": "pass",
+    "requirements": "pass",
+    "constraint_report": "pass",
+    "set_tier_parity": "pass",
+    "spec": "evidence/m24/constraint-solver-prototype/fixture-specs/set-required.json",
+    "validation_result": "evidence/m24/constraint-solver-prototype/fixture-results/set-required.json"
+  },
+  "addon_without_addon_infeasible": true,
+  "addon_required": {
+    "case": "addon-required-L2",
+    "status": "HighsModelStatus.kOptimal",
+    "variables": 23,
+    "constraints": 37,
+    "nonzeros": 244,
+    "solver_wall_s": 0.00013974999999999405,
+    "selected_set_tiers": [],
+    "raw_resists": [
+      132.0,
+      132.0,
+      132.0,
+      133.0,
+      136.0,
+      108.0,
+      107.0,
+      107.0,
+      137.0
+    ],
+    "solve_call_s": 0.0010310829999999882,
+    "solver_feasible": true,
+    "all_gates": true,
+    "mismatch_reason": "none",
+    "validation_s": 1.675511709,
+    "structural_validator": "pass",
+    "policy": "pass",
+    "requirements": "pass",
+    "constraint_report": "pass",
+    "set_tier_parity": "pass",
+    "spec": "evidence/m24/constraint-solver-prototype/fixture-specs/addon-required-L2.json",
+    "validation_result": "evidence/m24/constraint-solver-prototype/fixture-results/addon-required-L2.json"
+  },
+  "all_positive_gates": true,
+  "rows": [
+    {
+      "case": "set-without-tier",
+      "status": "HighsModelStatus.kInfeasible",
+      "variables": 16,
+      "constraints": 23,
+      "nonzeros": 160,
+      "solver_wall_s": 0.00022241600000000306,
+      "selected_set_tiers": [],
+      "raw_resists": null,
+      "solve_call_s": 0.0010462919999999973,
+      "solver_feasible": false,
+      "all_gates": false,
+      "mismatch_reason": "solver infeasible"
+    },
+    {
+      "case": "set-required",
+      "status": "HighsModelStatus.kOptimal",
+      "variables": 28,
+      "constraints": 36,
+      "nonzeros": 327,
+      "solver_wall_s": 0.0001372919999999972,
+      "selected_set_tiers": [
+        {
+          "set_index": 0,
+          "tier": 4
+        }
+      ],
+      "raw_resists": [
+        176.0,
+        156.0,
+        156.0,
+        139.0,
+        136.0,
+        108.0,
+        111.0,
+        117.0,
+        109.0
+      ],
+      "solve_call_s": 0.0011532500000000015,
+      "solver_feasible": true,
+      "all_gates": true,
+      "mismatch_reason": "none",
+      "validation_s": 1.668729708,
+      "structural_validator": "pass",
+      "policy": "pass",
+      "requirements": "pass",
+      "constraint_report": "pass",
+      "set_tier_parity": "pass",
+      "spec": "evidence/m24/constraint-solver-prototype/fixture-specs/set-required.json",
+      "validation_result": "evidence/m24/constraint-solver-prototype/fixture-results/set-required.json"
+    },
+    {
+      "case": "addon-required-L1",
+      "status": "HighsModelStatus.kInfeasible",
+      "variables": 16,
+      "constraints": 23,
+      "nonzeros": 160,
+      "solver_wall_s": 0.00011775000000002755,
+      "selected_set_tiers": [],
+      "raw_resists": null,
+      "solve_call_s": 0.0008323750000001073,
+      "solver_feasible": false,
+      "all_gates": false,
+      "mismatch_reason": "solver infeasible"
+    },
+    {
+      "case": "addon-required-L2",
+      "status": "HighsModelStatus.kOptimal",
+      "variables": 23,
+      "constraints": 37,
+      "nonzeros": 244,
+      "solver_wall_s": 0.00013974999999999405,
+      "selected_set_tiers": [],
+      "raw_resists": [
+        132.0,
+        132.0,
+        132.0,
+        133.0,
+        136.0,
+        108.0,
+        107.0,
+        107.0,
+        137.0
+      ],
+      "solve_call_s": 0.0010310829999999882,
+      "solver_feasible": true,
+      "all_gates": true,
+      "mismatch_reason": "none",
+      "validation_s": 1.675511709,
+      "structural_validator": "pass",
+      "policy": "pass",
+      "requirements": "pass",
+      "constraint_report": "pass",
+      "set_tier_parity": "pass",
+      "spec": "evidence/m24/constraint-solver-prototype/fixture-specs/addon-required-L2.json",
+      "validation_result": "evidence/m24/constraint-solver-prototype/fixture-results/addon-required-L2.json"
+    }
+  ]
+}

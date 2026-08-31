@@ -125,14 +125,23 @@ def solve(items, components=None, augments=None, enforce_floors=True, items_sets
         counts=[j for j,v in enumerate(vars) if v[0]=="set_count" and v[1]==si]
         for j in counts:
             q=vars[j][2]
-            rows.append((member_idx+[j],[1.0]*len(member_idx)+[-float(nmem)],float(q-nmem),float("inf")))
-            rows.append((member_idx+[j],[1.0]*len(member_idx)+[float(nmem)],float("-inf"),float(q-1+nmem)))
+            # Exact equivalence: y_q == 1 iff member count m >= q.
+            # m - q*y_q >= 0 and m - n*y_q <= q-1.
+            rows.append((member_idx+[j],[1.0]*len(member_idx)+[-float(q)],0.0,float("inf")))
+            rows.append((member_idx+[j],[1.0]*len(member_idx)+[-float(nmem)],float("-inf"),float(q-1)))
         tiers=[j for j,v in enumerate(vars) if v[0]=="set_tier" and v[1]==si]
         for j in tiers:
             ti=vars[j][2]; qidx=next(k for k in counts if vars[k][2]==ti+1)
             nextidx=next((k for k in counts if vars[k][2]==ti+2),None)
             if nextidx is None: rows.append(([j,qidx],[1.0,-1.0],0.0,0.0))
             else: rows.append(([j,qidx,nextidx],[1.0,-1.0,1.0],0.0,0.0))
+    # Optional fixture-only requirement used to prove that a real set tier
+    # participates in feasibility. Production callers do not set this field.
+    for si in (context or {}).get("required_full_sets", []):
+        st = (items_sets or [])[int(si)]
+        members = set(st.get("members", []))
+        member_idx = [j for j,v in enumerate(vars) if v[0] == "base" and v[2].get("path") in members]
+        rows.append((member_idx, [1.0] * len(member_idx), float(len(members)), float("inf")))
     if enforce_floors:
         for ri in range(9):
             idx=[]; vals=[]
@@ -153,18 +162,24 @@ def solve(items, components=None, augments=None, enforce_floors=True, items_sets
     if h.getModelStatus() != HighsModelStatus.kOptimal: return None,info
     sol=h.getSolution().col_value
     chosen={}
+    selected_tiers=[]
     for j,v in enumerate(sol):
         if v > .5:
-            kind, slot, item = vars[j]
-            chosen[(kind,slot)] = item
+            entry = vars[j]
+            if entry[0] in ("base", "component", "augment"):
+                kind, slot, item = entry
+                chosen[(kind,slot)] = item
+            elif entry[0] == "set_tier":
+                selected_tiers.append((entry[1], entry[2]))
     info["selected_layers"]= ["L2" if components is not None and augments is not None else "L1"]
     info["raw_resists"]=[sum(contrib(chosen[("base",s)])[r] for s in SLOTS) for r in range(9)]
     for kind,slot,item in addon_vars:
         if (kind,slot) in chosen:
             info["raw_resists"]=[v + contrib(chosen[(kind,slot)])[r] for r,v in enumerate(info["raw_resists"])]
-    for kind,si,ti,stats in set_tiers:
-        if (kind,si,ti) in chosen:
-            pseudo={"stats":stats}; info["raw_resists"]=[v+contrib(pseudo)[r] for r,v in enumerate(info["raw_resists"])]
+    for si,ti in selected_tiers:
+        stats = next(stats for kind,sj,st,stats in set_tiers if sj == si and st == ti)
+        info["raw_resists"]=[v+contrib({"stats":stats})[r] for r,v in enumerate(info["raw_resists"])]
+    info["selected_set_tiers"] = [{"set_index": si, "tier": ti + 1} for si,ti in selected_tiers]
     info["effective_resists"]=[info["raw_resists"][r]-PENALTY[r] for r in range(9)]
     return chosen,info
 

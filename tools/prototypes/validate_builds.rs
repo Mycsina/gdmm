@@ -158,7 +158,7 @@ fn main() -> Result<()> {
         "requirements": {"ok": requirements_ok, "items": requirement_results},
         "set_tier_parity": {"ok": set_mismatches.is_empty(), "active_sets": active_sets, "mismatches": set_mismatches},
         "constraint_report": {"ok": constraints.feasible, "violation_count": constraints.violation_count, "effective_resists": constraints.effective_resists, "deficits": constraints.resistance_deficits},
-        "all_gates": structural && policy_ok && requirements_ok && constraints.feasible,
+        "all_gates": structural && policy_ok && requirements_ok && constraints.feasible && set_mismatches.is_empty(),
     });
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(())
