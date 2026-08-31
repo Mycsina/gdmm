@@ -1,0 +1,17 @@
+== full-scale-grenado ==  real data, full budgets, honest celestial target; no known optimum
+== full-scale-grenado ==  (search mode: alns)
+feasible-solution time: none
+feasibility rate: 0.0% | unique nondominated solutions: 0 | total evals: 1041401 | cache hits: 144379
+ALNS: 87 iterations, 30 accepted (34.5%), 57 rejected, 9 restarts
+  1s     441.10    339.13     94.00    214.28    441.10        -      6601
+ 10s    3265.30   1904.28    976.93   1018.10   3265.30        -      9730
+ 30s    3129.59   2596.35    498.44   1930.47   3129.59        -      8045
+  1s seed 0: first none | phases [skills=0.05s] | outcomes [constraint_infeasible=1,stop:deadline=1]
+  1s seed 1: first none | phases [skills=0.05s] | outcomes [constraint_infeasible=1,stop:deadline=1]
+  1s seed 2: first none | phases [skills=0.05s] | outcomes [constraint_infeasible=1,stop:deadline=1]
+ 10s seed 0: first none | phases [skills=0.50s] | outcomes [constraint_infeasible=1,stop:deadline=1]
+ 10s seed 1: first none | phases [skills=0.50s] | outcomes [constraint_infeasible=1,stop:deadline=1]
+ 10s seed 2: first none | phases [skills=0.50s] | outcomes [constraint_infeasible=1,stop:deadline=1]
+ 30s seed 0: first none | phases [skills=1.50s] | outcomes [constraint_infeasible=1,stop:deadline=1]
+ 30s seed 1: first none | phases [skills=1.50s] | outcomes [constraint_infeasible=1,stop:deadline=1]
+ 30s seed 2: first none | phases [skills=1.50s] | outcomes [constraint_infeasible=1,stop:deadline=1]

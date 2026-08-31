@@ -1,0 +1,1 @@
+cargo run --release -q -- dev bench full-scale-grenado --seconds 30 --seed-count 3 --threads 1 --search-mode alns --telemetry
