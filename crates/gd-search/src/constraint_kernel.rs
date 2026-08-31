@@ -22,15 +22,35 @@ use gd_model::damage;
 use gd_model::items::{self, Item, ItemDb, SetRecord, Slot};
 use gd_model::validation::{BuildValidator, BuildViolation};
 
-/// Candidate input for one canonical slot.  `Paths` is the normal production
-/// form. `Owned` exists for callers which already built an authoritative
-/// projection (for example a deterministic fixture); it still carries the
-/// canonical item identity and is not interpreted as a quality score.
+/// Candidate input for one canonical slot.  Candidate semantics always come
+/// from the authoritative `ItemDb`; callers provide record paths only.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Layer1Candidates {
-    Paths(Vec<String>),
-    Owned(Vec<GearCandidate>),
+pub struct Layer1Candidates(pub Vec<String>);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Layer1Error {
+    InvalidRequest { code: &'static str, message: String },
+    UnsupportedPolicy { code: &'static str, message: String },
+    UnsupportedConstraint { code: &'static str, message: String },
+    UnsupportedField { code: &'static str, message: String },
+    Translation { code: &'static str, message: String },
+    AuthoritativeRejection { code: &'static str, message: String },
 }
+
+impl std::fmt::Display for Layer1Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidRequest { code, message }
+            | Self::UnsupportedPolicy { code, message }
+            | Self::UnsupportedConstraint { code, message }
+            | Self::UnsupportedField { code, message }
+            | Self::Translation { code, message }
+            | Self::AuthoritativeRejection { code, message } => write!(f, "{code}: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for Layer1Error {}
 
 /// All context needed to solve and validate one Layer-1 request.
 pub struct Layer1ServiceRequest<'a> {
@@ -51,14 +71,25 @@ pub struct Layer1ServiceRequest<'a> {
 
 /// Disposition of non-modeled per-slot state during translation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AddonDisposition {
+pub enum StateDisposition {
     PreservedFrozen,
+    PreservedIndependentlyFrozen,
     ClearedFree,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlotDisposition {
+    pub prefix: StateDisposition,
+    pub suffix: StateDisposition,
+    pub component: StateDisposition,
+    pub augment: StateDisposition,
+    pub rolls: StateDisposition,
+    pub relic_bonus: StateDisposition,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct TranslationDisposition {
-    pub slots: BTreeMap<Slot, AddonDisposition>,
+    pub slots: BTreeMap<Slot, SlotDisposition>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -85,7 +116,7 @@ pub struct Layer1Validated {
 pub enum Layer1Outcome {
     Validated(Layer1Validated),
     InvalidRequest {
-        message: String,
+        error: Layer1Error,
     },
     Infeasible {
         diagnostics: BackendDiagnostics,
@@ -100,10 +131,11 @@ pub enum Layer1Outcome {
         telemetry: KernelTelemetry,
     },
     TranslationFailure {
-        message: String,
+        error: Layer1Error,
         telemetry: KernelTelemetry,
     },
     AuthoritativeRejection {
+        error: Layer1Error,
         gates: AuthoritativeGates,
         build: Build,
         translation: TranslationDisposition,
@@ -134,7 +166,7 @@ impl<B: FeasibilityBackend> ConstraintKernel<B> {
         let started = Instant::now();
         let model_request = match extract_request(request) {
             Ok(r) => r,
-            Err(error) => return Layer1Outcome::InvalidRequest { message: error },
+            Err(error) => return Layer1Outcome::InvalidRequest { error },
         };
         let mut sink = gd_constraints::VecEventSink::default();
         let solved = match gd_constraints::solve_layer1(
@@ -146,7 +178,10 @@ impl<B: FeasibilityBackend> ConstraintKernel<B> {
             Ok(outcome) => outcome,
             Err(error) => {
                 return Layer1Outcome::InvalidRequest {
-                    message: error.to_string(),
+                    error: Layer1Error::InvalidRequest {
+                        code: "MODEL_REQUEST",
+                        message: error.to_string(),
+                    },
                 };
             }
         };
@@ -178,8 +213,8 @@ impl<B: FeasibilityBackend> ConstraintKernel<B> {
             } => {
                 let (build, disposition) = match translate_build(request, &assignment) {
                     Ok(value) => value,
-                    Err(message) => {
-                        return Layer1Outcome::TranslationFailure { message, telemetry };
+                    Err(error) => {
+                        return Layer1Outcome::TranslationFailure { error, telemetry };
                     }
                 };
                 let (gates, report) = authoritative_gates(request, &model_request, &build);
@@ -199,6 +234,10 @@ impl<B: FeasibilityBackend> ConstraintKernel<B> {
                     })
                 } else {
                     Layer1Outcome::AuthoritativeRejection {
+                        error: Layer1Error::AuthoritativeRejection {
+                            code: "GATE_FAILED",
+                            message: gates.violations.join("; "),
+                        },
                         gates,
                         build,
                         translation: disposition,
@@ -223,41 +262,29 @@ impl OutcomeElapsed for Layer1Outcome {
     }
 }
 
-fn extract_request(request: &Layer1ServiceRequest<'_>) -> Result<Layer1Request, String> {
+fn extract_request(request: &Layer1ServiceRequest<'_>) -> Result<Layer1Request, Layer1Error> {
+    reject_unsupported(request)?;
     let mut domains = BTreeMap::new();
     for &slot in CANONICAL_SLOTS {
         let Some(input) = request.candidates.get(&slot) else {
-            return Err(format!("missing candidate domain for {}", slot.name()));
+            return Err(Layer1Error::InvalidRequest {
+                code: "MISSING_DOMAIN",
+                message: format!("missing candidate domain for {}", slot.name()),
+            });
         };
-        let candidates = match input {
-            Layer1Candidates::Paths(paths) => paths
-                .iter()
-                .map(|path| {
-                    authoritative_candidate(
-                        request.evaluator.items,
-                        request.evaluator.vocab,
-                        slot,
-                        path,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-            Layer1Candidates::Owned(candidates) => candidates
-                .iter()
-                .map(|candidate| {
-                    if candidate.slot != slot {
-                        Err(format!(
-                            "candidate {} is not in {}",
-                            candidate.id,
-                            slot.name()
-                        ))
-                    } else {
-                        Ok(candidate.clone())
-                    }
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        };
+        let mut candidates = input
+            .0
+            .iter()
+            .map(|path| {
+                authoritative_candidate(request.evaluator, request.evaluator.vocab, slot, path)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        filter_fixed_addons(request, slot, &mut candidates)?;
         if candidates.is_empty() {
-            return Err(format!("empty candidate domain for {}", slot.name()));
+            return Err(Layer1Error::InvalidRequest {
+                code: "EMPTY_DOMAIN",
+                message: format!("empty candidate domain for {}", slot.name()),
+            });
         }
         domains.insert(slot, candidates);
     }
@@ -270,7 +297,10 @@ fn extract_request(request: &Layer1ServiceRequest<'_>) -> Result<Layer1Request, 
                 CompiledSlotBase::Free => {}
                 CompiledSlotBase::Frozen(path) => {
                     let Some(path) = path else {
-                        return Err(format!("policy requires an item in {}", slot.name()));
+                        return Err(Layer1Error::UnsupportedPolicy {
+                            code: "FROZEN_EMPTY_BASE",
+                            message: format!("policy requires an item in {}", slot.name()),
+                        });
                     };
                     fixed.insert(slot, path.clone());
                 }
@@ -284,10 +314,13 @@ fn extract_request(request: &Layer1ServiceRequest<'_>) -> Result<Layer1Request, 
         if let Some(existing) = fixed.get(slot)
             && existing != path
         {
-            return Err(format!(
-                "fixed decision for {} conflicts with compiled policy",
-                slot.name()
-            ));
+            return Err(Layer1Error::InvalidRequest {
+                code: "CONFLICTING_FIXED_DECISION",
+                message: format!(
+                    "fixed decision for {} conflicts with compiled policy",
+                    slot.name()
+                ),
+            });
         }
         fixed.insert(*slot, path.clone());
     }
@@ -312,15 +345,19 @@ fn extract_request(request: &Layer1ServiceRequest<'_>) -> Result<Layer1Request, 
         .evaluator
         .fold_devotions(&mut base, &mut [], &request.template);
     add_resistance_vector(&mut base_resistances, &base, request.evaluator);
+    add_fixed_state_resistances(&mut base_resistances, request)?;
     let mut resistance_floors = [0_i64; 9];
     let adjustment = request.constraints.difficulty.resistance_adjustment();
     for (index, &resistance) in RESISTANCES.iter().enumerate() {
         let damage_type = resistance_damage_type(resistance);
         let floor = request.constraints.min_resists[damage_type as usize];
-        resistance_floors[index] =
-            ((floor - adjustment[damage_type as usize]) * 1000.0).round() as i64;
+        resistance_floors[index] = if floor <= 0.0 {
+            0
+        } else {
+            ((floor - adjustment[damage_type as usize]) * 1000.0).round() as i64
+        };
     }
-    let set_tiers = extract_set_tiers(request.evaluator.sets, request.evaluator.vocab, &domains);
+    let set_tiers = extract_set_tiers(request.evaluator.sets, request.evaluator.vocab, &domains)?;
     // The explicit model has no representation for legacy fragment locks.
     // Keep all candidate identities available and let the authoritative policy
     // gate reject a violating complete build.
@@ -349,7 +386,7 @@ fn model_request_for(
     base_resistances: ResourceVector,
     resistance_floors: ResourceVector,
     set_tiers: BTreeMap<String, Vec<SetTier>>,
-) -> Result<Layer1Request, String> {
+) -> Result<Layer1Request, Layer1Error> {
     Ok(Layer1Request {
         domains,
         fixed,
@@ -362,21 +399,314 @@ fn model_request_for(
     })
 }
 
+fn reject_unsupported(request: &Layer1ServiceRequest<'_>) -> Result<(), Layer1Error> {
+    let c = request.constraints;
+    let mut fixed_base = vec![0.0; request.evaluator.vocab.len()];
+    charsheet::fold_character(&mut fixed_base, request.evaluator.vocab, request.character);
+    request
+        .evaluator
+        .fold_skills(&mut fixed_base, &mut [], &request.template);
+    request
+        .evaluator
+        .fold_devotions(&mut fixed_base, &mut [], &request.template);
+    for (index, value) in fixed_base.iter().enumerate() {
+        let name = request.evaluator.vocab.name(index as u16);
+        if *value != 0.0 && name.starts_with("defensive") && name.ends_with("Modifier") {
+            return Err(Layer1Error::UnsupportedField {
+                code: "FIXED_DEFENSIVE_MODIFIER",
+                message: format!("{name} is not exact in the additive Layer-1 model"),
+            });
+        }
+    }
+    let unsupported_constraint = c.min_overcap.iter().any(|v| *v != 0.0)
+        || c.max_overcap.iter().any(|v| *v != 0.0)
+        || c.min_life != 0.0
+        || c.min_da != 0.0
+        || c.min_armor != 0.0
+        || c.min_absorption != 0.0
+        || c.max_energy_deficit_per_second.is_some()
+        || c.max_burst_deficit_seconds.is_some()
+        || c.max_recovery_seconds.is_some()
+        || c.actives_range.is_some()
+        || c.max_rotation_buttons.is_some()
+        || c.max_ground_targeted.is_some()
+        || c.require_movement_skill
+        || c.max_apm.is_some();
+    if unsupported_constraint {
+        return Err(Layer1Error::UnsupportedConstraint {
+            code: "NON_LAYER1_FLOOR",
+            message: "Layer 1 supports only the nine additive resistance floors".into(),
+        });
+    }
+    if let Some(policy) = request.policy {
+        if !policy.gear.legacy_locks.is_empty() {
+            return Err(Layer1Error::UnsupportedPolicy {
+                code: "LEGACY_LOCK",
+                message: "legacy item-name locks are not represented by Layer 1".into(),
+            });
+        }
+        if policy
+            .gear
+            .relic_bonus
+            .as_ref()
+            .is_some_and(|_| !is_base_fixed(request, Slot::Relic))
+        {
+            return Err(Layer1Error::UnsupportedPolicy {
+                code: "FREE_RELIC_BONUS",
+                message: "a frozen relic bonus with a free relic base is unsupported".into(),
+            });
+        }
+        for (&slot, expected) in &policy.gear.prefix {
+            if request.template.gear.prefix.get(&slot) != expected.as_ref() {
+                return Err(Layer1Error::InvalidRequest {
+                    code: "FROZEN_PREFIX_MISMATCH",
+                    message: format!("template prefix in {} does not match policy", slot.name()),
+                });
+            }
+        }
+        for (&slot, expected) in &policy.gear.suffix {
+            if request.template.gear.suffix.get(&slot) != expected.as_ref() {
+                return Err(Layer1Error::InvalidRequest {
+                    code: "FROZEN_SUFFIX_MISMATCH",
+                    message: format!("template suffix in {} does not match policy", slot.name()),
+                });
+            }
+        }
+        for (&slot, expected) in &policy.components.frozen {
+            if request.template.gear.component.get(&slot) != expected.as_ref() {
+                return Err(Layer1Error::InvalidRequest {
+                    code: "FROZEN_COMPONENT_MISMATCH",
+                    message: format!(
+                        "template component in {} does not match policy",
+                        slot.name()
+                    ),
+                });
+            }
+        }
+        for (&slot, expected) in &policy.augments.frozen {
+            if request.template.gear.augment.get(&slot) != expected.as_ref() {
+                return Err(Layer1Error::InvalidRequest {
+                    code: "FROZEN_AUGMENT_MISMATCH",
+                    message: format!("template augment in {} does not match policy", slot.name()),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn is_base_fixed(request: &Layer1ServiceRequest<'_>, slot: Slot) -> bool {
+    request.fixed.contains_key(&slot)
+        || request
+            .policy
+            .and_then(|policy| policy.gear.base.get(&slot))
+            .is_some_and(|state| !matches!(state, CompiledSlotBase::Free))
+}
+
+fn filter_fixed_addons(
+    request: &Layer1ServiceRequest<'_>,
+    slot: Slot,
+    candidates: &mut Vec<GearCandidate>,
+) -> Result<(), Layer1Error> {
+    let Some(policy) = request.policy else {
+        return Ok(());
+    };
+    let prefix = policy.gear.prefix.get(&slot);
+    let suffix = policy.gear.suffix.get(&slot);
+    let component = policy.components.frozen.get(&slot);
+    let augment = policy.augments.frozen.get(&slot);
+    let fixed_base = is_base_fixed(request, slot);
+    let old = std::mem::take(candidates);
+    let mut filtered = Vec::with_capacity(old.len());
+    for candidate in old {
+        let Some(item) = find_item(request.evaluator.items, &candidate.id) else {
+            continue;
+        };
+        let affix_ok = |value: Option<&Option<String>>| -> Result<bool, Layer1Error> {
+            let Some(value) = value else { return Ok(true) };
+            let Some(path) = value else { return Ok(true) };
+            let Some(affix) = request.evaluator.find_affix(path) else {
+                return Err(Layer1Error::InvalidRequest {
+                    code: "UNKNOWN_AFFIX",
+                    message: format!("frozen affix {path} is not in ItemDb"),
+                });
+            };
+            Ok(matches!(
+                item.classification,
+                items::Classification::Common
+                    | items::Classification::Magical
+                    | items::Classification::Rare
+            ) && affix.jitter >= 0.0)
+        };
+        let addon_ok = |value: Option<&Option<String>>, pool: &str| -> Result<bool, Layer1Error> {
+            let Some(value) = value else { return Ok(true) };
+            let Some(path) = value else { return Ok(true) };
+            let addon = if pool == "component" {
+                request.evaluator.find_component(path)
+            } else {
+                request.evaluator.find_augment(path)
+            }
+            .ok_or_else(|| Layer1Error::InvalidRequest {
+                code: "UNKNOWN_ADDON",
+                message: format!("frozen {pool} {path} is not in ItemDb"),
+            })?;
+            Ok(items::addon_matches_item(addon, item))
+        };
+        if !affix_ok(prefix)?
+            || !affix_ok(suffix)?
+            || !addon_ok(component, "component")?
+            || !addon_ok(augment, "augment")?
+        {
+            continue;
+        }
+        // A caller-fixed base is a base-only decision.  Independent policy
+        // addon pins still apply, but stale template addons are not retained.
+        let _ = fixed_base;
+        filtered.push(candidate);
+    }
+    if filtered.is_empty() {
+        return Err(Layer1Error::InvalidRequest {
+            code: "ADDON_FILTER_EMPTY",
+            message: format!(
+                "fixed addon policy leaves no candidates for {}",
+                slot.name()
+            ),
+        });
+    }
+    *candidates = filtered;
+    Ok(())
+}
+
+fn add_fixed_state_resistances(
+    output: &mut ResourceVector,
+    request: &Layer1ServiceRequest<'_>,
+) -> Result<(), Layer1Error> {
+    for &slot in CANONICAL_SLOTS {
+        let base_fixed = is_base_fixed(request, slot);
+        let policy = request.policy;
+        // Frozen slots preserve all state. BaseFrozen preserves only
+        // independently frozen layers. A required/request-fixed base clears
+        // non-modeled state unless a layer is independently frozen by policy.
+        let fully_frozen = policy
+            .and_then(|p| p.gear.base.get(&slot))
+            .is_some_and(|state| matches!(state, CompiledSlotBase::Frozen(_)))
+            && policy.is_some_and(|p| {
+                p.components.frozen.contains_key(&slot) && p.augments.frozen.contains_key(&slot)
+            });
+        let keep_prefix = fully_frozen || policy.is_some_and(|p| p.gear.prefix.contains_key(&slot));
+        let keep_suffix = fully_frozen || policy.is_some_and(|p| p.gear.suffix.contains_key(&slot));
+        let keep_component =
+            fully_frozen || policy.is_some_and(|p| p.components.frozen.contains_key(&slot));
+        let keep_augment =
+            fully_frozen || policy.is_some_and(|p| p.augments.frozen.contains_key(&slot));
+        if !base_fixed && !(keep_prefix || keep_suffix || keep_component || keep_augment) {
+            continue;
+        }
+        if keep_prefix {
+            add_optional_addon(
+                output,
+                request,
+                slot,
+                request.template.gear.prefix.get(&slot),
+                "prefix",
+            )?;
+        }
+        if keep_suffix {
+            add_optional_addon(
+                output,
+                request,
+                slot,
+                request.template.gear.suffix.get(&slot),
+                "suffix",
+            )?;
+        }
+        if keep_component {
+            add_optional_addon(
+                output,
+                request,
+                slot,
+                request.template.gear.component.get(&slot),
+                "component",
+            )?;
+        }
+        if keep_augment {
+            add_optional_addon(
+                output,
+                request,
+                slot,
+                request.template.gear.augment.get(&slot),
+                "augment",
+            )?;
+        }
+        if slot == Slot::Relic
+            && (fully_frozen || policy.is_some_and(|p| p.gear.relic_bonus.is_some()))
+        {
+            if let Some(path) = request.template.gear.relic_bonus.as_deref() {
+                let Some(item) = request
+                    .evaluator
+                    .items
+                    .relic_bonuses
+                    .iter()
+                    .find(|i| i.path == path)
+                else {
+                    return Err(Layer1Error::InvalidRequest {
+                        code: "UNKNOWN_RELIC_BONUS",
+                        message: format!("frozen relic bonus {path} is not in ItemDb"),
+                    });
+                };
+                add_raw_resistances(output, &item.stats, request.evaluator.vocab)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn add_optional_addon(
+    output: &mut ResourceVector,
+    request: &Layer1ServiceRequest<'_>,
+    slot: Slot,
+    path: Option<&String>,
+    kind: &str,
+) -> Result<(), Layer1Error> {
+    let Some(path) = path else { return Ok(()) };
+    let item = match kind {
+        "prefix" | "suffix" => request.evaluator.find_affix(path),
+        "component" => request.evaluator.find_component(path),
+        "augment" => request.evaluator.find_augment(path),
+        _ => None,
+    }
+    .ok_or_else(|| Layer1Error::InvalidRequest {
+        code: "UNKNOWN_ADDON",
+        message: format!("{kind} {path} in {} is not in ItemDb", slot.name()),
+    })?;
+    add_raw_resistances(output, &item.stats, request.evaluator.vocab)
+}
+
 fn authoritative_candidate(
-    items: &ItemDb,
+    evaluator: &Evaluator<'_>,
     vocab: &gd_model::vocab::StatVocab,
     slot: Slot,
     path: &str,
-) -> Result<GearCandidate, String> {
-    let item = find_item(items, path).ok_or_else(|| format!("unknown item path {path}"))?;
+) -> Result<GearCandidate, Layer1Error> {
+    let items = evaluator.items;
+    let item = find_item(items, path).ok_or_else(|| Layer1Error::InvalidRequest {
+        code: "UNKNOWN_ITEM",
+        message: format!("unknown item path {path}"),
+    })?;
     if !items::item_fills_slot(item, slot) {
-        return Err(format!("item {path} cannot fill {}", slot.name()));
+        return Err(Layer1Error::InvalidRequest {
+            code: "SLOT_MISMATCH",
+            message: format!("item {path} cannot fill {}", slot.name()),
+        });
     }
     if !items.is_player_usable(&item.path) {
-        return Err(format!("item {path} is not player-usable"));
+        return Err(Layer1Error::InvalidRequest {
+            code: "NON_PLAYER_ITEM",
+            message: format!("item {path} is not player-usable"),
+        });
     }
     let mut resistances = [0_i64; 9];
-    add_item_resistances(&mut resistances, &item.stats, vocab);
+    add_item_resistances(&mut resistances, &item.stats, vocab)?;
     let weapon_kind = items::one_hand_weapon_kind(item).map(|kind| match kind {
         items::OneHandWeaponKind::Melee => WeaponKind::Melee,
         items::OneHandWeaponKind::Ranged => WeaponKind::Ranged,
@@ -385,7 +715,12 @@ fn authoritative_candidate(
         id: item.path.clone(),
         slot,
         resistances,
-        set: item.set.clone(),
+        // Item::set is a denormalized convenience field.  The evaluator's
+        // precomputed SetRecord.members index is authoritative for membership.
+        set: evaluator
+            .item_sets
+            .get(&item.path)
+            .and_then(|sets| sets.iter().min().cloned()),
         weapon_kind,
         two_handed: item.two_hand,
         dual_wield_melee: item.dual_wield_melee,
@@ -397,22 +732,26 @@ fn extract_set_tiers(
     sets: &std::collections::HashMap<String, SetRecord>,
     vocab: &gd_model::vocab::StatVocab,
     domains: &BTreeMap<Slot, Vec<GearCandidate>>,
-) -> BTreeMap<String, Vec<SetTier>> {
+) -> Result<BTreeMap<String, Vec<SetTier>>, Layer1Error> {
     let used: BTreeSet<String> = domains
         .values()
         .flat_map(|domain| domain.iter().filter_map(|candidate| candidate.set.clone()))
         .collect();
     used.into_iter()
-        .filter_map(|path| {
-            let record = sets.get(&path)?;
+        .map(|path| {
+            let record = sets.get(&path).ok_or_else(|| Layer1Error::InvalidRequest {
+                code: "UNKNOWN_SET",
+                message: format!("candidate set {path} has no SetRecord"),
+            })?;
             let tiers = record
                 .stats
                 .iter()
                 .enumerate()
-                .map(|(index, stats)| {
+                .map(|(index, stats)| -> Result<SetTier, Layer1Error> {
                     let mut resistances = [0_i64; 9];
-                    add_raw_resistances(&mut resistances, stats, vocab);
-                    SetTier {
+                    // Set tiers are part of the same exact Layer-1 projection.
+                    add_raw_resistances(&mut resistances, stats, vocab)?;
+                    Ok(SetTier {
                         pieces: (index + 1) as u16,
                         resistances,
                         dual_wield_melee: record
@@ -425,10 +764,10 @@ fn extract_set_tiers(
                             .get(index)
                             .copied()
                             .unwrap_or(false),
-                    }
+                    })
                 })
-                .collect::<Vec<_>>();
-            Some((path, tiers))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok((path, tiers))
         })
         .collect()
 }
@@ -437,18 +776,26 @@ fn add_item_resistances(
     output: &mut ResourceVector,
     stats: &[(u16, f32)],
     vocab: &gd_model::vocab::StatVocab,
-) {
-    add_raw_resistances(output, stats, vocab);
+) -> Result<(), Layer1Error> {
+    add_raw_resistances(output, stats, vocab)
 }
 
 fn add_raw_resistances(
     output: &mut ResourceVector,
     stats: &[(u16, f32)],
     vocab: &gd_model::vocab::StatVocab,
-) {
+) -> Result<(), Layer1Error> {
     for &(index, value) in stats {
-        add_resistance_stat(output, vocab.name(index), value);
+        let name = vocab.name(index);
+        if name.starts_with("defensive") && name.ends_with("Modifier") {
+            return Err(Layer1Error::UnsupportedField {
+                code: "DEFENSIVE_MODIFIER",
+                message: format!("{name} is not additive in Layer 1"),
+            });
+        }
+        add_resistance_stat(output, name, value);
     }
+    Ok(())
 }
 
 fn add_resistance_stat(output: &mut ResourceVector, name: &str, value: f32) {
@@ -532,30 +879,105 @@ fn resistance_damage_type(resistance: Resistance) -> u8 {
 fn translate_build(
     request: &Layer1ServiceRequest<'_>,
     assignment: &GearAssignment,
-) -> Result<(Build, TranslationDisposition), String> {
+) -> Result<(Build, TranslationDisposition), Layer1Error> {
     let mut build = request.template.clone();
     let mut disposition = TranslationDisposition::default();
     for &slot in CANONICAL_SLOTS {
         let Some(path) = assignment.choices.get(&slot) else {
-            return Err(format!("assignment omitted {}", slot.name()));
+            return Err(Layer1Error::Translation {
+                code: "MISSING_SLOT",
+                message: format!("assignment omitted {}", slot.name()),
+            });
         };
-        let frozen = request
+        let base_frozen = request
             .policy
             .and_then(|policy| policy.gear.base.get(&slot))
             .is_some_and(|state| matches!(state, CompiledSlotBase::Frozen(_)));
+        let preserve_prefix = base_frozen
+            || request
+                .policy
+                .is_some_and(|p| p.gear.prefix.contains_key(&slot));
+        let preserve_suffix = base_frozen
+            || request
+                .policy
+                .is_some_and(|p| p.gear.suffix.contains_key(&slot));
+        let preserve_component = base_frozen
+            || request
+                .policy
+                .is_some_and(|p| p.components.frozen.contains_key(&slot));
+        let preserve_augment = base_frozen
+            || request
+                .policy
+                .is_some_and(|p| p.augments.frozen.contains_key(&slot));
         build.gear.items.insert(slot, path.clone());
-        if frozen {
-            disposition
-                .slots
-                .insert(slot, AddonDisposition::PreservedFrozen);
+        if base_frozen {
+            disposition.slots.insert(
+                slot,
+                SlotDisposition {
+                    prefix: StateDisposition::PreservedFrozen,
+                    suffix: StateDisposition::PreservedFrozen,
+                    component: StateDisposition::PreservedFrozen,
+                    augment: StateDisposition::PreservedFrozen,
+                    rolls: StateDisposition::PreservedFrozen,
+                    relic_bonus: StateDisposition::PreservedFrozen,
+                },
+            );
         } else {
-            build.gear.prefix.remove(&slot);
-            build.gear.suffix.remove(&slot);
-            build.gear.augment.remove(&slot);
-            build.gear.component.remove(&slot);
-            disposition
-                .slots
-                .insert(slot, AddonDisposition::ClearedFree);
+            if !preserve_prefix {
+                build.gear.prefix.remove(&slot);
+            }
+            if !preserve_suffix {
+                build.gear.suffix.remove(&slot);
+            }
+            if !preserve_augment {
+                build.gear.augment.remove(&slot);
+            }
+            if !preserve_component {
+                build.gear.component.remove(&slot);
+            }
+            let rolls = if !(preserve_prefix && preserve_suffix) {
+                build
+                    .rolls
+                    .retain(|name, _| !slot.name().eq_ignore_ascii_case(name));
+                StateDisposition::ClearedFree
+            } else {
+                StateDisposition::PreservedIndependentlyFrozen
+            };
+            let relic_bonus = if slot == Slot::Relic
+                && request.policy.is_none_or(|p| p.gear.relic_bonus.is_none())
+            {
+                build.gear.relic_bonus = None;
+                StateDisposition::ClearedFree
+            } else {
+                StateDisposition::PreservedIndependentlyFrozen
+            };
+            disposition.slots.insert(
+                slot,
+                SlotDisposition {
+                    prefix: if preserve_prefix {
+                        StateDisposition::PreservedIndependentlyFrozen
+                    } else {
+                        StateDisposition::ClearedFree
+                    },
+                    suffix: if preserve_suffix {
+                        StateDisposition::PreservedIndependentlyFrozen
+                    } else {
+                        StateDisposition::ClearedFree
+                    },
+                    component: if preserve_component {
+                        StateDisposition::PreservedIndependentlyFrozen
+                    } else {
+                        StateDisposition::ClearedFree
+                    },
+                    augment: if preserve_augment {
+                        StateDisposition::PreservedIndependentlyFrozen
+                    } else {
+                        StateDisposition::ClearedFree
+                    },
+                    rolls,
+                    relic_bonus,
+                },
+            );
         }
     }
     Ok((build, disposition))
@@ -595,19 +1017,23 @@ fn authoritative_gates(
             .push("compiled build policy rejected build".into());
     }
 
-    let mut base = vec![0.0; request.evaluator.vocab.len()];
-    charsheet::fold_character(&mut base, request.evaluator.vocab, request.character);
-    request.evaluator.fold_skills(&mut base, &mut [], build);
-    request.evaluator.fold_devotions(&mut base, &mut [], build);
-    gates.requirements = build.gear.items.iter().all(|(_, path)| {
-        find_item(request.evaluator.items, path).is_some_and(|item| {
-            crate::search::item_requirements_met(
-                item,
-                &base,
-                request.evaluator.vocab,
-                request.character.level,
-            )
-        })
+    gates.requirements = build.gear.items.iter().all(|(slot, path)| {
+        let Some(item) = find_item(request.evaluator.items, path) else {
+            return false;
+        };
+        let mut without_item = build.clone();
+        // Requirements are evaluated against the complete candidate with the
+        // item under test removed. This preserves the existing search rule:
+        // an item cannot satisfy its own requirement, but other equipped
+        // gear, sets, skills, and devotions may do so.
+        without_item.gear.items.remove(slot);
+        let (base, _, _) = fold_build_base(request.evaluator, &without_item, request.character);
+        crate::search::item_requirements_met(
+            item,
+            &base,
+            request.evaluator.vocab,
+            request.character.level,
+        )
     });
     if !gates.requirements {
         gates
@@ -615,26 +1041,32 @@ fn authoritative_gates(
             .push("authoritative item requirements rejected build".into());
     }
 
-    let result = request.evaluator.evaluate_target(
-        build,
-        build.main_skill.as_deref(),
-        &gd_model::damage::TargetProfile::default(),
-        request.character,
-    );
-    let report = request.constraints.evaluate(&result);
-    gates.constraint_report = report.feasible;
-    if !gates.constraint_report {
-        gates
-            .violations
-            .push("authoritative constraint report rejected build".into());
+    if gates.validator && gates.policy && gates.requirements {
+        // Quality is evaluator-owned and is reached only after every cheap
+        // structural/policy/requirements gate passes.
+        let result = request.evaluator.evaluate_target(
+            build,
+            build.main_skill.as_deref(),
+            &gd_model::damage::TargetProfile::default(),
+            request.character,
+        );
+        let report = request.constraints.evaluate(&result);
+        gates.constraint_report = report.feasible;
+        if !gates.constraint_report {
+            gates
+                .violations
+                .push("authoritative constraint report rejected build".into());
+        }
+        gates.set_parity = set_parity(request, model_request, build);
+        if !gates.set_parity {
+            gates
+                .violations
+                .push("set-tier projection differs from evaluator fold".into());
+        }
+        (gates, Some(report))
+    } else {
+        (gates, None)
     }
-    gates.set_parity = set_parity(request, model_request, build);
-    if !gates.set_parity {
-        gates
-            .violations
-            .push("set-tier projection differs from evaluator fold".into());
-    }
-    (gates, Some(report))
 }
 
 fn set_parity(
