@@ -280,7 +280,7 @@ fn extract_request(request: &Layer1ServiceRequest<'_>) -> Result<Layer1Request, 
             })
             .collect::<Result<Vec<_>, _>>()?;
         filter_fixed_addons(request, slot, &mut candidates)?;
-        if candidates.is_empty() {
+        if candidates.is_empty() && slot != Slot::OffHand {
             return Err(Layer1Error::InvalidRequest {
                 code: "EMPTY_DOMAIN",
                 message: format!("empty candidate domain for {}", slot.name()),
@@ -1403,6 +1403,10 @@ mod tests {
     }
 
     fn test_fixture() -> &'static TestFixture {
+        test_fixture_with_two_hand(false)
+    }
+
+    fn test_fixture_with_two_hand(two_handed: bool) -> &'static TestFixture {
         let mut items = Vec::new();
         let mut template = Build {
             level: 100,
@@ -1412,7 +1416,9 @@ mod tests {
         let mut candidates = BTreeMap::new();
         for &slot in CANONICAL_SLOTS {
             let path = format!("test/{}", slot.name());
-            items.push(test_item(&path, slot));
+            let mut item = test_item(&path, slot);
+            item.two_hand = two_handed && slot == Slot::MainHand;
+            items.push(item);
             template.gear.items.insert(slot, path.clone());
             candidates.insert(slot, Layer1Candidates(vec![path]));
         }
@@ -2044,6 +2050,21 @@ mod tests {
             value.translation.slots[&Slot::OffHand].component,
             StateDisposition::ClearedFree
         );
+    }
+
+    #[test]
+    fn highs_service_accepts_two_hand_with_no_offhand_candidates() {
+        let fixture = test_fixture_with_two_hand(true);
+        let mut request = make_request(fixture);
+        request
+            .candidates
+            .insert(Slot::OffHand, Layer1Candidates(Vec::new()));
+        let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
+        let outcome = kernel.solve(&request);
+        let Layer1Outcome::Validated(value) = outcome else {
+            panic!("two-handed build with no offhand candidates should solve")
+        };
+        assert!(!value.build.gear.items.contains_key(&Slot::OffHand));
     }
 
     #[test]
