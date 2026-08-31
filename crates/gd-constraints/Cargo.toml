@@ -1,0 +1,11 @@
+[package]
+name = "gd-constraints"
+version.workspace = true
+edition.workspace = true
+description = "Solver-independent explicit feasibility models for gdmm"
+license = "MIT"
+
+[dependencies]
+gd-model = { path = "../gd-model" }
+sha2 = { workspace = true }
+

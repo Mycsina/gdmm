@@ -1,0 +1,1070 @@
+//! Explicit, solver-independent feasibility models for gdmm.
+//!
+//! This crate deliberately stops at the optimization-plane boundary.  It
+//! knows about canonical gear choices and additive defensive floors, but it
+//! does not know about `Build`, the evaluator, rotations, ALNS, or quality.
+//! A backend is given a deterministic binary linear model and returns a
+//! selected-variable assignment.  Callers remain responsible for translating
+//! that assignment to an ordinary `Build` and running the authoritative game
+//! validator.
+
+use gd_model::items::Slot;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::time::Duration;
+
+/// The nine player resistances used by the first kernel layer.  The order is
+/// the order used by gdmm's character-sheet constraints, not the damage type
+/// order: fire, cold, lightning, poison, pierce, aether, chaos, vitality,
+/// bleeding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum Resistance {
+    Fire = 0,
+    Cold = 1,
+    Lightning = 2,
+    Poison = 3,
+    Pierce = 4,
+    Aether = 5,
+    Chaos = 6,
+    Vitality = 7,
+    Bleeding = 8,
+}
+
+pub const RESISTANCES: [Resistance; 9] = [
+    Resistance::Fire,
+    Resistance::Cold,
+    Resistance::Lightning,
+    Resistance::Poison,
+    Resistance::Pierce,
+    Resistance::Aether,
+    Resistance::Chaos,
+    Resistance::Vitality,
+    Resistance::Bleeding,
+];
+
+pub type ResourceVector = [i64; 9];
+
+/// Canonical slot order.  Do not use a hash-map iteration order when creating
+/// models or fingerprints.
+pub const CANONICAL_SLOTS: [Slot; 14] = [
+    Slot::Head,
+    Slot::Shoulders,
+    Slot::Chest,
+    Slot::Hands,
+    Slot::Legs,
+    Slot::Waist,
+    Slot::Feet,
+    Slot::Amulet,
+    Slot::Medal,
+    Slot::Ring1,
+    Slot::Ring2,
+    Slot::MainHand,
+    Slot::OffHand,
+    Slot::Relic,
+];
+
+/// A weapon's hand family.  `None` identifies shields/caster offhands and
+/// non-weapons.  A one-handed weapon in OffHand still carries its family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WeaponKind {
+    Melee,
+    Ranged,
+}
+
+/// The small item projection required by Layer 1.  Candidate domains are
+/// constructed by an adapter which has already applied player eligibility and
+/// policy.  In particular, no eligibility rule is inferred here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GearCandidate {
+    pub id: String,
+    pub slot: Slot,
+    /// Additive contributions in [`RESISTANCES`] order.  Values are milli-
+    /// percentage points, so 80% is represented by 80_000.  The gd-model
+    /// adapter must normalize the game's `defensiveLife` field into the
+    /// `Vitality` entry before creating this projection; the kernel does not
+    /// parse raw character-sheet field names.
+    pub resistances: ResourceVector,
+    pub set: Option<String>,
+    pub weapon_kind: Option<WeaponKind>,
+    pub two_handed: bool,
+    pub dual_wield_melee: bool,
+    pub dual_wield_ranged: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetTier {
+    /// One-based exact active piece count.
+    pub pieces: u16,
+    pub resistances: ResourceVector,
+    pub dual_wield_melee: bool,
+    pub dual_wield_ranged: bool,
+}
+
+/// Explicit Layer-1 input.  The adapter must provide only candidates that are
+/// player-eligible and policy-allowed; this crate does not duplicate those
+/// semantic predicates.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Layer1Request {
+    /// One non-empty candidate domain for each required slot.
+    pub domains: BTreeMap<Slot, Vec<GearCandidate>>,
+    /// Forced candidate IDs by slot.
+    pub fixed: BTreeMap<Slot, String>,
+    /// Candidate IDs excluded by policy.  Exclusion occurs before compilation.
+    pub forbidden: BTreeSet<String>,
+    /// Existing choices used only for the neutral change-count tie-break.
+    pub baseline: BTreeMap<Slot, String>,
+    pub max_base_changes: Option<u32>,
+    /// Additive non-gear contribution and required floor, in milli-percent.
+    pub base_resistances: ResourceVector,
+    pub resistance_floors: ResourceVector,
+    /// Exact set-tier tables keyed by set identity.
+    pub set_tiers: BTreeMap<String, Vec<SetTier>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Relation {
+    LessEqual,
+    Equal,
+    GreaterEqual,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinearTerm {
+    pub variable: usize,
+    pub coefficient: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinaryVariable {
+    pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinearRow {
+    pub name: String,
+    pub terms: Vec<LinearTerm>,
+    pub relation: Relation,
+    pub rhs: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectiveSense {
+    Minimize,
+    Maximize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Objective {
+    pub sense: ObjectiveSense,
+    pub terms: Vec<LinearTerm>,
+}
+
+/// Deterministic binary linear model passed to any backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinaryLinearModel {
+    pub variables: Vec<BinaryVariable>,
+    pub rows: Vec<LinearRow>,
+    /// The objective is a neutral feasibility tie-break only.  It is never a
+    /// product-quality objective.
+    pub objective: Objective,
+    pub fingerprint: ModelFingerprint,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ModelFingerprint(pub [u8; 32]);
+
+impl ModelFingerprint {
+    pub fn hex(self) -> String {
+        self.0.iter().map(|b| format!("{b:02x}")).collect()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ModelStats {
+    pub variables: usize,
+    pub rows: usize,
+    pub nonzeros: usize,
+}
+
+impl BinaryLinearModel {
+    pub fn stats(&self) -> ModelStats {
+        ModelStats {
+            variables: self.variables.len(),
+            rows: self.rows.len(),
+            nonzeros: self.rows.iter().map(|r| r.terms.len()).sum(),
+        }
+    }
+}
+
+/// A deterministic backend limit.  Zero is invalid; `None` means unlimited.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SolveLimits {
+    pub max_nodes: Option<u64>,
+    pub max_iterations: Option<u64>,
+    pub max_wall_time: Option<Duration>,
+}
+
+impl SolveLimits {
+    fn validate(self) -> Result<(), RequestError> {
+        if self.max_nodes == Some(0) || self.max_iterations == Some(0) {
+            return Err(RequestError::InvalidLimits);
+        }
+        if self.max_wall_time.is_some_and(|d| d.is_zero()) {
+            return Err(RequestError::InvalidLimits);
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SolveStatus {
+    Solved,
+    Infeasible,
+    Limit,
+    BackendFailure,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BackendTelemetry {
+    pub nodes: u64,
+    pub iterations: u64,
+    pub wall_time_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BinaryAssignment {
+    pub selected: Vec<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BackendDiagnostics {
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackendOutcome {
+    Solved {
+        assignment: BinaryAssignment,
+        telemetry: BackendTelemetry,
+    },
+    Infeasible {
+        diagnostics: BackendDiagnostics,
+        telemetry: BackendTelemetry,
+    },
+    Limit {
+        diagnostics: BackendDiagnostics,
+        telemetry: BackendTelemetry,
+    },
+    BackendFailure {
+        diagnostics: BackendDiagnostics,
+        telemetry: BackendTelemetry,
+    },
+}
+
+impl BackendOutcome {
+    pub fn status(&self) -> SolveStatus {
+        match self {
+            Self::Solved { .. } => SolveStatus::Solved,
+            Self::Infeasible { .. } => SolveStatus::Infeasible,
+            Self::Limit { .. } => SolveStatus::Limit,
+            Self::BackendFailure { .. } => SolveStatus::BackendFailure,
+        }
+    }
+}
+
+/// Backends implement this trait without knowing anything about gdmm's
+/// evaluator or search strategy.  They must return one of the four closed
+/// statuses and must not retry or fall back implicitly.
+pub trait FeasibilityBackend {
+    fn name(&self) -> &'static str;
+    fn solve(
+        &mut self,
+        model: &BinaryLinearModel,
+        limits: SolveLimits,
+        sink: &mut dyn EventSink,
+    ) -> BackendOutcome;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KernelEvent {
+    RequestRejected,
+    ModelCompiled(ModelStats),
+    SolveRequested { fingerprint: ModelFingerprint },
+    SolveFinished { status: SolveStatus },
+}
+
+pub trait EventSink {
+    fn record(&mut self, event: KernelEvent);
+}
+
+#[derive(Debug, Default)]
+pub struct VecEventSink(pub Vec<KernelEvent>);
+
+impl EventSink for VecEventSink {
+    fn record(&mut self, event: KernelEvent) {
+        self.0.push(event);
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct NullEventSink;
+
+impl EventSink for NullEventSink {
+    fn record(&mut self, _event: KernelEvent) {}
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KernelTelemetry {
+    pub model: ModelStats,
+    pub solve_requests: u64,
+    pub status: SolveStatus,
+    pub backend: String,
+    pub backend_telemetry: BackendTelemetry,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GearAssignment {
+    pub choices: BTreeMap<Slot, String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KernelOutcome {
+    Solved {
+        assignment: GearAssignment,
+        telemetry: KernelTelemetry,
+    },
+    Infeasible {
+        diagnostics: BackendDiagnostics,
+        telemetry: KernelTelemetry,
+    },
+    Limit {
+        diagnostics: BackendDiagnostics,
+        telemetry: KernelTelemetry,
+    },
+    BackendFailure {
+        diagnostics: BackendDiagnostics,
+        telemetry: KernelTelemetry,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RequestError {
+    InvalidLimits,
+    EmptyDomain { slot: Slot },
+    CandidateSlotMismatch { slot: Slot, candidate: String },
+    DuplicateCandidate { candidate: String },
+    DuplicateSetTier { set: String, pieces: u16 },
+    InvalidSetTier { set: String, pieces: u16 },
+    UnknownFixedSlot { slot: Slot },
+    FixedCandidateMissing { slot: Slot, candidate: String },
+    FixedCandidateForbidden { slot: Slot, candidate: String },
+    UnknownSet { set: String },
+    InvalidAssignment,
+}
+
+impl fmt::Display for RequestError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for RequestError {}
+
+#[derive(Debug, Clone)]
+pub struct CompiledLayer1 {
+    pub model: BinaryLinearModel,
+    pub variables: Vec<VariableMeaning>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VariableMeaning {
+    Gear { slot: Slot, candidate: String },
+    SetTier { set: String, pieces: u16 },
+}
+
+impl CompiledLayer1 {
+    pub fn assignment(&self, backend: &BackendOutcome) -> Result<GearAssignment, RequestError> {
+        let BackendOutcome::Solved { assignment, .. } = backend else {
+            return Err(RequestError::InvalidAssignment);
+        };
+        if assignment.selected.len() != self.variables.len() {
+            return Err(RequestError::InvalidAssignment);
+        }
+        let mut choices = BTreeMap::new();
+        for (selected, meaning) in assignment.selected.iter().zip(&self.variables) {
+            if *selected
+                && let VariableMeaning::Gear { slot, candidate } = meaning
+                && choices.insert(*slot, candidate.clone()).is_some()
+            {
+                return Err(RequestError::InvalidAssignment);
+            }
+        }
+        if choices.len() != self.gear_slots().len() {
+            return Err(RequestError::InvalidAssignment);
+        }
+        Ok(GearAssignment { choices })
+    }
+
+    fn gear_slots(&self) -> BTreeSet<Slot> {
+        self.variables
+            .iter()
+            .filter_map(|v| match v {
+                VariableMeaning::Gear { slot, .. } => Some(*slot),
+                VariableMeaning::SetTier { .. } => None,
+            })
+            .collect()
+    }
+}
+
+/// Compile and solve without fallback.  Request validation happens before the
+/// backend is called; a malformed request therefore cannot consume solver
+/// work.
+pub fn solve_layer1(
+    request: &Layer1Request,
+    backend: &mut dyn FeasibilityBackend,
+    limits: SolveLimits,
+    sink: &mut dyn EventSink,
+) -> Result<KernelOutcome, RequestError> {
+    limits.validate()?;
+    let compiled = match compile_layer1(request) {
+        Ok(model) => model,
+        Err(error) => {
+            sink.record(KernelEvent::RequestRejected);
+            return Err(error);
+        }
+    };
+    sink.record(KernelEvent::ModelCompiled(compiled.model.stats()));
+    sink.record(KernelEvent::SolveRequested {
+        fingerprint: compiled.model.fingerprint,
+    });
+    let outcome = backend.solve(&compiled.model, limits, sink);
+    let status = outcome.status();
+    sink.record(KernelEvent::SolveFinished { status });
+    let (backend_telemetry, diagnostics) = match &outcome {
+        BackendOutcome::Solved { telemetry, .. } => (telemetry.clone(), None),
+        BackendOutcome::Infeasible {
+            diagnostics,
+            telemetry,
+        }
+        | BackendOutcome::Limit {
+            diagnostics,
+            telemetry,
+        }
+        | BackendOutcome::BackendFailure {
+            diagnostics,
+            telemetry,
+        } => (telemetry.clone(), Some(diagnostics.clone())),
+    };
+    let telemetry = KernelTelemetry {
+        model: compiled.model.stats(),
+        solve_requests: 1,
+        status,
+        backend: backend.name().to_string(),
+        backend_telemetry,
+    };
+    Ok(match outcome {
+        BackendOutcome::Solved { .. } => match compiled.assignment(&outcome) {
+            Ok(assignment) => KernelOutcome::Solved {
+                assignment,
+                telemetry,
+            },
+            Err(error) => return Err(error),
+        },
+        BackendOutcome::Infeasible { .. } => KernelOutcome::Infeasible {
+            diagnostics: diagnostics.expect("diagnostics for infeasible"),
+            telemetry,
+        },
+        BackendOutcome::Limit { .. } => KernelOutcome::Limit {
+            diagnostics: diagnostics.expect("diagnostics for limit"),
+            telemetry,
+        },
+        BackendOutcome::BackendFailure { .. } => KernelOutcome::BackendFailure {
+            diagnostics: diagnostics.expect("diagnostics for backend failure"),
+            telemetry,
+        },
+    })
+}
+
+pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, RequestError> {
+    validate_request(request)?;
+    let mut variables = Vec::new();
+    let mut meanings = Vec::new();
+    let mut gear_vars: BTreeMap<(Slot, String), usize> = BTreeMap::new();
+    let mut candidates: BTreeMap<Slot, Vec<GearCandidate>> = BTreeMap::new();
+    for slot in CANONICAL_SLOTS {
+        let Some(domain) = request.domains.get(&slot) else {
+            continue;
+        };
+        let mut sorted: Vec<_> = domain
+            .iter()
+            .filter(|c| !request.forbidden.contains(&c.id))
+            .cloned()
+            .collect();
+        sorted.sort_by(|a, b| a.id.cmp(&b.id));
+        candidates.insert(slot, sorted.clone());
+        for candidate in sorted {
+            let id = variables.len();
+            variables.push(BinaryVariable {
+                name: format!("gear/{}/{}", slot.name(), candidate.id),
+            });
+            meanings.push(VariableMeaning::Gear {
+                slot,
+                candidate: candidate.id.clone(),
+            });
+            gear_vars.insert((slot, candidate.id), id);
+        }
+    }
+
+    let mut rows = Vec::new();
+    for slot in CANONICAL_SLOTS {
+        let Some(domain) = candidates.get(&slot) else {
+            continue;
+        };
+        rows.push(LinearRow {
+            name: format!("slot/{}/exactly_one", slot.name()),
+            terms: domain
+                .iter()
+                .map(|c| LinearTerm {
+                    variable: gear_vars[&(slot, c.id.clone())],
+                    coefficient: 1,
+                })
+                .collect(),
+            relation: Relation::Equal,
+            rhs: 1,
+        });
+        if let Some(id) = request.fixed.get(&slot) {
+            rows.push(LinearRow {
+                name: format!("slot/{}/fixed", slot.name()),
+                terms: vec![LinearTerm {
+                    variable: gear_vars[&(slot, id.clone())],
+                    coefficient: 1,
+                }],
+                relation: Relation::Equal,
+                rhs: 1,
+            });
+        }
+    }
+
+    if let Some(max_changes) = request.max_base_changes {
+        let terms = candidates
+            .iter()
+            .flat_map(|(slot, domain)| {
+                domain.iter().filter_map(|c| {
+                    (request.baseline.get(slot) != Some(&c.id)).then_some(LinearTerm {
+                        variable: gear_vars[&(*slot, c.id.clone())],
+                        coefficient: 1,
+                    })
+                })
+            })
+            .collect();
+        rows.push(LinearRow {
+            name: "base_change_budget".into(),
+            terms,
+            relation: Relation::LessEqual,
+            rhs: i64::from(max_changes),
+        });
+    }
+
+    let used_sets: BTreeSet<String> = candidates
+        .values()
+        .flat_map(|domain| domain.iter().filter_map(|c| c.set.clone()))
+        .collect();
+    let mut set_vars: BTreeMap<(String, u16), usize> = BTreeMap::new();
+    for set in &used_sets {
+        for tier in request.set_tiers.get(set).expect("validated set tiers") {
+            let id = variables.len();
+            variables.push(BinaryVariable {
+                name: format!("set/{}/tier-{}", set, tier.pieces),
+            });
+            meanings.push(VariableMeaning::SetTier {
+                set: set.clone(),
+                pieces: tier.pieces,
+            });
+            set_vars.insert((set.clone(), tier.pieces), id);
+        }
+        let tiers = request.set_tiers.get(set).expect("validated set tiers");
+        rows.push(LinearRow {
+            name: format!("set/{set}/at_most_one_tier"),
+            terms: tiers
+                .iter()
+                .map(|t| LinearTerm {
+                    variable: set_vars[&(set.clone(), t.pieces)],
+                    coefficient: 1,
+                })
+                .collect(),
+            relation: Relation::LessEqual,
+            rhs: 1,
+        });
+        let mut terms: Vec<_> = candidates
+            .values()
+            .flat_map(|domain| {
+                domain.iter().filter_map(|c| {
+                    (c.set.as_deref() == Some(set.as_str())).then_some(LinearTerm {
+                        variable: gear_vars[&(c.slot, c.id.clone())],
+                        coefficient: 1,
+                    })
+                })
+            })
+            .collect();
+        terms.extend(tiers.iter().map(|t| LinearTerm {
+            variable: set_vars[&(set.clone(), t.pieces)],
+            coefficient: -i64::from(t.pieces),
+        }));
+        rows.push(LinearRow {
+            name: format!("set/{set}/exact_piece_tier"),
+            terms,
+            relation: Relation::Equal,
+            rhs: 0,
+        });
+    }
+
+    // Every incompatible main/offhand pair is forbidden.  A pair that is
+    // legal only through an exact set tier is relaxed by that tier variable.
+    if let (Some(main), Some(off)) = (
+        candidates.get(&Slot::MainHand),
+        candidates.get(&Slot::OffHand),
+    ) {
+        for m in main {
+            for o in off {
+                let mut compatible = true;
+                let mut tier_grants = Vec::new();
+                if m.two_handed || o.two_handed {
+                    compatible = false;
+                } else if let Some(off_kind) = o.weapon_kind {
+                    compatible = m.weapon_kind == Some(off_kind)
+                        && (match off_kind {
+                            WeaponKind::Melee => m.dual_wield_melee || o.dual_wield_melee,
+                            WeaponKind::Ranged => m.dual_wield_ranged || o.dual_wield_ranged,
+                        });
+                    if m.weapon_kind == Some(off_kind) {
+                        for set in [m.set.as_ref(), o.set.as_ref()].into_iter().flatten() {
+                            if let Some(tiers) = request.set_tiers.get(set) {
+                                tier_grants.extend(
+                                    tiers
+                                        .iter()
+                                        .filter(|t| match off_kind {
+                                            WeaponKind::Melee => t.dual_wield_melee,
+                                            WeaponKind::Ranged => t.dual_wield_ranged,
+                                        })
+                                        .map(|t| (set.clone(), t.pieces)),
+                                );
+                            }
+                        }
+                    }
+                }
+                if !compatible {
+                    let mut terms = vec![
+                        LinearTerm {
+                            variable: gear_vars[&(Slot::MainHand, m.id.clone())],
+                            coefficient: 1,
+                        },
+                        LinearTerm {
+                            variable: gear_vars[&(Slot::OffHand, o.id.clone())],
+                            coefficient: 1,
+                        },
+                    ];
+                    terms.extend(tier_grants.into_iter().map(|(set, pieces)| LinearTerm {
+                        variable: set_vars[&(set, pieces)],
+                        coefficient: -1,
+                    }));
+                    rows.push(LinearRow {
+                        name: format!("weapon/incompatible/{}/{}", m.id, o.id),
+                        terms,
+                        relation: Relation::LessEqual,
+                        rhs: 1,
+                    });
+                }
+            }
+        }
+    }
+
+    for (index, resistance) in RESISTANCES.iter().enumerate() {
+        let mut terms = Vec::new();
+        for domain in candidates.values() {
+            for candidate in domain {
+                if candidate.resistances[index] != 0 {
+                    terms.push(LinearTerm {
+                        variable: gear_vars[&(candidate.slot, candidate.id.clone())],
+                        coefficient: candidate.resistances[index],
+                    });
+                }
+            }
+        }
+        for (set, tiers) in &request.set_tiers {
+            if !used_sets.contains(set) {
+                continue;
+            }
+            for tier in tiers {
+                if tier.resistances[index] != 0 {
+                    terms.push(LinearTerm {
+                        variable: set_vars[&(set.clone(), tier.pieces)],
+                        coefficient: tier.resistances[index],
+                    });
+                }
+            }
+        }
+        rows.push(LinearRow {
+            name: format!("resistance/{resistance:?}/floor"),
+            terms,
+            relation: Relation::GreaterEqual,
+            rhs: request.resistance_floors[index] - request.base_resistances[index],
+        });
+    }
+
+    let objective = Objective {
+        sense: ObjectiveSense::Minimize,
+        terms: candidates
+            .iter()
+            .flat_map(|(slot, domain)| {
+                domain.iter().filter_map(|c| {
+                    (request.baseline.get(slot) != Some(&c.id)).then_some(LinearTerm {
+                        variable: gear_vars[&(*slot, c.id.clone())],
+                        coefficient: 1,
+                    })
+                })
+            })
+            .collect(),
+    };
+    let fingerprint = fingerprint(&variables, &rows, &objective);
+    Ok(CompiledLayer1 {
+        model: BinaryLinearModel {
+            variables,
+            rows,
+            objective,
+            fingerprint,
+        },
+        variables: meanings,
+    })
+}
+
+fn validate_request(request: &Layer1Request) -> Result<(), RequestError> {
+    for (slot, domain) in &request.domains {
+        if domain.is_empty() {
+            return Err(RequestError::EmptyDomain { slot: *slot });
+        }
+        let mut seen = BTreeSet::new();
+        for candidate in domain {
+            if candidate.slot != *slot {
+                return Err(RequestError::CandidateSlotMismatch {
+                    slot: *slot,
+                    candidate: candidate.id.clone(),
+                });
+            }
+            if !seen.insert(candidate.id.clone()) {
+                return Err(RequestError::DuplicateCandidate {
+                    candidate: candidate.id.clone(),
+                });
+            }
+            if let Some(set) = &candidate.set
+                && !request.set_tiers.contains_key(set)
+            {
+                return Err(RequestError::UnknownSet { set: set.clone() });
+            }
+        }
+        if domain.iter().all(|c| request.forbidden.contains(&c.id)) {
+            return Err(RequestError::EmptyDomain { slot: *slot });
+        }
+    }
+    for (slot, candidate) in &request.fixed {
+        let Some(domain) = request.domains.get(slot) else {
+            return Err(RequestError::UnknownFixedSlot { slot: *slot });
+        };
+        if request.forbidden.contains(candidate) {
+            return Err(RequestError::FixedCandidateForbidden {
+                slot: *slot,
+                candidate: candidate.clone(),
+            });
+        }
+        if !domain.iter().any(|c| c.id == *candidate) {
+            return Err(RequestError::FixedCandidateMissing {
+                slot: *slot,
+                candidate: candidate.clone(),
+            });
+        }
+    }
+    for (set, tiers) in &request.set_tiers {
+        let mut previous = 0;
+        for tier in tiers {
+            if tier.pieces == 0 || tier.pieces <= previous {
+                return Err(RequestError::InvalidSetTier {
+                    set: set.clone(),
+                    pieces: tier.pieces,
+                });
+            }
+            previous = tier.pieces;
+        }
+    }
+    Ok(())
+}
+
+fn fingerprint(
+    variables: &[BinaryVariable],
+    rows: &[LinearRow],
+    objective: &Objective,
+) -> ModelFingerprint {
+    let mut h = Sha256::new();
+    h.update(b"gdmm-constraint-model-v1\0");
+    for variable in variables {
+        h.update(variable.name.as_bytes());
+        h.update([0]);
+    }
+    for row in rows {
+        h.update(row.name.as_bytes());
+        h.update([0]);
+        h.update([match row.relation {
+            Relation::LessEqual => 0,
+            Relation::Equal => 1,
+            Relation::GreaterEqual => 2,
+        }]);
+        h.update(row.rhs.to_le_bytes());
+        for term in &row.terms {
+            h.update((term.variable as u64).to_le_bytes());
+            h.update(term.coefficient.to_le_bytes());
+        }
+    }
+    h.update([match objective.sense {
+        ObjectiveSense::Minimize => 0,
+        ObjectiveSense::Maximize => 1,
+    }]);
+    for term in &objective.terms {
+        h.update((term.variable as u64).to_le_bytes());
+        h.update(term.coefficient.to_le_bytes());
+    }
+    ModelFingerprint(h.finalize().into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn candidate(id: &str, slot: Slot) -> GearCandidate {
+        GearCandidate {
+            id: id.into(),
+            slot,
+            resistances: [0; 9],
+            set: None,
+            weapon_kind: None,
+            two_handed: false,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
+        }
+    }
+
+    fn request() -> Layer1Request {
+        Layer1Request {
+            domains: BTreeMap::from([(
+                Slot::Head,
+                vec![candidate("z", Slot::Head), candidate("a", Slot::Head)],
+            )]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn ordering_and_fingerprint_are_deterministic() {
+        let a = compile_layer1(&request()).unwrap();
+        let mut r = request();
+        r.domains.get_mut(&Slot::Head).unwrap().reverse();
+        let b = compile_layer1(&r).unwrap();
+        assert_eq!(a.model.fingerprint, b.model.fingerprint);
+        assert_eq!(a.model.variables[0].name, "gear/Head/a");
+    }
+
+    #[test]
+    fn fixed_policy_and_change_budget_are_rows() {
+        let mut r = request();
+        r.fixed.insert(Slot::Head, "a".into());
+        r.forbidden.insert("z".into());
+        r.baseline.insert(Slot::Head, "a".into());
+        r.max_base_changes = Some(0);
+        let m = compile_layer1(&r).unwrap().model;
+        assert!(m.rows.iter().any(|r| r.name.ends_with("/fixed")));
+        assert!(m.rows.iter().any(|r| r.name == "base_change_budget"));
+    }
+
+    #[test]
+    fn invalid_request_never_calls_backend_and_no_fallback() {
+        struct Fake(Cell<u32>);
+        impl FeasibilityBackend for Fake {
+            fn name(&self) -> &'static str {
+                "fake"
+            }
+            fn solve(
+                &mut self,
+                _: &BinaryLinearModel,
+                _: SolveLimits,
+                _: &mut dyn EventSink,
+            ) -> BackendOutcome {
+                self.0.set(self.0.get() + 1);
+                panic!("must not call")
+            }
+        }
+        let mut backend = Fake(Cell::new(0));
+        let mut sink = VecEventSink::default();
+        let mut r = request();
+        r.domains.get_mut(&Slot::Head).unwrap().clear();
+        assert!(matches!(
+            solve_layer1(&r, &mut backend, SolveLimits::default(), &mut sink),
+            Err(RequestError::EmptyDomain { .. })
+        ));
+        assert_eq!(backend.0.get(), 0);
+    }
+
+    #[test]
+    fn set_tier_is_exact_and_contributes_floor() {
+        let mut r = request();
+        r.domains.get_mut(&Slot::Head).unwrap()[0].set = Some("s".into());
+        r.domains.get_mut(&Slot::Head).unwrap()[1].set = Some("s".into());
+        r.set_tiers.insert(
+            "s".into(),
+            vec![SetTier {
+                pieces: 1,
+                resistances: [100; 9],
+                dual_wield_melee: false,
+                dual_wield_ranged: false,
+            }],
+        );
+        let m = compile_layer1(&r).unwrap().model;
+        assert!(m.rows.iter().any(|x| x.name == "set/s/exact_piece_tier"));
+        assert!(m.rows.iter().any(|x| x.name == "resistance/Fire/floor"));
+    }
+
+    #[test]
+    fn two_hand_and_dual_wield_constraints_are_explicit() {
+        let mut r = Layer1Request::default();
+        let mut main = candidate("main", Slot::MainHand);
+        main.two_handed = true;
+        let off = candidate("off", Slot::OffHand);
+        r.domains.insert(Slot::MainHand, vec![main]);
+        r.domains.insert(Slot::OffHand, vec![off]);
+        let m = compile_layer1(&r).unwrap().model;
+        assert!(
+            m.rows
+                .iter()
+                .any(|x| x.name.contains("weapon/incompatible"))
+        );
+    }
+
+    #[test]
+    fn dual_wield_grant_and_set_grant_relax_only_matching_pairs() {
+        let mut r = Layer1Request::default();
+        let mut main = candidate("main", Slot::MainHand);
+        main.weapon_kind = Some(WeaponKind::Melee);
+        main.set = Some("duelist".into());
+        let mut off = candidate("off", Slot::OffHand);
+        off.weapon_kind = Some(WeaponKind::Melee);
+        off.set = Some("duelist".into());
+        r.domains.insert(Slot::MainHand, vec![main]);
+        r.domains.insert(Slot::OffHand, vec![off]);
+        r.set_tiers.insert(
+            "duelist".into(),
+            vec![SetTier {
+                pieces: 2,
+                resistances: [0; 9],
+                dual_wield_melee: true,
+                dual_wield_ranged: false,
+            }],
+        );
+        let m = compile_layer1(&r).unwrap().model;
+        let row = m
+            .rows
+            .iter()
+            .find(|x| x.name == "weapon/incompatible/main/off")
+            .expect("set grant still has a guarded pair row");
+        assert!(row.terms.iter().any(|t| t.coefficient == -1));
+
+        let mut r = Layer1Request::default();
+        let mut main = candidate("main", Slot::MainHand);
+        main.weapon_kind = Some(WeaponKind::Melee);
+        main.dual_wield_melee = true;
+        let mut off = candidate("off", Slot::OffHand);
+        off.weapon_kind = Some(WeaponKind::Melee);
+        r.domains.insert(Slot::MainHand, vec![main]);
+        r.domains.insert(Slot::OffHand, vec![off]);
+        let m = compile_layer1(&r).unwrap().model;
+        assert!(
+            !m.rows
+                .iter()
+                .any(|x| x.name.contains("weapon/incompatible"))
+        );
+    }
+
+    #[test]
+    fn solved_assignment_translates_only_to_gear_choices() {
+        struct PickFirst;
+        impl FeasibilityBackend for PickFirst {
+            fn name(&self) -> &'static str {
+                "pick-first"
+            }
+            fn solve(
+                &mut self,
+                model: &BinaryLinearModel,
+                _: SolveLimits,
+                _: &mut dyn EventSink,
+            ) -> BackendOutcome {
+                let mut selected = vec![false; model.variables.len()];
+                for (i, variable) in model.variables.iter().enumerate() {
+                    if variable.name.ends_with("/a") {
+                        selected[i] = true;
+                    }
+                }
+                BackendOutcome::Solved {
+                    assignment: BinaryAssignment { selected },
+                    telemetry: BackendTelemetry::default(),
+                }
+            }
+        }
+        let mut backend = PickFirst;
+        let mut sink = VecEventSink::default();
+        let outcome =
+            solve_layer1(&request(), &mut backend, SolveLimits::default(), &mut sink).unwrap();
+        let KernelOutcome::Solved {
+            assignment,
+            telemetry,
+        } = outcome
+        else {
+            panic!("fake backend should solve")
+        };
+        assert_eq!(assignment.choices[&Slot::Head], "a");
+        assert_eq!(telemetry.solve_requests, 1);
+    }
+
+    #[test]
+    fn typed_backend_statuses_are_preserved() {
+        struct Fake;
+        impl FeasibilityBackend for Fake {
+            fn name(&self) -> &'static str {
+                "fake"
+            }
+            fn solve(
+                &mut self,
+                _: &BinaryLinearModel,
+                _: SolveLimits,
+                _: &mut dyn EventSink,
+            ) -> BackendOutcome {
+                BackendOutcome::Limit {
+                    diagnostics: BackendDiagnostics {
+                        message: "budget".into(),
+                    },
+                    telemetry: BackendTelemetry::default(),
+                }
+            }
+        }
+        let mut backend = Fake;
+        let mut sink = NullEventSink;
+        let out =
+            solve_layer1(&request(), &mut backend, SolveLimits::default(), &mut sink).unwrap();
+        assert!(matches!(out, KernelOutcome::Limit { .. }));
+    }
+
+    #[test]
+    fn defensive_life_is_an_adapter_boundary() {
+        // Layer 1 receives already-normalized vitality contributions.  Raw
+        // `defensiveLife` must be mapped by the gd-model adapter, not here.
+        let c = candidate("life", Slot::Head);
+        assert_eq!(c.resistances[Resistance::Vitality as usize], 0);
+    }
+}

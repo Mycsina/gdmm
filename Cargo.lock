@@ -239,6 +239,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gd-constraints"
+version = "0.1.0"
+dependencies = [
+ "gd-model",
+ "sha2",
+]
+
+[[package]]
 name = "gd-data"
 version = "0.1.0"
 dependencies = [
