@@ -2999,6 +2999,7 @@ impl<'a> Evaluator<'a> {
         target: &TargetProfile,
         combat_stats: &[SparseStat],
     ) -> BuildResult {
+        self.cache.record_fast_evaluator_request();
         if !self.cache.is_enabled() {
             // The disabled-cache arm pays one signature walk for the plan
             // key only when the credit is on.
@@ -3057,6 +3058,7 @@ impl<'a> Evaluator<'a> {
         combat_stats: &[SparseStat],
         skill_scratch: &mut Vec<f32>,
     ) -> BuildResult {
+        self.cache.record_fast_evaluator_request();
         if !self.cache.is_enabled() {
             let plan_hash = self.proc_credit_plan_hash(build);
             return self.score_target_inner(
@@ -3112,6 +3114,7 @@ impl<'a> Evaluator<'a> {
         combat_stats: &[SparseStat],
         skill_scratch: &mut Vec<f32>,
     ) -> Vec<BuildResult> {
+        self.cache.record_fast_evaluator_request();
         if !self.cache.is_enabled() {
             let plan_hash = self.proc_credit_plan_hash(build);
             return targets
@@ -3432,6 +3435,7 @@ impl<'a> Evaluator<'a> {
         targets: &[TargetProfile],
         cfg: &CharConfig,
     ) -> Vec<BuildResult> {
+        self.cache.record_full_evaluator_request();
         if !self.cache.is_enabled() {
             return self.evaluate_targets_fold(build, main_skill, targets, cfg);
         }

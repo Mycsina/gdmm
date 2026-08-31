@@ -133,6 +133,180 @@ pub struct CacheStats {
     pub evictions: u64,
 }
 
+/// Raw counters for evaluator and search work.
+///
+/// These counters are requests, not weighted work units. Some counters are
+/// nested by design: a full evaluator request can issue a fold-cache request,
+/// and a cache hit is also a cache request. Wall time is measured separately.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WorkSnapshot {
+    /// Calls to the explicit constraint report path.
+    pub constraint_checks: u64,
+    /// Calls to structural or policy validation paths.
+    pub validation_checks: u64,
+    /// Candidate probes counted by the skill and attribute allocators.
+    pub allocator_probes: u64,
+    /// Public fast score requests, including requests served by cache.
+    pub fast_evaluator_requests: u64,
+    /// Public static full-evaluator requests.
+    pub full_evaluator_requests: u64,
+    /// Public rotation evaluator requests.
+    pub rotation_evaluations: u64,
+    /// Fold-cache lookup requests.
+    pub fold_requests: u64,
+    /// Fast score-cache lookup requests.
+    pub score_requests: u64,
+    /// Damage-ledger cache lookup requests.
+    pub ledger_requests: u64,
+    /// Fold-cache hits.
+    pub fold_cache_hits: u64,
+    /// Score-cache hits.
+    pub score_cache_hits: u64,
+    /// Ledger-cache hits.
+    pub ledger_cache_hits: u64,
+}
+
+#[derive(Default)]
+struct WorkCounters {
+    constraint_checks: AtomicU64,
+    validation_checks: AtomicU64,
+    allocator_probes: AtomicU64,
+    fast_evaluator_requests: AtomicU64,
+    full_evaluator_requests: AtomicU64,
+    rotation_evaluations: AtomicU64,
+    fold_requests: AtomicU64,
+    score_requests: AtomicU64,
+    ledger_requests: AtomicU64,
+    fold_cache_hits: AtomicU64,
+    score_cache_hits: AtomicU64,
+    ledger_cache_hits: AtomicU64,
+}
+
+/// Shared, opt-in raw work meter for one evaluator/search session.
+///
+/// The meter is thread-safe and uses relaxed atomics. Disabled meters take a
+/// single branch and do not update counters, which keeps ordinary evaluator
+/// callers free of accounting cost unless a search enables the meter.
+pub struct WorkMeter {
+    enabled: AtomicBool,
+    counters: WorkCounters,
+}
+
+impl Default for WorkMeter {
+    fn default() -> Self {
+        Self {
+            enabled: AtomicBool::new(false),
+            counters: WorkCounters::default(),
+        }
+    }
+}
+
+impl WorkMeter {
+    pub fn enable(&self) {
+        self.enabled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn disable(&self) {
+        self.enabled.store(false, Ordering::Relaxed);
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.load(Ordering::Relaxed)
+    }
+
+    pub fn reset(&self) {
+        for counter in [
+            &self.counters.constraint_checks,
+            &self.counters.validation_checks,
+            &self.counters.allocator_probes,
+            &self.counters.fast_evaluator_requests,
+            &self.counters.full_evaluator_requests,
+            &self.counters.rotation_evaluations,
+            &self.counters.fold_requests,
+            &self.counters.score_requests,
+            &self.counters.ledger_requests,
+            &self.counters.fold_cache_hits,
+            &self.counters.score_cache_hits,
+            &self.counters.ledger_cache_hits,
+        ] {
+            counter.store(0, Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    fn add(counter: &AtomicU64, enabled: &AtomicBool) {
+        if enabled.load(Ordering::Relaxed) {
+            counter.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    pub fn record_constraint_check(&self) {
+        Self::add(&self.counters.constraint_checks, &self.enabled);
+    }
+
+    pub fn record_validation_check(&self) {
+        Self::add(&self.counters.validation_checks, &self.enabled);
+    }
+
+    pub fn record_allocator_probe(&self) {
+        Self::add(&self.counters.allocator_probes, &self.enabled);
+    }
+
+    pub fn record_fast_evaluator_request(&self) {
+        Self::add(&self.counters.fast_evaluator_requests, &self.enabled);
+    }
+
+    pub fn record_full_evaluator_request(&self) {
+        Self::add(&self.counters.full_evaluator_requests, &self.enabled);
+    }
+
+    pub fn record_rotation_evaluation(&self) {
+        Self::add(&self.counters.rotation_evaluations, &self.enabled);
+    }
+
+    fn record_fold_request(&self) {
+        Self::add(&self.counters.fold_requests, &self.enabled);
+    }
+
+    fn record_score_request(&self) {
+        Self::add(&self.counters.score_requests, &self.enabled);
+    }
+
+    fn record_ledger_request(&self) {
+        Self::add(&self.counters.ledger_requests, &self.enabled);
+    }
+
+    fn record_fold_hit(&self) {
+        Self::add(&self.counters.fold_cache_hits, &self.enabled);
+    }
+
+    fn record_score_hit(&self) {
+        Self::add(&self.counters.score_cache_hits, &self.enabled);
+    }
+
+    fn record_ledger_hit(&self) {
+        Self::add(&self.counters.ledger_cache_hits, &self.enabled);
+    }
+
+    pub fn snapshot(&self) -> WorkSnapshot {
+        let c = &self.counters;
+        WorkSnapshot {
+            constraint_checks: c.constraint_checks.load(Ordering::Relaxed),
+            validation_checks: c.validation_checks.load(Ordering::Relaxed),
+            allocator_probes: c.allocator_probes.load(Ordering::Relaxed),
+            fast_evaluator_requests: c.fast_evaluator_requests.load(Ordering::Relaxed),
+            full_evaluator_requests: c.full_evaluator_requests.load(Ordering::Relaxed),
+            rotation_evaluations: c.rotation_evaluations.load(Ordering::Relaxed),
+            fold_requests: c.fold_requests.load(Ordering::Relaxed),
+            score_requests: c.score_requests.load(Ordering::Relaxed),
+            ledger_requests: c.ledger_requests.load(Ordering::Relaxed),
+            fold_cache_hits: c.fold_cache_hits.load(Ordering::Relaxed),
+            score_cache_hits: c.score_cache_hits.load(Ordering::Relaxed),
+            ledger_cache_hits: c.ledger_cache_hits.load(Ordering::Relaxed),
+        }
+    }
+}
+
 impl CacheStats {
     pub fn total_hits(&self) -> u64 {
         self.fold_hits + self.score_hits + self.ledger_hits
@@ -432,6 +606,7 @@ impl EquippedPaths {
 /// repeat (and whose per-candidate evals are too cheap to justify hashing).
 pub struct EvalCache {
     enabled: bool,
+    work: Arc<WorkMeter>,
     timing_enabled: AtomicBool,
     timing: Arc<TimingCounters>,
     /// score-path proc credit toggle: when false, `score_target_inner`
@@ -456,6 +631,7 @@ impl EvalCache {
     pub fn new(fold_cap: usize, score_cap: usize, ledger_cap: usize) -> Self {
         Self {
             enabled: true,
+            work: Arc::new(WorkMeter::default()),
             timing_enabled: AtomicBool::new(false),
             timing: Arc::new(TimingCounters::default()),
             proc_credit: AtomicBool::new(true),
@@ -493,6 +669,59 @@ impl EvalCache {
 
     pub fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// Return the shared raw work meter for this evaluator session.
+    pub fn work_meter(&self) -> Arc<WorkMeter> {
+        Arc::clone(&self.work)
+    }
+
+    /// Enable raw work accounting for search or an explicit measurement.
+    pub fn enable_work_meter(&self) {
+        self.work.enable();
+    }
+
+    /// Disable raw work accounting. This does not change cache behavior.
+    pub fn disable_work_meter(&self) {
+        self.work.disable();
+    }
+
+    pub fn reset_work_meter(&self) {
+        self.work.reset();
+    }
+
+    pub fn work_snapshot(&self) -> WorkSnapshot {
+        self.work.snapshot()
+    }
+
+    #[inline]
+    pub fn record_constraint_check(&self) {
+        self.work.record_constraint_check();
+    }
+
+    #[inline]
+    pub fn record_validation_check(&self) {
+        self.work.record_validation_check();
+    }
+
+    #[inline]
+    pub fn record_allocator_probe(&self) {
+        self.work.record_allocator_probe();
+    }
+
+    #[inline]
+    pub fn record_fast_evaluator_request(&self) {
+        self.work.record_fast_evaluator_request();
+    }
+
+    #[inline]
+    pub fn record_full_evaluator_request(&self) {
+        self.work.record_full_evaluator_request();
+    }
+
+    #[inline]
+    pub fn record_rotation_evaluation(&self) {
+        self.work.record_rotation_evaluation();
     }
 
     /// Enable optional evaluator stage timings. This is off by default so
@@ -627,8 +856,10 @@ impl EvalCache {
             return compute();
         }
         self.counters.fold_requests.fetch_add(1, Ordering::Relaxed);
+        self.work.record_fold_request();
         if let Some(hit) = self.fold_lookup(key, identity, sig) {
             self.counters.fold_hits.fetch_add(1, Ordering::Relaxed);
+            self.work.record_fold_hit();
             return hit;
         }
         let results = compute();
@@ -638,6 +869,7 @@ impl EvalCache {
         if let Some(hit) = self.fold_hit_locked(&fold, key, identity, sig) {
             drop(fold);
             self.counters.fold_hits.fetch_add(1, Ordering::Relaxed);
+            self.work.record_fold_hit();
             return hit;
         }
         if fold.insert(
@@ -673,8 +905,10 @@ impl EvalCache {
             return compute();
         }
         self.counters.score_requests.fetch_add(1, Ordering::Relaxed);
+        self.work.record_score_request();
         if let Some(hit) = self.score_lookup(key, identity, base, sig, combat) {
             self.counters.score_hits.fetch_add(1, Ordering::Relaxed);
+            self.work.record_score_hit();
             return hit;
         }
         let results = compute();
@@ -682,6 +916,7 @@ impl EvalCache {
         if let Some(hit) = self.score_hit_locked(&score, key, identity, base, sig, combat) {
             drop(score);
             self.counters.score_hits.fetch_add(1, Ordering::Relaxed);
+            self.work.record_score_hit();
             return hit;
         }
         let entry = ScoreEntry {
@@ -715,8 +950,10 @@ impl EvalCache {
         self.counters
             .ledger_requests
             .fetch_add(1, Ordering::Relaxed);
+        self.work.record_ledger_request();
         if let Some(hit) = self.ledger_lookup(key, identity, sig, combat) {
             self.counters.ledger_hits.fetch_add(1, Ordering::Relaxed);
+            self.work.record_ledger_hit();
             return Ok(hit);
         }
         let results = compute()?;
@@ -724,6 +961,7 @@ impl EvalCache {
         if let Some(hit) = self.ledger_hit_locked(&ledger, key, identity, sig, combat) {
             drop(ledger);
             self.counters.ledger_hits.fetch_add(1, Ordering::Relaxed);
+            self.work.record_ledger_hit();
             return Ok(hit);
         }
         let entry = LedgerEntry {
@@ -858,6 +1096,32 @@ mod tests {
         BuildSig {
             components: v.to_vec(),
         }
+    }
+
+    #[test]
+    fn work_meter_is_opt_in_and_cache_hits_reconcile() {
+        let cache = EvalCache::new(16, 16, 16);
+        let identity = EvalIdentity::default();
+        let key = FoldKey {
+            build: 1,
+            main_skill: 0,
+            target: 0,
+            cfg: 0,
+            roll: identity.roll_key(),
+            semantics: identity.semantics_key(),
+        };
+        let sig = sig_of(&[1]);
+        assert_eq!(cache.work_snapshot(), WorkSnapshot::default());
+
+        cache.enable_work_meter();
+        cache.fold_get_or(&key, &identity, &sig, || Arc::new(Vec::new()));
+        cache.fold_get_or(&key, &identity, &sig, || Arc::new(Vec::new()));
+        let work = cache.work_snapshot();
+        let cache_stats = cache.stats();
+        assert_eq!(work.fold_requests, 2);
+        assert_eq!(work.fold_cache_hits, 1);
+        assert_eq!(work.fold_requests, cache_stats.fold_requests);
+        assert_eq!(work.fold_cache_hits, cache_stats.fold_hits);
     }
 
     #[test]

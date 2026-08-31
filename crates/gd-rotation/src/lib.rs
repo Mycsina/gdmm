@@ -1222,6 +1222,7 @@ pub fn evaluate_rotation_targets(
     cfg: &CharConfig,
     rot: &RotationConfig,
 ) -> Vec<BuildResult> {
+    ev.cache.record_rotation_evaluation();
     let _fold_timing = ev
         .cache
         .timing_guard(gd_evaluator::cache::TimingPhase::RotationFold);
@@ -1283,6 +1284,9 @@ pub fn evaluate_rotation_targets(
         // evaluation (the idle sheet is the same either way).
         return ev.evaluate_targets(build, main_skill, targets, cfg);
     }
+    // Rotation evaluation performs the full stat fold and score pipeline
+    // below. Keep this broad request count separate from the rotation count.
+    ev.cache.record_full_evaluator_request();
 
     let toggles: Vec<String> = ev
         .trees

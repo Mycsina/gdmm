@@ -792,6 +792,9 @@ pub struct SearchOutcome {
     /// Per-tier cache counters (requests/hits per fold/score/ledger
     /// cache, plus evictions).
     pub cache_stats: gd_evaluator::cache::CacheStats,
+    /// Raw categorized work counts. These are diagnostic requests, not
+    /// weighted units, and can overlap when one operation contains others.
+    pub work: gd_evaluator::cache::WorkSnapshot,
     /// Per-build per-slot runner-up tables (aligned with
     /// `builds`), retained from the gear pass that produced each build.
     pub slot_runner_ups: Vec<Vec<SlotRunnerUps>>,
@@ -1213,6 +1216,7 @@ impl<'a> SearchEngine<'a> {
             .collect();
         let mut ev = ev;
         ev.roll_mode = cfg.roll_mode;
+        ev.cache.enable_work_meter();
         Self {
             ev,
             cfg,
@@ -1256,6 +1260,21 @@ impl<'a> SearchEngine<'a> {
             telemetry.evaluator_timing = self.ev.cache.timing_snapshot();
         }
         telemetry
+    }
+
+    /// Return the raw categorized work counts for this search session.
+    pub fn work_snapshot(&self) -> gd_evaluator::cache::WorkSnapshot {
+        self.ev.cache.work_snapshot()
+    }
+
+    /// Enable raw work accounting without changing search behavior.
+    pub fn enable_work_meter(&self) {
+        self.ev.cache.enable_work_meter();
+    }
+
+    /// Disable raw work accounting without changing search behavior.
+    pub fn disable_work_meter(&self) {
+        self.ev.cache.disable_work_meter();
     }
 
     /// Enable the detailed search instrumentation. It is opt-in because
@@ -1881,6 +1900,7 @@ impl<'a> SearchEngine<'a> {
     /// constraint report. This is the central fail-closed policy boundary.
     pub fn policy_report(&self, build: &Build) -> Option<gd_model::build_policy::PolicyReport> {
         let policy = self.effective_policy()?;
+        self.ev.cache.record_validation_check();
         if policy.change_budgets.max_added_buttons.is_some() {
             if let Some((baseline_buttons, candidate_buttons)) = self.policy_button_counts(build) {
                 Some(policy.validate_with_button_counts(
@@ -1931,6 +1951,7 @@ impl<'a> SearchEngine<'a> {
         let Some(policy) = self.effective_policy() else {
             return true;
         };
+        self.ev.cache.record_validation_check();
         policy.is_valid_partial(build, self.ev.items, self.ev.trees, self.ev.constellations)
     }
 
@@ -1946,6 +1967,7 @@ impl<'a> SearchEngine<'a> {
         let Some(policy) = self.effective_policy() else {
             return true;
         };
+        self.ev.cache.record_validation_check();
         if let Some(valid) = self.policy_cache.lock().unwrap().get(&hash).copied() {
             return valid;
         }
@@ -2001,6 +2023,7 @@ impl<'a> SearchEngine<'a> {
         point: crate::archive::ArchivePoint,
     ) -> bool {
         let archive_start = self.telemetry_enabled.then(Instant::now);
+        self.ev.cache.record_validation_check();
         if !validator.is_valid(&build) || !self.policy_is_valid(&build) {
             if let Some(start) = archive_start {
                 self.record_stage_time("archive", start.elapsed());
@@ -3115,6 +3138,7 @@ impl<'a> SearchEngine<'a> {
     /// outcomes are memoized in `constraint_cache` (keyed by the canonical
     /// build hash — the eval cache guarantees one exact outcome per hash).
     pub fn constraint_report(&self, out: &EvalOutcome) -> ConstraintReport {
+        self.ev.cache.record_constraint_check();
         if let Some(hash) = out.hash
             && let Some(report) = self.constraint_cache.lock().unwrap().get(&hash)
         {
@@ -3440,6 +3464,7 @@ impl<'a> SearchEngine<'a> {
             feasible_restarts: u32::from(valid),
             cache_hits: self.ev.cache.stats().total_hits(),
             cache_stats: self.ev.cache.stats(),
+            work: self.ev.cache.work_snapshot(),
             slot_runner_ups: Vec::new(),
             alns_stats: None,
             archive: Vec::new(),
@@ -3491,6 +3516,7 @@ impl<'a> SearchEngine<'a> {
         };
         let unresolved = self.exact_equip_init(&mut build, items);
         let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.devotion_rules);
+        self.ev.cache.record_validation_check();
         let violations = validator.validate(&build);
         let errors: Vec<_> = violations
             .iter()
@@ -3519,6 +3545,7 @@ impl<'a> SearchEngine<'a> {
                 feasible_restarts: 0,
                 cache_hits: self.ev.cache.stats().total_hits(),
                 cache_stats: self.ev.cache.stats(),
+                work: self.ev.cache.work_snapshot(),
                 slot_runner_ups: Vec::new(),
                 alns_stats: None,
                 archive: Vec::new(),
@@ -3696,6 +3723,7 @@ impl<'a> SearchEngine<'a> {
                 feasible_restarts: 0,
                 cache_hits: self.ev.cache.stats().total_hits(),
                 cache_stats: self.ev.cache.stats(),
+                work: self.ev.cache.work_snapshot(),
                 slot_runner_ups: Vec::new(),
                 alns_stats: None,
                 archive: Vec::new(),
@@ -3782,6 +3810,7 @@ impl<'a> SearchEngine<'a> {
             feasible_restarts: u32::from(feasible),
             cache_hits: cache_stats.total_hits(),
             cache_stats,
+            work: self.ev.cache.work_snapshot(),
             slot_runner_ups: Vec::new(),
             alns_stats: None,
             archive: Vec::new(),
@@ -3927,6 +3956,7 @@ impl<'a> SearchEngine<'a> {
                 let out = self.eval(&build);
                 let r = self.rank(&out);
                 let report = self.constraint_report(&out);
+                self.ev.cache.record_validation_check();
                 let valid = validator.is_valid(&build);
                 if report.feasible && valid && self.policy_is_valid(&build) {
                     self.record_initializer_first_feasible(out.hash);
@@ -4115,6 +4145,7 @@ impl<'a> SearchEngine<'a> {
             feasible_restarts,
             cache_hits: self.ev.cache.stats().total_hits(),
             cache_stats: self.ev.cache.stats(),
+            work: self.ev.cache.work_snapshot(),
             slot_runner_ups,
             alns_stats: None,
             archive: archive_entries,
@@ -4352,6 +4383,7 @@ impl<'a> SearchEngine<'a> {
             let mut best_f = incumbent_f;
             // The warm-up final is the chain's first incumbent —
             // archive it like every accepted state.
+            self.ev.cache.record_validation_check();
             let warm_valid = validator.is_valid(&incumbent);
             let warm_policy_valid = self.policy_is_valid(&incumbent);
             if let Some(initializer_evals) = initializer_evaluations {
@@ -4575,6 +4607,7 @@ impl<'a> SearchEngine<'a> {
                 if let Some(shared) = &diverse
                     && candidate_feasible
                 {
+                    self.ev.cache.record_validation_check();
                     let candidate_valid = validator.is_valid(&cand);
                     #[cfg(test)]
                     if !candidate_valid {
@@ -4706,6 +4739,7 @@ impl<'a> SearchEngine<'a> {
             }
             let out = self.eval(&best);
             let r = self.rank(&out);
+            self.ev.cache.record_validation_check();
             let valid = validator.is_valid(&best);
             let feasible = self.constraint_report(&out).feasible;
             let policy_valid = self.policy_is_valid(&best);
@@ -4867,6 +4901,7 @@ impl<'a> SearchEngine<'a> {
             feasible_restarts,
             cache_hits: self.ev.cache.stats().total_hits(),
             cache_stats: self.ev.cache.stats(),
+            work: self.ev.cache.work_snapshot(),
             slot_runner_ups,
             alns_stats: Some(global),
             archive: archive_entries,
@@ -8938,6 +8973,41 @@ mod tests {
             "outcome evals must stay within one init block of the budget, got {}",
             outcome.evals
         );
+        assert_eq!(
+            outcome.work.full_evaluator_requests,
+            engine.evals_used(),
+            "static search evaluator requests reconcile with the legacy engine counter"
+        );
+        assert_eq!(
+            outcome.work.fold_requests, outcome.work.full_evaluator_requests,
+            "each static full request performs one fold-cache lookup"
+        );
+
+        let build = Build {
+            level: 100,
+            classes: [1, 2],
+            main_skill: Some("records/skills/a/s1.dbr".to_string()),
+            ..Default::default()
+        };
+        let meter_off = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &items),
+            SearchConfig::default(),
+        );
+        meter_off.disable_work_meter();
+        let off = meter_off.eval(&build);
+        let meter_on = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &items),
+            SearchConfig::default(),
+        );
+        let on = meter_on.eval(&build);
+        assert_eq!(off.result.dps, on.result.dps);
+        assert_eq!(off.result.sheet.life, on.result.sheet.life);
+        assert_eq!(meter_off.evals_used(), meter_on.evals_used());
+        assert_eq!(
+            meter_off.work_snapshot(),
+            gd_evaluator::cache::WorkSnapshot::default()
+        );
+        assert_eq!(meter_on.work_snapshot().full_evaluator_requests, 1);
     }
 
     #[test]

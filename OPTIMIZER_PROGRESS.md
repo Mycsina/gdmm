@@ -1005,3 +1005,20 @@ allocator probes call evaluator fast paths without fully incrementing engine
 evaluation counters. The next evidence need is an isolated, unified-accounting
 reprofile that can establish or reject a <=15-second feasible Grenado seed
 followed by ALNS iterations. See `evidence/m24/c2-negative/report.md`.
+
+## 2026-08-31 — M24-E0 unified raw work accounting
+
+The evaluator cache now owns an opt-in, thread-safe `WorkMeter`. Search enables
+it at the `SearchEngine` boundary. It records raw constraint checks, structural
+and policy validation checks, allocator probes, fast evaluator requests, full
+static evaluator requests, rotation requests, fold/score/ledger cache requests,
+and per-tier cache hits. Categories remain separate and can overlap; no
+weighted work unit was added.
+
+The legacy `SearchEngine::evals_used()` counter and deterministic budgets remain
+unchanged and are explicitly partial for fast allocator work. Fixed-path tests
+reconcile local allocator probes with the meter, and static full requests with
+the legacy engine count. Meter-disabled and meter-enabled evaluation outputs
+remain identical. No solver or constraint-kernel work started.
+
+Evidence: `evidence/m24/work-accounting.md`.

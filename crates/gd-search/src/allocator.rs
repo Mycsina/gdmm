@@ -978,7 +978,7 @@ impl<'a> SkillAllocator<'a> {
     fn rank_results(&self, results: Vec<BuildResult>, base: &[f32], cand: &Build) -> RankKey {
         match &self.objective {
             Objective::Ensemble(_) | Objective::Clear(_) => {
-                ensemble_rank(&self.objective, self.constraints, results)
+                ensemble_rank(&self.objective, self.constraints, results, &self.ev.cache)
             }
             Objective::Survival(_) => survival_rank(
                 &self.objective,
@@ -996,6 +996,7 @@ impl<'a> SkillAllocator<'a> {
                 &self.baseline,
                 self.constraints,
                 &results[0],
+                &self.ev.cache,
             ),
         }
     }
@@ -1088,6 +1089,7 @@ impl<'a> SkillAllocator<'a> {
         let fold = self.ev.fold_skills_scoped(&mut scratch.work, &mut [], cand);
         scratch.fold = fold;
         *evals += 1;
+        self.ev.cache.record_allocator_probe();
         match survival_targets(&self.objective) {
             Some(targets) => self.ev.score_targets_with_sets(
                 &scratch.work,
@@ -1375,6 +1377,7 @@ impl<'a> AttributeAllocator<'a> {
                 }
                 retained += 1;
                 *evals += 1;
+                self.ev.cache.record_allocator_probe();
                 if let Some(telemetry) = &self.telemetry {
                     crate::search::observe_shared_proposal_hash(telemetry, self.ev, &cand);
                 }
@@ -1444,7 +1447,7 @@ pub(crate) fn rank_candidate(
                     &fold.combat_stats,
                     &mut scratch.dps_scratch,
                 );
-                ensemble_rank(objective, constraints, results)
+                ensemble_rank(objective, constraints, results, &ev.cache)
             }
             None => match objective {
                 Objective::Diverse(sc) => {
@@ -1481,7 +1484,7 @@ pub(crate) fn rank_candidate(
                         &fold.combat_stats,
                         &mut scratch.dps_scratch,
                     );
-                    rank_build(objective, baseline, constraints, &result)
+                    rank_build(objective, baseline, constraints, &result, &ev.cache)
                 }
             },
         },
@@ -1546,7 +1549,9 @@ pub(crate) fn rank_build(
     baseline: &Baseline,
     constraints: &BuildConstraints,
     result: &BuildResult,
+    meter: &gd_evaluator::cache::EvalCache,
 ) -> RankKey {
+    meter.record_constraint_check();
     let report = constraints.evaluate(result);
     if report.feasible {
         let raw = match objective {
@@ -1628,8 +1633,10 @@ fn ensemble_rank(
     objective: &Objective,
     constraints: &BuildConstraints,
     results: Vec<BuildResult>,
+    meter: &gd_evaluator::cache::EvalCache,
 ) -> RankKey {
     let (primary, scores) = bundle_ensemble_results(objective, results);
+    meter.record_constraint_check();
     let mut report = constraints.evaluate(&primary);
     let mut deficits: Vec<(f32, &str)> = Vec::new();
     if scores.floor_deficit > 0.0 {
@@ -1725,6 +1732,7 @@ fn survival_rank(
     };
     let primary = results.first().expect("survival results").clone();
     let scores = survival_scores_from_results(cfg, results, base, cand, ev);
+    ev.cache.record_constraint_check();
     let mut report = constraints.evaluate(&primary);
     report.survival_floor_deficit = scores.floor_deficit;
     if scores.floor_deficit > 0.0 {
@@ -1854,6 +1862,7 @@ fn diverse_rank(
     values[crate::archive::Dimension::Apm as usize] = primary.metrics.estimated_apm;
     values[crate::archive::Dimension::Farm as usize] = crate::archive::farmability_score(ev, cand);
 
+    ev.cache.record_constraint_check();
     let mut report = constraints.evaluate(&primary);
     let mut deficits: Vec<(f32, &str)> = Vec::new();
     if let Some(floor) = sc.survival_floor
@@ -2290,7 +2299,13 @@ mod tests {
             &TargetProfile::from_resists(&[0.0; N_TYPES]),
             &cfg,
         );
-        rank_build(&Objective::Dps, &Baseline::default(), constraints, &result)
+        rank_build(
+            &Objective::Dps,
+            &Baseline::default(),
+            constraints,
+            &result,
+            &ev.cache,
+        )
     }
 
     /// Brute force: enumerate every legal allocation spending exactly
@@ -2731,6 +2746,8 @@ mod tests {
             ..Default::default()
         };
         let run = |seed: u64| {
+            ev.cache.reset_work_meter();
+            ev.cache.enable_work_meter();
             let mut a = SkillAllocator::new(
                 &ev,
                 &constraints,
@@ -2745,11 +2762,21 @@ mod tests {
             );
             a.max_rounds = 4;
             let mut evals = 0u64;
-            a.allocate(
+            let build = a.allocate(
                 &start,
                 &mut evals,
                 Instant::now() + Duration::from_secs(120),
-            )
+            );
+            let work = ev.cache.work_snapshot();
+            assert_eq!(
+                work.allocator_probes, evals,
+                "local allocator probes must reconcile with WorkMeter"
+            );
+            assert_eq!(
+                work.score_requests, work.fast_evaluator_requests,
+                "fast score requests must reconcile with score-cache requests"
+            );
+            build
         };
         let a1 = run(7);
         let a2 = run(7);
@@ -2778,6 +2805,7 @@ mod tests {
                 &TargetProfile::from_resists(&[0.0; N_TYPES]),
                 &cfg(b),
             );
+            ev.cache.record_constraint_check();
             let report = constraints.evaluate(&result);
             if report.feasible {
                 result.dps

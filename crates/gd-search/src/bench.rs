@@ -3021,6 +3021,7 @@ fn evaluate_candidate(
         &Baseline::default(),
         &inst.constraints,
         &result,
+        &ev.cache,
     );
     Some((rank.0, inst.score(&result), result.dps))
 }
