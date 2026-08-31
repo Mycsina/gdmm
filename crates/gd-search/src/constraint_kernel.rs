@@ -453,16 +453,24 @@ fn reject_unsupported(request: &Layer1ServiceRequest<'_>) -> Result<(), Layer1Er
                 message: "legacy item-name locks are not represented by Layer 1".into(),
             });
         }
-        if policy
-            .gear
-            .relic_bonus
-            .as_ref()
-            .is_some_and(|_| !is_base_fixed(request, Slot::Relic))
-        {
-            return Err(Layer1Error::UnsupportedPolicy {
-                code: "FREE_RELIC_BONUS",
-                message: "a frozen relic bonus with a free relic base is unsupported".into(),
-            });
+        if let Some(expected) = policy.gear.relic_bonus.as_ref() {
+            if !is_base_fixed(request, Slot::Relic) {
+                return Err(Layer1Error::UnsupportedPolicy {
+                    code: "FREE_RELIC_BONUS",
+                    message: "a frozen relic bonus with a free relic base is unsupported".into(),
+                });
+            }
+            let actual = request.template.gear.relic_bonus.as_ref();
+            let expected = expected.as_ref();
+            if actual != expected {
+                return Err(Layer1Error::InvalidRequest {
+                    code: "FROZEN_RELIC_BONUS_MISMATCH",
+                    message: format!(
+                        "template relic bonus {:?} does not match frozen policy {:?}",
+                        actual, expected
+                    ),
+                });
+            }
         }
         for (&slot, expected) in &policy.gear.prefix {
             if request.template.gear.prefix.get(&slot) != expected.as_ref() {
@@ -586,17 +594,16 @@ fn filter_fixed_addons(
                         message: format!("frozen affix {path} is not in ItemDb"),
                     });
                 };
-                Ok(
-                    items::affix_reachable(request.evaluator.items, path, is_prefix, item)
-                        && items::ascended_affix_allowed_on(request.evaluator.items, path, item)
-                        && matches!(
-                            item.classification,
-                            items::Classification::Common
-                                | items::Classification::Magical
-                                | items::Classification::Rare
-                        )
-                        && affix.jitter >= 0.0,
-                )
+                Ok(affix.reqs[0] <= request.character.level
+                    && items::affix_reachable(request.evaluator.items, path, is_prefix, item)
+                    && items::ascended_affix_allowed_on(request.evaluator.items, path, item)
+                    && matches!(
+                        item.classification,
+                        items::Classification::Common
+                            | items::Classification::Magical
+                            | items::Classification::Rare
+                    )
+                    && affix.jitter >= 0.0)
             };
         let addon_ok = |value: Option<&Option<String>>, pool: &str| -> Result<bool, Layer1Error> {
             let Some(value) = value else { return Ok(true) };
@@ -610,7 +617,7 @@ fn filter_fixed_addons(
                 code: "UNKNOWN_ADDON",
                 message: format!("frozen {pool} {path} is not in ItemDb"),
             })?;
-            Ok(items::addon_matches_item(addon, item))
+            Ok(addon.reqs[0] <= request.character.level && items::addon_matches_item(addon, item))
         };
         if !affix_ok(prefix, true)?
             || !affix_ok(suffix, false)?
@@ -1199,6 +1206,303 @@ fn find_item<'a>(items: &'a ItemDb, path: &str) -> Option<&'a Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gd_model::clear::ClearMeta;
+    use gd_model::devotions::DevotionRules;
+    use gd_model::items::Classification;
+    use gd_model::skills::{ClassTree, Skill};
+    use gd_model::vocab::StatVocab;
+    use std::cell::Cell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    fn test_item(path: &str, slot: Slot) -> Item {
+        Item {
+            id: 0,
+            path: path.to_string(),
+            type_name: String::new(),
+            name: path.to_string(),
+            slot,
+            level: 0,
+            attribute_scale: 0.0,
+            classification: Classification::Magical,
+            stats: Vec::new(),
+            conversions: Vec::new(),
+            skill_bonuses: Vec::new(),
+            mastery_bonuses: Vec::new(),
+            skill_modifiers: Vec::new(),
+            pet_bonus: Vec::new(),
+            pierce_ratio: 0.0,
+            augment_slots: Vec::new(),
+            links: Vec::new(),
+            granted_skills: Vec::new(),
+            base_attack_speed: 0.0,
+            attack_speed_tag: None,
+            jitter: 0.0,
+            reqs: [0; 4],
+            set: None,
+            armor: 0.0,
+            block: 0.0,
+            block_chance: 0.0,
+            block_recovery_seconds: 0.0,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
+            two_hand: false,
+        }
+    }
+
+    fn test_skill() -> Skill {
+        Skill {
+            path: String::new(),
+            type_name: String::new(),
+            name: String::new(),
+            tier: 0,
+            mastery_req: 0,
+            max_level: 0,
+            ultimate: 0,
+            links: Vec::new(),
+            modifiers: Vec::new(),
+            conversions: Vec::new(),
+            level_stats: vec![Vec::new()],
+            pet_debuff: None,
+            exclusive: false,
+            rr_freezebound: false,
+            cast_time_seconds: 0.0,
+            cast_time_default: 0.0,
+            charge_level: 0,
+            pet_spawn: None,
+            granted_attack: None,
+            sub_skill: None,
+            name_tag: None,
+            clear_meta: ClearMeta::default(),
+            cooldown_seconds: 0.0,
+            mana_cost: 0.0,
+            duration_seconds: 0.0,
+            targeting_mode_point: false,
+            has_debuff_fields: false,
+            has_defensive_fields: false,
+            is_charge_skill: false,
+        }
+    }
+
+    struct TestFixture {
+        evaluator: &'static Evaluator<'static>,
+        validator: &'static BuildValidator<'static>,
+        character: &'static CharConfig,
+        constraints: &'static BuildConstraints,
+        template: Build,
+        candidates: BTreeMap<Slot, Layer1Candidates>,
+    }
+
+    fn test_fixture() -> &'static TestFixture {
+        let mut items = Vec::new();
+        let mut template = Build {
+            level: 100,
+            classes: [1, 2],
+            ..Build::default()
+        };
+        let mut candidates = BTreeMap::new();
+        for &slot in CANONICAL_SLOTS {
+            let path = format!("test/{}", slot.name());
+            items.push(test_item(&path, slot));
+            template.gear.items.insert(slot, path.clone());
+            candidates.insert(slot, Layer1Candidates(vec![path]));
+        }
+        let chest_path = template.gear.items[&Slot::Chest].clone();
+        items
+            .iter_mut()
+            .find(|item| item.path == chest_path)
+            .unwrap()
+            .set = Some("stale/item-field".into());
+        let mut sets = HashMap::new();
+        for set_path in ["set/one", "set/two"] {
+            sets.insert(
+                set_path.into(),
+                SetRecord {
+                    path: set_path.into(),
+                    name: set_path.into(),
+                    members: vec![chest_path.clone()],
+                    stats: vec![Vec::new()],
+                    conversions: Vec::new(),
+                    skill_bonuses: vec![Vec::new()],
+                    mastery_bonuses: vec![Vec::new()],
+                    skill_modifiers: vec![Vec::new()],
+                    granted_skills: vec![Vec::new()],
+                    dual_wield_melee: vec![false],
+                    dual_wield_ranged: vec![false],
+                },
+            );
+        }
+        let mut high_component = test_item("component/high", Slot::Chest);
+        high_component.reqs[0] = 101;
+        high_component.augment_slots = vec![("chest".into(), true)];
+        let mut high_prefix = test_item("records/items/lootaffixes/prefix/high", Slot::Chest);
+        high_prefix.reqs[0] = 101;
+        high_prefix.jitter = 0.0;
+        let db = Box::leak(Box::new(ItemDb {
+            items,
+            sets,
+            components: vec![high_component],
+            prefixes: vec![high_prefix],
+            ..ItemDb::default()
+        }));
+        for (index, item) in db.items.iter_mut().enumerate() {
+            item.id = index as u32;
+            db.by_path.insert(item.path.clone(), index as u32);
+            db.by_slot[item.slot as usize].push(index as u32);
+        }
+        db.component_by_path.insert("component/high".into(), 0);
+        db.affix_by_path
+            .insert("records/items/lootaffixes/prefix/high".into(), (0, 0));
+        db.relic_bonus_tables.insert(
+            "records/items/lootaffixes/armor".into(),
+            vec!["records/items/lootaffixes/prefix/high".into()],
+        );
+        let vocab = Box::leak(Box::new(StatVocab::new()));
+        let trees: &'static [ClassTree] = Box::leak(
+            vec![
+                ClassTree {
+                    id: 1,
+                    name: "one".into(),
+                    mastery: test_skill(),
+                    skills: Vec::new(),
+                },
+                ClassTree {
+                    id: 2,
+                    name: "two".into(),
+                    mastery: test_skill(),
+                    skills: Vec::new(),
+                },
+            ]
+            .into_boxed_slice(),
+        );
+        let constellations = Box::leak(Box::new(HashMap::new()));
+        let affinity = Box::leak(Box::new(HashMap::new()));
+        let names = Box::leak(Box::new(HashMap::new()));
+        let mut evaluator = Evaluator {
+            trees,
+            items: db,
+            vocab,
+            constellations,
+            star_stats: Box::leak(Box::new(HashMap::new())),
+            affinity,
+            devotion_names: names,
+            procs: Box::leak(Box::new(HashMap::new())),
+            sets: &db.sets,
+            skill_index: HashMap::new(),
+            item_sets: HashMap::new(),
+            refs: Default::default(),
+            sheet_refs: charsheet::sheet_refs(vocab),
+            roll_mode: gd_model::rolls::RollMode::Nominal,
+            imported_slot_rolls: Default::default(),
+            data_fingerprint: 0,
+            hash_values: HashMap::new(),
+            cache: Default::default(),
+            bonus_cache: Default::default(),
+        };
+        evaluator.build_index();
+        let evaluator = Box::leak(Box::new(evaluator));
+        let validator = Box::leak(Box::new(BuildValidator::new(
+            trees,
+            db,
+            DevotionRules::new(constellations, affinity, names),
+        )));
+        let character = Box::leak(Box::new(CharConfig::from_allocations(100, [0; 3], [0; 2])));
+        let mut constraints_value = BuildConstraints::default();
+        constraints_value.min_resists = [0.0; gd_model::damage::N_TYPES];
+        let constraints = Box::leak(Box::new(constraints_value));
+        Box::leak(Box::new(TestFixture {
+            evaluator,
+            validator,
+            character,
+            constraints,
+            template,
+            candidates,
+        }))
+    }
+
+    fn make_request(fixture: &'static TestFixture) -> Layer1ServiceRequest<'static> {
+        Layer1ServiceRequest {
+            template: fixture.template.clone(),
+            candidates: fixture.candidates.clone(),
+            fixed: BTreeMap::new(),
+            policy: None,
+            baseline: None,
+            constraints: fixture.constraints,
+            evaluator: fixture.evaluator,
+            character: fixture.character,
+            validator: fixture.validator,
+            limits: SolveLimits::default(),
+        }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum BackendMode {
+        Solved,
+        Infeasible,
+        Limit,
+        Failure,
+        Malformed,
+    }
+
+    #[derive(Debug, Clone)]
+    struct FakeBackend {
+        mode: BackendMode,
+        calls: Rc<Cell<u32>>,
+    }
+
+    impl FakeBackend {
+        fn diagnostics(code: &str) -> BackendDiagnostics {
+            BackendDiagnostics {
+                operation: "test.backend".into(),
+                code: code.into(),
+                message: code.into(),
+            }
+        }
+    }
+
+    impl FeasibilityBackend for FakeBackend {
+        fn name(&self) -> &'static str {
+            "fake"
+        }
+
+        fn solve(
+            &mut self,
+            model: &gd_constraints::BinaryLinearModel,
+            _limits: SolveLimits,
+            _sink: &mut dyn gd_constraints::EventSink,
+        ) -> gd_constraints::BackendOutcome {
+            self.calls.set(self.calls.get() + 1);
+            let telemetry = gd_constraints::BackendTelemetry {
+                nodes: None,
+                iterations: None,
+                wall_time_ms: 0,
+            };
+            match self.mode {
+                BackendMode::Solved => gd_constraints::BackendOutcome::Solved {
+                    assignment: gd_constraints::BinaryAssignment {
+                        selected: vec![1.0; model.variables.len()],
+                    },
+                    telemetry,
+                },
+                BackendMode::Malformed => gd_constraints::BackendOutcome::Solved {
+                    assignment: gd_constraints::BinaryAssignment { selected: vec![] },
+                    telemetry,
+                },
+                BackendMode::Infeasible => gd_constraints::BackendOutcome::Infeasible {
+                    diagnostics: Self::diagnostics("INFEASIBLE"),
+                    telemetry,
+                },
+                BackendMode::Limit => gd_constraints::BackendOutcome::Limit {
+                    diagnostics: Self::diagnostics("LIMIT"),
+                    telemetry,
+                },
+                BackendMode::Failure => gd_constraints::BackendOutcome::BackendFailure {
+                    diagnostics: Self::diagnostics("FAILURE"),
+                    telemetry,
+                },
+            }
+        }
+    }
 
     #[test]
     fn layer_one_resistance_projection_matches_canonical_expansion() {
@@ -1227,5 +1531,393 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    fn fixture_assignment(fixture: &'static TestFixture) -> GearAssignment {
+        GearAssignment {
+            choices: fixture
+                .template
+                .gear
+                .items
+                .iter()
+                .map(|(&slot, path)| (slot, path.clone()))
+                .collect(),
+        }
+    }
+
+    fn fixed_relic_policy(bonus: Option<Option<&str>>) -> CompiledBuildPolicy {
+        let mut policy = CompiledBuildPolicy::default();
+        policy.gear.base.insert(
+            Slot::Relic,
+            CompiledSlotBase::Frozen(Some("test/Relic".into())),
+        );
+        policy.gear.relic_bonus = bonus.map(|bonus| bonus.map(str::to_owned));
+        policy
+    }
+
+    #[test]
+    fn relic_bonus_policy_is_checked_before_solver_and_free_bonus_is_cleared() {
+        let fixture = test_fixture();
+        let empty = fixed_relic_policy(Some(None));
+        let mut service_request = make_request(fixture);
+        service_request.policy = Some(&empty);
+        assert!(reject_unsupported(&service_request).is_ok());
+
+        let mut service_request = make_request(fixture);
+        service_request.policy = Some(&empty);
+        service_request.template.gear.relic_bonus = Some("stale".into());
+        assert!(matches!(
+            reject_unsupported(&service_request),
+            Err(Layer1Error::InvalidRequest {
+                code: "FROZEN_RELIC_BONUS_MISMATCH",
+                ..
+            })
+        ));
+
+        let changed = fixed_relic_policy(Some(Some("changed")));
+        let mut service_request = make_request(fixture);
+        service_request.template.gear.relic_bonus = Some("expected".into());
+        service_request.policy = Some(&changed);
+        assert!(matches!(
+            reject_unsupported(&service_request),
+            Err(Layer1Error::InvalidRequest {
+                code: "FROZEN_RELIC_BONUS_MISMATCH",
+                ..
+            })
+        ));
+
+        let mut service_request = make_request(fixture);
+        service_request.policy = None;
+        service_request.template.gear.relic_bonus = Some("stale".into());
+        let (translated, disposition) =
+            translate_build(&service_request, &fixture_assignment(fixture)).unwrap();
+        assert_eq!(translated.gear.relic_bonus, None);
+        assert_eq!(
+            disposition.slots[&Slot::Relic].relic_bonus,
+            StateDisposition::ClearedFree
+        );
+    }
+
+    #[test]
+    fn frozen_addons_require_authoritative_level() {
+        let fixture = test_fixture();
+        let mut service_request = make_request(fixture);
+        let mut policy = CompiledBuildPolicy::default();
+        policy
+            .components
+            .frozen
+            .insert(Slot::Chest, Some("component/high".into()));
+        service_request.policy = Some(&policy);
+
+        let item = fixture
+            .evaluator
+            .items
+            .items
+            .iter()
+            .find(|item| item.slot == Slot::Chest)
+            .unwrap();
+        let mut candidates = vec![
+            authoritative_candidate(
+                fixture.evaluator,
+                fixture.evaluator.vocab,
+                Slot::Chest,
+                &item.path,
+            )
+            .unwrap(),
+        ];
+        assert!(matches!(
+            filter_fixed_addons(&service_request, Slot::Chest, &mut candidates),
+            Err(Layer1Error::InvalidRequest {
+                code: "ADDON_FILTER_EMPTY",
+                ..
+            })
+        ));
+
+        let mut prefix_candidates = vec![
+            authoritative_candidate(
+                fixture.evaluator,
+                fixture.evaluator.vocab,
+                Slot::Chest,
+                &item.path,
+            )
+            .unwrap(),
+        ];
+        let mut prefix_policy = policy.clone();
+        prefix_policy.components.frozen.clear();
+        prefix_policy.gear.prefix.insert(
+            Slot::Chest,
+            Some("records/items/lootaffixes/prefix/high".into()),
+        );
+        let mut request2 = make_request(fixture);
+        request2.policy = Some(&prefix_policy);
+        assert!(matches!(
+            filter_fixed_addons(&request2, Slot::Chest, &mut prefix_candidates),
+            Err(Layer1Error::InvalidRequest {
+                code: "ADDON_FILTER_EMPTY",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn translation_clears_free_rolls_and_preserves_full_frozen_state() {
+        let fixture = test_fixture();
+        let assignment = fixture_assignment(fixture);
+        let mut request = make_request(fixture);
+        request.template.gear.prefix.insert(Slot::Chest, "p".into());
+        request.template.gear.suffix.insert(Slot::Chest, "s".into());
+        request
+            .template
+            .gear
+            .component
+            .insert(Slot::Chest, "c".into());
+        request
+            .template
+            .gear
+            .augment
+            .insert(Slot::Chest, "a".into());
+        request
+            .template
+            .rolls
+            .insert("Chest".into(), Default::default());
+        let (free, free_state) = translate_build(&request, &assignment).unwrap();
+        assert!(free.gear.prefix.get(&Slot::Chest).is_none());
+        assert!(free.gear.suffix.get(&Slot::Chest).is_none());
+        assert!(free.gear.component.get(&Slot::Chest).is_none());
+        assert!(free.gear.augment.get(&Slot::Chest).is_none());
+        assert!(free.rolls.is_empty());
+        assert_eq!(
+            free_state.slots[&Slot::Chest].rolls,
+            StateDisposition::ClearedFree
+        );
+
+        let mut policy = CompiledBuildPolicy::default();
+        policy.gear.base.insert(
+            Slot::Chest,
+            CompiledSlotBase::Frozen(Some("test/Chest".into())),
+        );
+        policy
+            .components
+            .frozen
+            .insert(Slot::Chest, Some("c".into()));
+        policy.augments.frozen.insert(Slot::Chest, Some("a".into()));
+        policy.gear.prefix.insert(Slot::Chest, Some("p".into()));
+        policy.gear.suffix.insert(Slot::Chest, Some("s".into()));
+        request.policy = Some(&policy);
+        let (frozen, frozen_state) = translate_build(&request, &assignment).unwrap();
+        assert_eq!(frozen.gear.prefix.get(&Slot::Chest), Some(&"p".into()));
+        assert_eq!(frozen.gear.suffix.get(&Slot::Chest), Some(&"s".into()));
+        assert_eq!(frozen.gear.component.get(&Slot::Chest), Some(&"c".into()));
+        assert_eq!(frozen.gear.augment.get(&Slot::Chest), Some(&"a".into()));
+        assert_eq!(frozen.rolls.len(), 1);
+        assert_eq!(
+            frozen_state.slots[&Slot::Chest].component,
+            StateDisposition::PreservedFrozen
+        );
+    }
+
+    #[test]
+    fn translation_covers_base_and_independent_disposition_matrix() {
+        let fixture = test_fixture();
+        let assignment = fixture_assignment(fixture);
+        let mut template = fixture.template.clone();
+        template.gear.prefix.insert(Slot::Chest, "p".into());
+        template.gear.suffix.insert(Slot::Chest, "s".into());
+        template.gear.component.insert(Slot::Chest, "c".into());
+        template.gear.augment.insert(Slot::Chest, "a".into());
+
+        let mut policy = CompiledBuildPolicy::default();
+        policy.gear.base.insert(
+            Slot::Chest,
+            CompiledSlotBase::Frozen(Some("test/Chest".into())),
+        );
+        policy.gear.prefix.insert(Slot::Chest, Some("p".into()));
+        policy.gear.suffix.insert(Slot::Chest, Some("s".into()));
+        let mut base_affixes = make_request(fixture);
+        base_affixes.template = template.clone();
+        base_affixes.policy = Some(&policy);
+        let (build, state) = translate_build(&base_affixes, &assignment).unwrap();
+        assert_eq!(build.gear.prefix.get(&Slot::Chest), Some(&"p".into()));
+        assert!(build.gear.component.get(&Slot::Chest).is_none());
+        assert_eq!(
+            state.slots[&Slot::Chest].prefix,
+            StateDisposition::PreservedIndependentlyFrozen
+        );
+
+        let mut independent = CompiledBuildPolicy::default();
+        independent
+            .components
+            .frozen
+            .insert(Slot::Chest, Some("c".into()));
+        independent
+            .augments
+            .frozen
+            .insert(Slot::Chest, Some("a".into()));
+        independent
+            .gear
+            .prefix
+            .insert(Slot::Chest, Some("p".into()));
+        independent
+            .gear
+            .suffix
+            .insert(Slot::Chest, Some("s".into()));
+        let mut independent_request = make_request(fixture);
+        independent_request.template = template;
+        independent_request.policy = Some(&independent);
+        let (build, state) = translate_build(&independent_request, &assignment).unwrap();
+        assert_eq!(build.gear.component.get(&Slot::Chest), Some(&"c".into()));
+        assert_eq!(build.gear.augment.get(&Slot::Chest), Some(&"a".into()));
+        assert_eq!(
+            state.slots[&Slot::Chest].component,
+            StateDisposition::PreservedIndependentlyFrozen
+        );
+        assert_eq!(
+            state.slots[&Slot::Chest].prefix,
+            StateDisposition::PreservedIndependentlyFrozen
+        );
+    }
+
+    #[test]
+    fn imported_rolls_are_rejected_when_preservation_is_required_and_cleared_when_free() {
+        let fixture = test_fixture();
+        let mut request = make_request(fixture);
+        request
+            .template
+            .rolls
+            .insert("Chest".into(), Default::default());
+        request.template.gear.prefix.insert(Slot::Chest, "p".into());
+        request.template.gear.suffix.insert(Slot::Chest, "s".into());
+        let mut policy = CompiledBuildPolicy::default();
+        policy.gear.prefix.insert(Slot::Chest, Some("p".into()));
+        policy.gear.suffix.insert(Slot::Chest, Some("s".into()));
+        request.policy = Some(&policy);
+        assert!(matches!(
+            reject_unsupported(&request),
+            Err(Layer1Error::UnsupportedField {
+                code: "IMPORTED_ROLL_IDENTITY",
+                ..
+            })
+        ));
+        let mut free_request = make_request(fixture);
+        free_request
+            .template
+            .rolls
+            .insert("Chest".into(), Default::default());
+        let (build, state) = translate_build(&free_request, &fixture_assignment(fixture)).unwrap();
+        assert!(build.rolls.is_empty());
+        assert_eq!(
+            state.slots[&Slot::Chest].rolls,
+            StateDisposition::ClearedFree
+        );
+    }
+
+    #[test]
+    fn unsupported_policy_and_constraint_fields_fail_closed() {
+        let fixture = test_fixture();
+        let mut policy = CompiledBuildPolicy::default();
+        policy
+            .gear
+            .legacy_locks
+            .push(gd_model::build_policy::LockSpec {
+                fragment: "fragment".into(),
+                count: 1,
+            });
+        let mut request = make_request(fixture);
+        request.policy = Some(&policy);
+        assert!(matches!(
+            reject_unsupported(&request),
+            Err(Layer1Error::UnsupportedPolicy {
+                code: "LEGACY_LOCK",
+                ..
+            })
+        ));
+
+        let mut constraints = (*fixture.constraints).clone();
+        constraints.min_life = 1.0;
+        let mut request = make_request(fixture);
+        request.constraints = Box::leak(Box::new(constraints));
+        assert!(matches!(
+            reject_unsupported(&request),
+            Err(Layer1Error::UnsupportedConstraint {
+                code: "NON_LAYER1_FLOOR",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn fake_backend_assignment_reaches_authoritative_gates() {
+        let fixture = test_fixture();
+        let calls = Rc::new(Cell::new(0));
+        let mut kernel = ConstraintKernel::new(FakeBackend {
+            mode: BackendMode::Solved,
+            calls: calls.clone(),
+        });
+        let outcome = kernel.solve(&make_request(fixture));
+        assert!(matches!(outcome, Layer1Outcome::Validated(_)));
+        assert_eq!(calls.get(), 1);
+        if let Layer1Outcome::Validated(value) = outcome {
+            assert!(value.gates.complete);
+            assert!(value.gates.validator);
+            assert!(value.gates.policy);
+            assert!(value.gates.requirements);
+            assert!(value.gates.constraint_report);
+            assert!(value.gates.set_parity);
+        }
+    }
+
+    #[test]
+    fn backend_statuses_are_typed_and_never_fallback() {
+        let fixture = test_fixture();
+        for mode in [
+            BackendMode::Infeasible,
+            BackendMode::Limit,
+            BackendMode::Failure,
+            BackendMode::Malformed,
+        ] {
+            let calls = Rc::new(Cell::new(0));
+            let mut kernel = ConstraintKernel::new(FakeBackend {
+                mode,
+                calls: calls.clone(),
+            });
+            let outcome = kernel.solve(&make_request(fixture));
+            assert_eq!(calls.get(), 1, "backend mode {mode:?}");
+            match (mode, outcome) {
+                (BackendMode::Infeasible, Layer1Outcome::Infeasible { .. })
+                | (BackendMode::Limit, Layer1Outcome::Limit { .. })
+                | (BackendMode::Failure, Layer1Outcome::BackendFailure { .. })
+                | (BackendMode::Malformed, Layer1Outcome::BackendFailure { .. }) => {}
+                _ => panic!("unexpected backend outcome"),
+            }
+        }
+    }
+
+    #[test]
+    fn highs_service_smoke_preserves_complete_build_boundary() {
+        let fixture = test_fixture();
+        let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
+        let outcome = kernel.solve(&make_request(fixture));
+        assert!(matches!(outcome, Layer1Outcome::Validated(_)));
+    }
+
+    #[test]
+    fn multi_set_memberships_are_authoritative_not_stale_item_set() {
+        let fixture = test_fixture();
+        let item_path = fixture.template.gear.items[&Slot::Chest].clone();
+        let candidate = authoritative_candidate(
+            fixture.evaluator,
+            fixture.evaluator.vocab,
+            Slot::Chest,
+            &item_path,
+        )
+        .unwrap();
+        let memberships: BTreeSet<_> = candidate.set_memberships.into_iter().collect();
+        assert_eq!(
+            memberships,
+            ["set/one".to_string(), "set/two".to_string()]
+                .into_iter()
+                .collect()
+        );
+        assert_eq!(candidate.set, None);
     }
 }
