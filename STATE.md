@@ -1,55 +1,133 @@
 # gdmm current state
 
-## Base and checkpoint
+This is the short current-state cockpit.
 
-The current M24 integration base is `73752db` on `m23/integration`.
-M24-E2 evidence ends at prototype commit `c93f9fa`. The prototype is
-disposable evidence and is not a production solver implementation.
+Do not put historical narrative here. Historical semantic changes belong in `OPTIMIZER_PROGRESS.md`; detailed acceptance belongs in evidence.
 
-M24-A telemetry and M24-E0 raw work accounting are complete. M24-B and M24-C
-constructive initializer experiments are negative and closed. Their behavior
-is not integrated. Width-16 beam fallback and corpus seeding remain deferred.
+## Identity
 
-## M24-E decision
+- Integration branch: `m23/integration`
+- Last architecture snapshot: `evidence/state/2026-08-current-state.md` (source snapshot dated 2026-08-30)
+- M24-A telemetry: accepted
+- M24-B initializer attempt: closed negative
+- M24-C constructive initializer: closed negative
+- M24-E constraint-kernel study: accepted hybrid architecture
+- Current owner live sheet reconciliation: waiting for the exact three-state capture
+- Current test-suite size is not a measured product blocker
 
-M24-E3 adopts Outcome B: a hybrid feasibility architecture.
+The active agent must refresh commit/test-count facts from the working tree rather than trusting this file for volatile numbers.
 
-The first production kernel domain is gear, defensive totals, and restricted
-resource repair. Existing specialized skill and devotion solvers remain. The
-central validator and `CompiledBuildPolicy` remain authoritative. The
-evaluator remains the source of numerical quality.
+## Product state
 
-Private solver states can be partial or infeasible. Evaluator and archive
-boundaries accept only complete canonical `Build` values. Explicit structural
-legality does not require a full evaluator call when explicit constraints can
-decide it. Evaluator-dependent floors remain outside the kernel until parity
-evidence supports them.
+gdmm already provides:
 
-## Current status
+- direct game/save/ownership ingestion;
+- typed build/game model;
+- static and rotation-aware evaluation;
+- execution and target profiles;
+- confidence/provenance/ledger;
+- BuildPolicy and baseline-relative budgets;
+- `improve` and subsystem-restricted optimization;
+- Pareto projections/change cost;
+- owned one-slot and bounded two-slot gear advice;
+- discovery funnel;
+- explanation/ablation;
+- durable search/front artifacts.
 
-The E2 HiGHS prototype solved 38/38 bounded contexts at Layers 1 and 2. The
-fixed 32-cell cohort solved 32/32 at both layers. Grenado reached a
-validator-feasible build in 3.82 seconds at Layer 1 and 4.59 seconds at Layer
-2 on the recorded host. The measurements separate solver wall time,
-authoritative validation time, and the total context path.
+The system is useful but not globally exact.
 
-The E2 contexts and policies are synthetic and bounded. The broad Layer 2
-cohort selected no addons. The study did not model variable attributes,
-skills, devotions, affixes, or quality. The E1 value of 22/25 is source-level
-model-family coverage only.
+## Current primary problem
 
-ALNS remains `UNPROVEN`. It must wait for solver-backed restricted repair.
-Search Space Compiler, beam fallback, corpus seeding, and broad mechanics work
-remain deferred.
+Full-scale search has historically failed to obtain a feasible incumbent early enough.
 
-## Next milestone
+M24-A established that initialization, not ALNS iterations, dominated the failing full-scale path.
 
-The next milestone is a production design and integration review for a narrow
-gear and defensive kernel. It must define a backend boundary, restricted
-repair, solver-to-`Build` parity tests, and typed fallback behavior. M24-E3
-does not start that work.
+M24-B did not solve this.
 
-Evidence: `evidence/m24/work-accounting.md`,
-`evidence/m24/constraint-extraction.md`,
-`evidence/m24/constraint-solver-prototype.md`, and
-`evidence/m24/constraint-kernel-decision.md`.
+M24-C did not solve that question. Do not reopen greedy, beam, or corpus
+initializer tuning. M24-E moves feasibility into an explicit optimization
+plane, while keeping evaluator-dependent quality in the evaluator.
+
+## M24-E evidence
+
+The bounded HiGHS prototype produced validator-feasible assignments for 38/38
+contexts at Layers 1 and 2, including 32/32 on the fixed cohort. Grenado
+reached a validator-feasible build in 3.82 seconds at Layer 1 and 4.59 seconds
+at Layer 2 on the recorded host. The contexts and policies were synthetic and
+bounded; Layer 2 selected no addons in the broad cohort. E1's 22/25 value is
+source-level model-family coverage, not a runtime or solver-readiness claim.
+
+The first production boundary is gear, defensive totals, and restricted
+resource repair behind a replaceable backend. Central validation and
+`CompiledBuildPolicy` remain authoritative. Skills, devotions, DPS, rotation,
+survival, conversion quality, and archive scoring remain outside the kernel.
+
+## Search architecture status
+
+- Exact/local subsystem solvers: high confidence within their declared scopes.
+- Feasible initializer: constructive experiments closed negative; replacement
+  feasibility architecture is under production review.
+- Hybrid constraint kernel: accepted direction; first domain is Layer-1 gear,
+  defensive/resource floors, and restricted repair.
+- ALNS as local/portfolio search: supported by reduced fixtures.
+- ALNS as global full-build search: **unproven** and deferred until
+  solver-backed repair exists.
+- General Search Space Compiler: not currently justified.
+- Macro/hierarchical search: plausible if M24-D shows basin sensitivity.
+- General CP-SAT: non-goal unless a future bounded subproblem clearly benefits.
+
+## Next decision gate after M24-E
+
+M24-D tests ALNS adequacy only after the production kernel can produce and
+repair reliable feasible canonical Builds.
+
+It must answer:
+
+1. Does ALNS make legal, distinct, accepted moves?
+2. Are results strongly dependent on the initial feasible basin?
+3. Can the operator portfolio cross known coupled valleys?
+4. Is proposal waste dominated by invalid repair, duplicate proposals, or irrelevant candidate pools?
+
+Outcomes:
+
+- **PASS** -> keep ALNS as outer coordinator; proceed to EvaluationSession.
+- **LOCAL-ONLY** -> design macro/hierarchical neighborhoods; retain ALNS inside basins.
+- **FUNDAMENTAL REPAIR FAILURE** -> redesign proposal/repair representation before adding architecture.
+- **IRRELEVANT-POOL BOTTLENECK** -> only then reconsider a Search Space Compiler.
+
+## Demand-led mechanics lane
+
+Current architecture snapshot ranks these headline gaps highly:
+
+- Onslaught consumers;
+- pure retaliation streams;
+- cooldown/duration refresh;
+- DoT modifier chance;
+- player-scaling pets;
+- selected repeated secondary effects;
+- low-health/low-mana confidence registration;
+- `augmentAllLevel`.
+
+Do not sweep them all.
+
+Implement only when an active product case needs them or a confidence hole can mis-rank a build.
+
+## Owner-evidence lane
+
+Owner evidence is non-blocking for unrelated work.
+
+Current known blocker:
+
+- three-state live capture for current sheet reconciliation.
+
+If owner evidence exposes a headline evaluator bug, pause only the affected product work and perform the smallest evidence-backed correction.
+
+## Documentation truth
+
+- `SYSTEM.md`: stable architecture.
+- `STATE.md`: current intent/checkpoint.
+- `ROADMAP.md`: near-future decisions.
+- `docs/INVARIANTS.md`: contracts.
+- `docs/EPISTEMIC_PROTOCOL.md`: evidence/supersession.
+- `OPTIMIZER_PROGRESS.md`: history, not current-state orientation.
+- historical ROADMAP/task files are archival and must not drive current work.

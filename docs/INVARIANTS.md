@@ -1,49 +1,181 @@
-# gdmm invariants
+# gdmm cross-cutting invariants
 
-These invariants apply to feasibility, evaluation, and search changes.
+Invariant IDs are stable references for tasks, tests, evidence, and reviews.
 
-## Build boundary
+A task brief should name the invariants it can affect.
 
-1. Private optimization states can be partial or infeasible.
-2. The evaluator and archive consume complete canonical `Build` values only.
-3. Every solver assignment must translate to an ordinary `Build` before the
-   central validator, policy checks, evaluator, or archive.
-4. The central validator remains authoritative. A solver model must record a
-   mismatch instead of weakening or bypassing the validator.
+## Semantic invariants
 
-## Feasibility and quality
+### INV-SEM-01 — One mechanic meaning
 
-5. Explicit structural legality does not require full evaluator calls when
-   explicit model constraints already decide the rule.
-6. Evaluator-dependent hard floors remain outside the constraint kernel until
-   parity evidence supports a reviewed representation.
-7. Constraint-kernel objectives establish feasibility or a bounded repair.
-   They do not claim product quality.
-8. Practical DPS, rotation behavior, proc renewal, conversion, target
-   execution, and survival quality remain evaluator concerns.
+There is one canonical semantic interpretation of each supported mechanic.
 
-## Policy and search
+CLI, static evaluation, rotation, search scoring, ledger, explainability, and survival may consume different projections, but may not independently reinterpret the same field/mechanic without an explicit rule split.
 
-9. `CompiledBuildPolicy` defines the permitted subset after game legality.
-10. ALNS is a replaceable search controller. It is not the feasibility
-    mechanism and remains `UNPROVEN` until solver-backed repair is tested.
-11. Constructive initializer experiments are closed negative. No beam fallback
-    is implicit or unconditional.
-12. Search operators preserve the ordinary boundary:
+### INV-SEM-02 — Build is target-independent
 
-    ```text
-    BuildSkeleton -> construction -> complete Build -> legality -> policy
-    -> existing search and evaluator
-    ```
+A Build does not contain target-specific or execution-specific derived values.
 
-## Measurement and evidence
+### INV-SEM-03 — Legality and policy are different
 
-13. Raw work categories remain separate. Wall time is a separate measure.
-    Legacy `SearchEngine::evals_used()` is partial for fast allocator work
-    until a later budget migration.
-14. E1's 22/25 value is source-level model-family coverage only. It is not
-    runtime coverage, solver readiness, or validator completeness.
-15. Synthetic prototype contexts and policies do not establish full user or
-    quality coverage.
-16. Evidence keeps old claims and records supersession. It does not repin
-    fixtures without a stated semantic reason.
+Game legality defines the modeled legal build universe.
+
+BuildPolicy defines the user-permitted subset.
+
+Errors, telemetry, and tests keep them separate.
+
+### INV-SEM-04 — No fitted truth
+
+No unexplained multiplier/residual constant may be introduced solely to match an owner capture.
+
+### INV-SEM-05 — Owner evidence is never inferred
+
+Missing live observations remain missing.
+
+## Evaluation invariants
+
+### INV-EVAL-01 — Identical identity means identical evaluation
+
+For fixed:
+
+- Build;
+- EvaluationContext;
+- roll/imported identity;
+- game-data fingerprint;
+- evaluator semantic version;
+
+evaluation is deterministic within declared numerical tolerances.
+
+### INV-EVAL-02 — Ledger/full-path honesty
+
+When a ledger/explanation claims a numerical contribution, recomposition or full re-evaluation must agree within the documented tolerance.
+
+### INV-EVAL-03 — Incremental/full equivalence
+
+Any BuildDelta/incremental path must equal full recomputation for the same resulting Build and EvaluationContext.
+
+### INV-EVAL-04 — Unsupported headline mechanics fail closed
+
+If an unsupported mechanic can materially affect a headline result, the trusted result cannot silently remain fully supported.
+
+### INV-EVAL-05 — Confidence registration is part of correctness
+
+A missing confidence component that permits mis-ranking is a semantic bug even when the numerical model intentionally omits the mechanic.
+
+## Search invariants
+
+### INV-SRCH-01 — Search cannot bypass semantics
+
+Every accepted result passes centralized game legality, policy, constraints, confidence rules, and result admission.
+
+### INV-SRCH-02 — Strategy replaceability
+
+Initializer, ALNS, macro search, exact local solvers, and future strategies are implementation strategies behind the search contract.
+
+No semantic layer depends on ALNS-specific state.
+
+### INV-SRCH-03 — Initialization is independently measurable
+
+Initialization has its own success/failure trace and budget accounting.
+
+A run that never enters adaptive search must be reported as initialization failure/starvation, not generic “search found nothing.”
+
+### INV-SRCH-04 — Local exactness claims stay local
+
+An exact skill, attribute, devotion-region, or one-slot gear result does not imply global full-build optimality.
+
+### INV-SRCH-05 — Full-scale language is best-known
+
+Without exhaustive proof, full-scale claims include budget, seeds, relevant fingerprints, and say “best known”, not “optimal”.
+
+### INV-SRCH-06 — Heuristic pruning needs a reference path
+
+Any future heuristic candidate culling must retain a full/reference mode until known-optimum and real-build parity justify removing it.
+
+### INV-SRCH-07 — Invalid-state internals do not leak
+
+A strategy may use partial/invalid private states internally, but the evaluator/archive boundary consumes complete Builds and centralized validation remains authoritative.
+
+### INV-SRCH-08 — Constraint kernel is feasibility-only
+
+The constraint kernel may solve explicit structural and resource feasibility or
+restricted repair. It must not encode DPS, rotation, survival quality,
+conversion quality, or Pareto ranking. Its backend is replaceable and its
+assignment is never authoritative over central game validation or policy.
+
+### INV-SRCH-09 — Solver assignments cross the canonical boundary
+
+Every kernel assignment is translated to an ordinary complete canonical Build
+before validator, policy, requirements, constraint-report, evaluator, or
+archive use. Infeasible, limit, and backend errors fail closed with typed
+status and telemetry.
+
+## Interaction/session invariants
+
+### INV-INT-01 — Session owns lifetime, not semantics
+
+EvaluationSession may retain builds, contexts, caches, fronts, and comparison history.
+
+It may not introduce alternative mechanic formulas.
+
+### INV-INT-02 — CLI is a preset/view
+
+Commands compose shared Build/Evaluation/Comparison/Search operations rather than implementing separate product semantics.
+
+### INV-INT-03 — Assumptions remain visible
+
+Target, execution, survival, and approximation assumptions survive into output/persistence sufficiently to reproduce a comparison.
+
+## Evidence/provenance invariants
+
+### INV-EPI-01 — Evidence is immutable history
+
+Do not rewrite an old evidence artifact to make it agree with a new result.
+
+Supersede it.
+
+### INV-EPI-02 — Claims identify applicability
+
+Benchmark/capture claims state enough identity to know which code/data/semantic state they apply to.
+
+### INV-EPI-03 — Fact, inference, and decision are distinct
+
+Evidence reports distinguish:
+
+- observation/measurement;
+- derived result;
+- architectural inference;
+- owner/product decision.
+
+### INV-EPI-04 — Current indexes resolve supersession
+
+An agent should be able to discover the current accepted claim without reading every historical report.
+
+## Engineering/resource invariants
+
+### INV-ENG-01 — One global compute budget
+
+Do not run long search, full test gates, and heavy compilation concurrently when they contend for the same machine.
+
+### INV-ENG-02 — Deterministic semantics before wall-clock performance
+
+Where possible, use evaluation counts or deterministic fixtures for algorithmic correctness and separate wall-clock measurements for latency/performance.
+
+### INV-ENG-06 — Raw work categories remain distinct
+
+WorkMeter records categorized validation checks, allocator probes, evaluator
+requests, rotations, folds, scores, and relevant cache hits separately. It
+must not collapse them into an invented weighted unit or be confused with
+wall-clock time.
+
+### INV-ENG-03 — Smallest sufficient gate
+
+Use focused tests during task work; full accepted gates at checkpoint/integration boundaries.
+
+### INV-ENG-04 — No benchmark-specific production behavior
+
+A benchmark may configure public/diagnostic knobs but production code must not branch on benchmark identity to create artificial success.
+
+### INV-ENG-05 — Scope expansion is explicit
+
+If implementation requires an undeclared semantic impact class, stop and amend the task instead of silently broadening it.

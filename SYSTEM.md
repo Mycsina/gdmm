@@ -1,102 +1,417 @@
 # gdmm system architecture
 
-This document records the current architecture after M24-E3. It defines
-boundaries between game semantics, feasibility, quality, and search control.
+This document describes the stable architecture of gdmm.
 
-## Planes
+It intentionally does **not** contain milestone history, current test counts, current benchmark values, or the active roadmap. Those belong in `STATE.md`, `ROADMAP.md`, and evidence.
 
-The semantic plane defines data, `Build`, legality, policy, evaluation context,
-and evaluation results. The optimization plane searches the legal and policy
-feasible universe. The evaluator computes numerical quality. The controller
-selects and repairs candidates.
+The core design goal is semantic singularity:
 
-The evaluator and archive consume ordinary complete canonical `Build` values.
-Private optimization states can be partial or infeasible. They must cross the
-complete `Build` boundary before validation, evaluation, or archive insertion.
+> Every product surface must describe, validate, evaluate, compare, and search the same build model through the same contracts.
 
-## Feasibility boundary
+## 1. System shape
 
-The target architecture is:
+gdmm is not one optimizer. It is a tower of typed abstractions connected through five planes.
 
 ```text
-SearchProblem
-     |
-     +-----------------------+
-     |                       |
-     v                       v
-Constraint Kernel       gdmm Evaluator
-cheap / explicit        expensive / nonlinear
-     |                       |
-     +-----------+-----------+
-                 |
-                 v
-          Search Controller
+                         EPISTEMIC PLANE
+               evidence / confidence / provenance
+                              |
+                              v
+SEMANTIC PLANE
+DataSnapshot
+    -> GameModel
+    -> BuildSpec
+    -> resolved Build
+    -> GameLegality
+    -> CompiledBuildPolicy
+    -> EvaluationContext
+    -> EvaluationResult
+
+                              |
+                 -------------------------
+                 |                       |
+                 v                       v
+OPTIMIZATION PLANE                  INTERACTION PLANE
+ConstraintKernel                   EvaluationSession
+FeasibleInitializer
+Exact local solvers                typed actions
+Repair operators                   comparisons
+SearchStrategy                     improve/discover/swap
+CandidateGate                      CLI / future UI
+Pareto archive
+                 \                       /
+                  \                     /
+                   ------- CONTROL ------
+                     state/tasks/gates
 ```
 
-The first kernel domain is gear, defensive totals, and restricted resource
-repair. It can use an exact solver backend for additive and discrete rules.
-Existing specialized skill and devotion solvers remain separate. A single
-monolithic model is not an architecture requirement.
+Production crates depend on semantic contracts, not on control-plane documents.
 
-The production search boundary remains:
+## 2. Stable semantic abstractions
+
+### 2.1 DataSnapshot
+
+A specific loaded Grim Dawn data universe.
+
+Identity includes all semantically relevant ARZ/ARC/executable/version information already represented by the project data fingerprint.
+
+Rule:
+
+> No empirical or cached result may silently cross a data identity boundary.
+
+### 2.2 GameModel
+
+Typed, normalized records derived from one DataSnapshot.
+
+It owns domain facts such as:
+
+- skills and skill relationships;
+- items, affixes, components, augments, relics, sets;
+- devotions and affinity;
+- item/player eligibility;
+- vocabulary and normalized stat identities.
+
+Parsing support and mechanic evaluation support are separate concepts.
+
+### 2.3 BuildSpec
+
+Serialized/user-facing intent.
+
+A BuildSpec may require resolution and may contain user policy/input metadata.
+
+It is not an evaluator result and should not acquire target-specific derived state.
+
+### 2.4 Build
+
+The complete canonical build state consumed by validators/evaluators/search.
+
+Build identity is structural and target-independent.
+
+Search strategies may use private partial representations internally, but they must cross the evaluator/archive boundary as an ordinary Build.
+
+### 2.5 GameLegality
+
+Answers only:
+
+> Could this complete build exist under the modeled game rules?
+
+Examples:
+
+- item/player eligibility;
+- slot/weapon compatibility;
+- mastery and skill legality;
+- attribute requirements;
+- devotion affinity/layout;
+- equipment restrictions.
+
+GameLegality does not encode owner preferences.
+
+### 2.6 CompiledBuildPolicy
+
+Answers:
+
+> Of the game-legal universe, what is the user allowing this operation to change or require?
+
+Policy is always evaluated against its immutable structural baseline when baseline-relative limits are involved.
+
+Policy failures and game-legality failures remain distinct.
+
+### 2.7 EvaluationContext
+
+Everything required to ask a numerical question of a Build without mutating the Build:
+
+- TargetProfile / target ensemble;
+- ExecutionProfile / execution ensemble;
+- roll mode and imported rolls;
+- scenario/survival assumptions;
+- selected evaluation mode.
+
+The context must make assumptions explicit enough that two evaluations can be compared reproducibly.
+
+### 2.8 EvaluationResult
+
+One canonical evaluation output, decomposed rather than opaque.
+
+It includes or can derive:
+
+- offence/DPS source contributions;
+- static/sheet/rotation distinctions;
+- survival/scenario outputs;
+- energy and execution outputs;
+- confidence;
+- provenance/ledger;
+- metrics used by archive projections.
+
+No CLI command owns a second numerical interpretation of the same mechanic.
+
+## 3. Epistemic contract
+
+An EvaluationResult is not only a number.
+
+It carries a trust statement.
+
+The confidence model must fail closed when an unsupported headline mechanic materially affects a claim. Missing confidence registration is itself a correctness bug.
+
+Unknown mechanics are never silently treated as zero if doing so can make the build appear trusted.
+
+Repository evidence follows the same rule; see `docs/EPISTEMIC_PROTOCOL.md`.
+
+## 4. Comparison layer
+
+Comparison is a first-class abstraction between evaluation and optimization.
+
+A comparison contains:
+
+- immutable baseline identity;
+- candidate identity;
+- ActionableDelta / structural change vector;
+- baseline and candidate EvaluationResults;
+- selected Pareto projection;
+- confidence delta;
+- explanation links.
+
+This is the common substrate for:
+
+- `improve`;
+- owned gear advice;
+- future interactive comparison;
+- future UI.
+
+Do not implement separate ad-hoc “before/after” math in each command.
+
+## 5. Solver primitives
+
+Exact/local solvers are domain intelligence, not subordinate implementation details.
+
+Current examples include:
+
+- exact attribute enumeration;
+- exact/structured skill allocation;
+- devotion layout search;
+- addon optimization;
+- owned one-slot gear enumeration;
+- bounded pair repair;
+- set/requirement repair.
+
+Each solver/operator has an explicit contract:
 
 ```text
-BuildSkeleton
-    -> construction and repair
-    -> ordinary complete Build
-    -> central legality
-    -> BuildPolicy
-    -> existing search and evaluator
+inputs
+allowed domains
+legality assumptions
+policy assumptions
+completeness claim
+output build(s)
+telemetry
 ```
 
-Explicit structural legality does not require full evaluator calls when the
-rule is expressible by explicit model constraints. Evaluator-dependent floors
-remain outside the kernel until a reviewed model and parity evidence exist.
+Completeness claims are local and narrow. Do not generalize them to full-build global optimality.
 
-## Constraint kernel contract
+## 6. Search architecture
 
-The kernel can receive a complete skeleton or a restricted destroy set. It
-returns a complete candidate or a typed failure with a trace. The trace names
-the phase, rejected domain, and remaining deficit. It does not return a
-quality score.
+Search is decomposed into four responsibilities.
 
-The initial model can cover slot occupancy, player-item eligibility,
-weapon/offhand compatibility, exact set tiers, legal components and augments,
-and additive resistance totals. It must preserve central validator checks and
-policy checks after translation. The kernel must not weaken a validator rule
-to obtain a feasible solver result.
+### 6.1 ConstraintKernel
 
-The kernel does not encode practical DPS, rotation scheduling, proc renewal,
-crit math, nonlinear resistance reduction, full conversion behavior,
-target-by-execution quality, survival objectives, or Pareto objectives.
+The constraint kernel is a solver-independent feasibility service owned by
+gdmm. It accepts explicit candidate domains, fixed decisions, policy
+restrictions, structural constraints, and additive resource floors. It returns
+an assignment or a typed infeasible, limit, or backend-failure result with
+categorized telemetry.
 
-## Search controllers
+The first production layer covers base gear, exact set tiers,
+player eligibility, weapon/offhand compatibility, policy restrictions, and
+the nine resistance floors. It may use an exact backend such as HiGHS behind
+the backend interface. Components and augments are deferred until this
+boundary is proven.
 
-ALNS is a replaceable controller, not a feasibility mechanism. It remains
-`UNPROVEN` until a future experiment uses solver-backed restricted repair.
-That experiment must destroy variables, obtain a feasible complete `Build`,
-validate it, evaluate it, and then apply the ALNS accept or reject rule.
+The kernel is never authoritative over game semantics. Every assignment is
+translated into an ordinary canonical `Build`, then checked by the central
+validator, `CompiledBuildPolicy`, requirements, and constraint report before
+evaluation. Skills and devotions remain in their existing specialized
+solvers. DPS, rotation, survival, conversion quality, and Pareto scoring
+remain evaluator concerns.
 
-Constructive initializer experiments are closed negative. The product does
-not add a greedy-to-beam fallback. Beam search, corpus seeding, and a separate
-Search Space Compiler remain deferred until new evidence shows independent
-value.
+Restricted repair freezes most of a feasible Build, frees a selected subset
+of gear/resource decisions, and asks the kernel for another validated Build.
+This repair service must remain independent of ALNS; ALNS is tested only after
+solver-backed repair exists.
 
-## Authority and identity
+### 6.2 FeasibleInitializer
 
-The central game validator defines structural legality at the complete `Build`
-boundary. `CompiledBuildPolicy` defines the user-permitted subset. The gdmm
-evaluator defines numerical quality for an accepted complete build. Search
-operators must not create alternate legality, policy, or evaluator semantics.
+Produces one or more complete game-legal, policy-valid seed Builds for a search problem.
 
-Constraint models use source values and assumptions that remain explicit in
-their evidence. A model-family count is not a runtime coverage claim. The E1
-count of 22/25 is source-level model-family coverage only.
+Its first objective is feasibility, not DPS.
 
-## Evidence
+The initializer is independently measurable and replaceable.
 
-M24-E0 records raw work categories and its partial legacy budget counter.
-M24-E1 records explicit and evaluator-dependent constraints. M24-E2 records
-the bounded HiGHS prototype. M24-E3 records the hybrid architecture decision.
-These reports preserve limitations and do not authorize production kernel
-integration.
+It returns an `InitializationTrace` or equivalent with phase costs/failures.
+
+### 6.3 SearchStrategy
+
+Consumes feasible seed Builds and explores alternatives.
+
+ALNS is the current major strategy, but it is not a foundation of the semantic architecture.
+
+A future macro/hierarchical strategy may coexist with or wrap ALNS.
+
+### 6.4 CandidateGate
+
+Centralized final admission path:
+
+```text
+complete Build
+ -> game legality
+ -> BuildPolicy
+ -> constraints
+ -> evaluation/confidence
+ -> archive/result admission
+```
+
+Operators should avoid invalid candidates, but the gate remains fail-closed.
+
+### 6.5 Archive/front
+
+Stores trusted or explicitly labelled nondominated candidates.
+
+A front is an output of search, not the definition of evaluation.
+
+Typed 2-4D views project the existing metric vector for product use.
+
+## 7. Search adequacy is empirical
+
+A heuristic search strategy is accepted based on measured behavior, not architectural preference.
+
+Important questions:
+
+- does initialization reliably enter the feasible region?
+- what fraction of repaired proposals are legal?
+- does the strategy make accepted moves?
+- do different feasible seeds converge to comparable fronts?
+- can it cross deliberately constructed multi-domain valleys?
+- which operator classes create improvements?
+- does a known-optimum bounded fixture remain recoverable?
+
+Full-scale results are “best known under budget/seed/fingerprint”, never globally optimal unless enumeration/proof exists.
+
+## 8. EvaluationSession
+
+EvaluationSession is the intended interaction backbone after search feasibility is under control.
+
+It owns:
+
+```text
+immutable DataSnapshot/GameModel references
+baseline Build
+current Build
+CompiledBuildPolicy
+selected TargetProfile values
+selected ExecutionProfile values
+session-owned caches
+comparison history
+current Pareto/front state
+revision identities
+```
+
+It accepts typed actions:
+
+```text
+change skill rank
+change devotion
+equip item
+change component/augment
+move attributes
+change target
+change execution profile
+run restricted improve
+run gear advice
+```
+
+Only affected dependency domains are invalidated.
+
+EvaluationSession must not become a new evaluator and must not use PoB-style uncontrolled global mutable calculator state.
+
+## 9. CLI and future UI
+
+CLI commands are presets/views over the same semantic and interaction contracts.
+
+Long term, the user-facing mental model should be smaller than the command count:
+
+```text
+load a build
+inspect/evaluate it
+change/compare it
+improve within a policy
+discover alternatives
+explain why
+persist/export
+```
+
+CLI cleanup should happen with EvaluationSession rather than creating a second round of aliases over command-local state.
+
+## 10. Survival
+
+Survival remains a decomposed, assumption-visible model rather than a promise to simulate a specific boss perfectly.
+
+Future improvements should prefer named outputs such as:
+
+- damage-type maximum hit;
+- sustained TTW;
+- burst survival;
+- recovery/sustain;
+- mitigation contributors;
+
+rather than one unexplained EHP scalar.
+
+Target/scenario assumptions must remain visible.
+
+## 11. Mechanics support
+
+Mechanics work is demand-led.
+
+Priority comes from product reachability and ranking impact, not raw unsupported field count.
+
+A mechanic becomes high priority when it:
+
+- appears in a real/corpus build;
+- appears in discovery;
+- changes a headline metric;
+- blocks trusted ranking;
+- or causes a confidence-registration hole.
+
+Obscure unsupported mechanics stay explicit debt until the product encounters them.
+
+## 12. Cache and identity rules
+
+Cached values must include every semantically relevant identity dimension.
+
+A change that alters evaluation semantics requires an explicit evaluator semantic-version disposition.
+
+A change that alters benchmark/search contract requires the corresponding benchmark/search lineage disposition.
+
+A session cache may improve lifetime/reuse but must preserve the same identity guarantees.
+
+## 13. One-way ownership rules
+
+- data/model code does not depend on search;
+- evaluator code does not depend on CLI;
+- search does not redefine game legality, policy, or mechanics;
+- CLI does not own numerical semantics;
+- evidence/control-plane files do not affect production behavior;
+- session owns state lifetime, not mechanic meaning.
+
+Violating one of these rules requires an explicit architecture decision, not an incidental convenience change.
+
+## 14. Validation philosophy
+
+Use several proof forms because they answer different questions:
+
+- synthetic unit fixtures for exact rule semantics;
+- metamorphic/property tests for invariants;
+- differential ledger/full-path tests for evaluator consistency;
+- bounded enumeration for local-search optimality;
+- real builds for product behavior;
+- owner captures for game parity;
+- multi-seed/full-scale studies for heuristic search behavior.
+
+No single fixture is allowed to stand in for all of them.
