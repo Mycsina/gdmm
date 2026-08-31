@@ -1,0 +1,71 @@
+{
+  "context": {
+    "id": "skeleton-2",
+    "kind": "fixed-32",
+    "categories": [],
+    "level": 100,
+    "classes": [
+      1,
+      2
+    ],
+    "mastery": [
+      50,
+      50
+    ],
+    "attributes": [
+      0,
+      0,
+      0
+    ],
+    "skills": {
+      "records/skills/playerclass02/blackwater1.dbr": 12
+    },
+    "devotions": {
+      "constellations": [],
+      "stars": [],
+      "points_spent": 0
+    },
+    "main_skill": "records/skills/playerclass02/blackwater1.dbr"
+  },
+  "classes": [
+    1,
+    2
+  ],
+  "mastery": [
+    50,
+    50
+  ],
+  "attributes": [
+    0,
+    0,
+    0
+  ],
+  "skills": {
+    "records/skills/playerclass02/blackwater1.dbr": 12
+  },
+  "devotions": {
+    "constellations": [],
+    "stars": [],
+    "points_spent": 0
+  },
+  "main_skill": "records/skills/playerclass02/blackwater1.dbr",
+  "level": 100,
+  "gear": {
+    "Head": "records/items/gearhead/c115_head.dbr",
+    "Shoulders": "records/items/gearshoulders/c017_shoulder.dbr",
+    "Chest": "records/items/faction/torso/f111b_torso.dbr",
+    "Hands": "records/items/gearhands/d204_hands.dbr",
+    "Legs": "records/items/awakened/gearlegs/c019_legs.dbr",
+    "Waist": "records/items/gearaccessories/waist/d118_waist.dbr",
+    "Feet": "records/items/upgraded/gearfeet/c022_feet.dbr",
+    "Amulet": "records/items/upgraded/gearaccessories/necklaces/c014_necklace.dbr",
+    "Medal": "records/items/gearaccessories/medals/d106_medal.dbr",
+    "Ring 1": "records/items/upgraded/gearaccessories/rings/d007_ring.dbr",
+    "Ring 2": "records/items/gearaccessories/rings/c111_ring.dbr",
+    "Main Hand": "records/items/gearweapons/caster/b013e_scepter.dbr",
+    "Off Hand": "records/items/gearweapons/shields/d203_shield.dbr",
+    "Relic": "records/items/gearrelic/d306_relic.dbr"
+  },
+  "difficulty": "ultimate",
+  "layer": "L2"
+}

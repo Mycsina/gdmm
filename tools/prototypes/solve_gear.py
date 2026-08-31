@@ -1,9 +1,10 @@
 """Disposable M24-E2 HiGHS gear-feasibility study.
 
 The Rust exporter supplies ordinary gdmm ItemDb values. This script models
-only slot assignment plus additive defensiveElementalResistance and
-defensiveAllResistance. It emits canonical-ish build specs for the gd-cli
-validator harness; it never enters a production crate.
+slot assignment plus the canonical direct resistance fields, elemental/all
+resistance expansion, and exact set-tier activation. It emits canonical-ish
+build specs for the prototype validator harness; it never enters a
+production crate.
 """
 import csv, json, pathlib, sys, time
 from highspy import Highs, HighsModelStatus, HighsVarType
@@ -33,7 +34,7 @@ def contrib(item):
     ]
     return [v + allr + (elem if i < 3 else 0.0) for i, v in enumerate(direct)]
 
-def candidates(items, slot):
+def candidates(items, slot, context=None):
     # Ring base records resolve in either ring UI slot. Main/offhand are kept
     # conservative so a one-item-per-slot assignment remains loadout-legal.
     out=[]
@@ -43,6 +44,16 @@ def candidates(items, slot):
         else: ok=xs == slot
         if slot == "Main Hand" and x.get("two_hand"): ok=False
         if slot == "Off Hand" and xs not in ("Off Hand",): ok=False
+        if ok and context is not None:
+            # L3 is not active. A context therefore carries a fixed level and
+            # fixed attribute allocation; reject records that the shared
+            # folded requirement predicate cannot possibly equip. Mastery,
+            # devotion, and item bonuses are intentionally not invented here.
+            level = int(context.get("level", 100))
+            attrs = context.get("attributes", [0, 0, 0])
+            available = [50.0 + 8.0 * float(a) for a in attrs]
+            req = x.get("reqs", [0, 0, 0, 0])
+            ok = int(req[0]) <= level and all(float(req[i + 1]) <= available[i] for i in range(3))
         if ok: out.append(x)
     return out
 
@@ -65,8 +76,8 @@ def item_flags(item):
 def addon_matches_item(addon, item):
     return any(enabled and flag in item_flags(item) for flag,enabled in addon.get("augment_slots",[]))
 
-def solve(items, components=None, augments=None, enforce_floors=True, items_sets=None):
-    pool={s:candidates(items,s) for s in SLOTS}
+def solve(items, components=None, augments=None, enforce_floors=True, items_sets=None, context=None):
+    pool={s:candidates(items,s,context) for s in SLOTS}
     if any(not v for v in pool.values()): return None, {"status":"empty-domain"}
     vars=[]
     for s in SLOTS:
@@ -138,7 +149,7 @@ def solve(items, components=None, augments=None, enforce_floors=True, items_sets
     h.changeColsCost(n, list(range(n)), [float(j)/n for j in range(n)])
     t=time.perf_counter(); st=h.run(); elapsed=time.perf_counter()-t
     hi=h.getInfo()
-    info={"status":str(h.getModelStatus()),"solver_wall_s":elapsed,"variables":n,"constraints":len(rows),"nonzeros":sum(len(x[0]) for x in rows),"mip_nodes":hi.mip_node_count,"simplex_iterations":hi.simplex_iteration_count,"enforce_floors":enforce_floors}
+    info={"status":str(h.getModelStatus()),"solver_wall_s":elapsed,"variables":n,"constraints":len(rows),"nonzeros":sum(len(x[0]) for x in rows),"mip_nodes":hi.mip_node_count,"simplex_iterations":hi.simplex_iteration_count,"enforce_floors":enforce_floors,"context":context or {}}
     if h.getModelStatus() != HighsModelStatus.kOptimal: return None,info
     sol=h.getSolution().col_value
     chosen={}
@@ -159,7 +170,7 @@ def solve(items, components=None, augments=None, enforce_floors=True, items_sets
 
 def main():
     src=pathlib.Path(sys.argv[1]); out=pathlib.Path(sys.argv[2]); x=json.loads(src.read_text())
-    t0=time.perf_counter(); chosen,info=solve(x["items"],x.get("components"),x.get("augments"),True,x.get("sets")); info["context_construction_s"]=0.0; info["translation_validation_s"]=0.0
+    t0=time.perf_counter(); chosen,info=solve(x["items"],x.get("components"),x.get("augments"),True,x.get("sets"),x.get("context")); info["context_construction_s"]=0.0; info["translation_validation_s"]=0.0
     if chosen:
         info["paths"]={s:chosen[("base",s)]["path"] for s in SLOTS}
         info["components"]={s:chosen[("component",s)]["path"] for s in SLOTS if ("component",s) in chosen}

@@ -41,27 +41,29 @@ quality objective.
 
 | Layer | Domain | Variables | Constraints | Nonzeros | Cases | Feasible |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| L1 | base gear, set tiers, and nine floors | 8,846 | 2,270 | 96,494 | 38 | 38/38 |
-| L2 | L1 plus conditional addons | 9,834 | 3,282 | 588,823 | 38 | 38/38 |
+| L1 | base gear, set tiers, and nine floors | 8,842 | 2,270 | 96,434 | 38 | 38/38 |
+| L2 | L1 plus conditional addons | 9,830 | 3,282 | 588,509 | 38 | 38/38 |
 
 The 38 contexts are the full-scale Grenado case, all 32 fixed stage-1
 skeleton cells, and five style controls: pet, WPS/DAR, channeler, DoT, and
-retaliation/RATA. The exact identities are in `constraint-solver-prototype/cases.csv`.
+retaliation/RATA. Each context carries its own classes, main skill, legal
+hard-skill ranks, mastery, attributes, devotions, and generated Build spec.
+The exact identities and spec paths are in `constraint-solver-prototype/cases.csv`.
 
 ## Results
 
 HiGHS reports optimal for every case at both active layers. Mean HiGHS solve
-wall time is 1.69 s for Layer 1 and 1.73 s for Layer 2. Mean ordinary
-`gd-cli build` validation time is 2.52 s for both layers. The full measured
-context, model construction, solve, translation, and validation path averages
-4.79 s for Layer 1 and 6.02 s for Layer 2.
+wall time is 3.14 s for Layer 1 and 2.85 s for Layer 2. Mean authoritative
+validation time is 2.53 s for both layers. The full measured context, model
+construction, solve, translation, and validation path averages 6.25 s for
+Layer 1 and 7.14 s for Layer 2.
 
-Grenado reaches a validator-feasible Build in 2.51 s of validation after a
-1.70 s Layer 1 solve (4.80 s total measured path). Layer 2 takes 2.51 s of
-validation after a 1.73 s solve (5.96 s total measured path). The fixed cohort
-rate is 32/32 at both layers. The Grenado solves use 7 MIP nodes and 10,002
-simplex iterations at Layer 1, and 21 MIP nodes and 11,117 simplex iterations
-at Layer 2. The prototype does not run full DPS search.
+Grenado reaches a validator-feasible Build in 2.53 s of authoritative
+validation after a 3.13 s Layer 1 solve (6.23 s total measured path). Layer 2
+takes 2.53 s of validation after a 2.83 s solve (7.08 s total measured path).
+The fixed cohort rate is 32/32 at both layers. Grenado uses 83 MIP nodes and
+26,528 simplex iterations at Layer 1, and 139 MIP nodes and 23,371 simplex
+iterations at Layer 2. The prototype does not run full DPS search.
 
 The source export contains the following canonical resistance fields:
 
@@ -85,16 +87,23 @@ authoritative sheet calculation.
 
 Every selected assignment is translated to an ordinary complete `Build`.
 HiGHS returned an optimal assignment for all 38 contexts at both active
-layers. All 76 assignments passed the ordinary `gd-cli build` path and the
-hard constraint report. No solver/validator mismatch occurred. The cohort
-does not contain a compiled user policy fixture, so policy is recorded as
-`pass (no policy fixture)` and is not evidence of policy coverage.
+layers. The prototype-only Rust harness calls `BuildValidator`, compiles and
+applies the fixed skeleton `CompiledBuildPolicy`, checks each equipped item
+with the shared folded requirement predicate, and computes the central
+`BuildConstraints` report. All 76 assignments passed every gate. No mismatch
+occurred. Generated specs are retained under
+`constraint-solver-prototype/generated-specs/`.
 
-For Grenado, the solver's raw resistance vector was
-`[141, 141, 141, 137, 142, 114, 108, 112, 115]`. After the same Ultimate
-penalties, the effective vector was `[91, 91, 91, 87, 92, 89, 83, 87, 90]`.
-The ordinary validator log reports the same values and `resists_ok: true`.
-This is the focused coefficient and solver-to-evaluator parity check.
+For Grenado Layer 1, the solver's raw vector in
+`[fire,cold,lightning,poison,pierce,aether,chaos,vitality,bleeding]` order was
+`[133, 133, 133, 131, 136, 108, 107, 107, 117]`. After Ultimate penalties,
+the effective vector was `[83, 83, 83, 81, 86, 83, 82, 82, 92]`. The ordinary
+evaluator sheet reports the same values (its report includes physical first)
+and `resists_ok: true`.
+This is the focused coefficient and solver-to-evaluator parity check. A
+separate known four-piece `itemset_d007b` spec selects tier 4; its evaluator
+set-fold delta matches the exported direct `defensiveChaos` and
+`defensiveLife` tier values with zero mismatches.
 
 The authoritative validation order remains:
 
@@ -103,8 +112,8 @@ complete required slots -> BuildValidator -> CompiledBuildPolicy -> requirements
 ```
 
 The prototype does not weaken any validator rule. It does not run full DPS or
-ALNS. A no-floor control assignment was used only during local harness
-development and is not included as a feasibility result.
+ALNS. The set parity fixture is a diagnostic and is not included as a cohort
+feasibility result.
 
 ## Expansion boundary
 
@@ -113,8 +122,11 @@ component and augment choices and is also sufficient for every tested context.
 No affixes are required for this result. The addon rows are conditioned on the
 selected base item's applicability flags, rather than only on the slot.
 
-Layer 3, attributes and item requirements, was not attempted. Layer 4,
-structural skill legality, and Layer 5, devotion affinity, were not attempted.
+Attribute allocation is not a solver variable. Item requirements were checked
+against each context's fixed level and folded character state. Layer 4,
+structural skill legality, and Layer 5, devotion affinity, were not modeled as
+solver domains; the authoritative validator still checked the generated
+skill/devotion context.
 
 ## Architecture conclusion
 

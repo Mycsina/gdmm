@@ -8,6 +8,8 @@ anyhow = "1"
 serde_json = "1"
 gd-model = { path = "../../crates/gd-model" }
 gd-data = { path = "../../crates/gd-data" }
+gd-evaluator = { path = "../../crates/gd-evaluator" }
+gd-search = { path = "../../crates/gd-search" }
 
 [[bin]]
 name = "export-model"
@@ -16,5 +18,9 @@ path = "export_model.rs"
 [[bin]]
 name = "resist-census"
 path = "resist_census.rs"
+
+[[bin]]
+name = "validate-builds"
+path = "validate_builds.rs"
 
 [workspace]

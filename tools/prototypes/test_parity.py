@@ -2,12 +2,10 @@
 
 These checks use records from the exported Steam data. They verify the
 coefficient vocabulary before a solver run, then compare the recorded
-Grenado assignment with the ordinary gd-cli evaluator output.
+Grenado assignment with the authoritative Rust harness output.
 """
 import json
 import pathlib
-import re
-import sys
 
 from solve_gear import contrib
 
@@ -37,18 +35,24 @@ def main():
     # validator log contains the same raw and post-penalty vectors.
     rows = json.loads((EVIDENCE / "cases.json").read_text())
     grenado = next(x for x in rows if x["case"] == "grenado-real" and x["layer"] == "L1")
-    assert grenado["validator"] == "pass"
+    assert grenado["structural_validator"] == "pass"
+    assert grenado["policy"] == "pass"
+    assert grenado["requirements"] == "pass"
     assert grenado["constraint_report"] == "pass"
+    assert grenado["set_tier_parity"] == "pass"
     assert grenado["mismatch_reason"] == "none"
-    log = (EVIDENCE / "grenado-validator.log").read_text()
-    assert "resists_ok: true" in log
-    for name, value in (("Pierce", 142), ("Fire", 141), ("Cold", 141),
-                        ("Lightning", 141), ("Aether", 114), ("Chaos", 108),
-                        ("Vitality", 112), ("Poison", 137), ("Bleeding", 115)):
-        assert re.search(rf"{name}\s+raw_uncapped\s+{value}\.0%", log)
+    result = json.loads((EVIDENCE / "validation-results/grenado-real-L1.json").read_text())
+    assert result["all_gates"] is True
+    assert result["constraint_report"]["ok"] is True
+    assert result["set_tier_parity"]["ok"] is True
+    set_result = json.loads((EVIDENCE / "set-parity-validator.log").read_text())
+    active = next(x for x in set_result["set_tier_parity"]["active_sets"] if x["set"].endswith("itemset_d007b.dbr"))
+    assert active["count"] == 4 and active["tier"] == 4
+    assert set_result["set_tier_parity"]["mismatches"] == []
 
     print("direct/elemental/all coefficients: pass")
     print("Grenado solver -> ordinary validator parity: pass")
+    print("active set tier -> evaluator fold parity: pass")
 
 
 if __name__ == "__main__":
