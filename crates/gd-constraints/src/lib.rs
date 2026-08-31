@@ -48,22 +48,7 @@ pub type ResourceVector = [i64; 9];
 
 /// Canonical slot order.  Do not use a hash-map iteration order when creating
 /// models or fingerprints.
-pub const CANONICAL_SLOTS: [Slot; 14] = [
-    Slot::Head,
-    Slot::Shoulders,
-    Slot::Chest,
-    Slot::Hands,
-    Slot::Legs,
-    Slot::Waist,
-    Slot::Feet,
-    Slot::Amulet,
-    Slot::Medal,
-    Slot::Ring1,
-    Slot::Ring2,
-    Slot::MainHand,
-    Slot::OffHand,
-    Slot::Relic,
-];
+pub const CANONICAL_SLOTS: &[Slot] = gd_model::items::SLOTS;
 
 /// A weapon's hand family.  `None` identifies shields/caster offhands and
 /// non-weapons.  A one-handed weapon in OffHand still carries its family.
@@ -233,17 +218,22 @@ pub struct BackendTelemetry {
     pub wall_time_ms: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct BinaryAssignment {
-    pub selected: Vec<bool>,
+    /// Backend values for binary variables.  Only 0.0 and 1.0 are accepted;
+    /// retaining the numeric representation lets the kernel diagnose
+    /// fractional/non-binary output instead of silently rounding it.
+    pub selected: Vec<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendDiagnostics {
+    pub operation: String,
+    pub code: String,
     pub message: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum BackendOutcome {
     Solved {
         assignment: BinaryAssignment,
@@ -361,7 +351,15 @@ pub enum RequestError {
     FixedCandidateMissing { slot: Slot, candidate: String },
     FixedCandidateForbidden { slot: Slot, candidate: String },
     UnknownSet { set: String },
-    InvalidAssignment,
+    MissingDomain { slot: Slot },
+    MissingSetTier { set: String, pieces: u16 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssignmentError {
+    pub operation: &'static str,
+    pub code: &'static str,
+    pub message: String,
 }
 
 impl fmt::Display for RequestError {
@@ -385,24 +383,55 @@ pub enum VariableMeaning {
 }
 
 impl CompiledLayer1 {
-    pub fn assignment(&self, backend: &BackendOutcome) -> Result<GearAssignment, RequestError> {
+    pub fn assignment(&self, backend: &BackendOutcome) -> Result<GearAssignment, AssignmentError> {
         let BackendOutcome::Solved { assignment, .. } = backend else {
-            return Err(RequestError::InvalidAssignment);
+            return Err(AssignmentError {
+                operation: "translate_assignment",
+                code: "WRONG_STATUS",
+                message: "assignment requested from a non-solved backend outcome".into(),
+            });
         };
         if assignment.selected.len() != self.variables.len() {
-            return Err(RequestError::InvalidAssignment);
+            return Err(AssignmentError {
+                operation: "translate_assignment",
+                code: "MALFORMED_ASSIGNMENT_LENGTH",
+                message: format!(
+                    "backend returned {} values for {} variables",
+                    assignment.selected.len(),
+                    self.variables.len()
+                ),
+            });
         }
         let mut choices = BTreeMap::new();
         for (selected, meaning) in assignment.selected.iter().zip(&self.variables) {
-            if *selected
+            if !(*selected == 0.0 || *selected == 1.0) {
+                return Err(AssignmentError {
+                    operation: "translate_assignment",
+                    code: "MALFORMED_ASSIGNMENT_VALUE",
+                    message: format!("backend returned non-binary value {selected}"),
+                });
+            }
+            if *selected == 1.0
                 && let VariableMeaning::Gear { slot, candidate } = meaning
                 && choices.insert(*slot, candidate.clone()).is_some()
             {
-                return Err(RequestError::InvalidAssignment);
+                return Err(AssignmentError {
+                    operation: "translate_assignment",
+                    code: "MALFORMED_ASSIGNMENT_MULTIPLE",
+                    message: format!("backend selected multiple candidates for {}", slot.name()),
+                });
             }
         }
         if choices.len() != self.gear_slots().len() {
-            return Err(RequestError::InvalidAssignment);
+            return Err(AssignmentError {
+                operation: "translate_assignment",
+                code: "MALFORMED_ASSIGNMENT_MISSING",
+                message: format!(
+                    "backend selected {} gear slots for {} required slots",
+                    choices.len(),
+                    self.gear_slots().len()
+                ),
+            });
         }
         Ok(GearAssignment { choices })
     }
@@ -427,7 +456,10 @@ pub fn solve_layer1(
     limits: SolveLimits,
     sink: &mut dyn EventSink,
 ) -> Result<KernelOutcome, RequestError> {
-    limits.validate()?;
+    if let Err(error) = limits.validate() {
+        sink.record(KernelEvent::RequestRejected);
+        return Err(error);
+    }
     let compiled = match compile_layer1(request) {
         Ok(model) => model,
         Err(error) => {
@@ -440,10 +472,8 @@ pub fn solve_layer1(
         fingerprint: compiled.model.fingerprint,
     });
     let outcome = backend.solve(&compiled.model, limits, sink);
-    let status = outcome.status();
-    sink.record(KernelEvent::SolveFinished { status });
-    let (backend_telemetry, diagnostics) = match &outcome {
-        BackendOutcome::Solved { telemetry, .. } => (telemetry.clone(), None),
+    let (status, backend_telemetry, diagnostics) = match &outcome {
+        BackendOutcome::Solved { telemetry, .. } => (SolveStatus::Solved, telemetry.clone(), None),
         BackendOutcome::Infeasible {
             diagnostics,
             telemetry,
@@ -455,36 +485,82 @@ pub fn solve_layer1(
         | BackendOutcome::BackendFailure {
             diagnostics,
             telemetry,
-        } => (telemetry.clone(), Some(diagnostics.clone())),
+        } => (
+            outcome.status(),
+            telemetry.clone(),
+            Some(diagnostics.clone()),
+        ),
     };
-    let telemetry = KernelTelemetry {
+    let base_telemetry = || KernelTelemetry {
         model: compiled.model.stats(),
         solve_requests: 1,
         status,
         backend: backend.name().to_string(),
-        backend_telemetry,
+        backend_telemetry: backend_telemetry.clone(),
     };
-    Ok(match outcome {
+    match outcome {
         BackendOutcome::Solved { .. } => match compiled.assignment(&outcome) {
-            Ok(assignment) => KernelOutcome::Solved {
-                assignment,
-                telemetry,
-            },
-            Err(error) => return Err(error),
+            Ok(assignment) => {
+                sink.record(KernelEvent::SolveFinished {
+                    status: SolveStatus::Solved,
+                });
+                Ok(KernelOutcome::Solved {
+                    assignment,
+                    telemetry: base_telemetry(),
+                })
+            }
+            Err(error) => {
+                let diagnostics = BackendDiagnostics {
+                    operation: error.operation.into(),
+                    code: error.code.into(),
+                    message: error.message,
+                };
+                sink.record(KernelEvent::SolveFinished {
+                    status: SolveStatus::BackendFailure,
+                });
+                Ok(KernelOutcome::BackendFailure {
+                    diagnostics,
+                    telemetry: KernelTelemetry {
+                        status: SolveStatus::BackendFailure,
+                        ..base_telemetry()
+                    },
+                })
+            }
         },
-        BackendOutcome::Infeasible { .. } => KernelOutcome::Infeasible {
-            diagnostics: diagnostics.expect("diagnostics for infeasible"),
-            telemetry,
-        },
-        BackendOutcome::Limit { .. } => KernelOutcome::Limit {
-            diagnostics: diagnostics.expect("diagnostics for limit"),
-            telemetry,
-        },
-        BackendOutcome::BackendFailure { .. } => KernelOutcome::BackendFailure {
-            diagnostics: diagnostics.expect("diagnostics for backend failure"),
-            telemetry,
-        },
-    })
+        BackendOutcome::Infeasible { .. } => {
+            sink.record(KernelEvent::SolveFinished { status });
+            Ok(KernelOutcome::Infeasible {
+                diagnostics: diagnostics.unwrap_or_else(|| BackendDiagnostics {
+                    operation: "backend.solve".into(),
+                    code: "MISSING_DIAGNOSTICS".into(),
+                    message: "backend returned infeasible without diagnostics".into(),
+                }),
+                telemetry: base_telemetry(),
+            })
+        }
+        BackendOutcome::Limit { .. } => {
+            sink.record(KernelEvent::SolveFinished { status });
+            Ok(KernelOutcome::Limit {
+                diagnostics: diagnostics.unwrap_or_else(|| BackendDiagnostics {
+                    operation: "backend.solve".into(),
+                    code: "MISSING_DIAGNOSTICS".into(),
+                    message: "backend returned limit without diagnostics".into(),
+                }),
+                telemetry: base_telemetry(),
+            })
+        }
+        BackendOutcome::BackendFailure { .. } => {
+            sink.record(KernelEvent::SolveFinished { status });
+            Ok(KernelOutcome::BackendFailure {
+                diagnostics: diagnostics.unwrap_or_else(|| BackendDiagnostics {
+                    operation: "backend.solve".into(),
+                    code: "MISSING_DIAGNOSTICS".into(),
+                    message: "backend returned failure without diagnostics".into(),
+                }),
+                telemetry: base_telemetry(),
+            })
+        }
+    }
 }
 
 pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, RequestError> {
@@ -493,7 +569,7 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
     let mut meanings = Vec::new();
     let mut gear_vars: BTreeMap<(Slot, String), usize> = BTreeMap::new();
     let mut candidates: BTreeMap<Slot, Vec<GearCandidate>> = BTreeMap::new();
-    for slot in CANONICAL_SLOTS {
+    for &slot in CANONICAL_SLOTS {
         let Some(domain) = request.domains.get(&slot) else {
             continue;
         };
@@ -518,7 +594,7 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
     }
 
     let mut rows = Vec::new();
-    for slot in CANONICAL_SLOTS {
+    for &slot in CANONICAL_SLOTS {
         let Some(domain) = candidates.get(&slot) else {
             continue;
         };
@@ -573,7 +649,10 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
         .collect();
     let mut set_vars: BTreeMap<(String, u16), usize> = BTreeMap::new();
     for set in &used_sets {
-        for tier in request.set_tiers.get(set).expect("validated set tiers") {
+        let Some(tiers) = request.set_tiers.get(set) else {
+            return Err(RequestError::UnknownSet { set: set.clone() });
+        };
+        for tier in tiers {
             let id = variables.len();
             variables.push(BinaryVariable {
                 name: format!("set/{}/tier-{}", set, tier.pieces),
@@ -584,7 +663,9 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
             });
             set_vars.insert((set.clone(), tier.pieces), id);
         }
-        let tiers = request.set_tiers.get(set).expect("validated set tiers");
+        let Some(tiers) = request.set_tiers.get(set) else {
+            return Err(RequestError::UnknownSet { set: set.clone() });
+        };
         rows.push(LinearRow {
             name: format!("set/{set}/at_most_one_tier"),
             terms: tiers
@@ -626,6 +707,24 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
         candidates.get(&Slot::MainHand),
         candidates.get(&Slot::OffHand),
     ) {
+        let tier_grants_for_kind = |kind: WeaponKind| {
+            used_sets
+                .iter()
+                .flat_map(|set| {
+                    request
+                        .set_tiers
+                        .get(set)
+                        .into_iter()
+                        .flat_map(move |tiers| {
+                            tiers.iter().filter(move |tier| match kind {
+                                WeaponKind::Melee => tier.dual_wield_melee,
+                                WeaponKind::Ranged => tier.dual_wield_ranged,
+                            })
+                        })
+                        .map(move |tier| (set.clone(), tier.pieces))
+                })
+                .collect::<Vec<_>>()
+        };
         for m in main {
             for o in off {
                 let mut compatible = true;
@@ -639,19 +738,11 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
                             WeaponKind::Ranged => m.dual_wield_ranged || o.dual_wield_ranged,
                         });
                     if m.weapon_kind == Some(off_kind) {
-                        for set in [m.set.as_ref(), o.set.as_ref()].into_iter().flatten() {
-                            if let Some(tiers) = request.set_tiers.get(set) {
-                                tier_grants.extend(
-                                    tiers
-                                        .iter()
-                                        .filter(|t| match off_kind {
-                                            WeaponKind::Melee => t.dual_wield_melee,
-                                            WeaponKind::Ranged => t.dual_wield_ranged,
-                                        })
-                                        .map(|t| (set.clone(), t.pieces)),
-                                );
-                            }
-                        }
+                        // Authoritative loadout legality counts every
+                        // equipped set piece.  Therefore an armor/jewelry
+                        // set tier can grant dual wield for a weapon pair
+                        // even when neither weapon belongs to that set.
+                        tier_grants = tier_grants_for_kind(off_kind);
                     }
                 }
                 if !compatible {
@@ -740,6 +831,11 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
 }
 
 fn validate_request(request: &Layer1Request) -> Result<(), RequestError> {
+    for &slot in CANONICAL_SLOTS {
+        if !request.domains.contains_key(&slot) {
+            return Err(RequestError::MissingDomain { slot });
+        }
+    }
     for (slot, domain) in &request.domains {
         if domain.is_empty() {
             return Err(RequestError::EmptyDomain { slot: *slot });
@@ -786,14 +882,56 @@ fn validate_request(request: &Layer1Request) -> Result<(), RequestError> {
     }
     for (set, tiers) in &request.set_tiers {
         let mut previous = 0;
+        let mut seen = BTreeSet::new();
         for tier in tiers {
-            if tier.pieces == 0 || tier.pieces <= previous {
+            if tier.pieces == 0 {
+                return Err(RequestError::InvalidSetTier {
+                    set: set.clone(),
+                    pieces: tier.pieces,
+                });
+            }
+            if !seen.insert(tier.pieces) {
+                return Err(RequestError::DuplicateSetTier {
+                    set: set.clone(),
+                    pieces: tier.pieces,
+                });
+            }
+            if tier.pieces < previous {
                 return Err(RequestError::InvalidSetTier {
                     set: set.clone(),
                     pieces: tier.pieces,
                 });
             }
             previous = tier.pieces;
+        }
+        let max_attainable = request
+            .domains
+            .values()
+            .filter(|domain| domain.iter().any(|c| c.set.as_deref() == Some(set)))
+            .count() as u16;
+        if max_attainable > 0 {
+            for pieces in 1..=max_attainable {
+                if !seen.contains(&pieces) {
+                    return Err(RequestError::MissingSetTier {
+                        set: set.clone(),
+                        pieces,
+                    });
+                }
+            }
+        }
+    }
+    // A set candidate must have exact-tier data.  This also catches an empty
+    // set table, which otherwise would make every such candidate impossible.
+    for set in request
+        .domains
+        .values()
+        .flat_map(|domain| domain.iter().filter_map(|c| c.set.as_ref()))
+    {
+        if request.set_tiers.get(set).is_none_or(Vec::is_empty) {
+            return Err(RequestError::MissingSetTier {
+                set: set.clone(),
+                pieces: 1,
+            });
         }
     }
     Ok(())
@@ -854,11 +992,17 @@ mod tests {
     }
 
     fn request() -> Layer1Request {
+        let mut domains = BTreeMap::from([(
+            Slot::Head,
+            vec![candidate("z", Slot::Head), candidate("a", Slot::Head)],
+        )]);
+        for &slot in CANONICAL_SLOTS {
+            domains
+                .entry(slot)
+                .or_insert_with(|| vec![candidate("a", slot)]);
+        }
         Layer1Request {
-            domains: BTreeMap::from([(
-                Slot::Head,
-                vec![candidate("z", Slot::Head), candidate("a", Slot::Head)],
-            )]),
+            domains,
             ..Default::default()
         }
     }
@@ -914,6 +1058,16 @@ mod tests {
     }
 
     #[test]
+    fn missing_canonical_slot_is_rejected_before_backend() {
+        let mut r = request();
+        r.domains.remove(&Slot::Feet);
+        assert!(matches!(
+            compile_layer1(&r),
+            Err(RequestError::MissingDomain { slot: Slot::Feet })
+        ));
+    }
+
+    #[test]
     fn set_tier_is_exact_and_contributes_floor() {
         let mut r = request();
         r.domains.get_mut(&Slot::Head).unwrap()[0].set = Some("s".into());
@@ -933,8 +1087,37 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_set_tiers_are_reported_as_duplicates() {
+        let mut r = request();
+        r.domains.get_mut(&Slot::Head).unwrap()[0].set = Some("s".into());
+        r.set_tiers.insert(
+            "s".into(),
+            vec![
+                SetTier {
+                    pieces: 1,
+                    resistances: [0; 9],
+                    dual_wield_melee: false,
+                    dual_wield_ranged: false,
+                },
+                SetTier {
+                    pieces: 1,
+                    resistances: [0; 9],
+                    dual_wield_melee: false,
+                    dual_wield_ranged: false,
+                },
+            ],
+        );
+        assert!(matches!(
+            compile_layer1(&r),
+            Err(RequestError::DuplicateSetTier { pieces: 1, .. })
+        ));
+    }
+
+    #[test]
     fn two_hand_and_dual_wield_constraints_are_explicit() {
-        let mut r = Layer1Request::default();
+        let mut r = request();
+        r.domains.remove(&Slot::MainHand);
+        r.domains.remove(&Slot::OffHand);
         let mut main = candidate("main", Slot::MainHand);
         main.two_handed = true;
         let off = candidate("off", Slot::OffHand);
@@ -950,23 +1133,31 @@ mod tests {
 
     #[test]
     fn dual_wield_grant_and_set_grant_relax_only_matching_pairs() {
-        let mut r = Layer1Request::default();
+        let mut r = request();
         let mut main = candidate("main", Slot::MainHand);
         main.weapon_kind = Some(WeaponKind::Melee);
-        main.set = Some("duelist".into());
         let mut off = candidate("off", Slot::OffHand);
         off.weapon_kind = Some(WeaponKind::Melee);
-        off.set = Some("duelist".into());
         r.domains.insert(Slot::MainHand, vec![main]);
         r.domains.insert(Slot::OffHand, vec![off]);
+        r.domains.get_mut(&Slot::Head).unwrap()[0].set = Some("duelist".into());
+        r.domains.get_mut(&Slot::Shoulders).unwrap()[0].set = Some("duelist".into());
         r.set_tiers.insert(
             "duelist".into(),
-            vec![SetTier {
-                pieces: 2,
-                resistances: [0; 9],
-                dual_wield_melee: true,
-                dual_wield_ranged: false,
-            }],
+            vec![
+                SetTier {
+                    pieces: 1,
+                    resistances: [0; 9],
+                    dual_wield_melee: false,
+                    dual_wield_ranged: false,
+                },
+                SetTier {
+                    pieces: 2,
+                    resistances: [0; 9],
+                    dual_wield_melee: true,
+                    dual_wield_ranged: false,
+                },
+            ],
         );
         let m = compile_layer1(&r).unwrap().model;
         let row = m
@@ -976,7 +1167,9 @@ mod tests {
             .expect("set grant still has a guarded pair row");
         assert!(row.terms.iter().any(|t| t.coefficient == -1));
 
-        let mut r = Layer1Request::default();
+        let mut r = request();
+        r.domains.remove(&Slot::MainHand);
+        r.domains.remove(&Slot::OffHand);
         let mut main = candidate("main", Slot::MainHand);
         main.weapon_kind = Some(WeaponKind::Melee);
         main.dual_wield_melee = true;
@@ -1005,10 +1198,10 @@ mod tests {
                 _: SolveLimits,
                 _: &mut dyn EventSink,
             ) -> BackendOutcome {
-                let mut selected = vec![false; model.variables.len()];
+                let mut selected = vec![0.0; model.variables.len()];
                 for (i, variable) in model.variables.iter().enumerate() {
                     if variable.name.ends_with("/a") {
-                        selected[i] = true;
+                        selected[i] = 1.0;
                     }
                 }
                 BackendOutcome::Solved {
@@ -1033,6 +1226,101 @@ mod tests {
     }
 
     #[test]
+    fn malformed_backend_assignments_fail_closed_with_typed_diagnostics() {
+        struct Malformed(&'static str);
+        impl FeasibilityBackend for Malformed {
+            fn name(&self) -> &'static str {
+                "malformed"
+            }
+            fn solve(
+                &mut self,
+                model: &BinaryLinearModel,
+                _: SolveLimits,
+                _: &mut dyn EventSink,
+            ) -> BackendOutcome {
+                let selected = match self.0 {
+                    "short" => vec![0.0],
+                    "fractional" => {
+                        let mut values = vec![0.0; model.variables.len()];
+                        values[0] = 0.5;
+                        values
+                    }
+                    "multiple" => {
+                        let mut values = vec![0.0; model.variables.len()];
+                        values[0] = 1.0;
+                        values[1] = 1.0;
+                        values
+                    }
+                    "missing" => vec![0.0; model.variables.len()],
+                    _ => unreachable!(),
+                };
+                BackendOutcome::Solved {
+                    assignment: BinaryAssignment { selected },
+                    telemetry: BackendTelemetry::default(),
+                }
+            }
+        }
+        for (kind, code) in [
+            ("short", "MALFORMED_ASSIGNMENT_LENGTH"),
+            ("fractional", "MALFORMED_ASSIGNMENT_VALUE"),
+            ("multiple", "MALFORMED_ASSIGNMENT_MULTIPLE"),
+            ("missing", "MALFORMED_ASSIGNMENT_MISSING"),
+        ] {
+            let mut backend = Malformed(kind);
+            let mut sink = VecEventSink::default();
+            let outcome =
+                solve_layer1(&request(), &mut backend, SolveLimits::default(), &mut sink).unwrap();
+            let KernelOutcome::BackendFailure {
+                diagnostics,
+                telemetry,
+            } = outcome
+            else {
+                panic!("{kind} must fail closed")
+            };
+            assert_eq!(diagnostics.operation, "translate_assignment");
+            assert_eq!(diagnostics.code, code);
+            assert_eq!(telemetry.status, SolveStatus::BackendFailure);
+            assert!(matches!(
+                sink.0.last(),
+                Some(KernelEvent::SolveFinished {
+                    status: SolveStatus::BackendFailure
+                })
+            ));
+        }
+    }
+
+    #[test]
+    fn invalid_limits_are_rejected_and_emit_an_event() {
+        struct Never;
+        impl FeasibilityBackend for Never {
+            fn name(&self) -> &'static str {
+                "never"
+            }
+            fn solve(
+                &mut self,
+                _: &BinaryLinearModel,
+                _: SolveLimits,
+                _: &mut dyn EventSink,
+            ) -> BackendOutcome {
+                panic!("invalid limits must not call backend")
+            }
+        }
+        let mut backend = Never;
+        let mut sink = VecEventSink::default();
+        let result = solve_layer1(
+            &request(),
+            &mut backend,
+            SolveLimits {
+                max_nodes: Some(0),
+                ..Default::default()
+            },
+            &mut sink,
+        );
+        assert!(matches!(result, Err(RequestError::InvalidLimits)));
+        assert_eq!(sink.0, vec![KernelEvent::RequestRejected]);
+    }
+
+    #[test]
     fn typed_backend_statuses_are_preserved() {
         struct Fake;
         impl FeasibilityBackend for Fake {
@@ -1047,6 +1335,8 @@ mod tests {
             ) -> BackendOutcome {
                 BackendOutcome::Limit {
                     diagnostics: BackendDiagnostics {
+                        operation: "solve".into(),
+                        code: "LIMIT".into(),
                         message: "budget".into(),
                     },
                     telemetry: BackendTelemetry::default(),
