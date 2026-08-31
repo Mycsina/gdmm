@@ -17,7 +17,21 @@ def contrib(item):
     s = item.get("stats", {})
     allr = float(s.get("defensiveAllResistance", 0.0))
     elem = float(s.get("defensiveElementalResistance", 0.0))
-    return [allr + elem if i < 3 else allr for i in range(9)]
+    # gdmm's authoritative sheet uses direct defensive<Type> fields, with
+    # vitality authored as defensiveLife. Preserve the old elemental/all
+    # expansion while including the individual resistance vocabulary.
+    direct = [
+        float(s.get("defensiveFire", 0.0)),
+        float(s.get("defensiveCold", 0.0)),
+        float(s.get("defensiveLightning", 0.0)),
+        float(s.get("defensivePoison", 0.0)),
+        float(s.get("defensivePierce", 0.0)),
+        float(s.get("defensiveAether", 0.0)),
+        float(s.get("defensiveChaos", 0.0)),
+        float(s.get("defensiveLife", 0.0)),
+        float(s.get("defensiveBleeding", 0.0)),
+    ]
+    return [v + allr + (elem if i < 3 else 0.0) for i, v in enumerate(direct)]
 
 def candidates(items, slot):
     # Ring base records resolve in either ring UI slot. Main/offhand are kept
@@ -37,19 +51,47 @@ def addon_slots(addon, slot):
     if slot in ("Ring 1", "Ring 2"): want = "ring"
     return any(flag == want and enabled for flag, enabled in addon.get("augment_slots", []))
 
-def solve(items, components=None, augments=None, enforce_floors=True):
+def item_flags(item):
+    slot=item["slot"]
+    if slot == "Ring 1": return {"ring","bracelet"}
+    fixed={"Head":"head","Shoulders":"shoulders","Chest":"chest","Hands":"hands","Legs":"legs","Waist":"waist","Feet":"feet","Amulet":"amulet","Medal":"medal","Relic":"relic"}
+    if slot in fixed: return {fixed[slot]}
+    t=item.get("type_name","")
+    if slot == "Off Hand": return {"shield"} if t == "WeaponArmor_Shield" else {"offhand"}
+    if item.get("two_hand"):
+        return {"sword2h" if "Sword" in t else "axe2h" if "Axe" in t else "mace2h" if "Mace" in t else "spear2h" if "Spear" in t else "ranged2h"}
+    return {"ranged1h"} if "Ranged1h" in t else {"sword" if "Sword" in t else "axe" if "Axe" in t else "mace" if "Mace" in t else "dagger" if "Dagger" in t else "scepter" if "Scepter" in t else "ranged1h"}
+
+def addon_matches_item(addon, item):
+    return any(enabled and flag in item_flags(item) for flag,enabled in addon.get("augment_slots",[]))
+
+def solve(items, components=None, augments=None, enforce_floors=True, items_sets=None):
     pool={s:candidates(items,s) for s in SLOTS}
     if any(not v for v in pool.values()): return None, {"status":"empty-domain"}
     vars=[]
     for s in SLOTS:
         for i in pool[s]: vars.append(("base",s,i))
-    addon_vars=[]
+    base_vars=vars[:]; addon_vars=[]
     if components is not None and augments is not None:
         for kind, addons in (("component",components),("augment",augments)):
             for s in SLOTS:
                 for a in addons:
+                    # Keep the slot filter as a cheap prefilter. The selected
+                    # base-item type is checked by the conditional row below.
                     if addon_slots(a,s): addon_vars.append((kind,s,a))
         vars.extend(addon_vars)
+    # Exact active set tiers. Threshold variables encode count >= q, and tier
+    # variables select exactly one active tier without summing lower tiers.
+    set_thresholds=[]; set_tiers=[]
+    for si,st in enumerate(items_sets or []):
+        tiers=st.get("tiers",[])
+        if not tiers: continue
+        for q in range(1,len(st["members"])+1):
+            set_thresholds.append((si,q))
+            vars.append(("set_count",si,q,None))
+        for ti,tier in enumerate(tiers[:len(st["members"])]):
+            set_tiers.append(("set_tier",si,ti,tier.get("stats",{})))
+            vars.append(("set_tier",si,ti,tier.get("stats",{})))
     h=Highs(); h.setOptionValue("output_flag", False); h.setOptionValue("presolve", "on")
     # x binaries and nine additive floor rows.
     n=len(vars); h.addVars(n, [0.0]*n, [1.0]*n)
@@ -61,12 +103,35 @@ def solve(items, components=None, augments=None, enforce_floors=True):
         for kind in ("component", "augment"):
             idx=[j for j,v in enumerate(vars) if v[0]==kind and v[1]==s]
             if idx: rows.append((idx,[1.0]*len(idx),0.0,1.0))
+            for aj in idx:
+                addon=vars[aj][2]
+                compatible=[j for j,v in enumerate(vars) if v[0]=="base" and v[1]==s and addon_matches_item(addon,v[2])]
+                rows.append(([aj]+compatible,[1.0]+[-1.0]*len(compatible),float("-inf"),0.0))
+    # Threshold and active-tier equations for each set.
+    for si,st in enumerate(items_sets or []):
+        members=set(st.get("members",[])); nmem=max(1,len(members));
+        member_idx=[j for j,v in enumerate(vars) if v[0]=="base" and v[2].get("path") in members]
+        counts=[j for j,v in enumerate(vars) if v[0]=="set_count" and v[1]==si]
+        for j in counts:
+            q=vars[j][2]
+            rows.append((member_idx+[j],[1.0]*len(member_idx)+[-float(nmem)],float(q-nmem),float("inf")))
+            rows.append((member_idx+[j],[1.0]*len(member_idx)+[float(nmem)],float("-inf"),float(q-1+nmem)))
+        tiers=[j for j,v in enumerate(vars) if v[0]=="set_tier" and v[1]==si]
+        for j in tiers:
+            ti=vars[j][2]; qidx=next(k for k in counts if vars[k][2]==ti+1)
+            nextidx=next((k for k in counts if vars[k][2]==ti+2),None)
+            if nextidx is None: rows.append(([j,qidx],[1.0,-1.0],0.0,0.0))
+            else: rows.append(([j,qidx,nextidx],[1.0,-1.0,1.0],0.0,0.0))
     if enforce_floors:
         for ri in range(9):
             idx=[]; vals=[]
             for j,v in enumerate(vars):
-                it = v[2]
-                idx.append(j); vals.append(contrib(it)[ri])
+                idx.append(j)
+                if v[0] in ("base","component","augment"):
+                    vals.append(contrib(v[2])[ri])
+                elif v[0]=="set_tier":
+                    s=v[3]; vals.append(float(s.get("defensiveAllResistance",0))+float(s.get("defensiveElementalResistance",0) if ri<3 else 0)+float(s.get("defensiveFire",0) if ri==0 else 0)+float(s.get("defensiveCold",0) if ri==1 else 0)+float(s.get("defensiveLightning",0) if ri==2 else 0)+float(s.get("defensivePoison",0) if ri==3 else 0)+float(s.get("defensivePierce",0) if ri==4 else 0)+float(s.get("defensiveAether",0) if ri==5 else 0)+float(s.get("defensiveChaos",0) if ri==6 else 0)+float(s.get("defensiveLife",0) if ri==7 else 0)+float(s.get("defensiveBleeding",0) if ri==8 else 0))
+                else: vals.append(0.0)
             rows.append((idx,vals,float(TARGET[ri]+PENALTY[ri]),float("inf")))
     for idx,vals,lo,hi in rows: h.addRow(lo,hi,len(idx),idx,vals)
     # Neutral deterministic tie-break: stable low item id/path, no quality.
@@ -86,12 +151,15 @@ def solve(items, components=None, augments=None, enforce_floors=True):
     for kind,slot,item in addon_vars:
         if (kind,slot) in chosen:
             info["raw_resists"]=[v + contrib(chosen[(kind,slot)])[r] for r,v in enumerate(info["raw_resists"])]
+    for kind,si,ti,stats in set_tiers:
+        if (kind,si,ti) in chosen:
+            pseudo={"stats":stats}; info["raw_resists"]=[v+contrib(pseudo)[r] for r,v in enumerate(info["raw_resists"])]
     info["effective_resists"]=[info["raw_resists"][r]-PENALTY[r] for r in range(9)]
     return chosen,info
 
 def main():
     src=pathlib.Path(sys.argv[1]); out=pathlib.Path(sys.argv[2]); x=json.loads(src.read_text())
-    t0=time.perf_counter(); chosen,info=solve(x["items"],x.get("components"),x.get("augments")); info["context_construction_s"]=0.0; info["translation_validation_s"]=0.0
+    t0=time.perf_counter(); chosen,info=solve(x["items"],x.get("components"),x.get("augments"),True,x.get("sets")); info["context_construction_s"]=0.0; info["translation_validation_s"]=0.0
     if chosen:
         info["paths"]={s:chosen[("base",s)]["path"] for s in SLOTS}
         info["components"]={s:chosen[("component",s)]["path"] for s in SLOTS if ("component",s) in chosen}

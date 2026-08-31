@@ -1,77 +1,76 @@
-case=grenado-real layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002487
-case=grenado-real layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002414
-case=skeleton-0 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002092
-case=skeleton-0 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002315
-case=skeleton-1 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002045
-case=skeleton-1 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002240
-case=skeleton-2 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002027
-case=skeleton-2 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002249
-case=skeleton-3 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002015
-case=skeleton-3 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002224
-case=skeleton-4 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002026
-case=skeleton-4 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002220
-case=skeleton-5 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002069
-case=skeleton-5 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002223
-case=skeleton-6 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002027
-case=skeleton-6 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002228
-case=skeleton-7 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002029
-case=skeleton-7 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002351
-case=skeleton-8 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002058
-case=skeleton-8 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002298
-case=skeleton-9 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002033
-case=skeleton-9 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002245
-case=skeleton-10 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002021
-case=skeleton-10 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002232
-case=skeleton-11 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002054
-case=skeleton-11 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002252
-case=skeleton-12 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002009
-case=skeleton-12 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002242
-case=skeleton-13 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002164
-case=skeleton-13 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002289
-case=skeleton-14 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002043
-case=skeleton-14 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002261
-case=skeleton-15 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002030
-case=skeleton-15 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002259
-case=skeleton-16 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002038
-case=skeleton-16 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002252
-case=skeleton-17 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002018
-case=skeleton-17 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002250
-case=skeleton-18 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002032
-case=skeleton-18 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002252
-case=skeleton-19 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002021
-case=skeleton-19 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002249
-case=skeleton-20 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002032
-case=skeleton-20 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002248
-case=skeleton-21 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002026
-case=skeleton-21 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002245
-case=skeleton-22 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002010
-case=skeleton-22 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002317
-case=skeleton-23 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002013
-case=skeleton-23 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002258
-case=skeleton-24 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002022
-case=skeleton-24 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002258
-case=skeleton-25 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002021
-case=skeleton-25 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002267
-case=skeleton-26 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002016
-case=skeleton-26 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002265
-case=skeleton-27 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002026
-case=skeleton-27 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002240
-case=skeleton-28 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002019
-case=skeleton-28 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002252
-case=skeleton-29 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002008
-case=skeleton-29 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002240
-case=skeleton-30 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002016
-case=skeleton-30 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002321
-case=skeleton-31 layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002065
-case=skeleton-31 layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002342
-case=pet-real layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002042
-case=pet-real layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002261
-case=dar-real layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002051
-case=dar-real layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002313
-case=rotation-real layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002038
-case=rotation-real layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002258
-case=dot-real layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002018
-case=dot-real layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002351
-case=retal-real layer=L1 status=HighsModelStatus.kInfeasible vars=7348 rows=23 nnz=73480 solver_s=0.002037
-case=retal-real layer=L2 status=HighsModelStatus.kInfeasible vars=8336 rows=47 nnz=83360 solver_s=0.002312
-validator_control_rc=0
+case=grenado-real layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.700750
+case=grenado-real layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.732849
+case=skeleton-0 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.687798
+case=skeleton-0 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.732019
+case=skeleton-1 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.687126
+case=skeleton-1 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.736843
+case=skeleton-2 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.694244
+case=skeleton-2 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.732489
+case=skeleton-3 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.690405
+case=skeleton-3 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.730894
+case=skeleton-4 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.685280
+case=skeleton-4 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.732866
+case=skeleton-5 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.701963
+case=skeleton-5 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.735765
+case=skeleton-6 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.694784
+case=skeleton-6 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.731470
+case=skeleton-7 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.690045
+case=skeleton-7 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.737448
+case=skeleton-8 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.699082
+case=skeleton-8 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.732435
+case=skeleton-9 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.687082
+case=skeleton-9 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.732329
+case=skeleton-10 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.690573
+case=skeleton-10 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.736499
+case=skeleton-11 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.696586
+case=skeleton-11 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.738105
+case=skeleton-12 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.694822
+case=skeleton-12 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.735216
+case=skeleton-13 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.693438
+case=skeleton-13 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.736200
+case=skeleton-14 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.699787
+case=skeleton-14 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.733854
+case=skeleton-15 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.690788
+case=skeleton-15 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.734139
+case=skeleton-16 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.689771
+case=skeleton-16 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.736943
+case=skeleton-17 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.695004
+case=skeleton-17 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.737584
+case=skeleton-18 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.693215
+case=skeleton-18 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.736857
+case=skeleton-19 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.691467
+case=skeleton-19 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.732073
+case=skeleton-20 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.706190
+case=skeleton-20 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.734216
+case=skeleton-21 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.690081
+case=skeleton-21 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.736315
+case=skeleton-22 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.688176
+case=skeleton-22 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.733465
+case=skeleton-23 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.696130
+case=skeleton-23 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.732990
+case=skeleton-24 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.689195
+case=skeleton-24 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.739994
+case=skeleton-25 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.688227
+case=skeleton-25 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.749247
+case=skeleton-26 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.688413
+case=skeleton-26 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.732707
+case=skeleton-27 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.691340
+case=skeleton-27 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.731254
+case=skeleton-28 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.688912
+case=skeleton-28 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.730603
+case=skeleton-29 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.688865
+case=skeleton-29 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.732935
+case=skeleton-30 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.694060
+case=skeleton-30 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.734040
+case=skeleton-31 layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.689985
+case=skeleton-31 layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.727387
+case=pet-real layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.694312
+case=pet-real layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.734187
+case=dar-real layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.689289
+case=dar-real layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.738165
+case=rotation-real layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.691281
+case=rotation-real layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.733793
+case=dot-real layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.690169
+case=dot-real layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.734782
+case=retal-real layer=L1 status=HighsModelStatus.kOptimal vars=8846 rows=2270 nnz=96494 mip_nodes=7 simplex_iterations=10002 solver_s=1.702623
+case=retal-real layer=L2 status=HighsModelStatus.kOptimal vars=9834 rows=3282 nnz=588823 mip_nodes=21 simplex_iterations=11117 solver_s=1.732586

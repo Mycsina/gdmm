@@ -12,10 +12,14 @@ fn main() -> Result<()> {
     let mut vocab = StatVocab::new();
     let trees = gd_model::skills::class_trees(&store, &mut vocab);
     let db = items::build_item_db(&store, &mut vocab);
+    // Canonical gdmm sheet vocabulary: direct resist fields use defensive<Type>,
+    // and vitality is authored as defensiveLife. The previous experiment looked
+    // only for *Resistance names and silently dropped these fields.
     let resist_names = [
-        "defensiveFireResistance", "defensiveColdResistance", "defensiveLightningResistance",
-        "defensivePoisonResistance", "defensivePierceResistance", "defensiveAetherResistance",
-        "defensiveChaosResistance", "defensiveVitalityResistance", "defensiveBleedingResistance",
+        "defensiveFire", "defensiveCold", "defensiveLightning",
+        "defensivePoison", "defensivePierce", "defensiveAether",
+        "defensiveChaos", "defensiveLife", "defensiveBleeding",
+        "defensiveElementalResistance", "defensiveAllResistance",
     ];
     let mut stat_idxs = BTreeMap::new();
     for n in resist_names { if let Some(i) = vocab.get(n) { stat_idxs.insert(n, i); } }
@@ -32,12 +36,12 @@ fn main() -> Result<()> {
         let mut stats = BTreeMap::new();
         for &(idx, value) in &item.stats {
             let name = vocab.name(idx);
-            if stat_idxs.values().any(|i| *i == idx) || name.contains("Resistance") || name.contains("resistance") {
+            if stat_idxs.values().any(|i| *i == idx) {
                 stats.insert(name.to_string(), value);
             }
         }
         json!({
-            "path": item.path, "name": item.name, "slot": slot_name(item.slot),
+            "path": item.path, "name": item.name, "type_name": item.type_name, "slot": slot_name(item.slot),
             "level": item.level, "classification": format!("{:?}", item.classification),
             "stats": stats, "set": item.set, "two_hand": item.two_hand,
             "reqs": item.reqs, "augment_slots": item.augment_slots,
@@ -56,7 +60,7 @@ fn main() -> Result<()> {
             let mut stats = BTreeMap::new();
             for &(idx, value) in tier {
                 let name = vocab.name(idx);
-                if name.contains("Resistance") || name.contains("resistance") {
+                if stat_idxs.values().any(|i| *i == idx) {
                     stats.insert(name.to_string(), value);
                 }
             }
@@ -73,7 +77,7 @@ fn main() -> Result<()> {
         skills.push(json!({"id": t.id, "name": t.name, "skills": tree_skills}));
     }
     let value = json!({
-        "schema": "gdmm-highs-export-v1", "provenance": store.provenance,
+        "schema": "gdmm-highs-export-v2-direct-resistance", "provenance": store.provenance,
         "vocab_resist_names": stat_idxs.keys().collect::<Vec<_>>(), "raw_resist_fields": raw_resist_fields, "slots": slots,
         "items": out_items, "components": components, "augments": augments, "sets": sets, "classes": skills,
         "counts": {"items": db.items.len(), "player_usable": out_items.len(), "components": db.components.len(), "augments": db.augments.len()}

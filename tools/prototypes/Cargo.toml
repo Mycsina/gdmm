@@ -7,9 +7,14 @@ edition = "2024"
 anyhow = "1"
 serde_json = "1"
 gd-model = { path = "../../crates/gd-model" }
+gd-data = { path = "../../crates/gd-data" }
 
 [[bin]]
 name = "export-model"
 path = "export_model.rs"
+
+[[bin]]
+name = "resist-census"
+path = "resist_census.rs"
 
 [workspace]

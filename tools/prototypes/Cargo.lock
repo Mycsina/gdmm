@@ -99,6 +99,7 @@ name = "gdmm-highs-export"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "gd-data",
  "gd-model",
  "serde_json",
 ]
