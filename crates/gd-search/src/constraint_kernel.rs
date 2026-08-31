@@ -644,6 +644,15 @@ fn filter_fixed_addons(
     let suffix = policy.gear.suffix.get(&slot);
     let component = policy.components.frozen.get(&slot);
     let augment = policy.augments.frozen.get(&slot);
+    if slot == Slot::OffHand && candidates.is_empty() {
+        if prefix.is_some() || suffix.is_some() || component.is_some() || augment.is_some() {
+            return Err(Layer1Error::UnsupportedPolicy {
+                code: "EMPTY_OFFHAND_ADDON_PIN",
+                message: "an absent offhand cannot preserve an affix, component, or augment".into(),
+            });
+        }
+        return Ok(());
+    }
     let fixed_base = is_base_fixed(request, slot);
     let old = std::mem::take(candidates);
     let mut filtered = Vec::with_capacity(old.len());
@@ -2059,12 +2068,42 @@ mod tests {
         request
             .candidates
             .insert(Slot::OffHand, Layer1Candidates(Vec::new()));
+        let policy = CompiledBuildPolicy::default();
+        request.policy = Some(&policy);
         let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
         let outcome = kernel.solve(&request);
         let Layer1Outcome::Validated(value) = outcome else {
             panic!("two-handed build with no offhand candidates should solve")
         };
         assert!(!value.build.gear.items.contains_key(&Slot::OffHand));
+    }
+
+    #[test]
+    fn absent_offhand_addon_pin_is_rejected_before_backend() {
+        let fixture = test_fixture_with_two_hand(true);
+        let mut request = make_request(fixture);
+        request
+            .candidates
+            .insert(Slot::OffHand, Layer1Candidates(Vec::new()));
+        let mut policy = CompiledBuildPolicy::default();
+        policy.components.frozen.insert(Slot::OffHand, None);
+        request.policy = Some(&policy);
+        let calls = Rc::new(Cell::new(0));
+        let mut kernel = ConstraintKernel::new(FakeBackend {
+            mode: BackendMode::Solved,
+            calls: calls.clone(),
+        });
+        let Layer1Outcome::InvalidRequest { error } = kernel.solve(&request) else {
+            panic!("absent offhand addon pin must fail before backend")
+        };
+        assert!(matches!(
+            error,
+            Layer1Error::UnsupportedPolicy {
+                code: "EMPTY_OFFHAND_ADDON_PIN",
+                ..
+            }
+        ));
+        assert_eq!(calls.get(), 0);
     }
 
     #[test]
