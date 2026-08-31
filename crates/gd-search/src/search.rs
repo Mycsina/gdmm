@@ -4043,8 +4043,8 @@ impl<'a> SearchEngine<'a> {
                         self.archive_gate_rejections += 1;
                     }
                     if debug {
-                        let reasons: Vec<String> = validator
-                            .validate(&build)
+                        let reasons: Vec<String> = self
+                            .validator_validate(&validator, &build)
                             .iter()
                             .map(|v| format!("{:?}", v.code))
                             .collect();
@@ -4854,8 +4854,8 @@ impl<'a> SearchEngine<'a> {
                     gate.policy_invalid += 1;
                 }
                 if debug && !valid {
-                    let reasons: Vec<String> = validator
-                        .validate(&best)
+                    let reasons: Vec<String> = self
+                        .validator_validate(&validator, &best)
                         .iter()
                         .map(|v| format!("{:?}", v.code))
                         .collect();
