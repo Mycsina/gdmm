@@ -904,11 +904,7 @@ fn validate_request(request: &Layer1Request) -> Result<(), RequestError> {
             }
             previous = tier.pieces;
         }
-        let max_attainable = request
-            .domains
-            .values()
-            .filter(|domain| domain.iter().any(|c| c.set.as_deref() == Some(set)))
-            .count() as u16;
+        let max_attainable = effective_set_max_count(request, set);
         if max_attainable > 0 {
             for pieces in 1..=max_attainable {
                 if !seen.contains(&pieces) {
@@ -922,19 +918,40 @@ fn validate_request(request: &Layer1Request) -> Result<(), RequestError> {
     }
     // A set candidate must have exact-tier data.  This also catches an empty
     // set table, which otherwise would make every such candidate impossible.
-    for set in request
-        .domains
-        .values()
-        .flat_map(|domain| domain.iter().filter_map(|c| c.set.as_ref()))
-    {
-        if request.set_tiers.get(set).is_none_or(Vec::is_empty) {
-            return Err(RequestError::MissingSetTier {
-                set: set.clone(),
-                pieces: 1,
-            });
+    let effective_sets: BTreeSet<String> = request
+        .set_tiers
+        .keys()
+        .filter(|set| effective_set_max_count(request, set) > 0)
+        .cloned()
+        .collect();
+    for set in effective_sets {
+        if request.set_tiers.get(&set).is_none_or(Vec::is_empty) {
+            return Err(RequestError::MissingSetTier { set, pieces: 1 });
         }
     }
     Ok(())
+}
+
+/// Count slots that can effectively contribute a piece after policy
+/// exclusions and fixed decisions.  A slot contributes at most one piece,
+/// matching the authoritative set counter over the final equipped loadout.
+fn effective_set_max_count(request: &Layer1Request, set: &str) -> u16 {
+    request
+        .domains
+        .iter()
+        .filter(|(slot, domain)| {
+            if let Some(fixed) = request.fixed.get(slot) {
+                return domain.iter().any(|candidate| {
+                    candidate.id == *fixed
+                        && !request.forbidden.contains(&candidate.id)
+                        && candidate.set.as_deref() == Some(set)
+                });
+            }
+            domain.iter().any(|candidate| {
+                !request.forbidden.contains(&candidate.id) && candidate.set.as_deref() == Some(set)
+            })
+        })
+        .count() as u16
 }
 
 fn fingerprint(
@@ -1111,6 +1128,52 @@ mod tests {
             compile_layer1(&r),
             Err(RequestError::DuplicateSetTier { pieces: 1, .. })
         ));
+    }
+
+    #[test]
+    fn forbidden_set_candidates_do_not_require_unreachable_tiers() {
+        let mut r = request();
+        let set_candidate = |id: &str, slot: Slot| {
+            let mut c = candidate(id, slot);
+            c.set = Some("unreachable".into());
+            c
+        };
+        r.domains.insert(
+            Slot::Head,
+            vec![
+                set_candidate("set-head", Slot::Head),
+                candidate("head", Slot::Head),
+            ],
+        );
+        r.domains.insert(
+            Slot::Shoulders,
+            vec![
+                set_candidate("set-shoulders", Slot::Shoulders),
+                candidate("shoulders", Slot::Shoulders),
+            ],
+        );
+        r.domains.insert(
+            Slot::Chest,
+            vec![
+                set_candidate("set-chest", Slot::Chest),
+                candidate("chest", Slot::Chest),
+            ],
+        );
+        r.forbidden.extend([
+            "set-head".into(),
+            "set-shoulders".into(),
+            "set-chest".into(),
+        ]);
+        r.set_tiers.insert(
+            "unreachable".into(),
+            vec![SetTier {
+                pieces: 1,
+                resistances: [0; 9],
+                dual_wield_melee: false,
+                dual_wield_ranged: false,
+            }],
+        );
+        assert!(compile_layer1(&r).is_ok());
     }
 
     #[test]
