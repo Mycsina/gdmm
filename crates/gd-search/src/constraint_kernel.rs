@@ -339,6 +339,11 @@ fn extract_request(request: &Layer1ServiceRequest<'_>) -> Result<Layer1Request, 
                 .collect()
         })
         .unwrap_or_default();
+    let baseline_empty = request
+        .baseline
+        .filter(|build| !build.gear.items.contains_key(&Slot::OffHand))
+        .map(|_| BTreeSet::from([Slot::OffHand]))
+        .unwrap_or_default();
     let mut base_resistances = [0_i64; 9];
     let mut base = vec![0.0; request.evaluator.vocab.len()];
     charsheet::fold_character(&mut base, request.evaluator.vocab, request.character);
@@ -380,6 +385,7 @@ fn extract_request(request: &Layer1ServiceRequest<'_>) -> Result<Layer1Request, 
         empty_fixed,
         forbidden,
         baseline,
+        baseline_empty,
         max_base_changes,
         base_resistances,
         resistance_floors,
@@ -393,6 +399,7 @@ fn model_request_for(
     empty_fixed: BTreeSet<Slot>,
     forbidden: BTreeSet<String>,
     baseline: BTreeMap<Slot, String>,
+    baseline_empty: BTreeSet<Slot>,
     max_base_changes: Option<u32>,
     base_resistances: ResourceVector,
     resistance_floors: ResourceVector,
@@ -404,6 +411,7 @@ fn model_request_for(
         empty_fixed,
         forbidden,
         baseline,
+        baseline_empty,
         max_base_changes,
         base_resistances,
         resistance_floors,

@@ -101,7 +101,8 @@ pub struct SetTier {
 /// semantic predicates.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Layer1Request {
-    /// One non-empty candidate domain for each required slot.
+    /// One non-empty candidate domain for each required slot, except OffHand
+    /// may be empty because its explicit Empty decision is always compiled.
     pub domains: BTreeMap<Slot, Vec<GearCandidate>>,
     /// Forced candidate IDs by slot.
     pub fixed: BTreeMap<Slot, String>,
@@ -113,6 +114,8 @@ pub struct Layer1Request {
     pub forbidden: BTreeSet<String>,
     /// Existing choices used only for the neutral change-count tie-break.
     pub baseline: BTreeMap<Slot, String>,
+    /// Slots whose baseline choice is the explicit Empty decision.
+    pub baseline_empty: BTreeSet<Slot>,
     pub max_base_changes: Option<u32>,
     /// Additive non-gear contribution and required floor, in milli-percent.
     pub base_resistances: ResourceVector,
@@ -539,7 +542,8 @@ impl CompiledLayer1 {
             .iter()
             .filter_map(|v| match v {
                 VariableMeaning::Gear { slot, .. } => Some(*slot),
-                VariableMeaning::EmptyOffHand | VariableMeaning::SetTier { .. } => None,
+                VariableMeaning::EmptyOffHand => Some(Slot::OffHand),
+                VariableMeaning::SetTier { .. } => None,
             })
             .collect()
     }
@@ -761,17 +765,27 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
     }
 
     if let Some(max_changes) = request.max_base_changes {
-        let terms = candidates
+        let mut terms: Vec<_> = candidates
             .iter()
             .flat_map(|(slot, domain)| {
                 domain.iter().filter_map(|c| {
-                    (request.baseline.get(slot) != Some(&c.id)).then_some(LinearTerm {
+                    (request.baseline_empty.contains(slot)
+                        || request.baseline.get(slot) != Some(&c.id))
+                    .then_some(LinearTerm {
                         variable: gear_vars[&(*slot, c.id.clone())],
                         coefficient: 1,
                     })
                 })
             })
             .collect();
+        if let Some(empty) = empty_offhand
+            && !request.baseline_empty.contains(&Slot::OffHand)
+        {
+            terms.push(LinearTerm {
+                variable: empty,
+                coefficient: 1,
+            });
+        }
         rows.push(LinearRow {
             name: "base_change_budget".into(),
             terms,
@@ -966,12 +980,23 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
             .iter()
             .flat_map(|(slot, domain)| {
                 domain.iter().filter_map(|c| {
-                    (request.baseline.get(slot) != Some(&c.id)).then_some(LinearTerm {
+                    (request.baseline_empty.contains(slot)
+                        || request.baseline.get(slot) != Some(&c.id))
+                    .then_some(LinearTerm {
                         variable: gear_vars[&(*slot, c.id.clone())],
                         coefficient: 1,
                     })
                 })
             })
+            .chain(
+                empty_offhand
+                    .into_iter()
+                    .filter(|_| !request.baseline_empty.contains(&Slot::OffHand))
+                    .map(|variable| LinearTerm {
+                        variable,
+                        coefficient: 1,
+                    }),
+            )
             .collect(),
     };
     let fingerprint = fingerprint(&variables, &rows, &objective);
@@ -1016,7 +1041,7 @@ fn validate_request(request: &Layer1Request) -> Result<(), RequestError> {
         }
     }
     for (slot, domain) in &request.domains {
-        if domain.is_empty() {
+        if domain.is_empty() && *slot != Slot::OffHand {
             return Err(RequestError::EmptyDomain { slot: *slot });
         }
         let mut seen = BTreeSet::new();
@@ -1040,7 +1065,7 @@ fn validate_request(request: &Layer1Request) -> Result<(), RequestError> {
                 }
             }
         }
-        if domain.iter().all(|c| request.forbidden.contains(&c.id)) {
+        if *slot != Slot::OffHand && domain.iter().all(|c| request.forbidden.contains(&c.id)) {
             return Err(RequestError::EmptyDomain { slot: *slot });
         }
     }
@@ -1212,6 +1237,15 @@ mod tests {
             domains,
             ..Default::default()
         }
+    }
+
+    fn baseline_all_non_offhand(mut request: Layer1Request) -> Layer1Request {
+        for (&slot, domain) in &request.domains {
+            if slot != Slot::OffHand {
+                request.baseline.insert(slot, domain[0].id.clone());
+            }
+        }
+        request
     }
 
     #[test]
@@ -1666,6 +1700,89 @@ mod tests {
             panic!("frozen empty offhand should solve")
         };
         assert_eq!(assignment.choices[&Slot::OffHand], GearChoice::Empty);
+    }
+
+    #[test]
+    fn empty_offhand_domain_may_have_zero_item_candidates() {
+        let mut r = request();
+        r.domains.insert(Slot::OffHand, Vec::new());
+        r.domains.get_mut(&Slot::MainHand).unwrap()[0].two_handed = true;
+        let mut backend = HighsBackend::new();
+        let mut sink = VecEventSink::default();
+        let outcome = solve_layer1(&r, &mut backend, SolveLimits::default(), &mut sink).unwrap();
+        let KernelOutcome::Solved { assignment, .. } = outcome else {
+            panic!("empty offhand domain should compile")
+        };
+        assert_eq!(assignment.choices[&Slot::OffHand], GearChoice::Empty);
+    }
+
+    #[test]
+    fn base_change_budget_counts_item_empty_transitions_both_directions() {
+        let mut from_item = baseline_all_non_offhand(request());
+        from_item.baseline.insert(Slot::OffHand, "a".into());
+        from_item.max_base_changes = Some(0);
+        from_item.empty_fixed.insert(Slot::OffHand);
+        let mut backend = HighsBackend::new();
+        let mut sink = VecEventSink::default();
+        let outcome =
+            solve_layer1(&from_item, &mut backend, SolveLimits::default(), &mut sink).unwrap();
+        assert!(matches!(outcome, KernelOutcome::Infeasible { .. }));
+
+        from_item.max_base_changes = Some(1);
+        let outcome =
+            solve_layer1(&from_item, &mut backend, SolveLimits::default(), &mut sink).unwrap();
+        let KernelOutcome::Solved { assignment, .. } = outcome else {
+            panic!("one item-to-empty change should be allowed")
+        };
+        assert_eq!(assignment.choices[&Slot::OffHand], GearChoice::Empty);
+
+        let mut from_empty = baseline_all_non_offhand(request());
+        from_empty.baseline_empty.insert(Slot::OffHand);
+        from_empty.max_base_changes = Some(0);
+        from_empty.fixed.insert(Slot::OffHand, "a".into());
+        let outcome =
+            solve_layer1(&from_empty, &mut backend, SolveLimits::default(), &mut sink).unwrap();
+        assert!(matches!(outcome, KernelOutcome::Infeasible { .. }));
+
+        from_empty.max_base_changes = Some(1);
+        let outcome =
+            solve_layer1(&from_empty, &mut backend, SolveLimits::default(), &mut sink).unwrap();
+        let KernelOutcome::Solved { assignment, .. } = outcome else {
+            panic!("one empty-to-item change should be allowed")
+        };
+        assert_eq!(
+            assignment.choices[&Slot::OffHand],
+            GearChoice::Item("a".into())
+        );
+
+        let mut unchanged_empty = baseline_all_non_offhand(request());
+        unchanged_empty.baseline_empty.insert(Slot::OffHand);
+        unchanged_empty.max_base_changes = Some(0);
+        unchanged_empty.empty_fixed.insert(Slot::OffHand);
+        let outcome = solve_layer1(
+            &unchanged_empty,
+            &mut backend,
+            SolveLimits::default(),
+            &mut sink,
+        )
+        .unwrap();
+        let KernelOutcome::Solved { assignment, .. } = outcome else {
+            panic!("empty-to-empty should be unchanged")
+        };
+        assert_eq!(assignment.choices[&Slot::OffHand], GearChoice::Empty);
+
+        let mut unchanged_item = baseline_all_non_offhand(request());
+        unchanged_item.baseline.insert(Slot::OffHand, "a".into());
+        unchanged_item.max_base_changes = Some(0);
+        unchanged_item.fixed.insert(Slot::OffHand, "a".into());
+        let outcome = solve_layer1(
+            &unchanged_item,
+            &mut backend,
+            SolveLimits::default(),
+            &mut sink,
+        )
+        .unwrap();
+        assert!(matches!(outcome, KernelOutcome::Solved { .. }));
     }
 
     #[test]
