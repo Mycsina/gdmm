@@ -49,7 +49,7 @@ seconds for the allocator command on the shared host.
 | `fold_requests` | Fold-cache lookups | It is zero for a disabled cache. |
 | `score_requests` | Fast score-cache lookups | It is zero for a disabled cache. |
 | `ledger_requests` | Damage-ledger cache lookups | It is zero for a disabled cache. |
-| `imported_roll_requests` | Imported-roll reconstruction cache lookups | It is zero when imported-roll preservation is not active. |
+| `imported_roll_requests` | Imported-roll reconstruction cache lookups | It is zero when imported-roll preservation is not active, or when the cache is disabled. This follows the cache-enabled semantics of fold, score, and ledger requests. |
 | `*_cache_hits` | Requests served by the matching cache tier | Hits are a subset of the matching cache requests. |
 
 The cache-hit fields include fold, score, ledger, imported-roll, constraint

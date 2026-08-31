@@ -1968,8 +1968,7 @@ impl<'a> SearchEngine<'a> {
             return true;
         };
         self.ev.cache.record_validation_check();
-        if let Some(valid) = self.policy_cache.lock().unwrap().get(&hash).copied() {
-            self.ev.cache.record_policy_cache_hit();
+        if let Some(valid) = self.cached_policy_result(hash) {
             return valid;
         }
         let valid = if policy.change_budgets.max_added_buttons.is_some() {
@@ -1989,6 +1988,18 @@ impl<'a> SearchEngine<'a> {
         };
         self.policy_cache.lock().unwrap().insert(hash, valid);
         valid
+    }
+
+    /// Read the search-side policy memo and account for a successful lookup.
+    /// Rank and fitness intentionally treat a missing entry as valid because
+    /// their caller has not requested a fresh policy validation; only hits are
+    /// represented by this helper.
+    fn cached_policy_result(&self, hash: u64) -> Option<bool> {
+        let result = self.policy_cache.lock().unwrap().get(&hash).copied();
+        if result.is_some() {
+            self.ev.cache.record_policy_cache_hit();
+        }
+        result
     }
 
     /// Count native and evaluator-resolved granted buttons against the
@@ -3339,7 +3350,7 @@ impl<'a> SearchEngine<'a> {
             true
         } else {
             out.hash
-                .and_then(|hash| self.policy_cache.lock().unwrap().get(&hash).cloned())
+                .and_then(|hash| self.cached_policy_result(hash))
                 .unwrap_or(true)
         };
         let rank = if policy_ok && report.feasible {
@@ -3371,7 +3382,7 @@ impl<'a> SearchEngine<'a> {
             true
         } else {
             out.hash
-                .and_then(|hash| self.policy_cache.lock().unwrap().get(&hash).cloned())
+                .and_then(|hash| self.cached_policy_result(hash))
                 .unwrap_or(true)
         };
         if self.initializer_active && policy_ok && report.feasible {
@@ -9035,6 +9046,41 @@ mod tests {
             gd_evaluator::cache::WorkSnapshot::default()
         );
         assert_eq!(meter_on.work_snapshot().full_evaluator_requests, 1);
+    }
+
+    #[test]
+    fn rank_and_fitness_account_policy_cache_hits() {
+        let (vocab, trees, db, baseline) = optimize_fixture();
+        let sets: &'static HashMap<String, SetRecord> = Box::leak(Box::new(HashMap::new()));
+        let policy = gd_model::build_policy::CompiledBuildPolicy {
+            baseline: Some(baseline.clone()),
+            ..Default::default()
+        };
+        let engine = SearchEngine::new(
+            evaluator(trees, &vocab, sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                policy: Some(policy),
+                ..Default::default()
+            },
+        );
+        let out = engine.eval(&baseline);
+        assert!(engine.policy_is_valid(&baseline));
+        let before = engine.work_snapshot().policy_cache_hits;
+        assert!(
+            before >= 1,
+            "the explicit warm-up policy lookup hits the memo"
+        );
+
+        let _ = engine.rank(&out);
+        let _ = engine.fitness(&out);
+        assert_eq!(
+            engine.work_snapshot().policy_cache_hits,
+            before + 2,
+            "rank and fitness each account their policy memo hit"
+        );
     }
 
     #[test]
