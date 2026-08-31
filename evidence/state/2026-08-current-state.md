@@ -6,6 +6,20 @@ PoB reference: `v2.67.0`, commit `784225016257cf598be3f2d16e12543ec036de43`
 
 ## Decision
 
+### M24 checkpoint — 2026-08-31
+
+M24-A is complete on the integration tree: commit `beaa9699d0c621cc49e3a393df4346cf8cbd9da8`
+adds opt-in search telemetry and preserves normal search behavior when telemetry
+is disabled. M24-B is blocked. The generic bounded-initializer candidates
+produced no feasible incumbent in the fixed 32-cell cohort or the three-seed,
+30-second Grenado run, so their initializer settings, defaults, and ordering
+changes were not retained. Evidence is in `evidence/m24/stage-a.md` and
+`evidence/m24/stage-b.md`.
+
+The current decision is STOP: do not start another M24 intervention or
+milestone until a new evidence-backed proposal defines an acceptance path for
+producing a feasible incumbent.
+
 gdmm already has a broad evaluator and a complete command-line optimizer workflow.
 Its largest current limit is not the raw unsupported-field count.
 

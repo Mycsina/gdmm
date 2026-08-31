@@ -71,4 +71,3 @@ Per-cell checkpoints and telemetry are under `discovery-32/`; the summary is
   counts. Archive wall time excludes frontier projection work.
 - Front-improvement telemetry covers search archive insertions only. Improve
   and other product workflows are outside this Stage A profiling scope.
-

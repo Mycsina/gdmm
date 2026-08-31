@@ -969,3 +969,19 @@ repins were used. The evaluator semantic identity was bumped because
 confidence and practical rotation behavior changed.
 
 Evidence: `evidence/m23/onslaught-blocker.md`.
+
+## 2026-08-31 — M24 telemetry complete; bounded initializer blocked
+
+M24-A is integrated as opt-in search telemetry. With telemetry disabled, the
+normal search path retains its existing candidate ordering, evaluator results,
+acceptance gates, and archive behavior; the identity regression and funnel
+tests cover this contract. Stage A evidence and raw captures are under
+`evidence/m24/stage-a.md`.
+
+M24-B remains blocked. Two generic bounded-initializer candidates produced
+0/32 productive stage-1 cells and 0 initializer first-feasible events in the
+fixed cohort. The three-seed, 30-second full-scale Grenado run produced no
+feasible incumbent, despite 87 ALNS iterations (30 accepted, 57 rejected) and
+9 restarts. The rejected candidate commit `23eb8e2` is not integrated, and no
+initializer setting, default, or ordering change is retained. See
+`evidence/m24/stage-b.md` and `evidence/m24/checkpoint-report.md`.
