@@ -1010,10 +1010,13 @@ followed by ALNS iterations. See `evidence/m24/c2-negative/report.md`.
 
 The evaluator cache now owns an opt-in, thread-safe `WorkMeter`. Search enables
 it at the `SearchEngine` boundary. It records raw constraint checks, structural
-and policy validation checks, allocator probes, fast evaluator requests, full
-static evaluator requests, rotation requests, fold/score/ledger cache requests,
-and per-tier cache hits. Categories remain separate and can overlap; no
-weighted work unit was added.
+and policy validation checks, allocator probes from skill/attribute/gear/addon/
+affix/relic scans, fast evaluator requests, full static evaluator requests,
+rotation requests, fold/score/ledger/imported-roll cache requests, and
+per-tier cache hits including constraint-report and policy memo hits. Categories
+remain separate and can overlap; no weighted work unit was added. Reset is
+guarded as a pre-run operation, and `SearchOutcome::work` is an additive
+workspace-internal diagnostic field.
 
 The legacy `SearchEngine::evals_used()` counter and deterministic budgets remain
 unchanged and are explicitly partial for fast allocator work. Fixed-path tests

@@ -1969,6 +1969,7 @@ impl<'a> SearchEngine<'a> {
         };
         self.ev.cache.record_validation_check();
         if let Some(valid) = self.policy_cache.lock().unwrap().get(&hash).copied() {
+            self.ev.cache.record_policy_cache_hit();
             return valid;
         }
         let valid = if policy.change_budgets.max_added_buttons.is_some() {
@@ -2011,6 +2012,23 @@ impl<'a> SearchEngine<'a> {
             .total_buttons()
     }
 
+    /// Count each diagnostic structural validation entry at one boundary.
+    /// These checks are separate from evaluator requests and do not alter the
+    /// validator's result.
+    fn validator_is_valid(&self, validator: &BuildValidator<'_>, build: &Build) -> bool {
+        self.ev.cache.record_validation_check();
+        validator.is_valid(build)
+    }
+
+    fn validator_validate(
+        &self,
+        validator: &BuildValidator<'_>,
+        build: &Build,
+    ) -> Vec<gd_model::validation::BuildViolation> {
+        self.ev.cache.record_validation_check();
+        validator.validate(build)
+    }
+
     /// Insert only a candidate that passed both structural and policy
     /// validation. This keeps raw archive insertion out of search result
     /// paths.
@@ -2023,8 +2041,7 @@ impl<'a> SearchEngine<'a> {
         point: crate::archive::ArchivePoint,
     ) -> bool {
         let archive_start = self.telemetry_enabled.then(Instant::now);
-        self.ev.cache.record_validation_check();
-        if !validator.is_valid(&build) || !self.policy_is_valid(&build) {
+        if !self.validator_is_valid(validator, &build) || !self.policy_is_valid(&build) {
             if let Some(start) = archive_start {
                 self.record_stage_time("archive", start.elapsed());
             }
@@ -3142,6 +3159,7 @@ impl<'a> SearchEngine<'a> {
         if let Some(hash) = out.hash
             && let Some(report) = self.constraint_cache.lock().unwrap().get(&hash)
         {
+            self.ev.cache.record_constraint_cache_hit();
             return report.clone();
         }
         let report = self.constraint_report_uncached(out);
@@ -3399,6 +3417,11 @@ impl<'a> SearchEngine<'a> {
     }
 
     pub fn run(&mut self, items: &ItemDb) -> SearchOutcome {
+        let _work_run = self
+            .ev
+            .cache
+            .begin_work_run()
+            .expect("a search run cannot overlap another run");
         if self.telemetry_enabled {
             self.telemetry_start = Some(Instant::now());
         }
@@ -3516,8 +3539,7 @@ impl<'a> SearchEngine<'a> {
         };
         let unresolved = self.exact_equip_init(&mut build, items);
         let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.devotion_rules);
-        self.ev.cache.record_validation_check();
-        let violations = validator.validate(&build);
+        let violations = self.validator_validate(&validator, &build);
         let errors: Vec<_> = violations
             .iter()
             .filter(|v| v.severity == Severity::Error)
@@ -3956,8 +3978,7 @@ impl<'a> SearchEngine<'a> {
                 let out = self.eval(&build);
                 let r = self.rank(&out);
                 let report = self.constraint_report(&out);
-                self.ev.cache.record_validation_check();
-                let valid = validator.is_valid(&build);
+                let valid = self.validator_is_valid(&validator, &build);
                 if report.feasible && valid && self.policy_is_valid(&build) {
                     self.record_initializer_first_feasible(out.hash);
                 } else if !report.feasible {
@@ -4383,8 +4404,7 @@ impl<'a> SearchEngine<'a> {
             let mut best_f = incumbent_f;
             // The warm-up final is the chain's first incumbent —
             // archive it like every accepted state.
-            self.ev.cache.record_validation_check();
-            let warm_valid = validator.is_valid(&incumbent);
+            let warm_valid = self.validator_is_valid(&validator, &incumbent);
             let warm_policy_valid = self.policy_is_valid(&incumbent);
             if let Some(initializer_evals) = initializer_evaluations {
                 let initializer_time = pass_start.elapsed();
@@ -4607,8 +4627,7 @@ impl<'a> SearchEngine<'a> {
                 if let Some(shared) = &diverse
                     && candidate_feasible
                 {
-                    self.ev.cache.record_validation_check();
-                    let candidate_valid = validator.is_valid(&cand);
+                    let candidate_valid = self.validator_is_valid(&validator, &cand);
                     #[cfg(test)]
                     if !candidate_valid {
                         self.archive_gate_rejections += 1;
@@ -4739,8 +4758,7 @@ impl<'a> SearchEngine<'a> {
             }
             let out = self.eval(&best);
             let r = self.rank(&out);
-            self.ev.cache.record_validation_check();
-            let valid = validator.is_valid(&best);
+            let valid = self.validator_is_valid(&validator, &best);
             let feasible = self.constraint_report(&out).feasible;
             let policy_valid = self.policy_is_valid(&best);
             if feasible && valid && policy_valid {
@@ -5248,6 +5266,7 @@ impl<'a> SearchEngine<'a> {
         let original = build.clone();
         let baseline_out = self.eval(&original);
         *evals += 1;
+        self.ev.cache.record_allocator_probe();
         let mut best_rank = self.rank(&baseline_out);
         let mut best = original.clone();
         let cfg = self.char_config(&original);
@@ -5286,6 +5305,7 @@ impl<'a> SearchEngine<'a> {
             }
             let out = self.eval(&candidate);
             *evals += 1;
+            self.ev.cache.record_allocator_probe();
             let rank = self.rank(&out);
             if rank > best_rank {
                 best_rank = rank;
@@ -6041,6 +6061,7 @@ impl<'a> SearchEngine<'a> {
                 cand.gear.suffix.insert(slot, s.clone());
             }
             evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.ev.cache.record_allocator_probe();
             let r = self.rank(&self.eval(&cand));
             cand.gear.prefix.remove(&slot);
             cand.gear.suffix.remove(&slot);
@@ -6079,6 +6100,7 @@ impl<'a> SearchEngine<'a> {
                     .insert(slot, self.ev.items.suffixes[id as usize].path.clone());
             }
             evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.ev.cache.record_allocator_probe();
             if !self.policy_is_valid(&cand) {
                 self.record_pre_evaluation_rejection("affix_policy");
                 cand.gear.prefix.remove(&slot);
@@ -6574,6 +6596,7 @@ impl<'a> SearchEngine<'a> {
                             return (Vec::new(), Vec::new());
                         }
                         eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        self.ev.cache.record_allocator_probe();
                         base_work.copy_from_slice(base);
                         scratch.copy_from_slice(&base_work);
                         fold_set_tiers(&mut scratch, counts, ev.sets);
@@ -6682,6 +6705,7 @@ impl<'a> SearchEngine<'a> {
                         fold_set_tiers(&mut scratch, &counts_c, ev.sets);
                         self.observe_proposal_hash(&cand);
                         eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        self.ev.cache.record_allocator_probe();
                         let results = ev.score_targets_with_sets(
                             &scratch,
                             &[],
@@ -7115,6 +7139,7 @@ impl<'a> SearchEngine<'a> {
                         self.record_pre_evaluation_rejection("addon_eval_budget");
                         break;
                     }
+                    self.ev.cache.record_allocator_probe();
                     if !self.policy_is_valid(&cand) {
                         self.record_pre_evaluation_rejection("addon_policy");
                         continue;
@@ -7328,6 +7353,7 @@ impl<'a> SearchEngine<'a> {
                     .insert(slot, self.ev.items.suffixes[id as usize].path.clone());
             }
             evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.ev.cache.record_allocator_probe();
             let rank = self.rank(&self.eval(&cand));
             if best_rank.is_none_or(|current| rank > current) {
                 best_rank = Some(rank);
@@ -7403,6 +7429,7 @@ impl<'a> SearchEngine<'a> {
             }
             cand.gear.relic_bonus = Some(leaf.clone());
             evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.ev.cache.record_allocator_probe();
             if !self.policy_is_valid(&cand) {
                 self.record_pre_evaluation_rejection("relic_bonus_policy");
                 cand.gear.relic_bonus = None;

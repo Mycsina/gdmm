@@ -144,7 +144,8 @@ pub struct WorkSnapshot {
     pub constraint_checks: u64,
     /// Calls to structural or policy validation paths.
     pub validation_checks: u64,
-    /// Candidate probes counted by the skill and attribute allocators.
+    /// Candidate probes counted by skill, attribute, gear, addon, affix,
+    /// relic, and gear-swap allocator scans.
     pub allocator_probes: u64,
     /// Public fast score requests, including requests served by cache.
     pub fast_evaluator_requests: u64,
@@ -158,12 +159,20 @@ pub struct WorkSnapshot {
     pub score_requests: u64,
     /// Damage-ledger cache lookup requests.
     pub ledger_requests: u64,
+    /// Imported-roll reconstruction cache lookup requests.
+    pub imported_roll_requests: u64,
     /// Fold-cache hits.
     pub fold_cache_hits: u64,
     /// Score-cache hits.
     pub score_cache_hits: u64,
     /// Ledger-cache hits.
     pub ledger_cache_hits: u64,
+    /// Imported-roll reconstruction cache hits.
+    pub imported_roll_cache_hits: u64,
+    /// Constraint-report cache hits.
+    pub constraint_cache_hits: u64,
+    /// Compiled-policy cache hits.
+    pub policy_cache_hits: u64,
 }
 
 #[derive(Default)]
@@ -177,9 +186,13 @@ struct WorkCounters {
     fold_requests: AtomicU64,
     score_requests: AtomicU64,
     ledger_requests: AtomicU64,
+    imported_roll_requests: AtomicU64,
     fold_cache_hits: AtomicU64,
     score_cache_hits: AtomicU64,
     ledger_cache_hits: AtomicU64,
+    imported_roll_cache_hits: AtomicU64,
+    constraint_cache_hits: AtomicU64,
+    policy_cache_hits: AtomicU64,
 }
 
 /// Shared, opt-in raw work meter for one evaluator/search session.
@@ -189,13 +202,30 @@ struct WorkCounters {
 /// callers free of accounting cost unless a search enables the meter.
 pub struct WorkMeter {
     enabled: AtomicBool,
+    // Active run count; u64::MAX is a short reset lock. The compare-exchange
+    // protocol makes reset and begin_run mutually exclusive while permitting
+    // independent searches to share one evaluator concurrently.
+    active_runs: AtomicU64,
     counters: WorkCounters,
+}
+
+/// Marks one search run as active. Work-meter reset is rejected while this
+/// guard exists, so reset remains a pre-run operation.
+pub struct WorkRunGuard {
+    meter: Arc<WorkMeter>,
+}
+
+impl Drop for WorkRunGuard {
+    fn drop(&mut self) {
+        self.meter.active_runs.fetch_sub(1, Ordering::Release);
+    }
 }
 
 impl Default for WorkMeter {
     fn default() -> Self {
         Self {
             enabled: AtomicBool::new(false),
+            active_runs: AtomicU64::new(0),
             counters: WorkCounters::default(),
         }
     }
@@ -214,7 +244,35 @@ impl WorkMeter {
         self.enabled.load(Ordering::Relaxed)
     }
 
-    pub fn reset(&self) {
+    pub fn begin_run(self: &Arc<Self>) -> Result<WorkRunGuard, &'static str> {
+        let mut active = self.active_runs.load(Ordering::Acquire);
+        loop {
+            if active == u64::MAX {
+                return Err("work meter reset is in progress");
+            }
+            let next = active
+                .checked_add(1)
+                .ok_or("work meter has too many active runs")?;
+            match self.active_runs.compare_exchange(
+                active,
+                next,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => {
+                    return Ok(WorkRunGuard {
+                        meter: Arc::clone(self),
+                    });
+                }
+                Err(observed) => active = observed,
+            }
+        }
+    }
+
+    pub fn reset(&self) -> Result<(), &'static str> {
+        self.active_runs
+            .compare_exchange(0, u64::MAX, Ordering::Acquire, Ordering::Relaxed)
+            .map_err(|_| "work meter reset is only valid before a run")?;
         for counter in [
             &self.counters.constraint_checks,
             &self.counters.validation_checks,
@@ -225,12 +283,18 @@ impl WorkMeter {
             &self.counters.fold_requests,
             &self.counters.score_requests,
             &self.counters.ledger_requests,
+            &self.counters.imported_roll_requests,
             &self.counters.fold_cache_hits,
             &self.counters.score_cache_hits,
             &self.counters.ledger_cache_hits,
+            &self.counters.imported_roll_cache_hits,
+            &self.counters.constraint_cache_hits,
+            &self.counters.policy_cache_hits,
         ] {
             counter.store(0, Ordering::Relaxed);
         }
+        self.active_runs.store(0, Ordering::Release);
+        Ok(())
     }
 
     #[inline]
@@ -288,6 +352,22 @@ impl WorkMeter {
         Self::add(&self.counters.ledger_cache_hits, &self.enabled);
     }
 
+    fn record_imported_roll_request(&self) {
+        Self::add(&self.counters.imported_roll_requests, &self.enabled);
+    }
+
+    fn record_imported_roll_hit(&self) {
+        Self::add(&self.counters.imported_roll_cache_hits, &self.enabled);
+    }
+
+    pub fn record_constraint_cache_hit(&self) {
+        Self::add(&self.counters.constraint_cache_hits, &self.enabled);
+    }
+
+    pub fn record_policy_cache_hit(&self) {
+        Self::add(&self.counters.policy_cache_hits, &self.enabled);
+    }
+
     pub fn snapshot(&self) -> WorkSnapshot {
         let c = &self.counters;
         WorkSnapshot {
@@ -300,9 +380,13 @@ impl WorkMeter {
             fold_requests: c.fold_requests.load(Ordering::Relaxed),
             score_requests: c.score_requests.load(Ordering::Relaxed),
             ledger_requests: c.ledger_requests.load(Ordering::Relaxed),
+            imported_roll_requests: c.imported_roll_requests.load(Ordering::Relaxed),
             fold_cache_hits: c.fold_cache_hits.load(Ordering::Relaxed),
             score_cache_hits: c.score_cache_hits.load(Ordering::Relaxed),
             ledger_cache_hits: c.ledger_cache_hits.load(Ordering::Relaxed),
+            imported_roll_cache_hits: c.imported_roll_cache_hits.load(Ordering::Relaxed),
+            constraint_cache_hits: c.constraint_cache_hits.load(Ordering::Relaxed),
+            policy_cache_hits: c.policy_cache_hits.load(Ordering::Relaxed),
         }
     }
 }
@@ -686,8 +770,13 @@ impl EvalCache {
         self.work.disable();
     }
 
-    pub fn reset_work_meter(&self) {
-        self.work.reset();
+    /// Reset counters before a run. This fails while a search run is active.
+    pub fn reset_work_meter(&self) -> Result<(), &'static str> {
+        self.work.reset()
+    }
+
+    pub fn begin_work_run(&self) -> Result<WorkRunGuard, &'static str> {
+        self.work.begin_run()
     }
 
     pub fn work_snapshot(&self) -> WorkSnapshot {
@@ -722,6 +811,16 @@ impl EvalCache {
     #[inline]
     pub fn record_rotation_evaluation(&self) {
         self.work.record_rotation_evaluation();
+    }
+
+    #[inline]
+    pub fn record_constraint_cache_hit(&self) {
+        self.work.record_constraint_cache_hit();
+    }
+
+    #[inline]
+    pub fn record_policy_cache_hit(&self) {
+        self.work.record_policy_cache_hit();
     }
 
     /// Enable optional evaluator stage timings. This is off by default so
@@ -825,11 +924,13 @@ impl EvalCache {
         if !self.enabled {
             return compute();
         }
+        self.work.record_imported_roll_request();
         {
             let guard = self.rolls.read().unwrap();
             if let Some((key, value)) = guard.as_ref()
                 && key.matches(gear_items, prefix, suffix, seeds)
             {
+                self.work.record_imported_roll_hit();
                 return value.clone();
             }
         }
@@ -1122,6 +1223,32 @@ mod tests {
         assert_eq!(work.fold_cache_hits, 1);
         assert_eq!(work.fold_requests, cache_stats.fold_requests);
         assert_eq!(work.fold_cache_hits, cache_stats.fold_hits);
+
+        let gear = HashMap::new();
+        let prefix = HashMap::new();
+        let suffix = HashMap::new();
+        let seeds = BTreeMap::new();
+        cache.rolls_get_or(&gear, &prefix, &suffix, &seeds, || {
+            Some(Arc::new(HashMap::new()))
+        });
+        cache.rolls_get_or(&gear, &prefix, &suffix, &seeds, || {
+            Some(Arc::new(HashMap::new()))
+        });
+        let work = cache.work_snapshot();
+        assert_eq!(work.imported_roll_requests, 2);
+        assert_eq!(work.imported_roll_cache_hits, 1);
+    }
+
+    #[test]
+    fn work_meter_reset_is_rejected_during_a_run() {
+        let cache = EvalCache::default();
+        let guard = cache.begin_work_run().expect("run starts idle");
+        assert_eq!(
+            cache.reset_work_meter(),
+            Err("work meter reset is only valid before a run")
+        );
+        drop(guard);
+        assert_eq!(cache.reset_work_meter(), Ok(()));
     }
 
     #[test]

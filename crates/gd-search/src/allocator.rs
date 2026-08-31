@@ -2746,7 +2746,7 @@ mod tests {
             ..Default::default()
         };
         let run = |seed: u64| {
-            ev.cache.reset_work_meter();
+            ev.cache.reset_work_meter().unwrap();
             ev.cache.enable_work_meter();
             let mut a = SkillAllocator::new(
                 &ev,
