@@ -3,6 +3,7 @@ pub mod allocator;
 pub mod alns;
 pub mod archive;
 pub mod bench;
+pub mod constraint_kernel;
 pub mod delta;
 pub mod diverse;
 pub mod durable_io;
