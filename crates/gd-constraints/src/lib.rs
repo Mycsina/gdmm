@@ -105,6 +105,10 @@ pub struct Layer1Request {
     pub domains: BTreeMap<Slot, Vec<GearCandidate>>,
     /// Forced candidate IDs by slot.
     pub fixed: BTreeMap<Slot, String>,
+    /// Canonical slots fixed to the explicit Empty choice. Only OffHand is
+    /// accepted; this is separate from candidate IDs so Empty is never a
+    /// magic path string.
+    pub empty_fixed: BTreeSet<Slot>,
     /// Candidate IDs excluded by policy.  Exclusion occurs before compilation.
     pub forbidden: BTreeSet<String>,
     /// Existing choices used only for the neutral change-count tie-break.
@@ -329,8 +333,14 @@ pub struct KernelTelemetry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GearChoice {
+    Item(String),
+    Empty,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GearAssignment {
-    pub choices: BTreeMap<Slot, String>,
+    pub choices: BTreeMap<Slot, GearChoice>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -367,6 +377,8 @@ pub enum RequestError {
     UnknownSet { set: String },
     MissingDomain { slot: Slot },
     MissingSetTier { set: String, pieces: u16 },
+    EmptyFixedNonOffhand { slot: Slot },
+    ConflictingFixedChoices { slot: Slot },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -388,11 +400,13 @@ impl std::error::Error for RequestError {}
 pub struct CompiledLayer1 {
     pub model: BinaryLinearModel,
     pub variables: Vec<VariableMeaning>,
+    gear_memberships: BTreeMap<(Slot, String), Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VariableMeaning {
     Gear { slot: Slot, candidate: String },
+    EmptyOffHand,
     SetTier { set: String, pieces: u16 },
 }
 
@@ -417,6 +431,7 @@ impl CompiledLayer1 {
             });
         }
         let mut choices = BTreeMap::new();
+        let mut selected_tiers = BTreeMap::<String, u16>::new();
         for (selected, meaning) in assignment.selected.iter().zip(&self.variables) {
             if !(*selected == 0.0 || *selected == 1.0) {
                 return Err(AssignmentError {
@@ -425,15 +440,42 @@ impl CompiledLayer1 {
                     message: format!("backend returned non-binary value {selected}"),
                 });
             }
-            if *selected == 1.0
-                && let VariableMeaning::Gear { slot, candidate } = meaning
-                && choices.insert(*slot, candidate.clone()).is_some()
-            {
-                return Err(AssignmentError {
-                    operation: "translate_assignment",
-                    code: "MALFORMED_ASSIGNMENT_MULTIPLE",
-                    message: format!("backend selected multiple candidates for {}", slot.name()),
-                });
+            if *selected == 1.0 {
+                match meaning {
+                    VariableMeaning::Gear { slot, candidate } => {
+                        if choices
+                            .insert(*slot, GearChoice::Item(candidate.clone()))
+                            .is_some()
+                        {
+                            return Err(AssignmentError {
+                                operation: "translate_assignment",
+                                code: "MALFORMED_ASSIGNMENT_MULTIPLE",
+                                message: format!(
+                                    "backend selected multiple candidates for {}",
+                                    slot.name()
+                                ),
+                            });
+                        }
+                    }
+                    VariableMeaning::EmptyOffHand => {
+                        if choices.insert(Slot::OffHand, GearChoice::Empty).is_some() {
+                            return Err(AssignmentError {
+                                operation: "translate_assignment",
+                                code: "MALFORMED_ASSIGNMENT_MULTIPLE",
+                                message: "backend selected multiple offhand choices".into(),
+                            });
+                        }
+                    }
+                    VariableMeaning::SetTier { set, pieces } => {
+                        if selected_tiers.insert(set.clone(), *pieces).is_some() {
+                            return Err(AssignmentError {
+                                operation: "translate_assignment",
+                                code: "MALFORMED_ASSIGNMENT_MULTIPLE_SET_TIERS",
+                                message: format!("backend selected multiple tiers for {set}"),
+                            });
+                        }
+                    }
+                }
             }
         }
         if choices.len() != self.gear_slots().len() {
@@ -447,6 +489,48 @@ impl CompiledLayer1 {
                 ),
             });
         }
+        let mut counts = BTreeMap::<String, u16>::new();
+        for (slot, choice) in &choices {
+            if let GearChoice::Item(item) = choice {
+                for set in self
+                    .gear_memberships
+                    .get(&(*slot, item.clone()))
+                    .into_iter()
+                    .flatten()
+                {
+                    *counts.entry(set.clone()).or_default() += 1;
+                }
+            }
+        }
+        for (set, count) in &counts {
+            if selected_tiers.get(set).copied() != Some(*count) {
+                return Err(AssignmentError {
+                    operation: "translate_assignment",
+                    code: "MALFORMED_ASSIGNMENT_SET_TIER",
+                    message: format!("selected set tier for {set} does not match {count} pieces"),
+                });
+            }
+        }
+        for (set, selected_pieces) in &selected_tiers {
+            let count = choices
+                .iter()
+                .filter_map(|(slot, choice)| match choice {
+                    GearChoice::Item(item) => self
+                        .gear_memberships
+                        .get(&(*slot, item.clone()))
+                        .filter(|sets| sets.contains(set))
+                        .map(|_| ()),
+                    GearChoice::Empty => None,
+                })
+                .count() as u16;
+            if *selected_pieces != count {
+                return Err(AssignmentError {
+                    operation: "translate_assignment",
+                    code: "MALFORMED_ASSIGNMENT_SET_TIER",
+                    message: format!("selected set tier for {set} does not match {count} pieces"),
+                });
+            }
+        }
         Ok(GearAssignment { choices })
     }
 
@@ -455,7 +539,7 @@ impl CompiledLayer1 {
             .iter()
             .filter_map(|v| match v {
                 VariableMeaning::Gear { slot, .. } => Some(*slot),
-                VariableMeaning::SetTier { .. } => None,
+                VariableMeaning::EmptyOffHand | VariableMeaning::SetTier { .. } => None,
             })
             .collect()
     }
@@ -582,6 +666,8 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
     let mut variables = Vec::new();
     let mut meanings = Vec::new();
     let mut gear_vars: BTreeMap<(Slot, String), usize> = BTreeMap::new();
+    let mut empty_offhand = None;
+    let mut gear_memberships = BTreeMap::new();
     let mut candidates: BTreeMap<Slot, Vec<GearCandidate>> = BTreeMap::new();
     for &slot in CANONICAL_SLOTS {
         let Some(domain) = request.domains.get(&slot) else {
@@ -603,7 +689,20 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
                 slot,
                 candidate: candidate.id.clone(),
             });
-            gear_vars.insert((slot, candidate.id), id);
+            let candidate_id = candidate.id.clone();
+            gear_vars.insert((slot, candidate_id.clone()), id);
+            gear_memberships.insert(
+                (slot, candidate_id),
+                candidate_sets(&candidate).map(str::to_owned).collect(),
+            );
+        }
+        if slot == Slot::OffHand {
+            let id = variables.len();
+            variables.push(BinaryVariable {
+                name: "gear/OffHand/Empty".into(),
+            });
+            meanings.push(VariableMeaning::EmptyOffHand);
+            empty_offhand = Some(id);
         }
     }
 
@@ -612,15 +711,22 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
         let Some(domain) = candidates.get(&slot) else {
             continue;
         };
+        let mut terms: Vec<_> = domain
+            .iter()
+            .map(|c| LinearTerm {
+                variable: gear_vars[&(slot, c.id.clone())],
+                coefficient: 1,
+            })
+            .collect();
+        if let Some(empty) = empty_offhand.filter(|_| slot == Slot::OffHand) {
+            terms.push(LinearTerm {
+                variable: empty,
+                coefficient: 1,
+            });
+        }
         rows.push(LinearRow {
             name: format!("slot/{}/exactly_one", slot.name()),
-            terms: domain
-                .iter()
-                .map(|c| LinearTerm {
-                    variable: gear_vars[&(slot, c.id.clone())],
-                    coefficient: 1,
-                })
-                .collect(),
+            terms,
             relation: Relation::Equal,
             rhs: 1,
         });
@@ -629,6 +735,23 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
                 name: format!("slot/{}/fixed", slot.name()),
                 terms: vec![LinearTerm {
                     variable: gear_vars[&(slot, id.clone())],
+                    coefficient: 1,
+                }],
+                relation: Relation::Equal,
+                rhs: 1,
+            });
+        }
+        if request.empty_fixed.contains(&slot) {
+            if slot != Slot::OffHand {
+                return Err(RequestError::EmptyFixedNonOffhand { slot });
+            }
+            let Some(empty) = empty_offhand else {
+                unreachable!()
+            };
+            rows.push(LinearRow {
+                name: "slot/OffHand/fixed_empty".into(),
+                terms: vec![LinearTerm {
+                    variable: empty,
                     coefficient: 1,
                 }],
                 relation: Relation::Equal,
@@ -740,6 +863,25 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
                 .collect::<Vec<_>>()
         };
         for m in main {
+            if m.two_handed {
+                if let Some(empty) = empty_offhand {
+                    rows.push(LinearRow {
+                        name: format!("weapon/two_handed/{}/requires_empty", m.id),
+                        terms: vec![
+                            LinearTerm {
+                                variable: gear_vars[&(Slot::MainHand, m.id.clone())],
+                                coefficient: -1,
+                            },
+                            LinearTerm {
+                                variable: empty,
+                                coefficient: 1,
+                            },
+                        ],
+                        relation: Relation::GreaterEqual,
+                        rhs: 0,
+                    });
+                }
+            }
             for o in off {
                 let mut compatible = true;
                 let mut tier_grants = Vec::new();
@@ -841,6 +983,7 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
             fingerprint,
         },
         variables: meanings,
+        gear_memberships,
     })
 }
 
@@ -916,6 +1059,14 @@ fn validate_request(request: &Layer1Request) -> Result<(), RequestError> {
                 slot: *slot,
                 candidate: candidate.clone(),
             });
+        }
+    }
+    for &slot in &request.empty_fixed {
+        if slot != Slot::OffHand {
+            return Err(RequestError::EmptyFixedNonOffhand { slot });
+        }
+        if request.fixed.contains_key(&slot) {
+            return Err(RequestError::ConflictingFixedChoices { slot });
         }
     }
     for (set, tiers) in &request.set_tiers {
@@ -1363,7 +1514,10 @@ mod tests {
         else {
             panic!("fake backend should solve")
         };
-        assert_eq!(assignment.choices[&Slot::Head], "a");
+        assert_eq!(
+            assignment.choices[&Slot::Head],
+            GearChoice::Item("a".into())
+        );
         assert_eq!(telemetry.solve_requests, 1);
     }
 
@@ -1429,6 +1583,100 @@ mod tests {
                 })
             ));
         }
+    }
+
+    #[test]
+    fn selected_set_tier_must_match_selected_gear_count() {
+        struct MissingTier;
+        impl FeasibilityBackend for MissingTier {
+            fn name(&self) -> &'static str {
+                "missing-tier"
+            }
+            fn solve(
+                &mut self,
+                model: &BinaryLinearModel,
+                _: SolveLimits,
+                _: &mut dyn EventSink,
+            ) -> BackendOutcome {
+                let selected = model
+                    .variables
+                    .iter()
+                    .map(|variable| {
+                        ((variable.name.ends_with("/a")
+                            && !variable.name.starts_with("gear/Off Hand/"))
+                            || variable.name == "gear/OffHand/Empty") as u8
+                            as f64
+                    })
+                    .collect();
+                BackendOutcome::Solved {
+                    assignment: BinaryAssignment { selected },
+                    telemetry: BackendTelemetry::default(),
+                }
+            }
+        }
+        let mut request = request();
+        request
+            .domains
+            .get_mut(&Slot::Head)
+            .unwrap()
+            .iter_mut()
+            .find(|candidate| candidate.id == "a")
+            .unwrap()
+            .set_memberships = vec!["set".into()];
+        request.set_tiers.insert(
+            "set".into(),
+            vec![SetTier {
+                pieces: 1,
+                resistances: [0; 9],
+                dual_wield_melee: false,
+                dual_wield_ranged: false,
+            }],
+        );
+        let mut backend = MissingTier;
+        let mut sink = VecEventSink::default();
+        let outcome =
+            solve_layer1(&request, &mut backend, SolveLimits::default(), &mut sink).unwrap();
+        let KernelOutcome::BackendFailure { diagnostics, .. } = outcome else {
+            panic!("missing selected set tier must fail closed: {outcome:?}")
+        };
+        assert_eq!(diagnostics.code, "MALFORMED_ASSIGNMENT_SET_TIER");
+    }
+
+    #[test]
+    fn empty_offhand_is_explicit_and_two_hand_forces_it() {
+        let mut r = request();
+        r.domains.get_mut(&Slot::MainHand).unwrap()[0].two_handed = true;
+        let mut backend = HighsBackend::new();
+        let mut sink = VecEventSink::default();
+        let outcome = solve_layer1(&r, &mut backend, SolveLimits::default(), &mut sink).unwrap();
+        let KernelOutcome::Solved { assignment, .. } = outcome else {
+            panic!("two-handed main hand should permit empty offhand")
+        };
+        assert_eq!(assignment.choices[&Slot::OffHand], GearChoice::Empty);
+    }
+
+    #[test]
+    fn one_hand_empty_and_frozen_empty_offhand_are_supported() {
+        let mut r = request();
+        r.empty_fixed.insert(Slot::OffHand);
+        let mut backend = HighsBackend::new();
+        let mut sink = VecEventSink::default();
+        let outcome = solve_layer1(&r, &mut backend, SolveLimits::default(), &mut sink).unwrap();
+        let KernelOutcome::Solved { assignment, .. } = outcome else {
+            panic!("frozen empty offhand should solve")
+        };
+        assert_eq!(assignment.choices[&Slot::OffHand], GearChoice::Empty);
+    }
+
+    #[test]
+    fn nonempty_offhand_is_infeasible_with_two_handed_main() {
+        let mut r = request();
+        r.domains.get_mut(&Slot::MainHand).unwrap()[0].two_handed = true;
+        r.fixed.insert(Slot::OffHand, "a".into());
+        let mut backend = HighsBackend::new();
+        let mut sink = VecEventSink::default();
+        let outcome = solve_layer1(&r, &mut backend, SolveLimits::default(), &mut sink).unwrap();
+        assert!(matches!(outcome, KernelOutcome::Infeasible { .. }));
     }
 
     #[test]

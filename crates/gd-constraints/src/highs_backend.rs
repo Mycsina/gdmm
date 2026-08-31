@@ -469,9 +469,9 @@ fn diagnostic(operation: &str, code: &str, message: String) -> BackendDiagnostic
 mod tests {
     use super::*;
     use crate::{
-        BinaryVariable, CANONICAL_SLOTS, GearCandidate, KernelOutcome, Layer1Request, LinearRow,
-        LinearTerm, ModelFingerprint, Objective, RESISTANCES, Resistance, SetTier, VecEventSink,
-        WeaponKind, solve_layer1,
+        BinaryVariable, CANONICAL_SLOTS, GearCandidate, GearChoice, KernelOutcome, Layer1Request,
+        LinearRow, LinearTerm, ModelFingerprint, Objective, RESISTANCES, Resistance, SetTier,
+        VecEventSink, WeaponKind, solve_layer1,
     };
     use gd_model::items::Slot;
     use std::collections::BTreeMap;
@@ -649,6 +649,7 @@ mod tests {
         }
         let request = Layer1Request {
             domains,
+            fixed: BTreeMap::from([(Slot::OffHand, String::from("off"))]),
             resistance_floors: [0; 9],
             set_tiers: BTreeMap::from([(String::from("set"), tiers)]),
             ..Default::default()
@@ -660,8 +661,14 @@ mod tests {
         let KernelOutcome::Solved { assignment, .. } = outcome else {
             panic!("set tier should make dual wield fixture feasible")
         };
-        assert_eq!(assignment.choices[&Slot::MainHand], "main");
-        assert_eq!(assignment.choices[&Slot::OffHand], "off");
+        assert_eq!(
+            assignment.choices[&Slot::MainHand],
+            GearChoice::Item("main".into())
+        );
+        assert_eq!(
+            assignment.choices[&Slot::OffHand],
+            GearChoice::Item("off".into())
+        );
     }
 
     #[test]

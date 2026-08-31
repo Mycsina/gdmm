@@ -10,8 +10,8 @@ use std::time::Instant;
 
 use gd_constraints::{
     BackendDiagnostics, CANONICAL_SLOTS, FeasibilityBackend, GearAssignment, GearCandidate,
-    KernelOutcome, KernelTelemetry, Layer1Request, RESISTANCES, Resistance, ResourceVector,
-    SetTier, SolveLimits, WeaponKind,
+    GearChoice, KernelOutcome, KernelTelemetry, Layer1Request, RESISTANCES, Resistance,
+    ResourceVector, SetTier, SolveLimits, WeaponKind,
 };
 use gd_evaluator::build::{Evaluator, fold_build_base};
 use gd_evaluator::quality::{BuildConstraints, ConstraintReport};
@@ -290,19 +290,23 @@ fn extract_request(request: &Layer1ServiceRequest<'_>) -> Result<Layer1Request, 
     }
 
     let mut fixed = BTreeMap::new();
+    let mut empty_fixed = BTreeSet::new();
     let mut forbidden = BTreeSet::new();
     if let Some(policy) = request.policy {
         for (&slot, state) in &policy.gear.base {
             match state {
                 CompiledSlotBase::Free => {}
                 CompiledSlotBase::Frozen(path) => {
-                    let Some(path) = path else {
+                    if let Some(path) = path {
+                        fixed.insert(slot, path.clone());
+                    } else if slot == Slot::OffHand {
+                        empty_fixed.insert(slot);
+                    } else {
                         return Err(Layer1Error::UnsupportedPolicy {
                             code: "FROZEN_EMPTY_BASE",
                             message: format!("policy requires an item in {}", slot.name()),
                         });
-                    };
-                    fixed.insert(slot, path.clone());
+                    }
                 }
                 CompiledSlotBase::Required(path) => {
                     fixed.insert(slot, path.clone());
@@ -357,7 +361,12 @@ fn extract_request(request: &Layer1ServiceRequest<'_>) -> Result<Layer1Request, 
             ((floor - adjustment[damage_type as usize]) * 1000.0).round() as i64
         };
     }
-    let set_tiers = extract_set_tiers(request.evaluator.sets, request.evaluator.vocab, &domains)?;
+    let set_tiers = extract_set_tiers(
+        request.evaluator.sets,
+        request.evaluator.items,
+        request.evaluator.vocab,
+        &domains,
+    )?;
     // The explicit model has no representation for legacy fragment locks.
     // Keep all candidate identities available and let the authoritative policy
     // gate reject a violating complete build.
@@ -368,6 +377,7 @@ fn extract_request(request: &Layer1ServiceRequest<'_>) -> Result<Layer1Request, 
     model_request_for(
         domains,
         fixed,
+        empty_fixed,
         forbidden,
         baseline,
         max_base_changes,
@@ -380,6 +390,7 @@ fn extract_request(request: &Layer1ServiceRequest<'_>) -> Result<Layer1Request, 
 fn model_request_for(
     domains: BTreeMap<Slot, Vec<GearCandidate>>,
     fixed: BTreeMap<Slot, String>,
+    empty_fixed: BTreeSet<Slot>,
     forbidden: BTreeSet<String>,
     baseline: BTreeMap<Slot, String>,
     max_base_changes: Option<u32>,
@@ -390,6 +401,7 @@ fn model_request_for(
     Ok(Layer1Request {
         domains,
         fixed,
+        empty_fixed,
         forbidden,
         baseline,
         max_base_changes,
@@ -401,6 +413,12 @@ fn model_request_for(
 
 fn reject_unsupported(request: &Layer1ServiceRequest<'_>) -> Result<(), Layer1Error> {
     let c = request.constraints;
+    if c.min_resists[damage::PHYS as usize] > 0.0 {
+        return Err(Layer1Error::UnsupportedConstraint {
+            code: "PHYSICAL_RESISTANCE_FLOOR",
+            message: "Layer 1 does not model a positive physical-resistance floor".into(),
+        });
+    }
     let mut fixed_base = vec![0.0; request.evaluator.vocab.len()];
     charsheet::fold_character(&mut fixed_base, request.evaluator.vocab, request.character);
     request
@@ -470,6 +488,47 @@ fn reject_unsupported(request: &Layer1ServiceRequest<'_>) -> Result<(), Layer1Er
                         actual, expected
                     ),
                 });
+            }
+            if let Some(bonus) = expected {
+                let base_path = request.fixed.get(&Slot::Relic).or_else(|| {
+                    match policy.gear.base.get(&Slot::Relic) {
+                        Some(
+                            CompiledSlotBase::Frozen(Some(path)) | CompiledSlotBase::Required(path),
+                        ) => Some(path),
+                        _ => None,
+                    }
+                });
+                let base = base_path.and_then(|path| find_item(request.evaluator.items, path));
+                let Some(base) = base else {
+                    return Err(Layer1Error::InvalidRequest {
+                        code: "RELIC_BONUS_INAPPLICABLE",
+                        message: "frozen relic bonus has no resolved relic base".into(),
+                    });
+                };
+                if !items::relic_bonus_matches_item(request.evaluator.items, bonus, base) {
+                    return Err(Layer1Error::InvalidRequest {
+                        code: "RELIC_BONUS_INAPPLICABLE",
+                        message: format!("relic bonus {bonus} is not legal for {}", base.path),
+                    });
+                }
+                let Some(record) = request
+                    .evaluator
+                    .items
+                    .relic_bonuses
+                    .iter()
+                    .find(|item| item.path == *bonus)
+                else {
+                    return Err(Layer1Error::InvalidRequest {
+                        code: "UNKNOWN_RELIC_BONUS",
+                        message: format!("relic bonus {bonus} is not in ItemDb"),
+                    });
+                };
+                if record.reqs[0] > request.character.level {
+                    return Err(Layer1Error::InvalidRequest {
+                        code: "RELIC_BONUS_LEVEL",
+                        message: format!("relic bonus {bonus} requires level {}", record.reqs[0]),
+                    });
+                }
             }
         }
         for (&slot, expected) in &policy.gear.prefix {
@@ -800,6 +859,7 @@ fn authoritative_candidate(
 
 fn extract_set_tiers(
     sets: &std::collections::HashMap<String, SetRecord>,
+    items: &ItemDb,
     vocab: &gd_model::vocab::StatVocab,
     domains: &BTreeMap<Slot, Vec<GearCandidate>>,
 ) -> Result<BTreeMap<String, Vec<SetTier>>, Layer1Error> {
@@ -817,6 +877,18 @@ fn extract_set_tiers(
                 code: "UNKNOWN_SET",
                 message: format!("candidate set {path} has no SetRecord"),
             })?;
+            // Set-granted dual-wield is only projected when the evaluator's
+            // membership index and the validator's legacy Item::set mapping
+            // describe the same pieces. Resistance tiers remain exact from
+            // SetRecord.members regardless of this grant check.
+            let grant_safe = domains
+                .values()
+                .flatten()
+                .filter(|candidate| candidate.set_memberships.iter().any(|set| set == &path))
+                .all(|candidate| {
+                    find_item(items, &candidate.id).and_then(|item| item.set.as_deref())
+                        == Some(path.as_str())
+                });
             let tiers = record
                 .stats
                 .iter()
@@ -828,16 +900,14 @@ fn extract_set_tiers(
                     Ok(SetTier {
                         pieces: (index + 1) as u16,
                         resistances,
-                        dual_wield_melee: record
-                            .dual_wield_melee
-                            .get(index)
-                            .copied()
-                            .unwrap_or(false),
-                        dual_wield_ranged: record
-                            .dual_wield_ranged
-                            .get(index)
-                            .copied()
-                            .unwrap_or(false),
+                        dual_wield_melee: grant_safe
+                            && record.dual_wield_melee.get(index).copied().unwrap_or(false),
+                        dual_wield_ranged: grant_safe
+                            && record
+                                .dual_wield_ranged
+                                .get(index)
+                                .copied()
+                                .unwrap_or(false),
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -957,11 +1027,42 @@ fn translate_build(
     let mut build = request.template.clone();
     let mut disposition = TranslationDisposition::default();
     for &slot in CANONICAL_SLOTS {
-        let Some(path) = assignment.choices.get(&slot) else {
+        let Some(choice) = assignment.choices.get(&slot) else {
             return Err(Layer1Error::Translation {
                 code: "MISSING_SLOT",
                 message: format!("assignment omitted {}", slot.name()),
             });
+        };
+        if matches!(choice, GearChoice::Empty) {
+            if slot != Slot::OffHand {
+                return Err(Layer1Error::Translation {
+                    code: "EMPTY_NON_OFFHAND",
+                    message: format!("empty assignment is not valid for {}", slot.name()),
+                });
+            }
+            build.gear.items.remove(&slot);
+            build.gear.prefix.remove(&slot);
+            build.gear.suffix.remove(&slot);
+            build.gear.component.remove(&slot);
+            build.gear.augment.remove(&slot);
+            build
+                .rolls
+                .retain(|name, _| !slot.name().eq_ignore_ascii_case(name));
+            disposition.slots.insert(
+                slot,
+                SlotDisposition {
+                    prefix: StateDisposition::ClearedFree,
+                    suffix: StateDisposition::ClearedFree,
+                    component: StateDisposition::ClearedFree,
+                    augment: StateDisposition::ClearedFree,
+                    rolls: StateDisposition::ClearedFree,
+                    relic_bonus: StateDisposition::ClearedFree,
+                },
+            );
+            continue;
+        }
+        let GearChoice::Item(path) = choice else {
+            unreachable!()
         };
         let full_frozen = is_full_frozen(request, slot);
         let preserve_prefix = preserve_affixes(request, slot)
@@ -1062,7 +1163,7 @@ fn authoritative_gates(
     let mut gates = AuthoritativeGates {
         complete: CANONICAL_SLOTS
             .iter()
-            .all(|slot| build.gear.items.contains_key(slot)),
+            .all(|slot| *slot == Slot::OffHand || build.gear.items.contains_key(slot)),
         ..AuthoritativeGates::default()
     };
     if !gates.complete {
@@ -1438,6 +1539,7 @@ mod tests {
     #[derive(Debug, Clone, Copy)]
     enum BackendMode {
         Solved,
+        EmptyOffhand,
         Infeasible,
         Limit,
         Failure,
@@ -1478,12 +1580,41 @@ mod tests {
                 wall_time_ms: 0,
             };
             match self.mode {
-                BackendMode::Solved => gd_constraints::BackendOutcome::Solved {
-                    assignment: gd_constraints::BinaryAssignment {
-                        selected: vec![1.0; model.variables.len()],
-                    },
-                    telemetry,
-                },
+                BackendMode::Solved | BackendMode::EmptyOffhand => {
+                    let empty_offhand = matches!(self.mode, BackendMode::EmptyOffhand);
+                    gd_constraints::BackendOutcome::Solved {
+                        assignment: gd_constraints::BinaryAssignment {
+                            selected: {
+                                let mut selected = vec![0.0; model.variables.len()];
+                                let mut slots = BTreeSet::new();
+                                for (index, variable) in model.variables.iter().enumerate() {
+                                    let parts: Vec<_> = variable.name.split('/').collect();
+                                    let is_empty = parts.get(2) == Some(&"Empty");
+                                    if parts.first() == Some(&"gear")
+                                        && if is_empty {
+                                            empty_offhand
+                                                && parts.get(1) == Some(&"OffHand")
+                                                && slots.insert("OffHand")
+                                        } else {
+                                            !(empty_offhand && parts.get(1) == Some(&"Off Hand"))
+                                                && slots.insert(
+                                                    parts.get(1).copied().unwrap_or_default(),
+                                                )
+                                        }
+                                    {
+                                        selected[index] = 1.0;
+                                    } else if parts.first() == Some(&"set")
+                                        && variable.name.ends_with("tier-1")
+                                    {
+                                        selected[index] = 1.0;
+                                    }
+                                }
+                                selected
+                            },
+                        },
+                        telemetry,
+                    }
+                }
                 BackendMode::Malformed => gd_constraints::BackendOutcome::Solved {
                     assignment: gd_constraints::BinaryAssignment { selected: vec![] },
                     telemetry,
@@ -1540,7 +1671,7 @@ mod tests {
                 .gear
                 .items
                 .iter()
-                .map(|(&slot, path)| (slot, path.clone()))
+                .map(|(&slot, path)| (slot, GearChoice::Item(path.clone())))
                 .collect(),
         }
     }
@@ -1843,6 +1974,18 @@ mod tests {
                 ..
             })
         ));
+
+        let mut physical = (*fixture.constraints).clone();
+        physical.min_resists[damage::PHYS as usize] = 1.0;
+        let mut request = make_request(fixture);
+        request.constraints = Box::leak(Box::new(physical));
+        assert!(matches!(
+            reject_unsupported(&request),
+            Err(Layer1Error::UnsupportedConstraint {
+                code: "PHYSICAL_RESISTANCE_FLOOR",
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -1864,6 +2007,53 @@ mod tests {
             assert!(value.gates.constraint_report);
             assert!(value.gates.set_parity);
         }
+    }
+
+    #[test]
+    fn fake_backend_empty_offhand_translates_to_complete_build() {
+        let fixture = test_fixture();
+        let calls = Rc::new(Cell::new(0));
+        let mut kernel = ConstraintKernel::new(FakeBackend {
+            mode: BackendMode::EmptyOffhand,
+            calls: calls.clone(),
+        });
+        let outcome = kernel.solve(&make_request(fixture));
+        assert_eq!(calls.get(), 1);
+        if let Layer1Outcome::AuthoritativeRejection { gates, .. } = &outcome {
+            eprintln!("empty gates: {gates:?}");
+        }
+        let value = match outcome {
+            Layer1Outcome::Validated(value) => value,
+            Layer1Outcome::Infeasible { diagnostics, .. } => panic!("infeasible: {diagnostics:?}"),
+            Layer1Outcome::Limit { diagnostics, .. } => panic!("limit: {diagnostics:?}"),
+            Layer1Outcome::BackendFailure { diagnostics, .. } => panic!("backend: {diagnostics:?}"),
+            Layer1Outcome::TranslationFailure { error, .. } => panic!("translation: {error:?}"),
+            Layer1Outcome::AuthoritativeRejection { gates, .. } => panic!("gates: {gates:?}"),
+            Layer1Outcome::InvalidRequest { error } => panic!("request: {error:?}"),
+        };
+        assert!(!value.build.gear.items.contains_key(&Slot::OffHand));
+        assert_eq!(
+            value.translation.slots[&Slot::OffHand].component,
+            StateDisposition::ClearedFree
+        );
+    }
+
+    #[test]
+    fn highs_service_honors_frozen_absent_offhand() {
+        let fixture = test_fixture();
+        let mut policy = CompiledBuildPolicy::default();
+        policy
+            .gear
+            .base
+            .insert(Slot::OffHand, CompiledSlotBase::Frozen(None));
+        let mut request = make_request(fixture);
+        request.policy = Some(&policy);
+        let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
+        let outcome = kernel.solve(&request);
+        let Layer1Outcome::Validated(value) = outcome else {
+            panic!("frozen absent offhand should pass authoritative gates")
+        };
+        assert!(!value.build.gear.items.contains_key(&Slot::OffHand));
     }
 
     #[test]
@@ -1919,5 +2109,118 @@ mod tests {
                 .collect()
         );
         assert_eq!(candidate.set, None);
+    }
+
+    #[test]
+    fn set_grants_require_item_set_parity() {
+        let fixture = test_fixture();
+        let item_path = fixture.template.gear.items[&Slot::Chest].clone();
+        let candidate = authoritative_candidate(
+            fixture.evaluator,
+            fixture.evaluator.vocab,
+            Slot::Chest,
+            &item_path,
+        )
+        .unwrap();
+        let domains = BTreeMap::from([(Slot::Chest, vec![candidate])]);
+        let stale = extract_set_tiers(
+            fixture.evaluator.sets,
+            fixture.evaluator.items,
+            fixture.evaluator.vocab,
+            &domains,
+        )
+        .unwrap();
+        assert!(!stale["set/one"][0].dual_wield_melee);
+
+        let mut matching_items = ItemDb::default();
+        let mut matching_item = fixture
+            .evaluator
+            .items
+            .items
+            .iter()
+            .find(|item| item.path == item_path)
+            .unwrap()
+            .clone();
+        matching_item.set = Some("set/one".into());
+        matching_items.items.push(matching_item);
+        let mut matching_sets = fixture.evaluator.sets.clone();
+        matching_sets.get_mut("set/one").unwrap().dual_wield_melee = vec![true];
+        let matching = extract_set_tiers(
+            &matching_sets,
+            &matching_items,
+            fixture.evaluator.vocab,
+            &domains,
+        )
+        .unwrap();
+        assert!(matching["set/one"][0].dual_wield_melee);
+    }
+
+    #[test]
+    fn set_grant_matches_authoritative_loadout_and_divergence_fails_closed() {
+        let mut main = test_item("main", Slot::MainHand);
+        main.type_name = "WeaponMelee_Sword".into();
+        main.set = Some("set".into());
+        let mut off = test_item("off", Slot::OffHand);
+        off.type_name = "WeaponMelee_Sword".into();
+        off.set = Some("set".into());
+        let mut db = ItemDb::default();
+        db.items = vec![main.clone(), off.clone()];
+        db.by_path.insert("main".into(), 0);
+        db.by_path.insert("off".into(), 1);
+        db.sets.insert(
+            "set".into(),
+            SetRecord {
+                path: "set".into(),
+                name: "set".into(),
+                members: vec!["main".into(), "off".into()],
+                stats: vec![Vec::new(), Vec::new()],
+                conversions: Vec::new(),
+                skill_bonuses: vec![Vec::new(), Vec::new()],
+                mastery_bonuses: vec![Vec::new(), Vec::new()],
+                skill_modifiers: vec![Vec::new(), Vec::new()],
+                granted_skills: vec![Vec::new(), Vec::new()],
+                dual_wield_melee: vec![false, true],
+                dual_wield_ranged: vec![false, false],
+            },
+        );
+        let gear = HashMap::from([
+            (Slot::MainHand, "main".into()),
+            (Slot::OffHand, "off".into()),
+        ]);
+        assert!(items::loadout_legal(&db, &gear));
+
+        let candidate = GearCandidate {
+            id: "main".into(),
+            slot: Slot::MainHand,
+            resistances: [0; 9],
+            set_memberships: vec!["set".into()],
+            set: None,
+            weapon_kind: Some(WeaponKind::Melee),
+            two_handed: false,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
+        };
+        let off_candidate = GearCandidate {
+            id: "off".into(),
+            slot: Slot::OffHand,
+            resistances: [0; 9],
+            set_memberships: vec!["set".into()],
+            set: None,
+            weapon_kind: Some(WeaponKind::Melee),
+            two_handed: false,
+            dual_wield_melee: false,
+            dual_wield_ranged: false,
+        };
+        let domains = BTreeMap::from([
+            (Slot::MainHand, vec![candidate]),
+            (Slot::OffHand, vec![off_candidate]),
+        ]);
+        let tiers = extract_set_tiers(&db.sets, &db, &StatVocab::new(), &domains).unwrap();
+        assert!(tiers["set"][1].dual_wield_melee);
+
+        db.items[0].set = None;
+        let stale = extract_set_tiers(&db.sets, &db, &StatVocab::new(), &domains).unwrap();
+        assert!(!stale["set"][1].dual_wield_melee);
+        assert!(!items::loadout_legal(&db, &gear));
     }
 }
