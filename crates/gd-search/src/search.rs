@@ -6194,6 +6194,220 @@ impl<'a> SearchEngine<'a> {
         gear_done
     }
 
+    /// Construct one ordinary, policy-aware seed in domain order.  Every
+    /// phase uses the existing evaluator/allocator/validator boundary; the
+    /// only special state is the local candidate cap used while constructing
+    /// the seed.
+    #[allow(clippy::too_many_arguments)]
+    fn constructive_pass(
+        &mut self,
+        build: &mut Build,
+        pools: &Pools,
+        items: &ItemDb,
+        evals: &mut u64,
+        deadline: Instant,
+        restart: u32,
+        start: Instant,
+    ) -> bool {
+        let old_width = self.cfg.beam_width;
+        self.cfg.beam_width = old_width.min(8).max(1);
+        self.pass_index = 0;
+        self.seed_policy(build);
+        self.record_initializer_trajectory("skeleton", build, evals);
+
+        if Instant::now() >= deadline || self.out_of_budget() {
+            self.cfg.beam_width = old_width;
+            return false;
+        }
+        let phase = Instant::now();
+        self.skills_constructive(build, evals, deadline);
+        if self.telemetry_enabled {
+            self.record_initializer_phase("skills", phase.elapsed());
+        }
+        self.record_initializer_trajectory("skills", build, evals);
+
+        if Instant::now() >= deadline || self.out_of_budget() {
+            self.cfg.beam_width = old_width;
+            return false;
+        }
+        let phase = Instant::now();
+        self.attributes_exact(build, evals, deadline);
+        if self.telemetry_enabled {
+            self.record_initializer_phase("attributes", phase.elapsed());
+        }
+        self.record_initializer_trajectory("attributes", build, evals);
+
+        // Locks and frozen bases are part of the skeleton.  Re-apply them
+        // after attributes so the requirement-aware pool sees the mandatory
+        // pieces and their exact loadout constraints.
+        self.force_equip_locks(build, items);
+        self.seed_policy(build);
+        let bounded = self.constructive_pools(build, pools, items);
+        let phase = Instant::now();
+        self.gear_beam(build, &bounded, evals, deadline);
+        if self.telemetry_enabled {
+            self.record_initializer_phase("gear", phase.elapsed());
+        }
+        self.record_initializer_trajectory("gear", build, evals);
+        if Instant::now() >= deadline || self.out_of_budget() {
+            self.cfg.beam_width = old_width;
+            return true;
+        }
+
+        let phase = Instant::now();
+        self.devotions_beam(build, evals, deadline);
+        if self.telemetry_enabled {
+            self.record_initializer_phase("devotions", phase.elapsed());
+        }
+        self.record_initializer_trajectory("devotions", build, evals);
+        let phase = Instant::now();
+        self.pick_affixes(build, evals, deadline);
+        if self.telemetry_enabled {
+            self.record_initializer_phase("addons_affixes", phase.elapsed());
+        }
+        self.record_initializer_trajectory("addons_affixes", build, evals);
+        self.spend_remaining(build);
+        self.seed_policy(build);
+        self.record_initializer_trajectory("complete", build, evals);
+
+        // One and only one deficit-directed repair pass.  Attribute repair is
+        // the existing exact machinery most likely to close requirement and
+        // survivability deficits after greedy gear choices.
+        let out = self.eval(build);
+        *evals += 1;
+        if !self.constraint_report(&out).feasible
+            && Instant::now() < deadline
+            && !self.out_of_budget()
+        {
+            let phase = Instant::now();
+            self.attributes_exact(build, evals, deadline);
+            // The greedy gear loadout is already requirement/loadout legal.
+            // A repair pass must be deficit-directed, so do not reopen the
+            // full coupled gear scan here; attributes and the bounded final
+            // layout/addon repairs are the existing low-cost closure path.
+            self.devotions_beam(build, evals, deadline);
+            self.pick_affixes(build, evals, deadline);
+            self.spend_remaining(build);
+            self.seed_policy(build);
+            if self.telemetry_enabled {
+                self.record_initializer_phase("repair", phase.elapsed());
+            }
+            self.record_initializer_trajectory("repair", build, evals);
+        }
+        self.cfg.beam_width = old_width;
+        if gd_evaluator::build::dbg_enabled() {
+            eprintln!(
+                "[search] constructive restart {restart} completed in {:.2}s",
+                start.elapsed().as_secs_f64()
+            );
+        }
+        true
+    }
+
+    /// Keep a deterministic low-requirement frontier plus all items whose
+    /// value is invisible to the cheap stat projection (sets, conversions,
+    /// and main-skill bonuses).  The normal gear beam still applies exact
+    /// loadout, policy, and requirement checks.
+    fn constructive_pools(&self, build: &Build, pools: &Pools, items: &ItemDb) -> Pools {
+        let mut out = Pools {
+            items: std::array::from_fn(|_| Vec::new()),
+            augments: std::array::from_fn(|i| pools.augments[i].iter().copied().take(8).collect()),
+            components: std::array::from_fn(|i| {
+                pools.components[i].iter().copied().take(8).collect()
+            }),
+        };
+        let mut base = vec![0.0; self.ev.vocab.len()];
+        charsheet::fold_character(&mut base, self.ev.vocab, &self.char_config(build));
+        self.ev.fold_skills(&mut base, &mut [], build);
+        self.ev.fold_devotions(&mut base, &mut [], build);
+        for (idx, slot) in SLOTS.iter().enumerate() {
+            let mut ranked: Vec<(bool, u32, f32, f32)> = pools.items[idx]
+                .iter()
+                .copied()
+                .map(|id| {
+                    let item = &items.items[id as usize];
+                    let legal = item_requirements_met(item, &base, self.ev.vocab, self.cfg.level);
+                    let req = item.reqs[1..].iter().map(|v| *v as f32).sum::<f32>();
+                    let score = item.stats.iter().fold(0.0, |sum, &(i, v)| {
+                        sum + v * self.approx_weights.get(i as usize).copied().unwrap_or(0.0)
+                    });
+                    (legal, id, score, req)
+                })
+                .collect();
+            ranked.sort_by(|a, b| {
+                b.0.cmp(&a.0)
+                    .then_with(|| a.3.total_cmp(&b.3))
+                    .then_with(|| b.2.total_cmp(&a.2))
+                    .then_with(|| a.1.cmp(&b.1))
+            });
+            let mut keep: Vec<u32> = ranked.iter().take(8).map(|(_, id, _, _)| *id).collect();
+            // Mandatory and locked pieces are never discarded by the local
+            // cap.  The beam's own lock and policy guards remain authoritative.
+            for id in &pools.items[idx] {
+                let path = &items.items[*id as usize].path;
+                let required = build.gear.items.get(slot) == Some(path)
+                    || self.item_matches_lock(path)
+                    || self.set_members.contains(path)
+                    || items.items[*id as usize].conversions.iter().any(|_| true)
+                    || items.items[*id as usize]
+                        .skill_bonuses
+                        .iter()
+                        .any(|(p, _)| self.is_main_skill_or_mod(p));
+                if required && !keep.contains(id) {
+                    keep.push(*id);
+                }
+            }
+            keep.sort_unstable();
+            keep.dedup();
+            out.items[idx] = keep;
+            if self.initializer_active {
+                self.record_initializer_pool(
+                    format!("constructive.items.{slot:?}"),
+                    out.items[idx].len(),
+                );
+            }
+        }
+        out
+    }
+
+    /// Small local exact-skill frontier for construction.  It preserves the
+    /// allocator's legality rules while reserving the full configured budget
+    /// for the ordinary spend/finalization boundary.
+    fn skills_constructive(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
+        self.legacy_telemetry_update(|telemetry| telemetry.skills_phase_calls += 1);
+        if Instant::now() >= deadline || self.out_of_budget() {
+            return;
+        }
+        let original = build.clone();
+        self.seed_policy(build);
+        let mut allocator = SkillAllocator::new(
+            &self.ev,
+            &self.cfg.constraints,
+            self.cfg.objective.clone(),
+            self.cfg.baseline,
+            self.target(),
+            self.cfg.main_skill.as_deref(),
+            self.cfg.level,
+            self.skill_budget().min(64),
+            self.rng.r#gen::<u64>(),
+            self.cfg.classes,
+        );
+        allocator.beam_width = 2;
+        allocator.max_rounds = 2;
+        allocator.improvements_per_round = 1;
+        allocator.eval_limit = Some(512);
+        if self.telemetry_enabled {
+            allocator.telemetry = Some(self.telemetry.clone());
+        }
+        let mut result = allocator.allocate(build, evals, deadline);
+        self.seed_policy(&mut result);
+        if self.policy_is_valid(&result) {
+            *build = result;
+        } else {
+            *build = original;
+        }
+    }
+
     /// The skill/mastery point budget of the current run: the configured
     /// instance budget when set, else the level-derived
     /// budget.
