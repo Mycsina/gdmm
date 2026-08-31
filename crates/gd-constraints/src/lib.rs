@@ -217,8 +217,13 @@ pub enum SolveStatus {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct BackendTelemetry {
-    pub nodes: u64,
-    pub iterations: u64,
+    /// HiGHS exposes MIP node counts through a 64-bit info API.  The
+    /// maintained Rust wrapper does not provide a safe accessor for that API,
+    /// so this remains explicitly unavailable until the wrapper does.
+    pub nodes: Option<u64>,
+    /// Simplex iterations are available through the wrapper's typed info API.
+    /// `None` means the backend could not read that optional statistic.
+    pub iterations: Option<u64>,
     pub wall_time_ms: u64,
 }
 

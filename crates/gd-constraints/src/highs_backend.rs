@@ -45,6 +45,13 @@ impl FeasibilityBackend for HighsBackend {
         let started = Instant::now();
         let telemetry = |backend_telemetry: BackendTelemetry| backend_telemetry;
 
+        if let Some(diagnostics) = validate_native_dimensions(model) {
+            return BackendOutcome::BackendFailure {
+                diagnostics,
+                telemetry: telemetry(elapsed_telemetry(started)),
+            };
+        }
+
         let mut native = match Model::try_new(ColProblem::new()) {
             Ok(model) => model,
             Err(status) => {
@@ -54,26 +61,6 @@ impl FeasibilityBackend for HighsBackend {
                 };
             }
         };
-
-        // The backend is deliberately defensive at this boundary.  The
-        // solver wrapper cannot report a useful typed error for a row/objective
-        // that references a column outside the canonical model.
-        if let Some(term) = model
-            .rows
-            .iter()
-            .flat_map(|row| row.terms.iter())
-            .chain(model.objective.terms.iter())
-            .find(|term| term.variable >= model.variables.len())
-        {
-            return BackendOutcome::BackendFailure {
-                diagnostics: diagnostic(
-                    "model.validate",
-                    "INVALID_VARIABLE_INDEX",
-                    format!("model references variable {}", term.variable),
-                ),
-                telemetry: telemetry(elapsed_telemetry(started)),
-            };
-        }
 
         // Setting these through `try_set_option` is important: an unsupported
         // or malformed option is a typed backend failure, never a panic.
@@ -217,9 +204,10 @@ impl FeasibilityBackend for HighsBackend {
             }
         };
         let mut solver_telemetry = elapsed_telemetry(started);
-        solver_telemetry.nodes = info_u64(&solved, c"mip_node_count");
-        solver_telemetry.iterations = info_u64(&solved, c"mip_total_lp_iterations")
-            .max(info_u64(&solved, c"simplex_iteration_count"));
+        // `mip_node_count` and `mip_total_lp_iterations` require HiGHS'
+        // int64 info API, which highs 2.4.0 does not expose safely.  Keep
+        // nodes explicitly unavailable instead of silently reporting zero.
+        solver_telemetry.iterations = info_u64(&solved, c"simplex_iteration_count");
 
         let status = match catch_unwind(AssertUnwindSafe(|| solved.status())) {
             Ok(status) => status,
@@ -362,12 +350,104 @@ fn set_option(model: &mut Model, name: &str, value: OptionValue<'_>) -> Result<(
     }
 }
 
-fn info_u64(model: &highs::SolvedModel, name: &std::ffi::CStr) -> u64 {
+fn info_u64(model: &highs::SolvedModel, name: &std::ffi::CStr) -> Option<u64> {
     model
         .int_info_value(name)
         .ok()
         .and_then(|value| u64::try_from(value).ok())
-        .unwrap_or_default()
+}
+
+/// HiGHS' C API accepts signed 32-bit dimensions and indices on the current
+/// supported target.  Reject oversized models before creating a native model;
+/// this keeps conversion failures typed and prevents wrapper panics from
+/// leaking through the backend boundary.
+fn validate_native_dimensions(model: &BinaryLinearModel) -> Option<BackendDiagnostics> {
+    const MAX: usize = i32::MAX as usize;
+    if model.variables.len() > MAX {
+        return Some(diagnostic(
+            "model.validate",
+            "VARIABLE_COUNT_OVERFLOW",
+            format!(
+                "{} variables exceed native i32 range",
+                model.variables.len()
+            ),
+        ));
+    }
+    if model.rows.len() > MAX {
+        return Some(diagnostic(
+            "model.validate",
+            "ROW_COUNT_OVERFLOW",
+            format!("{} rows exceed native i32 range", model.rows.len()),
+        ));
+    }
+    if model.objective.terms.len() > MAX {
+        return Some(diagnostic(
+            "model.validate",
+            "OBJECTIVE_TERM_COUNT_OVERFLOW",
+            format!(
+                "{} objective terms exceed native i32 range",
+                model.objective.terms.len()
+            ),
+        ));
+    }
+    let mut nonzeros = 0usize;
+    for row in &model.rows {
+        if row.terms.len() > MAX {
+            return Some(diagnostic(
+                "model.validate",
+                "ROW_NONZERO_COUNT_OVERFLOW",
+                format!("row {} exceeds native i32 nonzero range", row.name),
+            ));
+        }
+        let Some(next_nonzeros) = nonzeros.checked_add(row.terms.len()) else {
+            return Some(diagnostic(
+                "model.validate",
+                "NONZERO_COUNT_OVERFLOW",
+                "nonzero count overflows host usize".into(),
+            ));
+        };
+        nonzeros = next_nonzeros;
+        for term in &row.terms {
+            if term.variable > MAX {
+                return Some(diagnostic(
+                    "model.validate",
+                    "VARIABLE_INDEX_OVERFLOW",
+                    format!("variable index {} exceeds native i32 range", term.variable),
+                ));
+            }
+            if term.variable >= model.variables.len() {
+                return Some(diagnostic(
+                    "model.validate",
+                    "INVALID_VARIABLE_INDEX",
+                    format!("model references variable {}", term.variable),
+                ));
+            }
+        }
+    }
+    for term in &model.objective.terms {
+        if term.variable > MAX {
+            return Some(diagnostic(
+                "model.validate",
+                "VARIABLE_INDEX_OVERFLOW",
+                format!("variable index {} exceeds native i32 range", term.variable),
+            ));
+        }
+        if term.variable >= model.variables.len() {
+            return Some(diagnostic(
+                "model.validate",
+                "INVALID_VARIABLE_INDEX",
+                format!("model references variable {}", term.variable),
+            ));
+        }
+    }
+    if nonzeros > MAX {
+        return Some(diagnostic(
+            "model.validate",
+            "NONZERO_COUNT_OVERFLOW",
+            format!("{nonzeros} nonzeros exceed native i32 range"),
+        ));
+    }
+    None
 }
 
 fn elapsed_telemetry(started: Instant) -> BackendTelemetry {
@@ -453,10 +533,18 @@ mod tests {
 
     #[test]
     fn tiny_feasible_mip_extracts_binary_assignment() {
-        let BackendOutcome::Solved { assignment, .. } = solve_direct(&tiny_model(50)) else {
+        let BackendOutcome::Solved {
+            assignment,
+            telemetry,
+        } = solve_direct(&tiny_model(50))
+        else {
             panic!("tiny model must solve")
         };
         assert_eq!(assignment.selected, vec![0.0, 1.0]);
+        // The wrapper exposes simplex iteration count, while MIP node count
+        // requires an unavailable int64 accessor.  Both states are explicit.
+        assert!(telemetry.nodes.is_none());
+        assert!(telemetry.iterations.is_some());
     }
 
     #[test]
