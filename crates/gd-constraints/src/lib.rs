@@ -14,6 +14,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::Duration;
 
+mod highs_backend;
+
+pub use highs_backend::HighsBackend;
+
 /// The nine player resistances used by the first kernel layer.  The order is
 /// the order used by gdmm's character-sheet constraints, not the damage type
 /// order: fire, cold, lightning, poison, pierce, aether, chaos, vitality,

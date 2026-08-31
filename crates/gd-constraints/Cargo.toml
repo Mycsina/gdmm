@@ -8,4 +8,6 @@ license = "MIT"
 [dependencies]
 gd-model = { path = "../gd-model" }
 sha2 = { workspace = true }
-
+# Default highs features build the bundled static HiGHS library; a C/C++
+# compiler and CMake are required on build hosts.
+highs = "=2.4.0"
