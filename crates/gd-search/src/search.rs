@@ -462,6 +462,13 @@ pub struct SearchEngine<'a> {
     /// Counters for acceptance callers. These count evaluation requests,
     /// including requests served by the evaluator cache.
     pub telemetry: std::sync::Arc<std::sync::Mutex<SearchTelemetry>>,
+    /// Whether diagnostic counters and timers are collected. Disabled
+    /// telemetry leaves the search path unchanged apart from this branch.
+    telemetry_enabled: bool,
+    telemetry_start: Option<Instant>,
+    /// True only while the coordinate initializer is producing candidates.
+    /// Diagnostic hooks use this to exclude later ALNS repair work.
+    initializer_active: bool,
     /// When set, every successful archive insertion records its wall-clock
     /// offset in `SearchOutcome::found_at`. Improve enables this to report
     /// time-to-first-improvement and time-to-current-best.
@@ -538,7 +545,7 @@ pub struct SearchEngine<'a> {
     pub(crate) archive_gate_rejections: u64,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct SearchTelemetry {
     pub evaluation_requests: u64,
     pub baseline_evaluation_requests: u64,
@@ -550,6 +557,109 @@ pub struct SearchTelemetry {
     pub attributes_phase_calls: u64,
     pub gear_phase_calls: u64,
     pub addon_phase_calls: u64,
+    /// Restart-final archive-gate totals, kept separate from pre-evaluation
+    /// proposal rejections because these happen after a completed restart.
+    pub restart_gate_rejections: RestartGateRejections,
+    /// Counts of proposals rejected before an evaluator request, keyed by a
+    /// stable reason name.
+    pub pre_evaluation_rejections: std::collections::BTreeMap<String, u64>,
+    /// Initializer phase timing and pool observations, keyed by phase name.
+    pub initializer_phases: std::collections::BTreeMap<String, InitializerPhaseTelemetry>,
+    pub initializer_pool_sizes: std::collections::BTreeMap<String, PoolSizeTelemetry>,
+    /// Early initializer stops, with their accumulated wall and evaluator
+    /// cost. A partial build can still become the ALNS incumbent.
+    pub initializer_stops: std::collections::BTreeMap<String, InitializerFailureTelemetry>,
+    /// Final initializer outcomes that were not feasible, with their
+    /// accumulated wall and evaluator cost.
+    pub initializer_failures: std::collections::BTreeMap<String, InitializerFailureTelemetry>,
+    /// First feasible build produced by initialization, separate from the
+    /// restart-final `SearchOutcome::first_feasible` event.
+    pub initializer_first_feasible: Option<FrontImprovementTelemetry>,
+    /// Wall time split by search pipeline stage.
+    /// Destroy-operator wall time (the existing ALNS destroy boundary).
+    pub mutation_wall_time: Duration,
+    /// Legalization plus repair-operator wall time for ALNS proposals.
+    pub legality_repair_wall_time: Duration,
+    pub hashing_wall_time: Duration,
+    /// Evaluator compute timings. Cache hits do not add compute time.
+    pub evaluator_timing: gd_evaluator::cache::TimingSnapshot,
+    /// Structural validation plus raw archive insertion.
+    pub archive_wall_time: Duration,
+    /// Number of distinct canonical proposal hashes observed before exact
+    /// evaluation.
+    pub unique_proposal_hashes: u64,
+    #[serde(skip)]
+    proposal_hashes: std::collections::HashSet<u64>,
+    /// Evaluator count and elapsed offset for each observed front improvement.
+    pub front_improvements: Vec<FrontImprovementTelemetry>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InitializerPhaseTelemetry {
+    pub calls: u64,
+    pub wall_time: Duration,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PoolSizeTelemetry {
+    pub samples: u64,
+    pub total: u64,
+    pub max: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct InitializerFailureTelemetry {
+    pub count: u64,
+    pub evaluations: u64,
+    pub wall_time: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct FrontImprovementTelemetry {
+    pub evaluation: u64,
+    pub elapsed: Duration,
+    pub hash: Option<u64>,
+}
+
+pub(crate) fn record_shared_pre_evaluation_rejection(
+    telemetry: &std::sync::Arc<std::sync::Mutex<SearchTelemetry>>,
+    reason: &'static str,
+) {
+    let mut telemetry = telemetry.lock().unwrap();
+    *telemetry
+        .pre_evaluation_rejections
+        .entry(reason.to_string())
+        .or_default() += 1;
+}
+
+pub(crate) fn record_shared_initializer_pool(
+    telemetry: &std::sync::Arc<std::sync::Mutex<SearchTelemetry>>,
+    name: &'static str,
+    size: usize,
+) {
+    let mut telemetry = telemetry.lock().unwrap();
+    let pool = telemetry
+        .initializer_pool_sizes
+        .entry(name.to_string())
+        .or_default();
+    pool.samples += 1;
+    pool.total += size as u64;
+    pool.max = pool.max.max(size as u64);
+}
+
+pub(crate) fn observe_shared_proposal_hash(
+    telemetry: &std::sync::Arc<std::sync::Mutex<SearchTelemetry>>,
+    ev: &Evaluator<'_>,
+    build: &Build,
+) -> u64 {
+    let started = Instant::now();
+    let hash = ev.build_hash(build);
+    let mut telemetry = telemetry.lock().unwrap();
+    telemetry.hashing_wall_time += started.elapsed();
+    if telemetry.proposal_hashes.insert(hash) {
+        telemetry.unique_proposal_hashes += 1;
+    }
+    hash
 }
 
 /// Approximate per-point weight of a vocab-named stat in the cheap gear
@@ -747,7 +857,7 @@ pub struct AddonChange {
 /// failed the archive-eligibility test (game constraints, structural
 /// validity, user policy). This does not affect search decisions; it
 /// never influences search decisions.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RestartGateRejections {
     /// Finals whose game constraints were not met.
     pub constraint_infeasible: u64,
@@ -1107,6 +1217,9 @@ impl<'a> SearchEngine<'a> {
             ev,
             cfg,
             telemetry: std::sync::Arc::new(std::sync::Mutex::new(SearchTelemetry::default())),
+            telemetry_enabled: false,
+            telemetry_start: None,
+            initializer_active: false,
             timing_start: None,
             evals_used: std::sync::atomic::AtomicU64::new(0),
             compiled_policy,
@@ -1137,12 +1250,179 @@ impl<'a> SearchEngine<'a> {
     }
 
     pub fn telemetry_snapshot(&self) -> SearchTelemetry {
-        self.telemetry.lock().unwrap().clone()
+        let mut telemetry = self.telemetry.lock().unwrap().clone();
+        telemetry.restart_gate_rejections = self.restart_gate_rejections;
+        if self.telemetry_enabled {
+            telemetry.evaluator_timing = self.ev.cache.timing_snapshot();
+        }
+        telemetry
+    }
+
+    /// Enable the detailed search instrumentation. It is opt-in because
+    /// timers and proposal tracking add observer overhead to the hot path.
+    pub fn enable_telemetry(&mut self) {
+        self.ev.cache.reset_timing();
+        self.ev.cache.enable_timing();
+        self.telemetry_enabled = true;
+    }
+
+    /// Disable detailed search instrumentation and discard its observations.
+    pub fn disable_telemetry(&mut self) {
+        self.telemetry_enabled = false;
+        self.ev.cache.disable_timing();
+        self.ev.cache.reset_timing();
+        self.telemetry_start = None;
+        *self.telemetry.lock().unwrap() = SearchTelemetry::default();
+    }
+
+    #[inline]
+    fn telemetry_update(&self, update: impl FnOnce(&mut SearchTelemetry)) {
+        if self.telemetry_enabled {
+            update(&mut self.telemetry.lock().unwrap());
+        }
+    }
+
+    #[inline]
+    fn legacy_telemetry_update(&self, update: impl FnOnce(&mut SearchTelemetry)) {
+        update(&mut self.telemetry.lock().unwrap());
+    }
+
+    fn record_pre_evaluation_rejection(&self, reason: &'static str) {
+        self.record_pre_evaluation_rejections(reason, 1);
+    }
+
+    fn record_pre_evaluation_rejections(&self, reason: &'static str, count: usize) {
+        if count == 0 {
+            return;
+        }
+        self.telemetry_update(|telemetry| {
+            *telemetry
+                .pre_evaluation_rejections
+                .entry(reason.to_string())
+                .or_default() += count as u64;
+        });
+    }
+
+    fn record_initializer_phase(&self, name: &'static str, elapsed: Duration) {
+        self.telemetry_update(|telemetry| {
+            let phase = telemetry
+                .initializer_phases
+                .entry(name.to_string())
+                .or_default();
+            phase.calls += 1;
+            phase.wall_time += elapsed;
+        });
+    }
+
+    fn record_initializer_pool(&self, name: impl Into<String>, size: usize) {
+        self.telemetry_update(|telemetry| {
+            let pool = telemetry
+                .initializer_pool_sizes
+                .entry(name.into())
+                .or_default();
+            pool.samples += 1;
+            pool.total += size as u64;
+            pool.max = pool.max.max(size as u64);
+        });
+    }
+
+    fn record_initializer_failure(
+        &self,
+        reason: &'static str,
+        evaluations: u64,
+        wall_time: Duration,
+    ) {
+        self.telemetry_update(|telemetry| {
+            let failure = telemetry
+                .initializer_failures
+                .entry(reason.to_string())
+                .or_default();
+            failure.count += 1;
+            failure.evaluations += evaluations;
+            failure.wall_time += wall_time;
+        });
+    }
+
+    fn record_initializer_stop(&self, reason: &'static str, evaluations: u64, wall_time: Duration) {
+        self.telemetry_update(|telemetry| {
+            let stop = telemetry
+                .initializer_stops
+                .entry(reason.to_string())
+                .or_default();
+            stop.count += 1;
+            stop.evaluations += evaluations;
+            stop.wall_time += wall_time;
+        });
+    }
+
+    fn record_stage_time(&self, stage: &'static str, elapsed: Duration) {
+        self.telemetry_update(|telemetry| match stage {
+            "mutation" => telemetry.mutation_wall_time += elapsed,
+            "legality_repair" => telemetry.legality_repair_wall_time += elapsed,
+            "archive" => telemetry.archive_wall_time += elapsed,
+            _ => {}
+        });
+    }
+
+    #[inline]
+    fn observe_proposal_hash(&self, build: &Build) -> u64 {
+        if !self.telemetry_enabled {
+            return self.ev.build_hash(build);
+        }
+        observe_shared_proposal_hash(&self.telemetry, &self.ev, build)
+    }
+
+    /// Record one successful `ImprovementFront` insertion. The caller owns
+    /// the front; this hook deliberately does not observe ordinary archive
+    /// insertions.
+    pub fn record_front_improvement(&self, hash: Option<u64>) {
+        if !self.telemetry_enabled {
+            return;
+        }
+        self.telemetry_update(|telemetry| {
+            telemetry
+                .front_improvements
+                .push(FrontImprovementTelemetry {
+                    evaluation: self.evals_used(),
+                    elapsed: self
+                        .timing_start
+                        .or(self.telemetry_start)
+                        .map_or(Duration::ZERO, |start| start.elapsed()),
+                    hash,
+                });
+        });
+    }
+
+    fn record_initializer_first_feasible(&self, hash: Option<u64>) {
+        self.telemetry_update(|telemetry| {
+            if telemetry.initializer_first_feasible.is_none() {
+                telemetry.initializer_first_feasible = Some(FrontImprovementTelemetry {
+                    evaluation: self.evals_used(),
+                    elapsed: self
+                        .timing_start
+                        .or(self.telemetry_start)
+                        .map_or(Duration::ZERO, |start| start.elapsed()),
+                    hash,
+                });
+            }
+        });
+    }
+
+    fn initializer_stop_reason(&self, pools: &Pools, deadline: Instant) -> &'static str {
+        if self.out_of_budget() {
+            "eval_budget"
+        } else if Instant::now() >= deadline {
+            "deadline"
+        } else if pools.items.iter().all(|pool| pool.is_empty()) {
+            "empty_frontier"
+        } else {
+            "phase_aborted"
+        }
     }
 
     /// Record the narrow improve path selected by the CLI dispatcher.
     pub fn set_dispatch_path(&self, path: &str) {
-        self.telemetry.lock().unwrap().dispatch_path = Some(path.to_string());
+        self.legacy_telemetry_update(|telemetry| telemetry.dispatch_path = Some(path.to_string()));
     }
 
     /// Evaluate one complete build for a baseline-relative result.
@@ -1576,10 +1856,25 @@ impl<'a> SearchEngine<'a> {
         build: Build,
         point: crate::archive::ArchivePoint,
     ) -> Result<crate::diverse::InsertResult, String> {
+        let archive_start = self.telemetry_enabled.then(Instant::now);
         if !self.policy_is_valid(&build) {
+            if let Some(start) = archive_start {
+                self.record_stage_time("archive", start.elapsed());
+            }
             return Err("candidate rejected by compiled build policy".to_string());
         }
-        crate::diverse::SharedArchive::submit(shared, chain, hash, build, point)
+        let result = crate::diverse::SharedArchive::submit(shared, chain, hash, build, point);
+        if let Some(start) = archive_start {
+            self.record_stage_time("archive", start.elapsed());
+        }
+        if matches!(
+            result,
+            Ok(crate::diverse::InsertResult::Accepted)
+                | Ok(crate::diverse::InsertResult::AcceptedEvicted)
+        ) {
+            self.record_front_improvement(Some(hash));
+        }
+        result
     }
 
     /// Check a candidate without adding its result to the ordinary game
@@ -1705,10 +2000,21 @@ impl<'a> SearchEngine<'a> {
         build: Build,
         point: crate::archive::ArchivePoint,
     ) -> bool {
+        let archive_start = self.telemetry_enabled.then(Instant::now);
         if !validator.is_valid(&build) || !self.policy_is_valid(&build) {
+            if let Some(start) = archive_start {
+                self.record_stage_time("archive", start.elapsed());
+            }
             return false;
         }
-        archive.insert(hash, build, point)
+        let inserted = archive.insert(hash, build, point);
+        if let Some(start) = archive_start {
+            self.record_stage_time("archive", start.elapsed());
+        }
+        if inserted {
+            self.record_front_improvement(Some(hash));
+        }
+        inserted
     }
 
     /// Apply fixed and required choices before a search operator runs. Free
@@ -2034,10 +2340,12 @@ impl<'a> SearchEngine<'a> {
             base
         };
         if !item_requirements_met(item, &base, self.ev.vocab, self.cfg.level) {
+            self.record_pre_evaluation_rejection("lock_item_requirements");
             return false;
         }
         for slot in slots {
             if self.slot_is_locked(build, slot) {
+                self.record_pre_evaluation_rejection("lock_slot_occupied");
                 continue;
             }
             let mut cand = build.gear.items.clone();
@@ -2053,6 +2361,9 @@ impl<'a> SearchEngine<'a> {
                     *build = proposed;
                     return true;
                 }
+                self.record_pre_evaluation_rejection("lock_policy");
+            } else {
+                self.record_pre_evaluation_rejection("lock_loadout_illegal");
             }
             if slot == Slot::MainHand
                 && item.two_hand
@@ -2072,6 +2383,9 @@ impl<'a> SearchEngine<'a> {
                         *build = proposed;
                         return true;
                     }
+                    self.record_pre_evaluation_rejection("lock_policy");
+                } else {
+                    self.record_pre_evaluation_rejection("lock_loadout_illegal");
                 }
             }
         }
@@ -2141,18 +2455,19 @@ impl<'a> SearchEngine<'a> {
             .then(|| self.normalize_imported_rolls(build));
         let build = normalized.as_ref().unwrap_or(build);
         if self.cfg.preserve_initial_build {
-            let mut telemetry = self.telemetry.lock().unwrap();
-            telemetry.evaluation_requests += 1;
-            if self
-                .cfg
-                .initial_build
-                .as_ref()
-                .is_some_and(|baseline| self.normalize_imported_rolls(baseline) == *build)
-            {
-                telemetry.baseline_evaluation_requests += 1;
-            }
+            self.legacy_telemetry_update(|telemetry| {
+                telemetry.evaluation_requests += 1;
+                if self
+                    .cfg
+                    .initial_build
+                    .as_ref()
+                    .is_some_and(|baseline| self.normalize_imported_rolls(baseline) == *build)
+                {
+                    telemetry.baseline_evaluation_requests += 1;
+                }
+            });
         }
-        let build_hash = self.ev.build_hash(build);
+        let build_hash = self.observe_proposal_hash(build);
         self.policy_is_valid_hash(build, build_hash);
         let cfg = self.char_config(build);
         // The build's own main-skill selection wins (random_init plants it);
@@ -2985,7 +3300,7 @@ impl<'a> SearchEngine<'a> {
                 .and_then(|hash| self.policy_cache.lock().unwrap().get(&hash).cloned())
                 .unwrap_or(true)
         };
-        if policy_ok && report.feasible {
+        let rank = if policy_ok && report.feasible {
             (
                 1,
                 self.objective_with_waste(out, &report),
@@ -3001,7 +3316,8 @@ impl<'a> SearchEngine<'a> {
                 -report.total_normalized_deficit,
                 out.result.dps_total(),
             )
-        }
+        };
+        rank
     }
 
     /// Scalar landscape used only by simulated annealing. Feasible states are
@@ -3016,6 +3332,9 @@ impl<'a> SearchEngine<'a> {
                 .and_then(|hash| self.policy_cache.lock().unwrap().get(&hash).cloned())
                 .unwrap_or(true)
         };
+        if self.initializer_active && policy_ok && report.feasible {
+            self.record_initializer_first_feasible(out.hash);
+        }
         if policy_ok && report.feasible {
             self.objective_with_waste(out, &report)
         } else if !policy_ok {
@@ -3056,6 +3375,9 @@ impl<'a> SearchEngine<'a> {
     }
 
     pub fn run(&mut self, items: &ItemDb) -> SearchOutcome {
+        if self.telemetry_enabled {
+            self.telemetry_start = Some(Instant::now());
+        }
         match self.cfg.search_mode {
             SearchMode::Coordinate => self.run_coordinate(items),
             SearchMode::Alns => self.run_alns(items),
@@ -3142,7 +3464,7 @@ impl<'a> SearchEngine<'a> {
     /// the rank). `spend_remaining` never runs: leftover skill points are
     /// the user's.
     fn run_optimize(&mut self, items: &ItemDb) -> SearchOutcome {
-        self.telemetry.lock().unwrap().addon_phase_calls += 1;
+        self.legacy_telemetry_update(|telemetry| telemetry.addon_phase_calls += 1);
         let pools = self.build_pools(items);
         let start = Instant::now();
         let deadline = start + self.cfg.timeout;
@@ -3578,14 +3900,24 @@ impl<'a> SearchEngine<'a> {
             // locked-slot guards preserve them through every pass).
             self.force_equip_locks(&mut build, items);
             let pass_start = Instant::now();
+            let init_evals0 = evals;
             // Iterated coordinate descent with restarts. Global phases
             // (skills, devotions, attributes) are cheap while the build has
             // no gear, and the expensive gear beam refolds everything anyway,
             // so they run first: each gear pass then works on an already
             // well-specified build instead of a stat-poor skeleton.
+            self.initializer_active = self.telemetry_enabled;
             let gear_done = self.coordinate_passes(
                 &mut build, &pools, items, &mut evals, deadline, debug, restart, pass_start, start,
             );
+            self.initializer_active = false;
+            if !gear_done {
+                self.record_initializer_stop(
+                    self.initializer_stop_reason(&pools, deadline),
+                    evals - init_evals0,
+                    pass_start.elapsed(),
+                );
+            }
             // Final full evaluation. A restart killed by the deadline before
             // its first gear pass is a stat-poor skeleton (no items at all),
             // not a build worth reporting.
@@ -3596,6 +3928,27 @@ impl<'a> SearchEngine<'a> {
                 let r = self.rank(&out);
                 let report = self.constraint_report(&out);
                 let valid = validator.is_valid(&build);
+                if report.feasible && valid && self.policy_is_valid(&build) {
+                    self.record_initializer_first_feasible(out.hash);
+                } else if !report.feasible {
+                    self.record_initializer_failure(
+                        "warm_constraint",
+                        evals - init_evals0 + 1,
+                        pass_start.elapsed(),
+                    );
+                } else if !valid {
+                    self.record_initializer_failure(
+                        "validator",
+                        evals - init_evals0 + 1,
+                        pass_start.elapsed(),
+                    );
+                } else if !self.policy_is_valid(&build) {
+                    self.record_initializer_failure(
+                        "policy",
+                        evals - init_evals0 + 1,
+                        pass_start.elapsed(),
+                    );
+                }
                 if report.feasible && valid && self.policy_is_valid(&build) {
                     feasible_restarts += 1;
                     if first_feasible.is_none() {
@@ -3900,6 +4253,7 @@ impl<'a> SearchEngine<'a> {
             if injected {
                 global.seeded_restarts += 1;
             }
+            let mut initializer_evaluations: Option<u64> = None;
             let mut build = if let Some(seed) = self.cfg.initial_build.as_ref().filter(|_| injected)
             {
                 if self.cfg.preserve_initial_build {
@@ -3944,11 +4298,13 @@ impl<'a> SearchEngine<'a> {
             // leftover points spent) becomes the chain's starting incumbent
             // and the destroy/repair loop gets the remaining budget.
             if !injected {
+                let init_evals0 = evals;
                 let init_deadline = self
                     .cfg
                     .init_budget_seconds
                     .map(|cap| start + Duration::from_secs_f64(cap))
                     .unwrap_or(deadline);
+                self.initializer_active = self.telemetry_enabled;
                 let gear_done = self.coordinate_passes(
                     &mut build,
                     &pools,
@@ -3960,6 +4316,15 @@ impl<'a> SearchEngine<'a> {
                     pass_start,
                     start,
                 );
+                self.initializer_active = false;
+                if !gear_done {
+                    self.record_initializer_stop(
+                        self.initializer_stop_reason(&pools, init_deadline),
+                        evals - init_evals0,
+                        pass_start.elapsed(),
+                    );
+                }
+                initializer_evaluations = Some(evals - init_evals0);
                 global.initialization_runtime += pass_start.elapsed();
                 if !gear_done && self.cfg.init_budget_seconds.is_none() {
                     break;
@@ -3989,6 +4354,30 @@ impl<'a> SearchEngine<'a> {
             // archive it like every accepted state.
             let warm_valid = validator.is_valid(&incumbent);
             let warm_policy_valid = self.policy_is_valid(&incumbent);
+            if let Some(initializer_evals) = initializer_evaluations {
+                let initializer_time = pass_start.elapsed();
+                if !warm_feasible {
+                    self.record_initializer_failure(
+                        "constraint_infeasible",
+                        initializer_evals + 1,
+                        initializer_time,
+                    );
+                } else if !warm_policy_valid {
+                    self.record_initializer_failure(
+                        "policy",
+                        initializer_evals + 1,
+                        initializer_time,
+                    );
+                } else if !warm_valid {
+                    self.record_initializer_failure(
+                        "validator",
+                        initializer_evals + 1,
+                        initializer_time,
+                    );
+                } else {
+                    self.record_initializer_first_feasible(warm.hash);
+                }
+            }
             if !warm_policy_valid {
                 global.infeasible_initializations += 1;
                 restart += 1;
@@ -4087,8 +4476,13 @@ impl<'a> SearchEngine<'a> {
                 let trapped = self.requirements_trap(&incumbent, &pools);
                 let mut cand = incumbent.clone();
                 let d_start = Instant::now();
+                let mutation_start = self.telemetry_enabled.then(Instant::now);
                 let d_evals0 = evals;
                 self.apply_destroy(&mut cand, di);
+                if let Some(start) = mutation_start {
+                    self.record_stage_time("mutation", start.elapsed());
+                }
+                let legality_start = self.telemetry_enabled.then(Instant::now);
                 // Destroy operators can remove mastery bars / supporting
                 // constellations; legalize before any repair runs so the
                 // candidate never carries gated points (the evaluator folds
@@ -4123,6 +4517,9 @@ impl<'a> SearchEngine<'a> {
                     self.apply_repair(&mut cand, ri, &pools, items, &mut evals, deadline);
                 let r_evals = evals - r_evals0;
                 let r_runtime = r_start.elapsed();
+                if let Some(start) = legality_start {
+                    self.record_stage_time("legality_repair", start.elapsed());
+                }
                 let still = self.requirements_trap(&cand, &pools);
                 // The leftover-placement agree-rate measurement — the
                 // exact attribute allocator's refinement on the oracle's own
@@ -4779,7 +5176,7 @@ impl<'a> SearchEngine<'a> {
         evals: &mut u64,
         deadline: Instant,
     ) {
-        self.telemetry.lock().unwrap().gear_phase_calls += 1;
+        self.legacy_telemetry_update(|telemetry| telemetry.gear_phase_calls += 1);
         let slot_idx = self.gear_swap_cursor % SLOTS.len();
         let slot = SLOTS[slot_idx];
         self.gear_swap_cursor = (self.gear_swap_cursor + 1) % SLOTS.len();
@@ -4840,10 +5237,16 @@ impl<'a> SearchEngine<'a> {
             // slot state intact; a later addon/affix operator owns those
             // layers, and frozen layers must never be dropped as a side
             // effect of a base replacement.
-            if !self.policy_is_valid_partial(&candidate)
-                || !item_requirements_met(item, &base, self.ev.vocab, self.cfg.level)
-                || !loadout_legal(self.ev.items, &candidate.gear.items)
-            {
+            if !self.policy_is_valid_partial(&candidate) {
+                self.record_pre_evaluation_rejection("policy_partial");
+                continue;
+            }
+            if !item_requirements_met(item, &base, self.ev.vocab, self.cfg.level) {
+                self.record_pre_evaluation_rejection("item_requirements");
+                continue;
+            }
+            if !loadout_legal(self.ev.items, &candidate.gear.items) {
+                self.record_pre_evaluation_rejection("loadout_illegal");
                 continue;
             }
             let out = self.eval(&candidate);
@@ -5261,6 +5664,7 @@ impl<'a> SearchEngine<'a> {
                     let mut c = build.clone();
                     c.mastery[ci] += 1;
                     if !self.policy_is_valid(&c) {
+                        self.record_pre_evaluation_rejection("skill_policy");
                         continue;
                     }
                     let out = self.eval(&c);
@@ -5269,9 +5673,11 @@ impl<'a> SearchEngine<'a> {
                 for skill in &tree.skills {
                     let cur = build.skills.points.get(&skill.path).copied().unwrap_or(0);
                     if cur >= skill.max_level {
+                        self.record_pre_evaluation_rejection("skill_rank_cap");
                         continue;
                     }
                     if build.mastery[ci] < u16::from(skill.mastery_req) {
+                        self.record_pre_evaluation_rejection("skill_mastery_requirement");
                         continue;
                     }
                     // One-exclusive rule: never place points in a second
@@ -5285,6 +5691,7 @@ impl<'a> SearchEngine<'a> {
                                 && build.skills.points.get(&s.path).copied().unwrap_or(0) > 0
                         })
                     {
+                        self.record_pre_evaluation_rejection("skill_exclusive_conflict");
                         continue;
                     }
                     let room = u32::from(skill.max_level - cur).min(budget - spent);
@@ -5292,6 +5699,7 @@ impl<'a> SearchEngine<'a> {
                         let mut c = build.clone();
                         c.skills.points.insert(skill.path.clone(), cur + k as u8);
                         if !self.policy_is_valid(&c) {
+                            self.record_pre_evaluation_rejection("skill_policy");
                             continue;
                         }
                         let out = self.eval(&c);
@@ -5565,6 +5973,7 @@ impl<'a> SearchEngine<'a> {
                 | items::Classification::Magical
                 | items::Classification::Rare
         ) {
+            self.record_pre_evaluation_rejection("affix_ineligible_item_class");
             return (None, None);
         }
         let mut prefix_pool: Vec<u32> = Vec::new();
@@ -5636,6 +6045,7 @@ impl<'a> SearchEngine<'a> {
             }
             evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if !self.policy_is_valid(&cand) {
+                self.record_pre_evaluation_rejection("affix_policy");
                 cand.gear.prefix.remove(&slot);
                 cand.gear.suffix.remove(&slot);
                 continue;
@@ -5712,19 +6122,35 @@ impl<'a> SearchEngine<'a> {
             if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
+            let phase_start = self.telemetry_enabled.then(Instant::now);
             self.skills_exact(build, evals, deadline);
+            if let Some(start) = phase_start {
+                self.record_initializer_phase("skills", start.elapsed());
+            }
             if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
+            let phase_start = self.telemetry_enabled.then(Instant::now);
             self.devotions_beam(build, evals, deadline);
+            if let Some(start) = phase_start {
+                self.record_initializer_phase("devotions", start.elapsed());
+            }
             if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
+            let phase_start = self.telemetry_enabled.then(Instant::now);
             self.attributes_exact(build, evals, deadline);
+            if let Some(start) = phase_start {
+                self.record_initializer_phase("attributes", start.elapsed());
+            }
             if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
+            let phase_start = self.telemetry_enabled.then(Instant::now);
             self.gear_beam(build, pools, evals, deadline);
+            if let Some(start) = phase_start {
+                self.record_initializer_phase("gear", start.elapsed());
+            }
             gear_done = true;
             if debug {
                 eprintln!(
@@ -5735,17 +6161,29 @@ impl<'a> SearchEngine<'a> {
             if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
+            let phase_start = self.telemetry_enabled.then(Instant::now);
             self.set_repair(build, pools, items, evals, deadline);
+            if let Some(start) = phase_start {
+                self.record_initializer_phase("set_repair", start.elapsed());
+            }
             if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
             // Affixes depend on the final items, so they are picked after
             // the beam and set_repair, never during the item scan.
+            let phase_start = self.telemetry_enabled.then(Instant::now);
             self.pick_affixes(build, evals, deadline);
+            if let Some(start) = phase_start {
+                self.record_initializer_phase("affixes", start.elapsed());
+            }
             if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
+            let phase_start = self.telemetry_enabled.then(Instant::now);
             self.spend_remaining(build);
+            if let Some(start) = phase_start {
+                self.record_initializer_phase("spend", start.elapsed());
+            }
             if debug {
                 eprintln!(
                     "[search] restart {restart} pass {pass} done, pass took {:.1}s",
@@ -5910,7 +6348,7 @@ impl<'a> SearchEngine<'a> {
     /// set-aware evaluator entry point, so the matching conversion tier is
     /// included as well.
     fn gear_beam(&mut self, build: &mut Build, pools: &Pools, evals: &mut u64, deadline: Instant) {
-        self.telemetry.lock().unwrap().gear_phase_calls += 1;
+        self.legacy_telemetry_update(|telemetry| telemetry.gear_phase_calls += 1);
         use rayon::prelude::*;
         let original = self.effective_policy().map(|_| build.clone());
         let phase_start = Instant::now();
@@ -6023,6 +6461,20 @@ impl<'a> SearchEngine<'a> {
                 // expensive exact evaluations.
                 None => slot_candidates(self, self.ev.items, raw_pool),
             };
+            if self.initializer_active {
+                let slot_name = format!("{slot:?}");
+                self.record_initializer_pool(format!("gear.raw.{slot_name}"), raw_pool.len());
+                self.record_initializer_pool(format!("gear.retained.{slot_name}"), pool.len());
+                let reason = if lock_fragments.contains_key(slot) {
+                    "gear_lock_fragment_filter"
+                } else {
+                    "gear_cheap_projection_filter"
+                };
+                self.record_pre_evaluation_rejections(
+                    reason,
+                    raw_pool.len().saturating_sub(pool.len()),
+                );
+            }
             if gd_evaluator::build::dbg_enabled() {
                 let exempts = pool
                     .iter()
@@ -6090,6 +6542,7 @@ impl<'a> SearchEngine<'a> {
                         base_work.copy_from_slice(base);
                         scratch.copy_from_slice(&base_work);
                         fold_set_tiers(&mut scratch, counts, ev.sets);
+                        self.observe_proposal_hash(b);
                         let results = ev.score_targets_with_sets(
                             &scratch,
                             &[],
@@ -6116,16 +6569,19 @@ impl<'a> SearchEngine<'a> {
                         let item = &ev.items.items[item_id as usize];
                         cand.gear.items.insert(*slot, item.path.clone());
                         if !self.policy_is_valid_partial(&cand) {
+                            self.record_pre_evaluation_rejection("policy_partial");
                             cand.gear.items.remove(slot);
                             continue;
                         }
                         if !item_requirements_met(item, base, ev.vocab, self.cfg.level) {
+                            self.record_pre_evaluation_rejection("item_requirements");
                             cand.gear.items.remove(slot);
                             continue;
                         }
                         // Basic loadout legality: a two-handed main-hand weapon
                         // cannot share the loadout with an offhand item.
                         if !loadout_legal(ev.items, &cand.gear.items) {
+                            self.record_pre_evaluation_rejection("loadout_illegal");
                             cand.gear.items.remove(slot);
                             continue;
                         }
@@ -6189,6 +6645,7 @@ impl<'a> SearchEngine<'a> {
                         // slot's candidates never double-count them.
                         scratch.copy_from_slice(&base_work);
                         fold_set_tiers(&mut scratch, &counts_c, ev.sets);
+                        self.observe_proposal_hash(&cand);
                         eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         let results = ev.score_targets_with_sets(
                             &scratch,
@@ -6277,7 +6734,13 @@ impl<'a> SearchEngine<'a> {
             let mut trim_scratch: Vec<f32> = Vec::new();
             let mut scored_next: Vec<(RankKey, BeamState)> = next
                 .into_iter()
-                .filter(|st| self.policy_is_valid(&st.0))
+                .filter(|st| {
+                    let valid = self.policy_is_valid(&st.0);
+                    if !valid {
+                        self.record_pre_evaluation_rejection("policy_full");
+                    }
+                    valid
+                })
                 .map(|st| {
                     let mut score_base = st.1.clone();
                     fold_set_tiers(&mut score_base, &st.2, self.ev.sets);
@@ -6478,6 +6941,8 @@ impl<'a> SearchEngine<'a> {
         // Slot pools are a coarse index. Weapon addons must additionally
         // match the equipped weapon subtype, and all addons must meet their
         // own level requirement.
+        let raw_augments = aug_pool.len();
+        let raw_components = comp_pool.len();
         let aug_pool = applicable_addon_ids(
             aug_pool,
             &self.ev.items.augments,
@@ -6490,6 +6955,30 @@ impl<'a> SearchEngine<'a> {
             equipped_item,
             self.cfg.level,
         );
+        if self.initializer_active {
+            let slot_name = format!("{slot:?}");
+            self.record_initializer_pool(format!("addons.augments.raw.{slot_name}"), raw_augments);
+            self.record_initializer_pool(
+                format!("addons.augments.retained.{slot_name}"),
+                aug_pool.len(),
+            );
+            self.record_initializer_pool(
+                format!("addons.components.raw.{slot_name}"),
+                raw_components,
+            );
+            self.record_initializer_pool(
+                format!("addons.components.retained.{slot_name}"),
+                comp_pool.len(),
+            );
+            self.record_pre_evaluation_rejections(
+                "augment_inapplicable_or_level",
+                raw_augments.saturating_sub(aug_pool.len()),
+            );
+            self.record_pre_evaluation_rejections(
+                "component_inapplicable_or_level",
+                raw_components.saturating_sub(comp_pool.len()),
+            );
+        }
         // Re-optimization across coordinate-descent passes must not retain the
         // old addon stats and then add each candidate on top a second time:
         // the candidate starts from the build's gear but without this slot's
@@ -6588,9 +7077,11 @@ impl<'a> SearchEngine<'a> {
                         },
                     );
                     if claimed.is_err() {
+                        self.record_pre_evaluation_rejection("addon_eval_budget");
                         break;
                     }
                     if !self.policy_is_valid(&cand) {
+                        self.record_pre_evaluation_rejection("addon_policy");
                         continue;
                     }
                     let rank = self.rank(&self.eval(&cand));
@@ -6644,6 +7135,7 @@ impl<'a> SearchEngine<'a> {
                     return None;
                 }
                 if self.slot_gear_fixed(build, *slot) {
+                    self.record_pre_evaluation_rejection("affix_slot_fixed");
                     return None;
                 }
                 let (prefix, suffix) = self.pick_affix_best(*slot, build, &eval_count, deadline);
@@ -6719,8 +7211,17 @@ impl<'a> SearchEngine<'a> {
         prefix_pool.dedup();
         suffix_pool.sort_unstable();
         suffix_pool.dedup();
+        let raw_prefixes = prefix_pool.len();
+        let raw_suffixes = suffix_pool.len();
         prefix_pool.retain(|&id| self.ev.items.prefixes[id as usize].reqs[0] <= level);
         suffix_pool.retain(|&id| self.ev.items.suffixes[id as usize].reqs[0] <= level);
+        self.record_pre_evaluation_rejections(
+            "affix_level_requirement",
+            raw_prefixes.saturating_sub(prefix_pool.len())
+                + raw_suffixes.saturating_sub(suffix_pool.len()),
+        );
+        let level_prefixes = prefix_pool.len();
+        let level_suffixes = suffix_pool.len();
         // Ascended affixes roll only on base items their ascending table tier
         // allows (rare/epic/legendary vs common/magical); the search must not
         // invent an ascended affix on an ineligible item.
@@ -6740,9 +7241,35 @@ impl<'a> SearchEngine<'a> {
             )
         });
 
+        let eligible_prefixes = prefix_pool.len();
+        let eligible_suffixes = suffix_pool.len();
+        self.record_pre_evaluation_rejections(
+            "affix_ascended_base_ineligible",
+            level_prefixes.saturating_sub(eligible_prefixes)
+                + level_suffixes.saturating_sub(eligible_suffixes),
+        );
+
         let k = (self.cfg.beam_width * 4).max(64);
         let prefix_pool = top_affixes(self, &self.ev.items.prefixes, prefix_pool, k);
         let suffix_pool = top_affixes(self, &self.ev.items.suffixes, suffix_pool, k);
+        if self.initializer_active {
+            let slot_name = format!("{slot:?}");
+            self.record_initializer_pool(format!("affixes.prefix.raw.{slot_name}"), raw_prefixes);
+            self.record_initializer_pool(format!("affixes.suffix.raw.{slot_name}"), raw_suffixes);
+            self.record_initializer_pool(
+                format!("affixes.prefix.retained.{slot_name}"),
+                prefix_pool.len(),
+            );
+            self.record_initializer_pool(
+                format!("affixes.suffix.retained.{slot_name}"),
+                suffix_pool.len(),
+            );
+        }
+        self.record_pre_evaluation_rejections(
+            "affix_cheap_projection_filter",
+            eligible_prefixes.saturating_sub(prefix_pool.len())
+                + eligible_suffixes.saturating_sub(suffix_pool.len()),
+        );
         // The candidate starts from the build without this slot's own affixes
         // (the build is shared read-only across slots; the caller applies the
         // picks afterwards).
@@ -6823,6 +7350,8 @@ impl<'a> SearchEngine<'a> {
                     .is_none_or(|b| b.reqs[0] <= self.cfg.level);
                 if level_ok && !candidates.iter().any(|c| c == leaf) {
                     candidates.push(leaf.clone());
+                } else if !level_ok {
+                    self.record_pre_evaluation_rejection("relic_bonus_level_requirement");
                 }
             }
         }
@@ -6840,6 +7369,7 @@ impl<'a> SearchEngine<'a> {
             cand.gear.relic_bonus = Some(leaf.clone());
             evals.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if !self.policy_is_valid(&cand) {
+                self.record_pre_evaluation_rejection("relic_bonus_policy");
                 cand.gear.relic_bonus = None;
                 continue;
             }
@@ -6857,7 +7387,7 @@ impl<'a> SearchEngine<'a> {
     /// evaluator's exact rank (see `crate::allocator::SkillAllocator`).
     /// Replaces the retired skill simulated annealer.
     fn skills_exact(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
-        self.telemetry.lock().unwrap().skills_phase_calls += 1;
+        self.legacy_telemetry_update(|telemetry| telemetry.skills_phase_calls += 1);
         if Instant::now() >= deadline || self.out_of_budget() {
             return;
         }
@@ -6878,6 +7408,9 @@ impl<'a> SearchEngine<'a> {
             self.rng.r#gen::<u64>(),
             self.cfg.classes,
         );
+        if self.telemetry_enabled {
+            allocator.telemetry = Some(self.telemetry.clone());
+        }
         if self.pass_index > 0 {
             // Later coordinate passes refine the first pass's allocation
             // with a narrower scan (gear +skill bonuses may have raised
@@ -6920,13 +7453,17 @@ impl<'a> SearchEngine<'a> {
     /// `crate::allocator::AttributeAllocator`). Replaces the retired
     /// attribute annealer.
     fn attributes_exact(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
-        self.telemetry.lock().unwrap().attributes_phase_calls += 1;
+        self.legacy_telemetry_update(|telemetry| telemetry.attributes_phase_calls += 1);
         if Instant::now() >= deadline || self.out_of_budget() {
             return;
         }
         let original = build.clone();
         self.seed_policy(build);
-        let mut result = self.attribute_allocator().allocate(build, evals);
+        let mut allocator = self.attribute_allocator();
+        if self.telemetry_enabled {
+            allocator.telemetry = Some(self.telemetry.clone());
+        }
+        let mut result = allocator.allocate(build, evals);
         self.seed_policy(&mut result);
         if self.policy_is_valid(&result) {
             *build = result;
@@ -6942,7 +7479,7 @@ impl<'a> SearchEngine<'a> {
     /// ([`gd_model::devotions::DevotionRules`]), so the reported layout is
     /// legal in isolation (no dependence on absent feeders).
     fn devotions_beam(&mut self, build: &mut Build, evals: &mut u64, deadline: Instant) {
-        self.telemetry.lock().unwrap().devotions_phase_calls += 1;
+        self.legacy_telemetry_update(|telemetry| telemetry.devotions_phase_calls += 1);
         self.seed_policy(build);
         if let Some(policy) = self.effective_policy()
             && (policy.devotions.frozen_layout.is_some()
@@ -7002,9 +7539,11 @@ impl<'a> SearchEngine<'a> {
                     }
                     let stars = self.devotion_cost[path];
                     if pts + stars > max_pts {
+                        self.record_pre_evaluation_rejection("devotion_point_budget");
                         continue;
                     }
                     if b.devotions.constellations.iter().any(|p| p == path) {
+                        self.record_pre_evaluation_rejection("devotion_already_allocated");
                         continue;
                     }
                     let (given, req) = {
@@ -7023,6 +7562,7 @@ impl<'a> SearchEngine<'a> {
                         }
                     }
                     if !ok {
+                        self.record_pre_evaluation_rejection("devotion_affinity_requirement");
                         continue;
                     }
                     // One Crossroads variant per granted color.
@@ -7036,11 +7576,13 @@ impl<'a> SearchEngine<'a> {
                                 .any(|p| self.devotion_rules.crossroads_color(p) == Some(color))
                         })
                     {
+                        self.record_pre_evaluation_rejection("devotion_crossroads_duplicate");
                         continue;
                     }
                     let mut cand = b.clone();
                     cand.devotions.constellations.push(path.clone());
                     if !self.policy_is_valid(&cand) {
+                        self.record_pre_evaluation_rejection("devotion_policy");
                         continue;
                     }
                     let mut aff2 = *aff;
@@ -7055,6 +7597,7 @@ impl<'a> SearchEngine<'a> {
             if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
+            self.record_initializer_pool("devotions.growing.candidates", next.len());
             let mut scored: Vec<(RankKey, (Build, [f32; 5], u32))> = Vec::new();
             for entry in next {
                 if Instant::now() >= deadline || self.out_of_budget() {
@@ -7067,6 +7610,7 @@ impl<'a> SearchEngine<'a> {
             let mut ranked_next: Vec<(Build, [f32; 5], u32)> =
                 scored.into_iter().map(|(_, entry)| entry).collect();
             ranked_next.truncate(self.cfg.beam_width);
+            self.record_initializer_pool("devotions.growing.retained", ranked_next.len());
             let next = ranked_next;
             if next.is_empty() {
                 break;
@@ -7155,21 +7699,29 @@ impl<'a> SearchEngine<'a> {
                 // variant per color).
                 for path in &self.devotion_paths {
                     if state.layout.binary_search(path).is_ok() {
+                        self.record_pre_evaluation_rejection("devotion_already_allocated");
                         continue;
                     }
                     let cost = state.cost + self.devotion_cost[path];
                     if cost > budget {
+                        self.record_pre_evaluation_rejection("devotion_point_budget");
                         continue;
                     }
                     let mut layout = state.layout.clone();
                     let pos = layout.binary_search(path).unwrap_err();
                     layout.insert(pos, path.clone());
-                    if !self.devotion_rules.legal(&layout) || !first_seen(&layout) {
+                    if !self.devotion_rules.legal(&layout) {
+                        self.record_pre_evaluation_rejection("devotion_layout_illegal");
+                        continue;
+                    }
+                    if !first_seen(&layout) {
+                        self.record_pre_evaluation_rejection("devotion_duplicate_layout");
                         continue;
                     }
                     let mut cand = state.build.clone();
                     cand.devotions.constellations.push(path.clone());
                     if !self.policy_is_valid(&cand) {
+                        self.record_pre_evaluation_rejection("devotion_policy");
                         continue;
                     }
                     cands.push(DevotionState {
@@ -7184,7 +7736,12 @@ impl<'a> SearchEngine<'a> {
                 for i in 0..state.layout.len() {
                     let mut layout = state.layout.clone();
                     layout.remove(i);
-                    if !self.devotion_rules.legal(&layout) || !first_seen(&layout) {
+                    if !self.devotion_rules.legal(&layout) {
+                        self.record_pre_evaluation_rejection("devotion_layout_illegal");
+                        continue;
+                    }
+                    if !first_seen(&layout) {
+                        self.record_pre_evaluation_rejection("devotion_duplicate_layout");
                         continue;
                     }
                     let mut cand = state.build.clone();
@@ -7193,6 +7750,7 @@ impl<'a> SearchEngine<'a> {
                         .retain(|p| p != &state.layout[i]);
                     let cost = state.cost - self.devotion_cost[&state.layout[i]];
                     if !self.policy_is_valid(&cand) {
+                        self.record_pre_evaluation_rejection("devotion_policy");
                         continue;
                     }
                     cands.push(DevotionState {
@@ -7216,23 +7774,31 @@ impl<'a> SearchEngine<'a> {
                     let out = &state.layout[i];
                     for path in &self.devotion_paths {
                         if state.layout.binary_search(path).is_ok() {
+                            self.record_pre_evaluation_rejection("devotion_already_allocated");
                             continue;
                         }
                         let cost = state.cost - self.devotion_cost[out] + self.devotion_cost[path];
                         if cost > budget {
+                            self.record_pre_evaluation_rejection("devotion_point_budget");
                             continue;
                         }
                         let mut layout = state.layout.clone();
                         layout.remove(i);
                         let pos = layout.binary_search(path).unwrap_err();
                         layout.insert(pos, path.clone());
-                        if !self.devotion_rules.legal(&layout) || !first_seen(&layout) {
+                        if !self.devotion_rules.legal(&layout) {
+                            self.record_pre_evaluation_rejection("devotion_layout_illegal");
+                            continue;
+                        }
+                        if !first_seen(&layout) {
+                            self.record_pre_evaluation_rejection("devotion_duplicate_layout");
                             continue;
                         }
                         let mut cand = state.build.clone();
                         cand.devotions.constellations.retain(|p| p != out);
                         cand.devotions.constellations.push(path.clone());
                         if !self.policy_is_valid(&cand) {
+                            self.record_pre_evaluation_rejection("devotion_policy");
                             continue;
                         }
                         cands.push(DevotionState {
@@ -7246,7 +7812,14 @@ impl<'a> SearchEngine<'a> {
             if Instant::now() >= deadline || self.out_of_budget() {
                 break;
             }
+            let devotion_candidate_count = cands.len();
+            self.record_initializer_pool("devotions.layout.candidates", devotion_candidate_count);
             let kept = self.dominate_prune(cands);
+            self.record_pre_evaluation_rejections(
+                "devotion_dominance_prune",
+                devotion_candidate_count.saturating_sub(kept.len()),
+            );
+            self.record_initializer_pool("devotions.layout.after_dominance", kept.len());
             let mut ranked: Vec<(RankKey, DevotionState)> = Vec::with_capacity(kept.len());
             for state in kept {
                 if Instant::now() >= deadline || self.out_of_budget() {
@@ -7266,6 +7839,7 @@ impl<'a> SearchEngine<'a> {
             }
             ranked.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap());
             ranked.truncate(PHASE2_BEAM.min(self.cfg.beam_width));
+            self.record_initializer_pool("devotions.layout.retained", ranked.len());
             if ranked.is_empty() {
                 break;
             }
@@ -7408,6 +7982,7 @@ impl<'a> SearchEngine<'a> {
                 // Never equip a non-player-usable set member (actor
                 // equipment with no loot-bearing reference cannot be worn).
                 if !items.is_player_usable(member) {
+                    self.record_pre_evaluation_rejection("set_member_unusable");
                     continue;
                 }
                 // Under an item-pool restriction only owned set members
@@ -7419,6 +7994,7 @@ impl<'a> SearchEngine<'a> {
                     .as_ref()
                     .is_some_and(|pool| !pool.contains(member))
                 {
+                    self.record_pre_evaluation_rejection("set_member_not_owned");
                     continue;
                 }
                 // Which slot does this member fit?
@@ -7428,6 +8004,7 @@ impl<'a> SearchEngine<'a> {
                     .and_then(|&id| items.items.get(id as usize))
                     .map(|i| i.slot)
                 else {
+                    self.record_pre_evaluation_rejection("set_member_unknown");
                     continue;
                 };
                 if slot == Slot::Ring1 {
@@ -7457,18 +8034,25 @@ impl<'a> SearchEngine<'a> {
                         {
                             slot = alt
                         }
-                        _ => continue,
+                        _ => {
+                            self.record_pre_evaluation_rejection("set_slot_locked");
+                            continue;
+                        }
                     }
                 }
                 cand.gear.items.insert(slot, member.clone());
                 changed = true;
             }
-            if changed
-                && (!loadout_legal(items, &cand.gear.items) || !self.gear_requirements_met(&cand))
-            {
+            if changed && !loadout_legal(items, &cand.gear.items) {
+                self.record_pre_evaluation_rejection("set_loadout_illegal");
+                continue;
+            }
+            if changed && !self.gear_requirements_met(&cand) {
+                self.record_pre_evaluation_rejection("set_item_requirements");
                 continue;
             }
             if changed && self.effective_policy().is_some() && !self.policy_is_valid(&cand) {
+                self.record_pre_evaluation_rejection("set_policy");
                 continue;
             }
             if changed {
@@ -12586,6 +13170,37 @@ mod tests {
         spec.gear.items.insert(Slot::MainHand, "gun".to_string());
         spec.gear.items.insert(Slot::Head, "helm".to_string());
         (vocab, trees, db, spec)
+    }
+
+    #[test]
+    fn detailed_telemetry_records_fast_gear_boundaries_without_changing_build() {
+        let (vocab, trees, db, mut build) = optimize_fixture();
+        let sets = HashMap::new();
+        let mut engine = SearchEngine::new(
+            evaluator(trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                ..Default::default()
+            },
+        );
+        engine.enable_telemetry();
+        let pools = engine.build_pools(&db);
+        let mut evals = 0;
+        engine.gear_beam(
+            &mut build,
+            &pools,
+            &mut evals,
+            Instant::now() + Duration::from_secs(2),
+        );
+        let telemetry = engine.telemetry_snapshot();
+        assert!(telemetry.unique_proposal_hashes > 0);
+        assert!(telemetry.hashing_wall_time > Duration::ZERO);
+        assert!(telemetry.evaluator_timing.fast_score_calls > 0);
+        assert!(telemetry.evaluator_timing.fast_score_ns > 0);
+        assert_eq!(telemetry.gear_phase_calls, 1);
+        assert!(evals > 0);
     }
 
     #[test]

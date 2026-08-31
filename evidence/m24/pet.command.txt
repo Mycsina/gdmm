@@ -1,0 +1,1 @@
+COMMAND: cargo run --release -q -- dev bench archetype-pet --seconds 10 --seed-count 1 --threads 1 --search-mode alns --telemetry

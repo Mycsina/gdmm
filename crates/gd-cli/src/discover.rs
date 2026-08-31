@@ -53,6 +53,7 @@ pub(crate) struct DiscoverConfig {
     pub seconds: Option<u64>,
     /// Confidence gate passthrough.
     pub allow_approximate: bool,
+    pub telemetry: bool,
 }
 
 /// Parse `--class-pair <id,id>`: exactly two class ids, normalized to the
@@ -149,6 +150,7 @@ pub(crate) fn run(config: &DiscoverConfig) -> Result<()> {
         seconds: config.seconds,
         limit: None,
         allow_approximate: config.allow_approximate,
+        telemetry: config.telemetry,
         preamble: Some(format!(
             "Filters: {}.\n\nMatched {} of {} generated skeletons \
              (full list: discovered-skeletons.json).\n\n",

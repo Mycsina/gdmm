@@ -49,6 +49,7 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::Instant;
 
 use crate::build::BuildResult;
 use crate::hashes::BuildSig;
@@ -139,6 +140,84 @@ impl CacheStats {
 
     pub fn total_requests(&self) -> u64 {
         self.fold_requests + self.score_requests + self.ledger_requests
+    }
+}
+
+/// A stage of evaluator work measured by the optional M24 search telemetry.
+/// The stages are intentionally separate because the static evaluator and
+/// rotation evaluator do not share the same score path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TimingPhase {
+    StaticFold,
+    StaticScore,
+    RotationFold,
+    RotationScore,
+    FastScore,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TimingSnapshot {
+    pub static_fold_ns: u64,
+    pub static_fold_calls: u64,
+    pub static_score_ns: u64,
+    pub static_score_calls: u64,
+    pub rotation_fold_ns: u64,
+    pub rotation_fold_calls: u64,
+    pub rotation_score_ns: u64,
+    pub rotation_score_calls: u64,
+    pub fast_score_ns: u64,
+    pub fast_score_calls: u64,
+}
+
+#[derive(Default)]
+struct TimingCounters {
+    static_fold_ns: AtomicU64,
+    static_fold_calls: AtomicU64,
+    static_score_ns: AtomicU64,
+    static_score_calls: AtomicU64,
+    rotation_fold_ns: AtomicU64,
+    rotation_fold_calls: AtomicU64,
+    rotation_score_ns: AtomicU64,
+    rotation_score_calls: AtomicU64,
+    fast_score_ns: AtomicU64,
+    fast_score_calls: AtomicU64,
+}
+
+/// RAII timing scope. It does no work when timing is disabled because the
+/// cache returns `None` before constructing this guard.
+pub struct TimingGuard {
+    counters: Arc<TimingCounters>,
+    phase: TimingPhase,
+    started: Instant,
+}
+
+impl Drop for TimingGuard {
+    fn drop(&mut self) {
+        let nanos = self.started.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        let (duration, calls) = match self.phase {
+            TimingPhase::StaticFold => (
+                &self.counters.static_fold_ns,
+                &self.counters.static_fold_calls,
+            ),
+            TimingPhase::StaticScore => (
+                &self.counters.static_score_ns,
+                &self.counters.static_score_calls,
+            ),
+            TimingPhase::RotationFold => (
+                &self.counters.rotation_fold_ns,
+                &self.counters.rotation_fold_calls,
+            ),
+            TimingPhase::RotationScore => (
+                &self.counters.rotation_score_ns,
+                &self.counters.rotation_score_calls,
+            ),
+            TimingPhase::FastScore => (
+                &self.counters.fast_score_ns,
+                &self.counters.fast_score_calls,
+            ),
+        };
+        duration.fetch_add(nanos, Ordering::Relaxed);
+        calls.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -353,6 +432,8 @@ impl EquippedPaths {
 /// repeat (and whose per-candidate evals are too cheap to justify hashing).
 pub struct EvalCache {
     enabled: bool,
+    timing_enabled: AtomicBool,
+    timing: Arc<TimingCounters>,
     /// score-path proc credit toggle: when false, `score_target_inner`
     /// adds no closed-form trigger-stream credit and its scores are
     /// bit-identical to the pre-credit pipeline. Atomic because workers
@@ -375,6 +456,8 @@ impl EvalCache {
     pub fn new(fold_cap: usize, score_cap: usize, ledger_cap: usize) -> Self {
         Self {
             enabled: true,
+            timing_enabled: AtomicBool::new(false),
+            timing: Arc::new(TimingCounters::default()),
             proc_credit: AtomicBool::new(true),
             fold: RwLock::new(FifoMap::new(fold_cap)),
             score: RwLock::new(FifoMap::new(score_cap)),
@@ -410,6 +493,64 @@ impl EvalCache {
 
     pub fn is_enabled(&self) -> bool {
         self.enabled
+    }
+
+    /// Enable optional evaluator stage timings. This is off by default so
+    /// normal searches do not pay for timing instrumentation.
+    pub fn enable_timing(&self) {
+        self.timing_enabled.store(true, Ordering::Relaxed);
+    }
+
+    /// Disable optional evaluator stage timings.
+    pub fn disable_timing(&self) {
+        self.timing_enabled.store(false, Ordering::Relaxed);
+    }
+
+    /// Clear accumulated stage timings without changing cache entries or
+    /// cache hit/request counters.
+    pub fn reset_timing(&self) {
+        for counter in [
+            &self.timing.static_fold_ns,
+            &self.timing.static_fold_calls,
+            &self.timing.static_score_ns,
+            &self.timing.static_score_calls,
+            &self.timing.rotation_fold_ns,
+            &self.timing.rotation_fold_calls,
+            &self.timing.rotation_score_ns,
+            &self.timing.rotation_score_calls,
+            &self.timing.fast_score_ns,
+            &self.timing.fast_score_calls,
+        ] {
+            counter.store(0, Ordering::Relaxed);
+        }
+    }
+
+    /// Begin an optional stage timing scope. A cache hit never enters the
+    /// corresponding evaluator compute closure, so it never records compute
+    /// time in these counters.
+    pub fn timing_guard(&self, phase: TimingPhase) -> Option<TimingGuard> {
+        self.timing_enabled
+            .load(Ordering::Relaxed)
+            .then(|| TimingGuard {
+                counters: Arc::clone(&self.timing),
+                phase,
+                started: Instant::now(),
+            })
+    }
+
+    pub fn timing_snapshot(&self) -> TimingSnapshot {
+        TimingSnapshot {
+            static_fold_ns: self.timing.static_fold_ns.load(Ordering::Relaxed),
+            static_fold_calls: self.timing.static_fold_calls.load(Ordering::Relaxed),
+            static_score_ns: self.timing.static_score_ns.load(Ordering::Relaxed),
+            static_score_calls: self.timing.static_score_calls.load(Ordering::Relaxed),
+            rotation_fold_ns: self.timing.rotation_fold_ns.load(Ordering::Relaxed),
+            rotation_fold_calls: self.timing.rotation_fold_calls.load(Ordering::Relaxed),
+            rotation_score_ns: self.timing.rotation_score_ns.load(Ordering::Relaxed),
+            rotation_score_calls: self.timing.rotation_score_calls.load(Ordering::Relaxed),
+            fast_score_ns: self.timing.fast_score_ns.load(Ordering::Relaxed),
+            fast_score_calls: self.timing.fast_score_calls.load(Ordering::Relaxed),
+        }
     }
 
     /// The score-path proc credit toggle (default ON).
@@ -1043,5 +1184,50 @@ mod tests {
         let stats = cache.stats();
         assert_eq!(stats.ledger_hits, 1);
         assert_eq!(stats.ledger_requests, 5);
+    }
+
+    #[test]
+    fn evaluator_timing_is_opt_in_and_counts_computed_work() {
+        let cache = EvalCache::default();
+        {
+            let _guard = cache.timing_guard(TimingPhase::StaticFold);
+        }
+        assert_eq!(cache.timing_snapshot(), TimingSnapshot::default());
+
+        cache.enable_timing();
+        {
+            let _guard = cache.timing_guard(TimingPhase::StaticFold);
+            std::thread::sleep(std::time::Duration::from_micros(10));
+        }
+        let snapshot = cache.timing_snapshot();
+        assert_eq!(snapshot.static_fold_calls, 1);
+        assert!(snapshot.static_fold_ns > 0);
+
+        cache.reset_timing();
+        assert_eq!(cache.timing_snapshot(), TimingSnapshot::default());
+        cache.disable_timing();
+        {
+            let _guard = cache.timing_guard(TimingPhase::FastScore);
+        }
+        assert_eq!(cache.timing_snapshot(), TimingSnapshot::default());
+    }
+
+    #[test]
+    fn evaluator_timing_accumulates_across_workers() {
+        let cache = Arc::new(EvalCache::default());
+        cache.enable_timing();
+        const WORKERS: usize = 8;
+        std::thread::scope(|scope| {
+            for _ in 0..WORKERS {
+                let cache = Arc::clone(&cache);
+                scope.spawn(move || {
+                    let _guard = cache.timing_guard(TimingPhase::FastScore);
+                    std::hint::spin_loop();
+                });
+            }
+        });
+        let snapshot = cache.timing_snapshot();
+        assert_eq!(snapshot.fast_score_calls, WORKERS as u64);
+        assert!(snapshot.fast_score_ns > 0);
     }
 }

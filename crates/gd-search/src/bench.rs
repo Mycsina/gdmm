@@ -3049,6 +3049,14 @@ pub struct SeedRun {
     /// the run's ALNS measurement (per-operator counters of the search
     /// chain); `None` in coordinate mode.
     pub alns_stats: Option<crate::alns::AlnsStats>,
+    pub telemetry: Option<crate::search::SearchTelemetry>,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BenchTelemetryRun {
+    pub timeout: u64,
+    pub seed: u64,
+    pub telemetry: crate::search::SearchTelemetry,
 }
 
 /// The aggregated metrics of one instance (the documented eight).
@@ -3078,6 +3086,7 @@ pub struct BenchReport {
     /// per-operator ALNS measurement aggregated over the runs (present
     /// in alns mode).
     pub alns: Option<crate::alns::AlnsStats>,
+    pub telemetry: Vec<BenchTelemetryRun>,
 }
 
 pub struct TimePoint {
@@ -3092,12 +3101,24 @@ pub struct TimePoint {
     pub gap: Option<f32>,
 }
 
+#[cfg(test)]
 fn run_one(
     inst: &Instance,
     timeout: Duration,
     seed: u64,
     rotation: bool,
     mode: crate::alns::SearchMode,
+) -> (SeedRun, Vec<crate::archive::ArchiveEntry>) {
+    run_one_with_telemetry(inst, timeout, seed, rotation, mode, false)
+}
+
+fn run_one_with_telemetry(
+    inst: &Instance,
+    timeout: Duration,
+    seed: u64,
+    rotation: bool,
+    mode: crate::alns::SearchMode,
+    detailed_telemetry: bool,
 ) -> (SeedRun, Vec<crate::archive::ArchiveEntry>) {
     let items = &inst.synthetic.as_ref().expect("synthetic instance").items;
     let mut cfg = inst.search_config(timeout, seed, rotation);
@@ -3109,6 +3130,9 @@ fn run_one(
     // scheduling. A one-thread pool per search gives every concurrent search
     // a stable full core, so the 30-seed variance reproduces across runs.
     let mut engine = SearchEngine::new(inst.evaluator(), cfg);
+    if detailed_telemetry {
+        engine.enable_telemetry();
+    }
     let outcome = rayon::ThreadPoolBuilder::new()
         .num_threads(1)
         .build()
@@ -3146,6 +3170,7 @@ fn run_one(
         cache_hits: outcome.cache_hits,
         cache_stats: outcome.cache_stats,
         alns_stats: outcome.alns_stats,
+        telemetry: detailed_telemetry.then(|| engine.telemetry_snapshot()),
     };
     (run, outcome.archive)
 }
@@ -3161,6 +3186,7 @@ pub fn run_bench(
     optimum: Option<ExhaustiveResult>,
     rotation: bool,
     mode: crate::alns::SearchMode,
+    detailed_telemetry: bool,
 ) -> BenchReport {
     let mut jobs: Vec<(u64, u64)> = Vec::new();
     for &t in timeouts {
@@ -3171,7 +3197,16 @@ pub fn run_bench(
     let results: Vec<(SeedRun, Vec<crate::archive::ArchiveEntry>)> = jobs
         .into_par_iter()
         .with_min_len(1)
-        .map(|(t, s)| run_one(inst, Duration::from_secs(t), s, rotation, mode))
+        .map(|(t, s)| {
+            run_one_with_telemetry(
+                inst,
+                Duration::from_secs(t),
+                s,
+                rotation,
+                mode,
+                detailed_telemetry,
+            )
+        })
         .collect();
 
     let mut all_archive: Vec<crate::archive::ArchiveEntry> = Vec::new();
@@ -3196,6 +3231,7 @@ pub fn run_bench_full(
     _threads: usize,
     rotation: bool,
     mode: crate::alns::SearchMode,
+    detailed_telemetry: bool,
 ) -> BenchReport {
     let jobs: Vec<(u64, u64)> = timeouts
         .iter()
@@ -3230,6 +3266,9 @@ pub fn run_bench_full(
             let mut cfg = inst.search_config(Duration::from_secs(t), s, rotation);
             cfg.search_mode = mode;
             let mut engine = SearchEngine::new(ev2, cfg);
+            if detailed_telemetry {
+                engine.enable_telemetry();
+            }
             let outcome = rayon::ThreadPoolBuilder::new()
                 .num_threads(1)
                 .build()
@@ -3264,6 +3303,7 @@ pub fn run_bench_full(
                     cache_hits: outcome.cache_hits,
                     cache_stats: outcome.cache_stats,
                     alns_stats: outcome.alns_stats,
+                    telemetry: detailed_telemetry.then(|| engine.telemetry_snapshot()),
                 },
                 outcome.archive,
             )
@@ -3284,6 +3324,16 @@ fn aggregate_report(
     all_archive: Vec<crate::archive::ArchiveEntry>,
     optimum: Option<ExhaustiveResult>,
 ) -> BenchReport {
+    let telemetry: Vec<BenchTelemetryRun> = runs
+        .iter()
+        .filter_map(|run| {
+            run.telemetry.clone().map(|telemetry| BenchTelemetryRun {
+                timeout: run.timeout,
+                seed: run.seed,
+                telemetry,
+            })
+        })
+        .collect();
     let mut timeouts: Vec<u64> = runs.iter().map(|r| r.timeout).collect();
     timeouts.sort_unstable();
     timeouts.dedup();
@@ -3371,6 +3421,7 @@ fn aggregate_report(
         }),
         search_mode,
         alns,
+        telemetry,
     }
 }
 
@@ -4546,6 +4597,160 @@ mod tests {
         assert!(
             !outcome.archive.is_empty(),
             "the search phase must insert restart-final builds into the archive"
+        );
+    }
+
+    /// Detailed M24 telemetry must observe the search without changing its
+    /// deterministic result.  An evaluation budget makes this comparison
+    /// independent of wall-clock scheduling; both runs use one worker and
+    /// the same ALNS seed.
+    #[test]
+    fn telemetry_preserves_alns_behavior_identity() {
+        fn run(
+            inst: &Instance,
+            telemetry: bool,
+        ) -> (
+            crate::search::SearchOutcome,
+            crate::search::RestartGateRejections,
+            crate::search::SearchTelemetry,
+            Vec<(u32, u64, String)>,
+        ) {
+            let items = &inst.synthetic.as_ref().expect("synthetic instance").items;
+            let mut cfg = inst.search_config(Duration::from_secs(30), 37, false);
+            cfg.search_mode = crate::alns::SearchMode::Alns;
+            // The engine-wide budget counts full evaluator requests.  The
+            // coordinate warm-up also performs many cheap fold/score probes,
+            // so a large cap lets the wall deadline become the effective
+            // stop condition and makes the identity check observer-sensitive.
+            // Keep this deliberately small: it still exercises initialization,
+            // ALNS dispatch, and telemetry, while making the trajectory
+            // independent of timer overhead.
+            cfg.budget_evals = Some(8);
+            let mut engine = SearchEngine::new(inst.evaluator(), cfg);
+            if telemetry {
+                engine.enable_telemetry();
+            }
+            let outcome = rayon::ThreadPoolBuilder::new()
+                .num_threads(1)
+                .build()
+                .expect("search pool")
+                .install(|| engine.run(items));
+
+            let builds = outcome
+                .builds
+                .iter()
+                .map(|(rank, build, result)| {
+                    (
+                        rank.to_bits(),
+                        engine.ev.build_hash(build),
+                        format!("{result:?}"),
+                    )
+                })
+                .collect();
+            let gates = engine.restart_gate_rejections();
+            let observed = engine.telemetry_snapshot();
+            (outcome, gates, observed, builds)
+        }
+
+        fn alns_counters(
+            stats: &crate::alns::AlnsStats,
+        ) -> Vec<(u64, u64, u64, u64, u64, u64, u64)> {
+            let mut counters = vec![
+                stats.iterations,
+                stats.accepted,
+                stats.rejected,
+                stats.restarts as u64,
+                stats.initializations_started,
+                stats.initializations_completed,
+                stats.infeasible_initializations,
+                stats.candidates_generated,
+                stats.infeasible_candidates,
+                stats.projection_skips,
+                stats.seeded_restarts,
+                stats.trap_iterations,
+                stats.trap_closures,
+                stats.bias_events,
+                stats.reseeds,
+            ]
+            .into_iter()
+            .map(|value| (value, 0, 0, 0, 0, 0, 0))
+            .collect::<Vec<_>>();
+            counters.extend(stats.operators.iter().map(|operator| {
+                (
+                    operator.uses,
+                    operator.improved,
+                    operator.new_best,
+                    operator.accepted,
+                    operator.evals,
+                    operator.trap_uses,
+                    operator.trap_closes,
+                )
+            }));
+            counters
+        }
+
+        let inst = library()
+            .into_iter()
+            .find(|instance| instance.name == "restricted-r7-conversion")
+            .expect("R7 conversion instance");
+        let (off, off_gates, _off_telemetry, off_builds) = run(&inst, false);
+        let (on, on_gates, on_telemetry, on_builds) = run(&inst, true);
+
+        assert_eq!(off.evals, on.evals);
+        assert_eq!(off.feasible_restarts, on.feasible_restarts);
+        assert_eq!(off.cache_hits, on.cache_hits);
+        assert_eq!(
+            (
+                off.cache_stats.fold_requests,
+                off.cache_stats.fold_hits,
+                off.cache_stats.score_requests,
+                off.cache_stats.score_hits,
+                off.cache_stats.ledger_requests,
+                off.cache_stats.ledger_hits,
+                off.cache_stats.evictions,
+            ),
+            (
+                on.cache_stats.fold_requests,
+                on.cache_stats.fold_hits,
+                on.cache_stats.score_requests,
+                on.cache_stats.score_hits,
+                on.cache_stats.ledger_requests,
+                on.cache_stats.ledger_hits,
+                on.cache_stats.evictions,
+            )
+        );
+        assert_eq!(off_gates, on_gates);
+        assert_eq!(off_builds, on_builds);
+        assert_eq!(
+            off.archive
+                .iter()
+                .map(|entry| (entry.hash, format!("{:?}", entry.point)))
+                .collect::<Vec<_>>(),
+            on.archive
+                .iter()
+                .map(|entry| (entry.hash, format!("{:?}", entry.point)))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            alns_counters(off.alns_stats.as_ref().expect("ALNS stats")),
+            alns_counters(on.alns_stats.as_ref().expect("ALNS stats"))
+        );
+
+        assert!(on_telemetry.unique_proposal_hashes > 0);
+        assert!(!on_telemetry.initializer_phases.is_empty());
+        assert!(on_telemetry.hashing_wall_time > Duration::ZERO);
+        assert!(on_telemetry.evaluator_timing.fast_score_calls > 0);
+        assert!(on_telemetry.evaluator_timing.fast_score_ns > 0);
+        assert!(on_telemetry.front_improvements.windows(2).all(|events| {
+            events[0].evaluation <= events[1].evaluation && events[0].elapsed <= events[1].elapsed
+        }));
+        assert!(
+            on_telemetry
+                .front_improvements
+                .iter()
+                .any(|event| event.evaluation > 0)
+                || on_telemetry.initializer_first_feasible.is_some(),
+            "telemetry must record an improvement or initializer feasibility"
         );
     }
 }

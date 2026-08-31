@@ -6,6 +6,7 @@ description = "M5 evaluation engine: Evaluator + DPS pipeline, ledger, quality, 
 
 [dependencies]
 gd-model = { path = "../gd-model" }
+serde = { workspace = true }
 
 [dev-dependencies]
 rand = "0.8"

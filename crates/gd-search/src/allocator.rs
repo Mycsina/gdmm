@@ -122,6 +122,7 @@ pub struct SkillAllocator<'a> {
     pub refine: bool,
     /// Optional hard cap used by deterministic gear-repair callers.
     pub eval_limit: Option<u64>,
+    pub telemetry: Option<std::sync::Arc<std::sync::Mutex<crate::search::SearchTelemetry>>>,
 }
 
 impl<'a> SkillAllocator<'a> {
@@ -154,6 +155,21 @@ impl<'a> SkillAllocator<'a> {
             improvements_per_round: 3,
             refine: false,
             eval_limit: None,
+            telemetry: None,
+        }
+    }
+
+    pub fn with_telemetry(
+        mut self,
+        telemetry: std::sync::Arc<std::sync::Mutex<crate::search::SearchTelemetry>>,
+    ) -> Self {
+        self.telemetry = Some(telemetry);
+        self
+    }
+
+    fn record_rejection(&self, reason: &'static str) {
+        if let Some(telemetry) = &self.telemetry {
+            crate::search::record_shared_pre_evaluation_rejection(telemetry, reason);
         }
     }
 
@@ -174,9 +190,19 @@ impl<'a> SkillAllocator<'a> {
     fn allocate_inner(&self, start: &Build, evals: &mut u64, deadline: Option<Instant>) -> Build {
         let alloc_start = Instant::now();
         let table = self.table();
+        if let Some(telemetry) = &self.telemetry {
+            crate::search::record_shared_initializer_pool(telemetry, "skills.raw", table.len());
+        }
         let base_const = self.base_const(start);
         let mut scratch = EvalScratch::new(self.ev.vocab.len());
         let mut beam = self.initial_states(start, &table);
+        if let Some(telemetry) = &self.telemetry {
+            crate::search::record_shared_initializer_pool(
+                telemetry,
+                "skills.initial_states",
+                beam.len(),
+            );
+        }
         let mut round = 0;
         while round < self.max_rounds {
             if deadline.is_some_and(|d| Instant::now() >= d) {
@@ -199,7 +225,21 @@ impl<'a> SkillAllocator<'a> {
                 );
                 next.push(s);
             }
+            if let Some(telemetry) = &self.telemetry {
+                crate::search::record_shared_initializer_pool(
+                    telemetry,
+                    "skills.candidates",
+                    next.len(),
+                );
+            }
             self.sort_and_trim(&table, &base_const, &mut next, start, &mut scratch, evals);
+            if let Some(telemetry) = &self.telemetry {
+                crate::search::record_shared_initializer_pool(
+                    telemetry,
+                    "skills.retained",
+                    next.len(),
+                );
+            }
             let unchanged = next.len() == beam.len()
                 && next.iter().zip(beam.iter()).all(|(a, b)| a == b)
                 && next.iter().all(|s| self.spent(s) >= self.budget);
@@ -696,11 +736,13 @@ impl<'a> SkillAllocator<'a> {
         let remaining = self.budget.saturating_sub(spent) as u16;
         for (i, t) in table.iter().enumerate() {
             if self.refine && !t.is_mastery && !main_line.contains(&i) {
+                self.record_rejection("skill_refine_scope");
                 continue;
             }
             if t.is_mastery {
                 let m = s.mastery[t.tree];
                 if m >= u16::from(t.max_level) {
+                    self.record_rejection("skill_mastery_cap");
                     continue;
                 }
                 if remaining >= 1 {
@@ -720,6 +762,7 @@ impl<'a> SkillAllocator<'a> {
             }
             let p = s.points[i];
             if p == 0 && s.mastery[t.tree] < u16::from(t.mastery_req) {
+                self.record_rejection("skill_mastery_requirement");
                 continue;
             }
             if p >= 2
@@ -731,6 +774,11 @@ impl<'a> SkillAllocator<'a> {
                 moves.push(vec![(i, 0)]);
             }
             if p >= u16::from(t.max_level) || remaining == 0 {
+                self.record_rejection(if remaining == 0 {
+                    "skill_point_budget"
+                } else {
+                    "skill_rank_cap"
+                });
                 continue;
             }
             let mut levels: Vec<u16> = Vec::new();
@@ -754,19 +802,23 @@ impl<'a> SkillAllocator<'a> {
                     && p == 0
                     && max_active.is_some_and(|max| active_count >= max)
                 {
+                    self.record_rejection("skill_active_button_limit");
                     break;
                 }
                 if t.button == ButtonClass::Rotation
                     && p == 0
                     && max_rotation.is_some_and(|max| rotation_count >= max)
                 {
+                    self.record_rejection("skill_rotation_button_limit");
                     break;
                 }
                 if t.ground_targeted && p == 0 && max_ground.is_some_and(|max| ground_count >= max)
                 {
+                    self.record_rejection("skill_ground_button_limit");
                     break;
                 }
                 if t.exclusive && !exclusives.is_empty() {
+                    self.record_rejection("skill_exclusive_conflict");
                     break;
                 }
                 moves.push(vec![(i, l)]);
@@ -912,6 +964,7 @@ impl<'a> SkillAllocator<'a> {
         evals: &mut u64,
     ) -> RankKey {
         if self.eval_limit.is_some_and(|limit| *evals >= limit) {
+            self.record_rejection("skill_eval_budget");
             return (0, f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
         }
         let results = self.eval_state(table, base_const, state, cand, scratch, evals);
@@ -1028,6 +1081,9 @@ impl<'a> SkillAllocator<'a> {
         scratch: &mut EvalScratch,
         evals: &mut u64,
     ) -> Vec<BuildResult> {
+        if let Some(telemetry) = &self.telemetry {
+            crate::search::observe_shared_proposal_hash(telemetry, self.ev, cand);
+        }
         scratch.work.copy_from_slice(base_const);
         let fold = self.ev.fold_skills_scoped(&mut scratch.work, &mut [], cand);
         scratch.fold = fold;
@@ -1228,6 +1284,7 @@ pub struct AttributeAllocator<'a> {
     pub budget: Option<u32>,
     /// Optional hard cap for deterministic callers with an external budget.
     pub eval_limit: Option<u64>,
+    pub telemetry: Option<std::sync::Arc<std::sync::Mutex<crate::search::SearchTelemetry>>>,
 }
 
 impl<'a> AttributeAllocator<'a> {
@@ -1251,6 +1308,7 @@ impl<'a> AttributeAllocator<'a> {
             level,
             budget: None,
             eval_limit: None,
+            telemetry: None,
         }
     }
 
@@ -1261,6 +1319,14 @@ impl<'a> AttributeAllocator<'a> {
         let budget = self
             .budget
             .unwrap_or_else(|| charsheet::attribute_points_total(self.level));
+        if let Some(telemetry) = &self.telemetry {
+            let combinations = (budget as usize + 1) * (budget as usize + 2) / 2;
+            crate::search::record_shared_initializer_pool(
+                telemetry,
+                "attributes.raw",
+                combinations,
+            );
+        }
         let mut base_const = vec![0.0; self.ev.vocab.len()];
         self.ev.fold_gear(&mut base_const, &mut [], start);
         self.ev.fold_sets(&mut base_const, &mut [], start);
@@ -1269,6 +1335,7 @@ impl<'a> AttributeAllocator<'a> {
         let mut scratch = EvalScratch::new(self.ev.vocab.len());
         let mut best = start.clone();
         let mut best_rank: Option<RankKey> = None;
+        let mut retained = 0usize;
         for p in 0..=budget {
             for c in 0..=(budget - p) {
                 let s = budget - p - c;
@@ -1282,12 +1349,35 @@ impl<'a> AttributeAllocator<'a> {
                 scratch.work.copy_from_slice(&base_const);
                 charsheet::fold_character(&mut scratch.work, self.ev.vocab, &cfg);
                 if !gear_requirements_met(self.ev, &cand, &scratch.work, self.level) {
+                    if let Some(telemetry) = &self.telemetry {
+                        crate::search::record_shared_pre_evaluation_rejection(
+                            telemetry,
+                            "allocator_gear_requirements",
+                        );
+                    }
                     continue;
                 }
                 if self.eval_limit.is_some_and(|limit| *evals >= limit) {
+                    if let Some(telemetry) = &self.telemetry {
+                        crate::search::record_shared_initializer_pool(
+                            telemetry,
+                            "attributes.retained",
+                            retained,
+                        );
+                    }
+                    if let Some(telemetry) = &self.telemetry {
+                        crate::search::record_shared_pre_evaluation_rejection(
+                            telemetry,
+                            "allocator_eval_budget",
+                        );
+                    }
                     return best;
                 }
+                retained += 1;
                 *evals += 1;
+                if let Some(telemetry) = &self.telemetry {
+                    crate::search::observe_shared_proposal_hash(telemetry, self.ev, &cand);
+                }
                 let r = rank_candidate(
                     &self.objective,
                     self.constraints,
@@ -1303,6 +1393,13 @@ impl<'a> AttributeAllocator<'a> {
                     best = cand;
                 }
             }
+        }
+        if let Some(telemetry) = &self.telemetry {
+            crate::search::record_shared_initializer_pool(
+                telemetry,
+                "attributes.retained",
+                retained,
+            );
         }
         best
     }

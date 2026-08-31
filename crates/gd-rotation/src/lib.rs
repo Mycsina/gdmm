@@ -1222,6 +1222,9 @@ pub fn evaluate_rotation_targets(
     cfg: &CharConfig,
     rot: &RotationConfig,
 ) -> Vec<BuildResult> {
+    let _fold_timing = ev
+        .cache
+        .timing_guard(gd_evaluator::cache::TimingPhase::RotationFold);
     let execution = rot.effective_execution_profile();
     if let Err(error) = execution.validate() {
         eprintln!("warning: invalid execution profile: {error}");
@@ -1241,6 +1244,7 @@ pub fn evaluate_rotation_targets(
         .iter()
         .all(|&t| sheet.resists[t as usize] >= 80.0);
     let combat_stats = &skill_fold.combat_stats;
+    drop(_fold_timing);
 
     // The rotation's skills: the explicit priority list (each path must
     // be an allocated castable active — unknown paths are dropped with
@@ -1907,6 +1911,12 @@ fn rotation_target_dps(
     resists_ok: bool,
     filler_plan: Option<&FillerPlan>,
 ) -> TargetDpsResult {
+    // Rotation score timing is intentionally end-to-end for this target.
+    // The target-specific fold below is also measured separately, so the
+    // two snapshots are not additive.
+    let _score_timing = ev
+        .cache
+        .timing_guard(gd_evaluator::cache::TimingPhase::RotationScore);
     // Bind the procs first so their ledger uptimes
     // weight the payload folds, then run every DPS term on the buff-weighted
     // combat base. The bindings' own damage payloads stay evaluated on the
@@ -1938,6 +1948,9 @@ fn rotation_target_dps(
             ))
         })
         .collect();
+    let _fold_timing = ev
+        .cache
+        .timing_guard(gd_evaluator::cache::TimingPhase::RotationFold);
     let fold = ev.fold_proc_payloads(&uptimes);
     // The sheet fold skips timed self-buffs, so their
     // expected-uptime contribution merges here. The scheduler realizes the
@@ -1965,6 +1978,7 @@ fn rotation_target_dps(
         };
         combat_owned = Some((b, m));
     }
+    drop(_fold_timing);
     let (combat_base_ref, combat_min_ref): (&[f32], &[f32]) = match &combat_owned {
         Some((b, m)) => (b.as_slice(), m.as_slice()),
         None => (base, min_only),

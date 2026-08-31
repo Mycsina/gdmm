@@ -40,6 +40,8 @@ pub(crate) struct FunnelConfig {
     /// DPS like any other; either way the label stays visible in the
     /// summary.
     pub allow_approximate: bool,
+    /// Collect opt-in search diagnostics for each cell.
+    pub telemetry: bool,
     /// Optional markdown lines written right after the funnel.md title
     /// (`discover` records its filters and match count there).
     pub preamble: Option<String>,
@@ -47,6 +49,10 @@ pub(crate) struct FunnelConfig {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct FunnelCell {
+    /// Version of the detailed telemetry schema attached to this cell.
+    /// Telemetry-enabled runs never reuse a checkpoint without this marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry_schema: Option<u32>,
     pub pair: [u8; 2],
     pub main_skill: String,
     pub skill_name: String,
@@ -59,6 +65,8 @@ pub(crate) struct FunnelCell {
     /// sweep cells are empty and their checkpoints could not answer why.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rejections: Option<Vec<crate::RejectionReasonEntry>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub telemetry: Option<gd_search::search::SearchTelemetry>,
 }
 
 fn load_skeletons(path: &Path) -> Result<Vec<gd_model::skeleton::BuildSkeleton>> {
@@ -90,6 +98,7 @@ fn load_or_run_cell(
     let path = cell_path(&config.out_dir, stage, idx);
     if let Ok(existing) = std::fs::read_to_string(&path)
         && let Ok(cell) = serde_json::from_str::<FunnelCell>(&existing)
+        && (!config.telemetry || (cell.telemetry_schema == Some(1) && cell.telemetry.is_some()))
     {
         return Ok(cell);
     }
@@ -154,7 +163,11 @@ fn run_skeleton_search(
 
     let mut engine = gd_search::search::SearchEngine::try_new(crate::evaluator_for(model)?, cfg)
         .map_err(anyhow::Error::msg)?;
+    if config.telemetry {
+        engine.enable_telemetry();
+    }
     let outcome = engine.run(&model.items);
+    let telemetry = config.telemetry.then(|| engine.telemetry_snapshot());
 
     let mut best_entry: Option<gd_search::archive::ArchiveEntry> = None;
     let mut best_dps = f32::NEG_INFINITY;
@@ -178,6 +191,7 @@ fn run_skeleton_search(
             // its budget. Such cells report zero DPS and rank last instead
             // of aborting the funnel — and record why they are empty.
             let cell = FunnelCell {
+                telemetry_schema: config.telemetry.then_some(1),
                 pair: skeleton.mastery_pair,
                 main_skill: skeleton.main_skill.clone(),
                 skill_name: skeleton.skill_name.clone(),
@@ -191,6 +205,7 @@ fn run_skeleton_search(
                     outcome.alns_stats.as_ref(),
                     budget_evals,
                 )),
+                telemetry,
             };
             return Ok((cell, Vec::new()));
         }
@@ -212,6 +227,7 @@ fn run_skeleton_search(
         .unwrap_or_default();
 
     let cell = FunnelCell {
+        telemetry_schema: config.telemetry.then_some(1),
         pair: skeleton.mastery_pair,
         main_skill: skeleton.main_skill.clone(),
         skill_name: skeleton.skill_name.clone(),
@@ -220,6 +236,7 @@ fn run_skeleton_search(
         confidence,
         evals_used: engine.evals_used(),
         rejections: None,
+        telemetry,
     };
 
     Ok((cell, outcome.archive))
@@ -520,6 +537,7 @@ mod tests {
 
     fn cell(confidence: &str, dps: f32) -> FunnelCell {
         FunnelCell {
+            telemetry_schema: None,
             pair: [1, 2],
             main_skill: format!("skill-{confidence}-{dps}"),
             skill_name: String::new(),
@@ -528,6 +546,7 @@ mod tests {
             confidence: confidence.to_string(),
             evals_used: 1,
             rejections: None,
+            telemetry: None,
         }
     }
 

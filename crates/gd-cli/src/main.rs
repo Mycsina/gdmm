@@ -804,6 +804,9 @@ enum Command {
         /// rank by DPS instead of last. Labels stay visible either way.
         #[arg(long)]
         allow_approximate: bool,
+        /// Collect detailed initializer and search diagnostics per cell.
+        #[arg(long)]
+        telemetry: bool,
     },
     /// Render a front file (`search --front` or `improve --front`) as a table or
     /// CSV over a dimension subset. Reads the file only — no game data
@@ -938,6 +941,9 @@ enum DevCommand {
         /// by DPS instead of last. Labels stay visible either way.
         #[arg(long)]
         allow_approximate: bool,
+        /// Collect detailed initializer and search diagnostics per cell.
+        #[arg(long)]
+        telemetry: bool,
     },
     /// Exhaustively validate every owned two-slot replacement pair. This is
     /// a development oracle and does not change bounded gear advice.
@@ -1142,6 +1148,9 @@ enum DevCommand {
         /// requirements-trap counters) after the benchmark report.
         #[arg(long)]
         report_failures: bool,
+        /// Collect detailed initializer and search diagnostics per run.
+        #[arg(long)]
+        telemetry: bool,
     },
     /// Run the convergence study on one declared instance
     /// (`data/instances/<name>.json`, definition hash verified fail-closed).
@@ -2842,6 +2851,7 @@ fn main() -> Result<()> {
             seconds,
             out,
             allow_approximate,
+            telemetry,
         } => {
             let config = discover::DiscoverConfig {
                 game_dir,
@@ -2856,6 +2866,7 @@ fn main() -> Result<()> {
                 top_finalists,
                 seconds,
                 allow_approximate,
+                telemetry,
             };
             discover::run(&config)?;
         }
@@ -2914,6 +2925,7 @@ fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
             out,
             limit,
             allow_approximate,
+            telemetry,
         } => {
             let config = funnel::FunnelConfig {
                 game_dir: game_dir.to_path_buf(),
@@ -2926,6 +2938,7 @@ fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
                 seconds,
                 limit: (!limit.is_empty()).then_some(limit),
                 allow_approximate,
+                telemetry,
                 preamble: None,
             };
             funnel::run(&config, &skeletons)?;
@@ -3069,6 +3082,7 @@ fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
             rotation,
             search_mode,
             report_failures,
+            telemetry,
         } => {
             bench(
                 game_dir,
@@ -3083,6 +3097,7 @@ fn dev_dispatch(command: DevCommand, game_dir: &std::path::Path) -> Result<()> {
                 rotation,
                 &search_mode,
                 report_failures,
+                telemetry,
             )?;
         }
         DevCommand::Study {
@@ -3728,6 +3743,7 @@ fn bench(
     rotation: bool,
     search_mode: &str,
     report_failures: bool,
+    detailed_telemetry: bool,
 ) -> Result<()> {
     use gd_search::bench::BENCH_FINGERPRINT;
 
@@ -3809,6 +3825,7 @@ fn bench(
                 &timeouts,
                 rotation,
                 search_mode,
+                detailed_telemetry,
             )?;
             continue;
         }
@@ -3875,6 +3892,7 @@ fn bench(
                 Some(optimum),
                 rotation,
                 search_mode,
+                detailed_telemetry,
             )
         });
         let rendered = render_report(&report);
@@ -3905,6 +3923,7 @@ fn bench_full_scale(
     timeouts: &[u64],
     rotation: bool,
     search_mode: gd_search::alns::SearchMode,
+    detailed_telemetry: bool,
 ) -> Result<()> {
     let LoadedModel {
         store,
@@ -3957,6 +3976,7 @@ fn bench_full_scale(
             threads,
             rotation,
             search_mode,
+            detailed_telemetry,
         )
     });
     print!("{}", render_report(&report));
@@ -4047,6 +4067,78 @@ fn render_report(report: &gd_search::bench::BenchReport) -> String {
             gap,
             tp.evals_per_sec,
         ));
+    }
+    if !report.telemetry.is_empty() {
+        out.push_str("telemetry:\n");
+        for run in &report.telemetry {
+            let telemetry = &run.telemetry;
+            let first = telemetry
+                .initializer_first_feasible
+                .as_ref()
+                .map(|event| format!("{:.2}s@{}", event.elapsed.as_secs_f64(), event.evaluation))
+                .unwrap_or_else(|| "none".to_string());
+            let phases = telemetry
+                .initializer_phases
+                .iter()
+                .map(|(name, phase)| format!("{name}={:.2}s", phase.wall_time.as_secs_f64()))
+                .collect::<Vec<_>>()
+                .join(",");
+            let failures = telemetry
+                .initializer_failures
+                .iter()
+                .map(|(name, failure)| format!("{name}={}", failure.count))
+                .chain(
+                    telemetry
+                        .initializer_stops
+                        .iter()
+                        .map(|(name, stop)| format!("stop:{name}={}", stop.count)),
+                )
+                .collect::<Vec<_>>()
+                .join(",");
+            let top_rejections = telemetry
+                .pre_evaluation_rejections
+                .iter()
+                .map(|(name, count)| (count, name))
+                .collect::<std::collections::BinaryHeap<_>>()
+                .into_sorted_vec()
+                .into_iter()
+                .rev()
+                .take(5)
+                .map(|(count, name)| format!("{name}={count}"))
+                .collect::<Vec<_>>()
+                .join(",");
+            let timing = telemetry.evaluator_timing;
+            out.push_str(&format!(
+                "  {}s seed {}: first {} | phases [{}] | outcomes [{}] | top-reject [{}] | unique {} | eval static-fold {:.2}s/{} static-score {:.2}s/{} rotation-fold {:.2}s/{} rotation-score {:.2}s/{} fast-score {:.2}s/{} | mutation {:.2}s repair {:.2}s hash {:.2}s archive {:.2}s | front {}\n",
+                run.timeout,
+                run.seed,
+                first,
+                phases,
+                failures,
+                top_rejections,
+                telemetry.unique_proposal_hashes,
+                timing.static_fold_ns as f64 / 1e9,
+                timing.static_fold_calls,
+                timing.static_score_ns as f64 / 1e9,
+                timing.static_score_calls,
+                timing.rotation_fold_ns as f64 / 1e9,
+                timing.rotation_fold_calls,
+                timing.rotation_score_ns as f64 / 1e9,
+                timing.rotation_score_calls,
+                timing.fast_score_ns as f64 / 1e9,
+                timing.fast_score_calls,
+                telemetry.mutation_wall_time.as_secs_f64(),
+                telemetry.legality_repair_wall_time.as_secs_f64(),
+                telemetry.hashing_wall_time.as_secs_f64(),
+                telemetry.archive_wall_time.as_secs_f64(),
+                telemetry.front_improvements.len(),
+            ));
+            let gates = telemetry.restart_gate_rejections;
+            out.push_str(&format!(
+                "    restart-final-gates constraint={} validator={} policy={}\n",
+                gates.constraint_infeasible, gates.validator_invalid, gates.policy_invalid
+            ));
+        }
     }
     out
 }

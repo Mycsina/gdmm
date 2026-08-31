@@ -1,0 +1,115 @@
+{
+  "telemetry_schema": 1,
+  "pair": [
+    1,
+    2
+  ],
+  "main_skill": "records/skills/playerclass02/blackwater1.dbr",
+  "skill_name": "Blackwater Cocktail",
+  "dps": 0.0,
+  "survival": 0.0,
+  "confidence": "",
+  "evals_used": 0,
+  "rejections": [
+    {
+      "reason": "no-restart-final",
+      "count": 1,
+      "detail": "budget of 2000 evals expired before any search restart completed; 0 candidates generated, 0 constraint-infeasible"
+    }
+  ],
+  "telemetry": {
+    "evaluation_requests": 0,
+    "baseline_evaluation_requests": 0,
+    "warm_start_identity": null,
+    "dispatch_path": null,
+    "skills_phase_calls": 1,
+    "devotions_phase_calls": 0,
+    "attributes_phase_calls": 0,
+    "gear_phase_calls": 0,
+    "addon_phase_calls": 0,
+    "restart_gate_rejections": {
+      "constraint_infeasible": 0,
+      "validator_invalid": 0,
+      "policy_invalid": 0
+    },
+    "pre_evaluation_rejections": {
+      "skill_exclusive_conflict": 56,
+      "skill_mastery_cap": 3,
+      "skill_point_budget": 130,
+      "skill_rank_cap": 492
+    },
+    "initializer_phases": {
+      "skills": {
+        "calls": 1,
+        "wall_time": {
+          "secs": 1,
+          "nanos": 445375
+        }
+      }
+    },
+    "initializer_pool_sizes": {
+      "skills.candidates": {
+        "samples": 3,
+        "total": 19,
+        "max": 7
+      },
+      "skills.initial_states": {
+        "samples": 1,
+        "total": 7,
+        "max": 7
+      },
+      "skills.raw": {
+        "samples": 1,
+        "total": 67,
+        "max": 67
+      },
+      "skills.retained": {
+        "samples": 3,
+        "total": 18,
+        "max": 6
+      }
+    },
+    "initializer_stops": {
+      "deadline": {
+        "count": 1,
+        "evaluations": 13842,
+        "wall_time": {
+          "secs": 1,
+          "nanos": 463625
+        }
+      }
+    },
+    "initializer_failures": {},
+    "initializer_first_feasible": null,
+    "mutation_wall_time": {
+      "secs": 0,
+      "nanos": 0
+    },
+    "legality_repair_wall_time": {
+      "secs": 0,
+      "nanos": 0
+    },
+    "hashing_wall_time": {
+      "secs": 0,
+      "nanos": 16105474
+    },
+    "evaluator_timing": {
+      "static_fold_ns": 0,
+      "static_fold_calls": 0,
+      "static_score_ns": 0,
+      "static_score_calls": 0,
+      "rotation_fold_ns": 0,
+      "rotation_fold_calls": 0,
+      "rotation_score_ns": 0,
+      "rotation_score_calls": 0,
+      "fast_score_ns": 808639196,
+      "fast_score_calls": 13692
+    },
+    "archive_wall_time": {
+      "secs": 0,
+      "nanos": 0
+    },
+    "unique_proposal_hashes": 13692,
+    "front_improvements": []
+  }
+}

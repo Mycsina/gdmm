@@ -3216,6 +3216,9 @@ impl<'a> Evaluator<'a> {
         skill_scratch: &mut Vec<f32>,
         plan_hash: u64,
     ) -> BuildResult {
+        let _score_timing = self
+            .cache
+            .timing_guard(crate::cache::TimingPhase::FastScore);
         // The DPS pipeline consumes the unarmed (factor-free) attack-speed
         // percent; the weapon ratio only shapes the displayed value, so it is
         // applied after the pipeline runs.
@@ -3457,6 +3460,9 @@ impl<'a> Evaluator<'a> {
         targets: &[TargetProfile],
         cfg: &CharConfig,
     ) -> Vec<BuildResult> {
+        let _fold_timing = self
+            .cache
+            .timing_guard(crate::cache::TimingPhase::StaticFold);
         let mut base = vec![0.0; self.vocab.len()];
         let mut min_only = vec![0.0; self.vocab.len()];
         charsheet::fold_character(&mut base, self.vocab, cfg);
@@ -3509,6 +3515,10 @@ impl<'a> Evaluator<'a> {
         self.apply_attack_speed_display(&mut sheet, build);
 
         let skill = main_skill.and_then(|p| self.find_skill(p));
+        drop(_fold_timing);
+        let _score_timing = self
+            .cache
+            .timing_guard(crate::cache::TimingPhase::StaticScore);
         targets
             .iter()
             .map(|target| {
