@@ -20,6 +20,10 @@ use gd_evaluator::{build::Evaluator, quality::BuildConstraints};
 use gd_search::constraint_kernel::{
     ConstraintKernel, Layer1Candidates, Layer1Outcome, RepairOutcome, RestrictedRepairRequest,
 };
+use gd_search::search::{
+    ComposedGearRepairFailure, ComposedGearRepairOutcome, ComposedGearRepairRequest,
+    SearchConfig, SearchEngine,
+};
 use gd_constraints::{HighsBackend, SolveLimits};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -136,6 +140,10 @@ fn evaluator<'a>(trees: &'a [skills::ClassTree], items: &'a ItemDb, vocab: &'a S
     ev
 }
 
+fn fresh_evaluator<'a>(trees: &'a [skills::ClassTree], items: &'a ItemDb, vocab: &'a StatVocab, db: &'a devotions::DevotionDb) -> Evaluator<'a> {
+    evaluator(trees, items, vocab, db)
+}
+
 fn domains(db: &ItemDb) -> BTreeMap<Slot, Layer1Candidates> {
     SLOTS.iter().map(|slot| {
         let paths = db.by_slot[*slot as usize].iter()
@@ -208,6 +216,7 @@ fn main() -> Result<()> {
     let only = env::args().nth(4);
     let extra_spec = env::args().nth(5);
     let repair_only = env::var_os("M25_REPAIR").is_some();
+    let composed_only = env::var_os("M26_COMPOSED").is_some();
     fs::create_dir_all(&out_dir)?;
     let store = store::load_model_store(&game_dir)?;
     let mut vocab = StatVocab::new();
@@ -247,6 +256,86 @@ fn main() -> Result<()> {
         let restricted = id == "grenado-real";
         let policy = policy_for(&template, restricted, &trees, &db, &devdb)?;
         let baseline = restricted.then_some(&template);
+        if composed_only {
+            if id != "grenado-real" {
+                continue;
+            }
+            for (label, selected) in [
+                (
+                    "grenado-mainhand-offhand",
+                    BTreeSet::from([Slot::MainHand, Slot::OffHand]),
+                ),
+                (
+                    "grenado-head-shoulders-chest-hands",
+                    BTreeSet::from([Slot::Head, Slot::Shoulders, Slot::Chest, Slot::Hands]),
+                ),
+            ] {
+                let mut composed_policy = policy.clone();
+                composed_policy.change_budgets.max_gear_base_changes =
+                    Some(selected.len() as u32);
+                let candidates = selected
+                    .iter()
+                    .filter_map(|slot| domains.get(slot).cloned().map(|c| (*slot, c)))
+                    .collect::<BTreeMap<_, _>>();
+                if candidates.len() != selected.len() {
+                    bail!("{label}: missing candidate domain");
+                }
+                let config = SearchConfig {
+                    classes: template.classes,
+                    main_skill: template.main_skill.clone(),
+                    level: template.level,
+                    constraints: constraints.clone(),
+                    attribute_budget: Some(109),
+                    policy: Some(composed_policy),
+                    ..Default::default()
+                };
+                let engine = SearchEngine::new(fresh_evaluator(&trees, &db, &vocab, &devdb), config);
+                let request = ComposedGearRepairRequest {
+                    baseline: &template,
+                    free_slots: selected.clone(),
+                    candidates,
+                    stages: gd_search::constraint_kernel::CompositionStages {
+                        addons: true,
+                        attributes: true,
+                        skills: true,
+                    },
+                    limits: SolveLimits::default(),
+                    min_base_changes: Some(selected.len() as u32),
+                    max_base_changes: Some(selected.len() as u32),
+                };
+                let started = Instant::now();
+                let outcome = engine.repair_gear_slots_composed(&request);
+                let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+                let work = engine.work_snapshot();
+                match outcome {
+                    ComposedGearRepairOutcome::Repaired(repaired) => {
+                        let changed = repaired
+                            .changed_slots
+                            .iter()
+                            .map(|slot| slot.name())
+                            .collect::<Vec<_>>();
+                        println!(
+                            "composition={label} status=repaired total_ms={elapsed_ms:.3} changed_slots={changed:?} stages_run={:?} gates=all-authoritative-pass model=kernel-telemetry-not-exposed work={work:?}",
+                            repaired.stages_run
+                        );
+                    }
+                    ComposedGearRepairOutcome::Failed(failure) => {
+                        let kind = match &failure {
+                            ComposedGearRepairFailure::Kernel { .. } => "kernel",
+                            ComposedGearRepairFailure::StageNotPermitted { .. } => "stage_not_permitted",
+                            ComposedGearRepairFailure::StageFailure { .. } => "stage_failure",
+                            ComposedGearRepairFailure::FinalAuthoritativeRejection { .. } => {
+                                "final_authoritative_rejection"
+                            }
+                        };
+                        bail!(
+                            "composition={label} status={kind} total_ms={elapsed_ms:.3} failure={failure:?} work={work:?}"
+                        );
+                    }
+                }
+            }
+            return Ok(());
+        }
         if repair_only {
             let mut repair_policy = policy.clone();
             repair_policy.change_budgets.max_gear_base_changes = Some(1);

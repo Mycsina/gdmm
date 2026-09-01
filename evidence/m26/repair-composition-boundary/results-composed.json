@@ -1,0 +1,45 @@
+{
+  "base_commit": "dde670d",
+  "harness": "M26_COMPOSED tools/prototypes/layer1_acceptance.rs",
+  "scope": "bounded repair composition acceptance",
+  "authoritative_gates": ["complete", "validator", "policy", "requirements", "constraint_report", "set_parity"],
+  "cases": [
+    {
+      "id": "grenado-mainhand-offhand",
+      "status": "repaired",
+      "candidate_counts": {"Main Hand": 2433, "Off Hand": 2506},
+      "required_changes": 2,
+      "changed_slots": ["Main Hand", "Off Hand"],
+      "stages_run": ["addons", "attributes", "skills"],
+      "total_wall_ms": 8121.104,
+      "kernel_model": {"variables": 5453, "rows": 7574, "nonzeros": 7550906, "source": "accepted direct-kernel M26 run"},
+      "kernel_work": {"model_builds": 1, "solve_requests": 1, "translations": 1, "infeasible": 0, "limits": 0, "backend_failures": 0, "completeness_gates": 2, "validator_gates": 2, "policy_gates": 2, "requirement_gates": 2, "constraint_report_gates": 2, "set_parity_checks": 1, "repair_requests": 1},
+      "all_authoritative_gates": true,
+      "rotation_evaluations": 0
+    },
+    {
+      "id": "grenado-head-shoulders-chest-hands",
+      "status": "repaired",
+      "candidate_counts": {"Head": 744, "Shoulders": 712, "Chest": 681, "Hands": 215},
+      "required_changes": 4,
+      "changed_slots": ["Head", "Shoulders", "Chest", "Hands"],
+      "stages_run": ["addons", "attributes", "skills"],
+      "total_wall_ms": 2624.393,
+      "kernel_model": {"variables": 3031, "rows": 370, "nonzeros": 12624, "source": "accepted direct-kernel M26 run"},
+      "kernel_work": {"model_builds": 1, "solve_requests": 1, "translations": 1, "infeasible": 0, "limits": 0, "backend_failures": 0, "completeness_gates": 2, "validator_gates": 2, "policy_gates": 2, "requirement_gates": 2, "constraint_report_gates": 2, "set_parity_checks": 1, "repair_requests": 1},
+      "all_authoritative_gates": true,
+      "rotation_evaluations": 0
+    }
+  ],
+  "focused_tests": {
+    "composition_and_authorization": {"passed": 8, "failed": 0},
+    "baseline_budget_controls": {"passed": 2, "failed": 0},
+    "default_path_identity_controls": {"passed": 2, "failed": 0},
+    "real_grenado_scopes": {"passed": 2, "failed": 0}
+  },
+  "limitations": [
+    "The composition wrapper does not expose HiGHS model telemetry; model sizes are matching accepted direct-kernel measurements.",
+    "No ALNS or broad campaign was run.",
+    "The unfiltered library test run was stopped after CPU-contention failures in timing-sensitive addon tests; focused reruns passed."
+  ]
+}

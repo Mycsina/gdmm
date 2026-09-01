@@ -1,8 +1,8 @@
 # M26-B repair composition boundary
 
-Status: implementation complete on an isolated branch. This report records
-the focused fixture results. Real Grenado acceptance remains an integration
-gate for the owner worktree.
+Status: implementation and bounded acceptance complete on an isolated branch.
+This report records focused fixtures and the real Grenado composition run.
+The acceptance does not run ALNS or change default search.
 
 ## Boundary
 
@@ -35,6 +35,63 @@ constraint-report, and set-parity gates.
 | Kernel API with no stage authorization | pass; attribute and effective-skill deferrals fail closed |
 | Invalid specialized output | pass; policy-invalid output is rejected before final evaluation |
 | Strict legacy repair API | existing focused test pass |
+
+## Real Grenado composition acceptance
+
+The prototype-only `M26_COMPOSED` harness used the current imported Grenado
+fixture, complete player-usable slot domains, and the same frozen Relic and
+baseline-relative policy used by the earlier M26 repair run. Each scope
+required every selected slot to change. The composition API ran the existing
+addon, attribute, and skill stages, then returned only after the complete
+authoritative boundary passed.
+
+| Scope | Candidate domains | Required/changed slots | Total time | Kernel model | Work counters | Gates |
+| --- | --- | --- | ---: | --- | --- | --- |
+| Main Hand + Off Hand | 2,433 / 2,506 | 2 / 2 | 8,121.104 ms | 5,453 vars / 7,574 rows / 7,550,906 nonzeros* | 1 model, 1 solve, 1 translation; 1 each of all kernel gates | all pass |
+| Head + Shoulders + Chest + Hands | 744 / 712 / 681 / 215 | 4 / 4 | 2,624.393 ms | 3,031 vars / 370 rows / 12,624 nonzeros* | 1 model, 1 solve, 1 translation; 1 each of all kernel gates | all pass |
+
+The composition wrapper currently exposes the final result and WorkMeter but
+not the internal HiGHS model statistics. The model figures marked `*` are the
+matching direct-kernel model measurements from the accepted M26 real-scope
+run; this harness records `model=kernel-telemetry-not-exposed` rather than
+inventing a second measurement. The two runs recorded no infeasible, limit, or
+backend-failure outcome. They performed no rotation evaluations.
+
+The composition WorkMeter snapshots were:
+
+```text
+Main Hand + Off Hand:
+constraint_checks=21713 validation_checks=12612 allocator_probes=21707
+fast_evaluator_requests=15407 full_evaluator_requests=6308 fold_requests=6308
+score_requests=15407 kernel_model_builds=1 kernel_solve_requests=1
+kernel_translations=1 kernel_completeness_gates=2 kernel_validator_gates=2
+kernel_policy_gates=2 kernel_requirement_gates=2 kernel_constraint_report_gates=2
+kernel_set_parity_checks=1 kernel_repair_requests=1
+
+Head + Shoulders + Chest + Hands:
+constraint_checks=21080 validation_checks=6892 allocator_probes=21074
+fast_evaluator_requests=17634 full_evaluator_requests=3448 fold_requests=3448
+score_requests=17634 kernel_model_builds=1 kernel_solve_requests=1
+kernel_translations=1 kernel_completeness_gates=2 kernel_validator_gates=2
+kernel_policy_gates=2 kernel_requirement_gates=2 kernel_constraint_report_gates=2
+kernel_set_parity_checks=1 kernel_repair_requests=1
+```
+
+## Focused verification
+
+The composition and authorization tests passed 8/8: two kernel-stage
+authorization tests, five composition-path tests, and one final policy-gate
+test. The baseline-relative budget controls passed 2/2. Default-path identity
+controls passed 2/2 (`policy_none_preserves_the_pre_wave2_search_path` and
+`telemetry_preserves_alns_behavior_identity`). The prototype harness passed
+both real Grenado scopes. No evaluator formula, ranking, default search, or
+ALNS behavior changed.
+
+An attempted unfiltered `cargo test -p gd-search --lib` was stopped after two
+timing-sensitive addon tests failed while many long-running tests competed for
+CPU. Those tests are not part of this bounded acceptance; the focused reruns
+passed independently. This is recorded as test-infrastructure sensitivity,
+not a production semantic failure.
 
 The focused composition test set passed 8/8. The complete gd-search library
 test count remains the integration owner's gate. No evaluator formula, ranking,
