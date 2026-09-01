@@ -669,6 +669,15 @@ impl<B: FeasibilityBackend> ConstraintKernel<B> {
         let outcome = self.repair(&request.repair);
         match outcome {
             RepairOutcome::Repaired(value) => {
+                if effective_skill_signature(request.repair.evaluator, request.repair.baseline)
+                    != effective_skill_signature(request.repair.evaluator, &value.build)
+                    && !request.stages.skills
+                {
+                    return CompositionKernelOutcome::StageNotPermitted {
+                        stage: CompositionStage::Skills,
+                        message: "the repair changes effective skill bonuses, but the skill stage is not authorized".into(),
+                    };
+                }
                 CompositionKernelOutcome::Candidate(Box::new(CompositionKernelCandidate {
                     build: value.build,
                     assignment: value.assignment,
@@ -715,6 +724,12 @@ impl<B: FeasibilityBackend> ConstraintKernel<B> {
                 telemetry,
             } => match attribute_requirement_deficits(&request.repair, &build) {
                 Ok(attribute_deficits) if !attribute_deficits.is_empty() => {
+                    if !request.stages.attributes {
+                        return CompositionKernelOutcome::StageNotPermitted {
+                            stage: CompositionStage::Attributes,
+                            message: "the repair requires attribute changes, but the attribute stage is not authorized".into(),
+                        };
+                    }
                     let service = match restricted_service_request(&request.repair) {
                         Ok(service) => service,
                         Err(error) => return CompositionKernelOutcome::InvalidRequest { error },
@@ -742,6 +757,17 @@ impl<B: FeasibilityBackend> ConstraintKernel<B> {
                             }
                         };
                         let changed_slots = changed_slots(request.repair.baseline, &assignment);
+                        if effective_skill_signature(
+                            request.repair.evaluator,
+                            request.repair.baseline,
+                        ) != effective_skill_signature(request.repair.evaluator, &build)
+                            && !request.stages.skills
+                        {
+                            return CompositionKernelOutcome::StageNotPermitted {
+                                stage: CompositionStage::Skills,
+                                message: "the repair changes effective skill bonuses, but the skill stage is not authorized".into(),
+                            };
+                        }
                         return CompositionKernelOutcome::Candidate(Box::new(
                             CompositionKernelCandidate {
                                 build,
@@ -782,6 +808,24 @@ impl<B: FeasibilityBackend> ConstraintKernel<B> {
             },
         }
     }
+}
+
+fn effective_skill_signature(evaluator: &Evaluator<'_>, build: &Build) -> Vec<(String, u8)> {
+    let mut signature = Vec::new();
+    for tree in evaluator.trees {
+        signature.push((
+            tree.mastery.path.clone(),
+            evaluator.gear_skill_bonus(build, &tree.mastery.path),
+        ));
+        signature.extend(tree.skills.iter().map(|skill| {
+            (
+                skill.path.clone(),
+                evaluator.gear_skill_bonus(build, &skill.path),
+            )
+        }));
+    }
+    signature.sort();
+    signature
 }
 
 /// Adapts solver-independent kernel events to the shared evaluator/search
@@ -2339,6 +2383,15 @@ mod tests {
         }
         let alt_head = test_item("test/Head-alt", Slot::Head);
         items.push(alt_head);
+        let mut attr_head = test_item("test/Head-attr", Slot::Head);
+        attr_head.reqs[1] = 100;
+        items.push(attr_head);
+        let mut skill_head = test_item("test/Head-skill", Slot::Head);
+        // The fixture mastery has an empty path. This gives the direct
+        // composition API a small effective-skill transition without adding
+        // a second evaluator fixture.
+        skill_head.skill_bonuses = vec![(String::new(), 1)];
+        items.push(skill_head);
         let alt_chest = test_item("test/Chest-alt", Slot::Chest);
         items.push(alt_chest);
         let chest_path = template.gear.items[&Slot::Chest].clone();
@@ -3015,6 +3068,72 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn composed_kernel_rejects_attribute_deficit_without_explicit_stage() {
+        let fixture = test_fixture();
+        let candidates = BTreeMap::from([(
+            Slot::Head,
+            Layer1Candidates(vec!["test/Head".into(), "test/Head-attr".into()]),
+        )]);
+        let request = CompositionRepairRequest {
+            repair: RestrictedRepairRequest {
+                baseline: &fixture.template,
+                free_slots: BTreeSet::from([Slot::Head]),
+                candidates,
+                policy: None,
+                constraints: fixture.constraints,
+                evaluator: fixture.evaluator,
+                character: fixture.character,
+                validator: fixture.validator,
+                limits: SolveLimits::default(),
+                min_base_changes: Some(1),
+                max_base_changes: Some(1),
+            },
+            stages: CompositionStages::default(),
+        };
+        let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
+        assert!(matches!(
+            kernel.repair_composed(&request),
+            CompositionKernelOutcome::StageNotPermitted {
+                stage: CompositionStage::Attributes,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn composed_kernel_rejects_effective_skill_change_without_explicit_stage() {
+        let fixture = test_fixture();
+        let candidates = BTreeMap::from([(
+            Slot::Head,
+            Layer1Candidates(vec!["test/Head".into(), "test/Head-skill".into()]),
+        )]);
+        let request = CompositionRepairRequest {
+            repair: RestrictedRepairRequest {
+                baseline: &fixture.template,
+                free_slots: BTreeSet::from([Slot::Head]),
+                candidates,
+                policy: None,
+                constraints: fixture.constraints,
+                evaluator: fixture.evaluator,
+                character: fixture.character,
+                validator: fixture.validator,
+                limits: SolveLimits::default(),
+                min_base_changes: Some(1),
+                max_base_changes: Some(1),
+            },
+            stages: CompositionStages::default(),
+        };
+        let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
+        assert!(matches!(
+            kernel.repair_composed(&request),
+            CompositionKernelOutcome::StageNotPermitted {
+                stage: CompositionStage::Skills,
+                ..
+            }
+        ));
     }
 
     #[test]

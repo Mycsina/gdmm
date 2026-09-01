@@ -1769,9 +1769,18 @@ impl<'a> SearchEngine<'a> {
             stages_run.push(crate::constraint_kernel::CompositionStage::Skills);
         }
         let working = staged.working;
+        // Specialized stages produce only a provisional Build. Do not send
+        // it to the evaluator until every cheap authoritative gate passes.
+        // In particular, allocator output can exceed a change policy even
+        // when the kernel assignment itself was policy-valid.
+        let complete = gd_model::items::SLOTS
+            .iter()
+            .all(|slot| *slot == Slot::OffHand || working.gear.items.contains_key(slot));
+        let validator_ok = self.validator_is_valid(&validator, &working);
+        let policy_ok = self.policy_is_valid(&working);
         let requirements_ok = self.gear_requirements_met(&working);
         let loadout_ok = gd_model::items::loadout_legal(self.ev.items, &working.gear.items);
-        if !requirements_ok || !loadout_ok {
+        if !complete || !validator_ok || !policy_ok || !requirements_ok || !loadout_ok {
             let stage = if !pending.attribute_deficits.is_empty() {
                 crate::constraint_kernel::CompositionStage::Attributes
             } else if skill_changed {
@@ -1782,7 +1791,27 @@ impl<'a> SearchEngine<'a> {
             return ComposedGearRepairOutcome::Failed(ComposedGearRepairFailure::StageFailure {
                 stage,
                 message: staged.rejection.unwrap_or_else(|| {
-                    "the authorized repair stage did not produce a legal build".into()
+                    let mut failures = Vec::new();
+                    if !complete {
+                        failures.push("incomplete build");
+                    }
+                    if !validator_ok {
+                        failures.push("authoritative validator rejection");
+                    }
+                    if !policy_ok {
+                        failures.push("compiled build policy rejection");
+                    }
+                    if !requirements_ok {
+                        failures.push("item requirements rejection");
+                    }
+                    if !loadout_ok {
+                        failures.push("loadout legality rejection");
+                    }
+                    if failures.is_empty() {
+                        "the authorized repair stage did not produce a legal build".into()
+                    } else {
+                        failures.join("; ")
+                    }
                 }),
             });
         }
@@ -1790,11 +1819,9 @@ impl<'a> SearchEngine<'a> {
         let report = self.constraint_report(&out);
         let kernel_set_parity = pending.gates.set_parity;
         let mut gates = pending.gates;
-        gates.complete = gd_model::items::SLOTS
-            .iter()
-            .all(|slot| *slot == Slot::OffHand || working.gear.items.contains_key(slot));
-        gates.validator = self.validator_is_valid(&validator, &working);
-        gates.policy = self.policy_is_valid(&working);
+        gates.complete = complete;
+        gates.validator = validator_ok;
+        gates.policy = policy_ok;
         gates.requirements = requirements_ok;
         gates.constraint_report = report.feasible;
         gates.set_parity = kernel_set_parity;
@@ -13939,6 +13966,86 @@ mod tests {
             repaired
                 .stages_run
                 .contains(&crate::constraint_kernel::CompositionStage::Skills)
+        );
+        assert_ne!(
+            repaired.build.skills.points, baseline.skills.points,
+            "effective +skill gear must trigger an actual exact skill reallocation"
+        );
+        assert!(
+            repaired
+                .build
+                .skills
+                .points
+                .get("main")
+                .copied()
+                .unwrap_or(0)
+                > baseline.skills.points.get("main").copied().unwrap_or(0),
+            "the reallocation must invest the newly available main-skill rank"
+        );
+    }
+
+    #[test]
+    fn composed_repair_rejects_policy_invalid_stage_output_before_final_evaluation() {
+        let (vocab, trees, mut db, baseline) = optimize_fixture();
+        let mut alternate = gear_item("skill-helm", Slot::Head, false);
+        alternate.skill_bonuses = vec![("main".to_string(), 1)];
+        db.items.push(alternate);
+        let (db, baseline) = complete_kernel_fixture(db_with(db.items, HashMap::new()), baseline);
+        let policy = gd_model::build_policy::CompiledBuildPolicy {
+            baseline: Some(baseline.clone()),
+            change_budgets: gd_model::build_policy::ChangeBudgets {
+                max_gear_base_changes: Some(1),
+                max_skill_points_moved: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let sets = HashMap::new();
+        let evaluator = evaluator(trees, &vocab, &sets, &db);
+        evaluator.cache.enable_work_meter();
+        evaluator.cache.reset_work_meter().unwrap();
+        let engine = SearchEngine::new(
+            evaluator,
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                policy: Some(policy),
+                ..Default::default()
+            },
+        );
+        let outcome = engine.repair_gear_slots_composed(&ComposedGearRepairRequest {
+            baseline: &baseline,
+            free_slots: BTreeSet::from([Slot::Head]),
+            candidates: BTreeMap::from([(
+                Slot::Head,
+                crate::constraint_kernel::Layer1Candidates(vec![
+                    "helm".into(),
+                    "skill-helm".into(),
+                ]),
+            )]),
+            stages: crate::constraint_kernel::CompositionStages {
+                skills: true,
+                ..Default::default()
+            },
+            limits: Default::default(),
+            min_base_changes: Some(1),
+            max_base_changes: Some(1),
+        });
+        assert!(matches!(
+            outcome,
+            ComposedGearRepairOutcome::Failed(ComposedGearRepairFailure::StageFailure {
+                stage: crate::constraint_kernel::CompositionStage::Skills,
+                ..
+            })
+        ));
+        // The stage output violates the frozen zero-movement policy. The
+        // final evaluator must not see it; only the allocator's bounded
+        // probes and the initial repair machinery may have run.
+        let work = engine.work_snapshot();
+        assert_eq!(
+            work.full_evaluator_requests, 4,
+            "the composed final evaluation must not run after policy rejection"
         );
     }
 

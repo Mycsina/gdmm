@@ -1113,6 +1113,13 @@ attribute, and skill repair stages when the request and compiled policy permit
 those stages. Only strength, dexterity, and intelligence deficits can defer.
 Level requirements remain kernel failures. The final boundary runs complete
 canonical validation, policy, requirements, constraint-report, and set-parity
-gates. Focused composition tests pass 5/5. No evaluator, ranking, default
+gates. Focused composition tests originally passed 5/5. No evaluator, ranking, default
 search, ALNS, or HiGHS model semantics changed. See
 `evidence/m26/repair-composition-boundary.md`.
+
+The follow-up boundary review added direct kernel tests for missing stage
+authorization, required the composed API itself to fail closed for attribute
+and effective-skill deferrals, and added a policy-invalid specialized-output
+test. The focused composition set is now 8/8. Specialized output is checked
+for completeness, validator, policy, requirements, and loadout legality
+before the final evaluator call.

@@ -32,9 +32,11 @@ constraint-report, and set-parity gates.
 | Level requirement deficit | typed kernel failure; never deferred |
 | Ordinary base repair with no downstream stages | pass; attributes and other state stayed unchanged |
 | Effective `+skill` change | pass; existing exact skill allocator ran when authorized |
+| Kernel API with no stage authorization | pass; attribute and effective-skill deferrals fail closed |
+| Invalid specialized output | pass; policy-invalid output is rejected before final evaluation |
 | Strict legacy repair API | existing focused test pass |
 
-The focused composition test set passed 5/5. The complete gd-search library
+The focused composition test set passed 8/8. The complete gd-search library
 test count remains the integration owner's gate. No evaluator formula, ranking,
 default search, or ALNS behavior changed.
 
