@@ -111,3 +111,36 @@ This milestone does not add attributes, skills, addons, or DPS variables to
 HiGHS. The composition API does not run ALNS. Real two-slot and four-slot
 Grenado commands must run at integration. Components and augments remain
 existing specialized repair stages, not kernel variables.
+
+## Integration verification
+
+The accepted implementation was fast-forwarded onto `m23/integration` from
+`221d3333` as `da601d3`. Verification ran serially on the integration tree.
+
+| Gate | Result |
+| --- | --- |
+| `cargo fmt --check` | pass |
+| `cargo clippy --workspace --all-targets` | pass; existing warning baseline only |
+| `cargo check --workspace --all-targets` | pass |
+| composition tests | 8/8 pass |
+| Layer-1 kernel tests | 30/30 pass |
+| policy-less identity test | 1/1 pass |
+| ALNS telemetry identity test | 1/1 pass |
+| real Grenado composition | both requested scopes pass |
+| `cargo nextest run --release --profile fast` | 1,078/1,078 pass; 72 skipped |
+| `cargo nextest run --release --profile full` | 1,145/1,145 pass; 5 skipped |
+| `cargo test --doc --workspace` | all eight crates pass; 0 doc tests |
+
+The final real-data command used the installed CrossOver Grim Dawn data and
+the fixed `grenado-real-L1.json` fixture. The two-slot Main Hand + Off Hand
+scope completed in 8,214.017 ms and changed both requested slots. The
+four-slot Head + Shoulders + Chest + Hands scope completed in 1,999.887 ms and
+changed all four requested slots. Both ran Addons, Attributes, and Skills and
+passed the complete authoritative boundary. WorkMeter recorded one kernel
+model, solve, translation, and repair request per scope, with no infeasible,
+limit, or backend-failure outcomes.
+
+The full profile had eleven slow tests, all passing. No production changes
+were made for timing behavior. Owner untracked files were preserved:
+`AGENTS.md`, `MIGRATION_PLAN.md`, `docs/EPISTEMIC_PROTOCOL.md`, the M23
+tooltip evidence, and the M24-D/task files.
