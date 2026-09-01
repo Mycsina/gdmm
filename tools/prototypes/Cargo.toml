@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 anyhow = "1"
 serde_json = "1"
+sha2 = "0.10"
 gd-model = { path = "../../crates/gd-model" }
 gd-constraints = { path = "../../crates/gd-constraints" }
 gd-data = { path = "../../crates/gd-data" }

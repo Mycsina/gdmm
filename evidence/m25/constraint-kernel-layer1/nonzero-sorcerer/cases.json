@@ -1,0 +1,59 @@
+[
+  {
+    "backend_wall_ms": 7391,
+    "case": "sorcerer_ZP4m7YGZ",
+    "category": "nonzero preservation/policy control",
+    "gates": {
+      "complete": true,
+      "constraint_report": true,
+      "policy": true,
+      "requirements": true,
+      "set_parity": true,
+      "validator": true
+    },
+    "kind": "fixture",
+    "mismatch": "none",
+    "model": {
+      "nonzeros": 7554751,
+      "rows": 7716,
+      "variables": 10659
+    },
+    "non_modeled_state_unchanged": true,
+    "policy_restriction": null,
+    "source_non_modeled_sha256": "81b0689cf08cf40a41dedac85b7cc451b8908084a692ae10704a4c93aa07d44a",
+    "status": "solved",
+    "total_wall_ms": 8269.57425,
+    "translated_non_modeled_sha256": "81b0689cf08cf40a41dedac85b7cc451b8908084a692ae10704a4c93aa07d44a",
+    "work": {
+      "allocator_probes": 0,
+      "constraint_cache_hits": 0,
+      "constraint_checks": 0,
+      "fast_evaluator_requests": 0,
+      "fold_cache_hits": 0,
+      "fold_requests": 1,
+      "full_evaluator_requests": 1,
+      "imported_roll_cache_hits": 0,
+      "imported_roll_requests": 0,
+      "kernel_backend_failures": 0,
+      "kernel_completeness_gates": 1,
+      "kernel_constraint_report_gates": 1,
+      "kernel_infeasible": 0,
+      "kernel_limits": 0,
+      "kernel_model_builds": 1,
+      "kernel_policy_gates": 1,
+      "kernel_repair_requests": 0,
+      "kernel_requirement_gates": 1,
+      "kernel_set_parity_checks": 1,
+      "kernel_solve_requests": 1,
+      "kernel_translations": 1,
+      "kernel_validator_gates": 1,
+      "ledger_cache_hits": 0,
+      "ledger_requests": 0,
+      "policy_cache_hits": 0,
+      "rotation_evaluations": 0,
+      "score_cache_hits": 0,
+      "score_requests": 0,
+      "validation_checks": 0
+    }
+  }
+]

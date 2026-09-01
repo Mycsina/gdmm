@@ -11,14 +11,20 @@ archive, DPS objective, or macro-search is involved.
 
 ## Result
 
-All 38 Layer-1 cases solved and passed all authoritative gates:
+All 38 Layer-1 cases solved and passed all authoritative gates. The final
+production run preserved the source non-modeled context in all 38 cases:
+attributes, skills, devotions, classes, mastery, and main skill hashes match.
 
-* Grenado: 1/1, validator-feasible; HiGHS 7,466 ms; total 8,340.457 ms.
-* Fixed cohort: 32/32, total time 8,366.782–8,460.193 ms (mean 8,408.075 ms).
+* Grenado: 1/1, validator-feasible; HiGHS 1,014 ms; total 1,878.070 ms.
+  This case also exercised a frozen relic base/affix policy and a zero
+  max-base-change budget.
+* Fixed cohort: 32/32, total time 8,283.616–8,383.029 ms (mean 8,341.730 ms).
 * Structural controls: pet, WPS/DAR, channeler, DoT, and retaliation/RATA all
   passed (5/5).
 * Solver/validator mismatches: 0.
-* All cases used 10,659 variables, 7,716 rows, and 7,554,751 nonzeros.
+* The ordinary 37 cases used 10,659 variables, 7,716 rows, and 7,554,751
+  nonzeros. Grenado's frozen-policy rows used 7,718 rows and 7,564,520
+  nonzeros; both models have 10,659 variables.
 * The solver backend was the maintained `highs` binding
   (`highs-2.4.0/highs-sys-1.15.0/HiGHS-1.15.0`).
 
@@ -26,6 +32,16 @@ Each solved case passed `complete`, `BuildValidator`, `CompiledBuildPolicy`,
 whole-build item requirements, the supplied `BuildConstraints` report, and
 set-tier parity. The full per-case record is in `cases.json`; the compact
 summary is in `cases.csv`.
+
+The separate nonzero preservation control in
+`nonzero-context/cases.json` used attributes `[50, 15, 44]`, one legal
+devotion star, and the Grenado skill. It passed all gates with an unchanged
+context hash (10,659 variables, 7,716 rows, 7,554,751 nonzeros).
+The existing rich Sorcerer acceptance fixture was also run separately. It
+retains its nonzero attributes, skills, and 55 exact devotion stars, and
+passed all gates with an unchanged context hash (7,391 ms HiGHS; 8,269.574 ms
+total). It is a preservation control, not a solver domain: its skills and
+devotions remain fixed context while only base gear is selected.
 
 ## WorkMeter reconciliation
 
@@ -71,7 +87,9 @@ validator boundary.
 ## Scope and disposition
 
 This proves production Layer 1 explicit gear/resistance feasibility, not
-quality or global search. Attributes, skills, devotions, components,
+quality or global search. Attributes, skills, and devotions are preserved as
+fixed context and folded exactly where additive; they are not solver domains.
+Components,
 augments, affixes, DPS, rotation, survival, conversion, and Pareto scoring
 remain outside the model. The restricted repair API is not implemented or
 authorized by this evidence. ALNS global adequacy remains untested.

@@ -267,6 +267,7 @@ dependencies = [
  "gd-model",
  "gd-search",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
