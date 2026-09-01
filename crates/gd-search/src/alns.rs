@@ -12,6 +12,215 @@ use rand::{Rng, SeedableRng};
 
 use crate::archive::FrontierMetric;
 
+/// Opt-in bounds for the solver-backed gear repair used by the adequacy
+/// study. Ordinary ALNS runs leave this absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KernelRepairConfig {
+    pub min_free_slots: usize,
+    pub max_free_slots: usize,
+    pub min_base_changes: u32,
+    pub max_base_changes: u32,
+    pub limits: gd_constraints::SolveLimits,
+    /// Selector used by the opt-in adequacy study. Adaptive preserves the
+    /// ordinary ALNS roulette; the other modes are controls only.
+    pub selector: KernelSelector,
+    /// Fixed study cap; absent from the default search because this config is
+    /// itself opt-in.
+    pub max_iterations: u64,
+    pub max_evaluator_requests: u64,
+    pub max_restarts: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KernelSelector {
+    #[default]
+    Adaptive,
+    Uniform,
+    RoundRobin,
+}
+
+impl Default for KernelRepairConfig {
+    fn default() -> Self {
+        Self {
+            min_free_slots: 2,
+            max_free_slots: 4,
+            min_base_changes: 2,
+            max_base_changes: 4,
+            limits: gd_constraints::SolveLimits::default(),
+            selector: KernelSelector::Adaptive,
+            max_iterations: 128,
+            max_evaluator_requests: 2_000,
+            max_restarts: 1,
+        }
+    }
+}
+
+impl KernelRepairConfig {
+    pub fn validate(self) -> Result<(), &'static str> {
+        if self.min_free_slots < 2 || self.max_free_slots > 4 {
+            return Err("kernel ALNS free-slot bounds must be within 2..=4");
+        }
+        if self.min_free_slots > self.max_free_slots {
+            return Err("kernel ALNS minimum free slots exceed its maximum");
+        }
+        if self.min_base_changes == 0 || self.min_base_changes > self.max_base_changes {
+            return Err("kernel ALNS base-change bounds are invalid");
+        }
+        if self.min_base_changes as usize > self.max_free_slots {
+            return Err("kernel ALNS minimum changes exceed its largest free scope");
+        }
+        if self.max_iterations == 0 || self.max_evaluator_requests == 0 || self.max_restarts == 0 {
+            return Err("kernel ALNS study caps must be positive");
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct KernelRepairStats {
+    pub attempts: u64,
+    pub repaired: u64,
+    pub unique_repaired: u64,
+    pub duplicate_repaired: u64,
+    pub evaluated: u64,
+    pub accepted: u64,
+    pub improving: u64,
+    pub new_best: u64,
+    pub archive_insertions: u64,
+    pub statuses: std::collections::BTreeMap<KernelRepairStatus, u64>,
+    pub free_slot_signatures: std::collections::BTreeMap<String, u64>,
+    pub changed_slot_counts: std::collections::BTreeMap<usize, u64>,
+    pub changed_slot_signatures: std::collections::BTreeMap<String, u64>,
+    pub destroy_repair_attempts: std::collections::BTreeMap<String, u64>,
+    pub kernel_wall_time: Duration,
+    pub backend_wall_time: Duration,
+    pub evaluator_wall_time: Duration,
+    /// Categorized requests made by the kernel service itself, including
+    /// solve, translation, and its authoritative gates.
+    pub kernel_work: gd_evaluator::cache::WorkSnapshot,
+    /// Categorized requests made by the post-kernel addon/attribute/skill
+    /// repair and its gates.
+    pub specialized_repair_work: gd_evaluator::cache::WorkSnapshot,
+    /// Categorized requests made by the final candidate evaluation and
+    /// report before ALNS acceptance.
+    pub final_evaluation_work: gd_evaluator::cache::WorkSnapshot,
+    /// Categorized requests made while finalizing a repaired candidate
+    /// between specialized repair and final evaluation, such as spending
+    /// unallocated skill points.
+    pub finalization_work: gd_evaluator::cache::WorkSnapshot,
+    pub work: gd_evaluator::cache::WorkSnapshot,
+    pub chain_best_events: Vec<(u64, Duration, f32)>,
+    pub first_cross_event: Option<(u64, String, String)>,
+    pub frontier_cells: std::collections::BTreeSet<String>,
+    pub frontier_hashes: std::collections::BTreeSet<u64>,
+    pub initial_hash: Option<u64>,
+    pub initial_score: Option<f32>,
+    pub final_hash: Option<u64>,
+    pub final_score: Option<f32>,
+    pub best_hash: Option<u64>,
+    pub best_score: Option<f32>,
+    pub mutation_wall_time: Duration,
+    pub hash_wall_time: Duration,
+    pub specialized_wall_time: Duration,
+    pub finalization_wall_time: Duration,
+    pub archive_wall_time: Duration,
+    pub controller_wall_time: Duration,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum KernelRepairStatus {
+    Repaired,
+    NonGearDestroyScope,
+    InsufficientMutableSlots,
+    Infeasible,
+    Limit,
+    BackendFailure,
+    InvalidBaseline,
+    InvalidRequest,
+    TranslationFailure,
+    AuthoritativeRejection,
+    SpecializedRepairFailure,
+    PostRepairGateFailure,
+    InsufficientChangedSlots,
+}
+
+impl KernelRepairStats {
+    fn merge(&mut self, other: &Self) {
+        self.attempts += other.attempts;
+        self.repaired += other.repaired;
+        self.unique_repaired += other.unique_repaired;
+        self.duplicate_repaired += other.duplicate_repaired;
+        self.evaluated += other.evaluated;
+        self.accepted += other.accepted;
+        self.improving += other.improving;
+        self.new_best += other.new_best;
+        self.archive_insertions += other.archive_insertions;
+        for (name, count) in &other.statuses {
+            *self.statuses.entry(*name).or_default() += count;
+        }
+        for (signature, uses) in &other.free_slot_signatures {
+            *self
+                .free_slot_signatures
+                .entry(signature.clone())
+                .or_default() += uses;
+        }
+        for (count, uses) in &other.changed_slot_counts {
+            *self.changed_slot_counts.entry(*count).or_default() += uses;
+        }
+        for (signature, uses) in &other.changed_slot_signatures {
+            *self
+                .changed_slot_signatures
+                .entry(signature.clone())
+                .or_default() += uses;
+        }
+        for (pair, uses) in &other.destroy_repair_attempts {
+            *self
+                .destroy_repair_attempts
+                .entry(pair.clone())
+                .or_default() += uses;
+        }
+        self.kernel_wall_time += other.kernel_wall_time;
+        self.backend_wall_time += other.backend_wall_time;
+        self.evaluator_wall_time += other.evaluator_wall_time;
+        self.kernel_work.add_assign(other.kernel_work);
+        self.specialized_repair_work
+            .add_assign(other.specialized_repair_work);
+        self.final_evaluation_work
+            .add_assign(other.final_evaluation_work);
+        self.finalization_work.add_assign(other.finalization_work);
+        self.work.add_assign(other.work);
+        self.chain_best_events
+            .extend(other.chain_best_events.iter().copied());
+        self.chain_best_events.sort_by_key(|event| event.1);
+        if self.first_cross_event.is_none() {
+            self.first_cross_event = other.first_cross_event.clone();
+        }
+        self.frontier_cells
+            .extend(other.frontier_cells.iter().cloned());
+        self.frontier_hashes
+            .extend(other.frontier_hashes.iter().copied());
+        if self.initial_hash.is_none() {
+            self.initial_hash = other.initial_hash;
+            self.initial_score = other.initial_score;
+        }
+        self.final_hash = other.final_hash.or(self.final_hash);
+        self.final_score = other.final_score.or(self.final_score);
+        if other
+            .best_score
+            .is_some_and(|score| self.best_score.is_none_or(|old| score > old))
+        {
+            self.best_hash = other.best_hash;
+            self.best_score = other.best_score;
+        }
+        self.mutation_wall_time += other.mutation_wall_time;
+        self.hash_wall_time += other.hash_wall_time;
+        self.specialized_wall_time += other.specialized_wall_time;
+        self.finalization_wall_time += other.finalization_wall_time;
+        self.archive_wall_time += other.archive_wall_time;
+        self.controller_wall_time += other.controller_wall_time;
+    }
+}
+
 /// The top-level search architecture. `Coordinate` is the pre- phase
 /// pipeline (restarts of skills -> devotions -> attributes -> gear -> set
 /// repair -> affixes -> spend); `Alns` is the destroy/repair loop with
@@ -165,6 +374,8 @@ pub struct AlnsStats {
     /// the oracle-usefulness measurement block (`None` in coordinate
     /// mode, or when oracle telemetry was not requested).
     pub oracle: Option<crate::oracle::OracleTelemetry>,
+    /// Solver-backed repair measurements. Absent on the default ALNS path.
+    pub kernel_repairs: Option<KernelRepairStats>,
 }
 
 impl AlnsStats {
@@ -203,6 +414,7 @@ impl AlnsStats {
             bias_events: 0,
             reseeds: 0,
             oracle: None,
+            kernel_repairs: None,
         }
     }
 
@@ -233,6 +445,11 @@ impl AlnsStats {
         match (&mut self.oracle, other.oracle) {
             (Some(a), Some(b)) => a.merge(&b),
             (a @ None, Some(b)) => *a = Some(b),
+            _ => {}
+        }
+        match (&mut self.kernel_repairs, &other.kernel_repairs) {
+            (Some(a), Some(b)) => a.merge(b),
+            (a @ None, Some(b)) => *a = Some(b.clone()),
             _ => {}
         }
         for (a, b) in self.operators.iter_mut().zip(other.operators.iter()) {
@@ -340,6 +557,43 @@ impl AlnsStats {
         }
         if let Some(oracle) = &self.oracle {
             out.push_str(&oracle.render());
+        }
+        if let Some(kernel) = &self.kernel_repairs {
+            out.push_str(&format!(
+                "  kernel repair: attempts={} repaired={} unique={} duplicate={} evaluated={} accepted={} improving={} new-best={} archive={} repair-ms={:.2} backend-ms={:.2} evaluator-ms={:.2}\n",
+                kernel.attempts,
+                kernel.repaired,
+                kernel.unique_repaired,
+                kernel.duplicate_repaired,
+                kernel.evaluated,
+                kernel.accepted,
+                kernel.improving,
+                kernel.new_best,
+                kernel.archive_insertions,
+                kernel.kernel_wall_time.as_secs_f64() * 1000.0,
+                kernel.backend_wall_time.as_secs_f64() * 1000.0,
+                kernel.evaluator_wall_time.as_secs_f64() * 1000.0,
+            ));
+            out.push_str(&format!(
+                "  kernel statuses: {:?}\n  kernel free scopes: {:?}\n  kernel changed scopes: {:?}\n",
+                kernel.statuses, kernel.free_slot_signatures, kernel.changed_slot_signatures
+            ));
+            out.push_str(&format!(
+                "  kernel work split: kernel={:?} specialized={:?} finalization={:?} final={:?}\n",
+                kernel.kernel_work,
+                kernel.specialized_repair_work,
+                kernel.finalization_work,
+                kernel.final_evaluation_work
+            ));
+            out.push_str(&format!(
+                "  kernel timing: mutation-ms={:.2} hash-ms={:.2} specialized-ms={:.2} finalization-ms={:.2} archive-ms={:.2} controller-ms={:.2}\n",
+                kernel.mutation_wall_time.as_secs_f64() * 1000.0,
+                kernel.hash_wall_time.as_secs_f64() * 1000.0,
+                kernel.specialized_wall_time.as_secs_f64() * 1000.0,
+                kernel.finalization_wall_time.as_secs_f64() * 1000.0,
+                kernel.archive_wall_time.as_secs_f64() * 1000.0,
+                kernel.controller_wall_time.as_secs_f64() * 1000.0,
+            ));
         }
         out
     }
@@ -619,6 +873,8 @@ pub struct AlnsController {
     bias: DirectionBias,
     debug: bool,
     stats: AlnsStats,
+    round_robin_destroy: usize,
+    round_robin_repair: usize,
 }
 
 impl AlnsController {
@@ -645,6 +901,8 @@ impl AlnsController {
             bias: DirectionBias::neutral(),
             debug,
             stats: AlnsStats::new(destroy_names, repair_names),
+            round_robin_destroy: 0,
+            round_robin_repair: 0,
         }
     }
 
@@ -773,6 +1031,55 @@ impl AlnsController {
         let n_destroy = self.destroy_weights.len();
         let weights = self.repair_weights.clone();
         self.choose(&weights, &self.repair_enabled.clone(), n_destroy)
+    }
+
+    fn choose_uniform_from(&mut self, enabled: &[bool]) -> usize {
+        let choices: Vec<usize> = enabled
+            .iter()
+            .enumerate()
+            .filter_map(|(index, enabled)| enabled.then_some(index))
+            .collect();
+        if choices.is_empty() {
+            return 0;
+        }
+        choices[self.rng.gen_range(0..choices.len())]
+    }
+
+    fn choose_round_robin_from(enabled: &[bool], cursor: &mut usize) -> usize {
+        if enabled.is_empty() {
+            return 0;
+        }
+        for _ in 0..enabled.len() {
+            let index = *cursor % enabled.len();
+            *cursor = (*cursor + 1) % enabled.len();
+            if enabled[index] {
+                return index;
+            }
+        }
+        0
+    }
+
+    /// Select both sides of one study iteration. Uniform and round-robin are
+    /// controls: they use the same enabled operators, repair code, acceptance
+    /// rule, and budgets as adaptive selection.
+    pub fn choose_pair(&mut self, selector: KernelSelector) -> (usize, usize) {
+        match selector {
+            KernelSelector::Adaptive => (self.choose_destroy(), self.choose_repair()),
+            KernelSelector::Uniform => (
+                self.choose_uniform_from(&self.destroy_enabled.clone()),
+                self.choose_uniform_from(&self.repair_enabled.clone()),
+            ),
+            KernelSelector::RoundRobin => (
+                Self::choose_round_robin_from(
+                    &self.destroy_enabled.clone(),
+                    &mut self.round_robin_destroy,
+                ),
+                Self::choose_round_robin_from(
+                    &self.repair_enabled.clone(),
+                    &mut self.round_robin_repair,
+                ),
+            ),
+        }
     }
 
     /// SA acceptance on the fitness delta of the candidate vs the incumbent.
@@ -1164,5 +1471,72 @@ mod tests {
             assert_eq!(controller.choose_destroy(), 0);
             assert_eq!(controller.choose_repair(), 0);
         }
+    }
+
+    #[test]
+    fn study_selectors_use_the_same_enabled_operator_set() {
+        let destroys = ["d0", "d1", "d2"];
+        let repairs = ["r0", "r1", "r2"];
+        let mut uniform = AlnsController::new(7, 100.0, &destroys, &repairs, false);
+        uniform.set_operator_availability("d1", false);
+        uniform.set_operator_availability("r1", false);
+        for _ in 0..128 {
+            let (destroy, repair) = uniform.choose_pair(KernelSelector::Uniform);
+            assert_ne!(destroy, 1);
+            assert_ne!(repair, 1);
+        }
+        let mut round_robin = AlnsController::new(7, 100.0, &destroys, &repairs, false);
+        round_robin.set_operator_availability("d1", false);
+        round_robin.set_operator_availability("r1", false);
+        let observed: Vec<_> = (0..4)
+            .map(|_| round_robin.choose_pair(KernelSelector::RoundRobin))
+            .collect();
+        assert_eq!(observed, vec![(0, 0), (2, 2), (0, 0), (2, 2)]);
+    }
+
+    #[test]
+    fn kernel_repair_is_opt_in_and_bounds_are_checked() {
+        assert!(
+            crate::search::SearchConfig::default()
+                .kernel_repair
+                .is_none()
+        );
+        assert!(KernelRepairConfig::default().validate().is_ok());
+        assert!(
+            KernelRepairConfig {
+                min_free_slots: 1,
+                ..KernelRepairConfig::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert_eq!(
+            crate::search::SearchEngine::REPAIR_OPERATORS.last(),
+            Some(&"farmability_repair")
+        );
+        assert_eq!(
+            crate::search::SearchEngine::KERNEL_REPAIR_OPERATORS.last(),
+            Some(&"kernel_gear")
+        );
+    }
+
+    #[test]
+    fn kernel_stats_merge_keeps_chain_best_time_order() {
+        let mut first = KernelRepairStats::default();
+        first
+            .chain_best_events
+            .push((3, Duration::from_millis(8), 11.0));
+        let mut second = KernelRepairStats {
+            attempts: 2,
+            ..Default::default()
+        };
+        second
+            .chain_best_events
+            .push((7, Duration::from_millis(15), 12.0));
+        first.merge(&second);
+        assert_eq!(first.attempts, 2);
+        assert_eq!(first.chain_best_events.len(), 2);
+        assert!(first.chain_best_events[0].1 <= first.chain_best_events[1].1);
+        assert!(first.chain_best_events[0].2 < first.chain_best_events[1].2);
     }
 }

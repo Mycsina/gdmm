@@ -202,6 +202,85 @@ pub struct WorkSnapshot {
     pub kernel_repair_requests: u64,
 }
 
+impl WorkSnapshot {
+    /// Categorized work performed between two snapshots from the same meter.
+    pub fn saturating_delta(self, earlier: Self) -> Self {
+        macro_rules! delta {
+            ($($field:ident),+ $(,)?) => {
+                Self { $($field: self.$field.saturating_sub(earlier.$field)),+ }
+            };
+        }
+        delta!(
+            constraint_checks,
+            validation_checks,
+            allocator_probes,
+            fast_evaluator_requests,
+            full_evaluator_requests,
+            rotation_evaluations,
+            fold_requests,
+            score_requests,
+            ledger_requests,
+            imported_roll_requests,
+            fold_cache_hits,
+            score_cache_hits,
+            ledger_cache_hits,
+            imported_roll_cache_hits,
+            constraint_cache_hits,
+            policy_cache_hits,
+            kernel_model_builds,
+            kernel_solve_requests,
+            kernel_infeasible,
+            kernel_limits,
+            kernel_backend_failures,
+            kernel_translations,
+            kernel_completeness_gates,
+            kernel_validator_gates,
+            kernel_policy_gates,
+            kernel_requirement_gates,
+            kernel_constraint_report_gates,
+            kernel_set_parity_checks,
+            kernel_repair_requests
+        )
+    }
+
+    pub fn add_assign(&mut self, other: Self) {
+        macro_rules! add {
+            ($($field:ident),+ $(,)?) => { $(self.$field += other.$field;)+ };
+        }
+        add!(
+            constraint_checks,
+            validation_checks,
+            allocator_probes,
+            fast_evaluator_requests,
+            full_evaluator_requests,
+            rotation_evaluations,
+            fold_requests,
+            score_requests,
+            ledger_requests,
+            imported_roll_requests,
+            fold_cache_hits,
+            score_cache_hits,
+            ledger_cache_hits,
+            imported_roll_cache_hits,
+            constraint_cache_hits,
+            policy_cache_hits,
+            kernel_model_builds,
+            kernel_solve_requests,
+            kernel_infeasible,
+            kernel_limits,
+            kernel_backend_failures,
+            kernel_translations,
+            kernel_completeness_gates,
+            kernel_validator_gates,
+            kernel_policy_gates,
+            kernel_requirement_gates,
+            kernel_constraint_report_gates,
+            kernel_set_parity_checks,
+            kernel_repair_requests
+        );
+    }
+}
+
 #[derive(Default)]
 struct WorkCounters {
     constraint_checks: AtomicU64,

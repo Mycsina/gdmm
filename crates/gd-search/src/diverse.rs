@@ -1457,6 +1457,7 @@ fn run_chain(
         execution_primary: base.execution_primary.clone(),
         execution_floor: base.execution_floor,
         search_mode: crate::alns::SearchMode::Alns,
+        kernel_repair: base.kernel_repair,
         archive: None,
         frontier_schema: base.frontier_schema,
         frontier_cost_weights: base.frontier_cost_weights.clone(),
