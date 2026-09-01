@@ -5352,7 +5352,16 @@ impl<'a> SearchEngine<'a> {
                 } else {
                     self.apply_repair(&mut cand, ri, &pools, items, &mut evals, deadline)
                 };
-                let r_evals = evals - r_evals0;
+                let repair_work = self.work_snapshot().saturating_delta(work_before);
+                // Kernel repair paths use the authoritative WorkMeter. The
+                // legacy local counter remains the accounting source for
+                // ordinary operators until those paths are migrated.
+                let r_evals = if kernel_selected {
+                    evals += repair_work.full_evaluator_requests;
+                    repair_work.full_evaluator_requests
+                } else {
+                    evals - r_evals0
+                };
                 let r_runtime = r_start.elapsed();
                 if let Some(stats) = global.kernel_repairs.as_mut().filter(|_| kernel_selected) {
                     if let Some(start) = kernel_mutation_start {
@@ -5382,7 +5391,7 @@ impl<'a> SearchEngine<'a> {
                 }
                 if kernel_selected && !kernel_repaired {
                     if let Some(stats) = global.kernel_repairs.as_mut() {
-                        let total_work = self.work_snapshot().saturating_delta(work_before);
+                        let total_work = repair_work;
                         stats.work.add_assign(total_work);
                         debug_assert_eq!(
                             total_work,
@@ -5408,6 +5417,18 @@ impl<'a> SearchEngine<'a> {
                     );
                     ctl.iteration();
                     continue;
+                }
+                if kernel_selected {
+                    debug_assert_eq!(
+                        repair_work,
+                        sum_kernel_work(
+                            kernel_work,
+                            specialized_repair_work,
+                            gd_evaluator::cache::WorkSnapshot::default(),
+                            gd_evaluator::cache::WorkSnapshot::default(),
+                        ),
+                        "kernel repair work must reconcile before finalization"
+                    );
                 }
                 if let Some(start) = legality_start {
                     self.record_stage_time("legality_repair", start.elapsed());
@@ -5561,7 +5582,15 @@ impl<'a> SearchEngine<'a> {
                                 .iter()
                                 .all(|stage| composed_stages.contains(stage))
                         });
-                    if accepted && kernel_changed.len() >= 2 && witness_matches {
+                    let minimum_crossing_changes = self
+                        .cfg
+                        .kernel_repair
+                        .and_then(|config| config.witness)
+                        .map_or(2, |predicate| predicate.expected_slots.len().max(1));
+                    if accepted
+                        && kernel_changed.len() >= minimum_crossing_changes
+                        && witness_matches
+                    {
                         let signature = kernel_changed
                             .iter()
                             .map(|slot| slot.name())
@@ -10434,6 +10463,24 @@ mod tests {
         assert_eq!(
             stats.evaluated, stats.final_evaluation_work.full_evaluator_requests,
             "evaluated counts must exclude reused composed evaluations"
+        );
+        let kernel_repair_requests = stats.kernel_work.full_evaluator_requests
+            + stats.specialized_repair_work.full_evaluator_requests;
+        assert_eq!(
+            outcome
+                .alns_stats
+                .as_ref()
+                .expect("ALNS stats")
+                .operator("kernel_gear")
+                .expect("kernel operator row")
+                .evals,
+            kernel_repair_requests,
+            "operator evals must use WorkMeter repair requests"
+        );
+        assert!(
+            outcome.evals >= kernel_repair_requests,
+            "ALNS outcome evals must include repair requests: evals={} repair={kernel_repair_requests}",
+            outcome.evals
         );
         assert_eq!(
             stats.work,
@@ -15626,6 +15673,10 @@ mod tests {
         let (vocab, trees, mut db, baseline) = optimize_fixture();
         let mut alternate = gear_item("skill-helm", Slot::Head, false);
         alternate.skill_bonuses = vec![("main".to_string(), 1)];
+        alternate.stats = vec![
+            (vocab.get("offensivePhysicalMin").unwrap(), 25.0),
+            (vocab.get("offensivePhysicalMax").unwrap(), 25.0),
+        ];
         db.items.push(alternate);
         let (db, baseline) = complete_kernel_fixture(db_with(db.items, HashMap::new()), baseline);
         let sets = HashMap::new();
@@ -15689,6 +15740,85 @@ mod tests {
                 .unwrap_or(0)
                 > baseline.skills.points.get("main").copied().unwrap_or(0),
             "the reallocation must invest the newly available main-skill rank"
+        );
+
+        // The same effective +skill transition must also be visible through
+        // the actual ALNS loop. The kernel scope has two slots because that
+        // is the study API's minimum, but only the head is allowed to change.
+        let mut run_engine = SearchEngine::new(
+            evaluator(trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                skill_budget: Some(1),
+                initial_build: Some(baseline.clone()),
+                preserve_initial_build: true,
+                search_mode: SearchMode::Alns,
+                timeout: Duration::from_secs(3),
+                kernel_repair: Some(crate::alns::KernelRepairConfig {
+                    min_free_slots: 2,
+                    max_free_slots: 2,
+                    min_base_changes: 1,
+                    max_base_changes: 1,
+                    selector: crate::alns::KernelSelector::RoundRobin,
+                    max_iterations: 1,
+                    max_evaluator_requests: 200,
+                    max_restarts: 1,
+                    witness: Some(crate::alns::KernelWitnessPredicate {
+                        expected_slots: &[(Slot::Head, "skill-helm")],
+                        required_stages: &[crate::constraint_kernel::CompositionStage::Skills],
+                    }),
+                    study_free_slots: Some(&[Slot::Head, Slot::Chest]),
+                    study_kernel_only: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        let loop_outcome = run_engine.run(&db);
+        let loop_stats = loop_outcome
+            .alns_stats
+            .and_then(|stats| stats.kernel_repairs)
+            .expect("skill transition loop telemetry");
+        assert!(loop_stats.repaired > 0);
+        assert!(loop_stats.accepted > 0);
+        assert!(loop_stats.unique_repaired > 0);
+        assert!(loop_stats.first_cross_event.is_some());
+        assert!(
+            loop_stats
+                .stage_traces
+                .keys()
+                .any(|trace| trace.contains("skills"))
+        );
+        assert_eq!(loop_stats.changed_slot_counts.get(&1).copied(), Some(1));
+        assert!(loop_stats.changed_slot_signatures.contains_key("Head"));
+        assert!(
+            loop_stats
+                .changed_slot_signatures
+                .keys()
+                .all(|signature| !signature.contains('+'))
+        );
+        assert!(
+            loop_outcome.archive.iter().any(|entry| {
+                entry
+                    .build
+                    .gear
+                    .items
+                    .get(&Slot::Head)
+                    .is_some_and(|path| path == "skill-helm")
+                    && entry.build.skills.points.get("main").copied().unwrap_or(0) > 0
+            }),
+            "ALNS archive did not retain skill witness: {:?}; stats={:?}",
+            loop_outcome
+                .archive
+                .iter()
+                .map(|entry| (
+                    entry.build.gear.items.get(&Slot::Head).cloned(),
+                    entry.build.skills.points.clone(),
+                ))
+                .collect::<Vec<_>>(),
+            loop_stats
         );
     }
 
