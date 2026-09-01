@@ -282,7 +282,7 @@ fn main() -> Result<()> {
             Layer1Outcome::InvalidRequest { error } => ("invalid_request", None, 0, Value::Null, Value::String(error.to_string()), None),
         };
         let unchanged = translated_non_modeled_sha256.as_deref() == Some(source_non_modeled_sha256.as_str());
-        if status == "solved" && !unchanged {
+        if translated_non_modeled_sha256.is_some() && !unchanged {
             mismatch = Value::String("NON_MODELED_STATE_CHANGED".into());
             assert!(unchanged, "{id}: solver translation changed a non-modeled domain");
         }
