@@ -266,6 +266,7 @@ dependencies = [
  "gd-evaluator",
  "gd-model",
  "gd-search",
+ "rand",
  "serde_json",
  "sha2",
 ]

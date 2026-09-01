@@ -1,0 +1,8 @@
+# Normal import path used to create the owner study input
+cargo run --release -p gd-cli -- --game-dir "$GAME" import-save fixtures/import/owner_60420b38.gdc --main-skill grenado --output /private/tmp/gdmm-alns-compat-owner.json
+
+# Build the evidence-only study binary
+cargo build --release --manifest-path tools/prototypes/Cargo.toml --bin alns-compatibility-study
+
+# Run the 24-case one-thread matrix
+./tools/prototypes/target/release/alns-compatibility-study "$GAME" /private/tmp/gdmm-alns-compat-owner.json evidence/m26/alns-compatibility-control/results.json

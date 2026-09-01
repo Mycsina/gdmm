@@ -12,6 +12,7 @@ gd-constraints = { path = "../../crates/gd-constraints" }
 gd-data = { path = "../../crates/gd-data" }
 gd-evaluator = { path = "../../crates/gd-evaluator" }
 gd-search = { path = "../../crates/gd-search" }
+rand = "0.8"
 
 [[bin]]
 name = "export-model"
@@ -28,5 +29,9 @@ path = "validate_builds.rs"
 [[bin]]
 name = "layer1-acceptance"
 path = "layer1_acceptance.rs"
+
+[[bin]]
+name = "alns-compatibility-study"
+path = "alns_compatibility_study.rs"
 
 [workspace]
