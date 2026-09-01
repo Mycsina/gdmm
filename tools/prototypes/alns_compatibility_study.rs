@@ -8,11 +8,13 @@
 use anyhow::{Context, Result, bail};
 use gd_evaluator::build::Evaluator;
 use gd_evaluator::quality::BuildConstraints;
+use gd_model::build_policy::{self, ChangeBudgets, CompiledBuildPolicy, MasteryPolicy, PolicyCompile, SlotBaseState, SlotGearPolicy, UserPolicy};
 use gd_model::build_spec::{Build, DevotionSet, GearChoice, SkillPoints};
 use gd_model::devotions;
-use gd_model::items::{ItemDb, SLOTS, Slot};
+use gd_model::items::{self, ItemDb, SLOTS, Slot};
 use gd_model::skills;
 use gd_model::store;
+use gd_model::charsheet::CharConfig;
 use gd_model::vocab::StatVocab;
 use gd_search::alns::{KernelRepairConfig, KernelSelector};
 use gd_search::bench::run_kernel_alns_case;
@@ -20,7 +22,7 @@ use gd_search::constraint_kernel::{CompositionStages, Layer1Candidates};
 use gd_search::search::{
     ComposedGearRepairOutcome, ComposedGearRepairRequest, SearchConfig, SearchEngine,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::PathBuf;
@@ -134,38 +136,59 @@ fn all_domains(db: &ItemDb, slots: &BTreeSet<Slot>) -> BTreeMap<Slot, Layer1Cand
         .collect()
 }
 
-fn constraints() -> BuildConstraints {
-    let mut c = BuildConstraints::ascendant();
-    c.difficulty = gd_evaluator::quality::Difficulty::Ultimate;
-    c.min_resists = [0.0; gd_model::damage::N_TYPES];
-    c.min_overcap = [0.0; gd_model::damage::N_TYPES];
-    c.max_overcap = [0.0; gd_model::damage::N_TYPES];
-    for &t in &gd_model::charsheet::CONSTRAINT_RESISTS {
-        c.min_resists[t as usize] = 80.0;
-        c.min_overcap[t as usize] = 30.0;
-        c.max_overcap[t as usize] = 90.0;
-    }
-    c.min_life = 15_000.0;
-    c.min_da = 2_800.0;
-    c.min_armor = 1_800.0;
-    c.min_absorption = 0.0;
-    c.actives_range = Some((1, 3));
-    c
+fn accepted_constraints() -> BuildConstraints {
+    // Exact M26-B composition constraint set: ultimate difficulty and the
+    // nine resistance floors. Life, DA, armour, rotation, and DPS were not
+    // part of that accepted kernel boundary.
+    BuildConstraints::ultimate()
+}
+
+fn accepted_policy(
+    baseline: &Build,
+    trees: &[skills::ClassTree],
+    db: &ItemDb,
+    devdb: &devotions::DevotionDb,
+) -> Result<CompiledBuildPolicy> {
+    let mut user = UserPolicy {
+        masteries: MasteryPolicy::Fixed(baseline.classes),
+        ..Default::default()
+    };
+    user.gear.slots.insert(
+        "Relic".into(),
+        SlotGearPolicy {
+            base: SlotBaseState::BaseAndAffixesFrozen,
+            required: None,
+        },
+    );
+    user.change_budgets = ChangeBudgets {
+        max_gear_base_changes: Some(4),
+        ..Default::default()
+    };
+    build_policy::compile(
+        &user,
+        &PolicyCompile {
+            baseline: Some(baseline),
+            trees,
+            items: db,
+            devotions: devdb,
+        },
+    )
+    .map_err(|error| anyhow::anyhow!("policy compile: {error:?}"))
 }
 
 fn study_config(
     seed: u64,
-    _selector: KernelSelector,
     baseline: &Build,
-    item_pool: std::collections::HashSet<String>,
+    policy: CompiledBuildPolicy,
+    budget_evals: Option<u64>,
 ) -> SearchConfig {
     let inst = gd_search::bench::full_scale_grenado_definition();
     SearchConfig {
         classes: baseline.classes,
         main_skill: baseline.main_skill.clone(),
-        budget_evals: Some(120),
+        budget_evals,
         objective: gd_search::search::Objective::Dps,
-        constraints: constraints(),
+        constraints: accepted_constraints(),
         level: baseline.level,
         enemy_resist: inst.target.resists,
         enemy_da: inst.target.da,
@@ -177,16 +200,60 @@ fn study_config(
         seed,
         search_mode: gd_search::alns::SearchMode::Alns,
         archive: None,
-        item_pool: Some(item_pool),
+        policy: Some(policy),
         ..SearchConfig::default()
     }
+}
+
+fn validate_start(
+    name: &str,
+    build: &Build,
+    policy: &CompiledBuildPolicy,
+    trees: &[skills::ClassTree],
+    items: &ItemDb,
+    devdb: &devotions::DevotionDb,
+    vocab: &StatVocab,
+) -> Result<Value> {
+    let validator = gd_model::validation::BuildValidator::new(
+        trees,
+        items,
+        devotions::DevotionRules::new(&devdb.constellations, &devdb.affinity, &devdb.names),
+    );
+    let violations = validator.validate(build);
+    let structural_errors = violations
+        .iter()
+        .filter(|violation| violation.severity == gd_model::validation::Severity::Error)
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    let policy_report = policy.validate(build, items, trees, &devdb.constellations);
+    let loadout_ok = items::loadout_legal(items, &build.gear.items);
+    let ev = evaluator(trees, items, vocab, devdb);
+    let definition = gd_search::bench::full_scale_grenado_definition();
+    let character = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
+    let result = ev.evaluate_target(build, build.main_skill.as_deref(), &definition.target, &character);
+    let report = accepted_constraints().evaluate(&result);
+    if !structural_errors.is_empty() || !policy_report.feasible() || !loadout_ok || !report.feasible {
+        bail!(
+            "{name} failed accepted authoritative start gates: structural={structural_errors:?} policy={:?} loadout={loadout_ok} constraints={:?}",
+            policy_report.violations,
+            report
+        );
+    }
+    Ok(json!({
+        "name": name,
+        "structural_errors": structural_errors,
+        "policy": policy_report.feasible(),
+        "loadout": loadout_ok,
+        "constraints": report.feasible,
+        "constraint_violation_count": report.violation_count,
+        "build_hash": ev.build_hash(build),
+    }))
 }
 
 fn selector_name(selector: KernelSelector) -> &'static str {
     match selector {
         KernelSelector::Adaptive => "adaptive",
         KernelSelector::Uniform => "uniform",
-        KernelSelector::CompatibilityUniform => "compatibility_uniform",
         KernelSelector::RoundRobin => "round_robin",
     }
 }
@@ -196,6 +263,10 @@ fn main() -> Result<()> {
     let game_dir = PathBuf::from(args.next().context("game directory")?);
     let owner_path = PathBuf::from(args.next().context("owner spec")?);
     let out_path = PathBuf::from(args.next().unwrap_or_else(|| "evidence/m26/alns-compatibility-control/results.json".into()));
+    let phase = args
+        .next()
+        .and_then(|value| value.into_string().ok())
+        .unwrap_or_else(|| "all".to_owned());
     let game = store::load_model_store(&game_dir)?;
     let mut vocab = StatVocab::new();
     let trees = skills::class_trees(&game, &mut vocab);
@@ -205,12 +276,14 @@ fn main() -> Result<()> {
     let owner = parse_build(&owner_json)?;
     let free_slots = BTreeSet::from([Slot::MainHand, Slot::OffHand]);
     let candidates = all_domains(&items, &free_slots);
+    let policy = accepted_policy(&owner, &trees, &items, &devdb)?;
     let repair_engine = SearchEngine::new(
         evaluator(&trees, &items, &vocab, &devdb),
         SearchConfig {
             classes: owner.classes,
             main_skill: owner.main_skill.clone(),
-            constraints: BuildConstraints::ultimate(),
+            constraints: accepted_constraints(),
+            policy: Some(policy.clone()),
             level: owner.level,
             ..SearchConfig::default()
         },
@@ -230,51 +303,88 @@ fn main() -> Result<()> {
         ComposedGearRepairOutcome::Repaired(value) => value.build,
         other => bail!("owner two-slot composed seed failed: {other:?}"),
     };
-    let mut item_pool = std::collections::HashSet::new();
-    for path in owner
-        .gear
-        .items
-        .values()
-        .chain(repaired.gear.items.values())
-    {
-        item_pool.insert(path.clone());
-    }
-    // Keep this a real-data candidate cohort while bounding the existing
-    // broad operators enough that the controller comparison reaches the
-    // kernel operator within a small study budget. The cohort consists of
-    // the two ordinary production starts, plus no synthetic records.
-    // The first two seeds did not reach the kernel operator before the
-    // evaluator cap; the two additional seeds resolve whether that is only
-    // a random short-run miss.
-    let seeds = [17_u64, 29, 41, 73];
-    let selectors = [KernelSelector::Adaptive, KernelSelector::Uniform, KernelSelector::CompatibilityUniform];
-    let kernel = |selector| KernelRepairConfig {
-        min_free_slots: 2,
-        max_free_slots: 4,
-        min_base_changes: 2,
-        max_base_changes: 4,
+    let four_slots = BTreeSet::from([Slot::Head, Slot::Shoulders, Slot::Chest, Slot::Hands]);
+    let four_candidates = all_domains(&items, &four_slots);
+    let four_repair = repair_engine.repair_gear_slots_composed(&ComposedGearRepairRequest {
+        baseline: &owner,
+        free_slots: four_slots.clone(),
+        candidates: four_candidates,
+        stages: CompositionStages { addons: true, attributes: true, skills: true },
+        limits: gd_constraints::SolveLimits::default(),
+        min_base_changes: Some(4),
+        max_base_changes: Some(4),
+        deadline: Some(Instant::now() + Duration::from_secs(180)),
+        evaluator_limit: Some(100_000),
+    });
+    let four_repaired = match four_repair {
+        ComposedGearRepairOutcome::Repaired(value) => value.build,
+        other => bail!("owner four-slot composed seed failed: {other:?}"),
+    };
+    // Full ItemDb domains are used by every ALNS cell. These counts are
+    // recorded in the evidence so an owner-only item pool cannot be mistaken
+    // for a real search space.
+    let all_slots = SLOTS.iter().copied().collect::<BTreeSet<_>>();
+    let domain_sizes = all_domains(&items, &all_slots)
+        .iter()
+        .map(|(slot, candidates)| (slot.name().to_owned(), candidates.0.len()))
+        .collect::<BTreeMap<_, _>>();
+    let starts = [
+        ("owner", owner.clone()),
+        ("composed_mainhand_offhand", repaired.clone()),
+        ("composed_head_shoulders_chest_hands", four_repaired.clone()),
+    ];
+    let start_gates = starts
+        .iter()
+        .map(|(name, build)| validate_start(name, build, &policy, &trees, &items, &devdb, &vocab))
+        .collect::<Result<Vec<_>>>()?;
+    let seeds = [17_u64, 41];
+    let selectors = [KernelSelector::Adaptive, KernelSelector::Uniform];
+    let kernel = |selector, min_slots, max_slots, study_slots, kernel_only| KernelRepairConfig {
+        min_free_slots: min_slots,
+        max_free_slots: max_slots,
+        min_base_changes: min_slots as u32,
+        max_base_changes: max_slots as u32,
         limits: gd_constraints::SolveLimits::default(),
         selector,
-        max_iterations: 12,
-        max_evaluator_requests: 120,
+        max_iterations: if kernel_only { 8 } else { 24 },
+        max_evaluator_requests: if kernel_only { 100_000 } else { 1_000 },
         max_restarts: 1,
         witness: None,
-        study_free_slots: None,
-        study_kernel_only: false,
+        study_free_slots: study_slots,
+        study_kernel_only: kernel_only,
     };
-    let mut records = Vec::new();
-    let starts = [("owner", owner.clone()), ("composed_mainhand_offhand", repaired.clone())];
-    for (start_name, start) in starts.iter() {
-        for &seed in &seeds {
-            for &selector in &selectors {
+    let mut records = if out_path.exists() {
+        serde_json::from_slice(&fs::read(&out_path)?)?
+    } else {
+        Vec::new()
+    };
+    let mut run_case = |mode: &str,
+                        start_name: &str,
+                        start: &Build,
+                        seed: u64,
+                        selector: KernelSelector,
+                        min_slots: usize,
+                        max_slots: usize,
+                        study_slots: Option<&'static [Slot]>,
+                        kernel_only: bool,
+                        timeout_seconds: u64| -> Result<()> {
                 let ev = evaluator(&trees, &items, &vocab, &devdb);
                 ev.cache.enable_work_meter();
                 let (outcome, telemetry) = run_kernel_alns_case(
                     ev,
                     &items,
-                    study_config(seed, selector, &start, item_pool.clone()),
+                    {
+                        let mut config = study_config(
+                            seed,
+                            start,
+                            policy.clone(),
+                            (!kernel_only).then_some(2_000),
+                        );
+                        config.timeout = Duration::from_secs(timeout_seconds);
+                        config
+                    },
                     start.clone(),
-                    kernel(selector),
+                    kernel(selector, min_slots, max_slots, study_slots, kernel_only),
                 )
                 .map_err(|error| anyhow::anyhow!(error))?;
                 let stats = outcome.alns_stats.as_ref().context("missing ALNS stats")?;
@@ -291,8 +401,11 @@ fn main() -> Result<()> {
                 })).collect();
                 let record = serde_json::json!({
                     "problem": "full-scale-grenado",
+                    "mode": mode,
                     "data_fingerprint": game.provenance.fingerprint(),
                     "owner_spec": owner_path,
+                    "domain_sizes": domain_sizes,
+                    "start_gates": start_gates,
                     "start": start_name,
                     "selector": selector_name(selector),
                     "seed": seed,
@@ -309,6 +422,8 @@ fn main() -> Result<()> {
                         "repaired": k.repaired,
                         "distinct": k.unique_repaired,
                         "duplicates": k.duplicate_repaired,
+                        "evaluated": k.evaluated,
+                        "evaluation_reuses": k.evaluation_reuses,
                         "accepted": k.accepted,
                         "improving": k.improving,
                         "new_best": k.new_best,
@@ -316,6 +431,17 @@ fn main() -> Result<()> {
                         "requested_scopes": k.requested_free_slot_signatures,
                         "changed_scopes": k.changed_slot_signatures,
                         "stage_traces": k.stage_traces,
+                    },
+                    "schedule": if kernel_only {
+                        Some(serde_json::json!({
+                            "kind": "fixed_compatible_gear_scope",
+                            "required_kernel_attempts": 8,
+                            "observed_kernel_attempts": k.attempts,
+                            "quota_met": k.attempts >= 8,
+                            "scope": study_slots.map(|slots| slots.iter().map(|slot| slot.name()).collect::<Vec<_>>()),
+                        }))
+                    } else {
+                        None
                     },
                     "operators": operators,
                     "timing_ms": {
@@ -336,6 +462,40 @@ fn main() -> Result<()> {
                 });
                 println!("M26_ALNS_COMPAT {}", serde_json::to_string(&record)?);
                 records.push(record);
+                Ok(())
+            };
+    // Natural subjects: the production portfolio and unchanged adaptive or
+    // uniform independent selection. These cells are allowed to show that
+    // the real portfolio starves kernel observations.
+    for (start_name, start) in starts.iter() {
+        if !(phase == "all" || phase == "natural" || phase == format!("natural_{start_name}")) {
+            continue;
+        }
+        for &seed in &seeds {
+            for &selector in &selectors {
+                run_case("natural", start_name, start, seed, selector, 2, 4, None, false, 60)?;
+            }
+        }
+    }
+    // Scheduled compatible controls: use the existing kernel-only study path
+    // with fixed gear scopes. This is deliberately a prototype schedule, not
+    // a public selector. Eight iterations are the minimum observation quota.
+    for (start_name, start) in starts.iter() {
+        for &seed in &seeds {
+            for (label, slots) in [
+                ("scheduled_compatible_2slot", &[Slot::MainHand, Slot::OffHand][..]),
+                ("scheduled_compatible_4slot", &[Slot::Head, Slot::Shoulders, Slot::Chest, Slot::Hands][..]),
+            ] {
+                if !(phase == "all"
+                    || phase == "scheduled"
+                    || phase == label
+                    || phase == format!("{label}_{start_name}")
+                    || phase == format!("{label}_{start_name}_{seed}"))
+                {
+                    continue;
+                }
+                run_case(label, start_name, start, seed, KernelSelector::RoundRobin,
+                    slots.len(), slots.len(), Some(slots), true, 120)?;
             }
         }
     }

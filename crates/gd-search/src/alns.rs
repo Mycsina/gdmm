@@ -50,9 +50,6 @@ pub enum KernelSelector {
     Adaptive,
     Uniform,
     RoundRobin,
-    /// Study-only control that keeps the kernel gear repair paired with a
-    /// gear destroy scope while leaving all other portfolio choices uniform.
-    CompatibilityUniform,
 }
 
 impl Default for KernelRepairConfig {
@@ -1090,34 +1087,6 @@ impl AlnsController {
         choices[self.rng.gen_range(0..choices.len())]
     }
 
-    fn choose_compatibility_uniform(&mut self) -> (usize, usize) {
-        let repair_enabled = self.repair_enabled.clone();
-        let repair_index = self.choose_uniform_from(&repair_enabled);
-        let kernel_index = self
-            .stats
-            .operators
-            .iter()
-            .position(|operator| operator.name == "kernel_gear")
-            .and_then(|index| index.checked_sub(self.destroy_weights.len()));
-        let compatible_destroy = if kernel_index == Some(repair_index) {
-            self.destroy_enabled
-                .iter()
-                .enumerate()
-                .map(|(index, enabled)| {
-                    *enabled
-                        && matches!(
-                            self.stats.operators[index].name,
-                            "random_slots" | "resist_deficit" | "set_package"
-                        )
-                })
-                .collect::<Vec<_>>()
-        } else {
-            self.destroy_enabled.clone()
-        };
-        let destroy_index = self.choose_uniform_from(&compatible_destroy);
-        (destroy_index, repair_index)
-    }
-
     fn choose_round_robin_from(enabled: &[bool], cursor: &mut usize) -> usize {
         if enabled.is_empty() {
             return 0;
@@ -1152,7 +1121,6 @@ impl AlnsController {
                     &mut self.round_robin_repair,
                 ),
             ),
-            KernelSelector::CompatibilityUniform => self.choose_compatibility_uniform(),
         }
     }
 
@@ -1566,16 +1534,6 @@ mod tests {
             .map(|_| round_robin.choose_pair(KernelSelector::RoundRobin))
             .collect();
         assert_eq!(observed, vec![(0, 0), (2, 2), (0, 0), (2, 2)]);
-
-        let destroys = ["random_slots", "resist_deficit", "set_package", "skills"];
-        let repairs = ["attributes", "kernel_gear"];
-        let mut compatible = AlnsController::new(11, 100.0, &destroys, &repairs, false);
-        for _ in 0..256 {
-            let (destroy, repair) = compatible.choose_pair(KernelSelector::CompatibilityUniform);
-            if repair == 1 {
-                assert!(destroy < 3, "kernel repair paired with non-gear destroy");
-            }
-        }
     }
 
     #[test]

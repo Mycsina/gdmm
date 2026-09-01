@@ -4,5 +4,11 @@ cargo run --release -p gd-cli -- --game-dir "$GAME" import-save fixtures/import/
 # Build the evidence-only study binary
 cargo build --release --manifest-path tools/prototypes/Cargo.toml --bin alns-compatibility-study
 
-# Run the 24-case one-thread matrix
-./tools/prototypes/target/release/alns-compatibility-study "$GAME" /private/tmp/gdmm-alns-compat-owner.json evidence/m26/alns-compatibility-control/results.json
+# Corrected study runs are split by phase because full-domain kernel repairs
+# can take over a minute. Each invocation appends records to its output path.
+OUT=evidence/m26/alns-compatibility-control/corrected-results-final.json
+./tools/prototypes/target/release/alns-compatibility-study "$GAME" /private/tmp/gdmm-alns-compat-owner.json "$OUT" natural_owner
+./tools/prototypes/target/release/alns-compatibility-study "$GAME" /private/tmp/gdmm-alns-compat-owner.json "$OUT" natural_composed_mainhand_offhand
+./tools/prototypes/target/release/alns-compatibility-study "$GAME" /private/tmp/gdmm-alns-compat-owner.json "$OUT" natural_composed_head_shoulders_chest_hands
+./tools/prototypes/target/release/alns-compatibility-study "$GAME" /private/tmp/gdmm-alns-compat-owner.json "$OUT" scheduled_compatible_2slot_owner
+./tools/prototypes/target/release/alns-compatibility-study "$GAME" /private/tmp/gdmm-alns-compat-owner.json "$OUT" scheduled_compatible_4slot_owner
