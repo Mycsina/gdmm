@@ -41,6 +41,7 @@ type KernelRepairResult = Result<
         gd_evaluator::cache::WorkSnapshot,
         gd_evaluator::cache::WorkSnapshot,
         EvalOutcome,
+        Vec<crate::constraint_kernel::CompositionStage>,
     ),
     (crate::alns::KernelRepairStatus, Box<KernelRepairWork>),
 >;
@@ -1802,6 +1803,7 @@ impl<'a> SearchEngine<'a> {
     ) -> ComposedGearRepairOutcome {
         let character = self.char_config(request.baseline);
         let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.devotion_rules);
+        let repair_evaluator_start = self.work_snapshot().full_evaluator_requests;
         let kernel_request = crate::constraint_kernel::CompositionRepairRequest {
             repair: crate::constraint_kernel::RestrictedRepairRequest {
                 baseline: request.baseline,
@@ -1865,14 +1867,22 @@ impl<'a> SearchEngine<'a> {
                     kernel_telemetry: Some(telemetry),
                 });
             }
-            crate::constraint_kernel::CompositionKernelOutcome::InvalidRequest { error }
-            | crate::constraint_kernel::CompositionKernelOutcome::KernelRejection {
-                error, ..
-            } => {
+            crate::constraint_kernel::CompositionKernelOutcome::InvalidRequest { error } => {
                 return ComposedGearRepairOutcome::Failed(ComposedGearRepairFailure::Kernel {
                     code: error_code(&error).to_string(),
                     message: error.to_string(),
                     kernel_telemetry: None,
+                });
+            }
+            crate::constraint_kernel::CompositionKernelOutcome::KernelRejection {
+                error,
+                telemetry,
+                ..
+            } => {
+                return ComposedGearRepairOutcome::Failed(ComposedGearRepairFailure::Kernel {
+                    code: error_code(&error).to_string(),
+                    message: error.to_string(),
+                    kernel_telemetry: Some(telemetry),
                 });
             }
         };
@@ -1882,7 +1892,7 @@ impl<'a> SearchEngine<'a> {
         let context = RepairContext {
             deadline: request.deadline,
             evaluator_limit: request.evaluator_limit,
-            evaluator_start: self.work_snapshot().full_evaluator_requests,
+            evaluator_start: repair_evaluator_start,
         };
         let skill_changed = skill_signature(&self.ev, request.baseline)
             != skill_signature(&self.ev, &pending.build);
@@ -1911,12 +1921,19 @@ impl<'a> SearchEngine<'a> {
             );
         }
         let affected: Vec<Slot> = request.free_slots.iter().copied().collect();
+        let remaining_eval_limit = request.evaluator_limit.map(|limit| {
+            limit.saturating_sub(
+                self.work_snapshot()
+                    .full_evaluator_requests
+                    .saturating_sub(context.evaluator_start),
+            )
+        });
         let staged = self.repair_gear_slots_inner(
             request.baseline,
             &pending.build,
             &affected,
             3,
-            None,
+            remaining_eval_limit,
             Some(request.stages),
             Some(context),
         );
@@ -1997,6 +2014,21 @@ impl<'a> SearchEngine<'a> {
                         failures.join("; ")
                     }
                 }),
+                specialized_wall_time: specialized_start.elapsed(),
+                kernel_telemetry: Some(pending.telemetry.clone()),
+            });
+        }
+        if self.repair_context_exhausted(Some(context)) {
+            let stage = if request.stages.addons {
+                crate::constraint_kernel::CompositionStage::Addons
+            } else if request.stages.attributes {
+                crate::constraint_kernel::CompositionStage::Attributes
+            } else {
+                crate::constraint_kernel::CompositionStage::Skills
+            };
+            return ComposedGearRepairOutcome::Failed(ComposedGearRepairFailure::Limit {
+                stage,
+                message: format!("{stage:?} repair limit reached before final evaluation"),
                 specialized_wall_time: specialized_start.elapsed(),
                 kernel_telemetry: Some(pending.telemetry.clone()),
             });
@@ -2099,6 +2131,19 @@ impl<'a> SearchEngine<'a> {
         let mut affected_slots = affected_slots.to_vec();
         affected_slots.sort_by_key(|slot| gd_model::items::slot_index(*slot));
         affected_slots.dedup();
+        if self.repair_context_exhausted(context) {
+            return LocalGearRepair {
+                build: candidate.clone(),
+                working: candidate.clone(),
+                working_tier: 0,
+                highest_tier: 0,
+                evaluations: 0,
+                secondary_changes: Vec::new(),
+                working_secondary_changes: local_secondary_changes(baseline, candidate),
+                rejection: Some("repair context exhausted before baseline evaluation".into()),
+                limit_stage: Some(crate::constraint_kernel::CompositionStage::Addons),
+            };
+        }
         let mut evaluations = 0u64;
         let baseline_out = self.eval(baseline);
         if context.is_some() {
@@ -2119,7 +2164,10 @@ impl<'a> SearchEngine<'a> {
                 && self.gear_requirements_met(build)
                 && gd_model::items::loadout_legal(self.ev.items, &build.gear.items)
         };
-        if candidate_legal(&working) && eval_limit.is_none_or(|limit| evaluations < limit) {
+        if candidate_legal(&working)
+            && !self.repair_context_exhausted(context)
+            && eval_limit.is_none_or(|limit| evaluations < limit)
+        {
             let out = self.eval(&working);
             evaluations += 1;
             let rank = self.rank(&out);
@@ -2187,7 +2235,10 @@ impl<'a> SearchEngine<'a> {
                 working_tier = working_tier.max(1);
             }
             working = repaired;
-            if candidate_legal(&working) && eval_limit.is_none_or(|limit| evaluations < limit) {
+            if candidate_legal(&working)
+                && !self.repair_context_exhausted(context)
+                && eval_limit.is_none_or(|limit| evaluations < limit)
+            {
                 let out = self.eval(&working);
                 evaluations += 1;
                 let rank = self.rank(&out);
@@ -2226,7 +2277,10 @@ impl<'a> SearchEngine<'a> {
             if working != before {
                 working_tier = working_tier.max(2);
             }
-            if candidate_legal(&working) && eval_limit.is_none_or(|limit| evaluations < limit) {
+            if candidate_legal(&working)
+                && !self.repair_context_exhausted(context)
+                && eval_limit.is_none_or(|limit| evaluations < limit)
+            {
                 let out = self.eval(&working);
                 evaluations += 1;
                 let rank = self.rank(&out);
@@ -2285,7 +2339,10 @@ impl<'a> SearchEngine<'a> {
             if working != before {
                 working_tier = working_tier.max(3);
             }
-            if candidate_legal(&working) && eval_limit.is_none_or(|limit| evaluations < limit) {
+            if candidate_legal(&working)
+                && !self.repair_context_exhausted(context)
+                && eval_limit.is_none_or(|limit| evaluations < limit)
+            {
                 let out = self.eval(&working);
                 evaluations += 1;
                 let rank = self.rank(&out);
@@ -4755,6 +4812,8 @@ impl<'a> SearchEngine<'a> {
         "farmability_repair",
         "kernel_gear",
     ];
+    const KERNEL_ONLY_DESTROY_OPERATORS: [&'static str; 1] = ["random_slots"];
+    const KERNEL_ONLY_REPAIR_OPERATORS: [&'static str; 1] = ["kernel_gear"];
 
     fn repair_operator_enabled(
         name: &str,
@@ -4802,12 +4861,27 @@ impl<'a> SearchEngine<'a> {
         let top_n = self.cfg.top_n.max(1);
         let mut top: Vec<TopEntry> = Vec::new();
         let debug = gd_evaluator::build::dbg_enabled();
-        let repair_operators: &[&'static str] = if self.cfg.kernel_repair.is_some() {
+        let destroy_operators: &[&'static str] = if self
+            .cfg
+            .kernel_repair
+            .is_some_and(|config| config.study_kernel_only)
+        {
+            &Self::KERNEL_ONLY_DESTROY_OPERATORS
+        } else {
+            &Self::DESTROY_OPERATORS
+        };
+        let repair_operators: &[&'static str] = if self
+            .cfg
+            .kernel_repair
+            .is_some_and(|config| config.study_kernel_only)
+        {
+            &Self::KERNEL_ONLY_REPAIR_OPERATORS
+        } else if self.cfg.kernel_repair.is_some() {
             &Self::KERNEL_REPAIR_OPERATORS
         } else {
             &Self::REPAIR_OPERATORS
         };
-        let mut global: AlnsStats = AlnsStats::new(&Self::DESTROY_OPERATORS, repair_operators);
+        let mut global: AlnsStats = AlnsStats::new(destroy_operators, repair_operators);
         if self.cfg.kernel_repair.is_some() {
             global.kernel_repairs = Some(Default::default());
         }
@@ -4820,9 +4894,23 @@ impl<'a> SearchEngine<'a> {
         // builds (the same insertion hook the coordinate pipeline uses, so
         // the ALNS chain's finals are archived identically).
         let mut found_at: std::collections::BTreeMap<u64, Duration> = Default::default();
-        let mut archive: Option<crate::archive::Archive> =
-            self.cfg.archive.as_ref().map(|config| {
+        let study_archive = self.cfg.kernel_repair.is_some()
+            && self.cfg.diverse.is_none()
+            && self.cfg.archive.is_none();
+        let mut archive: Option<crate::archive::Archive> = self
+            .cfg
+            .archive
+            .as_ref()
+            .map(|config| {
                 crate::archive::Archive::new_with_schema(config.clone(), self.cfg.frontier_schema)
+            })
+            .or_else(|| {
+                study_archive.then(|| {
+                    crate::archive::Archive::new_with_schema(
+                        crate::archive::ArchiveConfig::default(),
+                        self.cfg.frontier_schema,
+                    )
+                })
             });
         // The shared diverse archive (the chains' insertion hook; the
         // per-chain sink carries the repair parameters).
@@ -4843,11 +4931,11 @@ impl<'a> SearchEngine<'a> {
             && !self.out_of_budget()
             && self.cfg.kernel_repair.is_none_or(|config| {
                 restart < config.max_restarts
-                    && self
-                        .work_snapshot()
-                        .full_evaluator_requests
-                        .saturating_sub(kernel_study_work_start.full_evaluator_requests)
-                        < config.max_evaluator_requests
+                    && config.max_evaluator_requests.saturating_sub(
+                        self.work_snapshot()
+                            .full_evaluator_requests
+                            .saturating_sub(kernel_study_work_start.full_evaluator_requests),
+                    ) >= 2
             })
             && !diverse_stop
                 .as_ref()
@@ -5033,7 +5121,7 @@ impl<'a> SearchEngine<'a> {
             let mut ctl = AlnsController::new(
                 self.cfg.seed ^ (restart as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15),
                 incumbent_f,
-                &Self::DESTROY_OPERATORS,
+                destroy_operators,
                 repair_operators,
                 debug,
             );
@@ -5045,7 +5133,7 @@ impl<'a> SearchEngine<'a> {
                 let attributes = has(gd_model::build_policy::Subsystem::Attributes);
                 let addons = has(gd_model::build_policy::Subsystem::Components)
                     || has(gd_model::build_policy::Subsystem::Augments);
-                for name in Self::DESTROY_OPERATORS {
+                for &name in destroy_operators {
                     let enabled = match name {
                         "random_slots" | "resist_deficit" | "set_package" => gear,
                         "skill_branch" => skills,
@@ -5083,11 +5171,11 @@ impl<'a> SearchEngine<'a> {
                 && !self.out_of_budget()
                 && self.cfg.kernel_repair.is_none_or(|config| {
                     ctl.stats().iterations < config.max_iterations
-                        && self
-                            .work_snapshot()
-                            .full_evaluator_requests
-                            .saturating_sub(kernel_study_work_start.full_evaluator_requests)
-                            < config.max_evaluator_requests
+                        && config.max_evaluator_requests.saturating_sub(
+                            self.work_snapshot()
+                                .full_evaluator_requests
+                                .saturating_sub(kernel_study_work_start.full_evaluator_requests),
+                        ) >= 2
                 })
                 && ctl.stats().iterations < Self::MAX_ALNS_ITERATIONS_PER_RESTART
                 && !diverse_stop
@@ -5163,18 +5251,20 @@ impl<'a> SearchEngine<'a> {
                 let r_evals0 = evals;
                 let work_before = self.work_snapshot();
                 let mut kernel_changed = Vec::new();
+                let mut requested_free_signature = String::new();
                 let mut kernel_repaired = false;
                 let mut kernel_backend_wall_time = Duration::ZERO;
                 let mut kernel_work = gd_evaluator::cache::WorkSnapshot::default();
                 let mut specialized_repair_work = gd_evaluator::cache::WorkSnapshot::default();
                 let mut composed_evaluation: Option<EvalOutcome> = None;
+                let mut composed_stages = Vec::new();
                 let oracle_result = if kernel_selected {
                     let stats = global
                         .kernel_repairs
                         .as_mut()
                         .expect("kernel stats enabled with operator");
                     stats.attempts += 1;
-                    let pair = format!("{}x{repair_name}", Self::DESTROY_OPERATORS[di]);
+                    let pair = format!("{}x{repair_name}", destroy_operators[di]);
                     *stats.destroy_repair_attempts.entry(pair).or_default() += 1;
                     match kernel_scope {
                         Ok(scope) => {
@@ -5183,16 +5273,34 @@ impl<'a> SearchEngine<'a> {
                                 .map(|slot| slot.name())
                                 .collect::<Vec<_>>()
                                 .join("+");
+                            requested_free_signature = scope_signature.clone();
+                            let requested_signature = scope
+                                .iter()
+                                .map(|slot| slot.name())
+                                .collect::<Vec<_>>()
+                                .join("+");
                             *stats
-                                .free_slot_signatures
-                                .entry(scope_signature)
+                                .requested_free_slot_signatures
+                                .entry(requested_signature)
                                 .or_default() += 1;
                             match self.kernel_gear_repair(
                                 &incumbent,
                                 &scope,
                                 &pools,
                                 &validator,
-                                self.cfg.kernel_repair.expect("operator requires config"),
+                                {
+                                    let mut bounded_config =
+                                        self.cfg.kernel_repair.expect("operator requires config");
+                                    let used = self
+                                        .work_snapshot()
+                                        .full_evaluator_requests
+                                        .saturating_sub(
+                                            kernel_study_work_start.full_evaluator_requests,
+                                        );
+                                    bounded_config.max_evaluator_requests =
+                                        bounded_config.max_evaluator_requests.saturating_sub(used);
+                                    bounded_config
+                                },
                                 &mut evals,
                                 deadline,
                             ) {
@@ -5204,6 +5312,7 @@ impl<'a> SearchEngine<'a> {
                                     kernel_stage_work,
                                     specialized_work,
                                     evaluation,
+                                    stages,
                                 )) => {
                                     cand = build;
                                     kernel_changed = changed;
@@ -5213,6 +5322,13 @@ impl<'a> SearchEngine<'a> {
                                     kernel_work = kernel_stage_work;
                                     specialized_repair_work = specialized_work;
                                     composed_evaluation = Some(evaluation);
+                                    composed_stages = stages;
+                                    let stage_trace = composed_stages
+                                        .iter()
+                                        .map(|stage| stage.name())
+                                        .collect::<Vec<_>>()
+                                        .join("+");
+                                    *stats.stage_traces.entry(stage_trace).or_default() += 1;
                                     stats.repaired += 1;
                                     *stats
                                         .statuses
@@ -5329,8 +5445,8 @@ impl<'a> SearchEngine<'a> {
                         stats.finalization_wall_time += start.elapsed();
                     }
                 }
-                let eval_start = Instant::now();
                 let final_work_before = self.work_snapshot();
+                let cheap_gate_start = Instant::now();
                 let complete = SLOTS
                     .iter()
                     .all(|slot| *slot == Slot::OffHand || cand.gear.items.contains_key(slot));
@@ -5338,7 +5454,13 @@ impl<'a> SearchEngine<'a> {
                 let cheap_policy = self.policy_is_valid(&cand);
                 let cheap_requirements = self.gear_requirements_met(&cand);
                 let cheap_loadout = gd_model::items::loadout_legal(self.ev.items, &cand.gear.items);
-                let out = if kernel_selected && cand == pre_finalization_candidate {
+                if let Some(stats) = global.kernel_repairs.as_mut().filter(|_| kernel_selected) {
+                    stats.cheap_gate_wall_time += cheap_gate_start.elapsed();
+                }
+                let reused_composed_evaluation =
+                    kernel_selected && cand == pre_finalization_candidate;
+                let eval_start = Instant::now();
+                let out = if reused_composed_evaluation {
                     composed_evaluation
                         .take()
                         .expect("composed repair must carry its final evaluation")
@@ -5346,8 +5468,12 @@ impl<'a> SearchEngine<'a> {
                     self.eval(&cand)
                 };
                 if let Some(stats) = global.kernel_repairs.as_mut().filter(|_| kernel_selected) {
-                    stats.evaluated += 1;
-                    stats.evaluator_wall_time += eval_start.elapsed();
+                    if reused_composed_evaluation {
+                        stats.evaluation_reuses += 1;
+                    } else {
+                        stats.evaluated += 1;
+                        stats.evaluator_wall_time += eval_start.elapsed();
+                    }
                 }
                 global.candidates_generated += 1;
                 let candidate_feasible = self.constraint_report(&out).feasible;
@@ -5419,21 +5545,33 @@ impl<'a> SearchEngine<'a> {
                             f,
                         ));
                     }
-                    // A crossing is an accepted improving multi-slot move.
-                    // This is the explicit study predicate; merely producing
-                    // a changed or feasible candidate is not a crossing.
-                    if accepted && delta > 0.0 && kernel_changed.len() >= 2 {
+                    // A crossing is an accepted multi-slot transition.
+                    // A study witness additionally requires exact slot/item
+                    // assignments and all named downstream stages; quality
+                    // movement is reported separately.
+                    let witness_matches = self
+                        .cfg
+                        .kernel_repair
+                        .and_then(|config| config.witness)
+                        .is_none_or(|predicate| {
+                            predicate.expected_slots.iter().all(|(slot, item)| {
+                                cand.gear.items.get(slot).is_some_and(|path| path == item)
+                            }) && predicate
+                                .required_stages
+                                .iter()
+                                .all(|stage| composed_stages.contains(stage))
+                        });
+                    if accepted && kernel_changed.len() >= 2 && witness_matches {
                         let signature = kernel_changed
                             .iter()
                             .map(|slot| slot.name())
                             .collect::<Vec<_>>()
                             .join("+");
-                        let free_signature = kernel_changed
-                            .iter()
-                            .map(|slot| slot.name())
-                            .collect::<Vec<_>>()
-                            .join("+");
-                        let event = (ctl.stats().iterations + 1, free_signature, signature);
+                        let event = (
+                            ctl.stats().iterations + 1,
+                            requested_free_signature.clone(),
+                            signature,
+                        );
                         if stats
                             .first_cross_event
                             .as_ref()
@@ -5441,23 +5579,6 @@ impl<'a> SearchEngine<'a> {
                         {
                             stats.first_cross_event = Some(event);
                         }
-                    }
-                }
-                if kernel_selected
-                    && accepted
-                    && candidate_feasible
-                    && candidate_valid
-                    && candidate_policy_valid
-                    && diverse.is_none()
-                    && archive.is_none()
-                    && let Some(stats) = global.kernel_repairs.as_mut()
-                {
-                    // Study runs without a configured/shared archive still
-                    // expose the run-local accepted front approximation.
-                    let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
-                    stats.frontier_hashes.insert(hash);
-                    if let Ok(point) = self.archive_point_cheap(&cand, &out) {
-                        stats.frontier_cells.insert(format!("{:?}", point.values));
                     }
                 }
                 if self.oracle_telemetry
@@ -5545,6 +5666,31 @@ impl<'a> SearchEngine<'a> {
                                     .expect("diverse archive has stop signal")
                                     .store(true, std::sync::atomic::Ordering::Release);
                                 break 'restarts;
+                            }
+                        }
+                    }
+                } else if let Some(local_archive) = archive.as_mut()
+                    && candidate_feasible
+                    && candidate_valid
+                    && candidate_policy_valid
+                {
+                    // A study without a shared sink still owns a real
+                    // epsilon-Pareto archive. This keeps front telemetry
+                    // comparable across seeds without changing acceptance.
+                    let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
+                    if let Ok(point) = self.archive_point(&cand, &out) {
+                        let frontier_cell = format!("{:?}", point.values);
+                        if self.insert_valid_archive_candidate(
+                            &validator,
+                            local_archive,
+                            hash,
+                            cand.clone(),
+                            point,
+                        ) {
+                            if let Some(stats) = global.kernel_repairs.as_mut() {
+                                stats.archive_insertions += 1;
+                                stats.frontier_hashes.insert(hash);
+                                stats.frontier_cells.insert(frontier_cell);
                             }
                         }
                     }
@@ -5761,6 +5907,20 @@ impl<'a> SearchEngine<'a> {
         if self.oracle_telemetry {
             oracle_block.total_runtime = start.elapsed();
             global.oracle = Some(oracle_block);
+        }
+
+        // Study front telemetry is a view of the archive that remains after
+        // epsilon-dominance and eviction, not a log of every historical
+        // insertion.
+        if let Some(a) = archive.as_ref()
+            && let Some(stats) = global.kernel_repairs.as_mut()
+        {
+            stats.frontier_hashes = a.entries().iter().map(|entry| entry.hash).collect();
+            stats.frontier_cells = a
+                .entries()
+                .iter()
+                .map(|entry| format!("{:?}", entry.point.values))
+                .collect();
         }
 
         let mut ensemble_scores = Vec::new();
@@ -6159,6 +6319,9 @@ impl<'a> SearchEngine<'a> {
                 slots = set_slots;
             }
         }
+        if let Some(study_slots) = config.study_free_slots {
+            slots.retain(|slot| study_slots.contains(slot));
+        }
         if slots.len() < config.min_free_slots {
             return Err(crate::alns::KernelRepairStatus::InsufficientMutableSlots);
         }
@@ -6242,7 +6405,7 @@ impl<'a> SearchEngine<'a> {
                             backend_wall_time: Duration::from_millis(
                                 repaired.kernel_telemetry.backend_telemetry.wall_time_ms,
                             ),
-                            specialized_wall_time: Duration::ZERO,
+                            specialized_wall_time: repaired.specialized_wall_time,
                         }),
                     ));
                 }
@@ -6255,6 +6418,7 @@ impl<'a> SearchEngine<'a> {
                     kernel_work,
                     specialized_work,
                     repaired.evaluation,
+                    repaired.stages_run,
                 ))
             }
             ComposedGearRepairOutcome::Failed(failure) => {
@@ -10078,7 +10242,9 @@ mod tests {
             let base = format!("base/{}", slot.name());
             let alt = format!("alt/{}", slot.name());
             gear.push(gear_item(&base, slot, false));
-            gear.push(gear_item(&alt, slot, false));
+            let mut alternate = gear_item(&alt, slot, false);
+            alternate.skill_bonuses = vec![("main".to_string(), 1)];
+            gear.push(alternate);
             baseline.gear.items.insert(slot, base);
         }
         let db = db_with(gear, HashMap::new());
@@ -10121,6 +10287,12 @@ mod tests {
             max_iterations: 128,
             max_evaluator_requests: 2_000,
             max_restarts: 1,
+            witness: Some(crate::alns::KernelWitnessPredicate {
+                expected_slots: &[(Slot::Legs, "alt/Legs"), (Slot::OffHand, "alt/Off Hand")],
+                required_stages: &[crate::constraint_kernel::CompositionStage::Skills],
+            }),
+            study_free_slots: Some(&[Slot::Legs, Slot::OffHand]),
+            study_kernel_only: true,
         });
         cfg.search_mode = SearchMode::Alns;
         let mut engine = SearchEngine::new(ev, cfg);
@@ -10132,7 +10304,7 @@ mod tests {
         assert_eq!(scope.len(), 2);
         let work_before = engine.work_snapshot();
         let mut evals = 0;
-        let (repaired, changed, _, _, kernel_work, specialized_work, _) = engine
+        let (repaired, changed, _, _, kernel_work, specialized_work, _, _) = engine
             .kernel_gear_repair(
                 &baseline,
                 &scope,
@@ -10226,7 +10398,43 @@ mod tests {
             stats.statuses,
             outcome.evals
         );
-        assert!(stats.finalization_work.validation_checks > 0);
+        assert!(
+            stats.finalization_work.validation_checks
+                + stats.final_evaluation_work.validation_checks
+                > 0
+        );
+        assert!(
+            stats.accepted > 0,
+            "the composed ALNS loop accepted no candidate"
+        );
+        assert!(
+            stats.unique_repaired > 0,
+            "the composed ALNS loop produced no distinct legal candidate"
+        );
+        assert!(
+            !stats.frontier_hashes.is_empty(),
+            "the local study front is empty"
+        );
+        assert!(
+            !outcome.archive.is_empty(),
+            "the local study archive is empty"
+        );
+        assert!(!stats.requested_free_slot_signatures.is_empty());
+        assert!(
+            stats.first_cross_event.is_some(),
+            "the exact witness was not crossed"
+        );
+        assert!(
+            stats
+                .stage_traces
+                .keys()
+                .any(|trace| trace.contains("skills"))
+        );
+        assert!(stats.evaluation_reuses > 0);
+        assert_eq!(
+            stats.evaluated, stats.final_evaluation_work.full_evaluator_requests,
+            "evaluated counts must exclude reused composed evaluations"
+        );
         assert_eq!(
             stats.work,
             sum_kernel_work(
@@ -10350,6 +10558,55 @@ mod tests {
         );
         assert!(repaired.build.attributes[0] > 0);
         assert!(engine.gear_requirements_met(&repaired.build));
+
+        // Exercise the same transition through SearchEngine::run. The
+        // deterministic study scope prevents unrelated neighborhoods from
+        // masking the requirement-trap composition.
+        let mut run_engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [1, 2],
+                main_skill: Some("main".into()),
+                constraints: crate::bench::loose_constraints(),
+                initial_build: Some(baseline.clone()),
+                preserve_initial_build: true,
+                search_mode: SearchMode::Alns,
+                timeout: Duration::from_secs(3),
+                kernel_repair: Some(crate::alns::KernelRepairConfig {
+                    min_free_slots: 2,
+                    max_free_slots: 2,
+                    min_base_changes: 2,
+                    max_base_changes: 2,
+                    selector: crate::alns::KernelSelector::RoundRobin,
+                    max_iterations: 1,
+                    max_evaluator_requests: 200,
+                    max_restarts: 1,
+                    witness: Some(crate::alns::KernelWitnessPredicate {
+                        expected_slots: &[(Slot::Head, "alt/Head"), (Slot::Chest, "alt/Chest")],
+                        required_stages: &[crate::constraint_kernel::CompositionStage::Attributes],
+                    }),
+                    study_free_slots: Some(&[Slot::Head, Slot::Chest]),
+                    study_kernel_only: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        let loop_outcome = run_engine.run(&db);
+        let loop_stats = loop_outcome
+            .alns_stats
+            .and_then(|stats| stats.kernel_repairs)
+            .expect("requirement trap loop telemetry");
+        assert!(loop_stats.repaired > 0);
+        assert!(loop_stats.accepted > 0);
+        assert!(loop_stats.unique_repaired > 0);
+        assert!(loop_stats.first_cross_event.is_some());
+        assert!(
+            loop_stats
+                .stage_traces
+                .keys()
+                .any(|trace| trace.contains("attributes"))
+        );
     }
 
     #[test]
@@ -10461,6 +10718,150 @@ mod tests {
         assert!(value.gates.requirements);
         assert!(value.gates.constraint_report);
         assert!(value.gates.set_parity);
+
+        // Exercise the same package transition through the actual ALNS loop.
+        // The fixed scope and one iteration keep this test about repair
+        // composition, not about stochastic controller quality.
+        let mut run_engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [1, 2],
+                main_skill: Some("main".into()),
+                constraints: crate::bench::loose_constraints(),
+                initial_build: Some(baseline.clone()),
+                preserve_initial_build: true,
+                search_mode: SearchMode::Alns,
+                timeout: Duration::from_secs(3),
+                kernel_repair: Some(crate::alns::KernelRepairConfig {
+                    min_free_slots: 4,
+                    max_free_slots: 4,
+                    min_base_changes: 4,
+                    max_base_changes: 4,
+                    selector: crate::alns::KernelSelector::RoundRobin,
+                    max_iterations: 1,
+                    max_evaluator_requests: 200,
+                    max_restarts: 1,
+                    witness: Some(crate::alns::KernelWitnessPredicate {
+                        expected_slots: &[
+                            (Slot::Head, "package/Head"),
+                            (Slot::Shoulders, "package/Shoulders"),
+                            (Slot::Chest, "package/Chest"),
+                            (Slot::Hands, "package/Hands"),
+                        ],
+                        required_stages: &[crate::constraint_kernel::CompositionStage::Addons],
+                    }),
+                    study_free_slots: Some(&[
+                        Slot::Head,
+                        Slot::Shoulders,
+                        Slot::Chest,
+                        Slot::Hands,
+                    ]),
+                    study_kernel_only: true,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        let loop_outcome = run_engine.run(&db);
+        let loop_stats = loop_outcome
+            .alns_stats
+            .and_then(|stats| stats.kernel_repairs)
+            .expect("package loop telemetry");
+        assert!(loop_stats.repaired > 0);
+        assert!(loop_stats.accepted > 0);
+        assert!(loop_stats.unique_repaired > 0);
+        assert!(loop_stats.first_cross_event.is_some());
+        assert!(
+            loop_stats
+                .stage_traces
+                .keys()
+                .any(|trace| trace.contains("addons"))
+        );
+
+        // With one enabled operator and a fixed scope, selector choice must
+        // not change repair, acceptance, or the evaluator cap. This is the
+        // controller-parity control for the study harness.
+        let study_config = |selector| SearchConfig {
+            classes: [1, 2],
+            main_skill: Some("main".into()),
+            constraints: crate::bench::loose_constraints(),
+            initial_build: Some(baseline.clone()),
+            preserve_initial_build: true,
+            search_mode: SearchMode::Alns,
+            timeout: Duration::from_secs(3),
+            kernel_repair: Some(crate::alns::KernelRepairConfig {
+                min_free_slots: 4,
+                max_free_slots: 4,
+                min_base_changes: 4,
+                max_base_changes: 4,
+                selector,
+                max_iterations: 1,
+                max_evaluator_requests: 200,
+                max_restarts: 1,
+                study_free_slots: Some(&[Slot::Head, Slot::Shoulders, Slot::Chest, Slot::Hands]),
+                study_kernel_only: true,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let mut selector_results = Vec::new();
+        for selector in [
+            crate::alns::KernelSelector::Adaptive,
+            crate::alns::KernelSelector::Uniform,
+            crate::alns::KernelSelector::RoundRobin,
+        ] {
+            let mut selector_engine = SearchEngine::new(
+                evaluator(&trees, &vocab, &sets, &db),
+                study_config(selector),
+            );
+            let outcome = selector_engine.run(&db);
+            let stats = outcome
+                .alns_stats
+                .and_then(|stats| stats.kernel_repairs)
+                .expect("selector parity telemetry");
+            selector_results.push((
+                stats.repaired,
+                stats.unique_repaired,
+                stats.accepted,
+                stats.evaluated,
+                stats.evaluation_reuses,
+                stats.statuses,
+                stats.first_cross_event.is_some(),
+                outcome.work.full_evaluator_requests,
+            ));
+        }
+        assert!(
+            selector_results.windows(2).all(|pair| pair[0] == pair[1]),
+            "selector parity mismatch: {selector_results:?}"
+        );
+
+        // The ordinary path remains an exact no-kernel run. It must expose
+        // the original operator portfolio and no study telemetry, even when
+        // the same fixture is used by the opt-in study above.
+        let mut default_engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [1, 2],
+                main_skill: Some("main".into()),
+                constraints: crate::bench::loose_constraints(),
+                initial_build: Some(baseline),
+                preserve_initial_build: true,
+                search_mode: SearchMode::Alns,
+                timeout: Duration::from_millis(10),
+                ..Default::default()
+            },
+        );
+        let default_outcome = default_engine.run(&db);
+        let default_stats = default_outcome.alns_stats.expect("ordinary ALNS stats");
+        assert!(default_stats.kernel_repairs.is_none());
+        let operator_names: Vec<_> = default_stats
+            .operators
+            .iter()
+            .map(|operator| operator.name)
+            .collect();
+        let mut expected_operator_names = SearchEngine::DESTROY_OPERATORS.to_vec();
+        expected_operator_names.extend(SearchEngine::REPAIR_OPERATORS);
+        assert_eq!(operator_names, expected_operator_names);
     }
 
     /// Wrap a synthetic result into the engine's evaluation bundle (no
@@ -14972,6 +15373,7 @@ mod tests {
                 ..Default::default()
             },
         );
+        engine.ev.cache.enable_work_meter();
         let outcome = engine.repair_gear_slots_composed(&ComposedGearRepairRequest {
             baseline: &baseline,
             free_slots: BTreeSet::from([Slot::Head]),
@@ -15044,6 +15446,7 @@ mod tests {
                 ..Default::default()
             },
         );
+        engine.ev.cache.enable_work_meter();
         let outcome = engine.repair_gear_slots_composed(&ComposedGearRepairRequest {
             baseline: &baseline,
             free_slots: BTreeSet::from([Slot::Head]),
@@ -15187,6 +15590,7 @@ mod tests {
                 ..Default::default()
             },
         );
+        engine.ev.cache.enable_work_meter();
         let outcome = engine.repair_gear_slots_composed(&ComposedGearRepairRequest {
             baseline: &baseline,
             free_slots: BTreeSet::from([Slot::Head]),
@@ -15204,8 +15608,8 @@ mod tests {
             limits: Default::default(),
             min_base_changes: Some(1),
             max_base_changes: Some(1),
-            deadline: Some(Instant::now() - Duration::from_millis(1)),
-            evaluator_limit: None,
+            deadline: None,
+            evaluator_limit: Some(2),
         });
         assert!(matches!(
             outcome,
@@ -15214,6 +15618,7 @@ mod tests {
                 ..
             })
         ));
+        assert_eq!(engine.work_snapshot().full_evaluator_requests, 2);
     }
 
     #[test]

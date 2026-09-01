@@ -29,6 +29,19 @@ pub struct KernelRepairConfig {
     pub max_iterations: u64,
     pub max_evaluator_requests: u64,
     pub max_restarts: u32,
+    /// Optional study-only witness. A crossing is recorded only when the
+    /// accepted candidate matches these exact slot/item and stage predicates.
+    pub witness: Option<KernelWitnessPredicate>,
+    /// Optional deterministic study scope. Production callers leave this
+    /// unset; studies use it to exercise a named repair topology.
+    pub study_free_slots: Option<&'static [gd_model::items::Slot]>,
+    pub study_kernel_only: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KernelWitnessPredicate {
+    pub expected_slots: &'static [(gd_model::items::Slot, &'static str)],
+    pub required_stages: &'static [crate::constraint_kernel::CompositionStage],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -51,6 +64,9 @@ impl Default for KernelRepairConfig {
             max_iterations: 128,
             max_evaluator_requests: 2_000,
             max_restarts: 1,
+            witness: None,
+            study_free_slots: None,
+            study_kernel_only: false,
         }
     }
 }
@@ -72,8 +88,11 @@ impl KernelRepairConfig {
         if self.max_base_changes as usize > self.max_free_slots {
             return Err("kernel ALNS maximum changes exceed its largest free scope");
         }
-        if self.max_iterations == 0 || self.max_evaluator_requests == 0 || self.max_restarts == 0 {
-            return Err("kernel ALNS study caps must be positive");
+        if self.max_iterations == 0 || self.max_restarts == 0 {
+            return Err("kernel ALNS iteration and restart caps must be positive");
+        }
+        if self.max_evaluator_requests < 2 {
+            return Err("kernel ALNS evaluator cap must allow the mandatory kernel gates");
         }
         Ok(())
     }
@@ -86,18 +105,21 @@ pub struct KernelRepairStats {
     pub unique_repaired: u64,
     pub duplicate_repaired: u64,
     pub evaluated: u64,
+    pub evaluation_reuses: u64,
     pub accepted: u64,
     pub improving: u64,
     pub new_best: u64,
     pub archive_insertions: u64,
     pub statuses: std::collections::BTreeMap<KernelRepairStatus, u64>,
-    pub free_slot_signatures: std::collections::BTreeMap<String, u64>,
+    pub requested_free_slot_signatures: std::collections::BTreeMap<String, u64>,
     pub changed_slot_counts: std::collections::BTreeMap<usize, u64>,
     pub changed_slot_signatures: std::collections::BTreeMap<String, u64>,
+    pub stage_traces: std::collections::BTreeMap<String, u64>,
     pub destroy_repair_attempts: std::collections::BTreeMap<String, u64>,
     pub kernel_wall_time: Duration,
     pub backend_wall_time: Duration,
     pub evaluator_wall_time: Duration,
+    pub cheap_gate_wall_time: Duration,
     /// Categorized requests made by the kernel service itself, including
     /// solve, translation, and its authoritative gates.
     pub kernel_work: gd_evaluator::cache::WorkSnapshot,
@@ -154,6 +176,7 @@ impl KernelRepairStats {
         self.unique_repaired += other.unique_repaired;
         self.duplicate_repaired += other.duplicate_repaired;
         self.evaluated += other.evaluated;
+        self.evaluation_reuses += other.evaluation_reuses;
         self.accepted += other.accepted;
         self.improving += other.improving;
         self.new_best += other.new_best;
@@ -161,9 +184,9 @@ impl KernelRepairStats {
         for (name, count) in &other.statuses {
             *self.statuses.entry(*name).or_default() += count;
         }
-        for (signature, uses) in &other.free_slot_signatures {
+        for (signature, uses) in &other.requested_free_slot_signatures {
             *self
-                .free_slot_signatures
+                .requested_free_slot_signatures
                 .entry(signature.clone())
                 .or_default() += uses;
         }
@@ -176,6 +199,9 @@ impl KernelRepairStats {
                 .entry(signature.clone())
                 .or_default() += uses;
         }
+        for (trace, uses) in &other.stage_traces {
+            *self.stage_traces.entry(trace.clone()).or_default() += uses;
+        }
         for (pair, uses) in &other.destroy_repair_attempts {
             *self
                 .destroy_repair_attempts
@@ -185,6 +211,7 @@ impl KernelRepairStats {
         self.kernel_wall_time += other.kernel_wall_time;
         self.backend_wall_time += other.backend_wall_time;
         self.evaluator_wall_time += other.evaluator_wall_time;
+        self.cheap_gate_wall_time += other.cheap_gate_wall_time;
         self.kernel_work.add_assign(other.kernel_work);
         self.specialized_repair_work
             .add_assign(other.specialized_repair_work);
@@ -567,12 +594,13 @@ impl AlnsStats {
         }
         if let Some(kernel) = &self.kernel_repairs {
             out.push_str(&format!(
-                "  kernel repair: attempts={} repaired={} unique={} duplicate={} evaluated={} accepted={} improving={} new-best={} archive={} repair-ms={:.2} backend-ms={:.2} evaluator-ms={:.2}\n",
+                "  kernel repair: attempts={} repaired={} unique={} duplicate={} evaluated={} reused={} accepted={} improving={} new-best={} archive={} repair-ms={:.2} backend-ms={:.2} evaluator-ms={:.2} cheap-gate-ms={:.2}\n",
                 kernel.attempts,
                 kernel.repaired,
                 kernel.unique_repaired,
                 kernel.duplicate_repaired,
                 kernel.evaluated,
+                kernel.evaluation_reuses,
                 kernel.accepted,
                 kernel.improving,
                 kernel.new_best,
@@ -580,10 +608,17 @@ impl AlnsStats {
                 kernel.kernel_wall_time.as_secs_f64() * 1000.0,
                 kernel.backend_wall_time.as_secs_f64() * 1000.0,
                 kernel.evaluator_wall_time.as_secs_f64() * 1000.0,
+                kernel.cheap_gate_wall_time.as_secs_f64() * 1000.0,
             ));
             out.push_str(&format!(
-                "  kernel statuses: {:?}\n  kernel free scopes: {:?}\n  kernel changed scopes: {:?}\n",
-                kernel.statuses, kernel.free_slot_signatures, kernel.changed_slot_signatures
+                "  kernel statuses: {:?}\n  kernel requested free scopes: {:?}\n  kernel changed scopes: {:?}\n",
+                kernel.statuses,
+                kernel.requested_free_slot_signatures,
+                kernel.changed_slot_signatures
+            ));
+            out.push_str(&format!(
+                "  kernel stage traces: {:?}\n",
+                kernel.stage_traces
             ));
             out.push_str(&format!(
                 "  kernel work split: kernel={:?} specialized={:?} finalization={:?} final={:?}\n",
@@ -1520,6 +1555,14 @@ mod tests {
         assert!(
             KernelRepairConfig {
                 max_base_changes: 5,
+                ..KernelRepairConfig::default()
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            KernelRepairConfig {
+                max_evaluator_requests: 1,
                 ..KernelRepairConfig::default()
             }
             .validate()
