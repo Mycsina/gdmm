@@ -41,7 +41,7 @@ and [`alns-controller-adequacy/results.csv`](alns-controller-adequacy/results.cs
 | package/set | 12 | 144 | 102 | 42 | 6 | 6 | 6 | 6 | 0 |
 | **total** | **48** | **576** | **378** | **198** | **210** | **114** | **42** | **42** | **0** |
 
-All 12 baseline package starts crossed the known package transition. The six
+All 6 baseline package starts crossed the known package transition. The six
 alternate package starts were already at that endpoint; their exact four-slot
 repair was still exercised, but no accepted crossing was expected because the
 study requires four changes and the endpoint repair moves back to the other

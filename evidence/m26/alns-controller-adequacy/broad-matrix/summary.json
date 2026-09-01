@@ -1,0 +1,43 @@
+{
+  "portfolio": "existing destroy/repair operators plus kernel_gear",
+  "runs": 24,
+  "scope": {
+    "max_base_changes": 4,
+    "max_free_slots": 4,
+    "min_base_changes": 2,
+    "min_free_slots": 2
+  },
+  "seed_sensitivity": {
+    "0": {
+      "best_score": 343.82073974609375,
+      "frontier_jaccard_to_pooled": 0.5,
+      "pooled_best_gap": 0.0,
+      "runs": 8,
+      "structural_family_escapes": 8
+    },
+    "1": {
+      "best_score": 343.82073974609375,
+      "frontier_jaccard_to_pooled": 1.0,
+      "pooled_best_gap": 0.0,
+      "runs": 8,
+      "structural_family_escapes": 8
+    },
+    "2": {
+      "best_score": 343.82073974609375,
+      "frontier_jaccard_to_pooled": 1.0,
+      "pooled_best_gap": 0.0,
+      "runs": 8,
+      "structural_family_escapes": 8
+    }
+  },
+  "seeds": [
+    17,
+    29,
+    41,
+    73
+  ],
+  "selectors": [
+    "adaptive",
+    "uniform"
+  ]
+}

@@ -1,0 +1,9 @@
+base=e6cf58bfaab02866fa9b2d3771fedf992cea49f3c2e4c
+cargo test -p gd-search --lib m26_alns_controller_adequacy_matrix -- --ignored --nocapture
+threads=1
+seeds=17,29,41,73
+selectors=adaptive,uniform
+start_variants=3
+iterations=24
+kernel_scope=2..4_free_slots_and_2..4_required_changes
+study_kernel_only=false
