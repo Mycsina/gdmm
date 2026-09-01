@@ -36,13 +36,23 @@ The production kernel provides:
 Do not add a beam fallback, corpus prerequisite, full DPS model, or
 benchmark-specific production path.
 
-## NEXT DECISION GATE — ALNS adequacy with solver-backed repairs
+## M26 PRELIMINARY GATE — ALNS repair expressiveness
 
 Starts only after the production kernel can produce and repair reliable
 feasible canonical Builds. M25 established this boundary for Layer 1; it did
 not run the adequacy experiment.
 
-This is primarily an experimental gate.
+The first bounded preflight is `REPAIR-LIMITED`, as recorded in
+`evidence/m26/alns-repair-preflight.md`. It did not judge ALNS because the
+kernel rejects one known requirement-trap candidate before the existing
+attribute repair receives it.
+
+The two-slot and four-slot synthetic transitions and two real Grenado scopes
+passed the authoritative gates. The next smallest fix is to compose
+requirement/attribute repair with solver-backed gear repair. Do not tune ALNS
+or start macro-search until this boundary is repaired.
+
+After that repair, run the ALNS adequacy gate described below.
 
 Questions:
 
@@ -71,13 +81,13 @@ Outcomes:
 
 ALNS is adequate as the current outer coordinator.
 
-Proceed to M25 EvaluationSession.
+Proceed to the next interaction milestone.
 
 ### LOCAL-ONLY
 
 ALNS optimizes a basin but does not reliably cross coherent archetype/package transitions.
 
-M25 becomes macro/hierarchical search:
+M26 becomes macro/hierarchical search:
 
 ```text
 outer coherent package move
@@ -87,11 +97,11 @@ outer coherent package move
 
 EvaluationSession moves to M26.
 
-### REPAIR FAILURE
+### REPAIR-LIMITED
 
 Most destroyed/proposed states cannot be repaired into legal neighbors.
 
-M25 becomes proposal/repair representation redesign.
+M26 becomes proposal/repair representation redesign.
 
 Do not switch algorithms before isolating the repair failure.
 

@@ -1087,3 +1087,20 @@ fixture failure (4 cells versus 4); the same test passed in isolation at
 12.041s. This is documented in the M25 evidence and does not alter evaluator
 or search identity. ALNS remains `UNPROVEN`; the next milestone tests it only
 as a controller over solver-backed feasible repairs.
+
+## 2026-09-01 — M26 ALNS repair expressiveness preflight
+
+The first bounded solver-backed repair preflight tested exact two-slot and
+four-slot/set transitions, the requirement trap, the specialized +skill path,
+and two full Grenado scopes. Synthetic and real cases that the Layer-1 kernel
+can represent passed the authoritative gates. The requirement-trap witness
+needs a Head item and 100 strength. Existing attribute repair makes that
+candidate legal when it is supplied directly, but the kernel rejects it at its
+requirements gate before that repair stage runs. The controller study is
+therefore `REPAIR-LIMITED`; ALNS remains unjudged and `UNPROVEN`.
+
+The repair API now supports a caller-selected minimum base-change count. The
+repair minimum remains incumbent-relative, while a compiled policy's maximum
+gear-change budget is anchored to its immutable policy baseline. No evaluator,
+ranking, default search, or ALNS behavior changed. See
+`evidence/m26/alns-repair-preflight.md` and its machine-readable results.

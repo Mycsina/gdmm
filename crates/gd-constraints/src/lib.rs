@@ -116,6 +116,12 @@ pub struct Layer1Request {
     pub baseline: BTreeMap<Slot, String>,
     /// Slots whose baseline choice is the explicit Empty decision.
     pub baseline_empty: BTreeSet<Slot>,
+    /// Separate anchor for the maximum repair-distance row. Production
+    /// adapters populate this from the immutable policy baseline, while
+    /// `baseline` remains the incumbent-relative repair anchor.
+    pub max_change_baseline: Option<BTreeMap<Slot, String>>,
+    /// Explicit empty choices in `max_change_baseline`.
+    pub max_change_baseline_empty: Option<BTreeSet<Slot>>,
     /// Minimum number of base decisions that must differ from the baseline.
     /// This is a solver-level no-good/alternative constraint, not a quality
     /// objective. `Some(1)` requires an actual repair.
@@ -769,21 +775,32 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
     }
 
     if let Some(max_changes) = request.max_base_changes {
+        // The repair minimum is incumbent-relative, but the policy maximum
+        // is anchored to the immutable policy baseline. Keep a fallback to
+        // the legacy anchor for direct model callers that do not request the
+        // split explicitly.
+        let max_baseline = request
+            .max_change_baseline
+            .as_ref()
+            .unwrap_or(&request.baseline);
+        let max_baseline_empty = request
+            .max_change_baseline_empty
+            .as_ref()
+            .unwrap_or(&request.baseline_empty);
         let mut terms: Vec<_> = candidates
             .iter()
             .flat_map(|(slot, domain)| {
                 domain.iter().filter_map(|c| {
-                    (request.baseline_empty.contains(slot)
-                        || request.baseline.get(slot) != Some(&c.id))
-                    .then_some(LinearTerm {
-                        variable: gear_vars[&(*slot, c.id.clone())],
-                        coefficient: 1,
-                    })
+                    (max_baseline_empty.contains(slot) || max_baseline.get(slot) != Some(&c.id))
+                        .then_some(LinearTerm {
+                            variable: gear_vars[&(*slot, c.id.clone())],
+                            coefficient: 1,
+                        })
                 })
             })
             .collect();
         if let Some(empty) = empty_offhand
-            && !request.baseline_empty.contains(&Slot::OffHand)
+            && !max_baseline_empty.contains(&Slot::OffHand)
         {
             terms.push(LinearTerm {
                 variable: empty,
@@ -1401,6 +1418,26 @@ mod tests {
         let m = compile_layer1(&r).unwrap().model;
         assert!(m.rows.iter().any(|r| r.name.ends_with("/fixed")));
         assert!(m.rows.iter().any(|r| r.name == "base_change_budget"));
+    }
+
+    #[test]
+    fn maximum_change_budget_uses_policy_anchor_not_repair_incumbent() {
+        let mut r = request();
+        r.domains
+            .insert(Slot::Head, vec![candidate("b", Slot::Head)]);
+        let policy_baseline = baseline_all_non_offhand(request()).baseline;
+        r.baseline = policy_baseline.clone();
+        r.baseline.insert(Slot::Head, "b".into());
+        r.max_change_baseline = Some(policy_baseline);
+        r.max_change_baseline_empty = Some(BTreeSet::new());
+        r.min_base_changes = Some(1);
+        r.max_base_changes = Some(1);
+
+        let mut backend = crate::HighsBackend::new();
+        let mut sink = VecEventSink::default();
+        let outcome = solve_layer1(&r, &mut backend, SolveLimits::default(), &mut sink)
+            .expect("request should compile");
+        assert!(matches!(outcome, KernelOutcome::Infeasible { .. }));
     }
 
     #[test]

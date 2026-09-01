@@ -159,6 +159,10 @@ pub struct RestrictedRepairRequest<'a> {
     pub character: &'a CharConfig,
     pub validator: &'a BuildValidator<'a>,
     pub limits: SolveLimits,
+    /// Minimum number of base decisions that must differ from the baseline.
+    /// `None` preserves the original restricted-repair contract of one
+    /// required change.
+    pub min_base_changes: Option<u32>,
     /// Optional maximum number of base decisions that may differ from the
     /// baseline. `None` means no repair-distance ceiling.
     pub max_base_changes: Option<u32>,
@@ -398,13 +402,45 @@ impl<B: FeasibilityBackend> ConstraintKernel<B> {
             Ok(model) => model,
             Err(error) => return RepairOutcome::InvalidRequest { error },
         };
-        model_request.min_base_changes = Some(1);
-        model_request.max_base_changes = effective_max_base_changes(
+        let minimum = request.min_base_changes.unwrap_or(1);
+        if minimum == 0 {
+            return RepairOutcome::InvalidRequest {
+                error: Layer1Error::InvalidRequest {
+                    code: "ZERO_MIN_BASE_CHANGES",
+                    message: "restricted repair requires at least one base change".into(),
+                },
+            };
+        }
+        let maximum = effective_max_base_changes(
             request.max_base_changes,
             request
                 .policy
                 .and_then(|policy| policy.change_budgets.max_gear_base_changes),
         );
+        if maximum.is_some_and(|maximum| minimum > maximum) {
+            return RepairOutcome::InvalidRequest {
+                error: Layer1Error::InvalidRequest {
+                    code: "MIN_EXCEEDS_EFFECTIVE_MAX",
+                    message: format!(
+                        "minimum base changes {minimum} exceed the effective maximum {}",
+                        maximum.expect("checked Some")
+                    ),
+                },
+            };
+        }
+        if minimum as usize > request.free_slots.len() {
+            return RepairOutcome::InvalidRequest {
+                error: Layer1Error::InvalidRequest {
+                    code: "MIN_EXCEEDS_FREE_SLOTS",
+                    message: format!(
+                        "minimum base changes {minimum} exceed {} free slots",
+                        request.free_slots.len()
+                    ),
+                },
+            };
+        }
+        model_request.min_base_changes = Some(minimum);
+        model_request.max_base_changes = maximum;
         let (baseline_gates, _) =
             authoritative_gates(&service, &model_request, request.baseline, false);
         if !baseline_gates.complete
@@ -724,6 +760,22 @@ fn extract_request(request: &Layer1ServiceRequest<'_>) -> Result<Layer1Request, 
         .filter(|build| !build.gear.items.contains_key(&Slot::OffHand))
         .map(|_| BTreeSet::from([Slot::OffHand]))
         .unwrap_or_default();
+    let (max_change_baseline, max_change_baseline_empty) = request
+        .policy
+        .and_then(|policy| policy.baseline.as_ref())
+        .map(|baseline| {
+            let items = CANONICAL_SLOTS
+                .iter()
+                .filter_map(|slot| baseline.gear.items.get(slot).map(|p| (*slot, p.clone())))
+                .collect();
+            let empty = if !baseline.gear.items.contains_key(&Slot::OffHand) {
+                BTreeSet::from([Slot::OffHand])
+            } else {
+                BTreeSet::new()
+            };
+            (Some(items), Some(empty))
+        })
+        .unwrap_or((None, None));
     let mut base_resistances = [0_i64; 9];
     let mut base = vec![0.0; request.evaluator.vocab.len()];
     charsheet::fold_character(&mut base, request.evaluator.vocab, request.character);
@@ -766,6 +818,8 @@ fn extract_request(request: &Layer1ServiceRequest<'_>) -> Result<Layer1Request, 
         forbidden,
         baseline,
         baseline_empty,
+        max_change_baseline,
+        max_change_baseline_empty,
         None,
         max_base_changes,
         base_resistances,
@@ -781,6 +835,8 @@ fn model_request_for(
     forbidden: BTreeSet<String>,
     baseline: BTreeMap<Slot, String>,
     baseline_empty: BTreeSet<Slot>,
+    max_change_baseline: Option<BTreeMap<Slot, String>>,
+    max_change_baseline_empty: Option<BTreeSet<Slot>>,
     min_base_changes: Option<u32>,
     max_base_changes: Option<u32>,
     base_resistances: ResourceVector,
@@ -794,6 +850,8 @@ fn model_request_for(
         forbidden,
         baseline,
         baseline_empty,
+        max_change_baseline,
+        max_change_baseline_empty,
         min_base_changes,
         max_base_changes,
         base_resistances,
@@ -1872,6 +1930,8 @@ mod tests {
         }
         let alt_head = test_item("test/Head-alt", Slot::Head);
         items.push(alt_head);
+        let alt_chest = test_item("test/Chest-alt", Slot::Chest);
+        items.push(alt_chest);
         let chest_path = template.gear.items[&Slot::Chest].clone();
         items
             .iter_mut()
@@ -2521,6 +2581,7 @@ mod tests {
             character: fixture.character,
             validator: fixture.validator,
             limits: SolveLimits::default(),
+            min_base_changes: None,
             max_base_changes: Some(1),
         };
         let RepairOutcome::Repaired(value) = kernel.repair(&request) else {
@@ -2560,6 +2621,7 @@ mod tests {
             character: fixture.character,
             validator: fixture.validator,
             limits: SolveLimits::default(),
+            min_base_changes: None,
             max_base_changes: None,
         };
         let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
@@ -2603,6 +2665,7 @@ mod tests {
                 character: fixture.character,
                 validator: fixture.validator,
                 limits: SolveLimits::default(),
+                min_base_changes: None,
                 max_base_changes: Some(1),
             };
             let mut kernel = ConstraintKernel::new(FakeBackend {
@@ -2637,12 +2700,103 @@ mod tests {
             character: fixture.character,
             validator: fixture.validator,
             limits: SolveLimits::default(),
+            min_base_changes: None,
             max_base_changes: Some(0),
         };
         let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
         assert!(matches!(
             kernel.repair(&request),
-            RepairOutcome::Infeasible { .. }
+            RepairOutcome::InvalidRequest {
+                error: Layer1Error::InvalidRequest {
+                    code: "MIN_EXCEEDS_EFFECTIVE_MAX",
+                    ..
+                }
+            }
+        ));
+    }
+
+    #[test]
+    fn restricted_repair_enforces_requested_multi_slot_minimum() {
+        let fixture = test_fixture();
+        let request = RestrictedRepairRequest {
+            baseline: &fixture.template,
+            free_slots: BTreeSet::from([Slot::Head, Slot::Chest]),
+            candidates: BTreeMap::from([
+                (
+                    Slot::Head,
+                    Layer1Candidates(vec!["test/Head".into(), "test/Head-alt".into()]),
+                ),
+                (
+                    Slot::Chest,
+                    Layer1Candidates(vec!["test/Chest".into(), "test/Chest-alt".into()]),
+                ),
+            ]),
+            policy: None,
+            constraints: fixture.constraints,
+            evaluator: fixture.evaluator,
+            character: fixture.character,
+            validator: fixture.validator,
+            limits: SolveLimits::default(),
+            min_base_changes: Some(2),
+            max_base_changes: Some(2),
+        };
+        let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
+        let RepairOutcome::Repaired(value) = kernel.repair(&request) else {
+            panic!("two-slot repair must solve")
+        };
+        assert_eq!(value.changed_slots.len(), 2);
+        assert_eq!(
+            value
+                .changed_slots
+                .iter()
+                .map(|change| change.slot)
+                .collect::<BTreeSet<_>>(),
+            BTreeSet::from([Slot::Head, Slot::Chest])
+        );
+        assert!(value.gates.complete);
+        assert!(value.gates.validator);
+        assert!(value.gates.policy);
+        assert!(value.gates.requirements);
+        assert!(value.gates.constraint_report);
+        assert!(value.gates.set_parity);
+    }
+
+    #[test]
+    fn restricted_repair_minimum_cannot_widen_policy_budget() {
+        let fixture = test_fixture();
+        let mut policy = CompiledBuildPolicy::default();
+        policy.change_budgets.max_gear_base_changes = Some(1);
+        let request = RestrictedRepairRequest {
+            baseline: &fixture.template,
+            free_slots: BTreeSet::from([Slot::Head, Slot::Chest]),
+            candidates: BTreeMap::from([
+                (
+                    Slot::Head,
+                    Layer1Candidates(vec!["test/Head".into(), "test/Head-alt".into()]),
+                ),
+                (
+                    Slot::Chest,
+                    Layer1Candidates(vec!["test/Chest".into(), "test/Chest-alt".into()]),
+                ),
+            ]),
+            policy: Some(&policy),
+            constraints: fixture.constraints,
+            evaluator: fixture.evaluator,
+            character: fixture.character,
+            validator: fixture.validator,
+            limits: SolveLimits::default(),
+            min_base_changes: Some(2),
+            max_base_changes: Some(2),
+        };
+        let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
+        assert!(matches!(
+            kernel.repair(&request),
+            RepairOutcome::InvalidRequest {
+                error: Layer1Error::InvalidRequest {
+                    code: "MIN_EXCEEDS_EFFECTIVE_MAX",
+                    ..
+                }
+            }
         ));
     }
 
@@ -2699,6 +2853,7 @@ mod tests {
             character: fixture.character,
             validator: fixture.validator,
             limits: SolveLimits::default(),
+            min_base_changes: None,
             max_base_changes: None,
         };
         let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
@@ -2722,6 +2877,7 @@ mod tests {
             character: fixture.character,
             validator: fixture.validator,
             limits: SolveLimits::default(),
+            min_base_changes: None,
             max_base_changes: None,
         };
         let calls = Rc::new(Cell::new(0));
@@ -2778,6 +2934,7 @@ mod tests {
             character: fixture.character,
             validator: fixture.validator,
             limits: SolveLimits::default(),
+            min_base_changes: None,
             max_base_changes: Some(1),
         };
         let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());

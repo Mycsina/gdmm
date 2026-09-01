@@ -237,6 +237,12 @@ of gear/resource decisions, and asks the kernel for another validated Build.
 This repair service must remain independent of ALNS; ALNS is tested only after
 solver-backed repair exists.
 
+The repair request can require a caller-selected minimum number of changed base
+decisions. The requested maximum is intersected with the compiled policy
+maximum. When a policy has an immutable baseline, that baseline anchors the
+maximum-change row; the incumbent baseline remains the anchor for the repair
+minimum and neutral tie-break.
+
 ### 6.2 FeasibleInitializer
 
 Produces one or more complete game-legal, policy-valid seed Builds for a search problem.

@@ -13,6 +13,7 @@ Do not put historical narrative here. Historical semantic changes belong in `OPT
 - M24-C constructive initializer: closed negative
 - M24-E constraint-kernel study: accepted hybrid architecture
 - M25 production hybrid constraint kernel: Layer 1 and restricted repair accepted
+- M26 ALNS repair preflight: `REPAIR-LIMITED`; ALNS adequacy was not judged
 - Current owner live sheet reconciliation: waiting for the exact three-state capture
 - Current test-suite size is not a measured product blocker
 
@@ -80,13 +81,23 @@ authoritative gates.
 - Macro/hierarchical search: plausible if M24-D shows basin sensitivity.
 - General CP-SAT: non-goal unless a future bounded subproblem clearly benefits.
 
-## Next decision gate after M25
+## M26 ALNS repair preflight
 
-The next milestone tests ALNS adequacy only after the production kernel can
-produce and repair reliable feasible canonical Builds. The M25 implementation
-does not call ALNS or change ordinary search behavior.
+The first bounded solver-backed repair preflight found a composition gap. The
+kernel requirements gate runs before the existing attribute repair. A Head
+replacement that needs 100 strength is therefore rejected before attribute
+repair can make it legal. This is a repair representation problem, not
+evidence about ALNS quality.
 
-It must answer:
+The two-slot and four-slot synthetic transitions passed. Two full Grenado
+scopes also passed all authoritative gates. The +skill specialized path passed
+independently, but it did not exercise a kernel-produced base candidate.
+
+The ALNS adequacy gate is blocked until attribute/requirement repair composes
+with solver-backed gear repair, or the experiment is narrowed to transitions
+the current kernel can represent.
+
+The eventual gate must answer:
 
 1. Does ALNS make legal, distinct, accepted moves?
 2. Are results strongly dependent on the initial feasible basin?
@@ -97,7 +108,7 @@ Outcomes:
 
 - **PASS** -> keep ALNS as outer coordinator; proceed to EvaluationSession.
 - **LOCAL-ONLY** -> design macro/hierarchical neighborhoods; retain ALNS inside basins.
-- **FUNDAMENTAL REPAIR FAILURE** -> redesign proposal/repair representation before adding architecture.
+- **REPAIR-LIMITED** -> make requirement and attribute repair composable before judging ALNS.
 - **IRRELEVANT-POOL BOTTLENECK** -> only then reconsider a Search Space Compiler.
 
 ## Demand-led mechanics lane

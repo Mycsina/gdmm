@@ -267,6 +267,7 @@ fn main() -> Result<()> {
                 character: &character,
                 validator: &validator,
                 limits: SolveLimits::default(),
+                min_base_changes: None,
                 max_base_changes: Some(1),
             };
             let started = Instant::now();
