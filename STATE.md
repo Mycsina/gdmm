@@ -12,6 +12,7 @@ Do not put historical narrative here. Historical semantic changes belong in `OPT
 - M24-B initializer attempt: closed negative
 - M24-C constructive initializer: closed negative
 - M24-E constraint-kernel study: accepted hybrid architecture
+- M25 production hybrid constraint kernel: Layer 1 and restricted repair accepted
 - Current owner live sheet reconciliation: waiting for the exact three-state capture
 - Current test-suite size is not a measured product blocker
 
@@ -57,18 +58,21 @@ at Layer 2 on the recorded host. The contexts and policies were synthetic and
 bounded; Layer 2 selected no addons in the broad cohort. E1's 22/25 value is
 source-level model-family coverage, not a runtime or solver-readiness claim.
 
-The first production boundary is gear, defensive totals, and restricted
-resource repair behind a replaceable backend. Central validation and
-`CompiledBuildPolicy` remain authoritative. Skills, devotions, DPS, rotation,
-survival, conversion quality, and archive scoring remain outside the kernel.
+The production boundary is gear, defensive totals, and restricted resource
+repair behind a replaceable backend. The Layer-1 service uses `highs` 2.4.0
+(`highs-sys` 1.15.0) and central validation plus `CompiledBuildPolicy` remain
+authoritative. Skills, devotions, DPS, rotation, survival, conversion quality,
+and archive scoring remain outside the kernel. Layer-1 acceptance passed 38/38
+contexts and the Grenado restricted repair changed only Head while passing all
+authoritative gates.
 
 ## Search architecture status
 
 - Exact/local subsystem solvers: high confidence within their declared scopes.
 - Feasible initializer: constructive experiments closed negative; replacement
-  feasibility architecture is under production review.
-- Hybrid constraint kernel: accepted direction; first domain is Layer-1 gear,
-  defensive/resource floors, and restricted repair.
+  feasibility architecture is the production Layer-1 hybrid kernel.
+- Hybrid constraint kernel: Layer-1 gear, defensive/resource floors, and
+  restricted repair implemented behind a replaceable backend.
 - ALNS as local/portfolio search: supported by reduced fixtures.
 - ALNS as global full-build search: **unproven** and deferred until
   solver-backed repair exists.
@@ -76,10 +80,11 @@ survival, conversion quality, and archive scoring remain outside the kernel.
 - Macro/hierarchical search: plausible if M24-D shows basin sensitivity.
 - General CP-SAT: non-goal unless a future bounded subproblem clearly benefits.
 
-## Next decision gate after M24-E
+## Next decision gate after M25
 
-M24-D tests ALNS adequacy only after the production kernel can produce and
-repair reliable feasible canonical Builds.
+The next milestone tests ALNS adequacy only after the production kernel can
+produce and repair reliable feasible canonical Builds. The M25 implementation
+does not call ALNS or change ordinary search behavior.
 
 It must answer:
 

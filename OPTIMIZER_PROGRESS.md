@@ -1060,3 +1060,30 @@ added. Corpus seeding stays optional. ALNS remains `UNPROVEN` and moves behind
 solver-backed restricted repair. Search Space Compiler and broad mechanics
 work remain deferred. No production `ConstraintKernel` or solver dependency
 was added. See `evidence/m24/constraint-kernel-decision.md`.
+
+## 2026-09-01 — M25 production hybrid constraint kernel
+
+The accepted M25 history was fast-forwarded onto `m23/integration` at
+`9ecf5b8`, preserving the owner's untracked files. Production now has a
+solver-independent `gd-constraints` interface and a maintained HiGHS backend
+(`highs` 2.4.0, `highs-sys` 1.15.0). The Layer-1 service in `gd-search`
+models base gear, exact set tiers, player-eligible candidate domains,
+weapon/offhand compatibility, policy restrictions, and nine additive
+resistance floors. It translates every assignment to an ordinary canonical
+`Build`, then runs completeness, the authoritative validator, compiled policy,
+requirements, constraint report, and set parity gates.
+
+Restricted repair freezes the baseline except for caller-selected free gear
+slots, enforces an actual base change and policy distance limits, preserves
+non-free state, and returns a validated Build or a typed infeasible, limit,
+backend, translation, baseline, request, or authoritative rejection result.
+There is no fallback, beam, ALNS, quality objective, or search callsite.
+
+The real acceptance run passed 38/38 Layer-1 contexts, the Grenado case,
+nonzero-context and rich Sorcerer preservation controls, and a Grenado Head
+repair. No solver/validator mismatch was observed. Full fast nextest passed
+1067/1067. Full nextest encountered one timing-sensitive existing diverse
+fixture failure (4 cells versus 4); the same test passed in isolation at
+12.041s. This is documented in the M25 evidence and does not alter evaluator
+or search identity. ALNS remains `UNPROVEN`; the next milestone tests it only
+as a controller over solver-backed feasible repairs.

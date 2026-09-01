@@ -23,9 +23,9 @@ Backlog items are intentionally **not active tasks**.
 | Item | Current disposition |
 |---|---|
 | Monolithic full-build constraint model | Rejected for now. Use a hybrid kernel with specialized skill and devotion solvers. |
-| Solver backend selection | Deferred to the production design milestone. E2 used HiGHS `1.15.1` in an ephemeral environment and added no dependency. |
-| Solver-backed restricted repair | Next milestone. Repair must return a complete canonical `Build` or a typed failure. |
-| ALNS adequacy gate | Deferred. ALNS remains `UNPROVEN` until feasibility uses solver-backed repair. |
+| Solver backend selection | M25 uses maintained `highs` `2.4.0` / `highs-sys` `1.15.0` behind the backend trait. Revisit only with a measured replacement need. |
+| Solver-backed restricted repair | Implemented for Layer-1 base gear. Repair returns a complete canonical `Build` or a typed failure. |
+| ALNS adequacy gate | Next milestone. ALNS remains `UNPROVEN`; test it as a controller over solver-backed feasible repairs. |
 | Search Space Compiler | Deferred. Measure independent value after kernel presolve and propagation exist. |
 | Feasibility beam fallback | Deferred. Require specific greedy or kernel failures that multiple partial states resolve. |
 | Corpus seed discovery | Optional warm start only. It is never a discovery prerequisite. |

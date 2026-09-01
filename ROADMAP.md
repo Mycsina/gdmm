@@ -13,16 +13,16 @@ The near-term product is:
 
 The next architecture must optimize for both user value and agent legibility.
 
-## NOW — M24-E: production hybrid constraint kernel
+## COMPLETE — M25: production hybrid constraint kernel
 
-Status: **accepted architecture; production implementation next**
+Status: **accepted; Layer 1 and restricted repair integrated**
 
 M24-B and M24-C initializer experiments are negative and closed. The
 constraint-kernel study found that explicit gear and defensive feasibility is
 tractable, while skills, devotions, and evaluator-dependent quality remain
 specialized or black-box concerns.
 
-The production kernel must:
+The production kernel provides:
 
 - keep a solver-independent backend boundary;
 - model only proven Layer-1 gear, compatibility, policy, set-tier, and
@@ -36,10 +36,11 @@ The production kernel must:
 Do not add a beam fallback, corpus prerequisite, full DPS model, or
 benchmark-specific production path.
 
-## NEXT DECISION GATE — M24-D: ALNS adequacy and feasible-space topology
+## NEXT DECISION GATE — ALNS adequacy with solver-backed repairs
 
 Starts only after the production kernel can produce and repair reliable
-feasible canonical Builds.
+feasible canonical Builds. M25 established this boundary for Layer 1; it did
+not run the adequacy experiment.
 
 This is primarily an experimental gate.
 
@@ -120,10 +121,11 @@ is gear, defensive totals, and restricted resource repair. Existing
 specialized skill and devotion solvers remain. The central validator,
 `CompiledBuildPolicy`, and evaluator keep their existing authority.
 
-The next milestone is production design and integration of a narrow gear and
-defensive kernel. It must define a reviewed solver backend boundary,
-solver-backed restricted repair, solver-to-`Build` parity tests, and typed
-fallback behavior. M24-E3 does not start this work.
+M25 completed production design and integration of a narrow gear and
+defensive kernel. It defines a reviewed backend boundary, solver-backed
+restricted repair, solver-to-`Build` parity tests, and typed failure behavior.
+Components and augments remain the next optional layer only after a separate
+boundary review.
 
 ALNS remains `UNPROVEN` and moves behind solver-backed repair. Search Space
 Compiler, beam fallback, corpus seeding, and broad mechanics work remain
