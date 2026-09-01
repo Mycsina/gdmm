@@ -852,8 +852,13 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
         });
     }
 
-    // Every incompatible main/offhand pair is forbidden.  A pair that is
-    // legal only through an exact set tier is relaxed by that tier variable.
+    // Enforce main/offhand compatibility without materializing one row for
+    // every pair.  The old pairwise encoding was quadratic in the two weapon
+    // domains and made a real-data Layer-1 model millions of rows large.
+    // Aggregated rows are equivalent because the OffHand exact-one row means
+    // at most one offhand term can be selected.  Conditional same-kind
+    // weapons require both a same-kind choice and an active set grant; the
+    // two rows below encode those conditions separately.
     if let (Some(main), Some(off)) = (
         candidates.get(&Slot::MainHand),
         candidates.get(&Slot::OffHand),
@@ -896,47 +901,101 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
                     });
                 }
             }
+            let main_variable = gear_vars[&(Slot::MainHand, m.id.clone())];
+            let mut mismatch = Vec::new();
+            let mut native = Vec::new();
+            let mut conditional = Vec::new();
             for o in off {
-                let mut compatible = true;
-                let mut tier_grants = Vec::new();
-                if m.two_handed || o.two_handed {
-                    compatible = false;
-                } else if let Some(off_kind) = o.weapon_kind {
-                    compatible = m.weapon_kind == Some(off_kind)
-                        && (match off_kind {
+                let off_variable = gear_vars[&(Slot::OffHand, o.id.clone())];
+                if m.two_handed
+                    || o.two_handed
+                    || o.weapon_kind
+                        .is_some_and(|kind| m.weapon_kind != Some(kind))
+                {
+                    mismatch.push(off_variable);
+                    continue;
+                }
+                match o.weapon_kind {
+                    None => native.push(off_variable),
+                    Some(kind) => {
+                        let native_dual_wield = match kind {
                             WeaponKind::Melee => m.dual_wield_melee || o.dual_wield_melee,
                             WeaponKind::Ranged => m.dual_wield_ranged || o.dual_wield_ranged,
-                        });
-                    if m.weapon_kind == Some(off_kind) {
-                        // Authoritative loadout legality counts every
-                        // equipped set piece.  Therefore an armor/jewelry
-                        // set tier can grant dual wield for a weapon pair
-                        // even when neither weapon belongs to that set.
-                        tier_grants = tier_grants_for_kind(off_kind);
+                        };
+                        if native_dual_wield {
+                            native.push(off_variable);
+                        } else {
+                            conditional.push(off_variable);
+                        }
                     }
                 }
-                if !compatible {
-                    let mut terms = vec![
-                        LinearTerm {
-                            variable: gear_vars[&(Slot::MainHand, m.id.clone())],
-                            coefficient: 1,
-                        },
-                        LinearTerm {
-                            variable: gear_vars[&(Slot::OffHand, o.id.clone())],
-                            coefficient: 1,
-                        },
-                    ];
-                    terms.extend(tier_grants.into_iter().map(|(set, pieces)| LinearTerm {
-                        variable: set_vars[&(set, pieces)],
+            }
+            if !mismatch.is_empty() {
+                let mut terms = vec![LinearTerm {
+                    variable: main_variable,
+                    coefficient: 1,
+                }];
+                terms.extend(mismatch.into_iter().map(|variable| LinearTerm {
+                    variable,
+                    coefficient: 1,
+                }));
+                rows.push(LinearRow {
+                    name: format!("weapon/incompatible/{}", m.id),
+                    terms,
+                    relation: Relation::LessEqual,
+                    rhs: 1,
+                });
+            }
+            let tier_grants = m.weapon_kind.map(tier_grants_for_kind).unwrap_or_default();
+            let mut availability = vec![LinearTerm {
+                variable: main_variable,
+                coefficient: 1,
+            }];
+            if let Some(empty) = empty_offhand {
+                availability.push(LinearTerm {
+                    variable: empty,
+                    coefficient: -1,
+                });
+            }
+            availability.extend(native.iter().copied().map(|variable| LinearTerm {
+                variable,
+                coefficient: -1,
+            }));
+            availability.extend(tier_grants.iter().map(|(set, pieces)| LinearTerm {
+                variable: set_vars[&(set.clone(), *pieces)],
+                coefficient: -1,
+            }));
+            rows.push(LinearRow {
+                name: format!("weapon/compatible_or_grant/{}", m.id),
+                terms: availability,
+                relation: Relation::LessEqual,
+                rhs: 0,
+            });
+            if !conditional.is_empty() {
+                let mut availability = vec![LinearTerm {
+                    variable: main_variable,
+                    coefficient: 1,
+                }];
+                if let Some(empty) = empty_offhand {
+                    availability.push(LinearTerm {
+                        variable: empty,
                         coefficient: -1,
-                    }));
-                    rows.push(LinearRow {
-                        name: format!("weapon/incompatible/{}/{}", m.id, o.id),
-                        terms,
-                        relation: Relation::LessEqual,
-                        rhs: 1,
                     });
                 }
+                availability.extend(native.into_iter().map(|variable| LinearTerm {
+                    variable,
+                    coefficient: -1,
+                }));
+                availability.extend(conditional.into_iter().map(|variable| LinearTerm {
+                    variable,
+                    coefficient: -1,
+                }));
+                rows.push(LinearRow {
+                    name: format!("weapon/compatible_same_kind/{}", m.id),
+                    terms: availability,
+                    relation: Relation::LessEqual,
+                    rhs: 0,
+                });
             }
         }
     }
@@ -1490,8 +1549,8 @@ mod tests {
         let row = m
             .rows
             .iter()
-            .find(|x| x.name == "weapon/incompatible/main/off")
-            .expect("set grant still has a guarded pair row");
+            .find(|x| x.name == "weapon/compatible_or_grant/main")
+            .expect("set grant still has a guarded aggregate row");
         assert!(row.terms.iter().any(|t| t.coefficient == -1));
 
         let mut r = request();

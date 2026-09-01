@@ -139,6 +139,7 @@ pub struct CacheStats {
 /// nested by design: a full evaluator request can issue a fold-cache request,
 /// and a cache hit is also a cache request. Wall time is measured separately.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct WorkSnapshot {
     /// Calls to the explicit constraint report path.
     pub constraint_checks: u64,
@@ -173,6 +174,32 @@ pub struct WorkSnapshot {
     pub constraint_cache_hits: u64,
     /// Compiled-policy cache hits.
     pub policy_cache_hits: u64,
+    /// Layer-1 explicit feasibility models compiled for a kernel request.
+    pub kernel_model_builds: u64,
+    /// Layer-1 backend solve requests.
+    pub kernel_solve_requests: u64,
+    /// Layer-1 backend requests classified as infeasible.
+    pub kernel_infeasible: u64,
+    /// Layer-1 backend requests stopped by a configured limit.
+    pub kernel_limits: u64,
+    /// Layer-1 backend or assignment failures.
+    pub kernel_backend_failures: u64,
+    /// Solver assignments passed through the gdmm Build translator.
+    pub kernel_translations: u64,
+    /// Completeness gate attempts on translated builds.
+    pub kernel_completeness_gates: u64,
+    /// Authoritative BuildValidator gate attempts.
+    pub kernel_validator_gates: u64,
+    /// CompiledBuildPolicy gate attempts.
+    pub kernel_policy_gates: u64,
+    /// Whole-build item requirements gate attempts.
+    pub kernel_requirement_gates: u64,
+    /// Supplied BuildConstraints report gate attempts.
+    pub kernel_constraint_report_gates: u64,
+    /// Solver set-tier versus authoritative evaluator set parity checks.
+    pub kernel_set_parity_checks: u64,
+    /// Reserved for the restricted repair API; zero until that API exists.
+    pub kernel_repair_requests: u64,
 }
 
 #[derive(Default)]
@@ -193,6 +220,19 @@ struct WorkCounters {
     imported_roll_cache_hits: AtomicU64,
     constraint_cache_hits: AtomicU64,
     policy_cache_hits: AtomicU64,
+    kernel_model_builds: AtomicU64,
+    kernel_solve_requests: AtomicU64,
+    kernel_infeasible: AtomicU64,
+    kernel_limits: AtomicU64,
+    kernel_backend_failures: AtomicU64,
+    kernel_translations: AtomicU64,
+    kernel_completeness_gates: AtomicU64,
+    kernel_validator_gates: AtomicU64,
+    kernel_policy_gates: AtomicU64,
+    kernel_requirement_gates: AtomicU64,
+    kernel_constraint_report_gates: AtomicU64,
+    kernel_set_parity_checks: AtomicU64,
+    kernel_repair_requests: AtomicU64,
 }
 
 /// Shared, opt-in raw work meter for one evaluator/search session.
@@ -290,6 +330,19 @@ impl WorkMeter {
             &self.counters.imported_roll_cache_hits,
             &self.counters.constraint_cache_hits,
             &self.counters.policy_cache_hits,
+            &self.counters.kernel_model_builds,
+            &self.counters.kernel_solve_requests,
+            &self.counters.kernel_infeasible,
+            &self.counters.kernel_limits,
+            &self.counters.kernel_backend_failures,
+            &self.counters.kernel_translations,
+            &self.counters.kernel_completeness_gates,
+            &self.counters.kernel_validator_gates,
+            &self.counters.kernel_policy_gates,
+            &self.counters.kernel_requirement_gates,
+            &self.counters.kernel_constraint_report_gates,
+            &self.counters.kernel_set_parity_checks,
+            &self.counters.kernel_repair_requests,
         ] {
             counter.store(0, Ordering::Relaxed);
         }
@@ -368,6 +421,72 @@ impl WorkMeter {
         Self::add(&self.counters.policy_cache_hits, &self.enabled);
     }
 
+    #[inline]
+    pub fn record_kernel_model_build(&self) {
+        Self::add(&self.counters.kernel_model_builds, &self.enabled);
+    }
+
+    #[inline]
+    pub fn record_kernel_solve_request(&self) {
+        Self::add(&self.counters.kernel_solve_requests, &self.enabled);
+    }
+
+    #[inline]
+    pub fn record_kernel_infeasible(&self) {
+        Self::add(&self.counters.kernel_infeasible, &self.enabled);
+    }
+
+    #[inline]
+    pub fn record_kernel_limit(&self) {
+        Self::add(&self.counters.kernel_limits, &self.enabled);
+    }
+
+    #[inline]
+    pub fn record_kernel_backend_failure(&self) {
+        Self::add(&self.counters.kernel_backend_failures, &self.enabled);
+    }
+
+    #[inline]
+    pub fn record_kernel_translation(&self) {
+        Self::add(&self.counters.kernel_translations, &self.enabled);
+    }
+
+    #[inline]
+    pub fn record_kernel_completeness_gate(&self) {
+        Self::add(&self.counters.kernel_completeness_gates, &self.enabled);
+    }
+
+    #[inline]
+    pub fn record_kernel_validator_gate(&self) {
+        Self::add(&self.counters.kernel_validator_gates, &self.enabled);
+    }
+
+    #[inline]
+    pub fn record_kernel_policy_gate(&self) {
+        Self::add(&self.counters.kernel_policy_gates, &self.enabled);
+    }
+
+    #[inline]
+    pub fn record_kernel_requirement_gate(&self) {
+        Self::add(&self.counters.kernel_requirement_gates, &self.enabled);
+    }
+
+    #[inline]
+    pub fn record_kernel_constraint_report_gate(&self) {
+        Self::add(&self.counters.kernel_constraint_report_gates, &self.enabled);
+    }
+
+    #[inline]
+    pub fn record_kernel_set_parity_check(&self) {
+        Self::add(&self.counters.kernel_set_parity_checks, &self.enabled);
+    }
+
+    /// Reserved for restricted solver-backed repair; currently never called.
+    #[inline]
+    pub fn record_kernel_repair_request(&self) {
+        Self::add(&self.counters.kernel_repair_requests, &self.enabled);
+    }
+
     pub fn snapshot(&self) -> WorkSnapshot {
         let c = &self.counters;
         WorkSnapshot {
@@ -387,6 +506,21 @@ impl WorkMeter {
             imported_roll_cache_hits: c.imported_roll_cache_hits.load(Ordering::Relaxed),
             constraint_cache_hits: c.constraint_cache_hits.load(Ordering::Relaxed),
             policy_cache_hits: c.policy_cache_hits.load(Ordering::Relaxed),
+            kernel_model_builds: c.kernel_model_builds.load(Ordering::Relaxed),
+            kernel_solve_requests: c.kernel_solve_requests.load(Ordering::Relaxed),
+            kernel_infeasible: c.kernel_infeasible.load(Ordering::Relaxed),
+            kernel_limits: c.kernel_limits.load(Ordering::Relaxed),
+            kernel_backend_failures: c.kernel_backend_failures.load(Ordering::Relaxed),
+            kernel_translations: c.kernel_translations.load(Ordering::Relaxed),
+            kernel_completeness_gates: c.kernel_completeness_gates.load(Ordering::Relaxed),
+            kernel_validator_gates: c.kernel_validator_gates.load(Ordering::Relaxed),
+            kernel_policy_gates: c.kernel_policy_gates.load(Ordering::Relaxed),
+            kernel_requirement_gates: c.kernel_requirement_gates.load(Ordering::Relaxed),
+            kernel_constraint_report_gates: c
+                .kernel_constraint_report_gates
+                .load(Ordering::Relaxed),
+            kernel_set_parity_checks: c.kernel_set_parity_checks.load(Ordering::Relaxed),
+            kernel_repair_requests: c.kernel_repair_requests.load(Ordering::Relaxed),
         }
     }
 }
@@ -821,6 +955,11 @@ impl EvalCache {
     #[inline]
     pub fn record_policy_cache_hit(&self) {
         self.work.record_policy_cache_hit();
+    }
+
+    #[inline]
+    pub fn record_kernel_translation(&self) {
+        self.work.record_kernel_translation();
     }
 
     /// Enable optional evaluator stage timings. This is off by default so

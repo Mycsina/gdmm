@@ -10,8 +10,8 @@ use std::time::Instant;
 
 use gd_constraints::{
     BackendDiagnostics, CANONICAL_SLOTS, FeasibilityBackend, GearAssignment, GearCandidate,
-    GearChoice, KernelOutcome, KernelTelemetry, Layer1Request, RESISTANCES, Resistance,
-    ResourceVector, SetTier, SolveLimits, WeaponKind,
+    GearChoice, KernelEvent, KernelOutcome, KernelTelemetry, Layer1Request, ModelStats,
+    RESISTANCES, Resistance, ResourceVector, SetTier, SolveLimits, SolveStatus, WeaponKind,
 };
 use gd_evaluator::build::{Evaluator, fold_build_base};
 use gd_evaluator::quality::{BuildConstraints, ConstraintReport};
@@ -168,7 +168,8 @@ impl<B: FeasibilityBackend> ConstraintKernel<B> {
             Ok(r) => r,
             Err(error) => return Layer1Outcome::InvalidRequest { error },
         };
-        let mut sink = gd_constraints::VecEventSink::default();
+        let meter = request.evaluator.cache.work_meter();
+        let mut sink = WorkMeterEventSink { meter };
         let solved = match gd_constraints::solve_layer1(
             &model_request,
             &mut self.backend,
@@ -211,6 +212,7 @@ impl<B: FeasibilityBackend> ConstraintKernel<B> {
                 assignment,
                 telemetry,
             } => {
+                request.evaluator.cache.record_kernel_translation();
                 let (build, disposition) = match translate_build(request, &assignment) {
                     Ok(value) => value,
                     Err(error) => {
@@ -247,6 +249,33 @@ impl<B: FeasibilityBackend> ConstraintKernel<B> {
             }
         }
         .with_elapsed(started.elapsed())
+    }
+}
+
+/// Adapts solver-independent kernel events to the shared evaluator/search
+/// work meter. The adapter lives here, at gd-search's ordinary Build
+/// boundary; gd-constraints remains independent of evaluator types.
+struct WorkMeterEventSink {
+    meter: std::sync::Arc<gd_evaluator::cache::WorkMeter>,
+}
+
+impl gd_constraints::EventSink for WorkMeterEventSink {
+    fn record(&mut self, event: KernelEvent) {
+        match event {
+            KernelEvent::RequestRejected => {}
+            KernelEvent::ModelCompiled(ModelStats { .. }) => {
+                self.meter.record_kernel_model_build();
+            }
+            KernelEvent::SolveRequested { .. } => {
+                self.meter.record_kernel_solve_request();
+            }
+            KernelEvent::SolveFinished { status } => match status {
+                SolveStatus::Solved => {}
+                SolveStatus::Infeasible => self.meter.record_kernel_infeasible(),
+                SolveStatus::Limit => self.meter.record_kernel_limit(),
+                SolveStatus::BackendFailure => self.meter.record_kernel_backend_failure(),
+            },
+        }
     }
 }
 
@@ -437,7 +466,7 @@ fn reject_unsupported(request: &Layer1ServiceRequest<'_>) -> Result<(), Layer1Er
         .fold_devotions(&mut fixed_base, &mut [], &request.template);
     for (index, value) in fixed_base.iter().enumerate() {
         let name = request.evaluator.vocab.name(index as u16);
-        if *value != 0.0 && name.starts_with("defensive") && name.ends_with("Modifier") {
+        if *value != 0.0 && is_layer1_resistance_modifier(name) {
             return Err(Layer1Error::UnsupportedField {
                 code: "FIXED_DEFENSIVE_MODIFIER",
                 message: format!("{name} is not exact in the additive Layer-1 model"),
@@ -906,7 +935,7 @@ fn extract_set_tiers(
                     find_item(items, &candidate.id).and_then(|item| item.set.as_deref())
                         == Some(path.as_str())
                 });
-            let tiers = record
+            let mut tiers = record
                 .stats
                 .iter()
                 .enumerate()
@@ -928,6 +957,25 @@ fn extract_set_tiers(
                     })
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            // Some authoritative set records omit trailing thresholds with
+            // no granted stats. The validator treats those thresholds as a
+            // zero-stat tier, while the solver requires an explicit exact
+            // tier for every attainable piece count. Pad only to the number
+            // of candidate members; this preserves set semantics and avoids
+            // inventing grants.
+            let max_pieces = domains
+                .values()
+                .flatten()
+                .filter(|candidate| candidate.set_memberships.iter().any(|set| set == &path))
+                .count() as u16;
+            for pieces in (tiers.len() as u16 + 1)..=max_pieces {
+                tiers.push(SetTier {
+                    pieces,
+                    resistances: [0; 9],
+                    dual_wield_melee: false,
+                    dual_wield_ranged: false,
+                });
+            }
             Ok((path, tiers))
         })
         .collect()
@@ -948,7 +996,7 @@ fn add_raw_resistances(
 ) -> Result<(), Layer1Error> {
     for &(index, value) in stats {
         let name = vocab.name(index);
-        if name.starts_with("defensive") && name.ends_with("Modifier") {
+        if is_layer1_resistance_modifier(name) {
             return Err(Layer1Error::UnsupportedField {
                 code: "DEFENSIVE_MODIFIER",
                 message: format!("{name} is not additive in Layer 1"),
@@ -957,6 +1005,27 @@ fn add_raw_resistances(
         add_resistance_stat(output, name, value);
     }
     Ok(())
+}
+
+/// Layer 1 rejects only modifiers that can change its nine additive
+/// resistance floors. Other defensive modifiers (armor, absorption, block,
+/// and similar evaluator-owned fields) are intentionally outside this model
+/// and are harmless while those hard floors remain disabled.
+fn is_layer1_resistance_modifier(name: &str) -> bool {
+    matches!(
+        name,
+        "defensiveFireModifier"
+            | "defensiveColdModifier"
+            | "defensiveLightningModifier"
+            | "defensivePoisonModifier"
+            | "defensivePierceModifier"
+            | "defensiveAetherModifier"
+            | "defensiveChaosModifier"
+            | "defensiveLifeModifier"
+            | "defensiveBleedingModifier"
+            | "defensiveElementalResistanceModifier"
+            | "defensiveAllResistanceModifier"
+    )
 }
 
 fn add_resistance_stat(output: &mut ResourceVector, name: &str, value: f32) {
@@ -1177,16 +1246,19 @@ fn authoritative_gates(
     model_request: &Layer1Request,
     build: &Build,
 ) -> (AuthoritativeGates, Option<ConstraintReport>) {
+    let meter = request.evaluator.cache.work_meter();
     let mut gates = AuthoritativeGates {
         complete: CANONICAL_SLOTS
             .iter()
             .all(|slot| *slot == Slot::OffHand || build.gear.items.contains_key(slot)),
         ..AuthoritativeGates::default()
     };
+    meter.record_kernel_completeness_gate();
     if !gates.complete {
         gates.violations.push("missing required gear slot".into());
         return (gates, None);
     }
+    meter.record_kernel_validator_gate();
     let violations = request.validator.validate(build);
     gates.validator = violations
         .iter()
@@ -1200,6 +1272,7 @@ fn authoritative_gates(
             request.evaluator.constellations,
         )
     });
+    meter.record_kernel_policy_gate();
     if !gates.policy {
         gates
             .violations
@@ -1224,6 +1297,7 @@ fn authoritative_gates(
             request.character.level,
         )
     });
+    meter.record_kernel_requirement_gate();
     if !gates.requirements {
         gates
             .violations
@@ -1240,12 +1314,14 @@ fn authoritative_gates(
             request.character,
         );
         let report = request.constraints.evaluate(&result);
+        meter.record_kernel_constraint_report_gate();
         gates.constraint_report = report.feasible;
         if !gates.constraint_report {
             gates
                 .violations
                 .push("authoritative constraint report rejected build".into());
         }
+        meter.record_kernel_set_parity_check();
         gates.set_parity = set_parity(request, model_request, build);
         if !gates.set_parity {
             gates
@@ -2148,6 +2224,110 @@ mod tests {
                 _ => panic!("unexpected backend outcome"),
             }
         }
+    }
+
+    #[test]
+    fn work_meter_reconciles_kernel_statuses_and_authoritative_gates() {
+        let fixture = test_fixture();
+        fixture.evaluator.cache.enable_work_meter();
+        fixture.evaluator.cache.reset_work_meter().unwrap();
+        let calls = Rc::new(Cell::new(0));
+        let mut kernel = ConstraintKernel::new(FakeBackend {
+            mode: BackendMode::Solved,
+            calls,
+        });
+        assert!(matches!(
+            kernel.solve(&make_request(fixture)),
+            Layer1Outcome::Validated(_)
+        ));
+        let solved = fixture.evaluator.cache.work_snapshot();
+        assert_eq!(solved.kernel_model_builds, 1);
+        assert_eq!(solved.kernel_solve_requests, 1);
+        assert_eq!(solved.kernel_translations, 1);
+        assert_eq!(solved.kernel_completeness_gates, 1);
+        assert_eq!(solved.kernel_validator_gates, 1);
+        assert_eq!(solved.kernel_policy_gates, 1);
+        assert_eq!(solved.kernel_requirement_gates, 1);
+        assert_eq!(solved.kernel_constraint_report_gates, 1);
+        assert_eq!(solved.kernel_set_parity_checks, 1);
+        assert_eq!(solved.kernel_infeasible, 0);
+        assert_eq!(solved.kernel_limits, 0);
+        assert_eq!(solved.kernel_backend_failures, 0);
+        assert_eq!(solved.kernel_repair_requests, 0);
+
+        for (mode, field) in [
+            (BackendMode::Infeasible, "infeasible"),
+            (BackendMode::Limit, "limit"),
+            (BackendMode::Failure, "backend failure"),
+        ] {
+            fixture.evaluator.cache.reset_work_meter().unwrap();
+            let mut kernel = ConstraintKernel::new(FakeBackend {
+                mode,
+                calls: Rc::new(Cell::new(0)),
+            });
+            let outcome = kernel.solve(&make_request(fixture));
+            assert!(
+                matches!(
+                    (&mode, &outcome),
+                    (BackendMode::Infeasible, Layer1Outcome::Infeasible { .. })
+                        | (BackendMode::Limit, Layer1Outcome::Limit { .. })
+                        | (BackendMode::Failure, Layer1Outcome::BackendFailure { .. })
+                ),
+                "unexpected {field} outcome: {outcome:?}"
+            );
+            let snapshot = fixture.evaluator.cache.work_snapshot();
+            assert_eq!(snapshot.kernel_model_builds, 1, "{field}");
+            assert_eq!(snapshot.kernel_solve_requests, 1, "{field}");
+            assert_eq!(snapshot.kernel_translations, 0, "{field}");
+            assert_eq!(snapshot.kernel_completeness_gates, 0, "{field}");
+            assert_eq!(snapshot.kernel_validator_gates, 0, "{field}");
+            assert_eq!(snapshot.kernel_policy_gates, 0, "{field}");
+            assert_eq!(snapshot.kernel_requirement_gates, 0, "{field}");
+            assert_eq!(snapshot.kernel_constraint_report_gates, 0, "{field}");
+            assert_eq!(snapshot.kernel_set_parity_checks, 0, "{field}");
+            assert_eq!(
+                snapshot.kernel_infeasible,
+                u64::from(matches!(mode, BackendMode::Infeasible)),
+                "{field}"
+            );
+            assert_eq!(
+                snapshot.kernel_limits,
+                u64::from(matches!(mode, BackendMode::Limit)),
+                "{field}"
+            );
+            assert_eq!(
+                snapshot.kernel_backend_failures,
+                u64::from(matches!(mode, BackendMode::Failure)),
+                "{field}"
+            );
+        }
+
+        // A backend can return a structurally incompatible assignment. The
+        // service must expose the authoritative rejection and still account
+        // for translation and each gate it attempted.
+        let rejection_fixture = test_fixture_with_two_hand(true);
+        rejection_fixture.evaluator.cache.enable_work_meter();
+        rejection_fixture
+            .evaluator
+            .cache
+            .reset_work_meter()
+            .unwrap();
+        let mut kernel = ConstraintKernel::new(FakeBackend {
+            mode: BackendMode::Solved,
+            calls: Rc::new(Cell::new(0)),
+        });
+        let outcome = kernel.solve(&make_request(rejection_fixture));
+        assert!(matches!(
+            outcome,
+            Layer1Outcome::AuthoritativeRejection { .. }
+        ));
+        let rejection = rejection_fixture.evaluator.cache.work_snapshot();
+        assert_eq!(rejection.kernel_model_builds, 1);
+        assert_eq!(rejection.kernel_solve_requests, 1);
+        assert_eq!(rejection.kernel_translations, 1);
+        assert_eq!(rejection.kernel_completeness_gates, 1);
+        assert_eq!(rejection.kernel_validator_gates, 1);
+        assert_eq!(rejection.kernel_backend_failures, 0);
     }
 
     #[test]

@@ -1,0 +1,77 @@
+# M25 Layer-1 production constraint-kernel acceptance
+
+Base: `bf4ebd4` (`m24-e1-kernel`).
+
+The acceptance harness is `tools/prototypes/layer1_acceptance.rs`. It loads
+the real Grim Dawn store, creates ordinary gdmm `Build` values from the
+accepted compact contexts, creates all player-usable gear domains from the
+authoritative `ItemDb`, and invokes the production
+`ConstraintKernel<HighsBackend>`. No Python model, search, initializer, ALNS,
+archive, DPS objective, or macro-search is involved.
+
+## Result
+
+All 38 Layer-1 cases solved and passed all authoritative gates:
+
+* Grenado: 1/1, validator-feasible; HiGHS 7,466 ms; total 8,340.457 ms.
+* Fixed cohort: 32/32, total time 8,366.782–8,460.193 ms (mean 8,408.075 ms).
+* Structural controls: pet, WPS/DAR, channeler, DoT, and retaliation/RATA all
+  passed (5/5).
+* Solver/validator mismatches: 0.
+* All cases used 10,659 variables, 7,716 rows, and 7,554,751 nonzeros.
+* The solver backend was the maintained `highs` binding
+  (`highs-2.4.0/highs-sys-1.15.0/HiGHS-1.15.0`).
+
+Each solved case passed `complete`, `BuildValidator`, `CompiledBuildPolicy`,
+whole-build item requirements, the supplied `BuildConstraints` report, and
+set-tier parity. The full per-case record is in `cases.json`; the compact
+summary is in `cases.csv`.
+
+## WorkMeter reconciliation
+
+For every case the shared meter reported exactly:
+
+```
+kernel_model_builds              1
+kernel_solve_requests            1
+kernel_translations              1
+kernel_completeness_gates        1
+kernel_validator_gates           1
+kernel_policy_gates              1
+kernel_requirement_gates         1
+kernel_constraint_report_gates   1
+kernel_set_parity_checks         1
+kernel_infeasible                0
+kernel_limits                    0
+kernel_backend_failures          0
+kernel_repair_requests           0 (reserved; repair is not implemented)
+```
+
+The evaluator's existing fold/full-request counters also reconcile with the
+authoritative report path. Legacy `evals_used()` remains partial and was not
+repurposed as total work.
+
+## Model-size discrepancy
+
+The disposable prototype reported 8,842 variables (the earlier four-variable
+typed-empty-OffHand comparison was expected to become 8,846). That comparison
+is not a production parity identity. The production model uses all
+authoritative player-usable `ItemDb` candidates, authoritative multi-set
+membership, explicit zero-stat trailing set tiers where a set record omits a
+threshold, and aggregated exact weapon/offhand compatibility rows. Its
+resulting 10,659-variable model is the correct production fingerprint for the
+current domain. The typed empty OffHand remains one explicit binary decision;
+it is not silently represented by a missing domain.
+
+The compatibility encoding was aggregated from pairwise rows. This preserves
+the exact-one OffHand semantics while reducing the real-data row count from
+millions of pair rows to 7,716 rows. It does not change the authoritative
+validator boundary.
+
+## Scope and disposition
+
+This proves production Layer 1 explicit gear/resistance feasibility, not
+quality or global search. Attributes, skills, devotions, components,
+augments, affixes, DPS, rotation, survival, conversion, and Pareto scoring
+remain outside the model. The restricted repair API is not implemented or
+authorized by this evidence. ALNS global adequacy remains untested.
