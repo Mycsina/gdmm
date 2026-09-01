@@ -198,7 +198,7 @@ pub struct WorkSnapshot {
     pub kernel_constraint_report_gates: u64,
     /// Solver set-tier versus authoritative evaluator set parity checks.
     pub kernel_set_parity_checks: u64,
-    /// Reserved for the restricted repair API; zero until that API exists.
+    /// Restricted solver-backed repair requests.
     pub kernel_repair_requests: u64,
 }
 
@@ -481,7 +481,7 @@ impl WorkMeter {
         Self::add(&self.counters.kernel_set_parity_checks, &self.enabled);
     }
 
-    /// Reserved for restricted solver-backed repair; currently never called.
+    /// Record one restricted solver-backed repair request.
     #[inline]
     pub fn record_kernel_repair_request(&self) {
         Self::add(&self.counters.kernel_repair_requests, &self.enabled);

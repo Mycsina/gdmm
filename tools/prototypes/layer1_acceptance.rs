@@ -18,12 +18,12 @@ use gd_model::{
 };
 use gd_evaluator::{build::Evaluator, quality::BuildConstraints};
 use gd_search::constraint_kernel::{
-    ConstraintKernel, Layer1Candidates, Layer1Outcome,
+    ConstraintKernel, Layer1Candidates, Layer1Outcome, RepairOutcome, RestrictedRepairRequest,
 };
 use gd_constraints::{HighsBackend, SolveLimits};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::{collections::{BTreeMap, HashMap}, env, fs, path::PathBuf, time::Instant};
+use std::{collections::{BTreeMap, BTreeSet, HashMap}, env, fs, path::PathBuf, time::Instant};
 
 fn slot(name: &str) -> Result<Slot> {
     match name {
@@ -207,6 +207,7 @@ fn main() -> Result<()> {
     let out_dir = PathBuf::from(env::args().nth(3).unwrap_or_else(|| "evidence/m25/constraint-kernel-layer1".into()));
     let only = env::args().nth(4);
     let extra_spec = env::args().nth(5);
+    let repair_only = env::var_os("M25_REPAIR").is_some();
     fs::create_dir_all(&out_dir)?;
     let store = store::load_model_store(&game_dir)?;
     let mut vocab = StatVocab::new();
@@ -228,6 +229,9 @@ fn main() -> Result<()> {
     if let Some(only) = &only {
         specs.retain(|p| p.file_name().and_then(|x| x.to_str()).is_some_and(|x| x.starts_with(only)));
     }
+    if repair_only {
+        specs.retain(|p| p.file_name().and_then(|x| x.to_str()).is_some_and(|x| x == "grenado-real-L1.json"));
+    }
     specs.sort();
     let mut rows = Vec::new();
     for path in specs {
@@ -243,6 +247,55 @@ fn main() -> Result<()> {
         let restricted = id == "grenado-real";
         let policy = policy_for(&template, restricted, &trees, &db, &devdb)?;
         let baseline = restricted.then_some(&template);
+        if repair_only {
+            let mut repair_policy = policy.clone();
+            repair_policy.change_budgets.max_gear_base_changes = Some(1);
+            let head_domain = domains
+                .get(&Slot::Head)
+                .cloned()
+                .context("real Grenado has no Head candidate domain")?;
+            println!("repair=grenado-real candidate_census slot=Head player_usable_paths={}", head_domain.0.len());
+            evaluator.cache.clear();
+            evaluator.cache.reset_work_meter().map_err(|error| anyhow::anyhow!(error))?;
+            let request = RestrictedRepairRequest {
+                baseline: &template,
+                free_slots: BTreeSet::from([Slot::Head]),
+                candidates: BTreeMap::from([(Slot::Head, head_domain)]),
+                policy: Some(&repair_policy),
+                constraints: &constraints,
+                evaluator: &evaluator,
+                character: &character,
+                validator: &validator,
+                limits: SolveLimits::default(),
+                max_base_changes: Some(1),
+            };
+            let started = Instant::now();
+            let mut kernel = ConstraintKernel::new(HighsBackend::new());
+            let outcome = kernel.repair(&request);
+            let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
+            let work = evaluator.cache.work_snapshot();
+            match outcome {
+                RepairOutcome::Repaired(value) => {
+                    let changed = value.changed_slots.iter().map(|slot| slot.slot.name()).collect::<Vec<_>>();
+                    println!("repair=grenado-real status=repaired total_ms={elapsed_ms:.3} backend_ms={} changed_slots={changed:?} model={:?} gates={{complete:{},validator:{},policy:{},requirements:{},constraint_report:{},set_parity:{}}} work={{repair_requests:{},model_builds:{},solve_requests:{},translations:{},infeasible:{},limits:{},backend_failures:{},completeness:{},validator:{},policy:{},requirements:{},constraint_report:{},set_parity:{}}}",
+                        value.telemetry.backend_telemetry.wall_time_ms,
+                        value.telemetry.model,
+                        value.gates.complete, value.gates.validator, value.gates.policy,
+                        value.gates.requirements, value.gates.constraint_report, value.gates.set_parity,
+                        work.kernel_repair_requests, work.kernel_model_builds, work.kernel_solve_requests,
+                        work.kernel_translations, work.kernel_infeasible, work.kernel_limits,
+                        work.kernel_backend_failures, work.kernel_completeness_gates,
+                        work.kernel_validator_gates, work.kernel_policy_gates,
+                        work.kernel_requirement_gates, work.kernel_constraint_report_gates,
+                        work.kernel_set_parity_checks);
+                }
+                RepairOutcome::Infeasible { diagnostics, telemetry } => println!("repair=grenado-real status=infeasible total_ms={elapsed_ms:.3} backend_ms={} diagnostics={}:{} work={work:?}", telemetry.backend_telemetry.wall_time_ms, diagnostics.code, diagnostics.message),
+                RepairOutcome::Limit { diagnostics, telemetry } => println!("repair=grenado-real status=limit total_ms={elapsed_ms:.3} backend_ms={} diagnostics={}:{} work={work:?}", telemetry.backend_telemetry.wall_time_ms, diagnostics.code, diagnostics.message),
+                RepairOutcome::BackendFailure { diagnostics, telemetry } => println!("repair=grenado-real status=backend_failure total_ms={elapsed_ms:.3} backend_ms={} diagnostics={}:{} work={work:?}", telemetry.backend_telemetry.wall_time_ms, diagnostics.code, diagnostics.message),
+                other => bail!("real Grenado restricted repair did not produce a backend outcome: {other:?}"),
+            }
+            return Ok(());
+        }
         eprintln!("layer1 acceptance: starting {id}");
         // The authoritative constraint report populates evaluator caches.
         // Clear them between independent acceptance cases so the cohort
@@ -255,7 +308,7 @@ fn main() -> Result<()> {
         let started = Instant::now();
         let request = gd_search::constraint_kernel::Layer1ServiceRequest {
             template: template.clone(),
-            candidates: domains.clone(), fixed: BTreeMap::new(), policy: Some(&policy),
+            candidates: domains.clone(), fixed: BTreeMap::new(), preserve_all: BTreeSet::new(), policy: Some(&policy),
             baseline, constraints: &constraints, evaluator: &evaluator, character: &character,
             validator: &validator, limits: SolveLimits::default(),
         };

@@ -116,6 +116,10 @@ pub struct Layer1Request {
     pub baseline: BTreeMap<Slot, String>,
     /// Slots whose baseline choice is the explicit Empty decision.
     pub baseline_empty: BTreeSet<Slot>,
+    /// Minimum number of base decisions that must differ from the baseline.
+    /// This is a solver-level no-good/alternative constraint, not a quality
+    /// objective. `Some(1)` requires an actual repair.
+    pub min_base_changes: Option<u32>,
     pub max_base_changes: Option<u32>,
     /// Additive non-gear contribution and required floor, in milli-percent.
     pub base_resistances: ResourceVector,
@@ -794,6 +798,36 @@ pub fn compile_layer1(request: &Layer1Request) -> Result<CompiledLayer1, Request
         });
     }
 
+    if let Some(min_changes) = request.min_base_changes {
+        let mut terms: Vec<_> = candidates
+            .iter()
+            .flat_map(|(slot, domain)| {
+                domain.iter().filter_map(|c| {
+                    (request.baseline_empty.contains(slot)
+                        || request.baseline.get(slot) != Some(&c.id))
+                    .then_some(LinearTerm {
+                        variable: gear_vars[&(*slot, c.id.clone())],
+                        coefficient: 1,
+                    })
+                })
+            })
+            .collect();
+        if let Some(empty) = empty_offhand
+            && !request.baseline_empty.contains(&Slot::OffHand)
+        {
+            terms.push(LinearTerm {
+                variable: empty,
+                coefficient: 1,
+            });
+        }
+        rows.push(LinearRow {
+            name: "base_change_minimum".into(),
+            terms,
+            relation: Relation::GreaterEqual,
+            rhs: i64::from(min_changes),
+        });
+    }
+
     let used_sets: BTreeSet<String> = candidates
         .values()
         .flat_map(|domain| domain.iter().flat_map(candidate_sets).map(str::to_owned))
@@ -1367,6 +1401,21 @@ mod tests {
         let m = compile_layer1(&r).unwrap().model;
         assert!(m.rows.iter().any(|r| r.name.ends_with("/fixed")));
         assert!(m.rows.iter().any(|r| r.name == "base_change_budget"));
+    }
+
+    #[test]
+    fn minimum_base_change_is_an_explicit_no_good_row() {
+        let mut r = baseline_all_non_offhand(request());
+        r.baseline.insert(Slot::Head, "a".into());
+        r.min_base_changes = Some(1);
+        let m = compile_layer1(&r).unwrap().model;
+        let row = m
+            .rows
+            .iter()
+            .find(|row| row.name == "base_change_minimum")
+            .expect("repair minimum row");
+        assert_eq!(row.relation, Relation::GreaterEqual);
+        assert_eq!(row.rhs, 1);
     }
 
     #[test]

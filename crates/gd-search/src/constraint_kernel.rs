@@ -60,6 +60,9 @@ pub struct Layer1ServiceRequest<'a> {
     /// selected for destruction). Policy pins are merged with these and a
     /// conflicting pin is rejected before solver work begins.
     pub fixed: BTreeMap<Slot, String>,
+    /// Repair-owned slots whose complete per-slot state must survive base
+    /// translation byte-for-byte. Ordinary Layer-1 callers leave this empty.
+    pub preserve_all: BTreeSet<Slot>,
     pub policy: Option<&'a CompiledBuildPolicy>,
     pub baseline: Option<&'a Build>,
     pub constraints: &'a BuildConstraints,
@@ -143,6 +146,76 @@ pub enum Layer1Outcome {
     },
 }
 
+/// A bounded base-gear repair request. Candidate domains are supplied only
+/// for `free_slots`; every other slot is fixed to the authoritative baseline.
+/// This API deliberately exposes no evaluator quality or search strategy.
+pub struct RestrictedRepairRequest<'a> {
+    pub baseline: &'a Build,
+    pub free_slots: BTreeSet<Slot>,
+    pub candidates: BTreeMap<Slot, Layer1Candidates>,
+    pub policy: Option<&'a CompiledBuildPolicy>,
+    pub constraints: &'a BuildConstraints,
+    pub evaluator: &'a Evaluator<'a>,
+    pub character: &'a CharConfig,
+    pub validator: &'a BuildValidator<'a>,
+    pub limits: SolveLimits,
+    /// Optional maximum number of base decisions that may differ from the
+    /// baseline. `None` means no repair-distance ceiling.
+    pub max_base_changes: Option<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepairChangedSlot {
+    pub slot: Slot,
+    pub baseline: GearChoice,
+    pub repaired: GearChoice,
+}
+
+#[derive(Debug, Clone)]
+pub struct RepairValidated {
+    pub build: Build,
+    pub assignment: GearAssignment,
+    pub changed_slots: Vec<RepairChangedSlot>,
+    pub dispositions: TranslationDisposition,
+    pub gates: AuthoritativeGates,
+    pub constraint_report: ConstraintReport,
+    pub telemetry: KernelTelemetry,
+}
+
+#[derive(Debug, Clone)]
+pub enum RepairOutcome {
+    Repaired(RepairValidated),
+    Infeasible {
+        diagnostics: BackendDiagnostics,
+        telemetry: KernelTelemetry,
+    },
+    Limit {
+        diagnostics: BackendDiagnostics,
+        telemetry: KernelTelemetry,
+    },
+    BackendFailure {
+        diagnostics: BackendDiagnostics,
+        telemetry: KernelTelemetry,
+    },
+    InvalidBaseline {
+        error: Layer1Error,
+    },
+    InvalidRequest {
+        error: Layer1Error,
+    },
+    TranslationFailure {
+        error: Layer1Error,
+        telemetry: KernelTelemetry,
+    },
+    AuthoritativeRejection {
+        error: Layer1Error,
+        gates: AuthoritativeGates,
+        build: Build,
+        dispositions: TranslationDisposition,
+        telemetry: KernelTelemetry,
+    },
+}
+
 /// Solver-independent service boundary.  `B` is deliberately supplied by
 /// the caller so tests and a future backend can replace HiGHS without
 /// changing model extraction or authoritative validation.
@@ -219,7 +292,7 @@ impl<B: FeasibilityBackend> ConstraintKernel<B> {
                         return Layer1Outcome::TranslationFailure { error, telemetry };
                     }
                 };
-                let (gates, report) = authoritative_gates(request, &model_request, &build);
+                let (gates, report) = authoritative_gates(request, &model_request, &build, true);
                 if gates.complete
                     && gates.validator
                     && gates.policy
@@ -249,6 +322,196 @@ impl<B: FeasibilityBackend> ConstraintKernel<B> {
             }
         }
         .with_elapsed(started.elapsed())
+    }
+
+    /// Solve one restricted base-gear repair. The baseline is validated
+    /// before the backend is called; backend failures and all authoritative
+    /// gate failures are returned without fallback or retry.
+    pub fn repair(&mut self, request: &RestrictedRepairRequest<'_>) -> RepairOutcome {
+        let meter = request.evaluator.cache.work_meter();
+        meter.record_kernel_repair_request();
+        if request.free_slots.is_empty() {
+            return RepairOutcome::InvalidRequest {
+                error: Layer1Error::InvalidRequest {
+                    code: "EMPTY_FREE_SLOTS",
+                    message: "restricted repair requires at least one free slot".into(),
+                },
+            };
+        }
+        if let Some(&slot) = CANONICAL_SLOTS.iter().find(|&&slot| {
+            slot != Slot::OffHand && !request.baseline.gear.items.contains_key(&slot)
+        }) {
+            return RepairOutcome::InvalidBaseline {
+                error: Layer1Error::InvalidRequest {
+                    code: "INCOMPLETE_BASELINE",
+                    message: format!("baseline lacks required slot {}", slot.name()),
+                },
+            };
+        }
+        for (&slot, path) in &request.baseline.gear.items {
+            let Some(item) = find_item(request.evaluator.items, path) else {
+                return RepairOutcome::InvalidBaseline {
+                    error: Layer1Error::InvalidRequest {
+                        code: "UNKNOWN_BASELINE_ITEM",
+                        message: format!("baseline item {path} is not in ItemDb"),
+                    },
+                };
+            };
+            if !items::item_fills_slot(item, slot)
+                || !request.evaluator.items.is_player_usable(path)
+            {
+                return RepairOutcome::InvalidBaseline {
+                    error: Layer1Error::InvalidRequest {
+                        code: "ILLEGAL_BASELINE_ITEM",
+                        message: format!(
+                            "baseline item {path} cannot legally fill {}",
+                            slot.name()
+                        ),
+                    },
+                };
+            }
+        }
+        if !request.baseline.gear.items.contains_key(&Slot::OffHand) {
+            let has_offhand_state = request.baseline.gear.prefix.contains_key(&Slot::OffHand)
+                || request.baseline.gear.suffix.contains_key(&Slot::OffHand)
+                || request.baseline.gear.component.contains_key(&Slot::OffHand)
+                || request.baseline.gear.augment.contains_key(&Slot::OffHand)
+                || request
+                    .baseline
+                    .rolls
+                    .keys()
+                    .any(|name| Slot::OffHand.name().eq_ignore_ascii_case(name));
+            if has_offhand_state {
+                return RepairOutcome::InvalidBaseline {
+                    error: Layer1Error::InvalidRequest {
+                        code: "ABSENT_OFFHAND_STATE",
+                        message: "an absent OffHand cannot carry per-slot state".into(),
+                    },
+                };
+            }
+        }
+        let service = match restricted_service_request(request) {
+            Ok(service) => service,
+            Err(error) => return RepairOutcome::InvalidRequest { error },
+        };
+        let mut model_request = match extract_request(&service) {
+            Ok(model) => model,
+            Err(error) => return RepairOutcome::InvalidRequest { error },
+        };
+        model_request.min_base_changes = Some(1);
+        model_request.max_base_changes = effective_max_base_changes(
+            request.max_base_changes,
+            request
+                .policy
+                .and_then(|policy| policy.change_budgets.max_gear_base_changes),
+        );
+        let (baseline_gates, _) =
+            authoritative_gates(&service, &model_request, request.baseline, false);
+        if !baseline_gates.complete
+            || !baseline_gates.validator
+            || !baseline_gates.policy
+            || !baseline_gates.requirements
+            || !baseline_gates.constraint_report
+        {
+            return RepairOutcome::InvalidBaseline {
+                error: Layer1Error::InvalidRequest {
+                    code: "INVALID_BASELINE",
+                    message: baseline_gates.violations.join("; "),
+                },
+            };
+        }
+        let mut sink = WorkMeterEventSink { meter };
+        let solved = match gd_constraints::solve_layer1(
+            &model_request,
+            &mut self.backend,
+            service.limits,
+            &mut sink,
+        ) {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                return RepairOutcome::InvalidRequest {
+                    error: Layer1Error::InvalidRequest {
+                        code: "MODEL_REQUEST",
+                        message: error.to_string(),
+                    },
+                };
+            }
+        };
+        let KernelOutcome::Solved {
+            assignment,
+            telemetry,
+        } = solved
+        else {
+            return match solved {
+                KernelOutcome::Infeasible {
+                    diagnostics,
+                    telemetry,
+                } => RepairOutcome::Infeasible {
+                    diagnostics,
+                    telemetry,
+                },
+                KernelOutcome::Limit {
+                    diagnostics,
+                    telemetry,
+                } => RepairOutcome::Limit {
+                    diagnostics,
+                    telemetry,
+                },
+                KernelOutcome::BackendFailure {
+                    diagnostics,
+                    telemetry,
+                } => RepairOutcome::BackendFailure {
+                    diagnostics,
+                    telemetry,
+                },
+                KernelOutcome::Solved { .. } => unreachable!(),
+            };
+        };
+        request.evaluator.cache.record_kernel_translation();
+        let (build, dispositions) = match translate_build(&service, &assignment) {
+            Ok(value) => value,
+            Err(error) => return RepairOutcome::TranslationFailure { error, telemetry },
+        };
+        let changed_slots = changed_slots(request.baseline, &assignment);
+        if changed_slots.is_empty() {
+            return RepairOutcome::TranslationFailure {
+                error: Layer1Error::Translation {
+                    code: "NO_BASE_CHANGE",
+                    message: "solver returned the unchanged baseline despite the repair no-good"
+                        .into(),
+                },
+                telemetry,
+            };
+        }
+        let (gates, report) = authoritative_gates(&service, &model_request, &build, true);
+        if gates.complete
+            && gates.validator
+            && gates.policy
+            && gates.requirements
+            && gates.constraint_report
+            && gates.set_parity
+        {
+            RepairOutcome::Repaired(RepairValidated {
+                build,
+                assignment,
+                changed_slots,
+                dispositions,
+                gates,
+                constraint_report: report.expect("complete gate computes a report"),
+                telemetry,
+            })
+        } else {
+            RepairOutcome::AuthoritativeRejection {
+                error: Layer1Error::AuthoritativeRejection {
+                    code: "GATE_FAILED",
+                    message: gates.violations.join("; "),
+                },
+                gates,
+                build,
+                dispositions,
+                telemetry,
+            }
+        }
     }
 }
 
@@ -288,6 +551,94 @@ trait OutcomeElapsed {
 impl OutcomeElapsed for Layer1Outcome {
     fn with_elapsed(self, _elapsed: std::time::Duration) -> Self {
         self
+    }
+}
+
+fn restricted_service_request<'a>(
+    request: &'a RestrictedRepairRequest<'a>,
+) -> Result<Layer1ServiceRequest<'a>, Layer1Error> {
+    for slot in request.candidates.keys() {
+        if !request.free_slots.contains(slot) {
+            return Err(Layer1Error::InvalidRequest {
+                code: "DOMAIN_FOR_NONFREE_SLOT",
+                message: format!(
+                    "candidate domain supplied for non-free slot {}",
+                    slot.name()
+                ),
+            });
+        }
+    }
+    let mut candidates = BTreeMap::new();
+    let mut fixed = BTreeMap::new();
+    let mut preserve_all = BTreeSet::new();
+    for &slot in CANONICAL_SLOTS {
+        if request.free_slots.contains(&slot) {
+            let Some(domain) = request.candidates.get(&slot) else {
+                return Err(Layer1Error::InvalidRequest {
+                    code: "MISSING_FREE_DOMAIN",
+                    message: format!("missing candidate domain for free slot {}", slot.name()),
+                });
+            };
+            candidates.insert(slot, domain.clone());
+        } else if let Some(path) = request.baseline.gear.items.get(&slot) {
+            candidates.insert(slot, Layer1Candidates(vec![path.clone()]));
+            fixed.insert(slot, path.clone());
+            preserve_all.insert(slot);
+        } else if slot == Slot::OffHand {
+            candidates.insert(slot, Layer1Candidates(Vec::new()));
+            preserve_all.insert(slot);
+        } else {
+            return Err(Layer1Error::InvalidRequest {
+                code: "INCOMPLETE_BASELINE",
+                message: format!("baseline lacks required slot {}", slot.name()),
+            });
+        }
+    }
+    Ok(Layer1ServiceRequest {
+        template: request.baseline.clone(),
+        candidates,
+        fixed,
+        preserve_all,
+        policy: request.policy,
+        baseline: Some(request.baseline),
+        constraints: request.constraints,
+        evaluator: request.evaluator,
+        character: request.character,
+        validator: request.validator,
+        limits: request.limits,
+    })
+}
+
+fn changed_slots(baseline: &Build, assignment: &GearAssignment) -> Vec<RepairChangedSlot> {
+    CANONICAL_SLOTS
+        .iter()
+        .filter_map(|&slot| {
+            let baseline_choice = baseline
+                .gear
+                .items
+                .get(&slot)
+                .cloned()
+                .map(GearChoice::Item)
+                .unwrap_or(GearChoice::Empty);
+            let repaired = assignment.choices.get(&slot)?.clone();
+            (baseline_choice != repaired).then_some(RepairChangedSlot {
+                slot,
+                baseline: baseline_choice,
+                repaired,
+            })
+        })
+        .collect()
+}
+
+fn effective_max_base_changes(
+    request_limit: Option<u32>,
+    policy_limit: Option<u32>,
+) -> Option<u32> {
+    match (request_limit, policy_limit) {
+        (Some(request), Some(policy)) => Some(request.min(policy)),
+        (Some(request), None) => Some(request),
+        (None, Some(policy)) => Some(policy),
+        (None, None) => None,
     }
 }
 
@@ -415,6 +766,7 @@ fn extract_request(request: &Layer1ServiceRequest<'_>) -> Result<Layer1Request, 
         forbidden,
         baseline,
         baseline_empty,
+        None,
         max_base_changes,
         base_resistances,
         resistance_floors,
@@ -429,6 +781,7 @@ fn model_request_for(
     forbidden: BTreeSet<String>,
     baseline: BTreeMap<Slot, String>,
     baseline_empty: BTreeSet<Slot>,
+    min_base_changes: Option<u32>,
     max_base_changes: Option<u32>,
     base_resistances: ResourceVector,
     resistance_floors: ResourceVector,
@@ -441,6 +794,7 @@ fn model_request_for(
         forbidden,
         baseline,
         baseline_empty,
+        min_base_changes,
         max_base_changes,
         base_resistances,
         resistance_floors,
@@ -617,7 +971,7 @@ fn reject_unsupported(request: &Layer1ServiceRequest<'_>) -> Result<(), Layer1Er
                 && request
                     .policy
                     .is_some_and(|policy| policy.gear.suffix.contains_key(&slot)));
-        if has_roll_identity && preserve_roll_identity {
+        if has_roll_identity && preserve_roll_identity && !request.preserve_all.contains(&slot) {
             return Err(Layer1Error::UnsupportedField {
                 code: "IMPORTED_ROLL_IDENTITY",
                 message: format!(
@@ -639,20 +993,22 @@ fn is_base_fixed(request: &Layer1ServiceRequest<'_>, slot: Slot) -> bool {
 }
 
 fn is_full_frozen(request: &Layer1ServiceRequest<'_>, slot: Slot) -> bool {
-    request
-        .policy
-        .and_then(|policy| policy.gear.base.get(&slot))
-        .is_some_and(|state| matches!(state, CompiledSlotBase::Frozen(_)))
-        && request
+    request.preserve_all.contains(&slot)
+        || request
             .policy
-            .is_some_and(|policy| policy.components.frozen.contains_key(&slot))
-        && request
-            .policy
-            .is_some_and(|policy| policy.augments.frozen.contains_key(&slot))
+            .and_then(|policy| policy.gear.base.get(&slot))
+            .is_some_and(|state| matches!(state, CompiledSlotBase::Frozen(_)))
+            && request
+                .policy
+                .is_some_and(|policy| policy.components.frozen.contains_key(&slot))
+            && request
+                .policy
+                .is_some_and(|policy| policy.augments.frozen.contains_key(&slot))
 }
 
 fn preserve_affixes(request: &Layer1ServiceRequest<'_>, slot: Slot) -> bool {
-    is_full_frozen(request, slot)
+    request.preserve_all.contains(&slot)
+        || is_full_frozen(request, slot)
         || request
             .policy
             .is_some_and(|policy| policy.gear.prefix.contains_key(&slot))
@@ -759,12 +1115,13 @@ fn add_fixed_state_resistances(
         // Frozen slots preserve all state. BaseFrozen preserves only
         // independently frozen layers. A required/request-fixed base clears
         // non-modeled state unless a layer is independently frozen by policy.
-        let fully_frozen = policy
-            .and_then(|p| p.gear.base.get(&slot))
-            .is_some_and(|state| matches!(state, CompiledSlotBase::Frozen(_)))
-            && policy.is_some_and(|p| {
-                p.components.frozen.contains_key(&slot) && p.augments.frozen.contains_key(&slot)
-            });
+        let fully_frozen = request.preserve_all.contains(&slot)
+            || policy
+                .and_then(|p| p.gear.base.get(&slot))
+                .is_some_and(|state| matches!(state, CompiledSlotBase::Frozen(_)))
+                && policy.is_some_and(|p| {
+                    p.components.frozen.contains_key(&slot) && p.augments.frozen.contains_key(&slot)
+                });
         let keep_prefix = fully_frozen || policy.is_some_and(|p| p.gear.prefix.contains_key(&slot));
         let keep_suffix = fully_frozen || policy.is_some_and(|p| p.gear.suffix.contains_key(&slot));
         let keep_component =
@@ -1245,6 +1602,7 @@ fn authoritative_gates(
     request: &Layer1ServiceRequest<'_>,
     model_request: &Layer1Request,
     build: &Build,
+    check_set_parity: bool,
 ) -> (AuthoritativeGates, Option<ConstraintReport>) {
     let meter = request.evaluator.cache.work_meter();
     let mut gates = AuthoritativeGates {
@@ -1321,8 +1679,12 @@ fn authoritative_gates(
                 .violations
                 .push("authoritative constraint report rejected build".into());
         }
-        meter.record_kernel_set_parity_check();
-        gates.set_parity = set_parity(request, model_request, build);
+        if check_set_parity {
+            meter.record_kernel_set_parity_check();
+            gates.set_parity = set_parity(request, model_request, build);
+        } else {
+            gates.set_parity = true;
+        }
         if !gates.set_parity {
             gates
                 .violations
@@ -1400,6 +1762,7 @@ fn find_item<'a>(items: &'a ItemDb, path: &str) -> Option<&'a Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gd_model::build_spec::SlotRollSeeds;
     use gd_model::clear::ClearMeta;
     use gd_model::devotions::DevotionRules;
     use gd_model::items::Classification;
@@ -1507,6 +1870,8 @@ mod tests {
             template.gear.items.insert(slot, path.clone());
             candidates.insert(slot, Layer1Candidates(vec![path]));
         }
+        let alt_head = test_item("test/Head-alt", Slot::Head);
+        items.push(alt_head);
         let chest_path = template.gear.items[&Slot::Chest].clone();
         items
             .iter_mut()
@@ -1538,11 +1903,28 @@ mod tests {
         let mut high_prefix = test_item("records/items/lootaffixes/prefix/high", Slot::Chest);
         high_prefix.reqs[0] = 101;
         high_prefix.jitter = 0.0;
+        let mut preserved_component = test_item("component/preserved", Slot::Chest);
+        preserved_component.augment_slots = vec![("chest".into(), true)];
+        let mut preserved_augment = test_item("augment/preserved", Slot::Chest);
+        preserved_augment.augment_slots = vec![("chest".into(), true)];
+        let preserved_prefix = test_item("records/items/lootaffixes/prefix/preserved", Slot::Chest);
+        let preserved_suffix = test_item("records/items/lootaffixes/suffix/preserved", Slot::Chest);
+        let mut preserved_relic_bonus = test_item("relic-bonus/preserved", Slot::Relic);
+        preserved_relic_bonus.stats = Vec::new();
+        if let Some(relic) = items.iter_mut().find(|item| item.slot == Slot::Relic) {
+            relic.links.push((
+                "bonusTableName".into(),
+                "records/items/lootaffixes/armor".into(),
+            ));
+        }
         let db = Box::leak(Box::new(ItemDb {
             items,
             sets,
-            components: vec![high_component],
-            prefixes: vec![high_prefix],
+            components: vec![high_component, preserved_component],
+            augments: vec![preserved_augment],
+            prefixes: vec![high_prefix, preserved_prefix],
+            suffixes: vec![preserved_suffix],
+            relic_bonuses: vec![preserved_relic_bonus],
             ..ItemDb::default()
         }));
         for (index, item) in db.items.iter_mut().enumerate() {
@@ -1553,9 +1935,20 @@ mod tests {
         db.component_by_path.insert("component/high".into(), 0);
         db.affix_by_path
             .insert("records/items/lootaffixes/prefix/high".into(), (0, 0));
+        db.affix_by_path
+            .insert("records/items/lootaffixes/prefix/preserved".into(), (0, 1));
+        db.affix_by_path
+            .insert("records/items/lootaffixes/suffix/preserved".into(), (1, 0));
+        db.component_by_path.insert("component/preserved".into(), 1);
+        db.augment_by_path.insert("augment/preserved".into(), 0);
         db.relic_bonus_tables.insert(
             "records/items/lootaffixes/armor".into(),
-            vec!["records/items/lootaffixes/prefix/high".into()],
+            vec![
+                "relic-bonus/preserved".into(),
+                "records/items/lootaffixes/prefix/high".into(),
+                "records/items/lootaffixes/prefix/preserved".into(),
+                "records/items/lootaffixes/suffix/preserved".into(),
+            ],
         );
         let vocab = Box::leak(Box::new(StatVocab::new()));
         let trees: &'static [ClassTree] = Box::leak(
@@ -1625,6 +2018,7 @@ mod tests {
             template: fixture.template.clone(),
             candidates: fixture.candidates.clone(),
             fixed: BTreeMap::new(),
+            preserve_all: BTreeSet::new(),
             policy: None,
             baseline: None,
             constraints: fixture.constraints,
@@ -2106,6 +2500,334 @@ mod tests {
             assert!(value.gates.constraint_report);
             assert!(value.gates.set_parity);
         }
+    }
+
+    #[test]
+    fn restricted_repair_requires_and_reports_an_actual_base_change() {
+        let fixture = test_fixture();
+        fixture.evaluator.cache.enable_work_meter();
+        fixture.evaluator.cache.reset_work_meter().unwrap();
+        let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
+        let request = RestrictedRepairRequest {
+            baseline: &fixture.template,
+            free_slots: BTreeSet::from([Slot::Head]),
+            candidates: BTreeMap::from([(
+                Slot::Head,
+                Layer1Candidates(vec!["test/Head".into(), "test/Head-alt".into()]),
+            )]),
+            policy: None,
+            constraints: fixture.constraints,
+            evaluator: fixture.evaluator,
+            character: fixture.character,
+            validator: fixture.validator,
+            limits: SolveLimits::default(),
+            max_base_changes: Some(1),
+        };
+        let RepairOutcome::Repaired(value) = kernel.repair(&request) else {
+            panic!("restricted repair should find the alternate head")
+        };
+        assert_eq!(value.changed_slots.len(), 1);
+        assert_eq!(value.changed_slots[0].slot, Slot::Head);
+        assert_eq!(value.build.gear.items[&Slot::Head], "test/Head-alt");
+        let work = fixture.evaluator.cache.work_snapshot();
+        assert_eq!(work.kernel_repair_requests, 1);
+        assert_eq!(work.kernel_solve_requests, 1);
+        assert_eq!(work.kernel_translations, 1);
+        for &slot in CANONICAL_SLOTS {
+            if slot != Slot::Head {
+                assert_eq!(
+                    value.build.gear.items.get(&slot),
+                    fixture.template.gear.items.get(&slot)
+                );
+                assert_eq!(
+                    value.dispositions.slots[&slot].component,
+                    StateDisposition::PreservedFrozen
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn restricted_repair_rejects_empty_free_set_and_unchanged_domain() {
+        let fixture = test_fixture();
+        let request = RestrictedRepairRequest {
+            baseline: &fixture.template,
+            free_slots: BTreeSet::new(),
+            candidates: BTreeMap::new(),
+            policy: None,
+            constraints: fixture.constraints,
+            evaluator: fixture.evaluator,
+            character: fixture.character,
+            validator: fixture.validator,
+            limits: SolveLimits::default(),
+            max_base_changes: None,
+        };
+        let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
+        assert!(matches!(
+            kernel.repair(&request),
+            RepairOutcome::InvalidRequest { .. }
+        ));
+
+        let request = RestrictedRepairRequest {
+            free_slots: BTreeSet::from([Slot::Head]),
+            candidates: BTreeMap::from([(Slot::Head, Layer1Candidates(vec!["test/Head".into()]))]),
+            ..request
+        };
+        let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
+        assert!(matches!(
+            kernel.repair(&request),
+            RepairOutcome::Infeasible { .. }
+        ));
+    }
+
+    #[test]
+    fn restricted_repair_statuses_are_typed_and_never_fallback() {
+        let fixture = test_fixture();
+        for mode in [
+            BackendMode::Infeasible,
+            BackendMode::Limit,
+            BackendMode::Failure,
+            BackendMode::Malformed,
+        ] {
+            let calls = Rc::new(Cell::new(0));
+            let request = RestrictedRepairRequest {
+                baseline: &fixture.template,
+                free_slots: BTreeSet::from([Slot::Head]),
+                candidates: BTreeMap::from([(
+                    Slot::Head,
+                    Layer1Candidates(vec!["test/Head".into(), "test/Head-alt".into()]),
+                )]),
+                policy: None,
+                constraints: fixture.constraints,
+                evaluator: fixture.evaluator,
+                character: fixture.character,
+                validator: fixture.validator,
+                limits: SolveLimits::default(),
+                max_base_changes: Some(1),
+            };
+            let mut kernel = ConstraintKernel::new(FakeBackend {
+                mode,
+                calls: calls.clone(),
+            });
+            let outcome = kernel.repair(&request);
+            assert_eq!(calls.get(), 1, "repair mode {mode:?}");
+            assert!(matches!(
+                (mode, outcome),
+                (BackendMode::Infeasible, RepairOutcome::Infeasible { .. })
+                    | (BackendMode::Limit, RepairOutcome::Limit { .. })
+                    | (BackendMode::Failure, RepairOutcome::BackendFailure { .. })
+                    | (BackendMode::Malformed, RepairOutcome::BackendFailure { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn restricted_repair_max_zero_conflicts_with_minimum_change() {
+        let fixture = test_fixture();
+        let request = RestrictedRepairRequest {
+            baseline: &fixture.template,
+            free_slots: BTreeSet::from([Slot::Head]),
+            candidates: BTreeMap::from([(
+                Slot::Head,
+                Layer1Candidates(vec!["test/Head".into(), "test/Head-alt".into()]),
+            )]),
+            policy: None,
+            constraints: fixture.constraints,
+            evaluator: fixture.evaluator,
+            character: fixture.character,
+            validator: fixture.validator,
+            limits: SolveLimits::default(),
+            max_base_changes: Some(0),
+        };
+        let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
+        assert!(matches!(
+            kernel.repair(&request),
+            RepairOutcome::Infeasible { .. }
+        ));
+    }
+
+    #[test]
+    fn restricted_repair_max_is_intersection_of_request_and_policy() {
+        let cases = [
+            (Some(2), Some(1), Some(1)),
+            (Some(1), Some(2), Some(1)),
+            (None, Some(1), Some(1)),
+            (Some(1), None, Some(1)),
+        ];
+        for (request_limit, policy_limit, expected) in cases {
+            assert_eq!(
+                effective_max_base_changes(request_limit, policy_limit),
+                expected,
+                "request={request_limit:?} policy={policy_limit:?}"
+            );
+        }
+
+        let fixture = test_fixture();
+        let mut policy = CompiledBuildPolicy::default();
+        policy.change_budgets.max_gear_base_changes = Some(1);
+        let mut service = make_request(fixture);
+        service.policy = Some(&policy);
+        let mut model = extract_request(&service).unwrap();
+        model.max_base_changes = effective_max_base_changes(Some(2), Some(1));
+        let compiled = gd_constraints::compile_layer1(&model).unwrap();
+        assert_eq!(
+            compiled
+                .model
+                .rows
+                .iter()
+                .find(|row| row.name == "base_change_budget")
+                .map(|row| row.rhs),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn restricted_repair_rejects_state_on_absent_offhand_before_backend() {
+        let fixture = test_fixture_with_two_hand(true);
+        let mut baseline = fixture.template.clone();
+        baseline.gear.items.remove(&Slot::OffHand);
+        let request = RestrictedRepairRequest {
+            baseline: &baseline,
+            free_slots: BTreeSet::from([Slot::Head]),
+            candidates: BTreeMap::from([(
+                Slot::Head,
+                Layer1Candidates(vec!["test/Head".into(), "test/Head-alt".into()]),
+            )]),
+            policy: None,
+            constraints: fixture.constraints,
+            evaluator: fixture.evaluator,
+            character: fixture.character,
+            validator: fixture.validator,
+            limits: SolveLimits::default(),
+            max_base_changes: None,
+        };
+        let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
+        let outcome = kernel.repair(&request);
+        assert!(matches!(outcome, RepairOutcome::Repaired(_)));
+
+        baseline
+            .gear
+            .component
+            .insert(Slot::OffHand, "invalid-offhand-state".into());
+        let request = RestrictedRepairRequest {
+            baseline: &baseline,
+            free_slots: BTreeSet::from([Slot::Head]),
+            candidates: BTreeMap::from([(
+                Slot::Head,
+                Layer1Candidates(vec!["test/Head".into(), "test/Head-alt".into()]),
+            )]),
+            policy: None,
+            constraints: fixture.constraints,
+            evaluator: fixture.evaluator,
+            character: fixture.character,
+            validator: fixture.validator,
+            limits: SolveLimits::default(),
+            max_base_changes: None,
+        };
+        let calls = Rc::new(Cell::new(0));
+        let mut kernel = ConstraintKernel::new(FakeBackend {
+            mode: BackendMode::Solved,
+            calls: calls.clone(),
+        });
+        assert!(matches!(
+            kernel.repair(&request),
+            RepairOutcome::InvalidBaseline {
+                error: Layer1Error::InvalidRequest {
+                    code: "ABSENT_OFFHAND_STATE",
+                    ..
+                }
+            }
+        ));
+        assert_eq!(calls.get(), 0);
+    }
+
+    #[test]
+    fn restricted_repair_preserves_populated_nonfree_state_exactly() {
+        let fixture = test_fixture();
+        let mut baseline = fixture.template.clone();
+        baseline.gear.prefix.insert(
+            Slot::Chest,
+            "records/items/lootaffixes/prefix/preserved".into(),
+        );
+        baseline.gear.suffix.insert(
+            Slot::Chest,
+            "records/items/lootaffixes/suffix/preserved".into(),
+        );
+        baseline
+            .gear
+            .component
+            .insert(Slot::Chest, "component/preserved".into());
+        baseline
+            .gear
+            .augment
+            .insert(Slot::Chest, "augment/preserved".into());
+        baseline.gear.relic_bonus = Some("relic-bonus/preserved".into());
+        baseline
+            .rolls
+            .insert("Chest".into(), SlotRollSeeds::default());
+        let request = RestrictedRepairRequest {
+            baseline: &baseline,
+            free_slots: BTreeSet::from([Slot::Head]),
+            candidates: BTreeMap::from([(
+                Slot::Head,
+                Layer1Candidates(vec!["test/Head".into(), "test/Head-alt".into()]),
+            )]),
+            policy: None,
+            constraints: fixture.constraints,
+            evaluator: fixture.evaluator,
+            character: fixture.character,
+            validator: fixture.validator,
+            limits: SolveLimits::default(),
+            max_base_changes: Some(1),
+        };
+        let mut kernel = ConstraintKernel::new(gd_constraints::HighsBackend::new());
+        let outcome = kernel.repair(&request);
+        let RepairOutcome::Repaired(value) = outcome else {
+            panic!("populated-state repair should solve: {outcome:?}")
+        };
+        assert_eq!(value.changed_slots.len(), 1);
+        assert_eq!(value.changed_slots[0].slot, Slot::Head);
+        assert_eq!(value.build.classes, baseline.classes);
+        assert_eq!(value.build.mastery, baseline.mastery);
+        assert_eq!(value.build.attributes, baseline.attributes);
+        assert_eq!(value.build.skills, baseline.skills);
+        assert_eq!(value.build.devotions, baseline.devotions);
+        assert_eq!(value.build.main_skill, baseline.main_skill);
+        assert_eq!(value.build.gear.relic_bonus, baseline.gear.relic_bonus);
+        for &slot in CANONICAL_SLOTS {
+            if slot == Slot::Head {
+                continue;
+            }
+            assert_eq!(
+                value.build.gear.items.get(&slot),
+                baseline.gear.items.get(&slot)
+            );
+            assert_eq!(
+                value.build.gear.prefix.get(&slot),
+                baseline.gear.prefix.get(&slot)
+            );
+            assert_eq!(
+                value.build.gear.suffix.get(&slot),
+                baseline.gear.suffix.get(&slot)
+            );
+            assert_eq!(
+                value.build.gear.component.get(&slot),
+                baseline.gear.component.get(&slot)
+            );
+            assert_eq!(
+                value.build.gear.augment.get(&slot),
+                baseline.gear.augment.get(&slot)
+            );
+        }
+        assert_eq!(value.build.rolls, baseline.rolls);
+        assert_eq!(
+            value.dispositions.slots[&Slot::Chest].prefix,
+            StateDisposition::PreservedFrozen
+        );
+        assert_eq!(
+            value.dispositions.slots[&Slot::Chest].rolls,
+            StateDisposition::PreservedFrozen
+        );
     }
 
     #[test]
