@@ -17780,4 +17780,364 @@ mod tests {
             reports.len()
         );
     }
+
+    /// Bounded controller study for M26. This remains ignored because it is
+    /// an evidence-producing experiment, not a semantic regression test.
+    /// The fixture keeps each topology's candidate pool deliberately small;
+    /// the controller, composed repair path, acceptance rule, and WorkMeter
+    /// are still the production paths under test.
+    #[test]
+    #[ignore = "M26 evidence experiment"]
+    fn m26_alns_controller_adequacy_matrix() {
+        use serde_json::json;
+        use std::collections::HashSet;
+
+        use crate::alns::{KernelRepairConfig, KernelSelector, KernelWitnessPredicate};
+        use crate::bench::run_kernel_alns_case;
+        use crate::constraint_kernel::CompositionStage;
+
+        let (mut vocab, trees, base_db, mut baseline) = optimize_fixture();
+        let damage = vocab.intern("offensivePhysicalModifier");
+        vocab.intern("characterStrength");
+        vocab.intern("characterDexterity");
+        vocab.intern("characterIntelligence");
+        let (mut db, baseline_filled) = complete_kernel_fixture(base_db, baseline);
+        baseline = baseline_filled;
+
+        let mut items = db.items;
+        for &(slot, name) in &[
+            (Slot::Shoulders, "study-base-Shoulders"),
+            (Slot::Chest, "study-base-Chest"),
+            (Slot::Hands, "study-base-Hands"),
+        ] {
+            if !baseline.gear.items.contains_key(&slot) {
+                baseline.gear.items.insert(slot, name.to_string());
+                items.push(gear_item(name, slot, false));
+            }
+        }
+        let mut add = |path: &str, slot: Slot| {
+            let mut item = gear_item(path, slot, false);
+            item.stats = vec![(damage, 5.0)];
+            items.push(item);
+        };
+        add("study-pair-head", Slot::Head);
+        add("study-pair-main", Slot::MainHand);
+        drop(add);
+        let mut requirement = gear_item("study-requirement-head", Slot::Head, false);
+        requirement.reqs[1] = 100;
+        requirement.stats = vec![(damage, 8.0)];
+        items.push(requirement);
+        let mut add = |path: &str, slot: Slot| {
+            let mut item = gear_item(path, slot, false);
+            item.stats = vec![(damage, 5.0)];
+            items.push(item);
+        };
+        add("study-requirement-chest", Slot::Chest);
+        drop(add);
+        let mut skill = gear_item("study-skill-head", Slot::Head, false);
+        skill.skill_bonuses = vec![("main".to_string(), 1)];
+        skill.stats = vec![(damage, 8.0)];
+        items.push(skill);
+        let mut add = |path: &str, slot: Slot| {
+            let mut item = gear_item(path, slot, false);
+            item.stats = vec![(damage, 5.0)];
+            items.push(item);
+        };
+        add("study-skill-chest", Slot::Chest);
+        drop(add);
+        let package_slots = [Slot::Head, Slot::Shoulders, Slot::Chest, Slot::Hands];
+        for &slot in &package_slots {
+            let path = format!("study-package-{}", slot.name());
+            let mut item = gear_item(&path, slot, false);
+            item.set = Some("study-package".to_string());
+            item.stats = vec![(damage, 3.0)];
+            items.push(item);
+        }
+        let package_members = package_slots
+            .iter()
+            .map(|slot| format!("study-package-{}", slot.name()))
+            .collect();
+        let package_set = SetRecord {
+            path: "study-package".to_string(),
+            name: "Study package".to_string(),
+            members: package_members,
+            stats: vec![vec![], vec![], vec![], vec![(damage, 100.0)]],
+            conversions: Vec::new(),
+            skill_bonuses: vec![Vec::new(); 4],
+            mastery_bonuses: vec![Vec::new(); 4],
+            skill_modifiers: vec![Vec::new(); 4],
+            granted_skills: vec![Vec::new(); 4],
+            dual_wield_melee: vec![false; 4],
+            dual_wield_ranged: vec![false; 4],
+        };
+        db = db_with(
+            items,
+            HashMap::from([("study-package".to_string(), package_set)]),
+        );
+
+        #[derive(Clone, Copy)]
+        enum Topology {
+            Requirement,
+            Skill,
+            Pair,
+            Package,
+        }
+        impl Topology {
+            fn name(self) -> &'static str {
+                match self {
+                    Self::Requirement => "requirement-trap",
+                    Self::Skill => "skill-transition",
+                    Self::Pair => "coupled-pair",
+                    Self::Package => "package-set",
+                }
+            }
+        }
+
+        let baseline_paths: HashSet<String> = baseline.gear.items.values().cloned().collect();
+        let make_start = |topology: Topology, alternate: bool| {
+            let mut start = baseline.clone();
+            if !alternate {
+                return start;
+            }
+            match topology {
+                Topology::Requirement => {
+                    start
+                        .gear
+                        .items
+                        .insert(Slot::Head, "study-requirement-head".to_string());
+                    start
+                        .gear
+                        .items
+                        .insert(Slot::Chest, "study-requirement-chest".to_string());
+                    start.attributes[0] = 100;
+                }
+                Topology::Skill => {
+                    start
+                        .gear
+                        .items
+                        .insert(Slot::Head, "study-skill-head".to_string());
+                    start
+                        .gear
+                        .items
+                        .insert(Slot::Chest, "study-skill-chest".to_string());
+                }
+                Topology::Pair => {
+                    start
+                        .gear
+                        .items
+                        .insert(Slot::Head, "study-pair-head".to_string());
+                    start
+                        .gear
+                        .items
+                        .insert(Slot::MainHand, "study-pair-main".to_string());
+                }
+                Topology::Package => {
+                    for &slot in &package_slots {
+                        start
+                            .gear
+                            .items
+                            .insert(slot, format!("study-package-{}", slot.name()));
+                    }
+                }
+            }
+            start
+        };
+        let pool_for = |topology: Topology| {
+            let mut pool = baseline_paths.clone();
+            match topology {
+                Topology::Requirement => {
+                    pool.extend([
+                        "study-requirement-head".to_string(),
+                        "study-requirement-chest".to_string(),
+                    ]);
+                }
+                Topology::Skill => {
+                    pool.extend([
+                        "study-skill-head".to_string(),
+                        "study-skill-chest".to_string(),
+                    ]);
+                }
+                Topology::Pair => {
+                    pool.extend(["study-pair-head".to_string(), "study-pair-main".to_string()]);
+                }
+                Topology::Package => {
+                    for &slot in &package_slots {
+                        pool.insert(format!("study-package-{}", slot.name()));
+                    }
+                }
+            }
+            pool
+        };
+        let scope_for = |topology: Topology| -> &'static [Slot] {
+            match topology {
+                Topology::Requirement | Topology::Skill => &[Slot::Head, Slot::Chest],
+                Topology::Pair => &[Slot::Head, Slot::MainHand],
+                Topology::Package => &[Slot::Head, Slot::Shoulders, Slot::Chest, Slot::Hands],
+            }
+        };
+        let witness_for = |topology: Topology| -> Option<KernelWitnessPredicate> {
+            match topology {
+                Topology::Requirement => Some(KernelWitnessPredicate {
+                    expected_slots: &[
+                        (Slot::Head, "study-requirement-head"),
+                        (Slot::Chest, "study-requirement-chest"),
+                    ],
+                    required_stages: &[CompositionStage::Attributes],
+                }),
+                Topology::Skill => Some(KernelWitnessPredicate {
+                    expected_slots: &[
+                        (Slot::Head, "study-skill-head"),
+                        (Slot::Chest, "study-skill-chest"),
+                    ],
+                    required_stages: &[CompositionStage::Skills],
+                }),
+                Topology::Pair => None,
+                Topology::Package => Some(KernelWitnessPredicate {
+                    expected_slots: &[
+                        (Slot::Head, "study-package-Head"),
+                        (Slot::Shoulders, "study-package-Shoulders"),
+                        (Slot::Chest, "study-package-Chest"),
+                        (Slot::Hands, "study-package-Hands"),
+                    ],
+                    required_stages: &[CompositionStage::Addons],
+                }),
+            }
+        };
+
+        let seeds = [17_u64, 29, 41, 73];
+        let selectors = [
+            (KernelSelector::Adaptive, "adaptive"),
+            (KernelSelector::Uniform, "uniform"),
+            (KernelSelector::RoundRobin, "round-robin"),
+        ];
+        let mut records = Vec::new();
+        for topology in [
+            Topology::Requirement,
+            Topology::Skill,
+            Topology::Pair,
+            Topology::Package,
+        ] {
+            for &seed in &seeds {
+                for &(selector, selector_name) in &selectors {
+                    let scope = scope_for(topology);
+                    let scope_len = scope.len() as u32;
+                    let kernel = KernelRepairConfig {
+                        min_free_slots: scope.len(),
+                        max_free_slots: scope.len(),
+                        min_base_changes: scope_len,
+                        max_base_changes: scope_len,
+                        limits: gd_constraints::SolveLimits::default(),
+                        selector,
+                        max_iterations: 12,
+                        max_evaluator_requests: 160,
+                        max_restarts: 1,
+                        witness: witness_for(topology),
+                        study_free_slots: Some(scope),
+                        study_kernel_only: true,
+                    };
+                    let mut cfg = SearchConfig {
+                        classes: [0, 1],
+                        main_skill: Some("main".to_string()),
+                        constraints: noop_constraints(),
+                        level: 100,
+                        timeout: Duration::from_secs(20),
+                        skill_budget: Some(1),
+                        attribute_budget: Some(100),
+                        item_pool: Some(pool_for(topology)),
+                        ..SearchConfig::default()
+                    };
+                    cfg.policy = None;
+                    let start = make_start(topology, seed >= 41);
+                    let ev = evaluator(trees, &vocab, &db.sets, &db);
+                    let (outcome, telemetry) = run_kernel_alns_case(ev, &db, cfg, start, kernel)
+                        .unwrap_or_else(|error| panic!("{} seed {seed}: {error}", topology.name()));
+                    let stats = outcome
+                        .alns_stats
+                        .as_ref()
+                        .and_then(|stats| stats.kernel_repairs.as_ref())
+                        .expect("kernel study stats");
+                    let status: BTreeMap<String, u64> = stats
+                        .statuses
+                        .iter()
+                        .map(|(name, count)| (format!("{name:?}"), *count))
+                        .collect();
+                    let operators: Vec<_> = outcome
+                        .alns_stats
+                        .as_ref()
+                        .unwrap()
+                        .operators
+                        .iter()
+                        .map(|op| {
+                            json!({
+                                "name": op.name,
+                                "kind": op.kind.name(),
+                                "uses": op.uses,
+                                "improved": op.improved,
+                                "new_best": op.new_best,
+                                "accepted": op.accepted,
+                                "evaluated": op.evals,
+                                "runtime_ms": op.runtime.as_secs_f64() * 1000.0,
+                                "trap_uses": op.trap_uses,
+                                "trap_closes": op.trap_closes,
+                            })
+                        })
+                        .collect();
+                    let ms = |duration: Duration| duration.as_secs_f64() * 1000.0;
+                    let record = json!({
+                        "case": topology.name(),
+                        "seed": seed,
+                        "selector": selector_name,
+                        "start_variant": if seed >= 41 { "alternate" } else { "baseline" },
+                        "initial": { "hash": stats.initial_hash, "score": stats.initial_score },
+                        "final": { "hash": stats.final_hash, "score": stats.final_score },
+                        "best": { "hash": stats.best_hash, "score": stats.best_score },
+                        "frontier_cells": stats.frontier_cells,
+                        "frontier_hashes": stats.frontier_hashes,
+                        "first_cross": stats.first_cross_event,
+                        "chain_best_events": stats.chain_best_events.iter().map(|(iteration, elapsed, score)| json!({
+                            "iteration": iteration, "elapsed_ms": ms(*elapsed), "score": score
+                        })).collect::<Vec<_>>(),
+                        "iterations": outcome.alns_stats.as_ref().unwrap().iterations,
+                        "accepted": outcome.alns_stats.as_ref().unwrap().accepted,
+                        "rejected": outcome.alns_stats.as_ref().unwrap().rejected,
+                        "distinct_legal_repaired": stats.unique_repaired,
+                        "duplicate_repaired": stats.duplicate_repaired,
+                        "repaired": stats.repaired,
+                        "evaluated": stats.evaluated,
+                        "improving": stats.improving,
+                        "new_best": stats.new_best,
+                        "archive_insertions": stats.archive_insertions,
+                        "statuses": status,
+                        "requested_free_slot_signatures": stats.requested_free_slot_signatures,
+                        "changed_slot_signatures": stats.changed_slot_signatures,
+                        "stage_traces": stats.stage_traces,
+                        "destroy_repair_attempts": stats.destroy_repair_attempts,
+                        "operators": operators,
+                        "timing_ms": {
+                            "total": ms(outcome.elapsed),
+                            "kernel": ms(stats.kernel_wall_time),
+                            "backend": ms(stats.backend_wall_time),
+                            "evaluator": ms(stats.evaluator_wall_time),
+                            "cheap_gate": ms(stats.cheap_gate_wall_time),
+                            "mutation": ms(stats.mutation_wall_time),
+                            "hash": ms(stats.hash_wall_time),
+                            "specialized": ms(stats.specialized_wall_time),
+                            "finalization": ms(stats.finalization_wall_time),
+                            "archive": ms(stats.archive_wall_time),
+                            "controller": ms(stats.controller_wall_time),
+                        },
+                        "work": stats.work,
+                        "outcome_work": outcome.work,
+                        "telemetry": telemetry,
+                    });
+                    println!(
+                        "M26_ALNS_RESULT {}",
+                        serde_json::to_string(&record).unwrap()
+                    );
+                    records.push(record);
+                }
+            }
+        }
+        assert_eq!(records.len(), 48);
+    }
 }
