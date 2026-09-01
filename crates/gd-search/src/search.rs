@@ -29,6 +29,7 @@ struct KernelRepairWork {
     kernel: gd_evaluator::cache::WorkSnapshot,
     specialized: gd_evaluator::cache::WorkSnapshot,
     backend_wall_time: Duration,
+    specialized_wall_time: Duration,
 }
 
 type KernelRepairResult = Result<
@@ -39,6 +40,7 @@ type KernelRepairResult = Result<
         Duration,
         gd_evaluator::cache::WorkSnapshot,
         gd_evaluator::cache::WorkSnapshot,
+        EvalOutcome,
     ),
     (crate::alns::KernelRepairStatus, Box<KernelRepairWork>),
 >;
@@ -971,6 +973,7 @@ type TopEntry = (
     Vec<SlotRunnerUps>,
 );
 
+#[derive(Debug, Clone)]
 pub struct EvalOutcome {
     pub result: BuildResult,
     /// Independently evaluated static DPS for a selected static frontier axis.
@@ -1103,6 +1106,22 @@ pub struct LocalGearRepair {
     /// state after both replacements have been repaired together.
     pub working_secondary_changes: Vec<String>,
     pub rejection: Option<String>,
+    /// The specialized stage that hit its bounded repair context, if any.
+    pub limit_stage: Option<crate::constraint_kernel::CompositionStage>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct RepairContext {
+    deadline: Option<Instant>,
+    evaluator_limit: Option<u64>,
+    evaluator_start: u64,
+}
+
+impl RepairContext {
+    fn deadline_exhausted(self) -> bool {
+        self.deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
 }
 
 /// Input for a composition-aware solver-backed gear repair. The caller must
@@ -1115,6 +1134,10 @@ pub struct ComposedGearRepairRequest<'a> {
     pub limits: gd_constraints::SolveLimits,
     pub min_base_changes: Option<u32>,
     pub max_base_changes: Option<u32>,
+    /// Absolute wall-clock bound for all downstream specialized stages.
+    pub deadline: Option<Instant>,
+    /// Maximum number of full evaluator requests made by those stages.
+    pub evaluator_limit: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -1128,6 +1151,9 @@ pub struct ComposedGearRepair {
     /// Wall time spent in the named addon/attribute/skill stages after the
     /// kernel returned its provisional assignment.
     pub specialized_wall_time: Duration,
+    /// The single final evaluator result for this composed candidate.
+    /// Callers must reuse it for scoring and reports.
+    pub evaluation: EvalOutcome,
 }
 
 #[derive(Debug, Clone)]
@@ -1140,13 +1166,25 @@ pub enum ComposedGearRepairFailure {
     StageNotPermitted {
         stage: crate::constraint_kernel::CompositionStage,
         message: String,
+        specialized_wall_time: Duration,
+        kernel_telemetry: Option<gd_constraints::KernelTelemetry>,
     },
     StageFailure {
         stage: crate::constraint_kernel::CompositionStage,
         message: String,
+        specialized_wall_time: Duration,
+        kernel_telemetry: Option<gd_constraints::KernelTelemetry>,
+    },
+    Limit {
+        stage: crate::constraint_kernel::CompositionStage,
+        message: String,
+        specialized_wall_time: Duration,
+        kernel_telemetry: Option<gd_constraints::KernelTelemetry>,
     },
     FinalAuthoritativeRejection {
         gates: crate::constraint_kernel::AuthoritativeGates,
+        specialized_wall_time: Duration,
+        kernel_telemetry: Option<gd_constraints::KernelTelemetry>,
     },
 }
 
@@ -1723,7 +1761,15 @@ impl<'a> SearchEngine<'a> {
         affected_slots: &[Slot],
         max_tier: u8,
     ) -> LocalGearRepair {
-        self.repair_gear_slots_inner(baseline, candidate, affected_slots, max_tier, None, None)
+        self.repair_gear_slots_inner(
+            baseline,
+            candidate,
+            affected_slots,
+            max_tier,
+            None,
+            None,
+            None,
+        )
     }
 
     /// Budgeted form used by pair advice. No evaluator call made by the
@@ -1742,6 +1788,7 @@ impl<'a> SearchEngine<'a> {
             affected_slots,
             max_tier,
             Some(eval_budget),
+            None,
             None,
         )
     }
@@ -1780,7 +1827,12 @@ impl<'a> SearchEngine<'a> {
                 message,
             } => {
                 return ComposedGearRepairOutcome::Failed(
-                    ComposedGearRepairFailure::StageNotPermitted { stage, message },
+                    ComposedGearRepairFailure::StageNotPermitted {
+                        stage,
+                        message,
+                        specialized_wall_time: Duration::ZERO,
+                        kernel_telemetry: None,
+                    },
                 );
             }
             crate::constraint_kernel::CompositionKernelOutcome::Infeasible {
@@ -1827,6 +1879,11 @@ impl<'a> SearchEngine<'a> {
 
         let mut stages_run = Vec::new();
         let specialized_start = Instant::now();
+        let context = RepairContext {
+            deadline: request.deadline,
+            evaluator_limit: request.evaluator_limit,
+            evaluator_start: self.work_snapshot().full_evaluator_requests,
+        };
         let skill_changed = skill_signature(&self.ev, request.baseline)
             != skill_signature(&self.ev, &pending.build);
         if !pending.attribute_deficits.is_empty() && !request.stages.attributes {
@@ -1834,6 +1891,12 @@ impl<'a> SearchEngine<'a> {
                 ComposedGearRepairFailure::StageNotPermitted {
                     stage: crate::constraint_kernel::CompositionStage::Attributes,
                     message: "the repair requires attribute changes, but the attribute stage is not authorized".into(),
+                    specialized_wall_time: specialized_start.elapsed(),
+                    // The kernel telemetry remains visible even when the
+                    // downstream stage is deliberately not permitted.
+                    // The status is still fail-closed.
+                    // (The backend time is reported by the ALNS caller.)
+                    kernel_telemetry: Some(pending.telemetry.clone()),
                 },
             );
         }
@@ -1842,6 +1905,8 @@ impl<'a> SearchEngine<'a> {
                 ComposedGearRepairFailure::StageNotPermitted {
                     stage: crate::constraint_kernel::CompositionStage::Skills,
                     message: "the repair changes effective skill bonuses, but the skill stage is not authorized".into(),
+                    specialized_wall_time: specialized_start.elapsed(),
+                    kernel_telemetry: Some(pending.telemetry.clone()),
                 },
             );
         }
@@ -1853,7 +1918,31 @@ impl<'a> SearchEngine<'a> {
             3,
             None,
             Some(request.stages),
+            Some(context),
         );
+        if let Some(stage) = staged.limit_stage {
+            return ComposedGearRepairOutcome::Failed(ComposedGearRepairFailure::Limit {
+                stage,
+                message: format!("{stage:?} repair limit reached"),
+                specialized_wall_time: specialized_start.elapsed(),
+                kernel_telemetry: Some(pending.telemetry.clone()),
+            });
+        }
+        if self.repair_context_exhausted(Some(context)) {
+            let stage = if request.stages.addons {
+                crate::constraint_kernel::CompositionStage::Addons
+            } else if request.stages.attributes {
+                crate::constraint_kernel::CompositionStage::Attributes
+            } else {
+                crate::constraint_kernel::CompositionStage::Skills
+            };
+            return ComposedGearRepairOutcome::Failed(ComposedGearRepairFailure::Limit {
+                stage,
+                message: format!("{stage:?} repair limit reached"),
+                specialized_wall_time: specialized_start.elapsed(),
+                kernel_telemetry: Some(pending.telemetry.clone()),
+            });
+        }
         if request.stages.addons {
             stages_run.push(crate::constraint_kernel::CompositionStage::Addons);
         }
@@ -1908,6 +1997,8 @@ impl<'a> SearchEngine<'a> {
                         failures.join("; ")
                     }
                 }),
+                specialized_wall_time: specialized_start.elapsed(),
+                kernel_telemetry: Some(pending.telemetry.clone()),
             });
         }
         let out = self.eval(&working);
@@ -1969,14 +2060,32 @@ impl<'a> SearchEngine<'a> {
                 stages_run,
                 kernel_telemetry: pending.telemetry,
                 specialized_wall_time: specialized_start.elapsed(),
+                evaluation: out,
             }))
         } else {
             ComposedGearRepairOutcome::Failed(
-                ComposedGearRepairFailure::FinalAuthoritativeRejection { gates },
+                ComposedGearRepairFailure::FinalAuthoritativeRejection {
+                    gates,
+                    specialized_wall_time: specialized_start.elapsed(),
+                    kernel_telemetry: Some(pending.telemetry.clone()),
+                },
             )
         }
     }
 
+    fn repair_context_exhausted(&self, context: Option<RepairContext>) -> bool {
+        context.is_some_and(|ctx| {
+            ctx.deadline_exhausted()
+                || ctx.evaluator_limit.is_some_and(|limit| {
+                    self.work_snapshot()
+                        .full_evaluator_requests
+                        .saturating_sub(ctx.evaluator_start)
+                        >= limit
+                })
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn repair_gear_slots_inner(
         &self,
         baseline: &Build,
@@ -1985,12 +2094,16 @@ impl<'a> SearchEngine<'a> {
         max_tier: u8,
         eval_limit: Option<u64>,
         composition_stages: Option<crate::constraint_kernel::CompositionStages>,
+        context: Option<RepairContext>,
     ) -> LocalGearRepair {
         let mut affected_slots = affected_slots.to_vec();
         affected_slots.sort_by_key(|slot| gd_model::items::slot_index(*slot));
         affected_slots.dedup();
         let mut evaluations = 0u64;
         let baseline_out = self.eval(baseline);
+        if context.is_some() {
+            evaluations = 1;
+        }
         let baseline_rank = self.rank(&baseline_out);
         // `working` is the stage chain. It advances even when a stage is
         // illegal or does not yet beat baseline; `best_legal` is kept
@@ -1999,6 +2112,7 @@ impl<'a> SearchEngine<'a> {
         let mut working_tier = 0u8;
         let mut best_legal: Option<(Build, RankKey, u8)> = None;
         let mut rejection = None;
+        let mut limit_stage = None;
 
         let candidate_legal = |build: &Build| {
             self.policy_is_valid(build)
@@ -2031,8 +2145,11 @@ impl<'a> SearchEngine<'a> {
                     &pools.components[slot_index],
                     &repaired,
                     &atomic,
-                    None,
-                    eval_limit.map(|limit| limit.saturating_sub(evaluations)),
+                    context.and_then(|ctx| ctx.deadline),
+                    context
+                        .and_then(|ctx| ctx.evaluator_limit)
+                        .or(eval_limit)
+                        .map(|limit| limit.saturating_sub(evaluations)),
                 );
                 evaluations += atomic.load(std::sync::atomic::Ordering::Relaxed);
                 if !self
@@ -2061,6 +2178,10 @@ impl<'a> SearchEngine<'a> {
                         }
                     }
                 }
+                if self.repair_context_exhausted(context) {
+                    limit_stage = Some(crate::constraint_kernel::CompositionStage::Addons);
+                    break;
+                }
             }
             if repaired != working {
                 working_tier = working_tier.max(1);
@@ -2080,7 +2201,11 @@ impl<'a> SearchEngine<'a> {
             }
         }
 
-        if max_tier >= 2 && allow_attributes {
+        if limit_stage.is_none() && self.repair_context_exhausted(context) {
+            limit_stage = Some(crate::constraint_kernel::CompositionStage::Addons);
+        }
+
+        if limit_stage.is_none() && max_tier >= 2 && allow_attributes {
             let mut allocator = crate::allocator::AttributeAllocator::new(
                 &self.ev,
                 &self.cfg.constraints,
@@ -2092,6 +2217,7 @@ impl<'a> SearchEngine<'a> {
             );
             allocator.budget = self.cfg.attribute_budget;
             allocator.eval_limit = eval_limit.map(|limit| limit.saturating_sub(evaluations));
+            allocator.deadline = context.and_then(|ctx| ctx.deadline);
             let mut allocator_evals = 0;
             let before = working.clone();
             let repaired = allocator.allocate(&working, &mut allocator_evals);
@@ -2112,9 +2238,13 @@ impl<'a> SearchEngine<'a> {
                     best_legal = Some((working.clone(), rank, 2));
                 }
             }
+            if self.repair_context_exhausted(context) {
+                limit_stage = Some(crate::constraint_kernel::CompositionStage::Attributes);
+            }
         }
 
-        if max_tier >= 3
+        if limit_stage.is_none()
+            && max_tier >= 3
             && allow_skills
             && skill_signature(&self.ev, baseline) != skill_signature(&self.ev, &working)
         {
@@ -2141,7 +2271,11 @@ impl<'a> SearchEngine<'a> {
             allocator.improvements_per_round = 2;
             let mut allocator_evals = 0;
             let before = working.clone();
-            let mut repaired = allocator.allocate_unbounded(&working, &mut allocator_evals);
+            let mut repaired = if let Some(deadline) = context.and_then(|ctx| ctx.deadline) {
+                allocator.allocate(&working, &mut allocator_evals, deadline)
+            } else {
+                allocator.allocate_unbounded(&working, &mut allocator_evals)
+            };
             // The one-slot repair is deliberately not allowed to rewrite
             // devotion layout or any other gear slot. Reapply only the
             // skill/mastery pins after the allocator's finite search.
@@ -2163,6 +2297,9 @@ impl<'a> SearchEngine<'a> {
                     best_legal = Some((working.clone(), rank, 3));
                 }
             }
+            if self.repair_context_exhausted(context) {
+                limit_stage = Some(crate::constraint_kernel::CompositionStage::Skills);
+            }
         }
 
         let Some((best, _, highest_tier)) = best_legal else {
@@ -2177,6 +2314,7 @@ impl<'a> SearchEngine<'a> {
                 working_secondary_changes,
                 rejection: rejection
                     .or_else(|| Some("candidate does not strictly improve baseline".into())),
+                limit_stage,
             };
         };
         let working_secondary_changes = local_secondary_changes(baseline, &working);
@@ -2189,6 +2327,7 @@ impl<'a> SearchEngine<'a> {
             evaluations,
             working_secondary_changes,
             rejection: None,
+            limit_stage,
         }
     }
 
@@ -5028,6 +5167,7 @@ impl<'a> SearchEngine<'a> {
                 let mut kernel_backend_wall_time = Duration::ZERO;
                 let mut kernel_work = gd_evaluator::cache::WorkSnapshot::default();
                 let mut specialized_repair_work = gd_evaluator::cache::WorkSnapshot::default();
+                let mut composed_evaluation: Option<EvalOutcome> = None;
                 let oracle_result = if kernel_selected {
                     let stats = global
                         .kernel_repairs
@@ -5063,6 +5203,7 @@ impl<'a> SearchEngine<'a> {
                                     specialized_duration,
                                     kernel_stage_work,
                                     specialized_work,
+                                    evaluation,
                                 )) => {
                                     cand = build;
                                     kernel_changed = changed;
@@ -5071,6 +5212,7 @@ impl<'a> SearchEngine<'a> {
                                     stats.specialized_wall_time += specialized_duration;
                                     kernel_work = kernel_stage_work;
                                     specialized_repair_work = specialized_work;
+                                    composed_evaluation = Some(evaluation);
                                     stats.repaired += 1;
                                     *stats
                                         .statuses
@@ -5079,6 +5221,7 @@ impl<'a> SearchEngine<'a> {
                                 }
                                 Err((status, work)) => {
                                     kernel_backend_wall_time = work.backend_wall_time;
+                                    stats.specialized_wall_time += work.specialized_wall_time;
                                     kernel_work = work.kernel;
                                     specialized_repair_work = work.specialized;
                                     *stats.statuses.entry(status).or_default() += 1;
@@ -5119,22 +5262,22 @@ impl<'a> SearchEngine<'a> {
                             .changed_slot_signatures
                             .entry(signature.clone())
                             .or_default() += 1;
-                        if stats.first_cross_event.is_none() {
-                            let free_signature = kernel_changed
-                                .iter()
-                                .map(|slot| slot.name())
-                                .collect::<Vec<_>>()
-                                .join("+");
-                            stats.first_cross_event =
-                                Some((ctl.stats().iterations + 1, free_signature, signature));
-                        }
                     }
                 }
                 if kernel_selected && !kernel_repaired {
                     if let Some(stats) = global.kernel_repairs.as_mut() {
-                        stats
-                            .work
-                            .add_assign(self.work_snapshot().saturating_delta(work_before));
+                        let total_work = self.work_snapshot().saturating_delta(work_before);
+                        stats.work.add_assign(total_work);
+                        debug_assert_eq!(
+                            total_work,
+                            sum_kernel_work(
+                                kernel_work,
+                                specialized_repair_work,
+                                gd_evaluator::cache::WorkSnapshot::default(),
+                                gd_evaluator::cache::WorkSnapshot::default(),
+                            ),
+                            "failed kernel ALNS work stages must reconcile"
+                        );
                     }
                     ctl.record(
                         di,
@@ -5163,6 +5306,7 @@ impl<'a> SearchEngine<'a> {
                 let mut oracle_agree = None;
                 let finalization_work_before = self.work_snapshot();
                 let finalization_start = kernel_selected.then(Instant::now);
+                let pre_finalization_candidate = cand.clone();
                 if self.oracle_telemetry
                     && let Some(result) = oracle_result
                     && result.used_leftover_sample
@@ -5187,18 +5331,23 @@ impl<'a> SearchEngine<'a> {
                 }
                 let eval_start = Instant::now();
                 let final_work_before = self.work_snapshot();
-                let out = self.eval(&cand);
+                let complete = SLOTS
+                    .iter()
+                    .all(|slot| *slot == Slot::OffHand || cand.gear.items.contains_key(slot));
+                let cheap_validator = self.validator_is_valid(&validator, &cand);
+                let cheap_policy = self.policy_is_valid(&cand);
+                let cheap_requirements = self.gear_requirements_met(&cand);
+                let cheap_loadout = gd_model::items::loadout_legal(self.ev.items, &cand.gear.items);
+                let out = if kernel_selected && cand == pre_finalization_candidate {
+                    composed_evaluation
+                        .take()
+                        .expect("composed repair must carry its final evaluation")
+                } else {
+                    self.eval(&cand)
+                };
                 if let Some(stats) = global.kernel_repairs.as_mut().filter(|_| kernel_selected) {
                     stats.evaluated += 1;
                     stats.evaluator_wall_time += eval_start.elapsed();
-                    let hash_start = Instant::now();
-                    let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
-                    stats.hash_wall_time += hash_start.elapsed();
-                    if kernel_hashes.insert(hash) {
-                        stats.unique_repaired += 1;
-                    } else {
-                        stats.duplicate_repaired += 1;
-                    }
                 }
                 global.candidates_generated += 1;
                 let candidate_feasible = self.constraint_report(&out).feasible;
@@ -5212,8 +5361,12 @@ impl<'a> SearchEngine<'a> {
                 // evaluator-derived constraint report is the final gate;
                 // infeasible candidates must never become incumbents even if
                 // their unconstrained score is higher.
-                let candidate_valid = kernel_selected && self.validator_is_valid(&validator, &cand);
-                let candidate_policy_valid = self.policy_is_valid(&cand);
+                let candidate_valid = kernel_selected
+                    && complete
+                    && cheap_validator
+                    && cheap_requirements
+                    && cheap_loadout;
+                let candidate_policy_valid = cheap_policy;
                 let accepted = if kernel_selected {
                     candidate_feasible
                         && candidate_valid
@@ -5222,6 +5375,18 @@ impl<'a> SearchEngine<'a> {
                 } else {
                     candidate_policy_valid && ctl.accept(delta)
                 };
+                if let Some(stats) = global.kernel_repairs.as_mut().filter(|_| kernel_selected) {
+                    if candidate_feasible && candidate_valid && candidate_policy_valid {
+                        let hash_start = Instant::now();
+                        let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
+                        stats.hash_wall_time += hash_start.elapsed();
+                        if kernel_hashes.insert(hash) {
+                            stats.unique_repaired += 1;
+                        } else {
+                            stats.duplicate_repaired += 1;
+                        }
+                    }
+                }
                 if let Some(stats) = global.kernel_repairs.as_mut().filter(|_| kernel_selected) {
                     let final_work = self.work_snapshot().saturating_delta(final_work_before);
                     stats.finalization_work.add_assign(finalization_work);
@@ -5253,6 +5418,46 @@ impl<'a> SearchEngine<'a> {
                             start.elapsed(),
                             f,
                         ));
+                    }
+                    // A crossing is an accepted improving multi-slot move.
+                    // This is the explicit study predicate; merely producing
+                    // a changed or feasible candidate is not a crossing.
+                    if accepted && delta > 0.0 && kernel_changed.len() >= 2 {
+                        let signature = kernel_changed
+                            .iter()
+                            .map(|slot| slot.name())
+                            .collect::<Vec<_>>()
+                            .join("+");
+                        let free_signature = kernel_changed
+                            .iter()
+                            .map(|slot| slot.name())
+                            .collect::<Vec<_>>()
+                            .join("+");
+                        let event = (ctl.stats().iterations + 1, free_signature, signature);
+                        if stats
+                            .first_cross_event
+                            .as_ref()
+                            .is_none_or(|old| event.0 < old.0)
+                        {
+                            stats.first_cross_event = Some(event);
+                        }
+                    }
+                }
+                if kernel_selected
+                    && accepted
+                    && candidate_feasible
+                    && candidate_valid
+                    && candidate_policy_valid
+                    && diverse.is_none()
+                    && archive.is_none()
+                    && let Some(stats) = global.kernel_repairs.as_mut()
+                {
+                    // Study runs without a configured/shared archive still
+                    // expose the run-local accepted front approximation.
+                    let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
+                    stats.frontier_hashes.insert(hash);
+                    if let Ok(point) = self.archive_point_cheap(&cand, &out) {
+                        stats.frontier_cells.insert(format!("{:?}", point.values));
                     }
                 }
                 if self.oracle_telemetry
@@ -5922,12 +6127,18 @@ impl<'a> SearchEngine<'a> {
             .iter()
             .copied()
             .filter(|slot| {
-                self.compiled_policy.as_ref().is_none_or(|policy| {
+                let policy_free = self.compiled_policy.as_ref().is_none_or(|policy| {
                     matches!(
                         policy.gear.base.get(slot),
                         None | Some(gd_model::build_policy::CompiledSlotBase::Free)
                     )
-                })
+                });
+                let legacy_locked = incumbent
+                    .gear
+                    .items
+                    .get(slot)
+                    .is_some_and(|path| self.item_matches_lock(path));
+                policy_free && !legacy_locked
             })
             .collect();
         if destroy_idx == 2 {
@@ -6012,21 +6223,12 @@ impl<'a> SearchEngine<'a> {
             },
             min_base_changes: Some(config.min_base_changes),
             max_base_changes: Some(config.max_base_changes),
+            deadline: Some(deadline),
+            evaluator_limit: Some(config.max_evaluator_requests),
         };
         let work_before = self.work_snapshot();
         let outcome = self.repair_gear_slots_composed(&request);
         let work = self.work_snapshot().saturating_delta(work_before);
-        if Instant::now() >= deadline || self.out_of_budget() {
-            let (kernel_work, specialized_work) = split_kernel_work(work);
-            return Err((
-                crate::alns::KernelRepairStatus::Limit,
-                Box::new(KernelRepairWork {
-                    kernel: kernel_work,
-                    specialized: specialized_work,
-                    backend_wall_time: Duration::ZERO,
-                }),
-            ));
-        }
         match outcome {
             ComposedGearRepairOutcome::Repaired(repaired) => {
                 let changed = repaired.changed_slots.clone();
@@ -6040,6 +6242,7 @@ impl<'a> SearchEngine<'a> {
                             backend_wall_time: Duration::from_millis(
                                 repaired.kernel_telemetry.backend_telemetry.wall_time_ms,
                             ),
+                            specialized_wall_time: Duration::ZERO,
                         }),
                     ));
                 }
@@ -6051,19 +6254,63 @@ impl<'a> SearchEngine<'a> {
                     repaired.specialized_wall_time,
                     kernel_work,
                     specialized_work,
+                    repaired.evaluation,
                 ))
             }
             ComposedGearRepairOutcome::Failed(failure) => {
                 let (kernel_work, specialized_work) = split_kernel_work(work);
-                let (status, backend_wall_time) = match failure {
-                    ComposedGearRepairFailure::StageNotPermitted { .. }
-                    | ComposedGearRepairFailure::StageFailure { .. } => (
+                let (status, backend_wall_time, specialized_wall_time) = match failure {
+                    ComposedGearRepairFailure::StageNotPermitted {
+                        specialized_wall_time,
+                        kernel_telemetry,
+                        ..
+                    } => (
                         crate::alns::KernelRepairStatus::SpecializedRepairFailure,
-                        Duration::ZERO,
+                        kernel_telemetry
+                            .as_ref()
+                            .map_or(Duration::ZERO, |telemetry| {
+                                Duration::from_millis(telemetry.backend_telemetry.wall_time_ms)
+                            }),
+                        specialized_wall_time,
                     ),
-                    ComposedGearRepairFailure::FinalAuthoritativeRejection { .. } => (
+                    ComposedGearRepairFailure::StageFailure {
+                        specialized_wall_time,
+                        kernel_telemetry,
+                        ..
+                    } => (
+                        crate::alns::KernelRepairStatus::SpecializedRepairFailure,
+                        kernel_telemetry
+                            .as_ref()
+                            .map_or(Duration::ZERO, |telemetry| {
+                                Duration::from_millis(telemetry.backend_telemetry.wall_time_ms)
+                            }),
+                        specialized_wall_time,
+                    ),
+                    ComposedGearRepairFailure::Limit {
+                        specialized_wall_time,
+                        kernel_telemetry,
+                        ..
+                    } => (
+                        crate::alns::KernelRepairStatus::Limit,
+                        kernel_telemetry
+                            .as_ref()
+                            .map_or(Duration::ZERO, |telemetry| {
+                                Duration::from_millis(telemetry.backend_telemetry.wall_time_ms)
+                            }),
+                        specialized_wall_time,
+                    ),
+                    ComposedGearRepairFailure::FinalAuthoritativeRejection {
+                        specialized_wall_time,
+                        kernel_telemetry,
+                        ..
+                    } => (
                         crate::alns::KernelRepairStatus::PostRepairGateFailure,
-                        Duration::ZERO,
+                        kernel_telemetry
+                            .as_ref()
+                            .map_or(Duration::ZERO, |telemetry| {
+                                Duration::from_millis(telemetry.backend_telemetry.wall_time_ms)
+                            }),
+                        specialized_wall_time,
                     ),
                     ComposedGearRepairFailure::Kernel {
                         code,
@@ -6094,7 +6341,7 @@ impl<'a> SearchEngine<'a> {
                             }
                             _ => crate::alns::KernelRepairStatus::InvalidRequest,
                         };
-                        (status, backend_wall_time)
+                        (status, backend_wall_time, Duration::ZERO)
                     }
                 };
                 Err((
@@ -6103,6 +6350,7 @@ impl<'a> SearchEngine<'a> {
                         kernel: kernel_work,
                         specialized: specialized_work,
                         backend_wall_time,
+                        specialized_wall_time,
                     }),
                 ))
             }
@@ -9884,7 +10132,7 @@ mod tests {
         assert_eq!(scope.len(), 2);
         let work_before = engine.work_snapshot();
         let mut evals = 0;
-        let (repaired, changed, _, _, kernel_work, specialized_work) = engine
+        let (repaired, changed, _, _, kernel_work, specialized_work, _) = engine
             .kernel_gear_repair(
                 &baseline,
                 &scope,
@@ -14740,6 +14988,8 @@ mod tests {
             },
             limits: Default::default(),
             min_base_changes: Some(1),
+            deadline: None,
+            evaluator_limit: None,
             max_base_changes: Some(1),
         });
         let ComposedGearRepairOutcome::Repaired(repaired) = outcome else {
@@ -14811,6 +15061,8 @@ mod tests {
             limits: Default::default(),
             min_base_changes: Some(1),
             max_base_changes: Some(1),
+            deadline: None,
+            evaluator_limit: None,
         });
         assert!(matches!(
             outcome,
@@ -14859,6 +15111,8 @@ mod tests {
             limits: Default::default(),
             min_base_changes: Some(1),
             max_base_changes: Some(1),
+            deadline: None,
+            evaluator_limit: None,
         });
         let ComposedGearRepairOutcome::Failed(ComposedGearRepairFailure::Kernel {
             message, ..
@@ -14899,6 +15153,8 @@ mod tests {
             limits: Default::default(),
             min_base_changes: Some(1),
             max_base_changes: Some(1),
+            deadline: None,
+            evaluator_limit: None,
         });
         let ComposedGearRepairOutcome::Repaired(repaired) = outcome else {
             panic!("ordinary kernel repair must remain valid: {outcome:?}");
@@ -14914,6 +15170,50 @@ mod tests {
         );
         assert_eq!(repaired.build.attributes, baseline.attributes);
         assert!(repaired.stages_run.is_empty());
+    }
+
+    #[test]
+    fn composed_kernel_repair_returns_typed_stage_limit() {
+        let (vocab, trees, mut db, baseline) = optimize_fixture();
+        db.items
+            .push(gear_item("alternate-helm", Slot::Head, false));
+        let (db, baseline) = complete_kernel_fixture(db_with(db.items, HashMap::new()), baseline);
+        let sets = HashMap::new();
+        let engine = SearchEngine::new(
+            evaluator(trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                constraints: noop_constraints(),
+                ..Default::default()
+            },
+        );
+        let outcome = engine.repair_gear_slots_composed(&ComposedGearRepairRequest {
+            baseline: &baseline,
+            free_slots: BTreeSet::from([Slot::Head]),
+            candidates: BTreeMap::from([(
+                Slot::Head,
+                crate::constraint_kernel::Layer1Candidates(vec![
+                    "helm".into(),
+                    "alternate-helm".into(),
+                ]),
+            )]),
+            stages: crate::constraint_kernel::CompositionStages {
+                addons: true,
+                ..Default::default()
+            },
+            limits: Default::default(),
+            min_base_changes: Some(1),
+            max_base_changes: Some(1),
+            deadline: Some(Instant::now() - Duration::from_millis(1)),
+            evaluator_limit: None,
+        });
+        assert!(matches!(
+            outcome,
+            ComposedGearRepairOutcome::Failed(ComposedGearRepairFailure::Limit {
+                stage: crate::constraint_kernel::CompositionStage::Addons,
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -14950,6 +15250,8 @@ mod tests {
             limits: Default::default(),
             min_base_changes: Some(1),
             max_base_changes: Some(1),
+            deadline: None,
+            evaluator_limit: None,
         });
         let ComposedGearRepairOutcome::Repaired(repaired) = outcome else {
             panic!("skill stage must complete the effective-skill transition: {outcome:?}");
@@ -15032,6 +15334,8 @@ mod tests {
             limits: Default::default(),
             min_base_changes: Some(1),
             max_base_changes: Some(1),
+            deadline: None,
+            evaluator_limit: None,
         });
         assert!(matches!(
             outcome,

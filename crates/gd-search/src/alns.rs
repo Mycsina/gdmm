@@ -69,6 +69,9 @@ impl KernelRepairConfig {
         if self.min_base_changes as usize > self.max_free_slots {
             return Err("kernel ALNS minimum changes exceed its largest free scope");
         }
+        if self.max_base_changes as usize > self.max_free_slots {
+            return Err("kernel ALNS maximum changes exceed its largest free scope");
+        }
         if self.max_iterations == 0 || self.max_evaluator_requests == 0 || self.max_restarts == 0 {
             return Err("kernel ALNS study caps must be positive");
         }
@@ -192,7 +195,11 @@ impl KernelRepairStats {
         self.chain_best_events
             .extend(other.chain_best_events.iter().copied());
         self.chain_best_events.sort_by_key(|event| event.1);
-        if self.first_cross_event.is_none() {
+        if other.first_cross_event.as_ref().is_some_and(|event| {
+            self.first_cross_event
+                .as_ref()
+                .is_none_or(|current| event.0 < current.0)
+        }) {
             self.first_cross_event = other.first_cross_event.clone();
         }
         self.frontier_cells
@@ -1510,6 +1517,14 @@ mod tests {
             .validate()
             .is_err()
         );
+        assert!(
+            KernelRepairConfig {
+                max_base_changes: 5,
+                ..KernelRepairConfig::default()
+            }
+            .validate()
+            .is_err()
+        );
         assert_eq!(
             crate::search::SearchEngine::REPAIR_OPERATORS.last(),
             Some(&"farmability_repair")
@@ -1538,5 +1553,22 @@ mod tests {
         assert_eq!(first.chain_best_events.len(), 2);
         assert!(first.chain_best_events[0].1 <= first.chain_best_events[1].1);
         assert!(first.chain_best_events[0].2 < first.chain_best_events[1].2);
+    }
+
+    #[test]
+    fn kernel_stats_merge_keeps_earliest_crossing() {
+        let mut first = KernelRepairStats {
+            first_cross_event: Some((8, "a".into(), "a".into())),
+            ..Default::default()
+        };
+        let second = KernelRepairStats {
+            first_cross_event: Some((3, "b".into(), "b".into())),
+            ..Default::default()
+        };
+        first.merge(&second);
+        assert_eq!(
+            first.first_cross_event.as_ref().map(|event| event.0),
+            Some(3)
+        );
     }
 }
