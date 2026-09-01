@@ -1104,3 +1104,15 @@ repair minimum remains incumbent-relative, while a compiled policy's maximum
 gear-change budget is anchored to its immutable policy baseline. No evaluator,
 ranking, default search, or ALNS behavior changed. See
 `evidence/m26/alns-repair-preflight.md` and its machine-readable results.
+
+## 2026-09-01 — M26-B repair composition boundary
+
+The strict Layer-1 repair path remains unchanged. A separate composition path
+can pass a solver-produced base-gear assignment to the existing addon,
+attribute, and skill repair stages when the request and compiled policy permit
+those stages. Only strength, dexterity, and intelligence deficits can defer.
+Level requirements remain kernel failures. The final boundary runs complete
+canonical validation, policy, requirements, constraint-report, and set-parity
+gates. Focused composition tests pass 5/5. No evaluator, ranking, default
+search, ALNS, or HiGHS model semantics changed. See
+`evidence/m26/repair-composition-boundary.md`.

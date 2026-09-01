@@ -220,6 +220,105 @@ pub enum RepairOutcome {
     },
 }
 
+/// A repair stage that can consume a pending base-gear assignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompositionStage {
+    Addons,
+    Attributes,
+    Skills,
+}
+
+impl CompositionStage {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Addons => "addons",
+            Self::Attributes => "attributes",
+            Self::Skills => "skills",
+        }
+    }
+}
+
+/// Explicit authorization for the existing specialized repair stages.
+/// `false` means that the stage cannot run for this composition request.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CompositionStages {
+    pub addons: bool,
+    pub attributes: bool,
+    pub skills: bool,
+}
+
+impl CompositionStages {
+    pub const fn allows(self, stage: CompositionStage) -> bool {
+        match stage {
+            CompositionStage::Addons => self.addons,
+            CompositionStage::Attributes => self.attributes,
+            CompositionStage::Skills => self.skills,
+        }
+    }
+}
+
+/// One non-level item requirement deficit that a downstream attribute stage
+/// can repair. Item level requirements never appear here.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttributeRequirementDeficit {
+    pub slot: Slot,
+    pub item: String,
+    pub strength: u32,
+    pub dexterity: u32,
+    pub intelligence: u32,
+}
+
+/// A base-gear assignment that passed kernel-owned gates and can enter the
+/// explicitly authorized specialized repair stages.
+#[derive(Debug, Clone)]
+pub struct CompositionKernelCandidate {
+    pub build: Build,
+    pub assignment: GearAssignment,
+    pub changed_slots: Vec<RepairChangedSlot>,
+    pub dispositions: TranslationDisposition,
+    pub gates: AuthoritativeGates,
+    pub attribute_deficits: Vec<AttributeRequirementDeficit>,
+    pub telemetry: KernelTelemetry,
+}
+
+/// A composition-aware base-gear request. The strict [`ConstraintKernel::repair`]
+/// path remains unchanged for callers that require every gate immediately.
+pub struct CompositionRepairRequest<'a> {
+    pub repair: RestrictedRepairRequest<'a>,
+    pub stages: CompositionStages,
+}
+
+#[derive(Debug, Clone)]
+pub enum CompositionKernelOutcome {
+    Candidate(Box<CompositionKernelCandidate>),
+    Infeasible {
+        diagnostics: BackendDiagnostics,
+        telemetry: KernelTelemetry,
+    },
+    Limit {
+        diagnostics: BackendDiagnostics,
+        telemetry: KernelTelemetry,
+    },
+    BackendFailure {
+        diagnostics: BackendDiagnostics,
+        telemetry: KernelTelemetry,
+    },
+    InvalidRequest {
+        error: Layer1Error,
+    },
+    StageNotPermitted {
+        stage: CompositionStage,
+        message: String,
+    },
+    KernelRejection {
+        error: Layer1Error,
+        gates: AuthoritativeGates,
+        build: Build,
+        dispositions: TranslationDisposition,
+        telemetry: KernelTelemetry,
+    },
+}
+
 /// Solver-independent service boundary.  `B` is deliberately supplied by
 /// the caller so tests and a future backend can replace HiGHS without
 /// changing model extraction or authoritative validation.
@@ -549,6 +648,140 @@ impl<B: FeasibilityBackend> ConstraintKernel<B> {
             }
         }
     }
+
+    /// Solve base gear for a composition-aware repair. The strict repair
+    /// method remains the default. This path accepts only an attribute
+    /// requirement deficit as an intermediate state for a named downstream
+    /// stage; level requirements and all other kernel failures remain hard.
+    pub fn repair_composed(
+        &mut self,
+        request: &CompositionRepairRequest<'_>,
+    ) -> CompositionKernelOutcome {
+        if let Some(stage) = disallowed_requested_stage(request) {
+            return CompositionKernelOutcome::StageNotPermitted {
+                stage,
+                message: format!(
+                    "the compiled build policy does not permit the {} repair stage",
+                    stage.name()
+                ),
+            };
+        }
+        let outcome = self.repair(&request.repair);
+        match outcome {
+            RepairOutcome::Repaired(value) => {
+                CompositionKernelOutcome::Candidate(Box::new(CompositionKernelCandidate {
+                    build: value.build,
+                    assignment: value.assignment,
+                    changed_slots: value.changed_slots,
+                    dispositions: value.dispositions,
+                    gates: value.gates,
+                    attribute_deficits: Vec::new(),
+                    telemetry: value.telemetry,
+                }))
+            }
+            RepairOutcome::Infeasible {
+                diagnostics,
+                telemetry,
+            } => CompositionKernelOutcome::Infeasible {
+                diagnostics,
+                telemetry,
+            },
+            RepairOutcome::Limit {
+                diagnostics,
+                telemetry,
+            } => CompositionKernelOutcome::Limit {
+                diagnostics,
+                telemetry,
+            },
+            RepairOutcome::BackendFailure {
+                diagnostics,
+                telemetry,
+            } => CompositionKernelOutcome::BackendFailure {
+                diagnostics,
+                telemetry,
+            },
+            RepairOutcome::InvalidBaseline { error } | RepairOutcome::InvalidRequest { error } => {
+                CompositionKernelOutcome::InvalidRequest { error }
+            }
+            RepairOutcome::TranslationFailure {
+                error,
+                telemetry: _,
+            } => CompositionKernelOutcome::InvalidRequest { error },
+            RepairOutcome::AuthoritativeRejection {
+                error,
+                gates,
+                build,
+                dispositions,
+                telemetry,
+            } => match attribute_requirement_deficits(&request.repair, &build) {
+                Ok(attribute_deficits) if !attribute_deficits.is_empty() => {
+                    let service = match restricted_service_request(&request.repair) {
+                        Ok(service) => service,
+                        Err(error) => return CompositionKernelOutcome::InvalidRequest { error },
+                    };
+                    let model_request = match extract_request(&service) {
+                        Ok(model_request) => model_request,
+                        Err(error) => return CompositionKernelOutcome::InvalidRequest { error },
+                    };
+                    let hard_gates = kernel_hard_gates(&service, &model_request, &build);
+                    if hard_gates.complete
+                        && hard_gates.validator
+                        && hard_gates.policy
+                        && hard_gates.set_parity
+                    {
+                        let assignment = match assignment_from_build(&build) {
+                            Ok(assignment) => assignment,
+                            Err(error) => {
+                                return CompositionKernelOutcome::KernelRejection {
+                                    error,
+                                    gates: hard_gates,
+                                    build,
+                                    dispositions,
+                                    telemetry,
+                                };
+                            }
+                        };
+                        let changed_slots = changed_slots(request.repair.baseline, &assignment);
+                        return CompositionKernelOutcome::Candidate(Box::new(
+                            CompositionKernelCandidate {
+                                build,
+                                assignment,
+                                changed_slots,
+                                dispositions,
+                                gates: hard_gates,
+                                attribute_deficits,
+                                telemetry,
+                            },
+                        ));
+                    }
+                    CompositionKernelOutcome::KernelRejection {
+                        error: Layer1Error::AuthoritativeRejection {
+                            code: "KERNEL_HARD_GATE_FAILED",
+                            message: hard_gates.violations.join("; "),
+                        },
+                        gates: hard_gates,
+                        build,
+                        dispositions,
+                        telemetry,
+                    }
+                }
+                Ok(_) => CompositionKernelOutcome::KernelRejection {
+                    error,
+                    gates,
+                    build,
+                    dispositions,
+                    telemetry,
+                },
+                Err(requirement_error) => CompositionKernelOutcome::KernelRejection {
+                    error: requirement_error,
+                    gates,
+                    build,
+                    dispositions,
+                    telemetry,
+                },
+            },
+        }
+    }
 }
 
 /// Adapts solver-independent kernel events to the shared evaluator/search
@@ -664,6 +897,182 @@ fn changed_slots(baseline: &Build, assignment: &GearAssignment) -> Vec<RepairCha
             })
         })
         .collect()
+}
+
+fn assignment_from_build(build: &Build) -> Result<GearAssignment, Layer1Error> {
+    let mut choices = BTreeMap::new();
+    for &slot in CANONICAL_SLOTS {
+        if let Some(path) = build.gear.items.get(&slot) {
+            choices.insert(slot, GearChoice::Item(path.clone()));
+        } else if slot == Slot::OffHand {
+            choices.insert(slot, GearChoice::Empty);
+        } else {
+            return Err(Layer1Error::Translation {
+                code: "MISSING_SLOT",
+                message: format!("build omitted {}", slot.name()),
+            });
+        }
+    }
+    Ok(GearAssignment { choices })
+}
+
+fn disallowed_requested_stage(request: &CompositionRepairRequest<'_>) -> Option<CompositionStage> {
+    let policy = request.repair.policy?;
+    if request.stages.addons
+        && request.repair.free_slots.iter().all(|slot| {
+            policy.components.frozen.contains_key(slot) && policy.augments.frozen.contains_key(slot)
+        })
+    {
+        return Some(CompositionStage::Addons);
+    }
+    if request.stages.attributes
+        && matches!(
+            policy.attributes,
+            gd_model::build_policy::CompiledAttributePolicy::FrozenToBaseline(_)
+        )
+    {
+        return Some(CompositionStage::Attributes);
+    }
+    if request.stages.skills && skill_stage_frozen(policy, request.repair.evaluator) {
+        return Some(CompositionStage::Skills);
+    }
+    None
+}
+
+fn skill_stage_frozen(policy: &CompiledBuildPolicy, evaluator: &Evaluator<'_>) -> bool {
+    let Some(baseline) = policy.baseline.as_ref() else {
+        return false;
+    };
+    evaluator
+        .trees
+        .iter()
+        .enumerate()
+        .all(|(tree_index, tree)| {
+            let bar_is_exact = policy
+                .skills
+                .pins
+                .get(&tree.mastery.path)
+                .is_some_and(|pins| {
+                    pins.len() == 1
+                        && matches!(pins[0], gd_model::build_policy::SkillPinKind::Exact(value)
+                        if u16::from(value)
+                            == baseline
+                                .mastery
+                                .get(tree_index)
+                                .copied()
+                                .unwrap_or_default())
+                });
+            let skills_are_exact = tree.skills.iter().all(|skill| {
+                policy.skills.pins.get(&skill.path).is_some_and(|pins| {
+                    pins.len() == 1
+                        && matches!(pins[0], gd_model::build_policy::SkillPinKind::Exact(value)
+                        if value == baseline.skills.points.get(&skill.path).copied().unwrap_or(0))
+                })
+            });
+            bar_is_exact && skills_are_exact
+        })
+}
+
+fn attribute_requirement_deficits(
+    request: &RestrictedRepairRequest<'_>,
+    build: &Build,
+) -> Result<Vec<AttributeRequirementDeficit>, Layer1Error> {
+    let mut deficits = Vec::new();
+    for (&slot, path) in &build.gear.items {
+        let Some(item) = find_item(request.evaluator.items, path) else {
+            return Err(Layer1Error::AuthoritativeRejection {
+                code: "UNKNOWN_ITEM",
+                message: format!("unknown item path {path}"),
+            });
+        };
+        let mut without_item = build.clone();
+        without_item.gear.items.remove(&slot);
+        let (base, _, _) = fold_build_base(request.evaluator, &without_item, request.character);
+        if request.character.level < item.reqs[0] {
+            return Err(Layer1Error::AuthoritativeRejection {
+                code: "LEVEL_REQUIREMENT",
+                message: format!(
+                    "{} in {} requires level {}, current level {}",
+                    item.path,
+                    slot.name(),
+                    item.reqs[0],
+                    request.character.level
+                ),
+            });
+        }
+        let stat = |name: &str| {
+            request
+                .evaluator
+                .vocab
+                .get(name)
+                .and_then(|index| base.get(index as usize))
+                .copied()
+                .unwrap_or(0.0)
+        };
+        let strength = item.reqs[1];
+        let dexterity = item.reqs[2];
+        let intelligence = item.reqs[3];
+        let missing_strength = (strength as f32 - stat("characterStrength")).max(0.0);
+        let missing_dexterity = (dexterity as f32 - stat("characterDexterity")).max(0.0);
+        let missing_intelligence = (intelligence as f32 - stat("characterIntelligence")).max(0.0);
+        if missing_strength > 0.0 || missing_dexterity > 0.0 || missing_intelligence > 0.0 {
+            deficits.push(AttributeRequirementDeficit {
+                slot,
+                item: item.path.clone(),
+                strength,
+                dexterity,
+                intelligence,
+            });
+        }
+    }
+    Ok(deficits)
+}
+
+fn kernel_hard_gates(
+    request: &Layer1ServiceRequest<'_>,
+    model_request: &Layer1Request,
+    build: &Build,
+) -> AuthoritativeGates {
+    let meter = request.evaluator.cache.work_meter();
+    let mut gates = AuthoritativeGates {
+        complete: CANONICAL_SLOTS
+            .iter()
+            .all(|slot| *slot == Slot::OffHand || build.gear.items.contains_key(slot)),
+        ..AuthoritativeGates::default()
+    };
+    meter.record_kernel_completeness_gate();
+    if !gates.complete {
+        gates.violations.push("missing required gear slot".into());
+        return gates;
+    }
+    meter.record_kernel_validator_gate();
+    let violations = request.validator.validate(build);
+    gates.validator = violations
+        .iter()
+        .all(|violation| violation.severity != gd_model::validation::Severity::Error);
+    record_violations(&mut gates, violations);
+    gates.policy = request.policy.is_none_or(|policy| {
+        policy.is_valid(
+            build,
+            request.evaluator.items,
+            request.evaluator.trees,
+            request.evaluator.constellations,
+        )
+    });
+    meter.record_kernel_policy_gate();
+    if !gates.policy {
+        gates
+            .violations
+            .push("compiled build policy rejected build".into());
+    }
+    gates.set_parity = set_parity(request, model_request, build);
+    meter.record_kernel_set_parity_check();
+    if !gates.set_parity {
+        gates
+            .violations
+            .push("set-tier projection differs from evaluator fold".into());
+    }
+    gates
 }
 
 fn effective_max_base_changes(

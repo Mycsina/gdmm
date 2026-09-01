@@ -110,6 +110,14 @@ before validator, policy, requirements, constraint-report, evaluator, or
 archive use. Infeasible, limit, and backend errors fail closed with typed
 status and telemetry.
 
+### INV-SRCH-10 — Composable repair stages own named constraints
+
+An intermediate repair stage owns only its named constraints. A deferred
+constraint requires a named downstream stage that the request authorizes and
+the compiled policy permits. The final repair boundary always runs complete
+canonical validation, policy, requirements, constraint-report, and set-parity
+gates. An invalid intermediate build cannot reach evaluation or archive use.
+
 ## Interaction/session invariants
 
 ### INV-INT-01 — Session owns lifetime, not semantics

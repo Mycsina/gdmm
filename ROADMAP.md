@@ -52,6 +52,15 @@ passed the authoritative gates. The next smallest fix is to compose
 requirement/attribute repair with solver-backed gear repair. Do not tune ALNS
 or start macro-search until this boundary is repaired.
 
+### M26-B — Repair composition boundary
+
+The strict kernel repair path stays unchanged. The composition path passes a
+kernel-produced gear assignment to the existing addon, attribute, and skill
+stages only when the request and compiled policy permit those stages. Only
+strength, dexterity, and intelligence deficits can defer. Level requirements
+remain kernel failures. The final repair boundary runs every authoritative
+gate.
+
 After that repair, run the ALNS adequacy gate described below.
 
 Questions:

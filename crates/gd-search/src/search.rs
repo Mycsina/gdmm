@@ -2,7 +2,7 @@
 //! simulated annealing over skills/attributes, beam search over devotions,
 //! iterated coordinate descent with restarts.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -1026,6 +1026,61 @@ pub struct LocalGearRepair {
     pub rejection: Option<String>,
 }
 
+/// Input for a composition-aware solver-backed gear repair. The caller must
+/// name every specialized stage that the repair is allowed to use.
+pub struct ComposedGearRepairRequest<'a> {
+    pub baseline: &'a Build,
+    pub free_slots: BTreeSet<Slot>,
+    pub candidates: BTreeMap<Slot, crate::constraint_kernel::Layer1Candidates>,
+    pub stages: crate::constraint_kernel::CompositionStages,
+    pub limits: gd_constraints::SolveLimits,
+    pub min_base_changes: Option<u32>,
+    pub max_base_changes: Option<u32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ComposedGearRepair {
+    pub build: Build,
+    pub changed_slots: Vec<Slot>,
+    pub stages_run: Vec<crate::constraint_kernel::CompositionStage>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ComposedGearRepairFailure {
+    Kernel {
+        code: String,
+        message: String,
+    },
+    StageNotPermitted {
+        stage: crate::constraint_kernel::CompositionStage,
+        message: String,
+    },
+    StageFailure {
+        stage: crate::constraint_kernel::CompositionStage,
+        message: String,
+    },
+    FinalAuthoritativeRejection {
+        gates: crate::constraint_kernel::AuthoritativeGates,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub enum ComposedGearRepairOutcome {
+    Repaired(Box<ComposedGearRepair>),
+    Failed(ComposedGearRepairFailure),
+}
+
+fn error_code(error: &crate::constraint_kernel::Layer1Error) -> &'static str {
+    match error {
+        crate::constraint_kernel::Layer1Error::InvalidRequest { code, .. }
+        | crate::constraint_kernel::Layer1Error::UnsupportedPolicy { code, .. }
+        | crate::constraint_kernel::Layer1Error::UnsupportedConstraint { code, .. }
+        | crate::constraint_kernel::Layer1Error::UnsupportedField { code, .. }
+        | crate::constraint_kernel::Layer1Error::Translation { code, .. }
+        | crate::constraint_kernel::Layer1Error::AuthoritativeRejection { code, .. } => code,
+    }
+}
+
 fn skill_signature(ev: &gd_evaluator::build::Evaluator<'_>, build: &Build) -> Vec<(String, u8)> {
     let mut signature = Vec::new();
     for tree in ev.trees {
@@ -1582,7 +1637,7 @@ impl<'a> SearchEngine<'a> {
         affected_slots: &[Slot],
         max_tier: u8,
     ) -> LocalGearRepair {
-        self.repair_gear_slots_inner(baseline, candidate, affected_slots, max_tier, None)
+        self.repair_gear_slots_inner(baseline, candidate, affected_slots, max_tier, None, None)
     }
 
     /// Budgeted form used by pair advice. No evaluator call made by the
@@ -1601,7 +1656,201 @@ impl<'a> SearchEngine<'a> {
             affected_slots,
             max_tier,
             Some(eval_budget),
+            None,
         )
+    }
+
+    /// Compose a solver-backed base-gear assignment with explicitly
+    /// authorized addon, attribute, and skill repair stages. This method
+    /// does not alter the default search or the strict kernel repair path.
+    pub fn repair_gear_slots_composed(
+        &self,
+        request: &ComposedGearRepairRequest<'_>,
+    ) -> ComposedGearRepairOutcome {
+        let character = self.char_config(request.baseline);
+        let validator = BuildValidator::new(self.ev.trees, self.ev.items, self.devotion_rules);
+        let kernel_request = crate::constraint_kernel::CompositionRepairRequest {
+            repair: crate::constraint_kernel::RestrictedRepairRequest {
+                baseline: request.baseline,
+                free_slots: request.free_slots.clone(),
+                candidates: request.candidates.clone(),
+                policy: self.effective_policy(),
+                constraints: &self.cfg.constraints,
+                evaluator: &self.ev,
+                character: &character,
+                validator: &validator,
+                limits: request.limits,
+                min_base_changes: request.min_base_changes,
+                max_base_changes: request.max_base_changes,
+            },
+            stages: request.stages,
+        };
+        let mut kernel =
+            crate::constraint_kernel::ConstraintKernel::new(gd_constraints::HighsBackend::new());
+        let pending = match kernel.repair_composed(&kernel_request) {
+            crate::constraint_kernel::CompositionKernelOutcome::Candidate(candidate) => *candidate,
+            crate::constraint_kernel::CompositionKernelOutcome::StageNotPermitted {
+                stage,
+                message,
+            } => {
+                return ComposedGearRepairOutcome::Failed(
+                    ComposedGearRepairFailure::StageNotPermitted { stage, message },
+                );
+            }
+            crate::constraint_kernel::CompositionKernelOutcome::Infeasible {
+                diagnostics, ..
+            } => {
+                return ComposedGearRepairOutcome::Failed(ComposedGearRepairFailure::Kernel {
+                    code: diagnostics.code,
+                    message: diagnostics.message,
+                });
+            }
+            crate::constraint_kernel::CompositionKernelOutcome::Limit { diagnostics, .. } => {
+                return ComposedGearRepairOutcome::Failed(ComposedGearRepairFailure::Kernel {
+                    code: diagnostics.code,
+                    message: diagnostics.message,
+                });
+            }
+            crate::constraint_kernel::CompositionKernelOutcome::BackendFailure {
+                diagnostics,
+                ..
+            } => {
+                return ComposedGearRepairOutcome::Failed(ComposedGearRepairFailure::Kernel {
+                    code: diagnostics.code,
+                    message: diagnostics.message,
+                });
+            }
+            crate::constraint_kernel::CompositionKernelOutcome::InvalidRequest { error }
+            | crate::constraint_kernel::CompositionKernelOutcome::KernelRejection {
+                error, ..
+            } => {
+                return ComposedGearRepairOutcome::Failed(ComposedGearRepairFailure::Kernel {
+                    code: error_code(&error).to_string(),
+                    message: error.to_string(),
+                });
+            }
+        };
+
+        let mut stages_run = Vec::new();
+        let skill_changed = skill_signature(&self.ev, request.baseline)
+            != skill_signature(&self.ev, &pending.build);
+        if !pending.attribute_deficits.is_empty() && !request.stages.attributes {
+            return ComposedGearRepairOutcome::Failed(
+                ComposedGearRepairFailure::StageNotPermitted {
+                    stage: crate::constraint_kernel::CompositionStage::Attributes,
+                    message: "the repair requires attribute changes, but the attribute stage is not authorized".into(),
+                },
+            );
+        }
+        if skill_changed && !request.stages.skills {
+            return ComposedGearRepairOutcome::Failed(
+                ComposedGearRepairFailure::StageNotPermitted {
+                    stage: crate::constraint_kernel::CompositionStage::Skills,
+                    message: "the repair changes effective skill bonuses, but the skill stage is not authorized".into(),
+                },
+            );
+        }
+        let affected: Vec<Slot> = request.free_slots.iter().copied().collect();
+        let staged = self.repair_gear_slots_inner(
+            request.baseline,
+            &pending.build,
+            &affected,
+            3,
+            None,
+            Some(request.stages),
+        );
+        if request.stages.addons {
+            stages_run.push(crate::constraint_kernel::CompositionStage::Addons);
+        }
+        if request.stages.attributes {
+            stages_run.push(crate::constraint_kernel::CompositionStage::Attributes);
+        }
+        if request.stages.skills && skill_changed {
+            stages_run.push(crate::constraint_kernel::CompositionStage::Skills);
+        }
+        let working = staged.working;
+        let requirements_ok = self.gear_requirements_met(&working);
+        let loadout_ok = gd_model::items::loadout_legal(self.ev.items, &working.gear.items);
+        if !requirements_ok || !loadout_ok {
+            let stage = if !pending.attribute_deficits.is_empty() {
+                crate::constraint_kernel::CompositionStage::Attributes
+            } else if skill_changed {
+                crate::constraint_kernel::CompositionStage::Skills
+            } else {
+                crate::constraint_kernel::CompositionStage::Addons
+            };
+            return ComposedGearRepairOutcome::Failed(ComposedGearRepairFailure::StageFailure {
+                stage,
+                message: staged.rejection.unwrap_or_else(|| {
+                    "the authorized repair stage did not produce a legal build".into()
+                }),
+            });
+        }
+        let out = self.eval(&working);
+        let report = self.constraint_report(&out);
+        let kernel_set_parity = pending.gates.set_parity;
+        let mut gates = pending.gates;
+        gates.complete = gd_model::items::SLOTS
+            .iter()
+            .all(|slot| *slot == Slot::OffHand || working.gear.items.contains_key(slot));
+        gates.validator = self.validator_is_valid(&validator, &working);
+        gates.policy = self.policy_is_valid(&working);
+        gates.requirements = requirements_ok;
+        gates.constraint_report = report.feasible;
+        gates.set_parity = kernel_set_parity;
+        if !gates.complete {
+            gates.violations.push("missing required gear slot".into());
+        }
+        if !gates.validator {
+            gates
+                .violations
+                .push("authoritative validator rejected build".into());
+        }
+        if !gates.policy {
+            gates
+                .violations
+                .push("compiled build policy rejected build".into());
+        }
+        if !gates.requirements {
+            gates
+                .violations
+                .push("authoritative item requirements rejected build".into());
+        }
+        if !gates.constraint_report {
+            gates
+                .violations
+                .push("authoritative constraint report rejected build".into());
+        }
+        if !gates.set_parity {
+            gates
+                .violations
+                .push("set-tier projection differs from evaluator fold".into());
+        }
+        if gates.complete
+            && gates.validator
+            && gates.policy
+            && gates.requirements
+            && gates.constraint_report
+            && gates.set_parity
+        {
+            let changed_slots = request
+                .free_slots
+                .iter()
+                .copied()
+                .filter(|slot| {
+                    request.baseline.gear.items.get(slot) != working.gear.items.get(slot)
+                })
+                .collect();
+            ComposedGearRepairOutcome::Repaired(Box::new(ComposedGearRepair {
+                build: working,
+                changed_slots,
+                stages_run,
+            }))
+        } else {
+            ComposedGearRepairOutcome::Failed(
+                ComposedGearRepairFailure::FinalAuthoritativeRejection { gates },
+            )
+        }
     }
 
     fn repair_gear_slots_inner(
@@ -1611,6 +1860,7 @@ impl<'a> SearchEngine<'a> {
         affected_slots: &[Slot],
         max_tier: u8,
         eval_limit: Option<u64>,
+        composition_stages: Option<crate::constraint_kernel::CompositionStages>,
     ) -> LocalGearRepair {
         let mut affected_slots = affected_slots.to_vec();
         affected_slots.sort_by_key(|slot| gd_model::items::slot_index(*slot));
@@ -1642,7 +1892,10 @@ impl<'a> SearchEngine<'a> {
             rejection = Some("tier 0 candidate is not legal".to_string());
         }
 
-        if max_tier >= 1 {
+        let allow_addons = composition_stages.is_none_or(|stages| stages.addons);
+        let allow_attributes = composition_stages.is_none_or(|stages| stages.attributes);
+        let allow_skills = composition_stages.is_none_or(|stages| stages.skills);
+        if max_tier >= 1 && allow_addons {
             let pools = self.build_pools(self.ev.items);
             let mut repaired = working.clone();
             for slot in &affected_slots {
@@ -1703,7 +1956,7 @@ impl<'a> SearchEngine<'a> {
             }
         }
 
-        if max_tier >= 2 {
+        if max_tier >= 2 && allow_attributes {
             let mut allocator = crate::allocator::AttributeAllocator::new(
                 &self.ev,
                 &self.cfg.constraints,
@@ -1738,6 +1991,7 @@ impl<'a> SearchEngine<'a> {
         }
 
         if max_tier >= 3
+            && allow_skills
             && skill_signature(&self.ev, baseline) != skill_signature(&self.ev, &working)
         {
             let mut allocator = crate::allocator::SkillAllocator::new(
@@ -13419,6 +13673,276 @@ mod tests {
     }
 
     #[test]
+    fn composed_kernel_repair_defers_attribute_requirement_to_existing_stage() {
+        let (mut vocab, trees, mut db, mut baseline) = optimize_fixture();
+        vocab.intern("characterStrength");
+        vocab.intern("characterDexterity");
+        vocab.intern("characterIntelligence");
+        let mut gated = gear_item("gated-helm", Slot::Head, false);
+        gated.reqs[1] = 100;
+        let gated_id = db.items.len() as u32;
+        gated.id = gated_id;
+        db.items.push(gated);
+        (db, baseline) = complete_kernel_fixture(db_with(db.items, HashMap::new()), baseline);
+        baseline.gear.items.insert(Slot::Head, "helm".to_string());
+        let sets = HashMap::new();
+        let engine = SearchEngine::new(
+            evaluator(trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                attribute_budget: Some(50),
+                ..Default::default()
+            },
+        );
+        let outcome = engine.repair_gear_slots_composed(&ComposedGearRepairRequest {
+            baseline: &baseline,
+            free_slots: BTreeSet::from([Slot::Head]),
+            candidates: BTreeMap::from([(
+                Slot::Head,
+                crate::constraint_kernel::Layer1Candidates(vec![
+                    "helm".into(),
+                    "gated-helm".into(),
+                ]),
+            )]),
+            stages: crate::constraint_kernel::CompositionStages {
+                attributes: true,
+                ..Default::default()
+            },
+            limits: Default::default(),
+            min_base_changes: Some(1),
+            max_base_changes: Some(1),
+        });
+        let ComposedGearRepairOutcome::Repaired(repaired) = outcome else {
+            panic!("attribute stage must repair the solver candidate: {outcome:?}");
+        };
+        assert_eq!(
+            repaired
+                .build
+                .gear
+                .items
+                .get(&Slot::Head)
+                .map(String::as_str),
+            Some("gated-helm")
+        );
+        assert!(repaired.build.attributes[0] > baseline.attributes[0]);
+        assert_eq!(repaired.changed_slots, vec![Slot::Head]);
+        assert_eq!(
+            repaired.stages_run,
+            vec![crate::constraint_kernel::CompositionStage::Attributes]
+        );
+    }
+
+    #[test]
+    fn composed_kernel_repair_reports_frozen_attribute_stage() {
+        let (mut vocab, trees, mut db, mut baseline) = optimize_fixture();
+        vocab.intern("characterStrength");
+        vocab.intern("characterDexterity");
+        vocab.intern("characterIntelligence");
+        let mut gated = gear_item("gated-helm", Slot::Head, false);
+        gated.reqs[1] = 100;
+        let gated_id = db.items.len() as u32;
+        gated.id = gated_id;
+        db.items.push(gated);
+        (db, baseline) = complete_kernel_fixture(db_with(db.items, HashMap::new()), baseline);
+        baseline.gear.items.insert(Slot::Head, "helm".to_string());
+        let policy = gd_model::build_policy::CompiledBuildPolicy {
+            baseline: Some(baseline.clone()),
+            attributes: gd_model::build_policy::CompiledAttributePolicy::FrozenToBaseline(
+                baseline.attributes,
+            ),
+            ..Default::default()
+        };
+        let sets = HashMap::new();
+        let engine = SearchEngine::new(
+            evaluator(trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                attribute_budget: Some(50),
+                policy: Some(policy),
+                ..Default::default()
+            },
+        );
+        let outcome = engine.repair_gear_slots_composed(&ComposedGearRepairRequest {
+            baseline: &baseline,
+            free_slots: BTreeSet::from([Slot::Head]),
+            candidates: BTreeMap::from([(
+                Slot::Head,
+                crate::constraint_kernel::Layer1Candidates(vec![
+                    "helm".into(),
+                    "gated-helm".into(),
+                ]),
+            )]),
+            stages: crate::constraint_kernel::CompositionStages {
+                attributes: true,
+                ..Default::default()
+            },
+            limits: Default::default(),
+            min_base_changes: Some(1),
+            max_base_changes: Some(1),
+        });
+        assert!(matches!(
+            outcome,
+            ComposedGearRepairOutcome::Failed(ComposedGearRepairFailure::StageNotPermitted {
+                stage: crate::constraint_kernel::CompositionStage::Attributes,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn composed_kernel_repair_never_defers_level_requirement() {
+        let (vocab, trees, mut db, mut baseline) = optimize_fixture();
+        let mut gated = gear_item("level-gated-helm", Slot::Head, false);
+        gated.reqs[0] = 101;
+        let gated_id = db.items.len() as u32;
+        gated.id = gated_id;
+        db.items.push(gated);
+        (db, baseline) = complete_kernel_fixture(db_with(db.items, HashMap::new()), baseline);
+        baseline.gear.items.insert(Slot::Head, "helm".to_string());
+        let sets = HashMap::new();
+        let engine = SearchEngine::new(
+            evaluator(trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                attribute_budget: Some(50),
+                ..Default::default()
+            },
+        );
+        let outcome = engine.repair_gear_slots_composed(&ComposedGearRepairRequest {
+            baseline: &baseline,
+            free_slots: BTreeSet::from([Slot::Head]),
+            candidates: BTreeMap::from([(
+                Slot::Head,
+                crate::constraint_kernel::Layer1Candidates(vec![
+                    "helm".into(),
+                    "level-gated-helm".into(),
+                ]),
+            )]),
+            stages: crate::constraint_kernel::CompositionStages {
+                attributes: true,
+                ..Default::default()
+            },
+            limits: Default::default(),
+            min_base_changes: Some(1),
+            max_base_changes: Some(1),
+        });
+        let ComposedGearRepairOutcome::Failed(ComposedGearRepairFailure::Kernel {
+            message, ..
+        }) = outcome
+        else {
+            panic!("level requirement must fail at the kernel boundary: {outcome:?}");
+        };
+        assert!(message.contains("LEVEL_REQUIREMENT"));
+    }
+
+    #[test]
+    fn composed_kernel_repair_keeps_ordinary_candidate_without_extra_stages() {
+        let (vocab, trees, mut db, baseline) = optimize_fixture();
+        let alternate = gear_item("alternate-helm", Slot::Head, false);
+        db.items.push(alternate);
+        let (db, baseline) = complete_kernel_fixture(db_with(db.items, HashMap::new()), baseline);
+        let sets = HashMap::new();
+        let engine = SearchEngine::new(
+            evaluator(trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                ..Default::default()
+            },
+        );
+        let outcome = engine.repair_gear_slots_composed(&ComposedGearRepairRequest {
+            baseline: &baseline,
+            free_slots: BTreeSet::from([Slot::Head]),
+            candidates: BTreeMap::from([(
+                Slot::Head,
+                crate::constraint_kernel::Layer1Candidates(vec![
+                    "helm".into(),
+                    "alternate-helm".into(),
+                ]),
+            )]),
+            stages: Default::default(),
+            limits: Default::default(),
+            min_base_changes: Some(1),
+            max_base_changes: Some(1),
+        });
+        let ComposedGearRepairOutcome::Repaired(repaired) = outcome else {
+            panic!("ordinary kernel repair must remain valid: {outcome:?}");
+        };
+        assert_eq!(
+            repaired
+                .build
+                .gear
+                .items
+                .get(&Slot::Head)
+                .map(String::as_str),
+            Some("alternate-helm")
+        );
+        assert_eq!(repaired.build.attributes, baseline.attributes);
+        assert!(repaired.stages_run.is_empty());
+    }
+
+    #[test]
+    fn composed_kernel_repair_runs_exact_skill_stage_for_effective_skill_change() {
+        let (vocab, trees, mut db, baseline) = optimize_fixture();
+        let mut alternate = gear_item("skill-helm", Slot::Head, false);
+        alternate.skill_bonuses = vec![("main".to_string(), 1)];
+        db.items.push(alternate);
+        let (db, baseline) = complete_kernel_fixture(db_with(db.items, HashMap::new()), baseline);
+        let sets = HashMap::new();
+        let engine = SearchEngine::new(
+            evaluator(trees, &vocab, &sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".to_string()),
+                constraints: noop_constraints(),
+                ..Default::default()
+            },
+        );
+        let outcome = engine.repair_gear_slots_composed(&ComposedGearRepairRequest {
+            baseline: &baseline,
+            free_slots: BTreeSet::from([Slot::Head]),
+            candidates: BTreeMap::from([(
+                Slot::Head,
+                crate::constraint_kernel::Layer1Candidates(vec![
+                    "helm".into(),
+                    "skill-helm".into(),
+                ]),
+            )]),
+            stages: crate::constraint_kernel::CompositionStages {
+                skills: true,
+                ..Default::default()
+            },
+            limits: Default::default(),
+            min_base_changes: Some(1),
+            max_base_changes: Some(1),
+        });
+        let ComposedGearRepairOutcome::Repaired(repaired) = outcome else {
+            panic!("skill stage must complete the effective-skill transition: {outcome:?}");
+        };
+        assert_eq!(
+            repaired
+                .build
+                .gear
+                .items
+                .get(&Slot::Head)
+                .map(String::as_str),
+            Some("skill-helm")
+        );
+        assert!(
+            repaired
+                .stages_run
+                .contains(&crate::constraint_kernel::CompositionStage::Skills)
+        );
+    }
+
+    #[test]
     fn local_repair_chains_beneficial_addon_into_attribute_repair() {
         let (vocab, trees, mut db, mut baseline) = optimize_fixture();
         baseline.skills.points.insert("main".to_string(), 1);
@@ -13856,6 +14380,25 @@ mod tests {
                 ..Default::default()
             },
         )
+    }
+
+    fn complete_kernel_fixture(mut db: ItemDb, mut baseline: Build) -> (ItemDb, Build) {
+        let mut items = db.items;
+        for &slot in SLOTS {
+            if slot == Slot::OffHand || baseline.gear.items.contains_key(&slot) {
+                continue;
+            }
+            let item_slot = if slot == Slot::Ring2 {
+                Slot::Ring1
+            } else {
+                slot
+            };
+            let path = format!("kernel-base-{slot:?}");
+            baseline.gear.items.insert(slot, path.clone());
+            items.push(gear_item(&path, item_slot, false));
+        }
+        db = db_with(items, HashMap::new());
+        (db, baseline)
     }
 
     #[test]

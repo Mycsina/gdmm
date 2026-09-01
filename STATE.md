@@ -81,7 +81,7 @@ authoritative gates.
 - Macro/hierarchical search: plausible if M24-D shows basin sensitivity.
 - General CP-SAT: non-goal unless a future bounded subproblem clearly benefits.
 
-## M26 ALNS repair preflight
+## M26 repair composition boundary
 
 The first bounded solver-backed repair preflight found a composition gap. The
 kernel requirements gate runs before the existing attribute repair. A Head
@@ -93,9 +93,16 @@ The two-slot and four-slot synthetic transitions passed. Two full Grenado
 scopes also passed all authoritative gates. The +skill specialized path passed
 independently, but it did not exercise a kernel-produced base candidate.
 
-The ALNS adequacy gate is blocked until attribute/requirement repair composes
-with solver-backed gear repair, or the experiment is narrowed to transitions
-the current kernel can represent.
+The strict kernel repair path remains unchanged. A separate composition path
+now allows a solver-produced base assignment to enter the existing addon,
+attribute, and skill stages when the request and compiled policy permit them.
+Only strength, dexterity, and intelligence deficits can defer. Level
+requirements remain kernel failures. The final path runs complete canonical
+validation, policy, requirements, constraint-report, and set-parity gates.
+
+Focused M26-B tests cover the requirement trap, frozen attributes, level
+requirements, and stage authorization. The ALNS adequacy gate remains blocked
+until its controller uses this composition path.
 
 The eventual gate must answer:
 
