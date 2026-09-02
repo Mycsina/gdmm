@@ -4,6 +4,10 @@ cargo run --release -p gd-cli -- --game-dir "$GAME" import-save fixtures/import/
 # Build the evidence-only study binary
 cargo build --release --manifest-path tools/prototypes/Cargo.toml --bin alns-compatibility-study
 
+# Check that accounting uses the pre-finalization WorkMeter field rather than
+# the post-finalization kernel statistics counter.
+cargo test --manifest-path tools/prototypes/Cargo.toml --bin alns-compatibility-study accounting_uses_pre_finalization_work_meter_delta
+
 # Corrected study runs are split by phase because full-domain kernel repairs
 # can take over a minute. Remove the output first, then each invocation appends
 # its phase records to the same path.

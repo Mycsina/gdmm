@@ -16,7 +16,7 @@ use gd_model::skills;
 use gd_model::store;
 use gd_model::charsheet::CharConfig;
 use gd_model::vocab::StatVocab;
-use gd_search::alns::{KernelRepairConfig, KernelSelector};
+use gd_search::alns::{KernelRepairConfig, KernelRepairStats, KernelSelector};
 use gd_search::bench::run_kernel_alns_case;
 use gd_search::constraint_kernel::{CompositionStages, Layer1Candidates};
 use gd_search::search::{
@@ -38,6 +38,14 @@ fn normalized_scope(slots: &[Slot]) -> String {
         .map(|slot| slot.name().replace(' ', ""))
         .collect::<Vec<_>>()
         .join("+")
+}
+
+fn accounting_record(stats: &KernelRepairStats, kernel_work: gd_evaluator::cache::WorkSnapshot) -> Value {
+    json!({
+        "kernel_pre_finalization_full_evaluator_requests": kernel_work.full_evaluator_requests,
+        "kernel_evaluation_reuses": stats.evaluation_reuses,
+        "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated",
+    })
 }
 
 fn parse_build(value: &Value) -> Result<Build> {
@@ -453,11 +461,7 @@ fn main() -> Result<()> {
                     "outcome_work": outcome.work,
                     "telemetry": telemetry,
                 });
-                record["accounting"] = serde_json::json!({
-                    "kernel_pre_finalization_full_evaluator_requests": k.evaluated,
-                    "kernel_evaluation_reuses": k.evaluation_reuses,
-                    "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated",
-                });
+                record["accounting"] = accounting_record(k, k.kernel_work);
                 if kernel_only {
                     let slots = study_slots.context("kernel-only run has no scheduled scope")?;
                     record["schedule"] = serde_json::json!({
@@ -513,4 +517,27 @@ fn main() -> Result<()> {
     fs::create_dir_all(parent)?;
     fs::write(&out_path, serde_json::to_vec_pretty(&records)?)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accounting_uses_pre_finalization_work_meter_delta() {
+        let mut stats = KernelRepairStats::default();
+        stats.evaluated = 0;
+        stats.evaluation_reuses = 3;
+        let mut kernel_work = gd_evaluator::cache::WorkSnapshot::default();
+        kernel_work.full_evaluator_requests = 23_456;
+
+        assert_eq!(
+            accounting_record(&stats, kernel_work),
+            json!({
+                "kernel_pre_finalization_full_evaluator_requests": 23_456,
+                "kernel_evaluation_reuses": 3,
+                "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated",
+            })
+        );
+    }
 }
