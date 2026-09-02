@@ -339,6 +339,9 @@ pub struct JointAttrGearOracle<'a> {
     /// Point budget override ( benchmark instances); `None` keeps the
     /// level-derived budget (109 at level 100).
     pub attribute_budget: Option<u32>,
+    /// Optional cumulative evaluation cap supplied by the opt-in search
+    /// controller. `None` preserves the standalone oracle budget.
+    pub eval_limit: Option<u64>,
 }
 
 impl<'a> JointAttrGearOracle<'a> {
@@ -360,6 +363,7 @@ impl<'a> JointAttrGearOracle<'a> {
             target,
             level,
             attribute_budget,
+            eval_limit: None,
         }
     }
 
@@ -402,7 +406,7 @@ impl<'a> JointAttrGearOracle<'a> {
         let mut changed = false;
         let mut result = OracleProposalResult::not_triggered();
         for _round in 0..ORACLE_ROUNDS {
-            if Instant::now() >= deadline {
+            if Instant::now() >= deadline || self.eval_limit.is_some_and(|limit| *evals >= limit) {
                 break;
             }
             let interesting =
@@ -434,7 +438,9 @@ impl<'a> JointAttrGearOracle<'a> {
                         }
                     }
                     for &item_id in &seen {
-                        if used >= ORACLE_EVAL_CAP {
+                        if used >= ORACLE_EVAL_CAP
+                            || self.eval_limit.is_some_and(|limit| *evals >= limit)
+                        {
                             break 'outer;
                         }
                         if Instant::now() >= deadline {
@@ -526,6 +532,9 @@ impl<'a> JointAttrGearOracle<'a> {
         used: &mut u64,
         evals: &mut u64,
     ) -> RankKey {
+        if self.eval_limit.is_some_and(|limit| *evals >= limit) {
+            return (0, 0.0, 0.0, 0.0);
+        }
         let cfg =
             charsheet::CharConfig::from_allocations(self.level, cand.attributes, cand.mastery);
         scratch.work.fill(0.0);

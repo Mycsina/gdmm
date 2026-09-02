@@ -32,6 +32,12 @@ struct KernelRepairWork {
     specialized_wall_time: Duration,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct JointWorkCap {
+    full_evaluator_limit: u64,
+    allocator_probe_limit: u64,
+}
+
 type KernelRepairResult = Result<
     (
         Build,
@@ -561,6 +567,10 @@ pub struct SearchEngine<'a> {
     /// Engine-wide evaluation counter. `budget_evals` stops every run mode
     /// once this reaches the configured value.
     evals_used: std::sync::atomic::AtomicU64,
+    /// Temporary absolute work limits for one opt-in joint action. Repair
+    /// loops consult `out_of_budget`, so specialist paths cannot continue
+    /// after the common action cap is exhausted.
+    joint_work_cap: Option<JointWorkCap>,
     /// One merged policy for this run. Legacy lock flags are absorbed once
     /// at construction; hot paths borrow this value and never clone it.
     compiled_policy: Option<gd_model::build_policy::CompiledBuildPolicy>,
@@ -1118,7 +1128,9 @@ pub struct LocalGearRepair {
 struct RepairContext {
     deadline: Option<Instant>,
     evaluator_limit: Option<u64>,
+    allocator_probe_limit: Option<u64>,
     evaluator_start: u64,
+    allocator_probe_start: u64,
 }
 
 impl RepairContext {
@@ -1142,6 +1154,8 @@ pub struct ComposedGearRepairRequest<'a> {
     pub deadline: Option<Instant>,
     /// Maximum number of full evaluator requests made by those stages.
     pub evaluator_limit: Option<u64>,
+    /// Maximum allocator probes made by those stages.
+    pub allocator_probe_limit: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -1409,6 +1423,7 @@ impl<'a> SearchEngine<'a> {
             initializer_active: false,
             timing_start: None,
             evals_used: std::sync::atomic::AtomicU64::new(0),
+            joint_work_cap: None,
             compiled_policy,
             rng: StdRng::seed_from_u64(0),
             gear_swap_cursor: 0,
@@ -1895,7 +1910,9 @@ impl<'a> SearchEngine<'a> {
         let context = RepairContext {
             deadline: request.deadline,
             evaluator_limit: request.evaluator_limit,
+            allocator_probe_limit: request.allocator_probe_limit,
             evaluator_start: repair_evaluator_start,
+            allocator_probe_start: self.work_snapshot().allocator_probes,
         };
         let skill_changed = skill_signature(&self.ev, request.baseline)
             != skill_signature(&self.ev, &pending.build);
@@ -2115,6 +2132,12 @@ impl<'a> SearchEngine<'a> {
                     self.work_snapshot()
                         .full_evaluator_requests
                         .saturating_sub(ctx.evaluator_start)
+                        >= limit
+                })
+                || ctx.allocator_probe_limit.is_some_and(|limit| {
+                    self.work_snapshot()
+                        .allocator_probes
+                        .saturating_sub(ctx.allocator_probe_start)
                         >= limit
                 })
         })
@@ -4002,6 +4025,27 @@ impl<'a> SearchEngine<'a> {
         self.cfg
             .budget_evals
             .is_some_and(|b| self.evals_used() >= b)
+            || self.joint_work_cap.is_some_and(|cap| {
+                let work = self.work_snapshot();
+                work.full_evaluator_requests >= cap.full_evaluator_limit
+                    || work.allocator_probes >= cap.allocator_probe_limit
+            })
+    }
+
+    /// Remaining per-candidate allowance for a legacy specialist invoked as
+    /// one opt-in joint action. The allocators issue one full-evaluator and
+    /// one allocator-probe event per candidate, so the lower remaining cap
+    /// protects both shared limits.
+    fn joint_remaining_evaluator_requests(&self) -> Option<u64> {
+        self.joint_work_cap.map(|cap| {
+            let work = self.work_snapshot();
+            cap.full_evaluator_limit
+                .saturating_sub(work.full_evaluator_requests)
+                .min(
+                    cap.allocator_probe_limit
+                        .saturating_sub(work.allocator_probes),
+                )
+        })
     }
 
     pub fn run(&mut self, items: &ItemDb) -> SearchOutcome {
@@ -5255,6 +5299,32 @@ impl<'a> SearchEngine<'a> {
                     let (di, ri) = ctl.choose_pair(selector);
                     (di, ri, None, BTreeMap::new())
                 };
+                if joint_actions_enabled {
+                    let config = self
+                        .cfg
+                        .kernel_repair
+                        .expect("joint actions require config");
+                    let repair_name = repair_operators[ri];
+                    let kernel_selected = repair_name == "kernel_gear";
+                    let before = self.work_snapshot();
+                    let full_used = before
+                        .full_evaluator_requests
+                        .saturating_sub(kernel_study_work_start.full_evaluator_requests);
+                    let probes_used = before
+                        .allocator_probes
+                        .saturating_sub(kernel_study_work_start.allocator_probes);
+                    self.joint_work_cap = Some(JointWorkCap {
+                        full_evaluator_limit: before.full_evaluator_requests.saturating_add(
+                            config
+                                .max_evaluator_requests
+                                .saturating_sub(full_used)
+                                .saturating_sub(u64::from(!kernel_selected)),
+                        ),
+                        allocator_probe_limit: before.allocator_probes.saturating_add(
+                            config.max_allocator_probes.saturating_sub(probes_used),
+                        ),
+                    });
+                }
                 let repair_name = repair_operators[ri];
                 let kernel_selected = repair_name == "kernel_gear";
                 if kernel_selected && let Some(stats) = global.kernel_repairs.as_mut() {
@@ -5275,7 +5345,7 @@ impl<'a> SearchEngine<'a> {
                     selected_action
                         .and_then(|action| joint_scopes.get(&action.destroy).cloned())
                         .map(Ok)
-                        .unwrap_or_else(|| self.kernel_gear_scope(&incumbent, di, config))
+                        .unwrap_or_else(|| self.kernel_gear_scope(&incumbent, di, config, None))
                 } else {
                     self.apply_destroy(&mut cand, di);
                     Err(crate::alns::KernelRepairStatus::NonGearDestroyScope)
@@ -5358,16 +5428,35 @@ impl<'a> SearchEngine<'a> {
                                 {
                                     let mut bounded_config =
                                         self.cfg.kernel_repair.expect("operator requires config");
-                                    let used = self
-                                        .work_snapshot()
-                                        .full_evaluator_requests
-                                        .saturating_sub(
-                                            kernel_study_work_start.full_evaluator_requests,
-                                        );
+                                    let work = self.work_snapshot();
+                                    let used = work.full_evaluator_requests.saturating_sub(
+                                        kernel_study_work_start.full_evaluator_requests,
+                                    );
+                                    let probes = work
+                                        .allocator_probes
+                                        .saturating_sub(kernel_study_work_start.allocator_probes);
                                     bounded_config.max_evaluator_requests =
                                         bounded_config.max_evaluator_requests.saturating_sub(used);
+                                    if joint_actions_enabled {
+                                        bounded_config.max_evaluator_requests =
+                                            bounded_config.max_evaluator_requests.min(
+                                                bounded_config
+                                                    .max_allocator_probes
+                                                    .saturating_sub(probes),
+                                            );
+                                    }
                                     bounded_config
                                 },
+                                selected_action.map_or_else(
+                                    || {
+                                        crate::alns::NeighborhoodAction::new(
+                                            crate::alns::DestroyKind::ALL[di],
+                                            crate::alns::RepairKind::KernelGear,
+                                        )
+                                        .downstream_stages()
+                                    },
+                                    |action| action.downstream_stages(),
+                                ),
                                 &mut evals,
                                 deadline,
                             ) {
@@ -5487,9 +5576,18 @@ impl<'a> SearchEngine<'a> {
                         let distinct =
                             cand != incumbent && joint_hashes.insert(self.ev.build_hash(&cand));
                         let row = ctl.joint_action_telemetry_mut().action_mut(action);
+                        if cand == incumbent {
+                            row.no_ops += 1;
+                        } else {
+                            row.failed_repairs += 1;
+                        }
                         row.successful_repairs += u64::from(kernel_repaired);
                         row.distinct_candidates += u64::from(distinct);
-                        row.duplicate_proposals += u64::from(!distinct);
+                        // A duplicate is a successfully produced canonical
+                        // candidate that was already observed.  Kernel
+                        // failures and unchanged proposals have their own
+                        // outcome counters and must not inflate duplicates.
+                        row.duplicate_proposals += u64::from(cand != incumbent && !distinct);
                         row.kernel_solves += action_work.kernel_solve_requests;
                         row.specialized_repairs += action_work.kernel_repair_requests;
                         row.evaluator_requests += action_work.full_evaluator_requests;
@@ -5498,6 +5596,7 @@ impl<'a> SearchEngine<'a> {
                         row.wall_time += action_start.elapsed();
                         ctl.record_joint_action(action, crate::alns::Outcome::Rejected);
                     }
+                    self.joint_work_cap = None;
                     ctl.iteration();
                     continue;
                 }
@@ -5537,7 +5636,14 @@ impl<'a> SearchEngine<'a> {
                     oracle_block.measurement_runtime += m_start.elapsed();
                     oracle_agree = Some(refined.attributes == cand.attributes);
                 }
-                self.spend_remaining(&mut cand);
+                // The composed kernel already returns the authoritative
+                // candidate evaluation. Keeping that exact candidate avoids
+                // a second full evaluation after the joint cap is consumed;
+                // specialist legacy actions retain the ordinary final
+                // spend/fill step.
+                if !(joint_actions_enabled && kernel_selected) {
+                    self.spend_remaining(&mut cand);
+                }
                 if self.cfg.preserve_initial_build {
                     cand = self.normalize_build_for_evaluation(&cand);
                 }
@@ -5717,70 +5823,70 @@ impl<'a> SearchEngine<'a> {
                 // enforces the bounds and the epsilon-dominance filter, so
                 // dominated inserts are rejected here.
                 let archive_start = kernel_selected.then(Instant::now);
+                let shared_archive_gate = candidate_feasible
+                    && if joint_actions_enabled {
+                        // Joint actions share the same complete authoritative
+                        // gates used for acceptance.  The composed kernel has
+                        // already checked set parity before returning its
+                        // candidate.
+                        candidate_valid && candidate_policy_valid
+                    } else {
+                        // Preserve the ordinary diverse-search archive path
+                        // exactly; it predates the opt-in joint gate.
+                        self.validator_is_valid(&validator, &cand) && self.policy_is_valid(&cand)
+                    };
                 if let Some(shared) = &diverse
-                    && candidate_feasible
+                    && shared_archive_gate
                 {
-                    let candidate_valid = self.validator_is_valid(&validator, &cand);
-                    #[cfg(test)]
-                    if !candidate_valid {
-                        self.archive_gate_rejections += 1;
-                    }
-                    if candidate_valid && self.policy_is_valid(&cand) {
-                        let cheap = match self.archive_point_cheap(&cand, &out) {
-                            Ok(point) => Some(point),
-                            Err(error) => {
-                                eprintln!("candidate rejected by frontier projection: {error}");
-                                None
-                            }
+                    let cheap = match self.archive_point_cheap(&cand, &out) {
+                        Ok(point) => Some(point),
+                        Err(error) => {
+                            eprintln!("candidate rejected by frontier projection: {error}");
+                            None
+                        }
+                    };
+                    let projection_occupied = {
+                        let s = shared.lock().unwrap();
+                        !accepted
+                            && cheap
+                                .as_ref()
+                                .is_some_and(|point| s.contains_projection(point))
+                    };
+                    if projection_occupied {
+                        global.projection_skips += 1;
+                    } else {
+                        let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
+                        let Ok(point) = self.archive_point_for(&cand, &out) else {
+                            diverse_stop
+                                .as_ref()
+                                .expect("diverse archive has stop signal")
+                                .store(true, std::sync::atomic::Ordering::Release);
+                            break 'restarts;
                         };
-                        let projection_occupied = {
-                            let s = shared.lock().unwrap();
-                            !accepted
-                                && cheap
-                                    .as_ref()
-                                    .is_some_and(|point| s.contains_projection(point))
-                        };
-                        if projection_occupied {
-                            global.projection_skips += 1;
-                        } else {
-                            let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
-                            let Ok(point) = self.archive_point_for(&cand, &out) else {
-                                diverse_stop
-                                    .as_ref()
-                                    .expect("diverse archive has stop signal")
-                                    .store(true, std::sync::atomic::Ordering::Release);
-                                break 'restarts;
-                            };
-                            let frontier_cell = format!("{:?}", point.values);
-                            let insertion = self.submit_shared_candidate(
-                                shared,
-                                chain,
-                                hash,
-                                cand.clone(),
-                                point,
-                            );
-                            if kernel_selected
-                                && matches!(
-                                    insertion,
-                                    Ok(crate::diverse::InsertResult::Accepted)
-                                        | Ok(crate::diverse::InsertResult::AcceptedEvicted)
-                                )
-                            {
-                                let stats = global
-                                    .kernel_repairs
-                                    .as_mut()
-                                    .expect("kernel stats enabled");
-                                stats.archive_insertions += 1;
-                                stats.frontier_hashes.insert(hash);
-                                stats.frontier_cells.insert(frontier_cell);
-                            }
-                            if insertion.is_err() {
-                                diverse_stop
-                                    .as_ref()
-                                    .expect("diverse archive has stop signal")
-                                    .store(true, std::sync::atomic::Ordering::Release);
-                                break 'restarts;
-                            }
+                        let frontier_cell = format!("{:?}", point.values);
+                        let insertion =
+                            self.submit_shared_candidate(shared, chain, hash, cand.clone(), point);
+                        if kernel_selected
+                            && matches!(
+                                insertion,
+                                Ok(crate::diverse::InsertResult::Accepted)
+                                    | Ok(crate::diverse::InsertResult::AcceptedEvicted)
+                            )
+                        {
+                            let stats = global
+                                .kernel_repairs
+                                .as_mut()
+                                .expect("kernel stats enabled");
+                            stats.archive_insertions += 1;
+                            stats.frontier_hashes.insert(hash);
+                            stats.frontier_cells.insert(frontier_cell);
+                        }
+                        if insertion.is_err() {
+                            diverse_stop
+                                .as_ref()
+                                .expect("diverse archive has stop signal")
+                                .store(true, std::sync::atomic::Ordering::Release);
+                            break 'restarts;
                         }
                     }
                 } else if let Some(local_archive) = archive.as_mut()
@@ -5825,11 +5931,20 @@ impl<'a> SearchEngine<'a> {
                 };
                 if let Some(action) = selected_action {
                     let action_work = self.work_snapshot().saturating_delta(action_work_start);
-                    let distinct = !unchanged && joint_hashes.insert(self.ev.build_hash(&cand));
+                    let produced = !unchanged
+                        && candidate_feasible
+                        && candidate_valid
+                        && candidate_policy_valid;
+                    let distinct = produced && joint_hashes.insert(self.ev.build_hash(&cand));
                     let row = ctl.joint_action_telemetry_mut().action_mut(action);
-                    row.successful_repairs += u64::from(!unchanged);
+                    if unchanged {
+                        row.no_ops += 1;
+                    } else if !candidate_feasible || !candidate_valid || !candidate_policy_valid {
+                        row.failed_repairs += 1;
+                    }
+                    row.successful_repairs += u64::from(produced);
                     row.distinct_candidates += u64::from(distinct);
-                    row.duplicate_proposals += u64::from(!unchanged && !distinct);
+                    row.duplicate_proposals += u64::from(produced && !distinct);
                     row.kernel_solves += action_work.kernel_solve_requests;
                     row.specialized_repairs += action_work.kernel_repair_requests;
                     row.evaluator_requests += action_work.full_evaluator_requests;
@@ -5838,6 +5953,7 @@ impl<'a> SearchEngine<'a> {
                     row.wall_time += action_start.elapsed();
                     ctl.record_joint_action(action, outcome);
                 }
+                self.joint_work_cap = None;
                 ctl.record(
                     di, ri, outcome, d_evals, r_evals, d_runtime, r_runtime, trapped, still,
                 );
@@ -6417,6 +6533,7 @@ impl<'a> SearchEngine<'a> {
         incumbent: &Build,
         destroy_idx: usize,
         config: crate::alns::KernelRepairConfig,
+        pools: Option<&Pools>,
     ) -> Result<BTreeSet<Slot>, crate::alns::KernelRepairStatus> {
         if destroy_idx >= 3 {
             return Err(crate::alns::KernelRepairStatus::NonGearDestroyScope);
@@ -6436,7 +6553,20 @@ impl<'a> SearchEngine<'a> {
                     .items
                     .get(slot)
                     .is_some_and(|path| self.item_matches_lock(path));
-                policy_free && !legacy_locked
+                let alternate_locked = pools.is_some_and(|pools| {
+                    let Some(current) = incumbent.gear.items.get(slot) else {
+                        return false;
+                    };
+                    let fragments = self.lock_fragments_for(current);
+                    let current_id = self.ev.items.by_path.get(current).copied();
+                    !fragments.is_empty()
+                        && pools.items[*slot as usize].iter().any(|id| {
+                            let name = self.ev.items.items[*id as usize].name.to_ascii_lowercase();
+                            Some(*id) != current_id
+                                && fragments.iter().all(|fragment| name.contains(fragment))
+                        })
+                });
+                policy_free && (!legacy_locked || alternate_locked)
             })
             .collect();
         if destroy_idx == 2 {
@@ -6535,18 +6665,20 @@ impl<'a> SearchEngine<'a> {
             else {
                 continue;
             };
-            let Ok(free_slots) = self.kernel_gear_scope(incumbent, destroy_idx, config) else {
+            let Ok(free_slots) =
+                self.kernel_gear_scope(incumbent, destroy_idx, config, Some(pools))
+            else {
                 continue;
             };
             let scope = KernelActionScope {
                 free_slots: free_slots.clone(),
                 min_free_slots: config.min_free_slots,
                 max_free_slots: config.max_free_slots,
-                permitted_stages: crate::constraint_kernel::CompositionStages {
-                    addons: true,
-                    attributes: true,
-                    skills: true,
-                },
+                permitted_stages: crate::alns::NeighborhoodAction::new(
+                    destroy,
+                    RepairKind::KernelGear,
+                )
+                .downstream_stages(),
             };
             let scoped_context = NeighborhoodApplicabilityContext {
                 selected_subsystems: &selected_subsystems,
@@ -6594,6 +6726,7 @@ impl<'a> SearchEngine<'a> {
         pools: &Pools,
         _validator: &BuildValidator<'_>,
         config: crate::alns::KernelRepairConfig,
+        stages: crate::constraint_kernel::CompositionStages,
         _evals: &mut u64,
         deadline: Instant,
     ) -> KernelRepairResult {
@@ -6606,9 +6739,27 @@ impl<'a> SearchEngine<'a> {
         let candidates = free_slots
             .iter()
             .map(|slot| {
+                // A legacy lock is a name constraint, not a frozen slot. If
+                // the incumbent satisfies one or more lock fragments, keep
+                // only alternate pool items satisfying the same fragments.
+                // The incumbent remains in the domain so the solver can
+                // legally choose no change when that is optimal.
+                let lock_fragments = incumbent
+                    .gear
+                    .items
+                    .get(slot)
+                    .map(|path| self.lock_fragments_for(path))
+                    .unwrap_or_default();
                 let paths = pools.items[*slot as usize]
                     .iter()
-                    .map(|id| self.ev.items.items[*id as usize].path.clone())
+                    .filter_map(|id| {
+                        let item = self.ev.items.items.get(*id as usize)?;
+                        (lock_fragments.is_empty()
+                            || lock_fragments
+                                .iter()
+                                .all(|fragment| item.name.to_ascii_lowercase().contains(fragment)))
+                        .then(|| item.path.clone())
+                    })
                     .collect();
                 (*slot, crate::constraint_kernel::Layer1Candidates(paths))
             })
@@ -6617,11 +6768,7 @@ impl<'a> SearchEngine<'a> {
             baseline: incumbent,
             free_slots: free_slots.clone(),
             candidates,
-            stages: crate::constraint_kernel::CompositionStages {
-                addons: true,
-                attributes: true,
-                skills: true,
-            },
+            stages,
             limits: {
                 let remaining = deadline.saturating_duration_since(Instant::now());
                 let mut limits = config.limits;
@@ -6636,6 +6783,10 @@ impl<'a> SearchEngine<'a> {
             max_base_changes: Some(config.max_base_changes),
             deadline: Some(deadline),
             evaluator_limit: Some(config.max_evaluator_requests),
+            allocator_probe_limit: self.joint_work_cap.map(|cap| {
+                cap.allocator_probe_limit
+                    .saturating_sub(self.work_snapshot().allocator_probes)
+            }),
         };
         let work_before = self.work_snapshot();
         let outcome = self.repair_gear_slots_composed(&request);
@@ -7269,7 +7420,10 @@ impl<'a> SearchEngine<'a> {
                 break;
             }
             let mut cands: Vec<(RankKey, Build)> = Vec::new();
-            for (ci, &class) in self.cfg.classes.iter().enumerate() {
+            'candidate_scan: for (ci, &class) in self.cfg.classes.iter().enumerate() {
+                if self.joint_work_cap.is_some() && self.out_of_budget() {
+                    break 'candidate_scan;
+                }
                 let tree = self.ev.tree(class);
                 if build.mastery[ci] < u16::from(tree.mastery.max_level) {
                     let mut c = build.clone();
@@ -7277,6 +7431,9 @@ impl<'a> SearchEngine<'a> {
                     if !self.policy_is_valid(&c) {
                         self.record_pre_evaluation_rejection("skill_policy");
                         continue;
+                    }
+                    if self.joint_work_cap.is_some() && self.out_of_budget() {
+                        break 'candidate_scan;
                     }
                     let out = self.eval(&c);
                     cands.push((self.rank(&out), c));
@@ -7307,6 +7464,9 @@ impl<'a> SearchEngine<'a> {
                     }
                     let room = u32::from(skill.max_level - cur).min(budget - spent);
                     for k in [1u32, room] {
+                        if self.joint_work_cap.is_some() && self.out_of_budget() {
+                            break 'candidate_scan;
+                        }
                         let mut c = build.clone();
                         c.skills.points.insert(skill.path.clone(), cur + k as u8);
                         if !self.policy_is_valid(&c) {
@@ -7470,6 +7630,10 @@ impl<'a> SearchEngine<'a> {
             self.cfg.level,
             self.cfg.attribute_budget,
         );
+        let mut oracle = oracle;
+        oracle.eval_limit = self
+            .joint_remaining_evaluator_requests()
+            .map(|remaining| evals.saturating_add(remaining));
         // The oracle proposes slot replacements without knowing the
         // locks; snapshot the locked slots and restore any it touches (the
         // attribute proposal stands — attributes cannot violate a gear lock).
@@ -8118,205 +8282,208 @@ impl<'a> SearchEngine<'a> {
             let ev = &self.ev;
             let beam_cfg = self.cfg.beam_width;
             let slot_start = Instant::now();
-            let scored_prefixes: Vec<PrefixScanResult> = beam
-                .par_iter()
-                .enumerate()
-                .map(|(task_idx, (b, base, counts, folded, ext))| {
-                    let task_start = Instant::now();
-                    // Per-slot exhaustive scan with the beam prefix fixed.
-                    let mut scored: Vec<ScoredBeamState> =
-                        Vec::with_capacity(pool.len() + usize::from(*slot == Slot::OffHand));
-                    // One scratch buffer per prefix for the per-candidate
-                    // set-tier fold: the candidate's base is copied into it
-                    // (memcpy, no allocation) instead of cloned per item.
-                    let mut base_work: Vec<f32> = vec![0.0; base.len()];
-                    let mut scratch: Vec<f32> = vec![0.0; base.len()];
-                    // Caller-owned buffer for the eval's 60KB skill-base
-                    // overlay (see main_skill_dps_inner): per-prefix, reused
-                    // by every candidate of this scan.
-                    let mut eval_scratch: Vec<f32> = Vec::new();
-                    // The candidate build is the prefix build with this item
-                    // equipped. It is cloned ONCE per prefix and the gear map
-                    // is swapped in place per item (scoring only reads it);
-                    // kept candidates are cloned when materialized after the
-                    // sort — never per evaluated item.
-                    let mut cand = b.clone();
-                    // A legal two-handed loadout has no offhand. Keep that
-                    // state as an explicit candidate instead of dropping the
-                    // entire beam prefix when every offhand item is illegal.
-                    // A lock-bound offhand offers no empty state: leaving it
-                    // empty violates the lock, and its fragment pool always
-                    // contains the incumbent.
-                    if *slot == Slot::OffHand && !lock_fragments.contains_key(slot) {
-                        if !self.policy_is_valid(b) {
-                            return (Vec::new(), Vec::new());
-                        }
-                        eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        self.ev.cache.record_allocator_probe();
-                        base_work.copy_from_slice(base);
-                        scratch.copy_from_slice(&base_work);
-                        fold_set_tiers(&mut scratch, counts, ev.sets);
-                        self.observe_proposal_hash(b);
-                        let results = ev.score_targets_with_sets(
-                            &scratch,
-                            &[],
-                            b,
-                            &targets,
-                            ext,
-                            &mut eval_scratch,
-                        );
-                        let out = self.bundle_results(results, None, &b.gear.items, Some(b));
-                        scored.push((self.rank(&out), u32::MAX, counts.clone(), folded.clone()));
+            let scan_prefix = |(task_idx, (b, base, counts, folded, ext)): (usize, &BeamState)| {
+                let task_start = Instant::now();
+                // Per-slot exhaustive scan with the beam prefix fixed.
+                let mut scored: Vec<ScoredBeamState> =
+                    Vec::with_capacity(pool.len() + usize::from(*slot == Slot::OffHand));
+                // One scratch buffer per prefix for the per-candidate
+                // set-tier fold: the candidate's base is copied into it
+                // (memcpy, no allocation) instead of cloned per item.
+                let mut base_work: Vec<f32> = vec![0.0; base.len()];
+                let mut scratch: Vec<f32> = vec![0.0; base.len()];
+                // Caller-owned buffer for the eval's 60KB skill-base
+                // overlay (see main_skill_dps_inner): per-prefix, reused
+                // by every candidate of this scan.
+                let mut eval_scratch: Vec<f32> = Vec::new();
+                // The candidate build is the prefix build with this item
+                // equipped. It is cloned ONCE per prefix and the gear map
+                // is swapped in place per item (scoring only reads it);
+                // kept candidates are cloned when materialized after the
+                // sort — never per evaluated item.
+                let mut cand = b.clone();
+                // A legal two-handed loadout has no offhand. Keep that
+                // state as an explicit candidate instead of dropping the
+                // entire beam prefix when every offhand item is illegal.
+                // A lock-bound offhand offers no empty state: leaving it
+                // empty violates the lock, and its fragment pool always
+                // contains the incumbent.
+                if *slot == Slot::OffHand
+                    && !lock_fragments.contains_key(slot)
+                    && !self.out_of_budget()
+                {
+                    if !self.policy_is_valid(b) {
+                        return (Vec::new(), Vec::new());
                     }
-                    for (item_idx, &item_id) in pool.iter().enumerate() {
-                        if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                            break;
+                    eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.ev.cache.record_allocator_probe();
+                    base_work.copy_from_slice(base);
+                    scratch.copy_from_slice(&base_work);
+                    fold_set_tiers(&mut scratch, counts, ev.sets);
+                    self.observe_proposal_hash(b);
+                    let results = ev.score_targets_with_sets(
+                        &scratch,
+                        &[],
+                        b,
+                        &targets,
+                        ext,
+                        &mut eval_scratch,
+                    );
+                    let out = self.bundle_results(results, None, &b.gear.items, Some(b));
+                    scored.push((self.rank(&out), u32::MAX, counts.clone(), folded.clone()));
+                }
+                for (item_idx, &item_id) in pool.iter().enumerate() {
+                    if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    // Periodically check the wall clock so the scan stops at
+                    // a fine granularity; per-item checks would otherwise be
+                    // pure overhead relative to the (cheap) atomic read.
+                    if item_idx & 255 == 0 && Instant::now() >= deadline || self.out_of_budget() {
+                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        break;
+                    }
+                    let item = &ev.items.items[item_id as usize];
+                    cand.gear.items.insert(*slot, item.path.clone());
+                    if !self.policy_is_valid_partial(&cand) {
+                        self.record_pre_evaluation_rejection("policy_partial");
+                        cand.gear.items.remove(slot);
+                        continue;
+                    }
+                    if !item_requirements_met(item, base, ev.vocab, self.cfg.level) {
+                        self.record_pre_evaluation_rejection("item_requirements");
+                        cand.gear.items.remove(slot);
+                        continue;
+                    }
+                    // Basic loadout legality: a two-handed main-hand weapon
+                    // cannot share the loadout with an offhand item.
+                    if !loadout_legal(ev.items, &cand.gear.items) {
+                        self.record_pre_evaluation_rejection("loadout_illegal");
+                        cand.gear.items.remove(slot);
+                        continue;
+                    }
+                    // The candidate base (set-free) is built in the
+                    // per-prefix scratch with plain memcpys, so the hot
+                    // loop performs no per-item allocations; kept
+                    // candidates clone the scratch when pushed.
+                    base_work.copy_from_slice(base);
+                    ev.fold_slot_stats(
+                        &mut base_work,
+                        &mut [],
+                        &item.stats,
+                        *slot,
+                        item.jitter,
+                        None,
+                    );
+                    // Update the equipped piece counts for the set(s) this
+                    // item belongs to (`item_sets` is built from the db's
+                    // set records, so every listed set path is valid).
+                    // Only a candidate that actually equips a set piece
+                    // pays for a map clone; everything else bumps the Arc.
+                    let mut counts_c = counts.clone();
+                    if let Some(sets) = item_sets.get(item.path.as_str()) {
+                        let owned = Arc::make_mut(&mut counts_c);
+                        for &sp in sets {
+                            let n = owned.get(sp).copied().unwrap_or(0) + 1;
+                            owned.insert(sp.to_string(), n);
                         }
-                        // Periodically check the wall clock so the scan stops at
-                        // a fine granularity; per-item checks would otherwise be
-                        // pure overhead relative to the (cheap) atomic read.
-                        if item_idx & 255 == 0 && Instant::now() >= deadline || self.out_of_budget()
-                        {
-                            stop.store(true, std::sync::atomic::Ordering::Relaxed);
-                            break;
+                    }
+                    // Fold the +skill deltas of the candidate item for the
+                    // main skill and its modifiers (their flat/% stats are
+                    // level-dependent and drive the DPS ranking).
+                    let mut folded_c = folded.clone();
+                    for (sp, lvl) in &item.skill_bonuses {
+                        if !self.is_main_skill_or_mod(sp) {
+                            continue;
+                        }
+                        let Some(sk) = ev.find_skill(sp) else {
+                            continue;
+                        };
+                        let pts = cand.skills.points.get(sp).copied().unwrap_or(0);
+                        if pts == 0 {
+                            continue;
+                        }
+                        let old_bonus = folded_c.get(sp).copied().unwrap_or(0);
+                        let new_bonus = old_bonus + lvl;
+                        let old_lvl = (pts + old_bonus).min(sk.ultimate);
+                        let new_lvl = (pts + new_bonus).min(sk.ultimate);
+                        for &(i, v) in ev.skill_at(sk, old_lvl) {
+                            base_work[i as usize] -= v;
+                        }
+                        for &(i, v) in ev.skill_at(sk, new_lvl) {
+                            base_work[i as usize] += v;
+                        }
+                        Arc::make_mut(&mut folded_c).insert(sp.clone(), new_bonus);
+                    }
+                    // The score folds each set's *current* tier exactly once
+                    // (see fold_set_tiers): a piece that raises the count to
+                    // a higher tier replaces the lower tier. The stored
+                    // `base_work` stays free of set bonuses so the next
+                    // slot's candidates never double-count them.
+                    scratch.copy_from_slice(&base_work);
+                    fold_set_tiers(&mut scratch, &counts_c, ev.sets);
+                    self.observe_proposal_hash(&cand);
+                    eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    self.ev.cache.record_allocator_probe();
+                    let results = ev.score_targets_with_sets(
+                        &scratch,
+                        &[],
+                        &cand,
+                        &targets,
+                        ext,
+                        &mut eval_scratch,
+                    );
+                    let out = self.bundle_results(results, None, &cand.gear.items, Some(&cand));
+                    scored.push((self.rank(&out), item_id, counts_c, folded_c));
+                    cand.gear.items.remove(slot);
+                }
+                scored.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
+                if debug {
+                    eprintln!(
+                        "[search] slot {slot:?} task {task_idx} gear {} done in {:.2}s",
+                        b.gear.items.len(),
+                        task_start.elapsed().as_secs_f64()
+                    );
+                }
+                // Materialize the survivors only: the kept candidates each
+                // get their own Build/state copies (the prefix build plus
+                // this item's gear slot and slot stats). The two-handed
+                // offhand-empty case is the `u32::MAX` sentinel.
+                let retained: Vec<(RankKey, u32)> = scored
+                    .iter()
+                    .take(RUNNER_UP_CAP)
+                    .filter(|(_, item_id, _, _)| *item_id != u32::MAX)
+                    .map(|(rank, item_id, _, _)| (*rank, *item_id))
+                    .collect();
+                let states: Vec<BeamState> = scored
+                    .into_iter()
+                    .take(beam_cfg)
+                    .map(|(_, item_id, counts_c, folded_c)| {
+                        if item_id == u32::MAX {
+                            return (b.clone(), base.clone(), counts_c, folded_c, ext.clone());
                         }
                         let item = &ev.items.items[item_id as usize];
+                        let mut cand = b.clone();
                         cand.gear.items.insert(*slot, item.path.clone());
-                        if !self.policy_is_valid_partial(&cand) {
-                            self.record_pre_evaluation_rejection("policy_partial");
-                            cand.gear.items.remove(slot);
-                            continue;
-                        }
-                        if !item_requirements_met(item, base, ev.vocab, self.cfg.level) {
-                            self.record_pre_evaluation_rejection("item_requirements");
-                            cand.gear.items.remove(slot);
-                            continue;
-                        }
-                        // Basic loadout legality: a two-handed main-hand weapon
-                        // cannot share the loadout with an offhand item.
-                        if !loadout_legal(ev.items, &cand.gear.items) {
-                            self.record_pre_evaluation_rejection("loadout_illegal");
-                            cand.gear.items.remove(slot);
-                            continue;
-                        }
-                        // The candidate base (set-free) is built in the
-                        // per-prefix scratch with plain memcpys, so the hot
-                        // loop performs no per-item allocations; kept
-                        // candidates clone the scratch when pushed.
-                        base_work.copy_from_slice(base);
+                        let mut base_c = base.clone();
                         ev.fold_slot_stats(
-                            &mut base_work,
+                            &mut base_c,
                             &mut [],
                             &item.stats,
                             *slot,
                             item.jitter,
                             None,
                         );
-                        // Update the equipped piece counts for the set(s) this
-                        // item belongs to (`item_sets` is built from the db's
-                        // set records, so every listed set path is valid).
-                        // Only a candidate that actually equips a set piece
-                        // pays for a map clone; everything else bumps the Arc.
-                        let mut counts_c = counts.clone();
-                        if let Some(sets) = item_sets.get(item.path.as_str()) {
-                            let owned = Arc::make_mut(&mut counts_c);
-                            for &sp in sets {
-                                let n = owned.get(sp).copied().unwrap_or(0) + 1;
-                                owned.insert(sp.to_string(), n);
-                            }
-                        }
-                        // Fold the +skill deltas of the candidate item for the
-                        // main skill and its modifiers (their flat/% stats are
-                        // level-dependent and drive the DPS ranking).
-                        let mut folded_c = folded.clone();
-                        for (sp, lvl) in &item.skill_bonuses {
-                            if !self.is_main_skill_or_mod(sp) {
-                                continue;
-                            }
-                            let Some(sk) = ev.find_skill(sp) else {
-                                continue;
-                            };
-                            let pts = cand.skills.points.get(sp).copied().unwrap_or(0);
-                            if pts == 0 {
-                                continue;
-                            }
-                            let old_bonus = folded_c.get(sp).copied().unwrap_or(0);
-                            let new_bonus = old_bonus + lvl;
-                            let old_lvl = (pts + old_bonus).min(sk.ultimate);
-                            let new_lvl = (pts + new_bonus).min(sk.ultimate);
-                            for &(i, v) in ev.skill_at(sk, old_lvl) {
-                                base_work[i as usize] -= v;
-                            }
-                            for &(i, v) in ev.skill_at(sk, new_lvl) {
-                                base_work[i as usize] += v;
-                            }
-                            Arc::make_mut(&mut folded_c).insert(sp.clone(), new_bonus);
-                        }
-                        // The score folds each set's *current* tier exactly once
-                        // (see fold_set_tiers): a piece that raises the count to
-                        // a higher tier replaces the lower tier. The stored
-                        // `base_work` stays free of set bonuses so the next
-                        // slot's candidates never double-count them.
-                        scratch.copy_from_slice(&base_work);
-                        fold_set_tiers(&mut scratch, &counts_c, ev.sets);
-                        self.observe_proposal_hash(&cand);
-                        eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        self.ev.cache.record_allocator_probe();
-                        let results = ev.score_targets_with_sets(
-                            &scratch,
-                            &[],
-                            &cand,
-                            &targets,
-                            ext,
-                            &mut eval_scratch,
-                        );
-                        let out = self.bundle_results(results, None, &cand.gear.items, Some(&cand));
-                        scored.push((self.rank(&out), item_id, counts_c, folded_c));
-                        cand.gear.items.remove(slot);
-                    }
-                    scored.sort_by(|a, c| c.0.partial_cmp(&a.0).unwrap());
-                    if debug {
-                        eprintln!(
-                            "[search] slot {slot:?} task {task_idx} gear {} done in {:.2}s",
-                            b.gear.items.len(),
-                            task_start.elapsed().as_secs_f64()
-                        );
-                    }
-                    // Materialize the survivors only: the kept candidates each
-                    // get their own Build/state copies (the prefix build plus
-                    // this item's gear slot and slot stats). The two-handed
-                    // offhand-empty case is the `u32::MAX` sentinel.
-                    let retained: Vec<(RankKey, u32)> = scored
-                        .iter()
-                        .take(RUNNER_UP_CAP)
-                        .filter(|(_, item_id, _, _)| *item_id != u32::MAX)
-                        .map(|(rank, item_id, _, _)| (*rank, *item_id))
-                        .collect();
-                    let states: Vec<BeamState> = scored
-                        .into_iter()
-                        .take(beam_cfg)
-                        .map(|(_, item_id, counts_c, folded_c)| {
-                            if item_id == u32::MAX {
-                                return (b.clone(), base.clone(), counts_c, folded_c, ext.clone());
-                            }
-                            let item = &ev.items.items[item_id as usize];
-                            let mut cand = b.clone();
-                            cand.gear.items.insert(*slot, item.path.clone());
-                            let mut base_c = base.clone();
-                            ev.fold_slot_stats(
-                                &mut base_c,
-                                &mut [],
-                                &item.stats,
-                                *slot,
-                                item.jitter,
-                                None,
-                            );
-                            (cand, base_c, counts_c, folded_c, ext.clone())
-                        })
-                        .collect();
-                    (states, retained)
-                })
-                .collect();
+                        (cand, base_c, counts_c, folded_c, ext.clone())
+                    })
+                    .collect();
+                (states, retained)
+            };
+            let scored_prefixes: Vec<PrefixScanResult> = if self.joint_work_cap.is_some() {
+                beam.iter().enumerate().map(scan_prefix).collect()
+            } else {
+                beam.par_iter().enumerate().map(scan_prefix).collect()
+            };
             // Merge the per-prefix top candidates
             // into a per-slot best-rank map (best rank per item id across
             // every prefix). Pure bookkeeping over the scan's own scores —
@@ -8654,60 +8821,65 @@ impl<'a> SearchEngine<'a> {
                 start = end;
             }
         }
-        let locals: Vec<Option<(RankKey, usize, usize)>> = tasks
-            .par_iter()
-            .map(|(ai, range)| {
+        let scan = |(ai, range): &(usize, std::ops::Range<usize>)| {
+            if deadline.is_some_and(|d| Instant::now() >= d) || self.out_of_budget() {
+                return None;
+            }
+            let mut cand = base.clone();
+            let mut local: Option<(RankKey, usize, usize)> = None;
+            for ci in range.clone() {
                 if deadline.is_some_and(|d| Instant::now() >= d) || self.out_of_budget() {
-                    return None;
+                    break;
                 }
-                let mut cand = base.clone();
-                let mut local: Option<(RankKey, usize, usize)> = None;
-                for ci in range.clone() {
-                    if deadline.is_some_and(|d| Instant::now() >= d) || self.out_of_budget() {
-                        break;
-                    }
-                    if !augment_frozen {
-                        cand.gear.augment.remove(&slot);
-                    }
-                    if !component_frozen {
-                        cand.gear.component.remove(&slot);
-                    }
-                    if let Some(path) = aug_choices[*ai]
-                        .and_then(|i| self.ev.items.augments.get(i))
-                        .map(|a| a.path.clone())
-                    {
-                        cand.gear.augment.insert(slot, path);
-                    }
-                    if let Some(path) = comp_choices[ci]
-                        .and_then(|i| self.ev.items.components.get(i))
-                        .map(|c| c.path.clone())
-                    {
-                        cand.gear.component.insert(slot, path);
-                    }
-                    let claimed = evals.fetch_update(
-                        std::sync::atomic::Ordering::Relaxed,
-                        std::sync::atomic::Ordering::Relaxed,
-                        |count| {
-                            limit.map_or(Some(count + 1), |max| (count < max).then_some(count + 1))
-                        },
-                    );
-                    if claimed.is_err() {
-                        self.record_pre_evaluation_rejection("addon_eval_budget");
-                        break;
-                    }
-                    self.ev.cache.record_allocator_probe();
-                    if !self.policy_is_valid(&cand) {
-                        self.record_pre_evaluation_rejection("addon_policy");
-                        continue;
-                    }
-                    let rank = self.rank(&self.eval(&cand));
-                    if local.as_ref().is_none_or(|(current, _, _)| rank > *current) {
-                        local = Some((rank, *ai, ci));
-                    }
+                if !augment_frozen {
+                    cand.gear.augment.remove(&slot);
                 }
-                local
-            })
-            .collect();
+                if !component_frozen {
+                    cand.gear.component.remove(&slot);
+                }
+                if let Some(path) = aug_choices[*ai]
+                    .and_then(|i| self.ev.items.augments.get(i))
+                    .map(|a| a.path.clone())
+                {
+                    cand.gear.augment.insert(slot, path);
+                }
+                if let Some(path) = comp_choices[ci]
+                    .and_then(|i| self.ev.items.components.get(i))
+                    .map(|c| c.path.clone())
+                {
+                    cand.gear.component.insert(slot, path);
+                }
+                let claimed = evals.fetch_update(
+                    std::sync::atomic::Ordering::Relaxed,
+                    std::sync::atomic::Ordering::Relaxed,
+                    |count| limit.map_or(Some(count + 1), |max| (count < max).then_some(count + 1)),
+                );
+                if claimed.is_err() {
+                    self.record_pre_evaluation_rejection("addon_eval_budget");
+                    break;
+                }
+                self.ev.cache.record_allocator_probe();
+                if !self.policy_is_valid(&cand) {
+                    self.record_pre_evaluation_rejection("addon_policy");
+                    continue;
+                }
+                let rank = self.rank(&self.eval(&cand));
+                if local.as_ref().is_none_or(|(current, _, _)| rank > *current) {
+                    local = Some((rank, *ai, ci));
+                }
+            }
+            local
+        };
+        // The opt-in joint branch has a hard allocator-probe cap shared by
+        // all downstream stages.  Scan addon choices serially there so two
+        // rayon workers cannot both pass the last pre-probe check and
+        // overshoot the cap.  The legacy path retains its original parallel
+        // scan and ordering.
+        let locals: Vec<Option<(RankKey, usize, usize)>> = if self.joint_work_cap.is_some() {
+            tasks.iter().map(scan).collect()
+        } else {
+            tasks.par_iter().map(scan).collect()
+        };
         let mut best_rank: Option<RankKey> = None;
         let mut best: (Option<usize>, Option<usize>) = (None, None);
         for (rank, ai, ci) in locals.into_iter().flatten() {
@@ -9038,6 +9210,9 @@ impl<'a> SearchEngine<'a> {
             allocator.max_rounds = 4;
             allocator.improvements_per_round = 2;
         }
+        allocator.eval_limit = self
+            .joint_remaining_evaluator_requests()
+            .map(|remaining| evals.saturating_add(remaining));
         let mut result = allocator.allocate(build, evals, deadline);
         self.seed_policy(&mut result);
         if self.policy_is_valid(&result) {
@@ -9081,6 +9256,9 @@ impl<'a> SearchEngine<'a> {
         if self.telemetry_enabled {
             allocator.telemetry = Some(self.telemetry.clone());
         }
+        allocator.eval_limit = self
+            .joint_remaining_evaluator_requests()
+            .map(|remaining| evals.saturating_add(remaining));
         let mut result = allocator.allocate(build, evals);
         self.seed_policy(&mut result);
         if self.policy_is_valid(&result) {
@@ -10551,7 +10729,9 @@ mod tests {
         let pools = engine.build_pools(&db);
         let validator = BuildValidator::new(&trees, &db, engine.devotion_rules);
         let config = engine.cfg.kernel_repair.unwrap();
-        let scope = engine.kernel_gear_scope(&baseline, 0, config).unwrap();
+        let scope = engine
+            .kernel_gear_scope(&baseline, 0, config, None)
+            .unwrap();
         assert_eq!(scope.len(), 2);
         let work_before = engine.work_snapshot();
         let mut evals = 0;
@@ -10562,6 +10742,11 @@ mod tests {
                 &pools,
                 &validator,
                 config,
+                crate::constraint_kernel::CompositionStages {
+                    addons: true,
+                    attributes: true,
+                    skills: true,
+                },
                 &mut evals,
                 Instant::now() + Duration::from_secs(30),
             )
@@ -11128,6 +11313,40 @@ mod tests {
             selector_results.windows(2).all(|pair| pair[0] == pair[1]),
             "selector parity mismatch: {selector_results:?}"
         );
+
+        // The opt-in controller also executes a genuinely multi-action
+        // applicable set.  Selection is joint (one row is selected), so the
+        // run cannot silently fall back to an independently paired destroy
+        // and repair.
+        let mut multi_config = study_config(crate::alns::KernelSelector::Uniform);
+        multi_config.kernel_repair = Some(crate::alns::KernelRepairConfig {
+            joint_actions: true,
+            joint_selector: Some(crate::alns::JointActionSelector::Uniform),
+            study_kernel_only: false,
+            ..multi_config.kernel_repair.expect("study kernel config")
+        });
+        let mut multi_engine =
+            SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), multi_config);
+        let multi_outcome = multi_engine.run(&db);
+        let multi_telemetry = multi_outcome
+            .alns_stats
+            .and_then(|stats| stats.joint_actions)
+            .expect("multi-action joint telemetry");
+        let applicable_rows = multi_telemetry
+            .actions
+            .values()
+            .filter(|row| row.applicable > 0)
+            .count();
+        let selected_rows: u64 = multi_telemetry
+            .actions
+            .values()
+            .map(|row| row.selected)
+            .sum();
+        assert!(
+            applicable_rows > 1,
+            "joint run must expose multiple actions"
+        );
+        assert_eq!(selected_rows, 1, "one joint action must execute");
 
         // The ordinary path remains an exact no-kernel run. It must expose
         // the original operator portfolio and no study telemetry, even when
@@ -15482,6 +15701,18 @@ mod tests {
             "ALNS gear repair must climb a matching lock tier"
         );
         assert!(engine.lock_violations_for(&repaired.gear.items).is_empty());
+        let scope_config = crate::alns::KernelRepairConfig {
+            min_free_slots: 1,
+            max_free_slots: 1,
+            min_base_changes: 1,
+            max_base_changes: 1,
+            study_free_slots: Some(&[Slot::MainHand]),
+            ..Default::default()
+        };
+        let scope = engine
+            .kernel_gear_scope(&build, 0, scope_config, Some(&pools))
+            .expect("same-name lock replacement keeps the owning scope mutable");
+        assert_eq!(scope, BTreeSet::from([Slot::MainHand]));
         let mut evals = 0u64;
         let deadline = Instant::now() + Duration::from_secs(10);
         engine.gear_beam(&mut build, &pools, &mut evals, deadline);
@@ -15686,6 +15917,7 @@ mod tests {
             min_base_changes: Some(1),
             deadline: None,
             evaluator_limit: None,
+            allocator_probe_limit: None,
             max_base_changes: Some(1),
         });
         let ComposedGearRepairOutcome::Repaired(repaired) = outcome else {
@@ -15760,6 +15992,7 @@ mod tests {
             max_base_changes: Some(1),
             deadline: None,
             evaluator_limit: None,
+            allocator_probe_limit: None,
         });
         assert!(matches!(
             outcome,
@@ -15810,6 +16043,7 @@ mod tests {
             max_base_changes: Some(1),
             deadline: None,
             evaluator_limit: None,
+            allocator_probe_limit: None,
         });
         let ComposedGearRepairOutcome::Failed(ComposedGearRepairFailure::Kernel {
             message, ..
@@ -15852,6 +16086,7 @@ mod tests {
             max_base_changes: Some(1),
             deadline: None,
             evaluator_limit: None,
+            allocator_probe_limit: None,
         });
         let ComposedGearRepairOutcome::Repaired(repaired) = outcome else {
             panic!("ordinary kernel repair must remain valid: {outcome:?}");
@@ -15904,6 +16139,7 @@ mod tests {
             max_base_changes: Some(1),
             deadline: None,
             evaluator_limit: Some(2),
+            allocator_probe_limit: None,
         });
         assert!(matches!(
             outcome,
@@ -15955,6 +16191,7 @@ mod tests {
             max_base_changes: Some(1),
             deadline: None,
             evaluator_limit: None,
+            allocator_probe_limit: None,
         });
         let ComposedGearRepairOutcome::Repaired(repaired) = outcome else {
             panic!("skill stage must complete the effective-skill transition: {outcome:?}");
@@ -16119,6 +16356,7 @@ mod tests {
             max_base_changes: Some(1),
             deadline: None,
             evaluator_limit: None,
+            allocator_probe_limit: None,
         });
         assert!(matches!(
             outcome,

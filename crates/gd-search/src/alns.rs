@@ -181,20 +181,38 @@ fn slot_index(slot: gd_model::items::Slot) -> usize {
 }
 
 fn gear_slots(context: &NeighborhoodApplicabilityContext<'_>) -> BTreeSet<gd_model::items::Slot> {
-    context
-        .mutable_gear
-        .difference(&context.locked_gear)
-        .copied()
-        .collect()
+    // Locks constrain the names that may replace a piece. They do not turn
+    // the slot into a frozen domain: owning repair stages may still consider
+    // a same-name replacement, while destroy implementations enforce the
+    // lock when they clear slots.
+    context.mutable_gear.clone()
 }
 
 fn has_gear_pool(
     context: &NeighborhoodApplicabilityContext<'_>,
     slots: &BTreeSet<gd_model::items::Slot>,
 ) -> bool {
-    slots
-        .iter()
-        .any(|slot| !context.pools.items[slot_index(*slot)].is_empty())
+    !slots.is_empty()
+        && slots
+            .iter()
+            .all(|slot| !context.pools.items[slot_index(*slot)].is_empty())
+}
+
+fn addon_slot_is_free(
+    context: &NeighborhoodApplicabilityContext<'_>,
+    slot: gd_model::items::Slot,
+    subsystem: gd_model::build_policy::Subsystem,
+) -> bool {
+    let Some(policy) = context.policy else {
+        return true;
+    };
+    match subsystem {
+        gd_model::build_policy::Subsystem::Components => {
+            !policy.components.frozen.contains_key(&slot)
+        }
+        gd_model::build_policy::Subsystem::Augments => !policy.augments.frozen.contains_key(&slot),
+        _ => false,
+    }
 }
 
 fn has_addon_pool(
@@ -211,9 +229,16 @@ fn has_addon_pool(
             _ => return false,
         };
         !pool.is_empty()
-            && (context.build.gear.items.contains_key(slot)
-                || context.build.gear.component.contains_key(slot)
-                || context.build.gear.augment.contains_key(slot))
+            && addon_slot_is_free(context, *slot, subsystem)
+            && match subsystem {
+                gd_model::build_policy::Subsystem::Components => {
+                    context.build.gear.component.contains_key(slot)
+                }
+                gd_model::build_policy::Subsystem::Augments => {
+                    context.build.gear.augment.contains_key(slot)
+                }
+                _ => false,
+            }
     })
 }
 
@@ -283,13 +308,17 @@ fn action_inapplicability(
         Some(gd_model::build_policy::Subsystem::Skills)
     } else if devotions && matches!(action.destroy, DestroyKind::DevotionRegion) {
         Some(gd_model::build_policy::Subsystem::Devotions)
-    } else if matches!(action.destroy, DestroyKind::ComponentsAugments) {
-        Some(gd_model::build_policy::Subsystem::Components)
     } else {
         None
     };
     if let Some(domain) = destroy_domain
         && (!selected(context, domain) || policy_domain_frozen(context, domain))
+    {
+        return Some(InapplicabilityReason::DestroyDomainFrozen);
+    }
+    if addons
+        && (!selected(context, gd_model::build_policy::Subsystem::Components)
+            && !selected(context, gd_model::build_policy::Subsystem::Augments))
     {
         return Some(InapplicabilityReason::DestroyDomainFrozen);
     }
@@ -327,10 +356,10 @@ fn action_inapplicability(
     if (gear_destroy || gear_repair) && mutable_gear.is_empty() {
         return Some(InapplicabilityReason::NoMutableSlots);
     }
-    if action.destroy == DestroyKind::SetPackage || action.repair == RepairKind::SetCompletion {
-        if context.set_members.is_empty() {
-            return Some(InapplicabilityReason::NoSetMembers);
-        }
+    if (action.destroy == DestroyKind::SetPackage || action.repair == RepairKind::SetCompletion)
+        && context.set_members.is_empty()
+    {
+        return Some(InapplicabilityReason::NoSetMembers);
     }
     if skills
         && context
@@ -352,12 +381,15 @@ fn action_inapplicability(
         return Some(InapplicabilityReason::NoAddons);
     }
     if addons
-        && !has_addon_pool(context, gd_model::build_policy::Subsystem::Components)
-        && !has_addon_pool(context, gd_model::build_policy::Subsystem::Augments)
+        && (!has_addon_pool(context, gd_model::build_policy::Subsystem::Components)
+            && !has_addon_pool(context, gd_model::build_policy::Subsystem::Augments))
     {
         return Some(InapplicabilityReason::NoCandidatePool);
     }
-    if gear_destroy || gear_repair {
+    // Kernel actions validate their generated scope below. Do not let an
+    // unrelated empty slot in the broad mutable domain make a scoped action
+    // appear inapplicable.
+    if (gear_destroy || gear_repair) && action.repair != RepairKind::KernelGear {
         if !has_gear_pool(context, &mutable_gear) {
             return Some(InapplicabilityReason::NoCandidatePool);
         }
@@ -366,13 +398,32 @@ fn action_inapplicability(
         }
     }
     if action.repair == RepairKind::KernelGear {
-        if action.downstream_stages().attributes
+        let stages = action.downstream_stages();
+        if stages.addons
+            && !gd_model::items::SLOTS.iter().any(|slot| {
+                (selected(context, gd_model::build_policy::Subsystem::Components)
+                    && addon_slot_is_free(
+                        context,
+                        *slot,
+                        gd_model::build_policy::Subsystem::Components,
+                    ))
+                    || (selected(context, gd_model::build_policy::Subsystem::Augments)
+                        && addon_slot_is_free(
+                            context,
+                            *slot,
+                            gd_model::build_policy::Subsystem::Augments,
+                        ))
+            })
+        {
+            return Some(InapplicabilityReason::RepairDomainFrozen);
+        }
+        if stages.attributes
             && (!selected(context, gd_model::build_policy::Subsystem::Attributes)
                 || policy_domain_frozen(context, gd_model::build_policy::Subsystem::Attributes))
         {
             return Some(InapplicabilityReason::RepairDomainFrozen);
         }
-        if action.downstream_stages().skills
+        if stages.skills
             && (!selected(context, gd_model::build_policy::Subsystem::Skills)
                 || policy_domain_frozen(context, gd_model::build_policy::Subsystem::Skills))
         {
@@ -394,10 +445,10 @@ fn action_inapplicability(
         {
             return Some(InapplicabilityReason::DestroyDomainFrozen);
         }
-        if action.downstream_stages().addons && !scope.permitted_stages.addons
-            || action.downstream_stages().attributes && !scope.permitted_stages.attributes
-            || action.downstream_stages().skills && !scope.permitted_stages.skills
-        {
+        if !has_gear_pool(context, &scope.free_slots) {
+            return Some(InapplicabilityReason::NoCandidatePool);
+        }
+        if stages != scope.permitted_stages {
             return Some(InapplicabilityReason::StageNotPermitted);
         }
     }
@@ -936,6 +987,8 @@ pub struct NeighborhoodActionTelemetry {
     /// Reward accumulated since the most recent ALNS segment boundary.
     pub segment_reward: f32,
     pub attempts: u64,
+    pub failed_repairs: u64,
+    pub no_ops: u64,
     pub successful_repairs: u64,
     pub distinct_candidates: u64,
     pub duplicate_proposals: u64,
@@ -962,6 +1015,8 @@ impl NeighborhoodActionTelemetry {
             ucb_reward: 0.0,
             segment_reward: 0.0,
             attempts: 0,
+            failed_repairs: 0,
+            no_ops: 0,
             successful_repairs: 0,
             distinct_candidates: 0,
             duplicate_proposals: 0,
@@ -1003,6 +1058,8 @@ impl NeighborhoodActionTelemetry {
         self.ucb_reward += other.ucb_reward;
         self.segment_reward += other.segment_reward;
         self.attempts += other.attempts;
+        self.failed_repairs += other.failed_repairs;
+        self.no_ops += other.no_ops;
         self.successful_repairs += other.successful_repairs;
         self.distinct_candidates += other.distinct_candidates;
         self.duplicate_proposals += other.duplicate_proposals;
@@ -2735,10 +2792,10 @@ mod tests {
             kernel_scope: None,
         };
         let report = applicable_neighborhood_actions(&context);
-        assert!(report.inapplicable.iter().any(|row| {
-            row.action == NeighborhoodAction::new(DestroyKind::RandomSlots, RepairKind::GearBeam)
-                && row.reason == Some(InapplicabilityReason::NoMutableSlots)
-        }));
+        assert!(report.applicable.contains(&NeighborhoodAction::new(
+            DestroyKind::RandomSlots,
+            RepairKind::GearBeam
+        )));
 
         let empty_pools = crate::search::Pools {
             items: std::array::from_fn(|_| Vec::new()),
@@ -2753,6 +2810,98 @@ mod tests {
         let report = applicable_neighborhood_actions(&context);
         assert!(report.inapplicable.iter().any(|row| {
             row.action == NeighborhoodAction::new(DestroyKind::RandomSlots, RepairKind::GearBeam)
+                && row.reason == Some(InapplicabilityReason::NoCandidatePool)
+        }));
+    }
+
+    #[test]
+    fn gear_action_requires_a_candidate_pool_for_every_mutable_slot() {
+        let mut build = gd_model::build_spec::Build::default();
+        build
+            .gear
+            .items
+            .insert(gd_model::items::Slot::Head, "head".into());
+        build
+            .gear
+            .items
+            .insert(gd_model::items::Slot::Chest, "chest".into());
+        let selected = [gd_model::build_policy::Subsystem::Gear]
+            .into_iter()
+            .collect();
+        let set_members = BTreeSet::new();
+        let mut pools = action_test_pools();
+        pools.items[slot_index(gd_model::items::Slot::Chest)].clear();
+        let mutable = [gd_model::items::Slot::Head, gd_model::items::Slot::Chest]
+            .into_iter()
+            .collect();
+        let context = NeighborhoodApplicabilityContext {
+            selected_subsystems: &selected,
+            policy: None,
+            build: &build,
+            pools: &pools,
+            mutable_gear: mutable,
+            locked_gear: BTreeSet::new(),
+            set_members: &set_members,
+            kernel_scope: None,
+        };
+        let report = applicable_neighborhood_actions(&context);
+        assert!(report.inapplicable.iter().any(|row| {
+            row.action == NeighborhoodAction::new(DestroyKind::RandomSlots, RepairKind::GearBeam)
+                && row.reason == Some(InapplicabilityReason::NoCandidatePool)
+        }));
+    }
+
+    #[test]
+    fn addon_action_uses_either_selected_domain_but_rejects_frozen_only_state() {
+        let mut build = gd_model::build_spec::Build::default();
+        build
+            .gear
+            .items
+            .insert(gd_model::items::Slot::Head, "head".into());
+        build
+            .gear
+            .augment
+            .insert(gd_model::items::Slot::Head, "augment".into());
+        let selected = [gd_model::build_policy::Subsystem::Augments]
+            .into_iter()
+            .collect();
+        let set_members = BTreeSet::new();
+        let pools = action_test_pools();
+        let context = NeighborhoodApplicabilityContext {
+            selected_subsystems: &selected,
+            policy: None,
+            build: &build,
+            pools: &pools,
+            mutable_gear: BTreeSet::new(),
+            locked_gear: BTreeSet::new(),
+            set_members: &set_members,
+            kernel_scope: None,
+        };
+        let report = applicable_neighborhood_actions(&context);
+        assert!(report.applicable.contains(&NeighborhoodAction::new(
+            DestroyKind::ComponentsAugments,
+            RepairKind::Energy
+        )));
+
+        let mut policy = gd_model::build_policy::CompiledBuildPolicy::default();
+        policy
+            .augments
+            .frozen
+            .insert(gd_model::items::Slot::Head, Some("frozen-augment".into()));
+        policy
+            .components
+            .frozen
+            .insert(gd_model::items::Slot::Head, Some("frozen-component".into()));
+        let selected = gd_model::build_policy::Subsystem::ALL.into_iter().collect();
+        let context = NeighborhoodApplicabilityContext {
+            selected_subsystems: &selected,
+            policy: Some(&policy),
+            ..context
+        };
+        let report = applicable_neighborhood_actions(&context);
+        assert!(report.inapplicable.iter().any(|row| {
+            row.action
+                == NeighborhoodAction::new(DestroyKind::ComponentsAugments, RepairKind::Energy)
                 && row.reason == Some(InapplicabilityReason::NoCandidatePool)
         }));
     }
