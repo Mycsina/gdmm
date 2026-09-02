@@ -39,6 +39,7 @@
 //! point of coupling: the oracle breaks the deadlock, `attributes_exact`
 //! fine-tunes.
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::allocator::{EvalScratch, gear_requirements_met, rank_candidate};
@@ -66,6 +67,18 @@ pub struct OracleProposalResult {
     /// The level-100 bounded frontier, rather than the full attribute
     /// simplex, supplied the proposal's attribute distribution.
     pub used_leftover_sample: bool,
+    /// Whether the bounded joint scan completed or stopped at its opt-in
+    /// shared work budget.  A limit is a typed outcome, not an empty
+    /// proposal, so the controller can distinguish exhaustion from a scan
+    /// that simply found no improving candidate.
+    pub status: OracleProposalStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OracleProposalStatus {
+    #[default]
+    Completed,
+    Limit,
 }
 
 impl OracleProposalResult {
@@ -342,6 +355,9 @@ pub struct JointAttrGearOracle<'a> {
     /// Optional cumulative evaluation cap supplied by the opt-in search
     /// controller. `None` preserves the standalone oracle budget.
     pub eval_limit: Option<u64>,
+    /// Shared atomic work reservations used only by the opt-in composed
+    /// search path. `None` preserves standalone oracle behavior.
+    pub(crate) work_budget: Option<Arc<crate::search::JointWorkBudget>>,
 }
 
 impl<'a> JointAttrGearOracle<'a> {
@@ -364,6 +380,7 @@ impl<'a> JointAttrGearOracle<'a> {
             level,
             attribute_budget,
             eval_limit: None,
+            work_budget: None,
         }
     }
 
@@ -406,7 +423,11 @@ impl<'a> JointAttrGearOracle<'a> {
         let mut changed = false;
         let mut result = OracleProposalResult::not_triggered();
         for _round in 0..ORACLE_ROUNDS {
-            if Instant::now() >= deadline || self.eval_limit.is_some_and(|limit| *evals >= limit) {
+            if Instant::now() >= deadline {
+                break;
+            }
+            if self.eval_limit.is_some_and(|limit| *evals >= limit) {
+                result.status = OracleProposalStatus::Limit;
                 break;
             }
             let interesting =
@@ -423,7 +444,13 @@ impl<'a> JointAttrGearOracle<'a> {
                 break;
             }
             let mut used = 0u64;
-            let cur_rank = self.rank_candidate(build, &mut scratch, &mut used, evals);
+            let cur_rank = match self.rank_candidate(build, &mut scratch, &mut used, evals) {
+                Ok(rank) => rank,
+                Err(status) => {
+                    result.status = status;
+                    break;
+                }
+            };
             if result.rank_before.is_none() {
                 result.rank_before = Some(cur_rank);
             }
@@ -441,6 +468,7 @@ impl<'a> JointAttrGearOracle<'a> {
                         if used >= ORACLE_EVAL_CAP
                             || self.eval_limit.is_some_and(|limit| *evals >= limit)
                         {
+                            result.status = OracleProposalStatus::Limit;
                             break 'outer;
                         }
                         if Instant::now() >= deadline {
@@ -460,7 +488,13 @@ impl<'a> JointAttrGearOracle<'a> {
                         if !crate::search::loadout_legal(self.ev.items, &cand.gear.items) {
                             continue;
                         }
-                        let r = self.rank_candidate(&cand, &mut scratch, &mut used, evals);
+                        let r = match self.rank_candidate(&cand, &mut scratch, &mut used, evals) {
+                            Ok(rank) => rank,
+                            Err(status) => {
+                                result.status = status;
+                                break 'outer;
+                            }
+                        };
                         if best.as_ref().is_none_or(|(br, _, _, _)| r > *br) {
                             best = Some((r, *d, *slot, item_id));
                         }
@@ -531,24 +565,34 @@ impl<'a> JointAttrGearOracle<'a> {
         scratch: &mut EvalScratch,
         used: &mut u64,
         evals: &mut u64,
-    ) -> RankKey {
+    ) -> Result<RankKey, OracleProposalStatus> {
         if self.eval_limit.is_some_and(|limit| *evals >= limit) {
-            return (0, 0.0, 0.0, 0.0);
+            return Err(OracleProposalStatus::Limit);
         }
+        if let Some(budget) = &self.work_budget
+            && !budget.reserve()
+        {
+            return Err(OracleProposalStatus::Limit);
+        }
+        // This path owns its scratch fold and score instead of going through
+        // the evaluator cache's normal wrappers, so account for each stage
+        // explicitly. The reservation above occurs before any work starts.
+        self.ev.cache.record_allocator_probe();
         let cfg =
             charsheet::CharConfig::from_allocations(self.level, cand.attributes, cand.mastery);
         scratch.work.fill(0.0);
+        self.ev.cache.record_fold_request();
         charsheet::fold_character(&mut scratch.work, self.ev.vocab, &cfg);
         self.ev.fold_gear(&mut scratch.work, &mut [], cand);
         self.ev.fold_sets(&mut scratch.work, &mut [], cand);
         let fold = self.ev.fold_skills_scoped(&mut scratch.work, &mut [], cand);
         self.ev.fold_devotions(&mut scratch.work, &mut [], cand);
         if !gear_requirements_met(self.ev, cand, &scratch.work, self.level) {
-            return (0, 0.0, 0.0, 0.0);
+            return Ok((0, 0.0, 0.0, 0.0));
         }
         *used += 1;
         *evals += 1;
-        rank_candidate(
+        Ok(rank_candidate(
             &self.objective,
             self.constraints,
             &self.baseline,
@@ -557,7 +601,7 @@ impl<'a> JointAttrGearOracle<'a> {
             &fold,
             scratch,
             self.ev,
-        )
+        ))
     }
 }
 
@@ -757,6 +801,57 @@ mod tests {
             result.dps_total(),
             opt.score
         );
+    }
+
+    #[test]
+    fn opt_in_oracle_work_is_categorized_and_atomic_cap_is_exact() {
+        let lib = bench::library();
+        let r8 = lib
+            .iter()
+            .find(|i| i.name == "restricted-r8-requirements")
+            .expect("r8 instance");
+        let items = &r8.synthetic.as_ref().expect("synthetic").items;
+        let engine = SearchEngine::new(
+            r8.evaluator(),
+            r8.search_config(Duration::from_secs(10), 42, false),
+        );
+        let mut oracle = oracle_on(&engine.ev, r8, 2);
+        oracle.work_budget = Some(Arc::new(crate::search::JointWorkBudget::new(2, 2)));
+        let pools = engine.build_pools(items);
+        let prefiltered: Vec<Vec<u32>> = pools
+            .items
+            .iter()
+            .map(|p| crate::search::slot_candidates(&engine, items, p))
+            .collect();
+        engine.ev.cache.enable_work_meter();
+        engine
+            .ev
+            .cache
+            .reset_work_meter()
+            .expect("reset work meter");
+        let mut build = stuck_r8_incumbent(r8);
+        let mut evals = 0u64;
+        let result = oracle.propose(
+            &mut build,
+            &pools,
+            &prefiltered,
+            &mut evals,
+            Instant::now() + Duration::from_secs(60),
+        );
+        assert_eq!(result.status, OracleProposalStatus::Limit);
+        assert!(result.triggered);
+        let work = engine.ev.cache.work_snapshot();
+        assert!(work.allocator_probes > 0);
+        assert_eq!(work.allocator_probes, work.fold_requests);
+        assert!(work.fast_evaluator_requests > 0);
+        assert!(work.fast_evaluator_requests <= work.allocator_probes);
+        assert!(work.score_requests > 0);
+        assert_eq!(work.score_requests, work.fast_evaluator_requests);
+        assert!(work.allocator_probes <= 2);
+        assert!(work.fast_evaluator_requests <= 2);
+        assert!(work.fold_requests <= 2);
+        assert!(work.score_requests <= 2);
+        assert!(evals <= 2);
     }
 
     #[test]

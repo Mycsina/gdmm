@@ -42,20 +42,20 @@ struct JointWorkCap {
 /// both counters before a candidate operation prevents workers from passing
 /// the same last-cap check concurrently. Sequential specialists still use
 /// the ordinary work-meter checks.
-struct JointWorkBudget {
+pub(crate) struct JointWorkBudget {
     full_evaluator: std::sync::atomic::AtomicU64,
     allocator_probe: std::sync::atomic::AtomicU64,
 }
 
 impl JointWorkBudget {
-    fn new(full_evaluator: u64, allocator_probe: u64) -> Self {
+    pub(crate) fn new(full_evaluator: u64, allocator_probe: u64) -> Self {
         Self {
             full_evaluator: std::sync::atomic::AtomicU64::new(full_evaluator),
             allocator_probe: std::sync::atomic::AtomicU64::new(allocator_probe),
         }
     }
 
-    fn reserve_full(&self) -> bool {
+    pub(crate) fn reserve_full(&self) -> bool {
         let mut current = self
             .full_evaluator
             .load(std::sync::atomic::Ordering::Acquire);
@@ -75,7 +75,7 @@ impl JointWorkBudget {
         }
     }
 
-    fn reserve(&self) -> bool {
+    pub(crate) fn reserve(&self) -> bool {
         let mut full = self
             .full_evaluator
             .load(std::sync::atomic::Ordering::Acquire);
@@ -7803,6 +7803,7 @@ impl<'a> SearchEngine<'a> {
         oracle.eval_limit = self
             .joint_remaining_evaluator_requests()
             .map(|remaining| evals.saturating_add(remaining));
+        oracle.work_budget = self.joint_work_budget.clone();
         // The oracle proposes slot replacements without knowing the
         // locks; snapshot the locked slots and restore any it touches (the
         // attribute proposal stands — attributes cannot violate a gear lock).
@@ -11508,7 +11509,12 @@ mod tests {
         let mut multi_config = study_config(crate::alns::KernelSelector::Uniform);
         multi_config.kernel_repair = Some(crate::alns::KernelRepairConfig {
             joint_actions: true,
-            joint_selector: Some(crate::alns::JointActionSelector::Uniform),
+            // UCB's cold-start rule deterministically selects the first
+            // stable action.  This fixture has both kernel and non-kernel
+            // actions applicable, so the assertion below proves dispatch is
+            // driven by the selected joint key rather than two independent
+            // roulette draws.
+            joint_selector: Some(crate::alns::JointActionSelector::Ucb),
             study_kernel_only: false,
             ..multi_config.kernel_repair.expect("study kernel config")
         });
@@ -11534,6 +11540,33 @@ mod tests {
             "joint run must expose multiple actions"
         );
         assert_eq!(selected_rows, 1, "one joint action must execute");
+        let expected_action = crate::alns::NeighborhoodAction::new(
+            crate::alns::DestroyKind::RandomSlots,
+            crate::alns::RepairKind::ConstraintFirst,
+        );
+        let selected = multi_telemetry
+            .actions
+            .values()
+            .find(|row| row.selected == 1)
+            .expect("selected action row");
+        assert_eq!(selected.action, expected_action);
+        assert_eq!(selected.action.stable_id(), 0x0101);
+        assert_eq!(selected.attempts, 1);
+        assert_eq!(
+            selected.successful_repairs + selected.failed_repairs + selected.no_ops,
+            selected.attempts,
+            "the selected repair must produce a typed outcome"
+        );
+        assert!(
+            multi_telemetry.actions.values().all(|row| {
+                row.action == expected_action
+                    || (row.selected == 0
+                        && row.attempts == 0
+                        && row.evaluator_requests == 0
+                        && row.allocator_probes == 0)
+            }),
+            "only the selected action may receive execution telemetry"
+        );
 
         // The ordinary path remains an exact no-kernel run. It must expose
         // the original operator portfolio and no study telemetry, even when

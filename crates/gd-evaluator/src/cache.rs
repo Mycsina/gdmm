@@ -1021,6 +1021,22 @@ impl EvalCache {
         self.work.record_full_evaluator_request();
     }
 
+    /// Record a direct fold performed by a caller-owned evaluator path.
+    /// Normal cache-backed folds record this internally; this hook is for
+    /// exact specialist paths which fold into their own scratch buffer.
+    #[inline]
+    pub fn record_fold_request(&self) {
+        self.work.record_fold_request();
+    }
+
+    /// Record a direct score performed by a caller-owned evaluator path.
+    /// Normal cache-backed scores record this internally; this hook is for
+    /// exact specialist paths which score an already-folded candidate.
+    #[inline]
+    pub fn record_score_request(&self) {
+        self.work.record_score_request();
+    }
+
     #[inline]
     pub fn record_rotation_evaluation(&self) {
         self.work.record_rotation_evaluation();
