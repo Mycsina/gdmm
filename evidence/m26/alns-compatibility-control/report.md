@@ -1,4 +1,10 @@
-# M26 ALNS compatibility-control addendum
+# SUPERSEDED — M26 ALNS compatibility-control addendum
+
+This report and `results.json` are retained as historical evidence only.
+They are superseded by `corrected-addendum.md`,
+`corrected-results-final.json`, and `corrected-summary-final.json`. The old
+run used invalid study constraints, an owner-only item pool, a public study
+selector, and insufficient kernel observations.
 
 ## Scope
 

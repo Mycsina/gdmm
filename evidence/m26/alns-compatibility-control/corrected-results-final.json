@@ -428,6 +428,11 @@
       "score_cache_hits": 0,
       "score_requests": 0,
       "validation_checks": 0
+    },
+    "accounting": {
+      "kernel_pre_finalization_full_evaluator_requests": 0,
+      "kernel_evaluation_reuses": 0,
+      "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated"
     }
   },
   {
@@ -833,6 +838,11 @@
       "score_cache_hits": 0,
       "score_requests": 0,
       "validation_checks": 0
+    },
+    "accounting": {
+      "kernel_pre_finalization_full_evaluator_requests": 0,
+      "kernel_evaluation_reuses": 0,
+      "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated"
     }
   },
   {
@@ -1243,6 +1253,11 @@
       "score_cache_hits": 0,
       "score_requests": 0,
       "validation_checks": 0
+    },
+    "accounting": {
+      "kernel_pre_finalization_full_evaluator_requests": 0,
+      "kernel_evaluation_reuses": 0,
+      "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated"
     }
   },
   {
@@ -1688,6 +1703,11 @@
       "score_cache_hits": 0,
       "score_requests": 0,
       "validation_checks": 0
+    },
+    "accounting": {
+      "kernel_pre_finalization_full_evaluator_requests": 0,
+      "kernel_evaluation_reuses": 0,
+      "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated"
     }
   },
   {
@@ -2093,6 +2113,11 @@
       "score_cache_hits": 0,
       "score_requests": 0,
       "validation_checks": 0
+    },
+    "accounting": {
+      "kernel_pre_finalization_full_evaluator_requests": 0,
+      "kernel_evaluation_reuses": 0,
+      "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated"
     }
   },
   {
@@ -2500,6 +2525,11 @@
       "score_cache_hits": 0,
       "score_requests": 0,
       "validation_checks": 0
+    },
+    "accounting": {
+      "kernel_pre_finalization_full_evaluator_requests": 0,
+      "kernel_evaluation_reuses": 0,
+      "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated"
     }
   },
   {
@@ -2912,6 +2942,11 @@
       "score_cache_hits": 0,
       "score_requests": 0,
       "validation_checks": 1982
+    },
+    "accounting": {
+      "kernel_pre_finalization_full_evaluator_requests": 993,
+      "kernel_evaluation_reuses": 0,
+      "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated"
     }
   },
   {
@@ -3355,6 +3390,11 @@
       "score_cache_hits": 0,
       "score_requests": 0,
       "validation_checks": 0
+    },
+    "accounting": {
+      "kernel_pre_finalization_full_evaluator_requests": 0,
+      "kernel_evaluation_reuses": 0,
+      "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated"
     }
   },
   {
@@ -3813,6 +3853,11 @@
       "score_cache_hits": 0,
       "score_requests": 0,
       "validation_checks": 0
+    },
+    "accounting": {
+      "kernel_pre_finalization_full_evaluator_requests": 0,
+      "kernel_evaluation_reuses": 0,
+      "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated"
     }
   },
   {
@@ -4220,6 +4265,11 @@
       "score_cache_hits": 0,
       "score_requests": 0,
       "validation_checks": 0
+    },
+    "accounting": {
+      "kernel_pre_finalization_full_evaluator_requests": 0,
+      "kernel_evaluation_reuses": 0,
+      "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated"
     }
   },
   {
@@ -4632,6 +4682,11 @@
       "score_cache_hits": 0,
       "score_requests": 0,
       "validation_checks": 1982
+    },
+    "accounting": {
+      "kernel_pre_finalization_full_evaluator_requests": 993,
+      "kernel_evaluation_reuses": 0,
+      "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated"
     }
   },
   {
@@ -5075,6 +5130,11 @@
       "score_cache_hits": 0,
       "score_requests": 0,
       "validation_checks": 0
+    },
+    "accounting": {
+      "kernel_pre_finalization_full_evaluator_requests": 0,
+      "kernel_evaluation_reuses": 0,
+      "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated"
     }
   },
   {
@@ -5338,6 +5398,22 @@
       "score_cache_hits": 1032,
       "score_requests": 103984,
       "validation_checks": 45808
+    },
+    "accounting": {
+      "kernel_pre_finalization_full_evaluator_requests": 22912,
+      "kernel_evaluation_reuses": 0,
+      "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated"
+    },
+    "schedule": {
+      "kind": "fixed_compatible_gear_scope",
+      "scope": "MainHand+OffHand",
+      "selector": "RoundRobin",
+      "kernel_only": true,
+      "required_kernel_attempts": 8,
+      "observed_kernel_attempts": 8,
+      "quota_met": true,
+      "deadline_seconds": 120,
+      "legacy_evaluator_budget": null
     }
   },
   {
@@ -5601,6 +5677,22 @@
       "score_cache_hits": 1032,
       "score_requests": 103984,
       "validation_checks": 45808
+    },
+    "accounting": {
+      "kernel_pre_finalization_full_evaluator_requests": 22912,
+      "kernel_evaluation_reuses": 0,
+      "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated"
+    },
+    "schedule": {
+      "kind": "fixed_compatible_gear_scope",
+      "scope": "MainHand+OffHand",
+      "selector": "RoundRobin",
+      "kernel_only": true,
+      "required_kernel_attempts": 8,
+      "observed_kernel_attempts": 8,
+      "quota_met": true,
+      "deadline_seconds": 120,
+      "legacy_evaluator_budget": null
     }
   },
   {
@@ -5864,6 +5956,22 @@
       "score_cache_hits": 1778,
       "score_requests": 162394,
       "validation_checks": 55152
+    },
+    "accounting": {
+      "kernel_pre_finalization_full_evaluator_requests": 27584,
+      "kernel_evaluation_reuses": 0,
+      "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated"
+    },
+    "schedule": {
+      "kind": "fixed_compatible_gear_scope",
+      "scope": "Head+Shoulders+Chest+Hands",
+      "selector": "RoundRobin",
+      "kernel_only": true,
+      "required_kernel_attempts": 8,
+      "observed_kernel_attempts": 8,
+      "quota_met": true,
+      "deadline_seconds": 120,
+      "legacy_evaluator_budget": null
     }
   },
   {
@@ -6127,6 +6235,22 @@
       "score_cache_hits": 1778,
       "score_requests": 162394,
       "validation_checks": 55152
+    },
+    "accounting": {
+      "kernel_pre_finalization_full_evaluator_requests": 27584,
+      "kernel_evaluation_reuses": 0,
+      "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated"
+    },
+    "schedule": {
+      "kind": "fixed_compatible_gear_scope",
+      "scope": "Head+Shoulders+Chest+Hands",
+      "selector": "RoundRobin",
+      "kernel_only": true,
+      "required_kernel_attempts": 8,
+      "observed_kernel_attempts": 8,
+      "quota_met": true,
+      "deadline_seconds": 120,
+      "legacy_evaluator_budget": null
     }
   }
 ]

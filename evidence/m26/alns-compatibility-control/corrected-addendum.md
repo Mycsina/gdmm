@@ -52,7 +52,11 @@ owner fixture.
 
 Natural subject cells use the unchanged production ALNS portfolio and the
 unchanged adaptive or uniform independent selector. They use one thread,
-seeds 17 and 41, a 60-second cell deadline, and the same evaluator/work caps.
+seeds 17 and 41, a 60-second cell deadline, and a 2,000-request legacy
+evaluation budget. Scheduled controls use a 120-second deadline, no legacy
+local evaluation budget, and a 100,000 kernel evaluator-request cap. These
+limits are not identical. The control proves compatibility and repair
+reachability, not quality parity or equal resource efficiency.
 There are 12 natural cells: two selectors x two seeds x three starts.
 
 The compatible control is implemented only in the ignored prototype schedule.
@@ -79,7 +83,9 @@ The scheduled controls are intentionally not claimed to be an apples-to-apples
 replacement for the full portfolio. They isolate the compatibility and repair
 path after the natural selector has been shown to starve it. Therefore this is
 a controller-selection failure finding, not authorization to change the
-production selector without a follow-up design review.
+production selector without a follow-up design review. The four-slot result
+repeats a deterministic compatible repair across seeds; it is not independent
+discovery.
 
 ## Natural ALNS results
 
@@ -88,7 +94,7 @@ Across 12 natural cells:
 * 74 iterations, 11 accepted and 63 rejected proposals;
 * seven `kernel_gear` selections;
 * zero repaired kernel candidates;
-* four `NonGearDestroyScope` failures and two kernel `Limit` failures;
+* five `NonGearDestroyScope` failures and two kernel `Limit` failures;
 * 22,038 full evaluator requests;
 * 859,008 allocator probes;
 * 171,399 unique proposal hashes.
@@ -131,24 +137,37 @@ eight pairwise comparisons:
 * scheduled two-slot owner: 1.0;
 * scheduled four-slot owner: 1.0.
 
-The scheduled controls are stable across the two seeds for their fixed scopes.
-Natural fronts are seed-dependent in several cells, but the natural cells do
-not expose enough kernel movement to classify ALNS basin quality. No pooled-best
-gap is asserted for an absent common front; exact per-run best and front hashes
-remain in the machine-readable output.
+The scheduled controls are stable across the two seeds for their fixed scopes,
+but the four-slot equality is a deterministic repeated repair, not independent
+discovery. Natural fronts are seed-dependent in several cells, but the natural
+cells do not expose enough kernel movement to classify ALNS basin quality. No
+pooled-best gap is asserted for an absent common front; exact per-run best and
+front hashes remain in the machine-readable output. Cross-start front
+comparison was not measured: the corrected raw output has front hashes, but no
+matched cross-start experiment with a common selector and scope.
+
+## Earlier broad synthetic seed evidence
+
+The separate broad synthetic matrix remains useful only as a bounded seed and
+resource witness: all 24 runs completed their fixed iteration cap, and all
+three synthetic starts reached the same best score. Its former
+`frontier_jaccard_to_pooled` field was a front-overlap ratio, not Jaccard, and
+is not reported as Jaccard here. That matrix is not real Grenado evidence and
+does not change this corrected verdict.
 
 ## Decision
 
-`CONTROLLER-FAIL` applies to the current independent selector in this gate:
+`CONTROLLER-FAIL` applies to independent destroy/repair selection in this
+gate:
 the compatibility-aware fixed schedule succeeds materially on the same real
 starts and kernel repair service, while natural selection produces no repaired
 kernel candidate and records invalid non-gear pairings or limits.
 
-This does not authorize production ALNS tuning. The next implementation study
-must choose how to schedule compatible pairs while retaining the full
-portfolio, then rerun the controller comparison. Do not infer `LOCAL-ONLY` or
-global ALNS inadequacy from this gate. Do not broaden the kernel or modify
-evaluator semantics.
+Global ALNS quality and cross-start seed sensitivity remain unproven. This does
+not authorize production ALNS tuning. The next implementation study must choose
+how to schedule compatible pairs while retaining the full portfolio, then rerun
+the controller comparison. Do not infer `LOCAL-ONLY` or global ALNS adequacy
+from this gate. Do not broaden the kernel or modify evaluator semantics.
 
 ## Verification and artifacts
 

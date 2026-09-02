@@ -13,7 +13,6 @@
     "kernel_attempts": 7,
     "kernel_repaired": 0,
     "kernel_distinct": 0,
-    "kernel_evaluated": 1986,
     "kernel_evaluation_reuses": 0,
     "kernel_accepted": 0,
     "kernel_improving": 0,
@@ -23,9 +22,11 @@
     "unique_proposals": 171399,
     "seconds": 89.08377554100001,
     "statuses": {
-      "NonGearDestroyScope": 4,
+      "NonGearDestroyScope": 5,
       "Limit": 2
-    }
+    },
+    "kernel_pre_finalization_full_evaluator_requests": 1986,
+    "kernel_evaluated_definition": "pre-finalization full-evaluator requests reported by the kernel operator row; not KernelRepairStats.evaluated"
   },
   "scheduled": 4,
   "domain_sizes": {
@@ -84,7 +85,6 @@
     "kernel_attempts": 16,
     "kernel_repaired": 16,
     "kernel_distinct": 2,
-    "kernel_evaluated": 45824,
     "kernel_evaluation_reuses": 0,
     "kernel_accepted": 0,
     "kernel_improving": 0,
@@ -95,6 +95,17 @@
     "seconds": 148.96146645899998,
     "statuses": {
       "Repaired": 2
+    },
+    "kernel_pre_finalization_full_evaluator_requests": 45824,
+    "kernel_evaluated_definition": "pre-finalization full-evaluator requests reported by the kernel operator row; not KernelRepairStats.evaluated",
+    "schedule": {
+      "kind": "fixed_compatible_gear_scope",
+      "required_kernel_attempts": 8,
+      "all_cells_met_quota": true,
+      "kernel_only": true,
+      "selector": "RoundRobin",
+      "deadline_seconds": 120,
+      "legacy_evaluator_budget": null
     }
   },
   "scheduled_compatible_4slot": {
@@ -108,7 +119,6 @@
     "kernel_attempts": 16,
     "kernel_repaired": 16,
     "kernel_distinct": 4,
-    "kernel_evaluated": 55168,
     "kernel_evaluation_reuses": 0,
     "kernel_accepted": 2,
     "kernel_improving": 2,
@@ -119,6 +129,17 @@
     "seconds": 99.626840541,
     "statuses": {
       "Repaired": 2
+    },
+    "kernel_pre_finalization_full_evaluator_requests": 55168,
+    "kernel_evaluated_definition": "pre-finalization full-evaluator requests reported by the kernel operator row; not KernelRepairStats.evaluated",
+    "schedule": {
+      "kind": "fixed_compatible_gear_scope",
+      "required_kernel_attempts": 8,
+      "all_cells_met_quota": true,
+      "kernel_only": true,
+      "selector": "RoundRobin",
+      "deadline_seconds": 120,
+      "legacy_evaluator_budget": null
     }
   },
   "pairwise_frontier_jaccard": [
@@ -246,5 +267,25 @@
       "jaccard": 1.0,
       "empty_both": false
     }
-  ]
+  ],
+  "status": "CURRENT_CORRECTED_EVIDENCE",
+  "supersedes": [
+    "report.md",
+    "results.json",
+    "summary.json"
+  ],
+  "verdict": "CONTROLLER-FAIL independent destroy/repair selection; global ALNS quality and cross-start seed sensitivity remain unproven",
+  "cross_start_front_comparison": {
+    "status": "NOT_MEASURED",
+    "reason": "no matched cross-start experiment with a common selector and scope"
+  },
+  "status_counts": {
+    "natural": {
+      "NonGearDestroyScope": 5,
+      "Limit": 2
+    },
+    "scheduled": {
+      "Repaired": 32
+    }
+  }
 }

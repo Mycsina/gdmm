@@ -1,0 +1,13 @@
+{
+  "status": "CURRENT_CORRECTED_EVIDENCE",
+  "current": [
+    "corrected-addendum.md",
+    "corrected-results-final.json",
+    "corrected-summary-final.json"
+  ],
+  "superseded": {
+    "report.md": "invalid constraints, owner-only domain, public study selector, and insufficient kernel observations",
+    "results.json": "raw records from the invalid four-second owner-only study; JSON array schema has no status field",
+    "summary.json": "machine summary from the invalid four-second owner-only study; status is recorded in the file"
+  }
+}

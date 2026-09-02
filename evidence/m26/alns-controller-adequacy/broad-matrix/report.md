@@ -41,11 +41,15 @@ All 24 runs completed all 24 iterations. The overall ALNS movement totals were:
 
 The three start variants reached these pooled results:
 
-| Start variant | Runs | Best score | Pooled-best gap | Front Jaccard to pooled | Family escapes |
+| Start variant | Runs | Best score | Pooled-best gap | Front-hash overlap with pooled | Family escapes |
 | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 (baseline) | 8 | 343.8207 | 0.0000 | 0.50 | 8/8 |
 | 1 (independent) | 8 | 343.8207 | 0.0000 | 1.00 | 8/8 |
 | 2 (independent) | 8 | 343.8207 | 0.0000 | 1.00 | 8/8 |
+
+`Front-hash overlap with pooled` is a containment ratio, not a Jaccard
+similarity. It is retained only for historical comparison. This synthetic
+seed result must not be used as a real-build controller verdict.
 
 The final structural family was the package family in all runs. This is a
 small synthetic problem, so the convergence result is useful as a controller

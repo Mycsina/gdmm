@@ -15,6 +15,11 @@ limitations. Use the current protocol and task documents for procedures.
   `WAITING_FOR_OWNER_EVIDENCE`.
 - [Onslaught evidence report](onslaught-evidence-report.md) records the
   fail-closed, evidence-backed generator boundary.
+- [Corrected M26 ALNS compatibility control](m26/alns-compatibility-control/corrected-addendum.md)
+  is the current ALNS selector evidence. It reports `CONTROLLER-FAIL` for
+  independent destroy/repair selection, while global ALNS quality and
+  cross-start seed sensitivity remain unproven. The earlier files in that
+  directory are explicitly superseded.
 - [M23 evidence](m23/) contains the milestone reports and fixed inputs.
 
 ## Discovery output lineage

@@ -10,24 +10,24 @@
   "seed_sensitivity": {
     "0": {
       "best_score": 343.82073974609375,
-      "frontier_jaccard_to_pooled": 0.5,
       "pooled_best_gap": 0.0,
       "runs": 8,
-      "structural_family_escapes": 8
+      "structural_family_escapes": 8,
+      "frontier_hash_overlap_to_pooled": 0.5
     },
     "1": {
       "best_score": 343.82073974609375,
-      "frontier_jaccard_to_pooled": 1.0,
       "pooled_best_gap": 0.0,
       "runs": 8,
-      "structural_family_escapes": 8
+      "structural_family_escapes": 8,
+      "frontier_hash_overlap_to_pooled": 1.0
     },
     "2": {
       "best_score": 343.82073974609375,
-      "frontier_jaccard_to_pooled": 1.0,
       "pooled_best_gap": 0.0,
       "runs": 8,
-      "structural_family_escapes": 8
+      "structural_family_escapes": 8,
+      "frontier_hash_overlap_to_pooled": 1.0
     }
   },
   "seeds": [
@@ -39,5 +39,7 @@
   "selectors": [
     "adaptive",
     "uniform"
-  ]
+  ],
+  "status": "HISTORICAL_SYNTHETIC_SEED_EVIDENCE",
+  "metric_note": "frontier_hash_overlap_to_pooled is a containment ratio, not pairwise Jaccard"
 }

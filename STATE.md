@@ -14,6 +14,8 @@ Do not put historical narrative here. Historical semantic changes belong in `OPT
 - M24-E constraint-kernel study: accepted hybrid architecture
 - M25 production hybrid constraint kernel: Layer 1 and restricted repair accepted
 - M26 ALNS repair preflight: `REPAIR-LIMITED`; ALNS adequacy was not judged
+- M26 ALNS compatibility control: `CONTROLLER-FAIL` for independent
+  destroy/repair selection; global ALNS quality remains unproven
 - Current owner live sheet reconciliation: waiting for the exact three-state capture
 - Current test-suite size is not a measured product blocker
 
@@ -101,8 +103,14 @@ requirements remain kernel failures. The final path runs complete canonical
 validation, policy, requirements, constraint-report, and set-parity gates.
 
 Focused M26-B tests cover the requirement trap, frozen attributes, level
-requirements, and stage authorization. The ALNS adequacy gate remains blocked
-until its controller uses this composition path.
+requirements, and stage authorization. The corrected compatibility-control
+study found five `NonGearDestroyScope` failures and no repaired kernel
+candidate in the natural real-Grenado cells. A fixed-scope prototype control
+repaired all 32 scheduled attempts and accepted two improving four-slot
+candidates. This proves compatibility and reachability, not quality parity:
+the limits differed, the four-slot result repeated a deterministic repair, and
+cross-start seed sensitivity remains unmeasured. See
+`evidence/m26/alns-compatibility-control/corrected-addendum.md`.
 
 The eventual gate must answer:
 

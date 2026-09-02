@@ -464,9 +464,8 @@ fn main() -> Result<()> {
                 records.push(record);
                 Ok(())
             };
-    // Natural subjects: the production portfolio and unchanged adaptive or
-    // uniform independent selection. These cells are allowed to show that
-    // the real portfolio starves kernel observations.
+    // Run the full operator set with the unchanged adaptive and uniform
+    // independent selectors.
     for (start_name, start) in starts.iter() {
         if !(phase == "all" || phase == "natural" || phase == format!("natural_{start_name}")) {
             continue;
@@ -477,9 +476,8 @@ fn main() -> Result<()> {
             }
         }
     }
-    // Scheduled compatible controls: use the existing kernel-only study path
-    // with fixed gear scopes. This is deliberately a prototype schedule, not
-    // a public selector. Eight iterations are the minimum observation quota.
+    // Run fixed compatible gear scopes through the existing kernel-only path.
+    // Each included cell must complete eight kernel iterations.
     for (start_name, start) in starts.iter() {
         for &seed in &seeds {
             for (label, slots) in [
