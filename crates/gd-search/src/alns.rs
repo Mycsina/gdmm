@@ -911,6 +911,14 @@ pub struct NeighborhoodActionTelemetry {
     pub applicable: u64,
     pub inapplicable: BTreeMap<InapplicabilityReason, u64>,
     pub selected: u64,
+    /// Reward attributed to this joint action.  This is kept on the stable
+    /// action row rather than on the currently applicable pool, so an action
+    /// can disappear and later return without losing its history.
+    pub reward: f32,
+    /// Reward under the bounded UCB scale (1.0/0.6/0.2).
+    pub ucb_reward: f32,
+    /// Reward accumulated since the most recent ALNS segment boundary.
+    pub segment_reward: f32,
     pub attempts: u64,
     pub successful_repairs: u64,
     pub distinct_candidates: u64,
@@ -934,6 +942,9 @@ impl NeighborhoodActionTelemetry {
             applicable: 0,
             inapplicable: BTreeMap::new(),
             selected: 0,
+            reward: 0.0,
+            ucb_reward: 0.0,
+            segment_reward: 0.0,
             attempts: 0,
             successful_repairs: 0,
             distinct_candidates: 0,
@@ -972,6 +983,9 @@ impl NeighborhoodActionTelemetry {
             *self.inapplicable.entry(*reason).or_default() += count;
         }
         self.selected += other.selected;
+        self.reward += other.reward;
+        self.ucb_reward += other.ucb_reward;
+        self.segment_reward += other.segment_reward;
         self.attempts += other.attempts;
         self.successful_repairs += other.successful_repairs;
         self.distinct_candidates += other.distinct_candidates;
@@ -1732,6 +1746,91 @@ pub enum Outcome {
     NewBest,
 }
 
+/// Selection policies for the compatible joint-action bake-off.  These are
+/// deliberately separate from [`KernelSelector`]: the latter is a legacy
+/// study control for independent destroy/repair pools and its behavior must
+/// remain unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JointActionSelector {
+    /// Sample uniformly from the currently applicable action slice.
+    Uniform,
+    /// Use the segment-adaptive action weights maintained by the controller.
+    Adaptive,
+    /// Use an upper-confidence-bound score over the action history.
+    Ucb,
+}
+
+/// Short compatibility alias for callers that name the policy after the
+/// neighborhood rather than the controller.
+pub type NeighborhoodActionSelector = JointActionSelector;
+
+/// A typed failure for a joint-action selection request.  An empty
+/// applicability report is a normal search outcome, not an invalid index or
+/// a panic-worthy controller state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JointActionSelectionError {
+    EmptyApplicableSet,
+}
+
+impl std::fmt::Display for JointActionSelectionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::EmptyApplicableSet => f.write_str("no applicable neighborhood actions"),
+        }
+    }
+}
+
+impl std::error::Error for JointActionSelectionError {}
+
+const fn joint_action_reward(outcome: Outcome) -> f32 {
+    match outcome {
+        Outcome::NewBest => SCORE_NEW_BEST,
+        Outcome::Improved => SCORE_IMPROVED,
+        Outcome::Accepted => SCORE_ACCEPTED,
+        Outcome::Rejected => SCORE_NONE,
+    }
+}
+
+const fn joint_action_ucb_reward(outcome: Outcome) -> f32 {
+    match outcome {
+        Outcome::NewBest => 1.0,
+        Outcome::Improved => 0.6,
+        Outcome::Accepted => 0.2,
+        Outcome::Rejected => 0.0,
+    }
+}
+
+/// Stable controller state for one joint action.  The map owning these rows
+/// is never rebuilt from the current applicability slice; this is what keeps
+/// adaptive/UCB evidence when an action becomes temporarily inapplicable.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct JointActionState {
+    pub action: NeighborhoodAction,
+    pub weight: f32,
+    pub selected: u64,
+    pub outcomes: u64,
+    pub reward: f32,
+    /// UCB uses a bounded reward scale independent of adaptive ALNS scores.
+    pub ucb_reward: f32,
+    pub segment_reward: f32,
+    pub segment_outcomes: u64,
+}
+
+impl JointActionState {
+    fn new(action: NeighborhoodAction) -> Self {
+        Self {
+            action,
+            weight: 1.0,
+            selected: 0,
+            outcomes: 0,
+            reward: 0.0,
+            ucb_reward: 0.0,
+            segment_reward: 0.0,
+            segment_outcomes: 0,
+        }
+    }
+}
+
 /// The ALNS controller: operator selection, acceptance, and adaptation.
 /// Owns its own deterministic RNG (seeded per restart) so the operator
 /// stream is reproducible per seed without disturbing the phase RNGs.
@@ -1763,6 +1862,11 @@ pub struct AlnsController {
     stats: AlnsStats,
     round_robin_destroy: usize,
     round_robin_repair: usize,
+    /// Stable-keyed state for compatible joint actions.  Unlike the legacy
+    /// operator vectors, this map is intentionally independent of the
+    /// currently applicable action slice.
+    joint_actions: BTreeMap<u16, JointActionState>,
+    joint_telemetry: NeighborhoodTelemetry,
 }
 
 impl AlnsController {
@@ -1791,6 +1895,8 @@ impl AlnsController {
             stats: AlnsStats::new(destroy_names, repair_names),
             round_robin_destroy: 0,
             round_robin_repair: 0,
+            joint_actions: BTreeMap::new(),
+            joint_telemetry: NeighborhoodTelemetry::default(),
         }
     }
 
@@ -1970,6 +2076,225 @@ impl AlnsController {
         }
     }
 
+    fn ensure_joint_action(&mut self, action: NeighborhoodAction) -> &mut JointActionState {
+        self.joint_actions
+            .entry(action.stable_id())
+            .or_insert_with(|| JointActionState::new(action))
+    }
+
+    /// Return the stable, sorted view used by every joint-action selector.
+    /// Applicability is computed by the search engine; selectors only choose
+    /// from the supplied rows and never re-interpret repair compatibility.
+    fn sorted_joint_actions(applicable: &[NeighborhoodAction]) -> Vec<NeighborhoodAction> {
+        let mut actions = applicable.to_vec();
+        actions.sort_by_key(|action| action.stable_id());
+        actions
+    }
+
+    fn joint_action_multiplier(&self, action: NeighborhoodAction) -> f32 {
+        self.selection_multiplier(action.destroy.name())
+            * self.selection_multiplier(action.repair.name())
+    }
+
+    /// Select one action from the currently applicable sorted action slice.
+    /// The returned action is the same typed value that must be passed to the
+    /// repair dispatcher; no independent destroy/repair selection occurs.
+    pub fn choose_joint_action(
+        &mut self,
+        selector: JointActionSelector,
+        applicable: &[NeighborhoodAction],
+    ) -> Result<NeighborhoodAction, JointActionSelectionError> {
+        let actions = Self::sorted_joint_actions(applicable);
+        if actions.is_empty() {
+            return Err(JointActionSelectionError::EmptyApplicableSet);
+        }
+        let action = match selector {
+            JointActionSelector::Uniform => {
+                let index = self.rng.gen_range(0..actions.len());
+                actions[index]
+            }
+            JointActionSelector::Adaptive => {
+                let mut total = 0.0f32;
+                let mut weights = Vec::with_capacity(actions.len());
+                for action in &actions {
+                    let base_weight = self.ensure_joint_action(*action).weight;
+                    let weight = base_weight.max(MIN_WEIGHT)
+                        * self.joint_action_multiplier(*action).max(0.0);
+                    weights.push(weight);
+                    total += weight;
+                }
+                if total <= f32::EPSILON {
+                    actions[0]
+                } else {
+                    let mut draw = self.rng.gen_range(0.0..total);
+                    let mut selected = actions[0];
+                    for (action, weight) in actions.iter().zip(weights) {
+                        draw -= weight;
+                        if draw <= 0.0 {
+                            selected = *action;
+                            break;
+                        }
+                    }
+                    selected
+                }
+            }
+            JointActionSelector::Ucb => {
+                for action in &actions {
+                    self.ensure_joint_action(*action);
+                }
+                let total_pulls: u64 = self
+                    .joint_actions
+                    .values()
+                    .map(|state| state.selected)
+                    .sum();
+                // Standard UCB cold-start behavior is deterministic.  This
+                // also gives a newly re-applicable action its one required
+                // exploration before it competes on reward.
+                if let Some(action) = actions
+                    .iter()
+                    .find(|action| self.ensure_joint_action(**action).selected == 0)
+                {
+                    *action
+                } else {
+                    let ln_n = (total_pulls.max(1) as f32).ln();
+                    actions
+                        .iter()
+                        .copied()
+                        .max_by(|left, right| {
+                            let left_score = self.joint_ucb_score(*left, ln_n);
+                            let right_score = self.joint_ucb_score(*right, ln_n);
+                            left_score
+                                .partial_cmp(&right_score)
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                                // max_by otherwise picks the later equal
+                                // value; stable action IDs pick the earlier.
+                                .then_with(|| right.stable_id().cmp(&left.stable_id()))
+                        })
+                        .expect("non-empty joint action slice")
+                }
+            }
+        };
+        self.ensure_joint_action(action).selected += 1;
+        self.joint_telemetry.action_mut(action).selected += 1;
+        Ok(action)
+    }
+
+    /// Alias used by callers that refer to a neighborhood action simply as
+    /// an action.  It intentionally has the same typed empty-set result.
+    pub fn choose_action(
+        &mut self,
+        selector: JointActionSelector,
+        applicable: &[NeighborhoodAction],
+    ) -> Result<NeighborhoodAction, JointActionSelectionError> {
+        self.choose_joint_action(selector, applicable)
+    }
+
+    fn joint_ucb_score(&self, action: NeighborhoodAction, ln_n: f32) -> f32 {
+        let state = self
+            .joint_actions
+            .get(&action.stable_id())
+            .expect("joint action was registered before scoring");
+        let mean = state.ucb_reward / state.selected.max(1) as f32;
+        mean + (2.0 * ln_n / state.selected.max(1) as f32).sqrt()
+    }
+
+    /// Inspect the current UCB score for diagnostics and deterministic
+    /// selector tests.  Unseen actions have no score until selected once.
+    pub fn joint_action_ucb_score(&self, action: NeighborhoodAction) -> Option<f32> {
+        let state = self.joint_actions.get(&action.stable_id())?;
+        if state.selected == 0 {
+            return None;
+        }
+        let total_pulls: u64 = self
+            .joint_actions
+            .values()
+            .map(|state| state.selected)
+            .sum();
+        Some(self.joint_ucb_score(action, (total_pulls.max(1) as f32).ln()))
+    }
+
+    pub fn joint_action_weight(&self, action: NeighborhoodAction) -> Option<f32> {
+        self.joint_actions
+            .get(&action.stable_id())
+            .map(|state| state.weight)
+    }
+
+    /// Record the outcome of a previously selected joint action.  Reward
+    /// values are deliberately the existing ALNS outcome mapping, so the
+    /// acceptance and cooling machinery remains untouched.
+    pub fn record_joint_action(&mut self, action: NeighborhoodAction, outcome: Outcome) {
+        let reward = joint_action_reward(outcome);
+        let ucb_reward = joint_action_ucb_reward(outcome);
+        let state = self.ensure_joint_action(action);
+        state.outcomes += 1;
+        state.reward += reward;
+        state.ucb_reward += ucb_reward;
+        state.segment_outcomes += 1;
+        state.segment_reward += reward;
+        let row = self.joint_telemetry.action_mut(action);
+        row.attempts += 1;
+        row.reward += reward;
+        row.ucb_reward += ucb_reward;
+        row.segment_reward += reward;
+        match outcome {
+            Outcome::Rejected => {}
+            Outcome::Accepted => row.accepted += 1,
+            Outcome::Improved => {
+                row.accepted += 1;
+                row.improvements += 1;
+            }
+            Outcome::NewBest => {
+                row.accepted += 1;
+                row.improvements += 1;
+                row.new_best += 1;
+            }
+        }
+    }
+
+    /// Alias for callers that already use the generic action vocabulary.
+    pub fn record_action(&mut self, action: NeighborhoodAction, outcome: Outcome) {
+        self.record_joint_action(action, outcome);
+    }
+
+    /// Stable joint-action controller state, including actions absent from
+    /// the current applicability slice.
+    pub fn joint_action_states(&self) -> &BTreeMap<u16, JointActionState> {
+        &self.joint_actions
+    }
+
+    /// Per-action selection/outcome telemetry owned by this controller.
+    pub fn joint_action_telemetry(&self) -> &NeighborhoodTelemetry {
+        &self.joint_telemetry
+    }
+
+    /// Update compatible-action weights at the same segment boundaries as
+    /// legacy ALNS weights.  Histories are cumulative; only segment-local
+    /// counters are cleared.
+    fn update_joint_action_weights(&mut self) {
+        let mut best_efficiency = 1e-9f32;
+        let mut efficiencies = BTreeMap::new();
+        for (id, state) in &mut self.joint_actions {
+            if state.segment_outcomes > 0 {
+                let efficiency = state.reward / state.outcomes.max(1) as f32;
+                best_efficiency = best_efficiency.max(efficiency);
+                efficiencies.insert(*id, efficiency);
+            }
+        }
+        for (id, state) in &mut self.joint_actions {
+            if let Some(efficiency) = efficiencies.get(id) {
+                // Keep the existing floor semantics without normalizing by
+                // action count: the full compatibility matrix can contain
+                // more actions than the legacy destroy/repair pools.
+                state.weight = MIN_WEIGHT + efficiency / best_efficiency;
+            }
+            state.segment_reward = 0.0;
+            state.segment_outcomes = 0;
+        }
+        for row in self.joint_telemetry.actions.values_mut() {
+            row.segment_reward = 0.0;
+        }
+    }
+
     /// SA acceptance on the fitness delta of the candidate vs the incumbent.
     /// Improving moves are always accepted; regressions follow the standard
     /// Boltzmann criterion at the current temperature.
@@ -2067,6 +2392,7 @@ impl AlnsController {
     /// segment ends (and once at the end of a chain) to adapt the weights
     /// from the segment's observed scores and record the evolution sample.
     pub fn update_weights(&mut self, iteration: u64) {
+        self.update_joint_action_weights();
         let n_destroy = self.destroy_weights.len();
         let n = self.segment_scores.len();
         for i in 0..n {
@@ -2670,6 +2996,177 @@ mod tests {
             .map(|_| round_robin.choose_pair(KernelSelector::RoundRobin))
             .collect();
         assert_eq!(observed, vec![(0, 0), (2, 2), (0, 0), (2, 2)]);
+    }
+
+    fn joint_actions() -> [NeighborhoodAction; 3] {
+        [
+            NeighborhoodAction::new(DestroyKind::RandomSlots, RepairKind::GearBeam),
+            NeighborhoodAction::new(DestroyKind::ResistDeficit, RepairKind::GearBeam),
+            NeighborhoodAction::new(DestroyKind::SetPackage, RepairKind::KernelGear),
+        ]
+    }
+
+    fn joint_controller(seed: u64) -> AlnsController {
+        AlnsController::new(
+            seed,
+            100.0,
+            &["random_slots", "resist_deficit"],
+            &["gear_beam"],
+            false,
+        )
+    }
+
+    #[test]
+    fn uniform_joint_selection_is_seed_deterministic_and_typed_on_empty() {
+        let actions = joint_actions();
+        let mut left = joint_controller(44);
+        let mut right = joint_controller(44);
+        let left_choices: Vec<_> = (0..32)
+            .map(|_| {
+                left.choose_joint_action(JointActionSelector::Uniform, &actions)
+                    .unwrap()
+            })
+            .collect();
+        let right_choices: Vec<_> = (0..32)
+            .map(|_| {
+                right
+                    .choose_joint_action(JointActionSelector::Uniform, &actions)
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(left_choices, right_choices);
+        assert!(
+            left.choose_joint_action(JointActionSelector::Uniform, &[])
+                .is_err_and(|error| error == JointActionSelectionError::EmptyApplicableSet)
+        );
+    }
+
+    #[test]
+    fn adaptive_joint_weights_follow_segments_and_keep_a_floor() {
+        let actions = joint_actions();
+        let mut controller = joint_controller(45);
+        let winner = controller
+            .choose_joint_action(JointActionSelector::Adaptive, &actions)
+            .unwrap();
+        controller.record_joint_action(winner, Outcome::NewBest);
+        let loser = actions
+            .iter()
+            .copied()
+            .find(|action| *action != winner)
+            .unwrap();
+        controller
+            .choose_joint_action(JointActionSelector::Adaptive, &[loser])
+            .unwrap();
+        controller.record_joint_action(loser, Outcome::Rejected);
+        assert_eq!(controller.joint_action_weight(winner), Some(1.0));
+        for _ in 0..99 {
+            controller.record(
+                0,
+                0,
+                Outcome::Rejected,
+                0,
+                0,
+                Duration::ZERO,
+                Duration::ZERO,
+                false,
+                false,
+            );
+            controller.iteration();
+        }
+        assert_eq!(controller.joint_action_weight(winner), Some(1.0));
+        controller.record(
+            0,
+            0,
+            Outcome::Rejected,
+            0,
+            0,
+            Duration::ZERO,
+            Duration::ZERO,
+            false,
+            false,
+        );
+        controller.iteration();
+        assert!(controller.joint_action_weight(winner).unwrap() > MIN_WEIGHT);
+        assert_eq!(controller.joint_action_weight(loser), Some(MIN_WEIGHT));
+        assert_eq!(
+            controller.joint_action_telemetry().actions[&winner.id()].reward,
+            3.0
+        );
+    }
+
+    #[test]
+    fn ucb_cold_starts_in_action_id_order_and_uses_bounded_rewards() {
+        let actions = joint_actions();
+        let mut controller = joint_controller(46);
+        let first = controller
+            .choose_joint_action(JointActionSelector::Ucb, &actions)
+            .unwrap();
+        assert_eq!(first, actions[0]);
+        controller.record_joint_action(first, Outcome::NewBest);
+        let second = controller
+            .choose_joint_action(JointActionSelector::Ucb, &actions)
+            .unwrap();
+        assert_eq!(second, actions[1]);
+        controller.record_joint_action(second, Outcome::Accepted);
+        let third = controller
+            .choose_joint_action(JointActionSelector::Ucb, &actions)
+            .unwrap();
+        assert_eq!(third, actions[2]);
+        controller.record_joint_action(third, Outcome::Improved);
+
+        let expected = 1.0 + (2.0 * (3.0f32).ln()).sqrt();
+        assert!((controller.joint_action_ucb_score(first).unwrap() - expected).abs() < 1e-6);
+        // Make all scores equal to exercise the stable lower-ID tie break.
+        let mut tie = joint_controller(47);
+        for action in actions {
+            tie.choose_joint_action(JointActionSelector::Ucb, &[action])
+                .unwrap();
+            tie.record_joint_action(action, Outcome::Rejected);
+        }
+        assert_eq!(
+            tie.choose_joint_action(JointActionSelector::Ucb, &actions)
+                .unwrap(),
+            actions[0]
+        );
+    }
+
+    #[test]
+    fn joint_action_history_survives_temporary_inapplicability() {
+        let actions = joint_actions();
+        let mut controller = joint_controller(48);
+        let action = controller
+            .choose_joint_action(JointActionSelector::Ucb, &actions[..1])
+            .unwrap();
+        controller.record_joint_action(action, Outcome::NewBest);
+        assert!(
+            controller
+                .choose_joint_action(JointActionSelector::Ucb, &actions[1..])
+                .is_ok()
+        );
+        assert_eq!(controller.joint_action_states()[&action.id()].selected, 1);
+        let selected = controller
+            .choose_joint_action(JointActionSelector::Ucb, &actions[..1])
+            .unwrap();
+        assert_eq!(selected, action);
+        assert_eq!(controller.joint_action_states()[&action.id()].reward, 3.0);
+    }
+
+    #[test]
+    fn all_joint_selectors_use_only_the_same_applicable_set() {
+        let actions = joint_actions();
+        let subset = [actions[0], actions[2]];
+        for selector in [
+            JointActionSelector::Uniform,
+            JointActionSelector::Adaptive,
+            JointActionSelector::Ucb,
+        ] {
+            let mut controller = joint_controller(49);
+            for _ in 0..64 {
+                assert!(
+                    subset.contains(&controller.choose_joint_action(selector, &subset).unwrap())
+                );
+            }
+        }
     }
 
     #[test]
