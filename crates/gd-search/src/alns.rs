@@ -3112,6 +3112,13 @@ mod tests {
         assert!(censored.after_objective.is_none());
         assert!(censored.objective_delta.is_none());
 
+        let mut disabled = NeighborhoodTelemetry::default();
+        disabled.record_attempt_observation(observation);
+        assert!(
+            disabled.attempt_observations.is_none(),
+            "disabled observation collection must not retain objective records"
+        );
+
         let mut merged = NeighborhoodTelemetry::default();
         merged.enable_attempt_observations();
         merged.merge(&telemetry).unwrap();

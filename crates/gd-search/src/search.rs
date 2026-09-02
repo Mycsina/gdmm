@@ -5195,7 +5195,9 @@ impl<'a> SearchEngine<'a> {
             }
             let mut incumbent = build;
             let mut incumbent_f = self.fitness(&warm);
-            let mut incumbent_objective = self.objective(&warm);
+            let mut incumbent_objective = (self.action_observations_enabled
+                && joint_actions_enabled)
+                .then(|| self.objective(&warm));
             let mut best = incumbent.clone();
             let mut best_f = incumbent_f;
             if let Some(stats) = global.kernel_repairs.as_mut()
@@ -5458,7 +5460,9 @@ impl<'a> SearchEngine<'a> {
                     .flatten()
                     .map(|_| self.ev.build_hash(&incumbent));
                 let attempt_before_fitness = selected_action.map(|_| incumbent_f);
-                let attempt_before_objective = selected_action.map(|_| incumbent_objective);
+                let observe_action = self.action_observations_enabled && selected_action.is_some();
+                let attempt_before_objective =
+                    observe_action.then_some(incumbent_objective).flatten();
                 let mut attempt_censor_reason = None;
                 if kernel_selected && let Some(stats) = global.kernel_repairs.as_mut() {
                     stats.controller_wall_time += controller_start.elapsed();
@@ -5853,7 +5857,7 @@ impl<'a> SearchEngine<'a> {
                     global.infeasible_candidates += 1;
                 }
                 let f = self.fitness(&out);
-                let candidate_objective = self.objective(&out);
+                let candidate_objective = observe_action.then(|| self.objective(&out));
                 let delta = f - incumbent_f;
                 // A repaired candidate is eligible for ALNS acceptance only
                 // after the complete authoritative gate set passes.  The
@@ -6145,8 +6149,9 @@ impl<'a> SearchEngine<'a> {
                                 after_fitness: Some(f),
                                 fitness_delta: Some(delta),
                                 before_objective,
-                                after_objective: Some(candidate_objective),
-                                objective_delta: Some(candidate_objective - before_objective),
+                                after_objective: candidate_objective,
+                                objective_delta: candidate_objective
+                                    .map(|objective| objective - before_objective),
                                 work: action_work,
                                 wall_time: action_elapsed,
                                 distinct_candidate: distinct,
@@ -6188,8 +6193,9 @@ impl<'a> SearchEngine<'a> {
                                 diverse.as_ref().expect("repair requires a sink"),
                                 &mut evals,
                                 deadline,
+                                observe_action,
                             ) {
-                                incumbent_objective = objective;
+                                incumbent_objective = Some(objective);
                             }
                         }
                     },
@@ -6525,6 +6531,7 @@ impl<'a> SearchEngine<'a> {
         shared: &std::sync::Mutex<crate::diverse::SharedArchive>,
         evals: &mut u64,
         deadline: Instant,
+        observe_objective: bool,
     ) -> Option<f32> {
         if Instant::now() >= deadline || self.out_of_budget() {
             return None;
@@ -6580,7 +6587,7 @@ impl<'a> SearchEngine<'a> {
             && Self::replace_incumbent_if_changed(incumbent, incumbent_f, b, self.fitness(&out))
         {
             ctl.record_reseed();
-            return Some(self.objective(&out));
+            return observe_objective.then(|| self.objective(&out));
         }
         if target.direction.iter().any(|weight| *weight > 0.0) {
             ctl.set_bias(target.direction, bias_strength);
