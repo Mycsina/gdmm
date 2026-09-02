@@ -65,20 +65,23 @@ fn split_kernel_work(
     gd_evaluator::cache::WorkSnapshot,
     gd_evaluator::cache::WorkSnapshot,
 ) {
-    let mut kernel = gd_evaluator::cache::WorkSnapshot::default();
-    kernel.kernel_model_builds = total.kernel_model_builds;
-    kernel.kernel_solve_requests = total.kernel_solve_requests;
-    kernel.kernel_infeasible = total.kernel_infeasible;
-    kernel.kernel_limits = total.kernel_limits;
-    kernel.kernel_backend_failures = total.kernel_backend_failures;
-    kernel.kernel_translations = total.kernel_translations;
-    kernel.kernel_completeness_gates = total.kernel_completeness_gates;
-    kernel.kernel_validator_gates = total.kernel_validator_gates;
-    kernel.kernel_policy_gates = total.kernel_policy_gates;
-    kernel.kernel_requirement_gates = total.kernel_requirement_gates;
-    kernel.kernel_constraint_report_gates = total.kernel_constraint_report_gates;
-    kernel.kernel_set_parity_checks = total.kernel_set_parity_checks;
-    kernel.kernel_repair_requests = total.kernel_repair_requests;
+    let mut kernel = total;
+    kernel.constraint_checks = 0;
+    kernel.validation_checks = 0;
+    kernel.allocator_probes = 0;
+    kernel.fast_evaluator_requests = 0;
+    kernel.full_evaluator_requests = 0;
+    kernel.rotation_evaluations = 0;
+    kernel.fold_requests = 0;
+    kernel.score_requests = 0;
+    kernel.ledger_requests = 0;
+    kernel.imported_roll_requests = 0;
+    kernel.fold_cache_hits = 0;
+    kernel.score_cache_hits = 0;
+    kernel.ledger_cache_hits = 0;
+    kernel.imported_roll_cache_hits = 0;
+    kernel.constraint_cache_hits = 0;
+    kernel.policy_cache_hits = 0;
     let mut specialized = total;
     specialized.kernel_model_builds = 0;
     specialized.kernel_solve_requests = 0;
@@ -5050,12 +5053,12 @@ impl<'a> SearchEngine<'a> {
             let mut incumbent_f = self.fitness(&warm);
             let mut best = incumbent.clone();
             let mut best_f = incumbent_f;
-            if let Some(stats) = global.kernel_repairs.as_mut() {
-                if stats.initial_hash.is_none() {
-                    stats.initial_hash =
-                        Some(warm.hash.unwrap_or_else(|| self.ev.build_hash(&incumbent)));
-                    stats.initial_score = Some(incumbent_f);
-                }
+            if let Some(stats) = global.kernel_repairs.as_mut()
+                && stats.initial_hash.is_none()
+            {
+                stats.initial_hash =
+                    Some(warm.hash.unwrap_or_else(|| self.ev.build_hash(&incumbent)));
+                stats.initial_score = Some(incumbent_f);
             }
             // The warm-up final is the chain's first incumbent —
             // archive it like every accepted state.
@@ -5191,10 +5194,8 @@ impl<'a> SearchEngine<'a> {
                 let (di, ri) = ctl.choose_pair(selector);
                 let repair_name = repair_operators[ri];
                 let kernel_selected = repair_name == "kernel_gear";
-                if kernel_selected {
-                    if let Some(stats) = global.kernel_repairs.as_mut() {
-                        stats.controller_wall_time += controller_start.elapsed();
-                    }
+                if kernel_selected && let Some(stats) = global.kernel_repairs.as_mut() {
+                    stats.controller_wall_time += controller_start.elapsed();
                 }
                 let kernel_mutation_start = kernel_selected.then(Instant::now);
                 // The requirements-trap measurement (the per-class
@@ -5461,10 +5462,10 @@ impl<'a> SearchEngine<'a> {
                 let finalization_work = self
                     .work_snapshot()
                     .saturating_delta(finalization_work_before);
-                if let Some(stats) = global.kernel_repairs.as_mut().filter(|_| kernel_selected) {
-                    if let Some(start) = finalization_start {
-                        stats.finalization_wall_time += start.elapsed();
-                    }
+                if let Some(stats) = global.kernel_repairs.as_mut().filter(|_| kernel_selected)
+                    && let Some(start) = finalization_start
+                {
+                    stats.finalization_wall_time += start.elapsed();
                 }
                 let final_work_before = self.work_snapshot();
                 let cheap_gate_start = Instant::now();
@@ -5522,16 +5523,18 @@ impl<'a> SearchEngine<'a> {
                 } else {
                     candidate_policy_valid && ctl.accept(delta)
                 };
-                if let Some(stats) = global.kernel_repairs.as_mut().filter(|_| kernel_selected) {
-                    if candidate_feasible && candidate_valid && candidate_policy_valid {
-                        let hash_start = Instant::now();
-                        let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
-                        stats.hash_wall_time += hash_start.elapsed();
-                        if kernel_hashes.insert(hash) {
-                            stats.unique_repaired += 1;
-                        } else {
-                            stats.duplicate_repaired += 1;
-                        }
+                if let Some(stats) = global.kernel_repairs.as_mut().filter(|_| kernel_selected)
+                    && candidate_feasible
+                    && candidate_valid
+                    && candidate_policy_valid
+                {
+                    let hash_start = Instant::now();
+                    let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
+                    stats.hash_wall_time += hash_start.elapsed();
+                    if kernel_hashes.insert(hash) {
+                        stats.unique_repaired += 1;
+                    } else {
+                        stats.duplicate_repaired += 1;
                     }
                 }
                 if let Some(stats) = global.kernel_repairs.as_mut().filter(|_| kernel_selected) {
@@ -5715,19 +5718,18 @@ impl<'a> SearchEngine<'a> {
                             hash,
                             cand.clone(),
                             point,
-                        ) {
-                            if let Some(stats) = global.kernel_repairs.as_mut() {
-                                stats.archive_insertions += 1;
-                                stats.frontier_hashes.insert(hash);
-                                stats.frontier_cells.insert(frontier_cell);
-                            }
+                        ) && let Some(stats) = global.kernel_repairs.as_mut()
+                        {
+                            stats.archive_insertions += 1;
+                            stats.frontier_hashes.insert(hash);
+                            stats.frontier_cells.insert(frontier_cell);
                         }
                     }
                 }
-                if let Some(stats) = global.kernel_repairs.as_mut().filter(|_| kernel_selected) {
-                    if let Some(start) = archive_start {
-                        stats.archive_wall_time += start.elapsed();
-                    }
+                if let Some(stats) = global.kernel_repairs.as_mut().filter(|_| kernel_selected)
+                    && let Some(start) = archive_start
+                {
+                    stats.archive_wall_time += start.elapsed();
                 }
                 let unchanged = builds_equal(&cand, &incumbent);
                 let outcome = if unchanged || !accepted {
@@ -6368,6 +6370,7 @@ impl<'a> SearchEngine<'a> {
         Ok(selected)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn kernel_gear_repair(
         &mut self,
         incumbent: &Build,
@@ -10375,9 +10378,15 @@ mod tests {
         // an intentionally under-spent seed.  `spend_remaining` fills the
         // spare skill point before the final evaluation, so its validation
         // work must appear in the dedicated finalization bucket.
-        let mut policy = gd_model::build_policy::CompiledBuildPolicy::default();
-        policy.baseline = Some(baseline.clone());
-        policy.change_budgets.max_gear_base_changes = Some(4);
+        let change_budgets = gd_model::build_policy::ChangeBudgets {
+            max_gear_base_changes: Some(4),
+            ..Default::default()
+        };
+        let policy = gd_model::build_policy::CompiledBuildPolicy {
+            baseline: Some(baseline.clone()),
+            change_budgets,
+            ..Default::default()
+        };
         engine.compiled_policy = Some(policy.clone());
         engine.cfg.policy = Some(policy);
         engine.cfg.initial_build = Some(baseline.clone());
@@ -17805,8 +17814,10 @@ mod tests {
             (Slot::Chest, "study-base-Chest"),
             (Slot::Hands, "study-base-Hands"),
         ] {
-            if !baseline.gear.items.contains_key(&slot) {
-                baseline.gear.items.insert(slot, name.to_string());
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                baseline.gear.items.entry(slot)
+            {
+                entry.insert(name.to_string());
                 items.push(gear_item(name, slot, false));
             }
         }
@@ -17817,7 +17828,6 @@ mod tests {
         };
         add("study-pair-head", Slot::Head);
         add("study-pair-main", Slot::MainHand);
-        drop(add);
         let mut requirement = gear_item("study-requirement-head", Slot::Head, false);
         requirement.reqs[1] = 100;
         requirement.stats = vec![(damage, 8.0)];
@@ -17828,7 +17838,6 @@ mod tests {
             items.push(item);
         };
         add("study-requirement-chest", Slot::Chest);
-        drop(add);
         let mut skill = gear_item("study-skill-head", Slot::Head, false);
         skill.skill_bonuses = vec![("main".to_string(), 1)];
         skill.stats = vec![(damage, 8.0)];
@@ -17839,7 +17848,6 @@ mod tests {
             items.push(item);
         };
         add("study-skill-chest", Slot::Chest);
-        drop(add);
         for &(slot, name) in &[
             (Slot::Shoulders, "study-independent-shoulders"),
             (Slot::Ring1, "study-independent-ring"),
