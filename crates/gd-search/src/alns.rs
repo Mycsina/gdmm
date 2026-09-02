@@ -309,6 +309,315 @@ impl OperatorKind {
     }
 }
 
+/// The destroy neighborhoods exposed by the ALNS controller.
+///
+/// These discriminants are deliberately explicit.  They are part of the
+/// stable identity of a neighborhood action; do not renumber an existing
+/// variant when adding a new operator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum DestroyKind {
+    RandomSlots = 1,
+    ResistDeficit = 2,
+    SetPackage = 3,
+    SkillBranch = 4,
+    DevotionRegion = 5,
+    ComponentsAugments = 6,
+}
+
+impl DestroyKind {
+    pub const ALL: [Self; 6] = [
+        Self::RandomSlots,
+        Self::ResistDeficit,
+        Self::SetPackage,
+        Self::SkillBranch,
+        Self::DevotionRegion,
+        Self::ComponentsAugments,
+    ];
+
+    pub const fn stable_id(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn id(self) -> u8 {
+        self.stable_id()
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::RandomSlots => "random_slots",
+            Self::ResistDeficit => "resist_deficit",
+            Self::SetPackage => "set_package",
+            Self::SkillBranch => "skill_branch",
+            Self::DevotionRegion => "devotion_region",
+            Self::ComponentsAugments => "components_augments",
+        }
+    }
+
+    pub const fn operator_name(self) -> &'static str {
+        self.name()
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+}
+
+/// The repair neighborhoods exposed by the ALNS controller.
+///
+/// `KernelGear` is an opt-in composed repair.  The other variants are the
+/// existing production operators and retain their independent ALNS behavior.
+/// As with [`DestroyKind`], explicit discriminants are stable serialization
+/// and telemetry identifiers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(u8)]
+pub enum RepairKind {
+    ConstraintFirst = 1,
+    SetCompletion = 2,
+    SkillsExact = 3,
+    SkillsGreedy = 4,
+    Devotions = 5,
+    GearBeam = 6,
+    Attributes = 7,
+    Energy = 8,
+    ButtonBurden = 9,
+    AttrsGearJoint = 10,
+    FarmabilityRepair = 11,
+    KernelGear = 12,
+}
+
+impl RepairKind {
+    pub const ALL: [Self; 12] = [
+        Self::ConstraintFirst,
+        Self::SetCompletion,
+        Self::SkillsExact,
+        Self::SkillsGreedy,
+        Self::Devotions,
+        Self::GearBeam,
+        Self::Attributes,
+        Self::Energy,
+        Self::ButtonBurden,
+        Self::AttrsGearJoint,
+        Self::FarmabilityRepair,
+        Self::KernelGear,
+    ];
+
+    pub const EXISTING: [Self; 11] = [
+        Self::ConstraintFirst,
+        Self::SetCompletion,
+        Self::SkillsExact,
+        Self::SkillsGreedy,
+        Self::Devotions,
+        Self::GearBeam,
+        Self::Attributes,
+        Self::Energy,
+        Self::ButtonBurden,
+        Self::AttrsGearJoint,
+        Self::FarmabilityRepair,
+    ];
+
+    pub const fn stable_id(self) -> u8 {
+        self as u8
+    }
+
+    pub const fn id(self) -> u8 {
+        self.stable_id()
+    }
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::ConstraintFirst => "constraint_first",
+            Self::SetCompletion => "set_completion",
+            Self::SkillsExact => "skills_exact",
+            Self::SkillsGreedy => "skills_greedy",
+            Self::Devotions => "devotions",
+            Self::GearBeam => "gear_beam",
+            Self::Attributes => "attributes",
+            Self::Energy => "energy",
+            Self::ButtonBurden => "button_burden",
+            Self::AttrsGearJoint => "attrs_gear_joint",
+            Self::FarmabilityRepair => "farmability_repair",
+            Self::KernelGear => "kernel_gear",
+        }
+    }
+
+    pub const fn operator_name(self) -> &'static str {
+        self.name()
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    pub const fn descriptor(self) -> NeighborhoodDescriptor {
+        match self {
+            Self::ConstraintFirst => NEIGHBORHOOD_COMPATIBILITY[0],
+            Self::SetCompletion => NEIGHBORHOOD_COMPATIBILITY[1],
+            Self::SkillsExact => NEIGHBORHOOD_COMPATIBILITY[2],
+            Self::SkillsGreedy => NEIGHBORHOOD_COMPATIBILITY[3],
+            Self::Devotions => NEIGHBORHOOD_COMPATIBILITY[4],
+            Self::GearBeam => NEIGHBORHOOD_COMPATIBILITY[5],
+            Self::Attributes => NEIGHBORHOOD_COMPATIBILITY[6],
+            Self::Energy => NEIGHBORHOOD_COMPATIBILITY[7],
+            Self::ButtonBurden => NEIGHBORHOOD_COMPATIBILITY[8],
+            Self::AttrsGearJoint => NEIGHBORHOOD_COMPATIBILITY[9],
+            Self::FarmabilityRepair => NEIGHBORHOOD_COMPATIBILITY[10],
+            Self::KernelGear => NEIGHBORHOOD_COMPATIBILITY[11],
+        }
+    }
+}
+
+/// A typed destroy/repair pair.  The action ID is derived from the two
+/// explicit operator IDs, rather than from the order of a runtime pool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NeighborhoodAction {
+    pub destroy: DestroyKind,
+    pub repair: RepairKind,
+}
+
+impl NeighborhoodAction {
+    pub const fn new(destroy: DestroyKind, repair: RepairKind) -> Self {
+        Self { destroy, repair }
+    }
+
+    /// Stable, process-independent action identifier.  The high byte is the
+    /// destroy ID and the low byte is the repair ID, leaving room for future
+    /// operators without changing existing action identities.
+    pub const fn stable_id(self) -> u16 {
+        ((self.destroy.stable_id() as u16) << 8) | self.repair.stable_id() as u16
+    }
+
+    pub const fn id(self) -> u16 {
+        self.stable_id()
+    }
+
+    pub const fn name(self) -> (&'static str, &'static str) {
+        (self.destroy.name(), self.repair.name())
+    }
+
+    pub const fn descriptor(self) -> NeighborhoodCompatibility {
+        compatibility_descriptor(self.destroy, self.repair)
+    }
+
+    pub const fn is_compatible(self) -> bool {
+        self.descriptor().compatible
+    }
+
+    pub const fn downstream_stages(self) -> crate::constraint_kernel::CompositionStages {
+        self.descriptor().downstream_stages
+    }
+}
+
+/// Conservative compatibility metadata for a typed neighborhood action.
+///
+/// Existing operators remain pairable with every existing destroy.  The
+/// solver-backed `kernel_gear` repair is deliberately restricted to the three
+/// gear destroy scopes that provide a meaningful mutable base-gear domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NeighborhoodCompatibility {
+    pub destroy: DestroyKind,
+    pub repair: RepairKind,
+    pub compatible: bool,
+    /// Specialized stages authorized after a provisional kernel assignment.
+    /// Non-composed actions have an empty mask.
+    pub downstream_stages: crate::constraint_kernel::CompositionStages,
+}
+
+/// One row in [`NEIGHBORHOOD_COMPATIBILITY`].  The row is repair-centric:
+/// `allowed_destroys` is the complete set of destroy scopes for which that
+/// repair is currently defined.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NeighborhoodDescriptor {
+    pub repair: RepairKind,
+    pub allowed_destroys: &'static [DestroyKind],
+    pub downstream_stages: crate::constraint_kernel::CompositionStages,
+}
+
+const ALL_DESTROYS: [DestroyKind; 6] = DestroyKind::ALL;
+
+pub const KERNEL_GEAR_DESTROYS: [DestroyKind; 3] = [
+    DestroyKind::RandomSlots,
+    DestroyKind::ResistDeficit,
+    DestroyKind::SetPackage,
+];
+
+/// The descriptor table is indexed by repair kind.  Keeping the table at the
+/// typed boundary makes compatibility auditable and prevents selectors from
+/// accidentally pairing a composed repair with a non-gear destroy.
+pub const NEIGHBORHOOD_COMPATIBILITY: [NeighborhoodDescriptor; 12] = [
+    descriptor_for_all(RepairKind::ConstraintFirst),
+    descriptor_for_all(RepairKind::SetCompletion),
+    descriptor_for_all(RepairKind::SkillsExact),
+    descriptor_for_all(RepairKind::SkillsGreedy),
+    descriptor_for_all(RepairKind::Devotions),
+    descriptor_for_all(RepairKind::GearBeam),
+    descriptor_for_all(RepairKind::Attributes),
+    descriptor_for_all(RepairKind::Energy),
+    descriptor_for_all(RepairKind::ButtonBurden),
+    descriptor_for_all(RepairKind::AttrsGearJoint),
+    descriptor_for_all(RepairKind::FarmabilityRepair),
+    NeighborhoodDescriptor {
+        repair: RepairKind::KernelGear,
+        allowed_destroys: &KERNEL_GEAR_DESTROYS,
+        downstream_stages: crate::constraint_kernel::CompositionStages {
+            addons: true,
+            attributes: true,
+            skills: true,
+        },
+    },
+];
+
+const fn descriptor_for_all(repair: RepairKind) -> NeighborhoodDescriptor {
+    NeighborhoodDescriptor {
+        repair,
+        allowed_destroys: &ALL_DESTROYS,
+        downstream_stages: crate::constraint_kernel::CompositionStages {
+            addons: false,
+            attributes: false,
+            skills: false,
+        },
+    }
+}
+
+const fn compatibility_descriptor(
+    destroy: DestroyKind,
+    repair: RepairKind,
+) -> NeighborhoodCompatibility {
+    let descriptor = repair.descriptor();
+    NeighborhoodCompatibility {
+        destroy,
+        repair,
+        compatible: allows_destroy(descriptor.allowed_destroys, destroy),
+        downstream_stages: descriptor.downstream_stages,
+    }
+}
+
+const fn allows_destroy(allowed: &[DestroyKind], destroy: DestroyKind) -> bool {
+    let mut index = 0;
+    while index < allowed.len() {
+        if destroy_kind_equal(allowed[index], destroy) {
+            return true;
+        }
+        index += 1;
+    }
+    false
+}
+
+const fn destroy_kind_equal(left: DestroyKind, right: DestroyKind) -> bool {
+    matches!(
+        (left, right),
+        (DestroyKind::RandomSlots, DestroyKind::RandomSlots)
+            | (DestroyKind::ResistDeficit, DestroyKind::ResistDeficit)
+            | (DestroyKind::SetPackage, DestroyKind::SetPackage)
+            | (DestroyKind::SkillBranch, DestroyKind::SkillBranch)
+            | (DestroyKind::DevotionRegion, DestroyKind::DevotionRegion)
+            | (
+                DestroyKind::ComponentsAugments,
+                DestroyKind::ComponentsAugments
+            )
+    )
+}
+
 /// Per-operator measurement: how often a destroy+repair pair containing this
 /// operator improved the incumbent / set a new chain best / was accepted,
 /// plus the evaluations and wall time the operator consumed. The success
@@ -1344,6 +1653,66 @@ impl AlnsController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn neighborhood_kind_ids_are_explicit_and_stable() {
+        assert_eq!(DestroyKind::RandomSlots.stable_id(), 1);
+        assert_eq!(DestroyKind::ComponentsAugments.stable_id(), 6);
+        assert_eq!(RepairKind::ConstraintFirst.stable_id(), 1);
+        assert_eq!(RepairKind::FarmabilityRepair.stable_id(), 11);
+        assert_eq!(RepairKind::KernelGear.stable_id(), 12);
+
+        let first = NeighborhoodAction::new(DestroyKind::RandomSlots, RepairKind::KernelGear);
+        let second = NeighborhoodAction::new(DestroyKind::ResistDeficit, RepairKind::KernelGear);
+        assert_eq!(first.stable_id(), 0x010c);
+        assert_eq!(second.stable_id(), 0x020c);
+        assert_ne!(first.stable_id(), second.stable_id());
+        assert_eq!(first.name(), ("random_slots", "kernel_gear"));
+    }
+
+    #[test]
+    fn kernel_gear_compatibility_is_limited_to_gear_destroy_scopes() {
+        for destroy in KERNEL_GEAR_DESTROYS {
+            assert!(
+                NeighborhoodAction::new(destroy, RepairKind::KernelGear).is_compatible(),
+                "kernel_gear should accept {}",
+                destroy.name()
+            );
+        }
+        for destroy in [
+            DestroyKind::SkillBranch,
+            DestroyKind::DevotionRegion,
+            DestroyKind::ComponentsAugments,
+        ] {
+            assert!(
+                !NeighborhoodAction::new(destroy, RepairKind::KernelGear).is_compatible(),
+                "kernel_gear must reject {}",
+                destroy.name()
+            );
+        }
+
+        // Existing operators retain the current independent Cartesian pool.
+        for destroy in DestroyKind::ALL {
+            for repair in RepairKind::EXISTING {
+                assert!(NeighborhoodAction::new(destroy, repair).is_compatible());
+            }
+        }
+    }
+
+    #[test]
+    fn kernel_gear_descriptor_has_explicit_downstream_stage_mask() {
+        let mask = NeighborhoodAction::new(DestroyKind::RandomSlots, RepairKind::KernelGear)
+            .downstream_stages();
+        assert!(mask.allows(crate::constraint_kernel::CompositionStage::Addons));
+        assert!(mask.allows(crate::constraint_kernel::CompositionStage::Attributes));
+        assert!(mask.allows(crate::constraint_kernel::CompositionStage::Skills));
+
+        let ordinary = NeighborhoodAction::new(DestroyKind::RandomSlots, RepairKind::GearBeam)
+            .downstream_stages();
+        assert!(!ordinary.allows(crate::constraint_kernel::CompositionStage::Addons));
+        assert!(!ordinary.allows(crate::constraint_kernel::CompositionStage::Attributes));
+        assert!(!ordinary.allows(crate::constraint_kernel::CompositionStage::Skills));
+    }
 
     /// the direction bias multiplies the roulette selection of the
     /// operators whose signature overlaps the direction, so the four
