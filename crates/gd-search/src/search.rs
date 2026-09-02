@@ -38,6 +38,83 @@ struct JointWorkCap {
     allocator_probe_limit: u64,
 }
 
+/// Atomic reservations used by opt-in parallel specialist scans. Reserving
+/// both counters before a candidate operation prevents workers from passing
+/// the same last-cap check concurrently. Sequential specialists still use
+/// the ordinary work-meter checks.
+struct JointWorkBudget {
+    full_evaluator: std::sync::atomic::AtomicU64,
+    allocator_probe: std::sync::atomic::AtomicU64,
+}
+
+impl JointWorkBudget {
+    fn new(full_evaluator: u64, allocator_probe: u64) -> Self {
+        Self {
+            full_evaluator: std::sync::atomic::AtomicU64::new(full_evaluator),
+            allocator_probe: std::sync::atomic::AtomicU64::new(allocator_probe),
+        }
+    }
+
+    fn reserve_full(&self) -> bool {
+        let mut current = self
+            .full_evaluator
+            .load(std::sync::atomic::Ordering::Acquire);
+        loop {
+            if current == 0 {
+                return false;
+            }
+            match self.full_evaluator.compare_exchange_weak(
+                current,
+                current - 1,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            ) {
+                Ok(_) => return true,
+                Err(observed) => current = observed,
+            }
+        }
+    }
+
+    fn reserve(&self) -> bool {
+        let mut full = self
+            .full_evaluator
+            .load(std::sync::atomic::Ordering::Acquire);
+        loop {
+            if full == 0 {
+                return false;
+            }
+            match self.full_evaluator.compare_exchange_weak(
+                full,
+                full - 1,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            ) {
+                Ok(_) => break,
+                Err(observed) => full = observed,
+            }
+        }
+        let mut probes = self
+            .allocator_probe
+            .load(std::sync::atomic::Ordering::Acquire);
+        loop {
+            if probes == 0 {
+                self.full_evaluator
+                    .fetch_add(1, std::sync::atomic::Ordering::Release);
+                return false;
+            }
+            match self.allocator_probe.compare_exchange_weak(
+                probes,
+                probes - 1,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            ) {
+                Ok(_) => return true,
+                Err(observed) => probes = observed,
+            }
+        }
+    }
+}
+
 type KernelRepairResult = Result<
     (
         Build,
@@ -571,6 +648,7 @@ pub struct SearchEngine<'a> {
     /// loops consult `out_of_budget`, so specialist paths cannot continue
     /// after the common action cap is exhausted.
     joint_work_cap: Option<JointWorkCap>,
+    joint_work_budget: Option<std::sync::Arc<JointWorkBudget>>,
     /// One merged policy for this run. Legacy lock flags are absorbed once
     /// at construction; hot paths borrow this value and never clone it.
     compiled_policy: Option<gd_model::build_policy::CompiledBuildPolicy>,
@@ -1424,6 +1502,7 @@ impl<'a> SearchEngine<'a> {
             timing_start: None,
             evals_used: std::sync::atomic::AtomicU64::new(0),
             joint_work_cap: None,
+            joint_work_budget: None,
             compiled_policy,
             rng: StdRng::seed_from_u64(0),
             gear_swap_cursor: 0,
@@ -5111,7 +5190,12 @@ impl<'a> SearchEngine<'a> {
             }
             // The warm-up final is the chain's first incumbent —
             // archive it like every accepted state.
+            let warm_complete = SLOTS
+                .iter()
+                .all(|slot| *slot == Slot::OffHand || incumbent.gear.items.contains_key(slot));
             let warm_valid = self.validator_is_valid(&validator, &incumbent);
+            let warm_requirements = self.gear_requirements_met(&incumbent);
+            let warm_loadout = gd_model::items::loadout_legal(self.ev.items, &incumbent.gear.items);
             let warm_policy_valid = self.policy_is_valid(&incumbent);
             if let Some(initializer_evals) = initializer_evaluations {
                 let initializer_time = pass_start.elapsed();
@@ -5147,9 +5231,12 @@ impl<'a> SearchEngine<'a> {
                 self.archive_gate_rejections += 1;
             }
             if let Some(shared) = &diverse
+                && warm_complete
                 && warm_feasible
                 && warm_valid
-                && self.policy_is_valid(&incumbent)
+                && warm_requirements
+                && warm_loadout
+                && warm_policy_valid
             {
                 let hash = warm.hash.unwrap_or_else(|| self.ev.build_hash(&incumbent));
                 let Ok(point) = self.archive_point_for(&incumbent, &warm) else {
@@ -5324,6 +5411,24 @@ impl<'a> SearchEngine<'a> {
                             config.max_allocator_probes.saturating_sub(probes_used),
                         ),
                     });
+                    let budget = std::sync::Arc::new(JointWorkBudget::new(
+                        self.joint_work_cap
+                            .expect("joint cap installed")
+                            .full_evaluator_limit
+                            .saturating_sub(before.full_evaluator_requests),
+                        self.joint_work_cap
+                            .expect("joint cap installed")
+                            .allocator_probe_limit
+                            .saturating_sub(before.allocator_probes),
+                    ));
+                    // Reserve the mandatory final evaluator for non-kernel
+                    // actions before any parallel/iterative specialist work.
+                    // Kernel composition returns and reuses its own final
+                    // evaluation when the candidate is unchanged.
+                    if !kernel_selected {
+                        let _ = budget.reserve_full();
+                    }
+                    self.joint_work_budget = Some(budget);
                 }
                 let repair_name = repair_operators[ri];
                 let kernel_selected = repair_name == "kernel_gear";
@@ -5597,6 +5702,7 @@ impl<'a> SearchEngine<'a> {
                         ctl.record_joint_action(action, crate::alns::Outcome::Rejected);
                     }
                     self.joint_work_cap = None;
+                    self.joint_work_budget = None;
                     ctl.iteration();
                     continue;
                 }
@@ -5954,6 +6060,7 @@ impl<'a> SearchEngine<'a> {
                     ctl.record_joint_action(action, outcome);
                 }
                 self.joint_work_cap = None;
+                self.joint_work_budget = None;
                 ctl.record(
                     di, ri, outcome, d_evals, r_evals, d_runtime, r_runtime, trapped, still,
                 );
@@ -6041,10 +6148,21 @@ impl<'a> SearchEngine<'a> {
                 }
             }
             let r = self.rank(&out);
+            let complete = SLOTS
+                .iter()
+                .all(|slot| *slot == Slot::OffHand || best.gear.items.contains_key(slot));
             let valid = self.validator_is_valid(&validator, &best);
+            let requirements = self.gear_requirements_met(&best);
+            let loadout = gd_model::items::loadout_legal(self.ev.items, &best.gear.items);
             let feasible = self.constraint_report(&out).feasible;
             let policy_valid = self.policy_is_valid(&best);
-            if feasible && valid && policy_valid {
+            // Restart finals cross the same authoritative admission boundary
+            // as local joint candidates. The composed kernel's set-parity
+            // gate is preserved before a candidate reaches this boundary;
+            // evaluator constraint feasibility is the final report here.
+            let final_gate =
+                complete && valid && requirements && loadout && feasible && policy_valid;
+            if final_gate {
                 feasible_restarts += 1;
                 if first_feasible.is_none() {
                     first_feasible = Some(start.elapsed());
@@ -6099,8 +6217,7 @@ impl<'a> SearchEngine<'a> {
                     }
                 }
             }
-            if valid
-                && self.policy_is_valid(&best)
+            if final_gate
                 && !top
                     .iter()
                     .any(|(_, b, _, _, _, _, _, _)| builds_equal(b, &best))
@@ -6126,7 +6243,7 @@ impl<'a> SearchEngine<'a> {
                 // Record why the final failed the eligibility gate; this does
                 // not affect search decisions.
                 let gate = &mut self.restart_gate_rejections;
-                if !feasible {
+                if !complete || !requirements || !loadout || !feasible {
                     gate.constraint_infeasible += 1;
                 } else if !valid {
                     gate.validator_invalid += 1;
@@ -6642,6 +6759,36 @@ impl<'a> SearchEngine<'a> {
             .copied()
             .filter(|slot| self.slot_is_locked(incumbent, *slot))
             .collect();
+        let legal_gear: BTreeSet<Slot> = mutable_gear
+            .iter()
+            .copied()
+            .filter(|slot| {
+                let Some(pool) = pools.items.get(*slot as usize) else {
+                    return false;
+                };
+                let fragments = incumbent
+                    .gear
+                    .items
+                    .get(slot)
+                    .map(|path| self.lock_fragments_for(path))
+                    .unwrap_or_default();
+                let current_id = incumbent
+                    .gear
+                    .items
+                    .get(slot)
+                    .and_then(|path| self.ev.items.by_path.get(path).copied());
+                !pool.is_empty()
+                    && pool.iter().any(|id| {
+                        let Some(item) = self.ev.items.items.get(*id as usize) else {
+                            return false;
+                        };
+                        (fragments.is_empty() || Some(*id) != current_id)
+                            && fragments
+                                .iter()
+                                .all(|fragment| item.name.to_ascii_lowercase().contains(fragment))
+                    })
+            })
+            .collect();
         let set_members: BTreeSet<String> = self.set_members.iter().cloned().collect();
         let mut report = applicable_neighborhood_actions(&NeighborhoodApplicabilityContext {
             selected_subsystems: &selected_subsystems,
@@ -6649,6 +6796,7 @@ impl<'a> SearchEngine<'a> {
             build: incumbent,
             pools,
             mutable_gear: mutable_gear.clone(),
+            legal_gear: legal_gear.clone(),
             locked_gear: locked_gear.clone(),
             set_members: &set_members,
             kernel_scope: None,
@@ -6665,11 +6813,32 @@ impl<'a> SearchEngine<'a> {
             else {
                 continue;
             };
-            let Ok(free_slots) =
-                self.kernel_gear_scope(incumbent, destroy_idx, config, Some(pools))
-            else {
-                continue;
-            };
+            let action = crate::alns::NeighborhoodAction::new(destroy, RepairKind::KernelGear);
+            // Replace the provisional no-scope row from the broad report for
+            // every kernel destroy. Scope construction failures are typed
+            // applicability outcomes, never silent row drops.
+            report.applicable.retain(|candidate| *candidate != action);
+            report.inapplicable.retain(|row| row.action != action);
+            let free_slots =
+                match self.kernel_gear_scope(incumbent, destroy_idx, config, Some(pools)) {
+                    Ok(slots) => slots,
+                    Err(status) => {
+                        let reason = match status {
+                            crate::alns::KernelRepairStatus::NonGearDestroyScope => {
+                                crate::alns::InapplicabilityReason::UnsupportedPair
+                            }
+                            crate::alns::KernelRepairStatus::InsufficientMutableSlots => {
+                                crate::alns::InapplicabilityReason::KernelScopeTooSmall
+                            }
+                            _ => crate::alns::InapplicabilityReason::NoCandidatePool,
+                        };
+                        report.inapplicable.push(crate::alns::ActionApplicability {
+                            action,
+                            reason: Some(reason),
+                        });
+                        continue;
+                    }
+                };
             let scope = KernelActionScope {
                 free_slots: free_slots.clone(),
                 min_free_slots: config.min_free_slots,
@@ -6686,12 +6855,12 @@ impl<'a> SearchEngine<'a> {
                 build: incumbent,
                 pools,
                 mutable_gear: mutable_gear.clone(),
+                legal_gear: legal_gear.clone(),
                 locked_gear: locked_gear.clone(),
                 set_members: &set_members,
                 kernel_scope: Some(&scope),
             };
             let scoped = applicable_neighborhood_actions(&scoped_context);
-            let action = crate::alns::NeighborhoodAction::new(destroy, RepairKind::KernelGear);
             report.applicable.retain(|candidate| *candidate != action);
             report.inapplicable.retain(|row| row.action != action);
             if scoped.applicable.contains(&action) {
@@ -8315,6 +8484,12 @@ impl<'a> SearchEngine<'a> {
                     if !self.policy_is_valid(b) {
                         return (Vec::new(), Vec::new());
                     }
+                    if let Some(budget) = &self.joint_work_budget
+                        && !budget.reserve()
+                    {
+                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        return (Vec::new(), Vec::new());
+                    }
                     eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     self.ev.cache.record_allocator_probe();
                     base_work.copy_from_slice(base);
@@ -8423,6 +8598,12 @@ impl<'a> SearchEngine<'a> {
                     scratch.copy_from_slice(&base_work);
                     fold_set_tiers(&mut scratch, &counts_c, ev.sets);
                     self.observe_proposal_hash(&cand);
+                    if let Some(budget) = &self.joint_work_budget
+                        && !budget.reserve()
+                    {
+                        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+                        break;
+                    }
                     eval_count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     self.ev.cache.record_allocator_probe();
                     let results = ev.score_targets_with_sets(
@@ -8856,6 +9037,12 @@ impl<'a> SearchEngine<'a> {
                 );
                 if claimed.is_err() {
                     self.record_pre_evaluation_rejection("addon_eval_budget");
+                    break;
+                }
+                if let Some(budget) = &self.joint_work_budget
+                    && !budget.reserve()
+                {
+                    self.record_pre_evaluation_rejection("joint_work_budget");
                     break;
                 }
                 self.ev.cache.record_allocator_probe();

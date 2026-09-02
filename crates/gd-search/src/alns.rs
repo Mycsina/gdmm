@@ -80,6 +80,10 @@ pub struct NeighborhoodApplicabilityContext<'a> {
     pub build: &'a gd_model::build_spec::Build,
     pub pools: &'a crate::search::Pools,
     pub mutable_gear: BTreeSet<gd_model::items::Slot>,
+    /// Slots whose current candidate pool remains legal after applying any
+    /// item-name lock fragments. This is distinct from `mutable_gear`: a
+    /// locked slot can stay mutable when a same-name candidate exists.
+    pub legal_gear: BTreeSet<gd_model::items::Slot>,
     pub locked_gear: BTreeSet<gd_model::items::Slot>,
     pub set_members: &'a BTreeSet<String>,
     pub kernel_scope: Option<&'a KernelActionScope>,
@@ -193,9 +197,9 @@ fn has_gear_pool(
     slots: &BTreeSet<gd_model::items::Slot>,
 ) -> bool {
     !slots.is_empty()
-        && slots
-            .iter()
-            .all(|slot| !context.pools.items[slot_index(*slot)].is_empty())
+        && slots.iter().all(|slot| {
+            context.legal_gear.contains(slot) && !context.pools.items[slot_index(*slot)].is_empty()
+        })
 }
 
 fn addon_slot_is_free(
@@ -2628,7 +2632,7 @@ mod tests {
             .component
             .insert(gd_model::items::Slot::Head, "component".into());
         let selected = gd_model::build_policy::Subsystem::ALL.into_iter().collect();
-        let mutable = gd_model::items::SLOTS.iter().copied().collect();
+        let mutable: BTreeSet<_> = gd_model::items::SLOTS.iter().copied().collect();
         let set_members = ["set".to_string()].into_iter().collect();
         let pools = action_test_pools();
         let context = NeighborhoodApplicabilityContext {
@@ -2636,7 +2640,8 @@ mod tests {
             policy: None,
             build: &build,
             pools: &pools,
-            mutable_gear: mutable,
+            mutable_gear: mutable.clone(),
+            legal_gear: mutable,
             locked_gear: BTreeSet::new(),
             set_members: &set_members,
             kernel_scope: None,
@@ -2664,6 +2669,7 @@ mod tests {
             build: &build,
             pools: &pools,
             mutable_gear: BTreeSet::new(),
+            legal_gear: BTreeSet::new(),
             locked_gear: BTreeSet::new(),
             set_members: &set_members,
             kernel_scope: None,
@@ -2691,13 +2697,14 @@ mod tests {
             .gear
             .items
             .insert(gd_model::items::Slot::Head, "head".into());
-        let mutable = gd_model::items::SLOTS.iter().copied().collect();
+        let mutable: BTreeSet<_> = gd_model::items::SLOTS.iter().copied().collect();
         let context = NeighborhoodApplicabilityContext {
             selected_subsystems: &selected,
             policy: Some(&frozen),
             build: &equipped,
             pools: &pools,
-            mutable_gear: mutable,
+            mutable_gear: mutable.clone(),
+            legal_gear: mutable,
             locked_gear: BTreeSet::new(),
             set_members: &set_members,
             kernel_scope: None,
@@ -2717,7 +2724,7 @@ mod tests {
             .items
             .insert(gd_model::items::Slot::Head, "head".into());
         let selected = gd_model::build_policy::Subsystem::ALL.into_iter().collect();
-        let mutable = gd_model::items::SLOTS.iter().copied().collect();
+        let mutable: BTreeSet<_> = gd_model::items::SLOTS.iter().copied().collect();
         let pools = action_test_pools();
         let set_members = ["set".to_string()].into_iter().collect();
         let scope = KernelActionScope {
@@ -2731,7 +2738,8 @@ mod tests {
             policy: None,
             build: &build,
             pools: &pools,
-            mutable_gear: mutable,
+            mutable_gear: mutable.clone(),
+            legal_gear: mutable,
             locked_gear: BTreeSet::new(),
             set_members: &set_members,
             kernel_scope: Some(&scope),
@@ -2787,6 +2795,7 @@ mod tests {
             build: &build,
             pools: &pools,
             mutable_gear: [gd_model::items::Slot::Head].into_iter().collect(),
+            legal_gear: [gd_model::items::Slot::Head].into_iter().collect(),
             locked_gear: [gd_model::items::Slot::Head].into_iter().collect(),
             set_members: &set_members,
             kernel_scope: None,
@@ -2796,6 +2805,20 @@ mod tests {
             DestroyKind::RandomSlots,
             RepairKind::GearBeam
         )));
+
+        // A raw pool alone is not enough for a lock-bound slot. The search
+        // engine supplies `legal_gear` only after applying name fragments;
+        // an empty filtered domain is typed as unavailable while a positive
+        // same-name domain above remains applicable.
+        let context = NeighborhoodApplicabilityContext {
+            legal_gear: BTreeSet::new(),
+            ..context
+        };
+        let report = applicable_neighborhood_actions(&context);
+        assert!(report.inapplicable.iter().any(|row| {
+            row.action == NeighborhoodAction::new(DestroyKind::RandomSlots, RepairKind::GearBeam)
+                && row.reason == Some(InapplicabilityReason::NoCandidatePool)
+        }));
 
         let empty_pools = crate::search::Pools {
             items: std::array::from_fn(|_| Vec::new()),
@@ -2831,7 +2854,7 @@ mod tests {
         let set_members = BTreeSet::new();
         let mut pools = action_test_pools();
         pools.items[slot_index(gd_model::items::Slot::Chest)].clear();
-        let mutable = [gd_model::items::Slot::Head, gd_model::items::Slot::Chest]
+        let mutable: BTreeSet<_> = [gd_model::items::Slot::Head, gd_model::items::Slot::Chest]
             .into_iter()
             .collect();
         let context = NeighborhoodApplicabilityContext {
@@ -2839,7 +2862,8 @@ mod tests {
             policy: None,
             build: &build,
             pools: &pools,
-            mutable_gear: mutable,
+            mutable_gear: mutable.clone(),
+            legal_gear: mutable,
             locked_gear: BTreeSet::new(),
             set_members: &set_members,
             kernel_scope: None,
@@ -2873,6 +2897,7 @@ mod tests {
             build: &build,
             pools: &pools,
             mutable_gear: BTreeSet::new(),
+            legal_gear: BTreeSet::new(),
             locked_gear: BTreeSet::new(),
             set_members: &set_members,
             kernel_scope: None,
