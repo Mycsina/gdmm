@@ -5,12 +5,404 @@
 //! updates, SA-style temperature acceptance, and the per-operator
 //! measurement the harness reports (success rates, evals, runtimes).
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use rand::rngs::StdRng;
 use rand::{Rng, SeedableRng};
 
 use crate::archive::FrontierMetric;
+
+/// Why a row in the static destroy/repair matrix was not offered to a
+/// controller.  These reasons describe search-domain applicability only;
+/// they are not kernel or evaluator failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum InapplicabilityReason {
+    UnsupportedPair,
+    DestroyDomainFrozen,
+    NoMutableSlots,
+    NoEquippedItems,
+    NoSetMembers,
+    NoSkillPoints,
+    NoDevotions,
+    NoAddons,
+    NoCandidatePool,
+    KernelScopeTooSmall,
+    RepairDomainFrozen,
+    StageNotPermitted,
+    PolicyConflict,
+}
+
+impl InapplicabilityReason {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::UnsupportedPair => "unsupported_pair",
+            Self::DestroyDomainFrozen => "destroy_domain_frozen",
+            Self::NoMutableSlots => "no_mutable_slots",
+            Self::NoEquippedItems => "no_equipped_items",
+            Self::NoSetMembers => "no_set_members",
+            Self::NoSkillPoints => "no_skill_points",
+            Self::NoDevotions => "no_devotions",
+            Self::NoAddons => "no_addons",
+            Self::NoCandidatePool => "no_candidate_pool",
+            Self::KernelScopeTooSmall => "kernel_scope_too_small",
+            Self::RepairDomainFrozen => "repair_domain_frozen",
+            Self::StageNotPermitted => "stage_not_permitted",
+            Self::PolicyConflict => "policy_conflict",
+        }
+    }
+}
+
+impl std::fmt::Display for InapplicabilityReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// The explicitly bounded scope made available to a kernel gear action.
+/// Keeping this separate from `KernelRepairConfig` lets applicability be
+/// checked without coupling the controller to solver execution.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KernelActionScope {
+    pub free_slots: BTreeSet<gd_model::items::Slot>,
+    pub min_free_slots: usize,
+    pub max_free_slots: usize,
+    pub permitted_stages: crate::constraint_kernel::CompositionStages,
+}
+
+/// Inputs used to construct an applicable joint-action pool.  `mutable_gear`
+/// and `locked_gear` are resolved by the search engine, where item names and
+/// legacy lock fragments are available.  This keeps the applicability layer
+/// independent of item-name semantics while still making lock state explicit.
+pub struct NeighborhoodApplicabilityContext<'a> {
+    pub selected_subsystems: &'a BTreeSet<gd_model::build_policy::Subsystem>,
+    pub policy: Option<&'a gd_model::build_policy::CompiledBuildPolicy>,
+    pub build: &'a gd_model::build_spec::Build,
+    pub pools: &'a crate::search::Pools,
+    pub mutable_gear: BTreeSet<gd_model::items::Slot>,
+    pub locked_gear: BTreeSet<gd_model::items::Slot>,
+    pub set_members: &'a BTreeSet<String>,
+    pub kernel_scope: Option<&'a KernelActionScope>,
+}
+
+/// One matrix row and its applicability outcome.  Inapplicable rows are kept
+/// for diagnostics; callers should select only `applicable` from the report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ActionApplicability {
+    pub action: NeighborhoodAction,
+    pub reason: Option<InapplicabilityReason>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct NeighborhoodApplicabilityReport {
+    pub applicable: Vec<NeighborhoodAction>,
+    pub inapplicable: Vec<ActionApplicability>,
+}
+
+impl NeighborhoodApplicabilityReport {
+    pub fn all_rows(&self) -> impl Iterator<Item = ActionApplicability> + '_ {
+        self.applicable
+            .iter()
+            .copied()
+            .map(|action| ActionApplicability {
+                action,
+                reason: None,
+            })
+            .chain(self.inapplicable.iter().copied())
+    }
+}
+
+/// Deterministically enumerate the static descriptor matrix and retain only
+/// rows whose destroy scope, repair, policy and candidate domains can be
+/// exercised by the current build.
+pub fn applicable_neighborhood_actions(
+    context: &NeighborhoodApplicabilityContext<'_>,
+) -> NeighborhoodApplicabilityReport {
+    let mut report = NeighborhoodApplicabilityReport::default();
+    for destroy in DestroyKind::ALL {
+        for repair in RepairKind::ALL {
+            let action = NeighborhoodAction::new(destroy, repair);
+            if let Some(reason) = action_inapplicability(context, action) {
+                report.inapplicable.push(ActionApplicability {
+                    action,
+                    reason: Some(reason),
+                });
+            } else {
+                report.applicable.push(action);
+            }
+        }
+    }
+    report
+}
+
+fn selected(
+    context: &NeighborhoodApplicabilityContext<'_>,
+    subsystem: gd_model::build_policy::Subsystem,
+) -> bool {
+    context.selected_subsystems.is_empty() || context.selected_subsystems.contains(&subsystem)
+}
+
+fn policy_domain_frozen(
+    context: &NeighborhoodApplicabilityContext<'_>,
+    subsystem: gd_model::build_policy::Subsystem,
+) -> bool {
+    let Some(policy) = context.policy else {
+        return false;
+    };
+    match subsystem {
+        gd_model::build_policy::Subsystem::Attributes => matches!(
+            policy.attributes,
+            gd_model::build_policy::CompiledAttributePolicy::FrozenToBaseline(_)
+        ),
+        gd_model::build_policy::Subsystem::Devotions => policy.devotions.frozen_layout.is_some(),
+        gd_model::build_policy::Subsystem::Components => {
+            policy.components.frozen.len() >= gd_model::items::SLOTS.len()
+        }
+        gd_model::build_policy::Subsystem::Augments => {
+            policy.augments.frozen.len() >= gd_model::items::SLOTS.len()
+        }
+        gd_model::build_policy::Subsystem::Gear => gd_model::items::SLOTS.iter().all(|slot| {
+            matches!(
+                policy.gear.base.get(slot),
+                Some(gd_model::build_policy::CompiledSlotBase::Frozen(_))
+            )
+        }),
+        // A compiled skills map may contain ordinary pins.  Pins are not a
+        // frozen domain, so selected-subsystems is the authoritative gate.
+        gd_model::build_policy::Subsystem::Skills => false,
+    }
+}
+
+fn slot_index(slot: gd_model::items::Slot) -> usize {
+    gd_model::items::SLOTS
+        .iter()
+        .position(|candidate| *candidate == slot)
+        .expect("canonical slot")
+}
+
+fn gear_slots(context: &NeighborhoodApplicabilityContext<'_>) -> BTreeSet<gd_model::items::Slot> {
+    context
+        .mutable_gear
+        .difference(&context.locked_gear)
+        .copied()
+        .collect()
+}
+
+fn has_gear_pool(
+    context: &NeighborhoodApplicabilityContext<'_>,
+    slots: &BTreeSet<gd_model::items::Slot>,
+) -> bool {
+    slots
+        .iter()
+        .any(|slot| !context.pools.items[slot_index(*slot)].is_empty())
+}
+
+fn has_addon_pool(
+    context: &NeighborhoodApplicabilityContext<'_>,
+    subsystem: gd_model::build_policy::Subsystem,
+) -> bool {
+    gd_model::items::SLOTS.iter().enumerate().any(|(i, slot)| {
+        if !selected(context, subsystem) {
+            return false;
+        }
+        let pool = match subsystem {
+            gd_model::build_policy::Subsystem::Components => &context.pools.components[i],
+            gd_model::build_policy::Subsystem::Augments => &context.pools.augments[i],
+            _ => return false,
+        };
+        !pool.is_empty()
+            && (context.build.gear.items.contains_key(slot)
+                || context.build.gear.component.contains_key(slot)
+                || context.build.gear.augment.contains_key(slot))
+    })
+}
+
+fn policy_conflict(
+    context: &NeighborhoodApplicabilityContext<'_>,
+    slots: &BTreeSet<gd_model::items::Slot>,
+) -> bool {
+    let Some(policy) = context.policy else {
+        return false;
+    };
+    slots.iter().any(|slot| {
+        let Some(state) = policy.gear.base.get(slot) else {
+            return false;
+        };
+        match state {
+            // A required item is a permitted repair target, so a currently
+            // different item is not itself a policy conflict.  The kernel
+            // validates that target against its canonical candidate domain.
+            gd_model::build_policy::CompiledSlotBase::Required(_) => false,
+            gd_model::build_policy::CompiledSlotBase::Frozen(Some(path)) => context
+                .build
+                .gear
+                .items
+                .get(slot)
+                .is_some_and(|current| current != path),
+            gd_model::build_policy::CompiledSlotBase::Frozen(None) => {
+                context.build.gear.items.contains_key(slot)
+            }
+            gd_model::build_policy::CompiledSlotBase::Free => false,
+        }
+    })
+}
+
+fn action_inapplicability(
+    context: &NeighborhoodApplicabilityContext<'_>,
+    action: NeighborhoodAction,
+) -> Option<InapplicabilityReason> {
+    if !action.is_compatible() {
+        return Some(InapplicabilityReason::UnsupportedPair);
+    }
+
+    let gear_destroy = matches!(
+        action.destroy,
+        DestroyKind::RandomSlots | DestroyKind::ResistDeficit | DestroyKind::SetPackage
+    );
+    let gear_repair = matches!(
+        action.repair,
+        RepairKind::ConstraintFirst
+            | RepairKind::SetCompletion
+            | RepairKind::GearBeam
+            | RepairKind::AttrsGearJoint
+            | RepairKind::FarmabilityRepair
+            | RepairKind::KernelGear
+    );
+    let skills = matches!(action.destroy, DestroyKind::SkillBranch)
+        || matches!(
+            action.repair,
+            RepairKind::SkillsExact | RepairKind::SkillsGreedy
+        );
+    let devotions = matches!(action.destroy, DestroyKind::DevotionRegion)
+        || matches!(action.repair, RepairKind::Devotions);
+    let addons = matches!(action.destroy, DestroyKind::ComponentsAugments);
+
+    let destroy_domain = if gear_destroy {
+        Some(gd_model::build_policy::Subsystem::Gear)
+    } else if skills && matches!(action.destroy, DestroyKind::SkillBranch) {
+        Some(gd_model::build_policy::Subsystem::Skills)
+    } else if devotions && matches!(action.destroy, DestroyKind::DevotionRegion) {
+        Some(gd_model::build_policy::Subsystem::Devotions)
+    } else if matches!(action.destroy, DestroyKind::ComponentsAugments) {
+        Some(gd_model::build_policy::Subsystem::Components)
+    } else {
+        None
+    };
+    if let Some(domain) = destroy_domain
+        && (!selected(context, domain) || policy_domain_frozen(context, domain))
+    {
+        return Some(InapplicabilityReason::DestroyDomainFrozen);
+    }
+
+    let repair_domain = if gear_repair {
+        Some(gd_model::build_policy::Subsystem::Gear)
+    } else if matches!(
+        action.repair,
+        RepairKind::SkillsExact | RepairKind::SkillsGreedy
+    ) {
+        Some(gd_model::build_policy::Subsystem::Skills)
+    } else if matches!(action.repair, RepairKind::Devotions) {
+        Some(gd_model::build_policy::Subsystem::Devotions)
+    } else if matches!(action.repair, RepairKind::Attributes) {
+        Some(gd_model::build_policy::Subsystem::Attributes)
+    } else {
+        None
+    };
+    if let Some(domain) = repair_domain
+        && (!selected(context, domain) || policy_domain_frozen(context, domain))
+    {
+        return Some(InapplicabilityReason::RepairDomainFrozen);
+    }
+    if action.repair == RepairKind::AttrsGearJoint
+        && (!selected(context, gd_model::build_policy::Subsystem::Attributes)
+            || policy_domain_frozen(context, gd_model::build_policy::Subsystem::Attributes))
+    {
+        return Some(InapplicabilityReason::RepairDomainFrozen);
+    }
+
+    let mutable_gear = gear_slots(context);
+    if gear_destroy && context.build.gear.items.is_empty() {
+        return Some(InapplicabilityReason::NoEquippedItems);
+    }
+    if (gear_destroy || gear_repair) && mutable_gear.is_empty() {
+        return Some(InapplicabilityReason::NoMutableSlots);
+    }
+    if action.destroy == DestroyKind::SetPackage || action.repair == RepairKind::SetCompletion {
+        if context.set_members.is_empty() {
+            return Some(InapplicabilityReason::NoSetMembers);
+        }
+    }
+    if skills
+        && context
+            .build
+            .skills
+            .points
+            .values()
+            .all(|points| *points == 0)
+    {
+        return Some(InapplicabilityReason::NoSkillPoints);
+    }
+    if devotions
+        && context.build.devotions.constellations.is_empty()
+        && context.build.devotions.stars.is_empty()
+    {
+        return Some(InapplicabilityReason::NoDevotions);
+    }
+    if addons && context.build.gear.component.is_empty() && context.build.gear.augment.is_empty() {
+        return Some(InapplicabilityReason::NoAddons);
+    }
+    if addons
+        && !has_addon_pool(context, gd_model::build_policy::Subsystem::Components)
+        && !has_addon_pool(context, gd_model::build_policy::Subsystem::Augments)
+    {
+        return Some(InapplicabilityReason::NoCandidatePool);
+    }
+    if gear_destroy || gear_repair {
+        if !has_gear_pool(context, &mutable_gear) {
+            return Some(InapplicabilityReason::NoCandidatePool);
+        }
+        if policy_conflict(context, &mutable_gear) {
+            return Some(InapplicabilityReason::PolicyConflict);
+        }
+    }
+    if action.repair == RepairKind::KernelGear {
+        if action.downstream_stages().attributes
+            && (!selected(context, gd_model::build_policy::Subsystem::Attributes)
+                || policy_domain_frozen(context, gd_model::build_policy::Subsystem::Attributes))
+        {
+            return Some(InapplicabilityReason::RepairDomainFrozen);
+        }
+        if action.downstream_stages().skills
+            && (!selected(context, gd_model::build_policy::Subsystem::Skills)
+                || policy_domain_frozen(context, gd_model::build_policy::Subsystem::Skills))
+        {
+            return Some(InapplicabilityReason::RepairDomainFrozen);
+        }
+        let Some(scope) = context.kernel_scope else {
+            return Some(InapplicabilityReason::StageNotPermitted);
+        };
+        if scope.free_slots.len() < scope.min_free_slots {
+            return Some(InapplicabilityReason::KernelScopeTooSmall);
+        }
+        if scope.free_slots.len() > scope.max_free_slots {
+            return Some(InapplicabilityReason::PolicyConflict);
+        }
+        if scope
+            .free_slots
+            .iter()
+            .any(|slot| !mutable_gear.contains(slot))
+        {
+            return Some(InapplicabilityReason::DestroyDomainFrozen);
+        }
+        if action.downstream_stages().addons && !scope.permitted_stages.addons
+            || action.downstream_stages().attributes && !scope.permitted_stages.attributes
+            || action.downstream_stages().skills && !scope.permitted_stages.skills
+        {
+            return Some(InapplicabilityReason::StageNotPermitted);
+        }
+    }
+    None
+}
 
 /// Opt-in bounds for the solver-backed gear repair used by the adequacy
 /// study. Ordinary ALNS runs leave this absent.
@@ -505,6 +897,151 @@ impl NeighborhoodAction {
 
     pub const fn downstream_stages(self) -> crate::constraint_kernel::CompositionStages {
         self.descriptor().downstream_stages
+    }
+}
+
+/// Counters for one stable joint-action key.  Applicability counters are
+/// recorded before selection; outcome/work counters are intentionally
+/// available for the later controller without making this module select or
+/// execute actions.
+#[derive(Debug, Clone)]
+pub struct NeighborhoodActionTelemetry {
+    pub action: NeighborhoodAction,
+    pub considered: u64,
+    pub applicable: u64,
+    pub inapplicable: BTreeMap<InapplicabilityReason, u64>,
+    pub selected: u64,
+    pub attempts: u64,
+    pub successful_repairs: u64,
+    pub distinct_candidates: u64,
+    pub duplicate_proposals: u64,
+    pub accepted: u64,
+    pub improvements: u64,
+    pub new_best: u64,
+    pub kernel_solves: u64,
+    pub specialized_repairs: u64,
+    pub evaluator_requests: u64,
+    pub allocator_probes: u64,
+    pub work_units: u64,
+    pub wall_time: Duration,
+}
+
+impl NeighborhoodActionTelemetry {
+    pub fn new(action: NeighborhoodAction) -> Self {
+        Self {
+            action,
+            considered: 0,
+            applicable: 0,
+            inapplicable: BTreeMap::new(),
+            selected: 0,
+            attempts: 0,
+            successful_repairs: 0,
+            distinct_candidates: 0,
+            duplicate_proposals: 0,
+            accepted: 0,
+            improvements: 0,
+            new_best: 0,
+            kernel_solves: 0,
+            specialized_repairs: 0,
+            evaluator_requests: 0,
+            allocator_probes: 0,
+            work_units: 0,
+            wall_time: Duration::ZERO,
+        }
+    }
+
+    pub fn record_applicability(&mut self, reason: Option<InapplicabilityReason>) {
+        self.considered += 1;
+        match reason {
+            Some(reason) => *self.inapplicable.entry(reason).or_default() += 1,
+            None => self.applicable += 1,
+        }
+    }
+
+    pub fn merge(&mut self, other: &Self) -> Result<(), String> {
+        if self.action != other.action {
+            return Err(format!(
+                "cannot reconcile action {} with {}",
+                self.action.stable_id(),
+                other.action.stable_id()
+            ));
+        }
+        self.considered += other.considered;
+        self.applicable += other.applicable;
+        for (reason, count) in &other.inapplicable {
+            *self.inapplicable.entry(*reason).or_default() += count;
+        }
+        self.selected += other.selected;
+        self.attempts += other.attempts;
+        self.successful_repairs += other.successful_repairs;
+        self.distinct_candidates += other.distinct_candidates;
+        self.duplicate_proposals += other.duplicate_proposals;
+        self.accepted += other.accepted;
+        self.improvements += other.improvements;
+        self.new_best += other.new_best;
+        self.kernel_solves += other.kernel_solves;
+        self.specialized_repairs += other.specialized_repairs;
+        self.evaluator_requests += other.evaluator_requests;
+        self.allocator_probes += other.allocator_probes;
+        self.work_units += other.work_units;
+        self.wall_time += other.wall_time;
+        Ok(())
+    }
+}
+
+/// Stable-keyed telemetry for an action pool.  The map is initialized from
+/// the matrix in stable order, which makes reports and cross-run merges
+/// independent of hash-map or operator-pool order.
+#[derive(Debug, Clone, Default)]
+pub struct NeighborhoodTelemetry {
+    pub actions: BTreeMap<u16, NeighborhoodActionTelemetry>,
+}
+
+impl NeighborhoodTelemetry {
+    pub fn from_report(report: &NeighborhoodApplicabilityReport) -> Self {
+        let mut telemetry = Self::default();
+        for row in report.all_rows() {
+            let entry = telemetry
+                .actions
+                .entry(row.action.stable_id())
+                .or_insert_with(|| NeighborhoodActionTelemetry::new(row.action));
+            entry.record_applicability(row.reason);
+        }
+        telemetry
+    }
+
+    pub fn record_applicability(
+        &mut self,
+        action: NeighborhoodAction,
+        reason: Option<InapplicabilityReason>,
+    ) {
+        self.actions
+            .entry(action.stable_id())
+            .or_insert_with(|| NeighborhoodActionTelemetry::new(action))
+            .record_applicability(reason);
+    }
+
+    pub fn action_mut(&mut self, action: NeighborhoodAction) -> &mut NeighborhoodActionTelemetry {
+        self.actions
+            .entry(action.stable_id())
+            .or_insert_with(|| NeighborhoodActionTelemetry::new(action))
+    }
+
+    pub fn merge(&mut self, other: &Self) -> Result<(), String> {
+        for (key, row) in &other.actions {
+            if *key != row.action.stable_id() {
+                return Err(format!("telemetry key mismatch for action {key}"));
+            }
+            self.actions
+                .entry(*key)
+                .or_insert_with(|| NeighborhoodActionTelemetry::new(row.action))
+                .merge(row)?;
+        }
+        Ok(())
+    }
+
+    pub fn reconcile(&mut self, other: &Self) -> Result<(), String> {
+        self.merge(other)
     }
 }
 
@@ -1653,6 +2190,236 @@ impl AlnsController {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn action_test_pools() -> crate::search::Pools {
+        crate::search::Pools {
+            items: std::array::from_fn(|_| vec![1]),
+            augments: std::array::from_fn(|_| vec![1]),
+            components: std::array::from_fn(|_| vec![1]),
+        }
+    }
+
+    #[test]
+    fn applicability_is_deterministic_and_reports_matrix_rows() {
+        let mut build = gd_model::build_spec::Build::default();
+        build
+            .gear
+            .items
+            .insert(gd_model::items::Slot::Head, "head".into());
+        build.skills.points.insert("skill".into(), 1);
+        build.devotions.constellations.push("constellation".into());
+        build
+            .gear
+            .component
+            .insert(gd_model::items::Slot::Head, "component".into());
+        let selected = gd_model::build_policy::Subsystem::ALL.into_iter().collect();
+        let mutable = gd_model::items::SLOTS.iter().copied().collect();
+        let set_members = ["set".to_string()].into_iter().collect();
+        let pools = action_test_pools();
+        let context = NeighborhoodApplicabilityContext {
+            selected_subsystems: &selected,
+            policy: None,
+            build: &build,
+            pools: &pools,
+            mutable_gear: mutable,
+            locked_gear: BTreeSet::new(),
+            set_members: &set_members,
+            kernel_scope: None,
+        };
+        let first = applicable_neighborhood_actions(&context);
+        let second = applicable_neighborhood_actions(&context);
+        assert_eq!(first, second);
+        assert_eq!(first.applicable.first().unwrap().stable_id(), 0x0101);
+        assert!(first.inapplicable.iter().any(|row| {
+            row.action.repair == RepairKind::KernelGear
+                && row.reason == Some(InapplicabilityReason::StageNotPermitted)
+        }));
+        assert_eq!(first.applicable.len() + first.inapplicable.len(), 72);
+    }
+
+    #[test]
+    fn applicability_distinguishes_empty_state_and_frozen_domain() {
+        let build = gd_model::build_spec::Build::default();
+        let selected = gd_model::build_policy::Subsystem::ALL.into_iter().collect();
+        let pools = action_test_pools();
+        let set_members = BTreeSet::new();
+        let context = NeighborhoodApplicabilityContext {
+            selected_subsystems: &selected,
+            policy: None,
+            build: &build,
+            pools: &pools,
+            mutable_gear: BTreeSet::new(),
+            locked_gear: BTreeSet::new(),
+            set_members: &set_members,
+            kernel_scope: None,
+        };
+        let report = applicable_neighborhood_actions(&context);
+        assert_eq!(
+            report
+                .inapplicable
+                .iter()
+                .find(|row| row.action
+                    == NeighborhoodAction::new(DestroyKind::RandomSlots, RepairKind::GearBeam))
+                .and_then(|row| row.reason),
+            Some(InapplicabilityReason::NoEquippedItems)
+        );
+
+        let mut frozen = gd_model::build_policy::CompiledBuildPolicy::default();
+        for slot in gd_model::items::SLOTS {
+            frozen.gear.base.insert(
+                *slot,
+                gd_model::build_policy::CompiledSlotBase::Frozen(None),
+            );
+        }
+        let mut equipped = gd_model::build_spec::Build::default();
+        equipped
+            .gear
+            .items
+            .insert(gd_model::items::Slot::Head, "head".into());
+        let mutable = gd_model::items::SLOTS.iter().copied().collect();
+        let context = NeighborhoodApplicabilityContext {
+            selected_subsystems: &selected,
+            policy: Some(&frozen),
+            build: &equipped,
+            pools: &pools,
+            mutable_gear: mutable,
+            locked_gear: BTreeSet::new(),
+            set_members: &set_members,
+            kernel_scope: None,
+        };
+        let report = applicable_neighborhood_actions(&context);
+        assert!(report.inapplicable.iter().any(|row| {
+            row.action == NeighborhoodAction::new(DestroyKind::RandomSlots, RepairKind::GearBeam)
+                && row.reason == Some(InapplicabilityReason::DestroyDomainFrozen)
+        }));
+    }
+
+    #[test]
+    fn kernel_scope_and_stage_policy_are_typed_reasons() {
+        let mut build = gd_model::build_spec::Build::default();
+        build
+            .gear
+            .items
+            .insert(gd_model::items::Slot::Head, "head".into());
+        let selected = gd_model::build_policy::Subsystem::ALL.into_iter().collect();
+        let mutable = gd_model::items::SLOTS.iter().copied().collect();
+        let pools = action_test_pools();
+        let set_members = ["set".to_string()].into_iter().collect();
+        let scope = KernelActionScope {
+            free_slots: [gd_model::items::Slot::Head].into_iter().collect(),
+            min_free_slots: 2,
+            max_free_slots: 4,
+            permitted_stages: crate::constraint_kernel::CompositionStages::default(),
+        };
+        let context = NeighborhoodApplicabilityContext {
+            selected_subsystems: &selected,
+            policy: None,
+            build: &build,
+            pools: &pools,
+            mutable_gear: mutable,
+            locked_gear: BTreeSet::new(),
+            set_members: &set_members,
+            kernel_scope: Some(&scope),
+        };
+        let report = applicable_neighborhood_actions(&context);
+        let kernel_row = report
+            .inapplicable
+            .iter()
+            .find(|row| {
+                row.action
+                    == NeighborhoodAction::new(DestroyKind::RandomSlots, RepairKind::KernelGear)
+            })
+            .unwrap();
+        assert_eq!(
+            kernel_row.reason,
+            Some(InapplicabilityReason::KernelScopeTooSmall)
+        );
+
+        let scope = KernelActionScope {
+            free_slots: [gd_model::items::Slot::Head, gd_model::items::Slot::Chest]
+                .into_iter()
+                .collect(),
+            min_free_slots: 2,
+            max_free_slots: 4,
+            permitted_stages: crate::constraint_kernel::CompositionStages::default(),
+        };
+        let context = NeighborhoodApplicabilityContext {
+            kernel_scope: Some(&scope),
+            ..context
+        };
+        let report = applicable_neighborhood_actions(&context);
+        assert!(report.inapplicable.iter().any(|row| {
+            row.action == NeighborhoodAction::new(DestroyKind::RandomSlots, RepairKind::KernelGear)
+                && row.reason == Some(InapplicabilityReason::StageNotPermitted)
+        }));
+    }
+
+    #[test]
+    fn locks_and_candidate_pool_state_bound_the_gear_domain() {
+        let mut build = gd_model::build_spec::Build::default();
+        build
+            .gear
+            .items
+            .insert(gd_model::items::Slot::Head, "head".into());
+        let selected = [gd_model::build_policy::Subsystem::Gear]
+            .into_iter()
+            .collect();
+        let set_members = BTreeSet::new();
+        let pools = action_test_pools();
+        let context = NeighborhoodApplicabilityContext {
+            selected_subsystems: &selected,
+            policy: None,
+            build: &build,
+            pools: &pools,
+            mutable_gear: [gd_model::items::Slot::Head].into_iter().collect(),
+            locked_gear: [gd_model::items::Slot::Head].into_iter().collect(),
+            set_members: &set_members,
+            kernel_scope: None,
+        };
+        let report = applicable_neighborhood_actions(&context);
+        assert!(report.inapplicable.iter().any(|row| {
+            row.action == NeighborhoodAction::new(DestroyKind::RandomSlots, RepairKind::GearBeam)
+                && row.reason == Some(InapplicabilityReason::NoMutableSlots)
+        }));
+
+        let empty_pools = crate::search::Pools {
+            items: std::array::from_fn(|_| Vec::new()),
+            augments: std::array::from_fn(|_| Vec::new()),
+            components: std::array::from_fn(|_| Vec::new()),
+        };
+        let context = NeighborhoodApplicabilityContext {
+            pools: &empty_pools,
+            locked_gear: BTreeSet::new(),
+            ..context
+        };
+        let report = applicable_neighborhood_actions(&context);
+        assert!(report.inapplicable.iter().any(|row| {
+            row.action == NeighborhoodAction::new(DestroyKind::RandomSlots, RepairKind::GearBeam)
+                && row.reason == Some(InapplicabilityReason::NoCandidatePool)
+        }));
+    }
+
+    #[test]
+    fn neighborhood_telemetry_merges_by_stable_action_key() {
+        let action = NeighborhoodAction::new(DestroyKind::RandomSlots, RepairKind::KernelGear);
+        let mut left = NeighborhoodTelemetry::default();
+        left.record_applicability(action, None);
+        left.action_mut(action).accepted = 2;
+        let mut right = NeighborhoodTelemetry::default();
+        right.record_applicability(action, Some(InapplicabilityReason::NoCandidatePool));
+        right.action_mut(action).accepted = 3;
+        left.reconcile(&right).unwrap();
+        let row = &left.actions[&action.stable_id()];
+        assert_eq!(row.considered, 2);
+        assert_eq!(row.applicable, 1);
+        assert_eq!(row.inapplicable[&InapplicabilityReason::NoCandidatePool], 1);
+        assert_eq!(row.accepted, 5);
+
+        let mismatch = NeighborhoodAction::new(DestroyKind::ResistDeficit, RepairKind::KernelGear);
+        let mut other = NeighborhoodActionTelemetry::new(mismatch);
+        other.accepted = 1;
+        assert!(left.action_mut(action).merge(&other).is_err());
+    }
 
     #[test]
     fn neighborhood_kind_ids_are_explicit_and_stable() {
