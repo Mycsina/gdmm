@@ -637,6 +637,9 @@ pub struct SearchEngine<'a> {
     /// True only while the coordinate initializer is producing candidates.
     /// Diagnostic hooks use this to exclude later ALNS repair work.
     initializer_active: bool,
+    /// Collect one typed observation for each compatible action attempt.
+    /// Disabled by default because this is evidence-only detail.
+    action_observations_enabled: bool,
     /// When set, every successful archive insertion records its wall-clock
     /// offset in `SearchOutcome::found_at`. Improve enables this to report
     /// time-to-first-improvement and time-to-current-best.
@@ -1499,6 +1502,7 @@ impl<'a> SearchEngine<'a> {
             telemetry_enabled: false,
             telemetry_start: None,
             initializer_active: false,
+            action_observations_enabled: false,
             timing_start: None,
             evals_used: std::sync::atomic::AtomicU64::new(0),
             joint_work_cap: None,
@@ -1560,6 +1564,18 @@ impl<'a> SearchEngine<'a> {
         self.ev.cache.reset_timing();
         self.ev.cache.enable_timing();
         self.telemetry_enabled = true;
+    }
+
+    /// Enable opt-in per-attempt compatible-action observations. This adds
+    /// only evidence records and does not alter controller, evaluator, or
+    /// acceptance behavior.
+    pub fn enable_action_observations(&mut self) {
+        self.action_observations_enabled = true;
+    }
+
+    /// Disable and discard per-attempt compatible-action observations.
+    pub fn disable_action_observations(&mut self) {
+        self.action_observations_enabled = false;
     }
 
     /// Disable detailed search instrumentation and discard its observations.
@@ -5264,6 +5280,9 @@ impl<'a> SearchEngine<'a> {
                 repair_operators,
                 debug,
             );
+            if self.action_observations_enabled && joint_actions_enabled {
+                ctl.enable_action_observations();
+            }
             if let Some(selected) = &self.cfg.improve_subsystems {
                 let has = |domain: gd_model::build_policy::Subsystem| selected.contains(&domain);
                 let gear = has(gd_model::build_policy::Subsystem::Gear);
@@ -5432,6 +5451,13 @@ impl<'a> SearchEngine<'a> {
                 }
                 let repair_name = repair_operators[ri];
                 let kernel_selected = repair_name == "kernel_gear";
+                let attempt_before_hash = self
+                    .action_observations_enabled
+                    .then_some(selected_action)
+                    .flatten()
+                    .map(|_| self.ev.build_hash(&incumbent));
+                let attempt_before_objective = selected_action.map(|_| incumbent_f);
+                let mut attempt_censor_reason = None;
                 if kernel_selected && let Some(stats) = global.kernel_repairs.as_mut() {
                     stats.controller_wall_time += controller_start.elapsed();
                 }
@@ -5597,6 +5623,7 @@ impl<'a> SearchEngine<'a> {
                                         .or_default() += 1;
                                 }
                                 Err((status, work)) => {
+                                    attempt_censor_reason = Some(status);
                                     kernel_backend_wall_time = work.backend_wall_time;
                                     stats.specialized_wall_time += work.specialized_wall_time;
                                     kernel_work = work.kernel;
@@ -5606,6 +5633,7 @@ impl<'a> SearchEngine<'a> {
                             }
                         }
                         Err(status) => {
+                            attempt_censor_reason = Some(status);
                             *stats.statuses.entry(status).or_default() += 1;
                         }
                     }
@@ -5700,6 +5728,28 @@ impl<'a> SearchEngine<'a> {
                         row.work_units += Self::joint_action_work_units(action_work);
                         row.wall_time += action_start.elapsed();
                         ctl.record_joint_action(action, crate::alns::Outcome::Rejected);
+                        if let (Some(before_hash), Some(before_objective)) =
+                            (attempt_before_hash, attempt_before_objective)
+                        {
+                            let after_hash = self.ev.build_hash(&cand);
+                            ctl.joint_action_telemetry_mut().record_attempt_observation(
+                                crate::alns::ActionAttemptObservation {
+                                    action_id: action.stable_id(),
+                                    outcome: crate::alns::ActionAttemptOutcome::Rejected,
+                                    censor_reason: attempt_censor_reason,
+                                    before_hash,
+                                    after_hash,
+                                    before_objective,
+                                    after_objective: before_objective,
+                                    objective_delta: 0.0,
+                                    work: action_work,
+                                    wall_time: action_start.elapsed(),
+                                    distinct_candidate: distinct,
+                                    improving: false,
+                                    accepted: false,
+                                },
+                            );
+                        }
                     }
                     self.joint_work_cap = None;
                     self.joint_work_budget = None;
@@ -6058,6 +6108,41 @@ impl<'a> SearchEngine<'a> {
                     row.work_units += Self::joint_action_work_units(action_work);
                     row.wall_time += action_start.elapsed();
                     ctl.record_joint_action(action, outcome);
+                    if let (Some(before_hash), Some(before_objective)) =
+                        (attempt_before_hash, attempt_before_objective)
+                    {
+                        let attempt_outcome = match outcome {
+                            crate::alns::Outcome::Rejected => {
+                                crate::alns::ActionAttemptOutcome::Rejected
+                            }
+                            crate::alns::Outcome::Accepted => {
+                                crate::alns::ActionAttemptOutcome::Accepted
+                            }
+                            crate::alns::Outcome::Improved => {
+                                crate::alns::ActionAttemptOutcome::Improved
+                            }
+                            crate::alns::Outcome::NewBest => {
+                                crate::alns::ActionAttemptOutcome::NewBest
+                            }
+                        };
+                        ctl.joint_action_telemetry_mut().record_attempt_observation(
+                            crate::alns::ActionAttemptObservation {
+                                action_id: action.stable_id(),
+                                outcome: attempt_outcome,
+                                censor_reason: attempt_censor_reason,
+                                before_hash,
+                                after_hash: self.ev.build_hash(&cand),
+                                before_objective,
+                                after_objective: f,
+                                objective_delta: delta,
+                                work: action_work,
+                                wall_time: action_elapsed,
+                                distinct_candidate: distinct,
+                                improving: delta > 0.0,
+                                accepted,
+                            },
+                        );
+                    }
                 }
                 self.joint_work_cap = None;
                 self.joint_work_budget = None;

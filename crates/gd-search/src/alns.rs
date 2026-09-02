@@ -615,7 +615,21 @@ pub struct KernelRepairStats {
     pub controller_wall_time: Duration,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Default)]
+pub struct JointRunStats {
+    pub initial_hash: Option<u64>,
+    pub initial_score: Option<f32>,
+    pub final_hash: Option<u64>,
+    pub final_score: Option<f32>,
+    pub best_hash: Option<u64>,
+    pub best_score: Option<f32>,
+    pub frontier_cells: std::collections::BTreeSet<String>,
+    pub frontier_hashes: std::collections::BTreeSet<u64>,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum KernelRepairStatus {
     Repaired,
     NonGearDestroyScope,
@@ -631,6 +645,25 @@ pub enum KernelRepairStatus {
     PostRepairGateFailure,
     InsufficientChangedSlots,
 }
+
+/// The typed result of one compatible neighborhood action attempt.
+///
+/// This is evidence-only data.  It is deliberately separate from the
+/// controller's aggregate counters so a study can inspect heterogeneous
+/// action cost and movement without making action count a work proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ActionAttemptOutcome {
+    Rejected,
+    Accepted,
+    Improved,
+    NewBest,
+}
+
+/// Why an action attempt was censored before a complete candidate reached
+/// the ordinary acceptance boundary. `None` means the action completed its
+/// normal candidate evaluation path; a repair status keeps failure causes
+/// typed instead of collapsing them into a generic failed attempt.
+pub type ActionAttemptCensorReason = KernelRepairStatus;
 
 impl KernelRepairStats {
     fn merge(&mut self, other: &Self) {
@@ -1080,15 +1113,52 @@ impl NeighborhoodActionTelemetry {
     }
 }
 
+/// One opt-in observation of a compatible action execution.
+///
+/// `work` is the categorized delta between the action boundary snapshots;
+/// it is intentionally not reduced to a weighted scalar.  Hashes identify
+/// canonical builds and the objective values use the configured search
+/// objective supplied to the engine.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ActionAttemptObservation {
+    pub action_id: u16,
+    pub outcome: ActionAttemptOutcome,
+    pub censor_reason: Option<ActionAttemptCensorReason>,
+    pub before_hash: u64,
+    pub after_hash: u64,
+    pub before_objective: f32,
+    pub after_objective: f32,
+    pub objective_delta: f32,
+    pub work: gd_evaluator::cache::WorkSnapshot,
+    pub wall_time: Duration,
+    pub distinct_candidate: bool,
+    pub improving: bool,
+    pub accepted: bool,
+}
+
 /// Stable-keyed telemetry for an action pool.  The map is initialized from
 /// the matrix in stable order, which makes reports and cross-run merges
 /// independent of hash-map or operator-pool order.
 #[derive(Debug, Clone, Default)]
 pub struct NeighborhoodTelemetry {
     pub actions: BTreeMap<u16, NeighborhoodActionTelemetry>,
+    /// Lazily allocated because per-attempt observations are only needed by
+    /// opt-in evidence studies, not by normal search or aggregate telemetry.
+    pub attempt_observations: Option<Vec<ActionAttemptObservation>>,
 }
 
 impl NeighborhoodTelemetry {
+    /// Enable the detailed per-attempt evidence stream for this controller.
+    pub fn enable_attempt_observations(&mut self) {
+        self.attempt_observations.get_or_insert_with(Vec::new);
+    }
+
+    pub fn record_attempt_observation(&mut self, observation: ActionAttemptObservation) {
+        if let Some(observations) = self.attempt_observations.as_mut() {
+            observations.push(observation);
+        }
+    }
+
     pub fn from_report(report: &NeighborhoodApplicabilityReport) -> Self {
         let mut telemetry = Self::default();
         for row in report.all_rows() {
@@ -1127,6 +1197,11 @@ impl NeighborhoodTelemetry {
                 .entry(*key)
                 .or_insert_with(|| NeighborhoodActionTelemetry::new(row.action))
                 .merge(row)?;
+        }
+        if let Some(observations) = &other.attempt_observations {
+            self.attempt_observations
+                .get_or_insert_with(Vec::new)
+                .extend(observations.iter().copied());
         }
         Ok(())
     }
@@ -2360,6 +2435,11 @@ impl AlnsController {
         &mut self.joint_telemetry
     }
 
+    /// Enable the lazily allocated per-attempt evidence stream.
+    pub fn enable_action_observations(&mut self) {
+        self.joint_telemetry.enable_attempt_observations();
+    }
+
     /// Update compatible-action weights at the same segment boundaries as
     /// legacy ALNS weights.  Histories are cumulative; only segment-local
     /// counters are cleared.
@@ -2951,6 +3031,53 @@ mod tests {
         let mut other = NeighborhoodActionTelemetry::new(mismatch);
         other.accepted = 1;
         assert!(left.action_mut(action).merge(&other).is_err());
+    }
+
+    #[test]
+    fn action_attempt_observation_preserves_typed_result_and_work_delta() {
+        let action = NeighborhoodAction::new(DestroyKind::RandomSlots, RepairKind::KernelGear);
+        let before = gd_evaluator::cache::WorkSnapshot {
+            allocator_probes: 7,
+            full_evaluator_requests: 2,
+            ..Default::default()
+        };
+        let after = gd_evaluator::cache::WorkSnapshot {
+            allocator_probes: 19,
+            full_evaluator_requests: 5,
+            ..Default::default()
+        };
+        let observation = ActionAttemptObservation {
+            action_id: action.stable_id(),
+            outcome: ActionAttemptOutcome::Improved,
+            censor_reason: None,
+            before_hash: 11,
+            after_hash: 29,
+            before_objective: 4.5,
+            after_objective: 7.25,
+            objective_delta: 2.75,
+            work: after.saturating_delta(before),
+            wall_time: Duration::from_millis(13),
+            distinct_candidate: true,
+            improving: true,
+            accepted: true,
+        };
+        let mut telemetry = NeighborhoodTelemetry::default();
+        telemetry.enable_attempt_observations();
+        telemetry.record_attempt_observation(observation);
+        let recorded = &telemetry.attempt_observations.as_ref().unwrap()[0];
+        assert_eq!(recorded.action_id, action.stable_id());
+        assert_eq!(recorded.outcome, ActionAttemptOutcome::Improved);
+        assert_eq!(recorded.before_hash, 11);
+        assert_eq!(recorded.after_hash, 29);
+        assert_eq!(recorded.objective_delta, 2.75);
+        assert_eq!(recorded.work.allocator_probes, 12);
+        assert_eq!(recorded.work.full_evaluator_requests, 3);
+        assert!(recorded.distinct_candidate && recorded.improving && recorded.accepted);
+
+        let mut merged = NeighborhoodTelemetry::default();
+        merged.enable_attempt_observations();
+        merged.merge(&telemetry).unwrap();
+        assert_eq!(merged.attempt_observations.unwrap().len(), 1);
     }
 
     #[test]
