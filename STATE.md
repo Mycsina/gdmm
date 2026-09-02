@@ -13,7 +13,10 @@ Do not put historical narrative here. Historical semantic changes belong in `OPT
 - M24-C constructive initializer: closed negative
 - M24-E constraint-kernel study: accepted hybrid architecture
 - M25 production hybrid constraint kernel: Layer 1 and restricted repair accepted
-- M26 ALNS repair preflight: `REPAIR-LIMITED`; ALNS adequacy was not judged
+- M26 repair composition boundary: accepted
+- M26 ALNS adequacy gate: `CONTROLLER-FAIL` for independent destroy/repair
+  selection; global ALNS quality and cross-start seed sensitivity remain
+  unproven
 - Current owner live sheet reconciliation: waiting for the exact three-state capture
 - Current test-suite size is not a measured product blocker
 
@@ -94,15 +97,21 @@ scopes also passed all authoritative gates. The +skill specialized path passed
 independently, but it did not exercise a kernel-produced base candidate.
 
 The strict kernel repair path remains unchanged. A separate composition path
-now allows a solver-produced base assignment to enter the existing addon,
+allows a solver-produced base assignment to enter the existing addon,
 attribute, and skill stages when the request and compiled policy permit them.
 Only strength, dexterity, and intelligence deficits can defer. Level
 requirements remain kernel failures. The final path runs complete canonical
 validation, policy, requirements, constraint-report, and set-parity gates.
 
 Focused M26-B tests cover the requirement trap, frozen attributes, level
-requirements, and stage authorization. The ALNS adequacy gate remains blocked
-until its controller uses this composition path.
+requirements, and stage authorization. The corrected ALNS study found five
+`NonGearDestroyScope` failures and no repaired kernel candidate in the natural
+real-Grenado cells. A fixed-scope control repaired all 32 scheduled attempts
+and accepted two improving four-slot candidates. This identifies independent
+destroy/repair selection as a controller failure, not a global ALNS verdict:
+the limits differed, the four-slot result repeated a deterministic repair, and
+cross-start seed sensitivity remains unmeasured. See
+`evidence/m26/alns-controller-final.md`.
 
 The eventual gate must answer:
 
@@ -115,7 +124,8 @@ Outcomes:
 
 - **PASS** -> keep ALNS as outer coordinator; proceed to EvaluationSession.
 - **LOCAL-ONLY** -> design macro/hierarchical neighborhoods; retain ALNS inside basins.
-- **REPAIR-LIMITED** -> make requirement and attribute repair composable before judging ALNS.
+- **CONTROLLER-FAIL** -> independent destroy/repair selection does not expose
+  the healthy kernel neighborhood; global ALNS quality remains unproven.
 - **IRRELEVANT-POOL BOTTLENECK** -> only then reconsider a Search Space Compiler.
 
 ## Demand-led mechanics lane

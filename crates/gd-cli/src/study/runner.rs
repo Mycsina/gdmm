@@ -630,6 +630,7 @@ fn build_search_config(
         execution_primary: None,
         execution_floor: None,
         search_mode,
+        kernel_repair: None,
         archive: Some(archive_config.clone()),
         frontier_schema: None,
         frontier_cost_weights: None,

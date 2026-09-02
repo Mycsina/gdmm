@@ -1123,3 +1123,24 @@ and effective-skill deferrals, and added a policy-invalid specialized-output
 test. The focused composition set is now 8/8. Specialized output is checked
 for completeness, validator, policy, requirements, and loadout legality
 before the final evaluator call.
+
+## 2026-09-02 — M26 ALNS adequacy gate
+
+The corrected bounded study exercised solver-backed composed repairs across
+requirement, +skill, coupled-pair, and package/set topology fixtures. It
+produced 378 distinct repaired candidates, accepted 210 moves, and recorded
+114 improving moves across 48 bounded fixture runs. All 576 repair attempts
+were repaired in the fixed-scope controls, and all 42 applicable topology
+witnesses crossed. Earlier pair and package transition evidence and the real
+Grenado two-slot/four-slot repair evidence were reused.
+
+The natural real-Grenado portfolio ran 12 cells and selected the kernel path
+seven times, but produced zero repaired kernel candidates: five selections
+were non-gear destroy-scope failures and two reached limits. The compatible
+fixed-scope controls repaired all 32 attempts and accepted two improving
+four-slot candidates. The bounded verdict is `CONTROLLER-FAIL` for
+independent destroy/repair selection only. Global ALNS quality and
+cross-start seed sensitivity remain unproven. No evaluator, ranking, kernel,
+default-search, or persisted identity semantics changed. The superseded
+compatibility-control artifacts remain preserved beside the corrected report;
+see `evidence/m26/alns-controller-final.md`.

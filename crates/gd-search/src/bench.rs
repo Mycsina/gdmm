@@ -179,6 +179,7 @@ impl Instance {
             execution_primary: None,
             execution_floor: None,
             search_mode: crate::alns::SearchMode::Coordinate,
+            kernel_repair: None,
             archive: Some(crate::archive::ArchiveConfig::default()),
             frontier_schema: None,
             frontier_cost_weights: None,
@@ -3102,6 +3103,32 @@ pub struct TimePoint {
     pub gap: Option<f32>,
 }
 
+/// Run one deterministic ALNS adequacy cell with solver-backed gear repair.
+/// Callers supply the feasible seed and ordinary search configuration so the
+/// same entrypoint can cover topology fixtures and real-data seed matrices.
+pub fn run_kernel_alns_case<'a>(
+    ev: Evaluator<'a>,
+    items: &ItemDb,
+    mut cfg: SearchConfig,
+    feasible_seed: Build,
+    kernel: crate::alns::KernelRepairConfig,
+) -> Result<(crate::search::SearchOutcome, crate::search::SearchTelemetry), String> {
+    kernel.validate().map_err(str::to_string)?;
+    cfg.search_mode = crate::alns::SearchMode::Alns;
+    cfg.kernel_repair = Some(kernel);
+    cfg.initial_build = Some(feasible_seed);
+    cfg.preserve_initial_build = true;
+    let mut engine = SearchEngine::try_new(ev, cfg)?;
+    engine.enable_telemetry();
+    engine.enable_result_timing();
+    let outcome = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .map_err(|error| error.to_string())?
+        .install(|| engine.run(items));
+    Ok((outcome, engine.telemetry_snapshot()))
+}
+
 #[cfg(test)]
 fn run_one(
     inst: &Instance,
@@ -4537,6 +4564,11 @@ mod tests {
             .expect("search pool")
             .install(|| engine.run(items));
         let stats = outcome.alns_stats.expect("alns runs carry stats");
+        assert!(stats.kernel_repairs.is_none());
+        assert_eq!(
+            stats.operators.len(),
+            SearchEngine::DESTROY_OPERATORS.len() + SearchEngine::REPAIR_OPERATORS.len()
+        );
         assert!(
             stats.iterations > 0 && stats.candidates_generated > 0,
             "the chain must run the search loop from the injected incumbent"

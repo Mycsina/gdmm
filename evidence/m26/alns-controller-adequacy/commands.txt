@@ -1,0 +1,9 @@
+# M26 ALNS controller adequacy experiment
+# Base: ca3933839ad1ea6c40c2dca0ee518ce49f3c2e4c
+# Serial execution is intentional. The ignored harness installs a one-thread
+# Rayon pool for every run and uses fixed seeds and fixed work caps.
+cargo test -p gd-search m26_alns_controller_adequacy_matrix --no-default-features -- --ignored --nocapture
+
+# Focused production-path smoke tests
+cargo test -p gd-search kernel_alns_repair_uses_an_exact_two_slot_scope_and_authoritative_gates --no-default-features -- --nocapture
+cargo test -p gd-search 'composed_kernel_repair_' --no-default-features

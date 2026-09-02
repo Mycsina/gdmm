@@ -36,23 +36,20 @@ The production kernel provides:
 Do not add a beam fallback, corpus prerequisite, full DPS model, or
 benchmark-specific production path.
 
-## M26 PRELIMINARY GATE — ALNS repair expressiveness
+## COMPLETE — M26 ALNS repair composition and adequacy evidence
 
 Starts only after the production kernel can produce and repair reliable
-feasible canonical Builds. M25 established this boundary for Layer 1; it did
-not run the adequacy experiment.
+feasible canonical Builds. M25 established this boundary for Layer 1 and M26-B
+closed the requirement and +skill composition gap.
 
-The first bounded preflight is `REPAIR-LIMITED`, as recorded in
-`evidence/m26/alns-repair-preflight.md`. It did not judge ALNS because the
-kernel rejects one known requirement-trap candidate before the existing
-attribute repair receives it.
+The corrected bounded ALNS study found a healthy compatible repair path, but
+the unchanged independent selector produced no repaired kernel candidate in
+the natural real-Grenado cells. The result is `CONTROLLER-FAIL` for
+independent destroy/repair selection only. Global ALNS quality and real
+cross-start seed sensitivity remain unproven. See
+`evidence/m26/alns-controller-final.md`.
 
-The two-slot and four-slot synthetic transitions and two real Grenado scopes
-passed the authoritative gates. The next smallest fix is to compose
-requirement/attribute repair with solver-backed gear repair. Do not tune ALNS
-or start macro-search until this boundary is repaired.
-
-### M26-B — Repair composition boundary
+### M26-B — Repair composition boundary (complete)
 
 The strict kernel repair path stays unchanged. The composition path passes a
 kernel-produced gear assignment to the existing addon, attribute, and skill
@@ -61,7 +58,8 @@ strength, dexterity, and intelligence deficits can defer. Level requirements
 remain kernel failures. The final repair boundary runs every authoritative
 gate.
 
-After that repair, run the ALNS adequacy gate described below.
+The accepted ALNS evidence does not authorize production selector changes,
+macro-search, kernel expansion, or a Search Space Compiler.
 
 Questions:
 
@@ -106,13 +104,12 @@ outer coherent package move
 
 EvaluationSession moves to M26.
 
-### REPAIR-LIMITED
+### CONTROLLER-FAIL
 
-Most destroyed/proposed states cannot be repaired into legal neighbors.
-
-M26 becomes proposal/repair representation redesign.
-
-Do not switch algorithms before isolating the repair failure.
+Feasible repairs exist, but independent destroy/repair selection does not
+reach them reliably. A future study must test compatible scheduling before a
+global ALNS decision. Do not tune production ALNS or start macro-search from
+this bounded result.
 
 ### IRRELEVANT-POOL BOTTLENECK
 
@@ -146,7 +143,7 @@ restricted repair, solver-to-`Build` parity tests, and typed failure behavior.
 Components and augments remain the next optional layer only after a separate
 boundary review.
 
-ALNS remains `UNPROVEN` and moves behind solver-backed repair. Search Space
+ALNS remains unproven as a global controller. Search Space
 Compiler, beam fallback, corpus seeding, and broad mechanics work remain
 deferred.
 Only if M24-D measures candidate-pool irrelevance as the dominant post-init cost should a Search Space Compiler become M25.

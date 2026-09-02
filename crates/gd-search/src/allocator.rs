@@ -1286,6 +1286,8 @@ pub struct AttributeAllocator<'a> {
     pub budget: Option<u32>,
     /// Optional hard cap for deterministic callers with an external budget.
     pub eval_limit: Option<u64>,
+    /// Optional absolute deadline for bounded composed repairs.
+    pub deadline: Option<Instant>,
     pub telemetry: Option<std::sync::Arc<std::sync::Mutex<crate::search::SearchTelemetry>>>,
 }
 
@@ -1310,6 +1312,7 @@ impl<'a> AttributeAllocator<'a> {
             level,
             budget: None,
             eval_limit: None,
+            deadline: None,
             telemetry: None,
         }
     }
@@ -1340,6 +1343,18 @@ impl<'a> AttributeAllocator<'a> {
         let mut retained = 0usize;
         for p in 0..=budget {
             for c in 0..=(budget - p) {
+                if self
+                    .deadline
+                    .is_some_and(|deadline| Instant::now() >= deadline)
+                {
+                    if let Some(telemetry) = &self.telemetry {
+                        crate::search::record_shared_pre_evaluation_rejection(
+                            telemetry,
+                            "allocator_deadline",
+                        );
+                    }
+                    return best;
+                }
                 let s = budget - p - c;
                 let mut cand = start.clone();
                 cand.attributes = [p as u16, c as u16, s as u16];

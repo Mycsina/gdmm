@@ -25,7 +25,7 @@ Backlog items are intentionally **not active tasks**.
 | Monolithic full-build constraint model | Rejected for now. Use a hybrid kernel with specialized skill and devotion solvers. |
 | Solver backend selection | M25 uses maintained `highs` `2.4.0` / `highs-sys` `1.15.0` behind the backend trait. Revisit only with a measured replacement need. |
 | Solver-backed restricted repair | Implemented for Layer-1 base gear. Repair returns a complete canonical `Build` or a typed failure. |
-| ALNS adequacy gate | Repair composition is implemented and focused fixtures pass. Resume the gate only after real two-slot and four-slot integration checks. |
+| ALNS global adequacy | The bounded gate found `CONTROLLER-FAIL` for independent destroy/repair selection. Global quality and cross-start seed sensitivity remain unproven; run a compatible-scheduling study before deciding. |
 | Search Space Compiler | Deferred. Measure independent value after kernel presolve and propagation exist. |
 | Feasibility beam fallback | Deferred. Require specific greedy or kernel failures that multiple partial states resolve. |
 | Corpus seed discovery | Optional warm start only. It is never a discovery prerequisite. |

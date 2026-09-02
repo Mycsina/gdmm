@@ -1,0 +1,85 @@
+{
+  "decision": "RESOURCE-LIMITED_INCONCLUSIVE",
+  "base": "ca393383",
+  "data_fingerprint": "d53bac8537502b14add4cc7be727b118bb8d7b4774b8468aaea7c600f29eb04d",
+  "owner_spec": "/private/tmp/gdmm-alns-compat-owner.json",
+  "runs": 24,
+  "starts": [
+    "owner",
+    "composed_mainhand_offhand"
+  ],
+  "selectors": [
+    "adaptive",
+    "uniform",
+    "compatibility_uniform"
+  ],
+  "seeds": [
+    17,
+    29,
+    41,
+    73
+  ],
+  "limits": {
+    "timeout_seconds": 4,
+    "evaluator_budget": 120,
+    "max_iterations": 12,
+    "kernel_evaluator_requests": 120,
+    "threads": 1
+  },
+  "aggregate": {
+    "adaptive": {
+      "iterations": 24,
+      "accepted": 10,
+      "rejected": 14,
+      "full_evaluator_requests": 824,
+      "allocator_probes": 42827,
+      "unique_proposals": 38901,
+      "kernel_attempts": 0,
+      "kernel_repaired": 0,
+      "kernel_distinct": 0,
+      "kernel_accepted": 0,
+      "kernel_improving": 0,
+      "kernel_new_best": 0
+    },
+    "uniform": {
+      "iterations": 15,
+      "accepted": 5,
+      "rejected": 10,
+      "full_evaluator_requests": 943,
+      "allocator_probes": 20986,
+      "unique_proposals": 19054,
+      "kernel_attempts": 0,
+      "kernel_repaired": 0,
+      "kernel_distinct": 0,
+      "kernel_accepted": 0,
+      "kernel_improving": 0,
+      "kernel_new_best": 0
+    },
+    "compatibility_uniform": {
+      "iterations": 17,
+      "accepted": 8,
+      "rejected": 9,
+      "full_evaluator_requests": 908,
+      "allocator_probes": 42051,
+      "unique_proposals": 38133,
+      "kernel_attempts": 0,
+      "kernel_repaired": 0,
+      "kernel_distinct": 0,
+      "kernel_accepted": 0,
+      "kernel_improving": 0,
+      "kernel_new_best": 0
+    }
+  },
+  "fronts": {
+    "all_exact_frontier_hash_sets_empty": true,
+    "pairwise_jaccard_empty_vs_empty": 1.0,
+    "interpretation": "degenerate; no comparable search front observed"
+  },
+  "initial_hashes": {
+    "owner": 8949771906268911992,
+    "composed_mainhand_offhand": 12082647406285552123
+  },
+  "status": "SUPERSEDED",
+  "superseded_by": "corrected-summary-final.json",
+  "supersession_reason": "invalid constraints, owner-only domain, public study selector, and insufficient kernel observations"
+}
