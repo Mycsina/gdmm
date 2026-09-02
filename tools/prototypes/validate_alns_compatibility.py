@@ -106,8 +106,22 @@ def check(path: Path) -> None:
             assert schedule["quota_met"] == (
                 schedule["observed_kernel_attempts"] >= schedule["required_kernel_attempts"]
             ), f"{prefix}: quota flag is inconsistent"
+            expected_requests = {
+                "MainHand+OffHand": 22_912,
+                "Head+Shoulders+Chest+Hands": 27_584,
+            }.get(schedule["scope"])
+            assert accounting["kernel_pre_finalization_full_evaluator_requests"] == expected_requests, (
+                f"{prefix}: scheduled accounting differs from the accepted fixture"
+            )
         else:
             assert "schedule" not in record, f"{prefix}: natural record has a schedule"
+            assert accounting["kernel_pre_finalization_full_evaluator_requests"] in {0, 993}, (
+                f"{prefix}: natural accounting differs from the accepted fixture"
+            )
+
+        assert accounting["kernel_pre_finalization_full_evaluator_requests"] == record["work"][
+            "full_evaluator_requests"
+        ], f"{prefix}: accounting does not match categorized work"
 
     assert scheduled > 0, "output has no scheduled control records"
 

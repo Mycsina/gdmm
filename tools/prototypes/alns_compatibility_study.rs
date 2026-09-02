@@ -40,9 +40,16 @@ fn normalized_scope(slots: &[Slot]) -> String {
         .join("+")
 }
 
-fn accounting_record(stats: &KernelRepairStats, kernel_work: gd_evaluator::cache::WorkSnapshot) -> Value {
+fn pre_finalization_work(stats: &KernelRepairStats) -> gd_evaluator::cache::WorkSnapshot {
+    let mut work = stats.kernel_work;
+    work.add_assign(stats.specialized_repair_work);
+    work
+}
+
+fn accounting_record(stats: &KernelRepairStats) -> Value {
+    let work = pre_finalization_work(stats);
     json!({
-        "kernel_pre_finalization_full_evaluator_requests": kernel_work.full_evaluator_requests,
+        "kernel_pre_finalization_full_evaluator_requests": work.full_evaluator_requests,
         "kernel_evaluation_reuses": stats.evaluation_reuses,
         "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated",
     })
@@ -461,7 +468,7 @@ fn main() -> Result<()> {
                     "outcome_work": outcome.work,
                     "telemetry": telemetry,
                 });
-                record["accounting"] = accounting_record(k, k.kernel_work);
+                record["accounting"] = accounting_record(k);
                 if kernel_only {
                     let slots = study_slots.context("kernel-only run has no scheduled scope")?;
                     record["schedule"] = serde_json::json!({
@@ -524,15 +531,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn accounting_uses_pre_finalization_work_meter_delta() {
+    fn accounting_sums_pre_finalization_work_and_excludes_later_stages() {
         let mut stats = KernelRepairStats::default();
         stats.evaluated = 0;
         stats.evaluation_reuses = 3;
-        let mut kernel_work = gd_evaluator::cache::WorkSnapshot::default();
-        kernel_work.full_evaluator_requests = 23_456;
+        stats.kernel_work.full_evaluator_requests = 12_000;
+        stats.specialized_repair_work.full_evaluator_requests = 11_456;
+        stats.finalization_work.full_evaluator_requests = 100;
+        stats.final_evaluation_work.full_evaluator_requests = 200;
+
+        let mut total = stats.kernel_work;
+        total.add_assign(stats.specialized_repair_work);
+        total.add_assign(stats.finalization_work);
+        total.add_assign(stats.final_evaluation_work);
+        assert_eq!(total.full_evaluator_requests, 23_756);
 
         assert_eq!(
-            accounting_record(&stats, kernel_work),
+            accounting_record(&stats),
             json!({
                 "kernel_pre_finalization_full_evaluator_requests": 23_456,
                 "kernel_evaluation_reuses": 3,
