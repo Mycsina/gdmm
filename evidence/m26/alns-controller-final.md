@@ -139,6 +139,6 @@ Integration gates passed serially:
 - full nextest: 1,153/1,153 passed, 6 skipped;
 - workspace documentation tests: all 8 crates passed with zero doctests.
 
-The full gate recorded 10 slow tests, including live-data discovery and
+The final full gate recorded 12 slow tests, including live-data discovery and
 long-budget ALNS checks. No timing-sensitive failure occurred, and no
 production semantics were changed to affect timing.
