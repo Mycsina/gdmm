@@ -2,7 +2,8 @@
 
 Status: `CONTROLLER-FAIL` for independent destroy/repair selection only.
 
-Integration commit: `976fb440fe564769e83c9c2f973e8f65d424317e`.
+Production integration commit: `55b4b49d49af03b2031ce6a8539369d15d4568c2`.
+Final warning-cleanup commit: `614a329`.
 
 This checkpoint tests ALNS after solver-backed composed repairs became
 available. It does not claim that ALNS is a failed global optimizer. Global
