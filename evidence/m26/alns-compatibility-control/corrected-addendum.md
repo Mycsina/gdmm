@@ -54,7 +54,8 @@ Natural subject cells use the unchanged production ALNS portfolio and the
 unchanged adaptive or uniform independent selector. They use one thread,
 seeds 17 and 41, a 60-second cell deadline, and a 2,000-request legacy
 evaluation budget. Scheduled controls use a 120-second deadline, no legacy
-local evaluation budget, and a 100,000 kernel evaluator-request cap. These
+local evaluation budget, and a 100,000 pre-finalization full evaluator
+requests cap. These
 limits are not identical. The control proves compatibility and repair
 reachability, not quality parity or equal resource efficiency.
 There are 12 natural cells: two selectors x two seeds x three starts.
@@ -69,7 +70,7 @@ full-domain two-slot solve can exceed the previous 2,000-request limit.
 
 The scheduled owner cells are:
 
-| scope | seeds | attempts | repaired | distinct | evaluated | accepted | improving | new best |
+| scope | seeds | attempts | repaired | distinct | pre-finalization full evaluator requests | accepted | improving | new best |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Main Hand + Off Hand | 17, 41 | 16 | 16 | 2 | 45,824 | 0 | 0 | 0 |
 | Head + Shoulders + Chest + Hands | 17, 41 | 16 | 16 | 4 | 55,168 | 2 | 2 | 2 |
@@ -109,10 +110,10 @@ the kernel path ineffective.
 
 The scheduled controls required substantial work:
 
-* two-slot: 148.96 seconds total for two cells, 45,824 kernel evaluator
-  requests, 253,664 allocator probes;
-* four-slot: 99.63 seconds total for two cells, 55,168 kernel evaluator
-  requests, 379,828 allocator probes.
+* two-slot: 148.96 seconds total for two cells, 45,824 pre-finalization full
+  evaluator requests, 253,664 allocator probes;
+* four-slot: 99.63 seconds total for two cells, 55,168 pre-finalization full
+  evaluator requests, 379,828 allocator probes.
 
 Kernel backend and specialized nested time are retained in each raw result.
 Controller time is negligible. The dominant cost is evaluator/allocator work

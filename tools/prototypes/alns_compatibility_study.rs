@@ -1,9 +1,9 @@
-//! M26 compatibility-control study over the current real Grenado fixture.
+//! Compatibility-control study over the real Grenado fixture.
 //!
-//! This binary is evidence-only. It loads the owner spec produced by the
-//! normal `import-save` command, creates the accepted two-slot composed
-//! repair through the production API, then runs the existing ALNS portfolio
-//! with selector controls. No production default is changed.
+//! This binary loads an owner spec produced by the normal `import-save`
+//! command, creates composed repairs through the production API, and runs the
+//! existing ALNS portfolio with selector controls. It does not change
+//! production defaults.
 
 use anyhow::{Context, Result, bail};
 use gd_evaluator::build::Evaluator;
@@ -30,6 +30,14 @@ use std::time::{Duration, Instant};
 
 fn parse_slot(name: &str) -> Option<Slot> {
     SLOTS.iter().copied().find(|slot| slot.name() == name)
+}
+
+fn normalized_scope(slots: &[Slot]) -> String {
+    slots
+        .iter()
+        .map(|slot| slot.name().replace(' ', ""))
+        .collect::<Vec<_>>()
+        .join("+")
 }
 
 fn parse_build(value: &Value) -> Result<Build> {
@@ -137,9 +145,8 @@ fn all_domains(db: &ItemDb, slots: &BTreeSet<Slot>) -> BTreeMap<Slot, Layer1Cand
 }
 
 fn accepted_constraints() -> BuildConstraints {
-    // Exact M26-B composition constraint set: ultimate difficulty and the
-    // nine resistance floors. Life, DA, armour, rotation, and DPS were not
-    // part of that accepted kernel boundary.
+    // Use ultimate difficulty and the nine resistance floors. Life, DA,
+    // armour, rotation, and DPS are outside this kernel boundary.
     BuildConstraints::ultimate()
 }
 
@@ -320,9 +327,8 @@ fn main() -> Result<()> {
         ComposedGearRepairOutcome::Repaired(value) => value.build,
         other => bail!("owner four-slot composed seed failed: {other:?}"),
     };
-    // Full ItemDb domains are used by every ALNS cell. These counts are
-    // recorded in the evidence so an owner-only item pool cannot be mistaken
-    // for a real search space.
+    // Every ALNS cell uses the full player-usable ItemDb domain. Record these
+    // counts with each result.
     let all_slots = SLOTS.iter().copied().collect::<BTreeSet<_>>();
     let domain_sizes = all_domains(&items, &all_slots)
         .iter()
@@ -399,7 +405,7 @@ fn main() -> Result<()> {
                     "evaluated": op.evals,
                     "runtime_ms": op.runtime.as_secs_f64() * 1000.0,
                 })).collect();
-                let record = serde_json::json!({
+                let mut record = serde_json::json!({
                     "problem": "full-scale-grenado",
                     "mode": mode,
                     "data_fingerprint": game.provenance.fingerprint(),
@@ -422,8 +428,6 @@ fn main() -> Result<()> {
                         "repaired": k.repaired,
                         "distinct": k.unique_repaired,
                         "duplicates": k.duplicate_repaired,
-                        "evaluated": k.evaluated,
-                        "evaluation_reuses": k.evaluation_reuses,
                         "accepted": k.accepted,
                         "improving": k.improving,
                         "new_best": k.new_best,
@@ -431,17 +435,6 @@ fn main() -> Result<()> {
                         "requested_scopes": k.requested_free_slot_signatures,
                         "changed_scopes": k.changed_slot_signatures,
                         "stage_traces": k.stage_traces,
-                    },
-                    "schedule": if kernel_only {
-                        Some(serde_json::json!({
-                            "kind": "fixed_compatible_gear_scope",
-                            "required_kernel_attempts": 8,
-                            "observed_kernel_attempts": k.attempts,
-                            "quota_met": k.attempts >= 8,
-                            "scope": study_slots.map(|slots| slots.iter().map(|slot| slot.name()).collect::<Vec<_>>()),
-                        }))
-                    } else {
-                        None
                     },
                     "operators": operators,
                     "timing_ms": {
@@ -460,12 +453,31 @@ fn main() -> Result<()> {
                     "outcome_work": outcome.work,
                     "telemetry": telemetry,
                 });
+                record["accounting"] = serde_json::json!({
+                    "kernel_pre_finalization_full_evaluator_requests": k.evaluated,
+                    "kernel_evaluation_reuses": k.evaluation_reuses,
+                    "definition": "kernel operator evaluated count before finalization; not KernelRepairStats.evaluated",
+                });
+                if kernel_only {
+                    let slots = study_slots.context("kernel-only run has no scheduled scope")?;
+                    record["schedule"] = serde_json::json!({
+                        "kind": "fixed_compatible_gear_scope",
+                        "scope": normalized_scope(slots),
+                        "selector": "RoundRobin",
+                        "kernel_only": true,
+                        "required_kernel_attempts": 8,
+                        "observed_kernel_attempts": k.attempts,
+                        "quota_met": k.attempts >= 8,
+                        "deadline_seconds": timeout_seconds,
+                        "legacy_evaluator_budget": null,
+                    });
+                }
                 println!("M26_ALNS_COMPAT {}", serde_json::to_string(&record)?);
                 records.push(record);
                 Ok(())
             };
-    // Run the full operator set with the unchanged adaptive and uniform
-    // independent selectors.
+    // Run the full operator set with adaptive and uniform independent
+    // selectors.
     for (start_name, start) in starts.iter() {
         if !(phase == "all" || phase == "natural" || phase == format!("natural_{start_name}")) {
             continue;
@@ -476,8 +488,8 @@ fn main() -> Result<()> {
             }
         }
     }
-    // Run fixed compatible gear scopes through the existing kernel-only path.
-    // Each included cell must complete eight kernel iterations.
+    // Run fixed compatible gear scopes through the kernel-only path. Each
+    // included cell must complete eight kernel iterations.
     for (start_name, start) in starts.iter() {
         for &seed in &seeds {
             for (label, slots) in [
