@@ -420,6 +420,9 @@ pub struct KernelRepairConfig {
     /// itself opt-in.
     pub max_iterations: u64,
     pub max_evaluator_requests: u64,
+    /// Common cap for allocator probes in the joint-action path. The legacy
+    /// kernel study does not consult this field.
+    pub max_allocator_probes: u64,
     pub max_restarts: u32,
     /// Optional study-only witness. A crossing is recorded only when the
     /// accepted candidate matches these exact slot/item and stage predicates.
@@ -428,6 +431,13 @@ pub struct KernelRepairConfig {
     /// unset; studies use it to exercise a named repair topology.
     pub study_free_slots: Option<&'static [gd_model::items::Slot]>,
     pub study_kernel_only: bool,
+    /// Replace independent destroy/repair selection with the typed
+    /// compatibility matrix. `false` preserves the legacy study path.
+    pub joint_actions: bool,
+    /// Selector used by the compatible joint-action path. `None` keeps the
+    /// legacy `KernelSelector` mapping for callers that only set the older
+    /// fields.
+    pub joint_selector: Option<JointActionSelector>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -455,10 +465,13 @@ impl Default for KernelRepairConfig {
             selector: KernelSelector::Adaptive,
             max_iterations: 128,
             max_evaluator_requests: 2_000,
+            max_allocator_probes: 20_000,
             max_restarts: 1,
             witness: None,
             study_free_slots: None,
             study_kernel_only: false,
+            joint_actions: false,
+            joint_selector: None,
         }
     }
 }
@@ -485,6 +498,9 @@ impl KernelRepairConfig {
         }
         if self.max_evaluator_requests < 2 {
             return Err("kernel ALNS evaluator cap must allow the mandatory kernel gates");
+        }
+        if self.joint_actions && self.max_allocator_probes == 0 {
+            return Err("joint-action allocator probe cap must be positive");
         }
         Ok(())
     }
@@ -1270,6 +1286,9 @@ pub struct AlnsStats {
     pub oracle: Option<crate::oracle::OracleTelemetry>,
     /// Solver-backed repair measurements. Absent on the default ALNS path.
     pub kernel_repairs: Option<KernelRepairStats>,
+    /// Per-action applicability, selection, outcome, and work telemetry.
+    /// Absent on the default independent-operator path.
+    pub joint_actions: Option<NeighborhoodTelemetry>,
 }
 
 impl AlnsStats {
@@ -1309,6 +1328,7 @@ impl AlnsStats {
             reseeds: 0,
             oracle: None,
             kernel_repairs: None,
+            joint_actions: None,
         }
     }
 
@@ -1343,6 +1363,11 @@ impl AlnsStats {
         }
         match (&mut self.kernel_repairs, &other.kernel_repairs) {
             (Some(a), Some(b)) => a.merge(b),
+            (a @ None, Some(b)) => *a = Some(b.clone()),
+            _ => {}
+        }
+        match (&mut self.joint_actions, &other.joint_actions) {
+            (Some(a), Some(b)) => a.merge(b).expect("joint action telemetry rows must align"),
             (a @ None, Some(b)) => *a = Some(b.clone()),
             _ => {}
         }
@@ -2265,6 +2290,13 @@ impl AlnsController {
     /// Per-action selection/outcome telemetry owned by this controller.
     pub fn joint_action_telemetry(&self) -> &NeighborhoodTelemetry {
         &self.joint_telemetry
+    }
+
+    /// Mutable action telemetry sink used by the search execution boundary.
+    /// Selection and outcome bookkeeping remain owned by this controller;
+    /// the engine supplies applicability and categorized work observations.
+    pub fn joint_action_telemetry_mut(&mut self) -> &mut NeighborhoodTelemetry {
+        &mut self.joint_telemetry
     }
 
     /// Update compatible-action weights at the same segment boundaries as
@@ -3196,6 +3228,7 @@ mod tests {
         assert!(
             KernelRepairConfig {
                 max_evaluator_requests: 1,
+                max_allocator_probes: 1,
                 ..KernelRepairConfig::default()
             }
             .validate()

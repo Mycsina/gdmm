@@ -4864,6 +4864,10 @@ impl<'a> SearchEngine<'a> {
         let top_n = self.cfg.top_n.max(1);
         let mut top: Vec<TopEntry> = Vec::new();
         let debug = gd_evaluator::build::dbg_enabled();
+        let joint_actions_enabled = self
+            .cfg
+            .kernel_repair
+            .is_some_and(|config| config.joint_actions);
         let destroy_operators: &[&'static str] = if self
             .cfg
             .kernel_repair
@@ -4889,6 +4893,7 @@ impl<'a> SearchEngine<'a> {
             global.kernel_repairs = Some(Default::default());
         }
         let mut kernel_hashes = BTreeSet::new();
+        let mut joint_hashes = BTreeSet::new();
         let kernel_study_work_start = self.work_snapshot();
         // The oracle-usefulness block, accumulated across restarts and
         // installed into `global` before the outcome is returned.
@@ -5179,6 +5184,12 @@ impl<'a> SearchEngine<'a> {
                                 .full_evaluator_requests
                                 .saturating_sub(kernel_study_work_start.full_evaluator_requests),
                         ) >= 2
+                        && (!joint_actions_enabled
+                            || config.max_allocator_probes.saturating_sub(
+                                self.work_snapshot()
+                                    .allocator_probes
+                                    .saturating_sub(kernel_study_work_start.allocator_probes),
+                            ) > 0)
                 })
                 && ctl.stats().iterations < Self::MAX_ALNS_ITERATIONS_PER_RESTART
                 && !diverse_stop
@@ -5186,12 +5197,64 @@ impl<'a> SearchEngine<'a> {
                     .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
             {
                 let controller_start = Instant::now();
-                let selector = self
-                    .cfg
-                    .kernel_repair
-                    .map(|config| config.selector)
-                    .unwrap_or(crate::alns::KernelSelector::Adaptive);
-                let (di, ri) = ctl.choose_pair(selector);
+                let action_work_start = self.work_snapshot();
+                let action_start = Instant::now();
+                let (di, ri, selected_action, joint_scopes) = if joint_actions_enabled {
+                    let config = self
+                        .cfg
+                        .kernel_repair
+                        .expect("joint actions require config");
+                    let (mut report, scopes) = self.joint_action_report(&incumbent, &pools, config);
+                    // The existing deterministic kernel-only study switch is
+                    // also useful when proving the joint dispatch boundary:
+                    // retain only its canonical random-slots/kernel action.
+                    // Ordinary joint runs leave the complete applicable
+                    // matrix intact.
+                    if config.study_kernel_only {
+                        report.applicable.retain(|action| {
+                            action.destroy == crate::alns::DestroyKind::RandomSlots
+                                && action.repair == crate::alns::RepairKind::KernelGear
+                        });
+                    }
+                    for row in report.all_rows() {
+                        ctl.joint_action_telemetry_mut()
+                            .record_applicability(row.action, row.reason);
+                    }
+                    let selector = config.joint_selector.unwrap_or(match config.selector {
+                        crate::alns::KernelSelector::Uniform => {
+                            crate::alns::JointActionSelector::Uniform
+                        }
+                        crate::alns::KernelSelector::Adaptive
+                        | crate::alns::KernelSelector::RoundRobin => {
+                            crate::alns::JointActionSelector::Adaptive
+                        }
+                    });
+                    let action = match ctl.choose_joint_action(selector, &report.applicable) {
+                        Ok(action) => action,
+                        Err(crate::alns::JointActionSelectionError::EmptyApplicableSet) => break,
+                    };
+                    let di = crate::alns::DestroyKind::ALL
+                        .iter()
+                        .position(|candidate| *candidate == action.destroy)
+                        .expect("joint action destroy is in the stable matrix");
+                    let ri = crate::alns::RepairKind::EXISTING
+                        .iter()
+                        .position(|candidate| *candidate == action.repair)
+                        .unwrap_or_else(|| {
+                            (action.repair == crate::alns::RepairKind::KernelGear)
+                                .then_some(repair_operators.len() - 1)
+                                .expect("joint action repair is in the repair pool")
+                        });
+                    (di, ri, Some(action), scopes)
+                } else {
+                    let selector = self
+                        .cfg
+                        .kernel_repair
+                        .map(|config| config.selector)
+                        .unwrap_or(crate::alns::KernelSelector::Adaptive);
+                    let (di, ri) = ctl.choose_pair(selector);
+                    (di, ri, None, BTreeMap::new())
+                };
                 let repair_name = repair_operators[ri];
                 let kernel_selected = repair_name == "kernel_gear";
                 if kernel_selected && let Some(stats) = global.kernel_repairs.as_mut() {
@@ -5209,7 +5272,10 @@ impl<'a> SearchEngine<'a> {
                 let d_evals0 = evals;
                 let kernel_scope = if kernel_selected {
                     let config = self.cfg.kernel_repair.expect("operator requires config");
-                    self.kernel_gear_scope(&incumbent, di, config)
+                    selected_action
+                        .and_then(|action| joint_scopes.get(&action.destroy).cloned())
+                        .map(Ok)
+                        .unwrap_or_else(|| self.kernel_gear_scope(&incumbent, di, config))
                 } else {
                     self.apply_destroy(&mut cand, di);
                     Err(crate::alns::KernelRepairStatus::NonGearDestroyScope)
@@ -5416,6 +5482,22 @@ impl<'a> SearchEngine<'a> {
                         trapped,
                         trapped,
                     );
+                    if let Some(action) = selected_action {
+                        let action_work = self.work_snapshot().saturating_delta(action_work_start);
+                        let distinct =
+                            cand != incumbent && joint_hashes.insert(self.ev.build_hash(&cand));
+                        let row = ctl.joint_action_telemetry_mut().action_mut(action);
+                        row.successful_repairs += u64::from(kernel_repaired);
+                        row.distinct_candidates += u64::from(distinct);
+                        row.duplicate_proposals += u64::from(!distinct);
+                        row.kernel_solves += action_work.kernel_solve_requests;
+                        row.specialized_repairs += action_work.kernel_repair_requests;
+                        row.evaluator_requests += action_work.full_evaluator_requests;
+                        row.allocator_probes += action_work.allocator_probes;
+                        row.work_units += Self::joint_action_work_units(action_work);
+                        row.wall_time += action_start.elapsed();
+                        ctl.record_joint_action(action, crate::alns::Outcome::Rejected);
+                    }
                     ctl.iteration();
                     continue;
                 }
@@ -5509,13 +5591,13 @@ impl<'a> SearchEngine<'a> {
                 // evaluator-derived constraint report is the final gate;
                 // infeasible candidates must never become incumbents even if
                 // their unconstrained score is higher.
-                let candidate_valid = kernel_selected
+                let candidate_valid = (kernel_selected || joint_actions_enabled)
                     && complete
                     && cheap_validator
                     && cheap_requirements
                     && cheap_loadout;
                 let candidate_policy_valid = cheap_policy;
-                let accepted = if kernel_selected {
+                let accepted = if kernel_selected || joint_actions_enabled {
                     candidate_feasible
                         && candidate_valid
                         && candidate_policy_valid
@@ -5741,6 +5823,21 @@ impl<'a> SearchEngine<'a> {
                 } else {
                     crate::alns::Outcome::Accepted
                 };
+                if let Some(action) = selected_action {
+                    let action_work = self.work_snapshot().saturating_delta(action_work_start);
+                    let distinct = !unchanged && joint_hashes.insert(self.ev.build_hash(&cand));
+                    let row = ctl.joint_action_telemetry_mut().action_mut(action);
+                    row.successful_repairs += u64::from(!unchanged);
+                    row.distinct_candidates += u64::from(distinct);
+                    row.duplicate_proposals += u64::from(!unchanged && !distinct);
+                    row.kernel_solves += action_work.kernel_solve_requests;
+                    row.specialized_repairs += action_work.kernel_repair_requests;
+                    row.evaluator_requests += action_work.full_evaluator_requests;
+                    row.allocator_probes += action_work.allocator_probes;
+                    row.work_units += Self::joint_action_work_units(action_work);
+                    row.wall_time += action_start.elapsed();
+                    ctl.record_joint_action(action, outcome);
+                }
                 ctl.record(
                     di, ri, outcome, d_evals, r_evals, d_runtime, r_runtime, trapped, still,
                 );
@@ -5929,6 +6026,16 @@ impl<'a> SearchEngine<'a> {
                     eprintln!(
                         "[alns] restart {restart} REJECTED by validator: {reasons:?} fitness {best_f:.2}"
                     );
+                }
+            }
+            if joint_actions_enabled {
+                let chain_telemetry = ctl.joint_action_telemetry().clone();
+                if let Some(existing) = global.joint_actions.as_mut() {
+                    existing
+                        .merge(&chain_telemetry)
+                        .expect("joint action telemetry rows must align");
+                } else {
+                    global.joint_actions = Some(chain_telemetry);
                 }
             }
             global.merge(ctl.stats());
@@ -6368,6 +6475,115 @@ impl<'a> SearchEngine<'a> {
             selected.insert(slots.swap_remove(index));
         }
         Ok(selected)
+    }
+
+    /// Construct the typed applicability report for one joint-action
+    /// iteration. Kernel actions have a per-destroy scope, so their rows are
+    /// replaced with the report produced using the cached scope while all
+    /// other rows use the common context. Scope generation is intentionally
+    /// performed once per destroy kind; selecting an action never generates
+    /// a second, unrelated scope.
+    fn joint_action_report(
+        &mut self,
+        incumbent: &Build,
+        pools: &Pools,
+        config: crate::alns::KernelRepairConfig,
+    ) -> (
+        crate::alns::NeighborhoodApplicabilityReport,
+        BTreeMap<crate::alns::DestroyKind, BTreeSet<Slot>>,
+    ) {
+        use crate::alns::{
+            DestroyKind, KernelActionScope, NeighborhoodApplicabilityContext, RepairKind,
+            applicable_neighborhood_actions,
+        };
+        let selected_subsystems: BTreeSet<_> = self
+            .cfg
+            .improve_subsystems
+            .as_ref()
+            .map(|selected| selected.iter().copied().collect())
+            .unwrap_or_else(|| gd_model::build_policy::Subsystem::ALL.into_iter().collect());
+        let mutable_gear: BTreeSet<Slot> = SLOTS
+            .iter()
+            .copied()
+            .filter(|slot| !self.slot_gear_fixed(incumbent, *slot))
+            .collect();
+        let locked_gear: BTreeSet<Slot> = SLOTS
+            .iter()
+            .copied()
+            .filter(|slot| self.slot_is_locked(incumbent, *slot))
+            .collect();
+        let set_members: BTreeSet<String> = self.set_members.iter().cloned().collect();
+        let mut report = applicable_neighborhood_actions(&NeighborhoodApplicabilityContext {
+            selected_subsystems: &selected_subsystems,
+            policy: self.effective_policy(),
+            build: incumbent,
+            pools,
+            mutable_gear: mutable_gear.clone(),
+            locked_gear: locked_gear.clone(),
+            set_members: &set_members,
+            kernel_scope: None,
+        });
+        let mut scopes = BTreeMap::new();
+        for destroy in [
+            DestroyKind::RandomSlots,
+            DestroyKind::ResistDeficit,
+            DestroyKind::SetPackage,
+        ] {
+            let Some(destroy_idx) = DestroyKind::ALL
+                .iter()
+                .position(|candidate| *candidate == destroy)
+            else {
+                continue;
+            };
+            let Ok(free_slots) = self.kernel_gear_scope(incumbent, destroy_idx, config) else {
+                continue;
+            };
+            let scope = KernelActionScope {
+                free_slots: free_slots.clone(),
+                min_free_slots: config.min_free_slots,
+                max_free_slots: config.max_free_slots,
+                permitted_stages: crate::constraint_kernel::CompositionStages {
+                    addons: true,
+                    attributes: true,
+                    skills: true,
+                },
+            };
+            let scoped_context = NeighborhoodApplicabilityContext {
+                selected_subsystems: &selected_subsystems,
+                policy: self.effective_policy(),
+                build: incumbent,
+                pools,
+                mutable_gear: mutable_gear.clone(),
+                locked_gear: locked_gear.clone(),
+                set_members: &set_members,
+                kernel_scope: Some(&scope),
+            };
+            let scoped = applicable_neighborhood_actions(&scoped_context);
+            let action = crate::alns::NeighborhoodAction::new(destroy, RepairKind::KernelGear);
+            report.applicable.retain(|candidate| *candidate != action);
+            report.inapplicable.retain(|row| row.action != action);
+            if scoped.applicable.contains(&action) {
+                report.applicable.push(action);
+                scopes.insert(destroy, free_slots);
+            } else if let Some(row) = scoped.inapplicable.iter().find(|row| row.action == action) {
+                report.inapplicable.push(*row);
+            }
+        }
+        report.applicable.sort_by_key(|action| action.stable_id());
+        report
+            .inapplicable
+            .sort_by_key(|row| row.action.stable_id());
+        (report, scopes)
+    }
+
+    fn joint_action_work_units(work: gd_evaluator::cache::WorkSnapshot) -> u64 {
+        work.allocator_probes
+            .saturating_add(work.full_evaluator_requests)
+            .saturating_add(work.fast_evaluator_requests)
+            .saturating_add(work.rotation_evaluations)
+            .saturating_add(work.kernel_solve_requests)
+            .saturating_add(work.validation_checks)
+            .saturating_add(work.constraint_checks)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -10318,6 +10534,7 @@ mod tests {
             selector: crate::alns::KernelSelector::Adaptive,
             max_iterations: 128,
             max_evaluator_requests: 2_000,
+            max_allocator_probes: 20_000,
             max_restarts: 1,
             witness: Some(crate::alns::KernelWitnessPredicate {
                 expected_slots: &[(Slot::Legs, "alt/Legs"), (Slot::OffHand, "alt/Off Hand")],
@@ -10325,6 +10542,8 @@ mod tests {
             }),
             study_free_slots: Some(&[Slot::Legs, Slot::OffHand]),
             study_kernel_only: true,
+            joint_actions: false,
+            joint_selector: None,
         });
         cfg.search_mode = SearchMode::Alns;
         let mut engine = SearchEngine::new(ev, cfg);
@@ -10636,6 +10855,7 @@ mod tests {
                     selector: crate::alns::KernelSelector::RoundRobin,
                     max_iterations: 1,
                     max_evaluator_requests: 200,
+                    max_allocator_probes: 20_000,
                     max_restarts: 1,
                     witness: Some(crate::alns::KernelWitnessPredicate {
                         expected_slots: &[(Slot::Head, "alt/Head"), (Slot::Chest, "alt/Chest")],
@@ -10643,6 +10863,8 @@ mod tests {
                     }),
                     study_free_slots: Some(&[Slot::Head, Slot::Chest]),
                     study_kernel_only: true,
+                    joint_actions: true,
+                    joint_selector: Some(crate::alns::JointActionSelector::Ucb),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -10651,7 +10873,8 @@ mod tests {
         let loop_outcome = run_engine.run(&db);
         let loop_stats = loop_outcome
             .alns_stats
-            .and_then(|stats| stats.kernel_repairs)
+            .as_ref()
+            .and_then(|stats| stats.kernel_repairs.as_ref())
             .expect("requirement trap loop telemetry");
         assert!(loop_stats.repaired > 0);
         assert!(loop_stats.accepted > 0);
@@ -10663,6 +10886,19 @@ mod tests {
                 .keys()
                 .any(|trace| trace.contains("attributes"))
         );
+        let joint = loop_outcome
+            .alns_stats
+            .as_ref()
+            .and_then(|stats| stats.joint_actions.as_ref())
+            .expect("joint-action telemetry");
+        let row = &joint.actions[&crate::alns::NeighborhoodAction::new(
+            crate::alns::DestroyKind::RandomSlots,
+            crate::alns::RepairKind::KernelGear,
+        )
+        .stable_id()];
+        assert!(row.selected > 0);
+        assert!(row.applicable > 0);
+        assert!(row.kernel_solves > 0);
     }
 
     #[test]
@@ -10796,6 +11032,7 @@ mod tests {
                     selector: crate::alns::KernelSelector::RoundRobin,
                     max_iterations: 1,
                     max_evaluator_requests: 200,
+                    max_allocator_probes: 20_000,
                     max_restarts: 1,
                     witness: Some(crate::alns::KernelWitnessPredicate {
                         expected_slots: &[
@@ -10853,6 +11090,7 @@ mod tests {
                 selector,
                 max_iterations: 1,
                 max_evaluator_requests: 200,
+                max_allocator_probes: 20_000,
                 max_restarts: 1,
                 study_free_slots: Some(&[Slot::Head, Slot::Shoulders, Slot::Chest, Slot::Hands]),
                 study_kernel_only: true,
@@ -15773,6 +16011,7 @@ mod tests {
                     selector: crate::alns::KernelSelector::RoundRobin,
                     max_iterations: 1,
                     max_evaluator_requests: 200,
+                    max_allocator_probes: 20_000,
                     max_restarts: 1,
                     witness: Some(crate::alns::KernelWitnessPredicate {
                         expected_slots: &[(Slot::Head, "skill-helm")],
@@ -17970,10 +18209,13 @@ mod tests {
                             selector,
                             max_iterations: 24,
                             max_evaluator_requests: 600,
+                            max_allocator_probes: 20_000,
                             max_restarts: 1,
                             witness: None,
                             study_free_slots: None,
                             study_kernel_only: false,
+                            joint_actions: false,
+                            joint_selector: None,
                         };
                         let mut cfg = SearchConfig {
                             classes: [0, 1],
