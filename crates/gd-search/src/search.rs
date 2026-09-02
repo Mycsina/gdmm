@@ -5195,6 +5195,7 @@ impl<'a> SearchEngine<'a> {
             }
             let mut incumbent = build;
             let mut incumbent_f = self.fitness(&warm);
+            let mut incumbent_objective = self.objective(&warm);
             let mut best = incumbent.clone();
             let mut best_f = incumbent_f;
             if let Some(stats) = global.kernel_repairs.as_mut()
@@ -5456,7 +5457,8 @@ impl<'a> SearchEngine<'a> {
                     .then_some(selected_action)
                     .flatten()
                     .map(|_| self.ev.build_hash(&incumbent));
-                let attempt_before_objective = selected_action.map(|_| incumbent_f);
+                let attempt_before_fitness = selected_action.map(|_| incumbent_f);
+                let attempt_before_objective = selected_action.map(|_| incumbent_objective);
                 let mut attempt_censor_reason = None;
                 if kernel_selected && let Some(stats) = global.kernel_repairs.as_mut() {
                     stats.controller_wall_time += controller_start.elapsed();
@@ -5728,20 +5730,24 @@ impl<'a> SearchEngine<'a> {
                         row.work_units += Self::joint_action_work_units(action_work);
                         row.wall_time += action_start.elapsed();
                         ctl.record_joint_action(action, crate::alns::Outcome::Rejected);
-                        if let (Some(before_hash), Some(before_objective)) =
-                            (attempt_before_hash, attempt_before_objective)
-                        {
-                            let after_hash = self.ev.build_hash(&cand);
+                        if let (Some(before_hash), Some(before_fitness), Some(before_objective)) = (
+                            attempt_before_hash,
+                            attempt_before_fitness,
+                            attempt_before_objective,
+                        ) {
                             ctl.joint_action_telemetry_mut().record_attempt_observation(
                                 crate::alns::ActionAttemptObservation {
                                     action_id: action.stable_id(),
                                     outcome: crate::alns::ActionAttemptOutcome::Rejected,
                                     censor_reason: attempt_censor_reason,
                                     before_hash,
-                                    after_hash,
+                                    after_hash: None,
+                                    before_fitness,
+                                    after_fitness: None,
+                                    fitness_delta: None,
                                     before_objective,
-                                    after_objective: before_objective,
-                                    objective_delta: 0.0,
+                                    after_objective: None,
+                                    objective_delta: None,
                                     work: action_work,
                                     wall_time: action_start.elapsed(),
                                     distinct_candidate: distinct,
@@ -5847,6 +5853,7 @@ impl<'a> SearchEngine<'a> {
                     global.infeasible_candidates += 1;
                 }
                 let f = self.fitness(&out);
+                let candidate_objective = self.objective(&out);
                 let delta = f - incumbent_f;
                 // A repaired candidate is eligible for ALNS acceptance only
                 // after the complete authoritative gate set passes.  The
@@ -6108,9 +6115,11 @@ impl<'a> SearchEngine<'a> {
                     row.work_units += Self::joint_action_work_units(action_work);
                     row.wall_time += action_start.elapsed();
                     ctl.record_joint_action(action, outcome);
-                    if let (Some(before_hash), Some(before_objective)) =
-                        (attempt_before_hash, attempt_before_objective)
-                    {
+                    if let (Some(before_hash), Some(before_fitness), Some(before_objective)) = (
+                        attempt_before_hash,
+                        attempt_before_fitness,
+                        attempt_before_objective,
+                    ) {
                         let attempt_outcome = match outcome {
                             crate::alns::Outcome::Rejected => {
                                 crate::alns::ActionAttemptOutcome::Rejected
@@ -6131,10 +6140,13 @@ impl<'a> SearchEngine<'a> {
                                 outcome: attempt_outcome,
                                 censor_reason: attempt_censor_reason,
                                 before_hash,
-                                after_hash: self.ev.build_hash(&cand),
+                                after_hash: Some(self.ev.build_hash(&cand)),
+                                before_fitness,
+                                after_fitness: Some(f),
+                                fitness_delta: Some(delta),
                                 before_objective,
-                                after_objective: f,
-                                objective_delta: delta,
+                                after_objective: Some(candidate_objective),
+                                objective_delta: Some(candidate_objective - before_objective),
                                 work: action_work,
                                 wall_time: action_elapsed,
                                 distinct_candidate: distinct,
@@ -6156,6 +6168,9 @@ impl<'a> SearchEngine<'a> {
                 // re-seed cannot be overwritten by the candidate it follows.
                 let repair_due =
                     repair_interval > 0 && ctl.stats().iterations.is_multiple_of(repair_interval);
+                if accepted && !unchanged {
+                    incumbent_objective = candidate_objective;
+                }
                 Self::complete_alns_iteration(
                     accepted,
                     cand,
@@ -6166,14 +6181,16 @@ impl<'a> SearchEngine<'a> {
                     &mut best_f,
                     |incumbent, incumbent_f| {
                         if repair_due {
-                            self.diverse_repair(
+                            if let Some(objective) = self.diverse_repair(
                                 &mut ctl,
                                 incumbent,
                                 incumbent_f,
                                 diverse.as_ref().expect("repair requires a sink"),
                                 &mut evals,
                                 deadline,
-                            );
+                            ) {
+                                incumbent_objective = objective;
+                            }
                         }
                     },
                 );
@@ -6508,9 +6525,9 @@ impl<'a> SearchEngine<'a> {
         shared: &std::sync::Mutex<crate::diverse::SharedArchive>,
         evals: &mut u64,
         deadline: Instant,
-    ) {
+    ) -> Option<f32> {
         if Instant::now() >= deadline || self.out_of_budget() {
-            return;
+            return None;
         }
         let sink = self
             .cfg
@@ -6546,7 +6563,7 @@ impl<'a> SearchEngine<'a> {
             target.zip(entry)
         };
         let Some((target, entry)) = selected else {
-            return;
+            return None;
         };
         // The archived build may predate the chain's own legalization;
         // restore the search invariants before the re-seed evaluation.
@@ -6563,12 +6580,14 @@ impl<'a> SearchEngine<'a> {
             && Self::replace_incumbent_if_changed(incumbent, incumbent_f, b, self.fitness(&out))
         {
             ctl.record_reseed();
+            return Some(self.objective(&out));
         }
         if target.direction.iter().any(|weight| *weight > 0.0) {
             ctl.set_bias(target.direction, bias_strength);
         } else if let Some(metric) = target.frontier_metric {
             ctl.set_frontier_bias(metric, bias_strength);
         }
+        None
     }
 
     /// The class index (into `Build::mastery`) of a skill's tree.

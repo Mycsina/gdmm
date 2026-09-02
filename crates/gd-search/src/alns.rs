@@ -1125,10 +1125,13 @@ pub struct ActionAttemptObservation {
     pub outcome: ActionAttemptOutcome,
     pub censor_reason: Option<ActionAttemptCensorReason>,
     pub before_hash: u64,
-    pub after_hash: u64,
+    pub after_hash: Option<u64>,
+    pub before_fitness: f32,
+    pub after_fitness: Option<f32>,
+    pub fitness_delta: Option<f32>,
     pub before_objective: f32,
-    pub after_objective: f32,
-    pub objective_delta: f32,
+    pub after_objective: Option<f32>,
+    pub objective_delta: Option<f32>,
     pub work: gd_evaluator::cache::WorkSnapshot,
     pub wall_time: Duration,
     pub distinct_candidate: bool,
@@ -3051,10 +3054,13 @@ mod tests {
             outcome: ActionAttemptOutcome::Improved,
             censor_reason: None,
             before_hash: 11,
-            after_hash: 29,
+            after_hash: Some(29),
+            before_fitness: 2.0,
+            after_fitness: Some(3.5),
+            fitness_delta: Some(1.5),
             before_objective: 4.5,
-            after_objective: 7.25,
-            objective_delta: 2.75,
+            after_objective: Some(7.25),
+            objective_delta: Some(2.75),
             work: after.saturating_delta(before),
             wall_time: Duration::from_millis(13),
             distinct_candidate: true,
@@ -3068,11 +3074,43 @@ mod tests {
         assert_eq!(recorded.action_id, action.stable_id());
         assert_eq!(recorded.outcome, ActionAttemptOutcome::Improved);
         assert_eq!(recorded.before_hash, 11);
-        assert_eq!(recorded.after_hash, 29);
-        assert_eq!(recorded.objective_delta, 2.75);
+        assert_eq!(recorded.after_hash, Some(29));
+        assert_eq!(recorded.before_fitness, 2.0);
+        assert_ne!(
+            recorded.before_fitness, recorded.before_objective,
+            "controller fitness and raw objective must remain distinct"
+        );
+        assert_eq!(recorded.after_fitness, Some(3.5));
+        assert_eq!(recorded.fitness_delta, Some(1.5));
+        assert_eq!(recorded.after_objective, Some(7.25));
+        assert_eq!(recorded.objective_delta, Some(2.75));
         assert_eq!(recorded.work.allocator_probes, 12);
         assert_eq!(recorded.work.full_evaluator_requests, 3);
         assert!(recorded.distinct_candidate && recorded.improving && recorded.accepted);
+
+        let censored = ActionAttemptObservation {
+            action_id: action.stable_id(),
+            outcome: ActionAttemptOutcome::Rejected,
+            censor_reason: Some(KernelRepairStatus::Limit),
+            before_hash: 29,
+            after_hash: None,
+            before_fitness: 3.5,
+            after_fitness: None,
+            fitness_delta: None,
+            before_objective: 7.25,
+            after_objective: None,
+            objective_delta: None,
+            work: Default::default(),
+            wall_time: Duration::ZERO,
+            distinct_candidate: false,
+            improving: false,
+            accepted: false,
+        };
+        assert!(censored.after_hash.is_none());
+        assert!(censored.after_fitness.is_none());
+        assert!(censored.fitness_delta.is_none());
+        assert!(censored.after_objective.is_none());
+        assert!(censored.objective_delta.is_none());
 
         let mut merged = NeighborhoodTelemetry::default();
         merged.enable_attempt_observations();
