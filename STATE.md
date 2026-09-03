@@ -20,6 +20,10 @@ Do not put historical narrative here. Historical semantic changes belong in `OPT
 - M26-C controller decision: constrained `improve` uses compatible joint
   actions with uniform scheduling. Adaptive ALNS and UCB are not retained as
   product controllers.
+- M26-D data identity/drift preflight: waiting for reviewed fixture refresh;
+  installed `steam-build-24825149` / fingerprint `689b...` differs from the
+  `24512838` and `24619876` pins. No repin or search study started. See
+  `evidence/m26d/data-drift-preflight.md`.
 - Current owner live sheet reconciliation: waiting for the exact three-state capture
 - Current test-suite size is not a measured product blocker
 
