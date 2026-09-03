@@ -153,12 +153,13 @@ fn main() -> Result<()> {
             bail!("{name} source has level {}, expected explicit level 100", build.level);
         }
         let mastery_before = build.mastery;
+        let raw_canonical_hash = evaluator(&trees, &db, &vocab, &dev, fingerprint).build_hash(&build);
         build.mastery = [50, 0];
-        source_builds.push((name, source, build, mastery_before));
+        source_builds.push((name, source, build, mastery_before, raw_canonical_hash));
     }
     let shared_classes = source_builds[0].2.classes;
     let shared_skill = source_builds[0].2.main_skill.clone();
-    for (name, _, build, _) in &source_builds {
+    for (name, _, build, _, _) in &source_builds {
         if build.classes != shared_classes || build.main_skill != shared_skill {
             bail!("{name} source does not share the fixed class/main-skill family");
         }
@@ -167,7 +168,7 @@ fn main() -> Result<()> {
         }
     }
     let pol = policy(&source_builds[0].2, &trees, &db, &dev)?; let mut rows = Vec::new(); let mut builds = BTreeMap::new();
-    for (name, source, mut build, mastery_before) in source_builds {
+    for (name, source, mut build, mastery_before, raw_canonical_hash) in source_builds {
         let original = build.clone(); let mut repair = None;
         if name == "high-dps" || name == "tanky-dps" {
             let cfg = SearchConfig { classes: build.classes, main_skill: build.main_skill.clone(), constraints: constraints.clone(), level: build.level, policy: Some(pol.clone()), seed: 17, ..Default::default() };
@@ -179,7 +180,7 @@ fn main() -> Result<()> {
         if build.level != 100 || build.mastery != [50, 0] {
             bail!("{name} emitted a build outside the fixed level/mastery setup");
         }
-        let mut spec = build_spec_json(&build, &target); spec.as_object_mut().context("build spec object")?.insert("level".to_owned(), json!(build.level)); let spec_path = out.join(format!("{name}.json")); fs::write(&spec_path, serde_json::to_vec_pretty(&spec)?)?; let mastery_used = build.mastery; builds.insert(name.to_string(), build); rows.push(json!({"id":name,"source":source,"matched_setup":{"mastery_before":mastery_before,"mastery_used":mastery_used},"repair":repair,"spec":format!("evidence/m27/real-starts/{name}.json"),"gates":report,"build":spec}));
+        let mut spec = build_spec_json(&build, &target); spec.as_object_mut().context("build spec object")?.insert("level".to_owned(), json!(build.level)); let spec_path = out.join(format!("{name}.json")); fs::write(&spec_path, serde_json::to_vec_pretty(&spec)?)?; let mastery_used = build.mastery; builds.insert(name.to_string(), build); rows.push(json!({"id":name,"source":source,"raw_source":{"canonical_hash":raw_canonical_hash,"mastery":mastery_before},"matched_setup":{"mastery_before":mastery_before,"mastery_used":mastery_used},"repair":repair,"spec":format!("evidence/m27/real-starts/{name}.json"),"gates":report,"build":spec}));
     }
     let ids = ["survivalist", "high-dps", "tanky-dps"];
     let mut distances = Vec::new();

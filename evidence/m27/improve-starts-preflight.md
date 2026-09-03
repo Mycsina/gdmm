@@ -3,6 +3,13 @@
 Status: **three starts materialized**. This is a preflight and start-materialization
 artifact. No `SearchEngine::run`, `run_diverse_search`, or LNS cell was run.
 
+Source-mastery audit supersession: this earlier materialization proves that
+three feasible emitted artifacts can be produced under a normalized study
+setup, but it does not establish three honest source starts because the
+`tanky-dps` source is `[50,50]`. See
+[`real-starts-source-audit.md`](real-starts-source-audit.md) for the strict
+source-mastery disposition. The earlier artifact is preserved as evidence.
+
 ## Fixed study identity
 
 The three ordinary `Build` values were loaded against the installed current

@@ -302,6 +302,13 @@
           0
         ]
       },
+      "raw_source": {
+        "canonical_hash": 7766727270167650193,
+        "mastery": [
+          50,
+          0
+        ]
+      },
       "repair": null,
       "source": "evidence/grenado-showcase/specs/survivalist.json",
       "spec": "evidence/m27/real-starts/survivalist.json"
@@ -557,6 +564,13 @@
           0
         ],
         "mastery_used": [
+          50,
+          0
+        ]
+      },
+      "raw_source": {
+        "canonical_hash": 1717358011772457911,
+        "mastery": [
           50,
           0
         ]
@@ -900,6 +914,13 @@
         "mastery_used": [
           50,
           0
+        ]
+      },
+      "raw_source": {
+        "canonical_hash": 1020650195280336274,
+        "mastery": [
+          50,
+          50
         ]
       },
       "repair": {
