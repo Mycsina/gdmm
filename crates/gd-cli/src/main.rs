@@ -4957,6 +4957,16 @@ fn run_improve_with_profile(
     let dispatch = selected
         .as_ref()
         .map_or(ImproveDispatch::Alns, choose_improve_dispatch);
+    let complete_baseline = gd_model::items::SLOTS
+        .iter()
+        .all(|slot| *slot == gd_model::items::Slot::OffHand || build.gear.items.contains_key(slot));
+    let kernel_repair = (matches!(dispatch, ImproveDispatch::Alns) && complete_baseline).then_some(
+        gd_search::alns::KernelRepairConfig {
+            joint_actions: true,
+            joint_selector: Some(gd_search::alns::JointActionSelector::Uniform),
+            ..Default::default()
+        },
+    );
     let user_policy = if let Some(selected) = &selected {
         compose_subsystem_policy(&raw, &user_policy, selected, &build)?
     } else {
@@ -5045,7 +5055,9 @@ fn run_improve_with_profile(
         execution_primary: None,
         execution_floor: None,
         search_mode: dispatch.search_mode(),
-        kernel_repair: None,
+        // Complete constrained improve uses the accepted compatible-action
+        // controller. Partial fixtures keep the legacy completion path.
+        kernel_repair,
         archive: Some(archive_config.clone()),
         frontier_schema,
         frontier_cost_weights: frontier_cost_weights.clone(),

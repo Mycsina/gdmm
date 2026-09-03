@@ -1144,3 +1144,25 @@ cross-start seed sensitivity remain unproven. No evaluator, ranking, kernel,
 default-search, or persisted identity semantics changed. The superseded
 compatibility-control artifacts remain preserved beside the corrected report;
 see `evidence/m26/alns-controller-final.md`.
+
+## 2026-09-03 — M26-C compatible-action controller closure
+
+The typed compatible joint-action implementation is integrated as the
+controller basis for constrained `improve`. It selects uniformly from the
+currently applicable destroy/repair rows around a feasible incumbent. The
+owner profile completed 275/276 action cells; 91/275 produced distinct builds
+and 35/275 improved an incumbent. Real action cost spans about 0.3 to 60
+seconds.
+
+The accepted controller comparison does not support adaptive selection.
+Adaptive ALNS had a median gain of -24.89% versus uniform and won 2/4 seeds.
+UCB had a median gain of -11.87% and won 1/4 seeds. Neither met the
+predeclared improvement threshold. Adaptive-controller research is closed and
+the comparison must not be rerun. The static artifacts are preserved under
+`evidence/m26c/`.
+
+This is not a claim that LNS is globally adequate. Real start sensitivity is
+the only remaining `improve` question. `discover` stays separate and should
+use a multi-start skeleton portfolio with local improvement below it. GA,
+macro search, larger MILP domains, Search Space Compiler, and EvaluationSession
+remain outside this checkpoint.

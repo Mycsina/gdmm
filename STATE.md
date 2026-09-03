@@ -17,6 +17,9 @@ Do not put historical narrative here. Historical semantic changes belong in `OPT
 - M26 ALNS adequacy gate: `CONTROLLER-FAIL` for independent destroy/repair
   selection; global ALNS quality and cross-start seed sensitivity remain
   unproven
+- M26-C controller decision: constrained `improve` uses compatible joint
+  actions with uniform scheduling. Adaptive ALNS and UCB are not retained as
+  product controllers.
 - Current owner live sheet reconciliation: waiting for the exact three-state capture
 - Current test-suite size is not a measured product blocker
 
@@ -80,9 +83,35 @@ authoritative gates.
 - ALNS as local/portfolio search: supported by reduced fixtures.
 - ALNS as global full-build search: **unproven** and deferred until
   solver-backed repair exists.
+- Constrained `improve`: a feasible incumbent enters compatible LNS
+  neighborhoods. The controller samples the currently applicable actions
+  uniformly. Real start sensitivity is still unmeasured.
+- `discover`: remains a separate raw-search problem. The expected next design
+  is a multi-start skeleton portfolio with local improvement underneath.
 - General Search Space Compiler: not currently justified.
 - Macro/hierarchical search: plausible if M24-D shows basin sensitivity.
 - General CP-SAT: non-goal unless a future bounded subproblem clearly benefits.
+
+## M26-C controller closure
+
+Compatible joint actions are valid and useful. Their real costs are
+heterogeneous, about 0.3 to 60 seconds. The owner action profile completed
+275/276 actions; 91/275 produced distinct builds and 35/275 improved an
+incumbent. The controller comparison found no reason to retain adaptive
+selection: its median gain versus uniform was -24.89% with 2/4 wins. UCB's
+median gain was -11.87% with 1/4 wins. Neither met the predeclared improvement
+threshold.
+
+The selected constrained `improve` architecture is:
+
+`feasible incumbent -> compatible LNS neighborhoods -> uniform scheduling`.
+
+This does not establish globally adequate LNS. The only remaining `improve`
+question is real start sensitivity: whether materially different feasible real
+starts reach comparable strong fronts or remain in separate basins. Do not
+answer that in this checkpoint. Stop adaptive-controller research and do not
+rerun the comparison. Keep `discover` separate and do not make it depend on
+future controller research.
 
 ## M26 repair composition boundary
 

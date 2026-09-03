@@ -5007,6 +5007,12 @@ impl<'a> SearchEngine<'a> {
             .cfg
             .kernel_repair
             .is_some_and(|config| config.joint_actions);
+        // The composed/joint path has a stricter complete-build admission
+        // boundary. Keep ordinary ALNS's established final gate unchanged.
+        let strict_final_gates = self
+            .cfg
+            .kernel_repair
+            .is_some_and(|config| !config.joint_actions);
         let destroy_operators: &[&'static str] = if self
             .cfg
             .kernel_repair
@@ -5864,11 +5870,15 @@ impl<'a> SearchEngine<'a> {
                 // evaluator-derived constraint report is the final gate;
                 // infeasible candidates must never become incumbents even if
                 // their unconstrained score is higher.
-                let candidate_valid = (kernel_selected || joint_actions_enabled)
-                    && complete
-                    && cheap_validator
-                    && cheap_requirements
-                    && cheap_loadout;
+                let candidate_valid = if kernel_selected {
+                    complete && cheap_validator && cheap_requirements && cheap_loadout
+                } else if joint_actions_enabled {
+                    // Existing non-kernel repairs keep their ordinary
+                    // validator boundary when dispatched as a typed action.
+                    cheap_validator
+                } else {
+                    false
+                };
                 let candidate_policy_valid = cheap_policy;
                 let accepted = if kernel_selected || joint_actions_enabled {
                     candidate_feasible
@@ -5990,70 +6000,78 @@ impl<'a> SearchEngine<'a> {
                 // enforces the bounds and the epsilon-dominance filter, so
                 // dominated inserts are rejected here.
                 let archive_start = kernel_selected.then(Instant::now);
-                let shared_archive_gate = candidate_feasible
-                    && if joint_actions_enabled {
-                        // Joint actions share the same complete authoritative
-                        // gates used for acceptance.  The composed kernel has
-                        // already checked set parity before returning its
-                        // candidate.
+                if let Some(shared) = &diverse
+                    && candidate_feasible
+                {
+                    // Joint actions use their complete authoritative gate.
+                    // Ordinary diverse ALNS keeps its established validator
+                    // gate and rejection telemetry.
+                    let archive_candidate_valid = if joint_actions_enabled {
                         candidate_valid && candidate_policy_valid
                     } else {
-                        // Preserve the ordinary diverse-search archive path
-                        // exactly; it predates the opt-in joint gate.
-                        self.validator_is_valid(&validator, &cand) && self.policy_is_valid(&cand)
-                    };
-                if let Some(shared) = &diverse
-                    && shared_archive_gate
-                {
-                    let cheap = match self.archive_point_cheap(&cand, &out) {
-                        Ok(point) => Some(point),
-                        Err(error) => {
-                            eprintln!("candidate rejected by frontier projection: {error}");
-                            None
+                        let valid = self.validator_is_valid(&validator, &cand);
+                        #[cfg(test)]
+                        if !valid {
+                            self.archive_gate_rejections += 1;
                         }
+                        valid && self.policy_is_valid(&cand)
                     };
-                    let projection_occupied = {
-                        let s = shared.lock().unwrap();
-                        !accepted
-                            && cheap
-                                .as_ref()
-                                .is_some_and(|point| s.contains_projection(point))
-                    };
-                    if projection_occupied {
-                        global.projection_skips += 1;
-                    } else {
-                        let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
-                        let Ok(point) = self.archive_point_for(&cand, &out) else {
-                            diverse_stop
-                                .as_ref()
-                                .expect("diverse archive has stop signal")
-                                .store(true, std::sync::atomic::Ordering::Release);
-                            break 'restarts;
+                    if archive_candidate_valid {
+                        let cheap = match self.archive_point_cheap(&cand, &out) {
+                            Ok(point) => Some(point),
+                            Err(error) => {
+                                eprintln!("candidate rejected by frontier projection: {error}");
+                                None
+                            }
                         };
-                        let frontier_cell = format!("{:?}", point.values);
-                        let insertion =
-                            self.submit_shared_candidate(shared, chain, hash, cand.clone(), point);
-                        if kernel_selected
-                            && matches!(
-                                insertion,
-                                Ok(crate::diverse::InsertResult::Accepted)
-                                    | Ok(crate::diverse::InsertResult::AcceptedEvicted)
-                            )
-                        {
-                            let stats = global
-                                .kernel_repairs
-                                .as_mut()
-                                .expect("kernel stats enabled");
-                            stats.archive_insertions += 1;
-                            stats.frontier_hashes.insert(hash);
-                            stats.frontier_cells.insert(frontier_cell);
-                        }
-                        if insertion.is_err() {
-                            diverse_stop
-                                .as_ref()
-                                .expect("diverse archive has stop signal")
-                                .store(true, std::sync::atomic::Ordering::Release);
-                            break 'restarts;
+                        let projection_occupied = {
+                            let s = shared.lock().unwrap();
+                            !accepted
+                                && cheap
+                                    .as_ref()
+                                    .is_some_and(|point| s.contains_projection(point))
+                        };
+                        if projection_occupied {
+                            global.projection_skips += 1;
+                        } else {
+                            let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
+                            let Ok(point) = self.archive_point_for(&cand, &out) else {
+                                diverse_stop
+                                    .as_ref()
+                                    .expect("diverse archive has stop signal")
+                                    .store(true, std::sync::atomic::Ordering::Release);
+                                break 'restarts;
+                            };
+                            let frontier_cell = format!("{:?}", point.values);
+                            let insertion = self.submit_shared_candidate(
+                                shared,
+                                chain,
+                                hash,
+                                cand.clone(),
+                                point,
+                            );
+                            if kernel_selected
+                                && matches!(
+                                    insertion,
+                                    Ok(crate::diverse::InsertResult::Accepted)
+                                        | Ok(crate::diverse::InsertResult::AcceptedEvicted)
+                                )
+                            {
+                                let stats = global
+                                    .kernel_repairs
+                                    .as_mut()
+                                    .expect("kernel stats enabled");
+                                stats.archive_insertions += 1;
+                                stats.frontier_hashes.insert(hash);
+                                stats.frontier_cells.insert(frontier_cell);
+                            }
+                            if insertion.is_err() {
+                                diverse_stop
+                                    .as_ref()
+                                    .expect("diverse archive has stop signal")
+                                    .store(true, std::sync::atomic::Ordering::Release);
+                                break 'restarts;
+                            }
                         }
                     }
                 } else if let Some(local_archive) = archive.as_mut()
@@ -6098,6 +6116,7 @@ impl<'a> SearchEngine<'a> {
                 };
                 if let Some(action) = selected_action {
                     let action_work = self.work_snapshot().saturating_delta(action_work_start);
+                    let action_elapsed = action_start.elapsed();
                     let produced = !unchanged
                         && candidate_feasible
                         && candidate_valid
@@ -6117,7 +6136,7 @@ impl<'a> SearchEngine<'a> {
                     row.evaluator_requests += action_work.full_evaluator_requests;
                     row.allocator_probes += action_work.allocator_probes;
                     row.work_units += Self::joint_action_work_units(action_work);
-                    row.wall_time += action_start.elapsed();
+                    row.wall_time += action_elapsed;
                     ctl.record_joint_action(action, outcome);
                     if let (Some(before_hash), Some(before_fitness), Some(before_objective)) = (
                         attempt_before_hash,
@@ -6268,8 +6287,11 @@ impl<'a> SearchEngine<'a> {
             // as local joint candidates. The composed kernel's set-parity
             // gate is preserved before a candidate reaches this boundary;
             // evaluator constraint feasibility is the final report here.
-            let final_gate =
-                complete && valid && requirements && loadout && feasible && policy_valid;
+            let final_gate = if strict_final_gates {
+                complete && valid && requirements && loadout && feasible && policy_valid
+            } else {
+                feasible && valid && policy_valid
+            };
             if final_gate {
                 feasible_restarts += 1;
                 if first_feasible.is_none() {
@@ -6351,7 +6373,7 @@ impl<'a> SearchEngine<'a> {
                 // Record why the final failed the eligibility gate; this does
                 // not affect search decisions.
                 let gate = &mut self.restart_gate_rejections;
-                if !complete || !requirements || !loadout || !feasible {
+                if (strict_final_gates && (!complete || !requirements || !loadout)) || !feasible {
                     gate.constraint_infeasible += 1;
                 } else if !valid {
                     gate.validator_invalid += 1;

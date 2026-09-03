@@ -61,6 +61,33 @@ gate.
 The accepted ALNS evidence does not authorize production selector changes,
 macro-search, kernel expansion, or a Search Space Compiler.
 
+## COMPLETE — M26-C compatible-action controller
+
+The compatible joint-action implementation is now the controller basis for
+constrained `improve`. It computes the applicable destroy/repair rows from the
+feasible incumbent and samples those rows uniformly. The accepted owner and
+controller evidence records 275/276 completed action profiles, 91 distinct
+builds, and 35 improvements. Real action cost spans about 0.3 to 60 seconds.
+
+Adaptive ALNS did not justify its extra complexity: median gain versus uniform
+was -24.89%, with 2/4 wins. UCB was -11.87%, with 1/4 wins and also missed the
+predeclared improvement threshold. Stop this controller research. Do not
+rerun the comparison.
+
+This closure does not claim global LNS adequacy. The remaining `improve`
+question is real start sensitivity across materially different feasible real
+builds. `discover` remains a separate raw-search problem, expected to use a
+multi-start skeleton portfolio with local improvement underneath.
+
+Next milestones, in order:
+
+1. bounded real-start sensitivity for `improve`;
+2. bounded multi-start portfolio study for `discover`;
+3. decide whether either workflow needs a macro or hierarchical layer.
+
+Do not implement GA, macro search, larger MILP domains, or a Search Space
+Compiler from this checkpoint.
+
 Questions:
 
 1. Does ALNS produce legal, distinct, evaluated proposals after initialization?
