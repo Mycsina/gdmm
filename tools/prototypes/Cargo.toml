@@ -35,4 +35,8 @@ path = "layer1_acceptance.rs"
 name = "discover-portfolio-starts"
 path = "discover_portfolio_starts.rs"
 
+[[bin]]
+name = "m27-prepare-starts"
+path = "m27_prepare_starts.rs"
+
 [workspace]
