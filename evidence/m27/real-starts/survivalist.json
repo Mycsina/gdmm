@@ -106,6 +106,7 @@
       "item": "records/items/upgraded/gearaccessories/waist/d006_waist.dbr"
     }
   },
+  "level": 100,
   "main_skill": "records/skills/playerclass02/grenado1.dbr",
   "mastery": [
     50,

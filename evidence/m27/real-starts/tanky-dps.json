@@ -1,0 +1,135 @@
+{
+  "attributes": [
+    0,
+    109,
+    0
+  ],
+  "classes": [
+    2,
+    5
+  ],
+  "devotion_points_spent": 55,
+  "devotion_stars": [],
+  "devotions": [
+    "records/ui/skills/devotion/constellations/constellation31.dbr",
+    "records/ui/skills/devotion/constellations/constellation65.dbr",
+    "records/ui/skills/devotion/constellations/constellation55.dbr",
+    "records/ui/skills/devotion/constellations/constellation07.dbr",
+    "records/ui/skills/devotion/constellations/constellation68.dbr",
+    "records/ui/skills/devotion/constellations/constellation102.dbr",
+    "records/ui/skills/devotion/constellations/constellation96.dbr",
+    "records/ui/skills/devotion/constellations/constellation52.dbr",
+    "records/ui/skills/devotion/constellations/constellation103.dbr",
+    "records/ui/skills/devotion/constellations/constellation54.dbr",
+    "records/ui/skills/devotion/constellations/constellation14.dbr"
+  ],
+  "enemy_absorption": 100.0,
+  "enemy_armor": 4000.0,
+  "enemy_da": 3000.0,
+  "enemy_resists": [
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0,
+    60.0
+  ],
+  "gear": {
+    "Amulet": {
+      "augment": "records/items/enchants/b111a_enchant.dbr",
+      "component": "records/items/materia/compb_lodestone.dbr",
+      "item": "records/items/gearaccessories/necklaces/b102e_necklace.dbr"
+    },
+    "Chest": {
+      "augment": "records/items/enchants/c203a_enchant.dbr",
+      "component": "records/items/materia/compb_kilriansoul.dbr",
+      "item": "records/items/geartorso/c008_torso.dbr"
+    },
+    "Feet": {
+      "augment": "records/items/enchants/c104a_enchant.dbr",
+      "component": "records/items/materia/compa_bladedplating.dbr",
+      "item": "records/items/awakened/gearfeet/c303_feet.dbr"
+    },
+    "Hands": {
+      "augment": "records/items/enchants/c104a_enchant.dbr",
+      "component": "records/items/materia/compb_spellwoventhreads.dbr",
+      "item": "records/items/gearhands/c024_hands.dbr"
+    },
+    "Head": {
+      "augment": "records/items/enchants/c06a_enchant.dbr",
+      "component": "records/items/materia/compb_eldritchmirror.dbr",
+      "item": "records/items/gearhead/d205_head.dbr"
+    },
+    "Legs": {
+      "augment": "records/items/enchants/c104a_enchant.dbr",
+      "component": "records/items/materia/compa_bladedplating.dbr",
+      "item": "records/items/upgraded/gearlegs/c022_legs.dbr"
+    },
+    "Main Hand": {
+      "item": "records/items/gearweapons/guns1h/d008_gun1h.dbr"
+    },
+    "Medal": {
+      "augment": "records/items/enchants/runes/b201_rune.dbr",
+      "component": "records/items/materia/compb_lodestone.dbr",
+      "item": "records/items/gearaccessories/medals/b004e_medal.dbr"
+    },
+    "Off Hand": {
+      "item": "records/items/gearweapons/guns1h/d009_gun1h.dbr"
+    },
+    "Relic": {
+      "item": "records/items/gearrelic/d021_relic.dbr"
+    },
+    "Ring 1": {
+      "augment": "records/items/enchants/b220a_enchant.dbr",
+      "component": "records/items/materia/compa_markofillusions.dbr",
+      "item": "records/items/upgraded/gearaccessories/rings/d014_ring.dbr"
+    },
+    "Ring 2": {
+      "augment": "records/items/enchants/b111a_enchant.dbr",
+      "component": "records/items/materia/compa_vengefulwraith.dbr",
+      "item": "records/items/upgraded/gearaccessories/rings/d014_ring.dbr"
+    },
+    "Shoulders": {
+      "augment": "records/items/enchants/c104a_enchant.dbr",
+      "component": "records/items/materia/compb_livingarmor.dbr",
+      "item": "records/items/faction/shoulders/f102b_shoulder.dbr",
+      "prefix": "records/items/lootaffixes/prefix/b_class015_arcanist19_je_c.dbr",
+      "suffix": "records/items/lootaffixes/suffix/b_ar069_ar_f.dbr"
+    },
+    "Waist": {
+      "augment": "records/items/enchants/c104a_enchant.dbr",
+      "component": "records/items/materia/compa_bladedplating.dbr",
+      "item": "records/items/upgraded/gearaccessories/waist/d006_waist.dbr"
+    }
+  },
+  "level": 100,
+  "main_skill": "records/skills/playerclass02/grenado1.dbr",
+  "mastery": [
+    50,
+    0
+  ],
+  "skills": {
+    "records/skills/playerclass02/blastshield1.dbr": 12,
+    "records/skills/playerclass02/grenado1.dbr": 16,
+    "records/skills/playerclass02/grenado1b.dbr": 1,
+    "records/skills/playerclass02/grenado2.dbr": 12,
+    "records/skills/playerclass02/grenado3.dbr": 12,
+    "records/skills/playerclass02/passive1.dbr": 6,
+    "records/skills/playerclass02/thermitemines1.dbr": 16,
+    "records/skills/playerclass02/vindictiveflame1.dbr": 16,
+    "records/skills/playerclass05/arcaneshield.dbr": 12,
+    "records/skills/playerclass05/devastation.dbr": 16,
+    "records/skills/playerclass05/elementalinfusion1.dbr": 12,
+    "records/skills/playerclass05/elementalinfusion2.dbr": 12,
+    "records/skills/playerclass05/elementalinfusion3.dbr": 12,
+    "records/skills/playerclass05/mindovermatter2.dbr": 12,
+    "records/skills/playerclass05/passive01.dbr": 12,
+    "records/skills/playerclass05/passive03.dbr": 10,
+    "records/skills/playerclass05/passive04.dbr": 11
+  },
+  "weapon_swap": "single"
+}

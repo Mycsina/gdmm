@@ -15,8 +15,9 @@ All starts use:
 
 - level 100, classes `[2, 5]`, main skill
   `records/skills/playerclass02/grenado1.dbr`;
-- one unbounded compiled policy: fixed mastery classes `[2,5]`, main-skill
-  minimum rank 1, no baseline, no baseline-relative change budget;
+- one unbounded compiled policy: fixed classes `[2,5]`, main-skill minimum rank
+  1, no baseline, no baseline-relative change budget; every emitted study
+  build has mastery allocation `[50,0]`;
 - full player-usable `ItemDb` candidate domains, loaded from the same store;
 - nominal roll mode;
 - the `full-scale-grenado` celestial target (`60` enemy resists, DA `3000`,
@@ -35,28 +36,36 @@ alternate build semantics.
 
 | Start | Source | Canonical hash | Structural | Policy | Loadout | Requirements | Hard floors |
 | --- | --- | ---: | --- | --- | --- | --- | --- |
-| `owner` | `fixtures/import/owner_60420b38.gdc`, normal `gd-cli import-save` | `8949771906268911992` | pass | pass | pass | pass | pass |
 | `survivalist` | `evidence/grenado-showcase/specs/survivalist.json` | `7766727270167650193` | pass | pass | pass | pass | pass |
-| `high-dps` | `evidence/grenado-showcase/specs/high-dps.json` plus bounded repair | `7869614929133657701` | pass | pass | pass | pass | pass |
+| `high-dps` | `evidence/grenado-showcase/specs/high-dps.json` plus bounded repair | `10256196426142657470` | pass | pass | pass | pass | pass |
+| `tanky-dps` | `evidence/grenado-showcase/specs/tanky-dps.json` plus bounded repair | `6556957477083283754` | pass | pass | pass | pass | pass |
 
 The hashes are pairwise distinct. The persisted specs are ordinary serialized
 build specs, not owner-derived synthetic transitions. Their SHA-256 values are:
 
 | Artifact | SHA-256 |
 | --- | --- |
-| `owner.json` | `3327a19d1bc5f8164bfe098ca217118085efd21a15eb96573ea138fe35fe91e5` |
-| `survivalist.json` | `752119793be87f2749b85ef521ec17fa1e9693281e20068cfd129fbd8c3e114d` |
-| `high-dps.json` | `49da15dce84fd3d28818b138edc014a4408961f82ba31580d7473675b2e1c477` |
-| `manifest.json` | `aa629eea98592aebe0309d335ddd297d1468a024056b5438e8c9ee867e934970` |
+| `survivalist.json` | `8b127a4d20db6087526cec05be89c0719792f117063382230e6a7cd0366d9366` |
+| `high-dps.json` | `63727047ca4d21abffe1c219a503e14f5c2bfb98171d8ffa58476ff753087fd3` |
+| `tanky-dps.json` | `2aa2f71985617343f04d1a0ebad4e0a83b1e69dd2356385df9a0b646d380ca12` |
+| `manifest.json` | `9634ab823fb0be1c5037d7a76dba64c68590075855251792049e62ef5fa3b86d` |
+
+Two fresh materializer runs (`/tmp/m27-run5` and `/tmp/m27-run6`) produced
+the same four SHA-256 values above; `diff -qr` reported no differences. The
+canonical hashes in both manifests were respectively
+`7766727270167650193`, `10256196426142657470`, and `6556957477083283754`.
 
 ## Repair provenance
 
-The high-DPS source needed the accepted composed gear repair path to meet the
-shared hard floors. The request exposed only `Head`, `Chest`, `Medal`, and
-`Ring 1`, allowed one to four base changes, and authorized the existing addon,
-attribute, and skill stages. It changed one base item (`Head`) and did not
-change classes, mastery bars, main skill, devotion layout, or attributes; the
-structural-family check therefore remained unchanged.
+The high-DPS and tanky-DPS sources needed the accepted composed gear repair path
+to meet the shared hard floors. Each request exposed only `Head`, `Chest`,
+`Medal`, and `Ring 1`, allowed one to four base changes, and authorized the
+existing addon, attribute, and skill stages. High-DPS changed one base item
+(`Head`); tanky-DPS changed one base item (`Chest`). Neither repair changed
+classes, the normalized mastery bars, main skill, devotion layout, or
+attributes; the structural-family check therefore remained unchanged. The
+tanky-DPS source was recorded at `[50,50]` and normalized to the fixed study
+setup `[50,0]` before repair; the emitted start is explicitly level 100.
 
 Every observed repair mutation is recorded in `manifest.json`. In compact form:
 
@@ -68,6 +77,18 @@ Every observed repair mutation is recorded in `manifest.json`. In compact form:
   rank 5;
 - attributes: unchanged;
 - classes, mastery, main skill, devotion nodes: unchanged.
+
+For tanky-DPS the bounded mutation record is:
+
+- base item: `Chest`, `storyelements/questassets/q000_torso.dbr` ->
+  `geartorso/c008_torso.dbr`;
+- attachments: Head component and augment changed; Chest component and augment
+  changed; Medal augment changed; Ring 1 component and augment changed;
+- skills: `playerclass02/passive2` rank 10 -> `passive1` rank 6,
+  `playerclass02/vindictiveflame1` rank 7 -> 16, and the recorded Arcanist
+  skill assignments were added as shown in `manifest.json`;
+- attributes unchanged; source mastery `[50,50]` was normalized to `[50,0]`
+  as the fixed study setup, not as a repair mutation.
 
 The repaired result then passed the complete final boundary: structural
 validator, compiled policy, loadout legality, item requirements, constraint
@@ -84,21 +105,20 @@ nodes; attribute distance counts differing allocation components.
 
 | Pair | Base slots | Attachments | Skills | Devotion nodes | Attributes | Family key same |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |
-| owner / survivalist | 14 | 31 | 29 | 68 | 3 | no |
-| owner / high-dps | 14 | 34 | 22 | 68 | 3 | no |
-| survivalist / high-dps | 10 | 24 | 25 | 18 | 2 | no |
+| survivalist / high-dps | 10 | 23 | 25 | 18 | 2 | no |
+| survivalist / tanky-dps | 10 | 24 | 24 | 10 | 2 | no |
+| high-dps / tanky-dps | 2 | 3 | 4 | 18 | 0 | no |
 
 The pairwise distances are materially nonzero across base gear, skills, and
-devotions. `owner` and `survivalist` are not synthetic transitions; they are
-independent real sources. `high-dps` is a real showcase source with one
-bounded, recorded repair and an unchanged family key.
+devotions. All three are independent real showcase sources. High-DPS and
+tanky-DPS each have one bounded, recorded repair and unchanged family keys.
 
 The full per-field repair record, candidate counts for every player-usable slot,
 gate reports, target, policy shape, seeds, budgets, and hashes are in
 [`manifest.json`](real-starts/manifest.json). The three study inputs are
-[`owner.json`](real-starts/owner.json),
-[`survivalist.json`](real-starts/survivalist.json), and
-[`high-dps.json`](real-starts/high-dps.json).
+[`survivalist.json`](real-starts/survivalist.json),
+[`high-dps.json`](real-starts/high-dps.json), and
+[`tanky-dps.json`](real-starts/tanky-dps.json).
 
 ## Minimal matched study matrix
 
@@ -137,35 +157,25 @@ current-fingerprint starts exist.
 
 ## Reproduction
 
-The owner source was first produced through the normal import path:
-
-```text
-cargo run --release -p gd-cli -- --game-dir "$GAME" import-save \
-  fixtures/import/owner_60420b38.gdc --main-skill grenado \
-  --output /private/tmp/gdmm-m27-owner-import.json
-```
-
-The study-only materializer then loaded the current store and serialized the
-three specs:
+The study-only materializer loaded the current store and serialized the three
+specs:
 
 ```text
 cargo run --release --manifest-path tools/prototypes/Cargo.toml \
-  --bin m27-prepare-starts -- "$GAME" evidence/m27/real-starts \
-  /private/tmp/gdmm-m27-owner-import.json
+  --bin m27-prepare-starts -- "$GAME" evidence/m27/real-starts
 ```
 
 Focused preflight gate: `cargo check --release --manifest-path
 tools/prototypes/Cargo.toml --bin m27-prepare-starts` passed. No production
 semantic code was changed.
 
-The committed JSON files and manifest are the authoritative study inputs. A
-fresh materializer process can choose a different equally ranked component or
-augment because the production addon pool is iterated through unordered data;
-the independent reruns observed this only in attachment choices. Each emitted
-candidate still goes through the same centralized gates and family check. Do
-not overwrite these persisted inputs when reproducing the LNS study; rerunning
-the materializer is a new start-materialization observation and must receive a
-new manifest/hash record.
+The committed JSON files and manifest are the authoritative study inputs. Two
+fresh materializer processes, run against the same current store, produced
+byte-identical `survivalist.json`, `high-dps.json`, `tanky-dps.json`, and
+`manifest.json`; canonical hashes were identical in both runs. Candidate and
+tie pools are sorted by stable record path in the study-only materializer.
+Each emitted candidate still goes through the same centralized gates and family
+check. Do not overwrite these persisted inputs when reproducing the LNS study.
 
 ## Invariants and disposition
 

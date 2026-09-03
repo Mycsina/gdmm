@@ -47,7 +47,7 @@
       "item": "records/items/gearaccessories/necklaces/b102e_necklace.dbr"
     },
     "Chest": {
-      "augment": "records/items/enchants/c202a_enchant.dbr",
+      "augment": "records/items/enchants/c02a_enchant.dbr",
       "component": "records/items/materia/compb_kilriansoul.dbr",
       "item": "records/storyelements/questassets/q000_torso.dbr"
     },
@@ -75,7 +75,7 @@
       "item": "records/items/gearweapons/guns1h/d008_gun1h.dbr"
     },
     "Medal": {
-      "augment": "records/items/enchants/runes/b205_rune.dbr",
+      "augment": "records/items/enchants/runes/b201_rune.dbr",
       "component": "records/items/materia/compb_lodestone.dbr",
       "item": "records/items/gearaccessories/medals/b004e_medal.dbr"
     },
@@ -108,6 +108,7 @@
       "item": "records/items/upgraded/gearaccessories/waist/d006_waist.dbr"
     }
   },
+  "level": 100,
   "main_skill": "records/skills/playerclass02/grenado1.dbr",
   "mastery": [
     50,

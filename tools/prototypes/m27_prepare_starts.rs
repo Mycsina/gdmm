@@ -57,14 +57,21 @@ fn gates(build: &Build, trees: &[skills::ClassTree], db: &ItemDb, dev: &devotion
     let rules = devotions::DevotionRules::new(&dev.constellations, &dev.affinity, &dev.names); let validator = BuildValidator::new(trees, db, rules);
     let violations = validator.validate(build); let structural_errors: Vec<_> = violations.iter().filter(|v| v.severity == Severity::Error).map(ToString::to_string).collect();
     let policy_report = policy.validate(build, db, trees, &dev.constellations); let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery); let (base, _, _) = gd_evaluator::build::fold_build_base(ev, build, &cfg);
-    let requirements = build.gear.items.iter().map(|(s,p)| json!({"slot":s.name(),"item":p,"ok":db.by_path.get(p).and_then(|&id|db.items.get(id as usize)).is_some_and(|i| gd_search::search::item_requirements_met(i,&base,ev.vocab,build.level))})).collect::<Vec<_>>();
+    let mut requirements = build.gear.items.iter().map(|(s,p)| json!({"slot":s.name(),"item":p,"ok":db.by_path.get(p).and_then(|&id|db.items.get(id as usize)).is_some_and(|i| gd_search::search::item_requirements_met(i,&base,ev.vocab,build.level))})).collect::<Vec<_>>();
+    requirements.sort_by(|a, b| a["slot"].as_str().cmp(&b["slot"].as_str()));
     let loadout_ok = gd_model::items::loadout_legal(db, &build.gear.items);
     let result = ev.evaluate(build, build.main_skill.as_deref(), &target.resists, &cfg); let cr: ConstraintReport = constraints.evaluate(&result);
     let out = json!({"structural":{"ok":structural_errors.is_empty(),"errors":structural_errors},"policy":{"ok":policy_report.feasible(),"violations":policy_report.violations.iter().map(ToString::to_string).collect::<Vec<_>>()},"loadout":{"ok":loadout_ok},"requirements":{"ok":requirements.iter().all(|v|v["ok"]==true),"items":requirements},"constraints":{"ok":cr.feasible,"violation_count":cr.violation_count,"deficits":cr.resistance_deficits},"canonical_hash":ev.build_hash(build),"roll_mode":"nominal"});
     Ok(out)
 }
 
-fn domains(db: &ItemDb) -> BTreeMap<Slot, Layer1Candidates> { SLOTS.iter().map(|s| (*s, Layer1Candidates(db.by_slot[*s as usize].iter().filter_map(|id|db.items.get(*id as usize)).filter(|i|db.is_player_usable(&i.path)).map(|i|i.path.clone()).collect()))).collect() }
+fn domains(db: &ItemDb) -> BTreeMap<Slot, Layer1Candidates> {
+    SLOTS.iter().map(|s| {
+        let mut paths = db.by_slot[*s as usize].iter().filter_map(|id| db.items.get(*id as usize)).filter(|i| db.is_player_usable(&i.path)).map(|i| i.path.clone()).collect::<Vec<_>>();
+        paths.sort();
+        (*s, Layer1Candidates(paths))
+    }).collect()
+}
 
 fn set_distance(a: &BTreeSet<String>, b: &BTreeSet<String>) -> usize {
     a.symmetric_difference(b).count()
@@ -101,7 +108,11 @@ fn structural_distance(a: &Build, b: &Build) -> Value {
 
 fn repair_changes(before: &Build, after: &Build, scope: &BTreeSet<Slot>) -> Result<Value> {
     let family_same = before.classes == after.classes && before.mastery == after.mastery && before.main_skill == after.main_skill && before.devotions == after.devotions;
-    if !family_same { bail!("feasibility repair changed the structural family"); }
+    if !family_same {
+        bail!("feasibility repair changed the structural family: classes {} mastery {} main_skill {} devotions {}",
+            before.classes != after.classes, before.mastery != after.mastery,
+            before.main_skill != after.main_skill, before.devotions != after.devotions);
+    }
     let slots = SLOTS.iter().filter(|s| before.gear.items.get(s) != after.gear.items.get(s)).map(|s| s.name()).collect::<Vec<_>>();
     if slots.iter().any(|s| !scope.iter().any(|x| x.name() == *s)) { bail!("repair changed a base slot outside its declared scope"); }
     if slots.len() > scope.len() { bail!("repair exceeded the base-change scope"); }
@@ -123,26 +134,57 @@ fn repair_changes(before: &Build, after: &Build, scope: &BTreeSet<Slot>) -> Resu
 
 fn main() -> Result<()> {
     let mut args = env::args_os().skip(1); let game = PathBuf::from(args.next().context("game dir")?); let out = PathBuf::from(args.next().unwrap_or_else(|| "evidence/m27/improve-starts".into()));
-    fs::create_dir_all(&out)?; let store = store::load_model_store(&game)?; let fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint()); let mut vocab = StatVocab::new(); let trees = skills::class_trees(&store, &mut vocab); let db = items::build_item_db(&store, &mut vocab); let dev = devotions::build_devotion_db(&store, &mut vocab);
-    let owner_path = PathBuf::from(args.next().unwrap_or_else(|| "/private/tmp/gdmm-m27-owner-import.json".into()));
-    let instance = gd_search::bench::full_scale_grenado_definition(); let target = instance.target; let constraints = BuildConstraints::ultimate(); let owner_value: Value = serde_json::from_str(&fs::read_to_string(&owner_path)?)?; let owner = parse_build(&owner_value)?;
-    let source_paths = [("owner", owner), ("survivalist", parse_build(&serde_json::from_str(&fs::read_to_string("evidence/grenado-showcase/specs/survivalist.json")?)?)?), ("high-dps", parse_build(&serde_json::from_str(&fs::read_to_string("evidence/grenado-showcase/specs/high-dps.json")?)?)?)];
-    let pol = policy(&source_paths[0].1, &trees, &db, &dev)?; let mut rows = Vec::new(); let mut builds = BTreeMap::new();
-    for (name, mut build) in source_paths {
+    fs::create_dir_all(&out)?; let store = store::load_model_store(&game)?; let fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint()); let mut vocab = StatVocab::new(); let trees = skills::class_trees(&store, &mut vocab); let mut db = items::build_item_db(&store, &mut vocab);
+    // The production pools are semantically sets, but their vectors may have
+    // been populated from unordered parser maps. Stable path order makes this
+    // study materializer's candidate/tie selection reproducible without
+    // changing production semantics.
+    db.augments.sort_by(|a, b| a.path.cmp(&b.path));
+    db.components.sort_by(|a, b| a.path.cmp(&b.path));
+    db.augment_by_path = db.augments.iter().enumerate().map(|(i, x)| (x.path.clone(), i as u32)).collect();
+    db.component_by_path = db.components.iter().enumerate().map(|(i, x)| (x.path.clone(), i as u32)).collect();
+    let dev = devotions::build_devotion_db(&store, &mut vocab);
+    let instance = gd_search::bench::full_scale_grenado_definition(); let target = instance.target; let constraints = BuildConstraints::ultimate();
+    let source_paths = [("survivalist", "evidence/grenado-showcase/specs/survivalist.json"), ("high-dps", "evidence/grenado-showcase/specs/high-dps.json"), ("tanky-dps", "evidence/grenado-showcase/specs/tanky-dps.json")];
+    let mut source_builds = Vec::new();
+    for (name, source) in source_paths {
+        let mut build = parse_build(&serde_json::from_str(&fs::read_to_string(source)?)?)?;
+        if build.level != 100 {
+            bail!("{name} source has level {}, expected explicit level 100", build.level);
+        }
+        let mastery_before = build.mastery;
+        build.mastery = [50, 0];
+        source_builds.push((name, source, build, mastery_before));
+    }
+    let shared_classes = source_builds[0].2.classes;
+    let shared_skill = source_builds[0].2.main_skill.clone();
+    for (name, _, build, _) in &source_builds {
+        if build.classes != shared_classes || build.main_skill != shared_skill {
+            bail!("{name} source does not share the fixed class/main-skill family");
+        }
+        if build.mastery != [50, 0] {
+            bail!("{name} source normalization did not produce mastery [50,0]");
+        }
+    }
+    let pol = policy(&source_builds[0].2, &trees, &db, &dev)?; let mut rows = Vec::new(); let mut builds = BTreeMap::new();
+    for (name, source, mut build, mastery_before) in source_builds {
         let original = build.clone(); let mut repair = None;
-        if name == "high-dps" {
+        if name == "high-dps" || name == "tanky-dps" {
             let cfg = SearchConfig { classes: build.classes, main_skill: build.main_skill.clone(), constraints: constraints.clone(), level: build.level, policy: Some(pol.clone()), seed: 17, ..Default::default() };
             let engine = SearchEngine::new(evaluator(&trees, &db, &vocab, &dev, fingerprint), cfg); let free_slots = BTreeSet::from([Slot::Head,Slot::Chest,Slot::Medal,Slot::Ring1]); let mut candidates = domains(&db); candidates.retain(|slot, _| free_slots.contains(slot)); let request = ComposedGearRepairRequest { baseline: &build, free_slots: free_slots.clone(), candidates, stages: CompositionStages { addons: true, attributes: true, skills: true }, limits: Default::default(), min_base_changes: Some(1), max_base_changes: Some(4), deadline: None, evaluator_limit: None, allocator_probe_limit: None };
-            let repaired = engine.repair_gear_slots_composed(&request); let ComposedGearRepairOutcome::Repaired(r) = repaired else { bail!("high-dps feasibility repair failed: {repaired:?}"); }; build = r.build.clone(); repair = Some(repair_changes(&original, &build, &free_slots)?);
+            let repaired = engine.repair_gear_slots_composed(&request); let ComposedGearRepairOutcome::Repaired(r) = repaired else { bail!("{name} feasibility repair failed: {repaired:?}"); }; build = r.build.clone(); build.mastery = [50, 0]; repair = Some(repair_changes(&original, &build, &free_slots)?);
         }
         let candidate_pol = policy(&build, &trees, &db, &dev)?; if format!("{candidate_pol:?}") != format!("{pol:?}") { bail!("{name} compiled a different policy shape"); }
         let current_ev = evaluator(&trees, &db, &vocab, &dev, fingerprint); let report = gates(&build, &trees, &db, &dev, &pol, &current_ev, &target, &constraints)?; if report["structural"]["ok"] != true || report["policy"]["ok"] != true || report["loadout"]["ok"] != true || report["requirements"]["ok"] != true || report["constraints"]["ok"] != true { bail!("{name} failed gates: {report}"); }
-        let spec = build_spec_json(&build, &target); let spec_path = out.join(format!("{name}.json")); fs::write(&spec_path, serde_json::to_vec_pretty(&spec)?)?; builds.insert(name.to_string(), build); rows.push(json!({"id":name,"source":if name == "owner" {"fixtures/import/owner_60420b38.gdc (normal gd-cli import-save)".to_owned()} else if name == "survivalist" {"evidence/grenado-showcase/specs/survivalist.json".to_owned()} else {"evidence/grenado-showcase/specs/high-dps.json".to_owned()},"repair":repair,"spec":spec_path.to_string_lossy(),"gates":report,"build":spec}));
+        if build.level != 100 || build.mastery != [50, 0] {
+            bail!("{name} emitted a build outside the fixed level/mastery setup");
+        }
+        let mut spec = build_spec_json(&build, &target); spec.as_object_mut().context("build spec object")?.insert("level".to_owned(), json!(build.level)); let spec_path = out.join(format!("{name}.json")); fs::write(&spec_path, serde_json::to_vec_pretty(&spec)?)?; let mastery_used = build.mastery; builds.insert(name.to_string(), build); rows.push(json!({"id":name,"source":source,"matched_setup":{"mastery_before":mastery_before,"mastery_used":mastery_used},"repair":repair,"spec":format!("evidence/m27/real-starts/{name}.json"),"gates":report,"build":spec}));
     }
-    let ids = ["owner", "survivalist", "high-dps"];
+    let ids = ["survivalist", "high-dps", "tanky-dps"];
     let mut distances = Vec::new();
     for (i, left) in ids.iter().enumerate() { for right in ids.iter().skip(i + 1) { distances.push(json!({"left":left,"right":right,"distance":structural_distance(&builds[*left], &builds[*right])})); } }
     let candidate_counts = domains(&db).into_iter().map(|(s, pool)| (s.name().to_owned(), pool.0.len())).collect::<BTreeMap<_,_>>();
-    fs::write(out.join("manifest.json"), serde_json::to_vec_pretty(&json!({"schema":"gdmm-m27-real-starts-v1","data_provenance":store.provenance.fingerprint(),"fingerprint":fingerprint,"target":{"name":"full-scale-grenado celestial target","resists":target.resists,"da":target.da,"armor":target.armor,"absorption":target.absorption,"freeze_eligible":target.freeze_eligible},"constraints":"BuildConstraints::ultimate() accepted nine resistance hard floors (M26-C corrected control)","execution_profile":"practical","policy_shape":"fixed masteries [2,5], main skill minimum 1, no baseline, no baseline-relative change budget","policy_identity":"fixed classes [2,5]; mastery allocations unrestricted by policy; main skill records/skills/playerclass02/grenado1.dbr minimum 1; full player-usable domains","roll_mode":"nominal","candidate_domain":"all player-usable ItemDb entries","candidate_counts":candidate_counts,"scheduler":"uniform compatible actions","budgets":{"wall_ms":60000,"full_evaluator_requests":2000,"allocator_probes":20000,"workers":1},"seeds":[17,29,41,73],"starts":rows,"structural_distances":distances}))?)?;
+    fs::write(out.join("manifest.json"), serde_json::to_vec_pretty(&json!({"schema":"gdmm-m27-real-starts-v2","data_provenance":store.provenance.fingerprint(),"fingerprint":fingerprint,"target":{"name":"full-scale-grenado celestial target","resists":target.resists,"da":target.da,"armor":target.armor,"absorption":target.absorption,"freeze_eligible":target.freeze_eligible},"constraints":"BuildConstraints::ultimate() accepted nine resistance hard floors (M26-C corrected control)","execution_profile":"practical","policy_shape":"fixed classes [2,5], main skill minimum 1, no baseline, no baseline-relative change budget; study mastery allocation [50,0]","policy_identity":"fixed classes [2,5]; main skill records/skills/playerclass02/grenado1.dbr minimum 1; full player-usable domains; emitted study mastery [50,0]","roll_mode":"nominal","candidate_domain":"all player-usable ItemDb entries","candidate_counts":candidate_counts,"scheduler":"uniform compatible actions","budgets":{"wall_ms":60000,"full_evaluator_requests":2000,"allocator_probes":20000,"workers":1},"seeds":[17,29,41,73],"starts":rows,"structural_distances":distances}))?)?;
     Ok(())
 }
