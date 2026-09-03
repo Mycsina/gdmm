@@ -1,0 +1,10 @@
+# M26-C Phase-2 minimal controller comparison
+# Owner start regenerated from the recorded normal import path because the
+# original /private/tmp spec was absent.
+cargo run --release -p gd-cli -- --game-dir "$GAME" import-save fixtures/import/owner_60420b38.gdc --main-skill grenado --output /private/tmp/gdmm-alns-compat-owner.json
+
+# Cache infrastructure previously failed because ~/Library/Caches/gdmm was
+# absent. This disables only the best-effort parse cache; it does not alter
+# product limits or experiment semantics.
+GDMM_NO_CACHE=1 cargo run --manifest-path tools/prototypes/Cargo.toml --bin m26c-real-start-smoke -- "$GAME" evidence/m26c/controller-comparison-owner/controller-manifest-v2.json evidence/m26c/controller-comparison-owner/controller-comparison.json controllers owner-grenado 17,29,41,73 1
+python scripts/validate-m26c-controller.py evidence/m26c/controller-comparison-owner/controller-comparison.json
