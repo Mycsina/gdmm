@@ -1,5 +1,9 @@
 # M27 bounded discover portfolio preflight and start feasibility
 
+> **Correction (2026-09-04):** The earlier `STRUCTURAL-GAPS` statement in this
+> report is superseded by the corrected decision at the end of this report.
+> The raw matrix and its prior interpretation remain unchanged.
+
 ## Result
 
 The fixed diverse cohort produced 30/30 ordinary complete starts. Every start
@@ -243,3 +247,57 @@ No ALNS/UCB comparison was rerun. No GA, evolutionary population search,
 macro search, Search Space Compiler, larger MILP domain, or production
 `discover` routing was implemented. This study does not answer the separate
 real-start sensitivity question for constrained `improve`.
+
+## Corrected portfolio decision
+
+This section supersedes the earlier `STRUCTURAL-GAPS` conclusion. It does not
+change `lns.json`, `starts.json`, or any other raw artifact.
+
+The corrected decision is **PORTFOLIO-SUFFICIENT** at the tested
+objective/archive level. The matrix had 30 valid starts, 10 of 10 skeletons
+had three distinct starts, all five families had valid starts, and the
+duplicate-basin rate was 0%. Three families contributed retained pooled
+members. These results meet the declared portfolio threshold.
+
+### Channel and Devouring Swarm
+
+The channel family produced 12 improved cells and retained entries in its
+family archive. The six Devouring Swarm cells also improved and retained
+entries in the DoT family archive. The pooled replay rejected these entries as
+dominated by retained entries from other families. This is normal
+cross-family Pareto domination. It is not evidence of a missing structural
+family.
+
+### Bloody Pox
+
+The six Bloody Pox starts were feasible. Each start passed `complete`,
+`validator`, `policy`, `requirements`, `constraint_report`, and `set_parity`.
+Each start had a distinct hash. The matched boss and practical re-evaluation
+also reported zero violations and zero deficits for every start.
+
+Every attempted action candidate in the six cells was rejected as
+constraint-infeasible. No candidate was accepted, distinct, or improving. The
+completed finalization also failed the resistance floors in every cell:
+
+| start | resistance deficits in both seeds | normalized deficit | minimum margin |
+|---|---|---:|---:|
+| S0 | Pierce 27, Cold 4, Poison 5 | 0.45 | -0.3375 |
+| S1 | Pierce 27, Cold 4, Vitality 20 | 0.63750005 | -0.3375 |
+| S2 | Pierce 2, Cold 12, Vitality 21 | 0.4375 | -0.2625 |
+
+The final gate passed `complete`, `validator`, `requirements`, `loadout`, and
+`policy`. All other recorded deficits were zero. This is one specific
+evidence/harness defect with a local-search failure signal. It does not show
+that the Pox family is structurally absent. It does not show that the start
+factory produced an invalid incumbent.
+
+### Limits and next use
+
+The corrected result does not establish global LNS adequacy. It does not answer
+the real-start sensitivity question for constrained `improve`. It does not
+justify a macro or hierarchical search layer. It does not reopen controller
+research. The local LNS plus diverse-start portfolio remains the supported
+`discover` basis at this checkpoint.
+
+The earlier `STRUCTURAL-GAPS` text remains above as historical evidence. This
+section is the current decision and supersedes that earlier interpretation.
