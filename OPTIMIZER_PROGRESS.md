@@ -1166,3 +1166,33 @@ the only remaining `improve` question. `discover` stays separate and should
 use a multi-start skeleton portfolio with local improvement below it. GA,
 macro search, larger MILP domains, Search Space Compiler, and EvaluationSession
 remain outside this checkpoint.
+
+## 2026-09-04 — M27 bounded search-topology studies
+
+The bounded real-start sensitivity study did not run LNS. The current real-save
+corpus provides two materially different feasible Grenado starts for the fixed
+problem, but not the required third genuine source. Family C is structurally
+distinct but has Pierce 77 against the hard floor of 80. The status is
+`WAITING_FOR_REAL_START_EVIDENCE`; no `BROAD-ENOUGH`, `LOCAL-ONLY`, or
+`RESOURCE-LIMITED` decision is claimed. The normalized start artifacts remain
+preserved evidence and are not active fixtures. EvaluationSession remains
+blocked until the source gap is resolved.
+
+The bounded discover portfolio study completed 60/60 matched cells from 30/30
+feasible distinct starts across five structural families. Fifty-four cells
+improved. The pooled archive replay processed 57 entries, accepted 12, and
+retained 11 final members after normal Pareto domination. The corrected
+decision is `PORTFOLIO-SUFFICIENT` at the tested objective and archive level.
+Channel and Devouring Swarm entries were dominated in the pooled archive.
+Bloody Pox has a specific finalization or harness defect with a local-search
+failure signal; it is not evidence of a missing structural family.
+
+The checkpoint does not establish global LNS adequacy or reopen controller
+research. `discover` uses multi-start skeletons with local improvement below
+them. No production discover defaults, evaluator semantics, ranking, or
+persistence identity changed. No GA, macro search, larger MILP domain, Search
+Space Compiler, or EvaluationSession was implemented.
+
+M26-D separately records installed build `24825149` and fingerprint `689b...`
+against older live-data pins. It preserves old fixture provenance and waits
+for a reviewed refresh. No fixture was repinned.

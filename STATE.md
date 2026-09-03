@@ -20,6 +20,11 @@ Do not put historical narrative here. Historical semantic changes belong in `OPT
 - M26-C controller decision: constrained `improve` uses compatible joint
   actions with uniform scheduling. Adaptive ALNS and UCB are not retained as
   product controllers.
+- M27 improve real-start study: `WAITING_FOR_REAL_START_EVIDENCE`; only two
+  materially different feasible real Grenado starts pass one shared problem.
+- M27 discover portfolio study: `PORTFOLIO-SUFFICIENT` at the tested
+  objective/archive level. The fixed matrix has 30/30 feasible distinct
+  starts and 60/60 completed cells. See `evidence/m27/`.
 - M26-D data identity/drift preflight: waiting for reviewed fixture refresh;
   installed `steam-build-24825149` / fingerprint `689b...` differs from the
   `24512838` and `24619876` pins. No repin or search study started. See
@@ -116,6 +121,38 @@ starts reach comparable strong fronts or remain in separate basins. Do not
 answer that in this checkpoint. Stop adaptive-controller research and do not
 rerun the comparison. Keep `discover` separate and do not make it depend on
 future controller research.
+
+## M27 search-topology checkpoint
+
+The bounded `improve` real-start study stopped before LNS. The current corpus
+has two accepted feasible Grenado starts for the fixed classes, main skill,
+policy, target, execution profile, domains, and hard floors. Family C is
+structurally distinct but has Pierce 77, which is three points below the floor
+of 80. The earlier normalized start artifacts remain preserved, but they are
+not active fixtures. No `BROAD-ENOUGH`, `LOCAL-ONLY`, or `RESOURCE-LIMITED`
+decision is claimed. The next input is a third genuine source or owner approval
+to repair Family C. EvaluationSession remains blocked until this question is
+resolved.
+
+The bounded `discover` portfolio study completed 60/60 matched cells from
+30/30 feasible distinct starts across five structural families. Fifty-four
+cells improved. The pooled archive replay processed 57 entries, accepted 12,
+and retained 11 final members after normal Pareto domination. The corrected
+decision is `PORTFOLIO-SUFFICIENT` at the tested objective and archive level.
+Channel and Devouring Swarm entries were dominated in the pooled archive. The
+Bloody Pox result has a specific finalization or harness defect and a local
+search failure signal. It is not evidence that the family is absent.
+
+This checkpoint does not claim globally adequate LNS. It does not reopen
+controller research. `discover` uses a multi-start skeleton portfolio with
+the proven local improvement engine below it. No production discover default
+changed. No GA, macro search, larger MILP domain, Search Space Compiler, or
+EvaluationSession was added.
+
+The separate M26-D drift preflight records installed build `24825149` and
+fingerprint `689b...` against older live-data pins. It preserves old fixture
+provenance and waits for a reviewed refresh. It does not repin fixtures or
+change evaluator or search semantics.
 
 ## M26 repair composition boundary
 

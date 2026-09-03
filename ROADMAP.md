@@ -79,11 +79,11 @@ question is real start sensitivity across materially different feasible real
 builds. `discover` remains a separate raw-search problem, expected to use a
 multi-start skeleton portfolio with local improvement underneath.
 
-Next milestones, in order:
-
-1. bounded real-start sensitivity for `improve`;
-2. bounded multi-start portfolio study for `discover`;
-3. decide whether either workflow needs a macro or hierarchical layer.
+M27 completed the bounded discover portfolio study and stopped the improve
+start-sensitivity study before LNS because the current real-save corpus lacks
+the required third feasible fixed-policy start. The next owner input is a
+third genuine source or approval to repair Family C. Do not infer global LNS
+adequacy from the stopped study.
 
 Do not implement GA, macro search, larger MILP domains, or a Search Space
 Compiler from this checkpoint.
@@ -283,3 +283,37 @@ Every large milestone starts from a measured bottleneck or explicit user workflo
 Every large search architecture has a falsifier.
 
 Every heuristic remains replaceable until evidence earns permanence.
+
+## COMPLETE — M27 bounded search-topology studies
+
+### `improve` real-start sensitivity
+
+The study is **WAITING_FOR_REAL_START_EVIDENCE**. It found two accepted
+feasible real Grenado starts for one fixed problem, but not the required third
+materially different start. Family C is structurally distinct and has Pierce
+77 against the hard floor of 80. The normalized start artifacts remain
+historical evidence and are not active fixtures. No LNS cell ran, so no
+`BROAD-ENOUGH`, `LOCAL-ONLY`, or `RESOURCE-LIMITED` decision is valid.
+
+EvaluationSession stays blocked until this source gap is resolved.
+
+### `discover` multi-start portfolio
+
+The fixed study completed 60/60 cells from 30/30 feasible distinct starts.
+Fifty-four cells improved. The pooled archive processed 57 entries, accepted
+12, and retained 11 final members after normal Pareto domination. The result
+is **PORTFOLIO-SUFFICIENT** at the tested objective and archive level. Channel
+and Devouring Swarm entries were dominated in the pooled archive. Bloody Pox
+has a specific harness defect with a local-search failure signal, so it is not
+a structural-gap finding.
+
+Use the multi-start skeleton portfolio with local improvement underneath for
+`discover`. Keep production defaults unchanged. This result does not establish
+global LNS adequacy and does not justify a macro, hierarchical, GA, larger
+MILP, or Search Space Compiler study.
+
+### Separate data drift checkpoint
+
+M26-D records installed build `24825149` and fingerprint `689b...` while live
+fixtures remain pinned to older builds. It preserves historical provenance and
+waits for a reviewed fixture refresh. Do not repin fixtures in this checkpoint.

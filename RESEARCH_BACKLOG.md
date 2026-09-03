@@ -25,11 +25,20 @@ Backlog items are intentionally **not active tasks**.
 | Monolithic full-build constraint model | Rejected for now. Use a hybrid kernel with specialized skill and devotion solvers. |
 | Solver backend selection | M25 uses maintained `highs` `2.4.0` / `highs-sys` `1.15.0` behind the backend trait. Revisit only with a measured replacement need. |
 | Solver-backed restricted repair | Implemented for Layer-1 base gear. Repair returns a complete canonical `Build` or a typed failure. |
-| ALNS global adequacy | The bounded gate found `CONTROLLER-FAIL` for independent destroy/repair selection. Global quality and cross-start seed sensitivity remain unproven; run a compatible-scheduling study before deciding. |
+| ALNS global adequacy | The bounded gate found `CONTROLLER-FAIL` for independent destroy/repair selection. Compatible scheduling is selected for constrained `improve`, but global quality and real cross-start sensitivity remain unproven. The M27 improve study stopped before LNS because the corpus lacks a third honest feasible start. |
 | Search Space Compiler | Deferred. Measure independent value after kernel presolve and propagation exist. |
 | Feasibility beam fallback | Deferred. Require specific greedy or kernel failures that multiple partial states resolve. |
 | Corpus seed discovery | Optional warm start only. It is never a discovery prerequisite. |
 | Attribute, skill, and devotion kernel layers | Deferred. Expand only after the gear and defensive layer passes parity and cost review. |
+
+## M27 topology dispositions
+
+| Item | Current disposition |
+|---|---|
+| Real-start sensitivity for constrained `improve` | Waiting for a third genuine fixed-policy feasible real start, or owner approval to repair Family C. Do not call LNS broad or local-only from the stopped study. |
+| Multi-start portfolio for `discover` | Supported at the tested objective and archive level. The study retained 11 pooled members from 57 entries after normal Pareto replay. Keep the portfolio independent from controller research. |
+| Macro or hierarchical search | Deferred. M27 did not establish a need; revisit only after the blocked improve study or a specific discover structural gap. |
+| EvaluationSession | Blocked until real-start sensitivity is resolved. |
 ## Existing research backlog
 
 Each item has a promotion trigger. Agents must not pull an item into milestone scope merely because it is interesting.
