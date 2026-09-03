@@ -1,0 +1,3 @@
+# M27 bounded discover portfolio: exact 60-cell replay command.
+# Release binary was built with CARGO_BUILD_JOBS=1 before this invocation.
+RAYON_NUM_THREADS=1 GDMM_STUDY_CODE_COMMIT=af0539b98d1ccf39630b0c5fa89b21e0920c9f72 /private/tmp/gdmm-m27-discover-portfolio/tools/prototypes/target/release/discover-portfolio-starts "/Users/mycsina/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn" evidence/m23/discovery-v5/discovered-skeletons.json evidence/m27/discover-portfolio --run-lns

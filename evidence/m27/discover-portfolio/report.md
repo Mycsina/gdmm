@@ -133,3 +133,113 @@ No GA, macro search, Search Space Compiler, kernel expansion, or production
 discover routing was added. The only production-library addition is the thin
 diagnostic archive replay wrapper, which preserves the existing insertion
 predicate and is covered by the focused deterministic test.
+
+## 60-cell portfolio replay (completed)
+
+The configured matrix was replayed exactly once on the installed
+`steam-build-24825149` data. It used the release harness at commit
+`af0539b98d1ccf39630b0c5fa89b21e0920c9f72`, one Rayon worker, practical
+rotation, nominal rolls, uniform compatible joint actions, and the fixed
+budgets in the configuration: 128 actions, 2,000 evaluator requests, 20,000
+allocator probes, 60 seconds, one restart, and seeds 17 and 41. The exact
+invocation is preserved in `lns.command.txt`; machine output is in
+`lns.json`.
+
+The runner reports `matrix_status: "complete"`, 60 runs, ten skeleton rows,
+and five family rows. The matrix validator found no missing, duplicate, or
+unexpected cells. The current executable and data identity are recorded in
+`lns.json` and `provenance.json`.
+
+### Starts and structural diversity
+
+The replay regenerated the fixed 30-start cohort: 30/30 starts passed all six
+authoritative gates, with 30/30 distinct canonical hashes and a duplicate-basin
+rate of 0/30 (0%). Within every skeleton, the deterministic structural
+distances were S0-S1 = 4 gear slots, S0-S2 = 8, and S1-S2 = 12; skill L1 and
+devotion symmetric difference were zero. Thus the portfolio starts differ in
+the intended gear families while holding skeleton and policy fixed.
+
+### Per-skeleton outcome
+
+`final DPS` is the range over the two seeds and three variants. `archive`
+reports input front entries and insertions after the per-skeleton replay;
+`final` is the resulting archive member count. Seed-paired archive Jaccard is
+computed over exact final-front canonical hashes for each variant. The 27
+non-empty seed pairs all had Jaccard 0/union; the three dot-pox pairs were
+empty-vs-empty and are reported as N/A.
+
+| skeleton | start DPS range | final DPS range | improved cells | archive entries / insertions | dominated / same-cell | final | seed Jaccard |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| attacker-cadence | 1109.63–1400.98 | 1299.73–5659.55 | 6/6 | 9 / 9 | 0 / 0 | 5 | 0/3 |
+| attacker-onslaught | 772.10–822.78 | 816.71–2363.07 | 6/6 | 6 / 6 | 0 / 0 | 3 | 0/3 |
+| caster-grenado | 878.83–993.17 | 2047.13–4040.94 | 6/6 | 6 / 6 | 0 / 0 | 4 | 0/3 |
+| caster-arcanemissile | 406.95–568.48 | 1591.35–1806.91 | 6/6 | 6 / 3 | 3 / 0 | 1 | 0/3 |
+| channel-aetherray-1-5 | 789.05–1257.56 | 2132.12–2413.61 | 6/6 | 6 / 2 | 3 / 1 | 2 | 0/3 |
+| channel-aetherray-5-7 | 794.04–1265.07 | 2462.63–2682.59 | 6/6 | 6 / 3 | 2 / 1 | 1 | 0/3 |
+| pet-hellhound | 467.25–553.28 | 836.14–1483.46 | 6/6 | 6 / 4 | 2 / 0 | 3 | 0/3 |
+| pet-briarthorn | 473.22–560.84 | 1113.97–2634.49 | 6/6 | 6 / 6 | 0 / 0 | 4 | 0/3 |
+| dot-pox | 725.08–736.38 | no finalist | 0/6 | 0 / 0 | 0 / 0 | 0 | N/A |
+| dot-devouringswarm | 866.62–960.07 | 1072.15–2234.24 | 6/6 | 6 / 6 | 0 / 0 | 4 | 0/3 |
+
+Across the 30 start variants, 27 improved under both seeds (54/60 cells);
+dot-pox produced no final archive entry under either seed. There were 57
+front entries in the 60 cell outputs; the remaining three cells with a
+non-empty front had a two-entry front, while 54 cells had one entry.
+
+### Pooled archive and family coverage
+
+Stable-hash ordering followed the documented caller order before the
+authoritative replay. The pooled replay saw 57 entries, inserted 12, rejected
+45 as dominated, and rejected 0 as duplicate hashes or same-cell
+representatives. It occupied 11 epsilon cells and retained 11 final members.
+The retained pooled families were attacker, caster, and pet. Channel and DoT
+entries existed in their own family pools, but none survived the pooled
+cross-family Pareto replay. The pooled archive DPS point range was
+276.50–5659.55.
+
+For family-level movement, all four non-pox families improved in every one of
+their 12 cells. DoT improved in 6/12 cells because the six Bloody Pox cells
+had no finalist; the six Devouring Swarm cells improved. The observed
+start-to-final DPS delta ranges were attacker +44.61–+4258.57, caster
++1068.90–+3047.77, channel +1066.84–+1858.41, pet +368.88–+2161.27, and DoT
++186.40–+1274.17 where a finalist existed.
+
+| family | cells improved | archive entries / insertions | dominated / same-cell | final members | evaluator requests | allocator probes |
+|---|---:|---:|---:|---:|---:|---:|
+| attacker | 12/12 | 15 / 9 | 6 / 0 | 5 | 24,044 | 59,648 |
+| caster | 12/12 | 12 / 9 | 3 / 0 | 5 | 24,040 | 59,696 |
+| channel | 12/12 | 12 / 5 | 5 / 2 | 3 | 24,044 | 49,740 |
+| pet | 12/12 | 12 / 10 | 2 / 0 | 7 | 24,044 | 57,709 |
+| dot | 6/12 | 6 / 6 | 0 / 0 | 4 | 24,026 | 43,811 |
+
+The resulting decision is **STRUCTURAL-GAPS**. Feasibility and start diversity
+passed (30/30, 10/10 skeletons with three distinct starts, 0% duplicate-basin
+rate), but only three of five families contributed retained pooled archive
+entries; channel and DoT were absent from the retained pooled frontier. This
+is a portfolio coverage result, not evidence that the evaluator or archive is
+wrong. It identifies the implicated structural families for any later bounded
+follow-up.
+
+The result is not **LOCAL-SEARCH-BOTTLENECK** under the predeclared rule:
+only three of 30 starts (10%) had no archive cell under both seeds, and the
+non-empty seed-paired final fronts had zero exact-hash overlap rather than
+converging to one basin in at least 75% of starts. No finalist crossed into a
+different structural family by the recorded nearest-start diagnostic. That
+diagnostic is local evidence only and does not establish global LNS adequacy.
+
+### Work and cost
+
+Across all 60 cells, the production counters recorded 120,198 full evaluator
+requests, 270,604 allocator probes, 279,264 constraint checks, and 337,602
+validation checks. Kernel repair work was 7 repair/solve requests, 7 model
+builds, 11 of each completeness/validator/policy/requirements/constraint-report
+gate, and 4 set-parity checks. Total reported cell elapsed time was 65.8 s
+with one worker. Relative to the 11 retained pooled finalists, this is about
+10,927 evaluator requests, 24,600 allocator probes, and 30,691 validation
+checks per useful finalist (5.98 s of summed cell time per finalist). These are
+raw work counters, not claims about an alternative scheduler.
+
+No ALNS/UCB comparison was rerun. No GA, evolutionary population search,
+macro search, Search Space Compiler, larger MILP domain, or production
+`discover` routing was implemented. This study does not answer the separate
+real-start sensitivity question for constrained `improve`.
