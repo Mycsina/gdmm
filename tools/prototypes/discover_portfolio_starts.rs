@@ -213,14 +213,14 @@ struct ProvenanceSidecar<'a> {
     archive_replay: &'static str,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct LnsArchiveRecord {
     hash: String,
     point: [f32; 8],
     build_spec: serde_json::Value,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 struct LnsRunRecord {
     skeleton: String,
     authoritative_playstyle: String,
@@ -278,6 +278,8 @@ struct GroupReplayRecord {
 #[derive(Debug, Serialize)]
 struct LnsStudyFile {
     format: &'static str,
+    matrix_status: String,
+    matrix_error: Option<String>,
     game_dir: String,
     game_version: String,
     version_source: String,
@@ -297,6 +299,83 @@ struct LnsStudyFile {
     per_family: Vec<GroupReplayRecord>,
     pooled_replay: ReplayAccounting,
     pooled_archive: Vec<LnsArchiveRecord>,
+}
+
+const EXPECTED_SEEDS: [u64; 2] = [17, 41];
+
+fn expected_lns_cells() -> BTreeSet<(String, String, u64)> {
+    COHORT
+        .iter()
+        .flat_map(|(skeleton, _, _, _)| {
+            ["S0", "S1", "S2"].into_iter().flat_map(move |variant| {
+                EXPECTED_SEEDS
+                    .into_iter()
+                    .map(move |seed| ((*skeleton).to_owned(), variant.to_owned(), seed))
+            })
+        })
+        .collect()
+}
+
+fn validate_lns_matrix(runs: &[LnsRunRecord]) -> Result<(), String> {
+    let expected = expected_lns_cells();
+    let mut seen = BTreeSet::new();
+    let mut duplicates = Vec::new();
+    for run in runs {
+        let cell = (run.skeleton.clone(), run.variant.clone(), run.seed);
+        if !seen.insert(cell.clone()) {
+            duplicates.push(format!("{}/{}/seed={}", cell.0, cell.1, cell.2));
+        }
+    }
+    let missing = expected
+        .difference(&seen)
+        .map(|(skeleton, variant, seed)| format!("{skeleton}/{variant}/seed={seed}"))
+        .collect::<Vec<_>>();
+    let unexpected = seen
+        .difference(&expected)
+        .map(|(skeleton, variant, seed)| format!("{skeleton}/{variant}/seed={seed}"))
+        .collect::<Vec<_>>();
+    if duplicates.is_empty() && missing.is_empty() && unexpected.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "LNS matrix incomplete: expected {} unique cells, saw {}; duplicates={duplicates:?}; missing={missing:?}; unexpected={unexpected:?}",
+            expected.len(),
+            seen.len()
+        ))
+    }
+}
+
+fn validate_group_completeness(
+    per_skeleton: &[GroupReplayRecord],
+    per_family: &[GroupReplayRecord],
+) -> Result<(), String> {
+    let expected_skeletons = COHORT
+        .iter()
+        .map(|(id, _, _, _)| (*id).to_owned())
+        .collect::<BTreeSet<_>>();
+    let expected_families = ["attacker", "caster", "channel", "pet", "dot"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect::<BTreeSet<_>>();
+    let skeletons = per_skeleton
+        .iter()
+        .map(|group| group.name.clone())
+        .collect::<BTreeSet<_>>();
+    let families = per_family
+        .iter()
+        .map(|group| group.name.clone())
+        .collect::<BTreeSet<_>>();
+    if skeletons == expected_skeletons
+        && families == expected_families
+        && per_skeleton.len() == expected_skeletons.len()
+        && per_family.len() == expected_families.len()
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "aggregate groups incomplete: skeletons={skeletons:?} expected={expected_skeletons:?}; families={families:?} expected={expected_families:?}"
+        ))
+    }
 }
 
 fn evaluator<'a>(
@@ -1008,9 +1087,7 @@ fn run_lns_study(
         .map_err(|error| anyhow::anyhow!(error))?;
     let mut per_skeleton = Vec::new();
     for (id, _, _, _) in COHORT {
-        let Some(entries) = entries_by_skeleton.get(*id) else {
-            continue;
-        };
+        let entries = entries_by_skeleton.get(*id).cloned().unwrap_or_default();
         let (validated_starts, distinct_start_hashes, duplicate_basin_rate) =
             start_group_metrics(starts.iter().filter(|start| start.skeleton == *id));
         per_skeleton.push(GroupReplayRecord {
@@ -1018,15 +1095,13 @@ fn run_lns_study(
             validated_starts,
             distinct_start_hashes,
             duplicate_basin_rate,
-            replay: replay_accounting(entries.clone(), &family_by_hash)
+            replay: replay_accounting(entries, &family_by_hash)
                 .map_err(|error| anyhow::anyhow!(error))?,
         });
     }
     let mut per_family = Vec::new();
     for family in ["attacker", "caster", "channel", "pet", "dot"] {
-        let Some(entries) = entries_by_family.get(family) else {
-            continue;
-        };
+        let entries = entries_by_family.get(family).cloned().unwrap_or_default();
         let (validated_starts, distinct_start_hashes, duplicate_basin_rate) =
             start_group_metrics(starts.iter().filter(|start| start.study_family == family));
         per_family.push(GroupReplayRecord {
@@ -1034,7 +1109,7 @@ fn run_lns_study(
             validated_starts,
             distinct_start_hashes,
             duplicate_basin_rate,
-            replay: replay_accounting(entries.clone(), &family_by_hash)
+            replay: replay_accounting(entries, &family_by_hash)
                 .map_err(|error| anyhow::anyhow!(error))?,
         });
     }
@@ -1050,6 +1125,8 @@ fn run_lns_study(
         .collect();
     let study = LnsStudyFile {
         format: "gdmm-m27-discover-portfolio-lns-v1",
+        matrix_status: "complete".to_owned(),
+        matrix_error: None,
         game_dir: game_dir.display().to_string(),
         game_version: game_version.to_owned(),
         version_source: version_source.to_owned(),
@@ -1078,6 +1155,19 @@ fn run_lns_study(
         pooled_replay,
         pooled_archive,
     };
+    let matrix_error = validate_lns_matrix(&study.runs)
+        .err()
+        .or_else(|| validate_group_completeness(&study.per_skeleton, &study.per_family).err());
+    if let Some(error) = matrix_error {
+        let mut partial = study;
+        partial.matrix_status = "partial".to_owned();
+        partial.matrix_error = Some(error.clone());
+        fs::write(
+            out_dir.join("lns.partial.json"),
+            serde_json::to_string_pretty(&partial)?,
+        )?;
+        bail!("{error}; wrote explicit partial evidence to lns.partial.json");
+    }
     fs::write(
         out_dir.join("lns.json"),
         serde_json::to_string_pretty(&study)?,
@@ -1637,6 +1727,58 @@ fn main() -> Result<()> {
 mod tests {
     use super::*;
 
+    fn run_cell(skeleton: &str, variant: &str, seed: u64) -> LnsRunRecord {
+        LnsRunRecord {
+            skeleton: skeleton.to_owned(),
+            authoritative_playstyle: "caster".to_owned(),
+            study_family: "caster".to_owned(),
+            variant: variant.to_owned(),
+            policy_identity: "policy".to_owned(),
+            seed,
+            starting_hash: "start".to_owned(),
+            starting_dps: 0.0,
+            evaluation_path: PRACTICAL_EVALUATION_PATH,
+            final_hash: None,
+            final_dps: None,
+            final_front: Vec::new(),
+            evals: 0,
+            elapsed_ms: 0.0,
+            first_feasible_ms: None,
+            work: gd_evaluator::cache::WorkSnapshot::default(),
+            telemetry: gd_search::search::SearchTelemetry::default(),
+            archive_replay: ReplayAccounting {
+                input_entries: 0,
+                accepted: 0,
+                duplicate_hash: 0,
+                dominated: 0,
+                same_cell: 0,
+                occupied_cells: 0,
+                final_members: 0,
+                retained_families: Vec::new(),
+            },
+            cross_family_movement: None,
+        }
+    }
+
+    fn empty_group(name: &str) -> GroupReplayRecord {
+        GroupReplayRecord {
+            name: name.to_owned(),
+            validated_starts: 0,
+            distinct_start_hashes: 0,
+            duplicate_basin_rate: 0.0,
+            replay: ReplayAccounting {
+                input_entries: 0,
+                accepted: 0,
+                duplicate_hash: 0,
+                dominated: 0,
+                same_cell: 0,
+                occupied_cells: 0,
+                final_members: 0,
+                retained_families: Vec::new(),
+            },
+        }
+    }
+
     fn entry(hash: u64, dps: f32) -> ArchiveEntry {
         ArchiveEntry {
             hash,
@@ -1707,5 +1849,41 @@ mod tests {
             make("validated", "b"),
         ];
         assert_eq!(start_group_metrics(starts.iter()), (3, 2, 1.0 / 3.0));
+    }
+
+    #[test]
+    fn missing_variant_fails_matrix_validation() {
+        let mut runs = expected_lns_cells()
+            .into_iter()
+            .map(|(skeleton, variant, seed)| run_cell(&skeleton, &variant, seed))
+            .collect::<Vec<_>>();
+        runs.pop();
+        let error = validate_lns_matrix(&runs).expect_err("missing cell must fail closed");
+        assert!(error.contains("missing"));
+        assert!(error.contains("expected 60"));
+    }
+
+    #[test]
+    fn duplicate_cell_fails_matrix_validation() {
+        let mut runs = expected_lns_cells()
+            .into_iter()
+            .map(|(skeleton, variant, seed)| run_cell(&skeleton, &variant, seed))
+            .collect::<Vec<_>>();
+        runs.push(runs[0].clone());
+        let error = validate_lns_matrix(&runs).expect_err("duplicate cell must fail closed");
+        assert!(error.contains("duplicates"));
+    }
+
+    #[test]
+    fn zero_count_groups_are_complete_and_present() {
+        let skeletons = COHORT
+            .iter()
+            .map(|(id, _, _, _)| empty_group(id))
+            .collect::<Vec<_>>();
+        let families = ["attacker", "caster", "channel", "pet", "dot"]
+            .into_iter()
+            .map(empty_group)
+            .collect::<Vec<_>>();
+        validate_group_completeness(&skeletons, &families).expect("zero groups are valid");
     }
 }

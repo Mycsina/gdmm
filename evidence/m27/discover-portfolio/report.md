@@ -84,6 +84,13 @@ the same primary-result path used by `SearchEngine`, final quality/front,
 and the nearest recorded structural start. A cross-family flag is only a
 nearest-start diagnostic; it is not evidence that LNS is globally adequate.
 
+The runner fail-closes matrix publication. It writes a complete `lns.json`
+only for exactly 10 skeletons × 3 variants × 2 seeds (60 unique cells) and
+requires all skeleton and family aggregate rows, including zero-count rows.
+Missing or duplicate cells instead produce `lns.partial.json` with
+`matrix_status: "partial"` and a machine-readable error; no partial run can
+be treated as a portfolio decision.
+
 For the portfolio result, report per-skeleton and pooled:
 
 - validated starts and distinct canonical hashes;
