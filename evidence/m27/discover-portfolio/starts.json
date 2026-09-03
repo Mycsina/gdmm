@@ -5,7 +5,8 @@
   "version_source": "steam-manifest",
   "data_fingerprint": "689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a",
   "source_sha256": "196fee9707a5db84aed5238905150d60914cd85fd8ae512ea2555e8ae0219a81",
-  "code_commit": "841e8a0",
+  "code_commit": "4047eb8c3a6987e3eb18c98acd601df7b9e626f7",
+  "executable_sha256": "9c35a167c4a654763015b8105b81e7cb3be8034a7dd227a4ef31f301ab5fa235",
   "evaluator_semantic_version": "gd-evaluator-semantics-2026-08-29-v9",
   "target_profile": "boss",
   "execution_profile": "practical",
@@ -133,7 +134,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 17665.732583
+      "elapsed_ms": 17509.61925
     },
     {
       "skeleton": "attacker-cadence",
@@ -251,7 +252,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 750.9186249999999
+      "elapsed_ms": 752.154875
     },
     {
       "skeleton": "attacker-cadence",
@@ -373,7 +374,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 561.263167
+      "elapsed_ms": 544.7025
     },
     {
       "skeleton": "attacker-onslaught",
@@ -486,7 +487,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 17658.092167
+      "elapsed_ms": 17489.283292
     },
     {
       "skeleton": "attacker-onslaught",
@@ -604,7 +605,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 787.829458
+      "elapsed_ms": 746.632208
     },
     {
       "skeleton": "attacker-onslaught",
@@ -726,7 +727,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 569.7955000000001
+      "elapsed_ms": 541.505208
     },
     {
       "skeleton": "caster-grenado",
@@ -839,7 +840,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 17913.733125
+      "elapsed_ms": 17515.468875
     },
     {
       "skeleton": "caster-grenado",
@@ -957,7 +958,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 750.976584
+      "elapsed_ms": 750.9065830000001
     },
     {
       "skeleton": "caster-grenado",
@@ -1079,7 +1080,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 547.014667
+      "elapsed_ms": 546.1690420000001
     },
     {
       "skeleton": "caster-arcanemissile",
@@ -1192,7 +1193,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 17714.372916999997
+      "elapsed_ms": 17501.187417
     },
     {
       "skeleton": "caster-arcanemissile",
@@ -1310,7 +1311,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 756.2921249999999
+      "elapsed_ms": 754.867417
     },
     {
       "skeleton": "caster-arcanemissile",
@@ -1432,7 +1433,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 544.473917
+      "elapsed_ms": 545.4455
     },
     {
       "skeleton": "channel-aetherray-1-5",
@@ -1545,7 +1546,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 17695.235917
+      "elapsed_ms": 17556.634124999997
     },
     {
       "skeleton": "channel-aetherray-1-5",
@@ -1663,7 +1664,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 749.842083
+      "elapsed_ms": 753.7323329999999
     },
     {
       "skeleton": "channel-aetherray-1-5",
@@ -1785,7 +1786,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 545.2920409999999
+      "elapsed_ms": 547.322167
     },
     {
       "skeleton": "channel-aetherray-5-7",
@@ -1898,7 +1899,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 17586.650875
+      "elapsed_ms": 17577.333541
     },
     {
       "skeleton": "channel-aetherray-5-7",
@@ -2016,7 +2017,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 751.876208
+      "elapsed_ms": 759.32475
     },
     {
       "skeleton": "channel-aetherray-5-7",
@@ -2138,7 +2139,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 546.7307500000001
+      "elapsed_ms": 550.0365
     },
     {
       "skeleton": "pet-hellhound",
@@ -2251,7 +2252,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 17773.227709
+      "elapsed_ms": 17639.07075
     },
     {
       "skeleton": "pet-hellhound",
@@ -2369,7 +2370,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 753.116375
+      "elapsed_ms": 759.3415
     },
     {
       "skeleton": "pet-hellhound",
@@ -2491,7 +2492,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 546.090583
+      "elapsed_ms": 550.760625
     },
     {
       "skeleton": "pet-briarthorn",
@@ -2604,7 +2605,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 17637.462292
+      "elapsed_ms": 17669.697792000003
     },
     {
       "skeleton": "pet-briarthorn",
@@ -2722,7 +2723,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 749.4532499999999
+      "elapsed_ms": 761.289
     },
     {
       "skeleton": "pet-briarthorn",
@@ -2844,7 +2845,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 547.536333
+      "elapsed_ms": 552.655166
     },
     {
       "skeleton": "dot-pox",
@@ -2957,7 +2958,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 17602.933542
+      "elapsed_ms": 17684.45825
     },
     {
       "skeleton": "dot-pox",
@@ -3075,7 +3076,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 751.048708
+      "elapsed_ms": 758.4135829999999
     },
     {
       "skeleton": "dot-pox",
@@ -3197,7 +3198,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 547.905709
+      "elapsed_ms": 549.627875
     },
     {
       "skeleton": "dot-devouringswarm",
@@ -3310,7 +3311,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 17610.472042
+      "elapsed_ms": 17584.298875
     },
     {
       "skeleton": "dot-devouringswarm",
@@ -3428,7 +3429,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 747.371208
+      "elapsed_ms": 753.8405
     },
     {
       "skeleton": "dot-devouringswarm",
@@ -3550,7 +3551,7 @@
         "devotion_symmetric_difference": 0
       },
       "error": null,
-      "elapsed_ms": 544.064833
+      "elapsed_ms": 548.16
     }
   ],
   "pairwise_distances": [
