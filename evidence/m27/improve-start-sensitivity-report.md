@@ -59,9 +59,9 @@ floor. The source files and scan artifacts are retained for audit.
 | C | `/Users/mycsina/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/userdata/182501360/219990/remote/save/main/_bate em mim/player.gdc` | `d7b5e599275d59fb936d0a74ef7e23745025af9552ece46163f8693ff380d548` | `/tmp/gdmm-real-start-scan-20260903/steam.json` | `75533cae69b9c73b78c43d07bde8cfd31bae763e17a5d7574665c315ae62097f` | structural, policy, and requirements pass; hard floor fails |
 
 All three sources report `steam-build-24825149` and the data fingerprint above.
-The retained scan reports Family C with effective Pierce at `96%` and a
-three-point cold deficit. The team handoff names Family C the Pierce-deficient
-family. No repair is accepted in this report.
+The retained scan reports Family C with effective Pierce at `77%` and a
+three-point Pierce deficit against the `80%` floor. No repair is accepted in
+this report.
 
 The following source aliases do not add a new family:
 
@@ -80,16 +80,17 @@ Family A passed the structural validator, policy, loadout, item requirements,
 and hard-floor gates. Family B passed the same gates.
 
 Family C passed the structural validator, policy, loadout, and item
-requirements. Its constraint report failed. The effective values were:
+requirements. Its constraint report failed. The canonical effective values
+were:
 
 ```text
-Fire 19, Cold 77, Lightning 124, Poison 96, Pierce 96,
-Aether 107, Chaos 153, Vitality 114, Bleeding 105, Elemental 86
+Physical 19, Pierce 77, Fire 124, Cold 96, Lightning 96,
+Aether 107, Chaos 153, Vitality 114, Poison 105, Bleeding 86
 ```
 
-The scan reports a cold deficit of `3`. Its Pierce value is `96%`. The shared
-study requires the accepted hard-floor set. Therefore Family C cannot enter
-the matched LNS matrix without an owner-approved repair.
+The scan reports only a Pierce deficit of `3` against the `80%` floor. The
+shared study requires the accepted hard-floor set. Therefore Family C cannot
+enter the matched LNS matrix without an owner-approved repair.
 
 ## Structural distance
 
