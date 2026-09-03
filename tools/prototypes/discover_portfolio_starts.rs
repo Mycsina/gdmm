@@ -34,6 +34,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     env, fs,
     path::{Path, PathBuf},
+    process::Command,
     time::Instant,
 };
 
@@ -169,6 +170,7 @@ struct StudyFile {
     data_fingerprint: String,
     source_sha256: String,
     code_commit: String,
+    executable_sha256: String,
     evaluator_semantic_version: String,
     target_profile: String,
     execution_profile: String,
@@ -197,6 +199,7 @@ struct ProvenanceSidecar<'a> {
     data_fingerprint: &'a str,
     source_sha256: String,
     code_commit: &'a str,
+    executable_sha256: String,
     evaluator_semantic_version: &'static str,
     target_profile: &'static str,
     execution_profile: &'static str,
@@ -227,6 +230,7 @@ struct LnsRunRecord {
     seed: u64,
     starting_hash: String,
     starting_dps: f32,
+    evaluation_path: &'static str,
     final_hash: Option<String>,
     final_dps: Option<f32>,
     final_front: Vec<LnsArchiveRecord>,
@@ -235,6 +239,40 @@ struct LnsRunRecord {
     first_feasible_ms: Option<f64>,
     work: gd_evaluator::cache::WorkSnapshot,
     telemetry: gd_search::search::SearchTelemetry,
+    archive_replay: ReplayAccounting,
+    cross_family_movement: Option<CrossFamilyMovement>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct ReplayAccounting {
+    input_entries: usize,
+    accepted: usize,
+    duplicate_hash: usize,
+    dominated: usize,
+    same_cell: usize,
+    occupied_cells: usize,
+    final_members: usize,
+    retained_families: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct CrossFamilyMovement {
+    nearest_skeleton: String,
+    nearest_variant: String,
+    nearest_family: String,
+    gear_base_hamming: usize,
+    skill_l1: u32,
+    devotion_symmetric_difference: usize,
+    crossed_family: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct GroupReplayRecord {
+    name: String,
+    validated_starts: usize,
+    distinct_start_hashes: usize,
+    duplicate_basin_rate: f64,
+    replay: ReplayAccounting,
 }
 
 #[derive(Debug, Serialize)]
@@ -246,6 +284,7 @@ struct LnsStudyFile {
     data_fingerprint: String,
     source_sha256: String,
     code_commit: String,
+    executable_sha256: String,
     evaluator_semantic_version: &'static str,
     target_profile: &'static str,
     execution_profile: &'static str,
@@ -254,8 +293,10 @@ struct LnsStudyFile {
     scheduler: &'static str,
     budgets: serde_json::Value,
     runs: Vec<LnsRunRecord>,
+    per_skeleton: Vec<GroupReplayRecord>,
+    per_family: Vec<GroupReplayRecord>,
+    pooled_replay: ReplayAccounting,
     pooled_archive: Vec<LnsArchiveRecord>,
-    archive_replay: ArchiveReplayStats,
 }
 
 fn evaluator<'a>(
@@ -597,6 +638,47 @@ fn record_err(
     }
 }
 
+const PRACTICAL_EVALUATION_PATH: &str =
+    "SearchEngine::eval primary result with configured practical rotation";
+
+fn search_target(cfg: &SearchConfig) -> gd_model::damage::TargetProfile {
+    // Keep this mirror byte-for-byte aligned with SearchEngine::target. The
+    // engine deliberately uses a single-target pack for its primary result.
+    gd_model::damage::TargetProfile {
+        resists: cfg.enemy_resist,
+        da: cfg.enemy_da,
+        armor: cfg.enemy_armor,
+        absorption: cfg.enemy_absorption,
+        freeze_eligible: cfg.enemy_freeze_eligible,
+        pack_size: 1.0,
+        pack_radius: cfg.enemy_pack_radius,
+    }
+}
+
+fn evaluate_search_primary(
+    evaluator: &Evaluator<'_>,
+    build: &Build,
+    cfg: &SearchConfig,
+) -> gd_evaluator::build::BuildResult {
+    let character = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
+    let main_skill = build.main_skill.as_deref().or(cfg.main_skill.as_deref());
+    let target = search_target(cfg);
+    match cfg.rotation.as_ref() {
+        Some(rotation) => gd_rotation::evaluate_rotation_targets(
+            evaluator,
+            build,
+            main_skill,
+            &[target],
+            &character,
+            rotation,
+        )
+        .into_iter()
+        .next()
+        .expect("one configured primary target"),
+        None => evaluator.evaluate_target(build, main_skill, &target, &character),
+    }
+}
+
 /// The fixed compatible-LNS configuration used by the explicit `--run-lns`
 /// study mode. The default invocation never enters this path.
 fn uniform_lns_config(
@@ -683,6 +765,94 @@ fn replay_archive(entries: Vec<ArchiveEntry>) -> Result<(Archive, ArchiveReplayS
         .map_err(|error| format!("archive replay rejected malformed entry: {error:?}"))
 }
 
+fn replay_accounting(
+    entries: Vec<ArchiveEntry>,
+    family_by_hash: &HashMap<u64, String>,
+) -> Result<ReplayAccounting, String> {
+    let input_entries = entries.len();
+    let (archive, stats) = replay_archive(entries)?;
+    let occupied_cells = archive
+        .entries()
+        .iter()
+        .map(|entry| archive.config.cell(&entry.point))
+        .collect::<BTreeSet<_>>()
+        .len();
+    let retained_families = archive
+        .entries()
+        .iter()
+        .filter_map(|entry| family_by_hash.get(&entry.hash).cloned())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    Ok(ReplayAccounting {
+        input_entries,
+        accepted: stats.inserted,
+        duplicate_hash: stats.duplicate_hash,
+        dominated: stats.dominated,
+        same_cell: stats.same_cell,
+        occupied_cells,
+        final_members: archive.len(),
+        retained_families,
+    })
+}
+
+fn start_group_metrics<'a, I>(starts: I) -> (usize, usize, f64)
+where
+    I: IntoIterator<Item = &'a StartRecord>,
+{
+    let hashes = starts
+        .into_iter()
+        .filter_map(|start| {
+            matches!(start.status.as_str(), "validated" | "duplicate")
+                .then(|| start.hash.as_deref())
+        })
+        .flatten()
+        .collect::<Vec<_>>();
+    let unique = hashes.iter().copied().collect::<BTreeSet<_>>();
+    let validated_starts = hashes.len();
+    // The study records duplicate losses separately. This rate is computed
+    // from attempts, not from the number of retained archive entries.
+    let duplicate = validated_starts.saturating_sub(unique.len());
+    (
+        validated_starts,
+        unique.len(),
+        if validated_starts == 0 {
+            0.0
+        } else {
+            duplicate as f64 / validated_starts as f64
+        },
+    )
+}
+
+fn nearest_start(
+    build: &Build,
+    starts: &[(String, String, String, Build)],
+    source_family: &str,
+) -> Option<CrossFamilyMovement> {
+    starts
+        .iter()
+        .min_by_key(|(_, _, _, candidate)| {
+            let d = start_distance(build, candidate);
+            (
+                d.gear_base_hamming,
+                d.skill_l1,
+                d.devotion_symmetric_difference,
+            )
+        })
+        .map(|(skeleton, variant, family, candidate)| {
+            let d = start_distance(build, candidate);
+            CrossFamilyMovement {
+                nearest_skeleton: skeleton.clone(),
+                nearest_variant: variant.clone(),
+                nearest_family: family.clone(),
+                gear_base_hamming: d.gear_base_hamming,
+                skill_l1: d.skill_l1,
+                devotion_symmetric_difference: d.devotion_symmetric_difference,
+                crossed_family: family != source_family,
+            }
+        })
+}
+
 /// Run the configured study matrix only when explicitly requested. The
 /// default invocation remains the 30-start feasibility phase, so a costly
 /// local-search matrix cannot be launched accidentally by a validation run.
@@ -693,6 +863,7 @@ fn run_lns_study(
     fingerprint: &str,
     source_sha256: &str,
     code_commit: &str,
+    executable_sha256: &str,
     skeleton_path: &Path,
     starts: &[StartRecord],
     builds_by_skeleton: &BTreeMap<String, Vec<(String, Build)>>,
@@ -704,6 +875,29 @@ fn run_lns_study(
 ) -> Result<()> {
     let mut runs = Vec::new();
     let mut pooled_entries = Vec::new();
+    let mut entries_by_skeleton: BTreeMap<String, Vec<ArchiveEntry>> = BTreeMap::new();
+    let mut entries_by_family: BTreeMap<String, Vec<ArchiveEntry>> = BTreeMap::new();
+    let mut family_by_hash = HashMap::new();
+    let mut all_start_builds = Vec::new();
+    for (skeleton, variants) in builds_by_skeleton {
+        let Some((_, _, _, family)) = COHORT.iter().find(|(id, _, _, _)| id == skeleton) else {
+            continue;
+        };
+        for (variant, build) in variants {
+            if starts.iter().any(|start| {
+                start.skeleton == *skeleton
+                    && start.variant == *variant
+                    && start.status == "validated"
+            }) {
+                all_start_builds.push((
+                    skeleton.clone(),
+                    variant.clone(),
+                    (*family).to_owned(),
+                    build.clone(),
+                ));
+            }
+        }
+    }
     let target = gd_model::damage::TargetProfile::preset(TARGET_PROFILE_NAME)
         .ok_or_else(|| anyhow::anyhow!("target profile is unavailable"))?;
     for (id, pair, main_skill, family) in COHORT {
@@ -727,14 +921,10 @@ fn run_lns_study(
                 .hash
                 .clone()
                 .ok_or_else(|| anyhow::anyhow!("validated start {id}/{variant} has no hash"))?;
-            let character =
-                CharConfig::from_allocations(build.level, build.attributes, build.mastery);
             for seed in [17_u64, 41_u64] {
                 let ev = evaluator(trees, items, vocab, devdb, fingerprint);
-                let starting_dps = ev
-                    .evaluate_target(build, Some(main_skill), &target, &character)
-                    .dps_total();
                 let cfg = uniform_lns_config(build, &compiled, *pair, main_skill, seed);
+                let starting_dps = evaluate_search_primary(&ev, build, &cfg).dps_total();
                 let mut engine = SearchEngine::try_new(ev, cfg)
                     .map_err(|error| anyhow::anyhow!("{id}/{variant}/seed={seed}: {error}"))?;
                 engine.enable_telemetry();
@@ -761,6 +951,23 @@ fn run_lns_study(
                         build_spec: gd_search::archive::build_spec_json(&entry.build, &target),
                     })
                     .collect::<Vec<_>>();
+                for entry in &outcome.archive {
+                    family_by_hash.insert(entry.hash, (*family).to_owned());
+                }
+                let run_replay = replay_accounting(outcome.archive.clone(), &family_by_hash)
+                    .map_err(|error| anyhow::anyhow!(error))?;
+                entries_by_skeleton
+                    .entry((*id).to_owned())
+                    .or_default()
+                    .extend(outcome.archive.iter().cloned());
+                entries_by_family
+                    .entry((*family).to_owned())
+                    .or_default()
+                    .extend(outcome.archive.iter().cloned());
+                let cross_family_movement =
+                    outcome.builds.first().and_then(|(_, final_build, _)| {
+                        nearest_start(final_build, &all_start_builds, family)
+                    });
                 pooled_entries.extend(outcome.archive.iter().cloned());
                 runs.push(LnsRunRecord {
                     skeleton: (*id).to_owned(),
@@ -771,6 +978,7 @@ fn run_lns_study(
                     seed,
                     starting_hash: starting_hash.clone(),
                     starting_dps,
+                    evaluation_path: PRACTICAL_EVALUATION_PATH,
                     final_hash,
                     final_dps,
                     final_front: front,
@@ -781,6 +989,8 @@ fn run_lns_study(
                         .map(|elapsed| elapsed.as_secs_f64() * 1000.0),
                     work: outcome.work,
                     telemetry,
+                    archive_replay: run_replay,
+                    cross_family_movement,
                 });
             }
         }
@@ -794,8 +1004,41 @@ fn run_lns_study(
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
     });
-    let (archive, archive_replay) =
-        replay_archive(pooled_entries).map_err(|error| anyhow::anyhow!(error))?;
+    let pooled_replay = replay_accounting(pooled_entries.clone(), &family_by_hash)
+        .map_err(|error| anyhow::anyhow!(error))?;
+    let mut per_skeleton = Vec::new();
+    for (id, _, _, _) in COHORT {
+        let Some(entries) = entries_by_skeleton.get(*id) else {
+            continue;
+        };
+        let (validated_starts, distinct_start_hashes, duplicate_basin_rate) =
+            start_group_metrics(starts.iter().filter(|start| start.skeleton == *id));
+        per_skeleton.push(GroupReplayRecord {
+            name: (*id).to_owned(),
+            validated_starts,
+            distinct_start_hashes,
+            duplicate_basin_rate,
+            replay: replay_accounting(entries.clone(), &family_by_hash)
+                .map_err(|error| anyhow::anyhow!(error))?,
+        });
+    }
+    let mut per_family = Vec::new();
+    for family in ["attacker", "caster", "channel", "pet", "dot"] {
+        let Some(entries) = entries_by_family.get(family) else {
+            continue;
+        };
+        let (validated_starts, distinct_start_hashes, duplicate_basin_rate) =
+            start_group_metrics(starts.iter().filter(|start| start.study_family == family));
+        per_family.push(GroupReplayRecord {
+            name: family.to_owned(),
+            validated_starts,
+            distinct_start_hashes,
+            duplicate_basin_rate,
+            replay: replay_accounting(entries.clone(), &family_by_hash)
+                .map_err(|error| anyhow::anyhow!(error))?,
+        });
+    }
+    let (archive, _) = replay_archive(pooled_entries).map_err(|error| anyhow::anyhow!(error))?;
     let pooled_archive = archive
         .entries()
         .iter()
@@ -813,6 +1056,7 @@ fn run_lns_study(
         data_fingerprint: fingerprint.to_owned(),
         source_sha256: source_sha256.to_owned(),
         code_commit: code_commit.to_owned(),
+        executable_sha256: executable_sha256.to_owned(),
         evaluator_semantic_version: gd_evaluator::hashes::EVALUATOR_SEMANTIC_VERSION,
         target_profile: TARGET_PROFILE_NAME,
         execution_profile: EXECUTION_PROFILE_NAME,
@@ -829,8 +1073,10 @@ fn run_lns_study(
             "roll_mode": "nominal",
         }),
         runs,
+        per_skeleton,
+        per_family,
+        pooled_replay,
         pooled_archive,
-        archive_replay,
     };
     fs::write(
         out_dir.join("lns.json"),
@@ -926,9 +1172,23 @@ fn main() -> Result<()> {
     );
     let code_commit = env::var("GDMM_STUDY_CODE_COMMIT")
         .context("GDMM_STUDY_CODE_COMMIT must identify the committed harness")?;
-    if code_commit.trim().is_empty() {
-        bail!("GDMM_STUDY_CODE_COMMIT cannot be empty");
+    let checkout_commit = Command::new("git")
+        .args(["-C", env!("CARGO_MANIFEST_DIR"), "rev-parse", "HEAD"])
+        .output()
+        .context("resolve checkout commit")?;
+    if !checkout_commit.status.success() {
+        bail!("cannot resolve checkout commit for study identity");
     }
+    let checkout_commit = String::from_utf8(checkout_commit.stdout)
+        .context("checkout commit is not UTF-8")?
+        .trim()
+        .to_owned();
+    if code_commit != checkout_commit {
+        bail!(
+            "GDMM_STUDY_CODE_COMMIT={code_commit:?} does not match checkout HEAD {checkout_commit}"
+        );
+    }
+    let executable_sha256 = sha256_hex(&fs::read(env::current_exe()?)?);
     let source_bytes = fs::read(&skeleton_path)?;
     let source_sha256 = sha256_hex(&source_bytes);
     if source_sha256.trim().is_empty() {
@@ -1289,6 +1549,7 @@ fn main() -> Result<()> {
         data_fingerprint: fingerprint,
         source_sha256: source_sha256.clone(),
         code_commit: code_commit.clone(),
+        executable_sha256: executable_sha256.clone(),
         evaluator_semantic_version: evaluator_semantic_version.to_owned(),
         target_profile: TARGET_PROFILE_NAME.to_owned(),
         execution_profile: EXECUTION_PROFILE_NAME.to_owned(),
@@ -1321,6 +1582,7 @@ fn main() -> Result<()> {
         data_fingerprint: &study.data_fingerprint,
         source_sha256,
         code_commit: &study.code_commit,
+        executable_sha256,
         evaluator_semantic_version: gd_evaluator::hashes::EVALUATOR_SEMANTIC_VERSION,
         target_profile: TARGET_PROFILE_NAME,
         execution_profile: EXECUTION_PROFILE_NAME,
@@ -1357,6 +1619,7 @@ fn main() -> Result<()> {
             &study.data_fingerprint,
             &study.source_sha256,
             &study.code_commit,
+            &study.executable_sha256,
             &skeleton_path,
             &study.starts,
             &builds_by_skeleton,
@@ -1368,4 +1631,81 @@ fn main() -> Result<()> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(hash: u64, dps: f32) -> ArchiveEntry {
+        ArchiveEntry {
+            hash,
+            build: Build::default(),
+            point: gd_search::archive::ArchivePoint::new([dps, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        }
+    }
+
+    #[test]
+    fn replay_aggregation_reports_all_nonfatal_losses_and_cells() {
+        let entries = vec![
+            entry(1, 1_000.0),
+            entry(1, 1_100.0), // duplicate hash
+            entry(2, 500.0),   // dominated
+            entry(3, 1_200.0), // same cell, better representative
+            entry(4, 1_100.0), // same-cell loss
+            entry(5, 2_000.0), // new cell, dominates the prior one
+        ];
+        let family_by_hash = HashMap::from([
+            (1, "attacker".to_owned()),
+            (2, "caster".to_owned()),
+            (3, "caster".to_owned()),
+            (4, "pet".to_owned()),
+            (5, "pet".to_owned()),
+        ]);
+        let accounting = replay_accounting(entries, &family_by_hash).expect("replay");
+        assert_eq!(accounting.input_entries, 6);
+        assert_eq!(accounting.accepted, 3);
+        assert_eq!(accounting.duplicate_hash, 1);
+        assert_eq!(accounting.dominated, 1);
+        assert_eq!(accounting.same_cell, 1);
+        assert_eq!(accounting.occupied_cells, 1);
+        assert_eq!(accounting.final_members, 1);
+        assert_eq!(accounting.retained_families, vec!["pet"]);
+    }
+
+    #[test]
+    fn start_and_final_quality_name_the_same_practical_primary_path() {
+        assert!(PRACTICAL_EVALUATION_PATH.contains("SearchEngine::eval"));
+        assert!(PRACTICAL_EVALUATION_PATH.contains("practical rotation"));
+        assert_eq!(TARGET_PROFILE_NAME, "boss");
+        assert_eq!(EXECUTION_PROFILE_NAME, "practical");
+    }
+
+    #[test]
+    fn start_group_metrics_counts_duplicate_attempts_not_only_retained_starts() {
+        let make = |status: &str, hash: &str| StartRecord {
+            skeleton: "s".to_owned(),
+            authoritative_playstyle: "caster".to_owned(),
+            study_family: "caster".to_owned(),
+            pair: [1, 2],
+            main_skill: "skill".to_owned(),
+            policy_identity: "policy".to_owned(),
+            variant: status.to_owned(),
+            status: status.to_owned(),
+            hash: Some(hash.to_owned()),
+            changed_slots: Vec::new(),
+            gates: None,
+            build_spec: None,
+            distinct: None,
+            distance_from_s0: None,
+            error: None,
+            elapsed_ms: 0.0,
+        };
+        let starts = [
+            make("validated", "a"),
+            make("duplicate", "a"),
+            make("validated", "b"),
+        ];
+        assert_eq!(start_group_metrics(starts.iter()), (3, 2, 1.0 / 3.0));
+    }
 }

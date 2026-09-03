@@ -39,10 +39,14 @@ For each skeleton:
 
 1. `S0` solves the ordinary complete build through `ConstraintKernel::solve`
    over all player-usable item domains.
-2. `S1` uses `RestrictedRepair` with free `{Head,Shoulders}`, one to two base
-   changes.
-3. `S2` uses `RestrictedRepair` with free `{Ring1,Ring2,Waist,Amulet}`, two to
-   four base changes.
+2. `S1` uses one `RestrictedRepair` with free
+   `{Head,Shoulders,Chest,Legs}`, exactly four base changes, and excludes the
+   S0 base item in each free slot.
+3. `S2` chains two disjoint production `RestrictedRepair` calls: first
+   `{Feet,Hands,Ring1,Ring2}`, then `{Waist,Amulet,Medal,Relic}`. Each call
+   makes exactly four base changes and excludes the S0 base item. The final S2
+   therefore has a deterministic minimum distance of eight gear slots from
+   S0 without expanding the kernel's four-slot topology.
 
 The template pins the main skill at its policy minimum of one point. This is
 important for current hard caps, including Bloody Pox. The kernel owns and
@@ -68,8 +72,17 @@ replayed and classified.
 `Archive::replay_diagnosed` routes entries through the existing transactional
 archive predicate and counts only non-fatal losses: duplicate canonical hash,
 dominated cell, and same-cell representative loss. It does not redefine
-epsilon cells, tie-breaking, or Pareto semantics. The study caller must sort
-the pooled candidates by its recorded deterministic order before replay.
+epsilon cells, tie-breaking, or Pareto semantics. The explicit `--run-lns`
+study mode emits this accounting per cell, per skeleton, per study family,
+and for the pooled archive, including input/accepted counts, occupied cells,
+final members, retained-family coverage, and start duplicate-basin metrics.
+The study caller sorts pooled candidates by canonical hash before replay.
+
+Each LNS cell also records raw evaluator/allocator/kernel work from the
+production `WorkSnapshot`, practical-rotation starting quality evaluated by
+the same primary-result path used by `SearchEngine`, final quality/front,
+and the nearest recorded structural start. A cross-family flag is only a
+nearest-start diagnostic; it is not evidence that LNS is globally adequate.
 
 For the portfolio result, report per-skeleton and pooled:
 
@@ -106,6 +119,8 @@ search classifications require the unrun 60-cell matrix.
 - `cargo check --manifest-path tools/prototypes/Cargo.toml --bin discover-portfolio-starts`
 - `cargo test -p gd-search archive::tests::deterministic_replay_counts_nonfatal_archive_losses --lib`
 - start-feasibility binary: 30 starts, 30 validated, no LNS cells
+- explicit LNS runner: `discover-portfolio-starts ... --run-lns` (configured,
+  not run in this phase)
 
 No GA, macro search, Search Space Compiler, kernel expansion, or production
 discover routing was added. The only production-library addition is the thin
