@@ -1,0 +1,3249 @@
+{
+  "format": "gdmm-m27-discover-portfolio-starts-v1",
+  "game_dir": "/Users/mycsina/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+  "game_version": "steam-build-24825149",
+  "version_source": "steam-manifest",
+  "data_fingerprint": "689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a",
+  "skeleton_source": "evidence/m23/discovery-v5/discovered-skeletons.json",
+  "cohort_size": 10,
+  "requested_starts": 30,
+  "validated_starts": 30,
+  "duplicate_start_losses": 0,
+  "distinct_validated_skeletons": 10,
+  "unique_validated_hashes": 30,
+  "duplicate_basin_rate": 0.0,
+  "basin_coverage": 1.0,
+  "validated_families": 5,
+  "starts": [
+    {
+      "skeleton": "attacker-cadence",
+      "family": "attacker",
+      "pair": [
+        1,
+        2
+      ],
+      "main_skill": "records/skills/playerclass01/cadence1.dbr",
+      "variant": "S0",
+      "status": "validated",
+      "hash": "cf237294044a80d5ce717bf2a662c77501ec88d4b9d59b18ddeb9636cd94b183",
+      "changed_slots": [],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          1,
+          2
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass01/cadence1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass01/cadence1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 27288.275082999997
+    },
+    {
+      "skeleton": "attacker-cadence",
+      "family": "attacker",
+      "pair": [
+        1,
+        2
+      ],
+      "main_skill": "records/skills/playerclass01/cadence1.dbr",
+      "variant": "S1",
+      "status": "validated",
+      "hash": "faa4dd0a9881fde813a0a388a5f3d454d9c77c20122116fbd67b3f0372cda1fc",
+      "changed_slots": [
+        "Head"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          1,
+          2
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/upgraded/gearhead/d023_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass01/cadence1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass01/cadence1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 669.516167
+    },
+    {
+      "skeleton": "attacker-cadence",
+      "family": "attacker",
+      "pair": [
+        1,
+        2
+      ],
+      "main_skill": "records/skills/playerclass01/cadence1.dbr",
+      "variant": "S2",
+      "status": "validated",
+      "hash": "26a427b3d3afc5430b66c3a976edd308c12ebebf765a9251c65413994c293e88",
+      "changed_slots": [
+        "Amulet",
+        "Ring 2"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          1,
+          2
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/upgraded/gearaccessories/necklaces/d002_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/gearaccessories/rings/c013_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass01/cadence1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass01/cadence1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 565.2892499999999
+    },
+    {
+      "skeleton": "attacker-onslaught",
+      "family": "attacker",
+      "pair": [
+        2,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/onslaught1.dbr",
+      "variant": "S0",
+      "status": "validated",
+      "hash": "4726f81976eb97b203d576295b94f3df631fb703347d7db3da547b36a3ebc73c",
+      "changed_slots": [],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          2,
+          10
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass10/onslaught1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass10/onslaught1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 27190.211042000003
+    },
+    {
+      "skeleton": "attacker-onslaught",
+      "family": "attacker",
+      "pair": [
+        2,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/onslaught1.dbr",
+      "variant": "S1",
+      "status": "validated",
+      "hash": "57e9cc436fa8c5c28c04c0b1265e45e8c16b1cf958eb41ab5aa8fda1fb174a73",
+      "changed_slots": [
+        "Head"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          2,
+          10
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/upgraded/gearhead/d023_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass10/onslaught1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass10/onslaught1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 664.305583
+    },
+    {
+      "skeleton": "attacker-onslaught",
+      "family": "attacker",
+      "pair": [
+        2,
+        10
+      ],
+      "main_skill": "records/skills/playerclass10/onslaught1.dbr",
+      "variant": "S2",
+      "status": "validated",
+      "hash": "e995476ef4dba20a8c29cd28824e1a7b11db5b432a6c80800ee5f72704705f9a",
+      "changed_slots": [
+        "Amulet",
+        "Ring 2"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          2,
+          10
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/upgraded/gearaccessories/necklaces/d002_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/gearaccessories/rings/c013_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass10/onslaught1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass10/onslaught1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 566.5845
+    },
+    {
+      "skeleton": "caster-grenado",
+      "family": "caster",
+      "pair": [
+        2,
+        5
+      ],
+      "main_skill": "records/skills/playerclass02/grenado1.dbr",
+      "variant": "S0",
+      "status": "validated",
+      "hash": "5c60b47096df119b28da21bb6deb3f3462e66ef6962bb372a69c2f8427b849b8",
+      "changed_slots": [],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          2,
+          5
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass02/grenado1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass02/grenado1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 27200.972834
+    },
+    {
+      "skeleton": "caster-grenado",
+      "family": "caster",
+      "pair": [
+        2,
+        5
+      ],
+      "main_skill": "records/skills/playerclass02/grenado1.dbr",
+      "variant": "S1",
+      "status": "validated",
+      "hash": "641fadee38710414a5b1d2a57c4cdcf8776e99d56afe2a46490f4cd4d0dd7ba2",
+      "changed_slots": [
+        "Head"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          2,
+          5
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/upgraded/gearhead/d023_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass02/grenado1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass02/grenado1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 664.538375
+    },
+    {
+      "skeleton": "caster-grenado",
+      "family": "caster",
+      "pair": [
+        2,
+        5
+      ],
+      "main_skill": "records/skills/playerclass02/grenado1.dbr",
+      "variant": "S2",
+      "status": "validated",
+      "hash": "1b53c9fa99f56ed99ff626ec5d985071c145c3976b5e9ec72c728ebc8530f964",
+      "changed_slots": [
+        "Amulet",
+        "Ring 2"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          2,
+          5
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/upgraded/gearaccessories/necklaces/d002_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/gearaccessories/rings/c013_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass02/grenado1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass02/grenado1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 564.993459
+    },
+    {
+      "skeleton": "caster-arcanemissile",
+      "family": "caster",
+      "pair": [
+        5,
+        7
+      ],
+      "main_skill": "records/skills/playerclass05/arcanemissile.dbr",
+      "variant": "S0",
+      "status": "validated",
+      "hash": "5b90ac9923cd4d15e7289319a27af92e324adecddfb32b44ce5f3308cf5c55d1",
+      "changed_slots": [],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          5,
+          7
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass05/arcanemissile.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass05/arcanemissile.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 27138.994625
+    },
+    {
+      "skeleton": "caster-arcanemissile",
+      "family": "caster",
+      "pair": [
+        5,
+        7
+      ],
+      "main_skill": "records/skills/playerclass05/arcanemissile.dbr",
+      "variant": "S1",
+      "status": "validated",
+      "hash": "a46a04f73fdf02f2fa79e862e35f2589eda19a6652a8f9880a4d8c3875bdff33",
+      "changed_slots": [
+        "Head"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          5,
+          7
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/upgraded/gearhead/d023_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass05/arcanemissile.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass05/arcanemissile.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 666.642917
+    },
+    {
+      "skeleton": "caster-arcanemissile",
+      "family": "caster",
+      "pair": [
+        5,
+        7
+      ],
+      "main_skill": "records/skills/playerclass05/arcanemissile.dbr",
+      "variant": "S2",
+      "status": "validated",
+      "hash": "ea58d0aa2964d7eacaba807bb7a7c369977cc6bf74b174ca29807f495cd166a8",
+      "changed_slots": [
+        "Amulet",
+        "Ring 2"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          5,
+          7
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/upgraded/gearaccessories/necklaces/d002_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/gearaccessories/rings/c013_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass05/arcanemissile.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass05/arcanemissile.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 568.888458
+    },
+    {
+      "skeleton": "channel-aetherray-1-5",
+      "family": "channel",
+      "pair": [
+        1,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+      "variant": "S0",
+      "status": "validated",
+      "hash": "cb18d5558fa1bd6ff41613309283e1d38728b83930ee10df47501865ceaa2485",
+      "changed_slots": [],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          1,
+          5
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass05/aetherray1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 27195.900125
+    },
+    {
+      "skeleton": "channel-aetherray-1-5",
+      "family": "channel",
+      "pair": [
+        1,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+      "variant": "S1",
+      "status": "validated",
+      "hash": "323c001a3c33a1bf9de76fa1378d556b54829c80e0b43c769630406fbfb8378a",
+      "changed_slots": [
+        "Head"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          1,
+          5
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/upgraded/gearhead/d023_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass05/aetherray1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 659.002209
+    },
+    {
+      "skeleton": "channel-aetherray-1-5",
+      "family": "channel",
+      "pair": [
+        1,
+        5
+      ],
+      "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+      "variant": "S2",
+      "status": "validated",
+      "hash": "96edce9f33672c7a4d4b4675d64afaec50173485948ab94d0e3b9867689cd2a2",
+      "changed_slots": [
+        "Amulet",
+        "Ring 2"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          1,
+          5
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/upgraded/gearaccessories/necklaces/d002_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/gearaccessories/rings/c013_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass05/aetherray1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 564.0515
+    },
+    {
+      "skeleton": "channel-aetherray-5-7",
+      "family": "channel",
+      "pair": [
+        5,
+        7
+      ],
+      "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+      "variant": "S0",
+      "status": "validated",
+      "hash": "4c15103379e7e34ee214c962f55c13d47717ac63573685e3116037a0fb60fb67",
+      "changed_slots": [],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          5,
+          7
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass05/aetherray1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 27223.903958000003
+    },
+    {
+      "skeleton": "channel-aetherray-5-7",
+      "family": "channel",
+      "pair": [
+        5,
+        7
+      ],
+      "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+      "variant": "S1",
+      "status": "validated",
+      "hash": "9b2e010b31285a0722ea5bc0089f40fd3e12651c30477f84007eb03cf61c23d6",
+      "changed_slots": [
+        "Head"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          5,
+          7
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/upgraded/gearhead/d023_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass05/aetherray1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 660.522542
+    },
+    {
+      "skeleton": "channel-aetherray-5-7",
+      "family": "channel",
+      "pair": [
+        5,
+        7
+      ],
+      "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+      "variant": "S2",
+      "status": "validated",
+      "hash": "e85a40b78770986c9713eb18f0cbf9587f45bb82b7b466bb50297aa5912784f3",
+      "changed_slots": [
+        "Amulet",
+        "Ring 2"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          5,
+          7
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/upgraded/gearaccessories/necklaces/d002_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/gearaccessories/rings/c013_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass05/aetherray1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass05/aetherray1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 561.639916
+    },
+    {
+      "skeleton": "pet-hellhound",
+      "family": "pet",
+      "pair": [
+        1,
+        3
+      ],
+      "main_skill": "records/skills/playerclass03/summon_hellhound1.dbr",
+      "variant": "S0",
+      "status": "validated",
+      "hash": "934ed7e42465b1bc54756cfbdf5183de92e86c3fc2133c1e2002ad62d2ea7685",
+      "changed_slots": [],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          1,
+          3
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass03/summon_hellhound1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass03/summon_hellhound1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 27219.047333
+    },
+    {
+      "skeleton": "pet-hellhound",
+      "family": "pet",
+      "pair": [
+        1,
+        3
+      ],
+      "main_skill": "records/skills/playerclass03/summon_hellhound1.dbr",
+      "variant": "S1",
+      "status": "validated",
+      "hash": "6339ff52f6c67b52d538a120f625d2a3dc8822b400d3a9f49f1b5217f23b8eff",
+      "changed_slots": [
+        "Head"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          1,
+          3
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/upgraded/gearhead/d023_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass03/summon_hellhound1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass03/summon_hellhound1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 662.024458
+    },
+    {
+      "skeleton": "pet-hellhound",
+      "family": "pet",
+      "pair": [
+        1,
+        3
+      ],
+      "main_skill": "records/skills/playerclass03/summon_hellhound1.dbr",
+      "variant": "S2",
+      "status": "validated",
+      "hash": "3fe36e5c4cb974d629be6a1b394b230dc45b0ac6e7695686035ce847393d52d8",
+      "changed_slots": [
+        "Amulet",
+        "Ring 2"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          1,
+          3
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/upgraded/gearaccessories/necklaces/d002_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/gearaccessories/rings/c013_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass03/summon_hellhound1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass03/summon_hellhound1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 563.921417
+    },
+    {
+      "skeleton": "pet-briarthorn",
+      "family": "pet",
+      "pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
+      "variant": "S0",
+      "status": "validated",
+      "hash": "0c0314c1b884901ea112be7e42f0490b5abf9f37a8efda859c5131319538fbee",
+      "changed_slots": [],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          2,
+          6
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass06/summon_briarthorn1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 27197.431084
+    },
+    {
+      "skeleton": "pet-briarthorn",
+      "family": "pet",
+      "pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
+      "variant": "S1",
+      "status": "validated",
+      "hash": "27ede635848d47c0b2ce6e8993075f4f476351358c5fc6535b55d1ea3cc57b3e",
+      "changed_slots": [
+        "Head"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          2,
+          6
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/upgraded/gearhead/d023_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass06/summon_briarthorn1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 662.833125
+    },
+    {
+      "skeleton": "pet-briarthorn",
+      "family": "pet",
+      "pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
+      "variant": "S2",
+      "status": "validated",
+      "hash": "690d03d0531bd73629b401b51408a8cc50dea1ee2c51690a68f0d663ea56fd04",
+      "changed_slots": [
+        "Amulet",
+        "Ring 2"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          2,
+          6
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/upgraded/gearaccessories/necklaces/d002_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/gearaccessories/rings/c013_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass06/summon_briarthorn1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 562.6262079999999
+    },
+    {
+      "skeleton": "dot-pox",
+      "family": "dot",
+      "pair": [
+        3,
+        4
+      ],
+      "main_skill": "records/skills/playerclass03/pox1.dbr",
+      "variant": "S0",
+      "status": "validated",
+      "hash": "7069c1df8b3188bc46ce505f5af8a40b52e32236ebfea507585c4ad911230b7d",
+      "changed_slots": [],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          3,
+          4
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass03/pox1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass03/pox1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 27113.074542
+    },
+    {
+      "skeleton": "dot-pox",
+      "family": "dot",
+      "pair": [
+        3,
+        4
+      ],
+      "main_skill": "records/skills/playerclass03/pox1.dbr",
+      "variant": "S1",
+      "status": "validated",
+      "hash": "67c05b84fdd61a2e040774942aa1b67dc5f65c0d9de5d48fbc99095083f857e8",
+      "changed_slots": [
+        "Head"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          3,
+          4
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/upgraded/gearhead/d023_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass03/pox1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass03/pox1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 661.790708
+    },
+    {
+      "skeleton": "dot-pox",
+      "family": "dot",
+      "pair": [
+        3,
+        4
+      ],
+      "main_skill": "records/skills/playerclass03/pox1.dbr",
+      "variant": "S2",
+      "status": "validated",
+      "hash": "cd171df95fdf286a22dd14019850aee97bb9f97f4f5665876ad44d8473ef4039",
+      "changed_slots": [
+        "Amulet",
+        "Ring 2"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          3,
+          4
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/upgraded/gearaccessories/necklaces/d002_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/gearaccessories/rings/c013_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass03/pox1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass03/pox1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 567.8792080000001
+    },
+    {
+      "skeleton": "dot-devouringswarm",
+      "family": "dot",
+      "pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+      "variant": "S0",
+      "status": "validated",
+      "hash": "c99457dace6f0e85d2671a8eeec78cbf3aac79be8e14cb16db33e6deb7b597ed",
+      "changed_slots": [],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          2,
+          6
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass06/devouringswarm1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 27261.573458000003
+    },
+    {
+      "skeleton": "dot-devouringswarm",
+      "family": "dot",
+      "pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+      "variant": "S1",
+      "status": "validated",
+      "hash": "8c0a670ffd49bee40b91c5fe1b9023feb19ddf814b36417cea7fad0ce0af27fa",
+      "changed_slots": [
+        "Head"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          2,
+          6
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/awakened/gearaccessories/necklaces/c051_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/upgraded/gearhead/d023_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/upgraded/gearaccessories/rings/d006_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass06/devouringswarm1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 660.4105
+    },
+    {
+      "skeleton": "dot-devouringswarm",
+      "family": "dot",
+      "pair": [
+        2,
+        6
+      ],
+      "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+      "variant": "S2",
+      "status": "validated",
+      "hash": "37d03b164fb6074943c5ab2af2dde64cc6706bd7d10dbf2958aabf527d9b5d6e",
+      "changed_slots": [
+        "Amulet",
+        "Ring 2"
+      ],
+      "gates": {
+        "complete": true,
+        "validator": true,
+        "policy": true,
+        "requirements": true,
+        "constraint_report": true,
+        "set_parity": true
+      },
+      "build_spec": {
+        "attributes": [
+          0,
+          0,
+          0
+        ],
+        "classes": [
+          2,
+          6
+        ],
+        "devotion_points_spent": 0,
+        "devotion_stars": [],
+        "devotions": [],
+        "enemy_absorption": 0.0,
+        "enemy_armor": 0.0,
+        "enemy_da": 0.0,
+        "enemy_resists": [
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0,
+          0.0
+        ],
+        "gear": {
+          "Amulet": {
+            "item": "records/items/upgraded/gearaccessories/necklaces/d002_necklace.dbr"
+          },
+          "Chest": {
+            "item": "records/items/upgraded/geartorso/c047_torso.dbr"
+          },
+          "Feet": {
+            "item": "records/items/upgraded/gearfeet/d003_feet.dbr"
+          },
+          "Hands": {
+            "item": "records/items/gearhands/c205_hands.dbr"
+          },
+          "Head": {
+            "item": "records/items/faction/head/f206b_head.dbr"
+          },
+          "Legs": {
+            "item": "records/items/gearlegs/d308_legs.dbr"
+          },
+          "Main Hand": {
+            "item": "records/items/faction/weapons/swords1h/f104a_sword.dbr"
+          },
+          "Medal": {
+            "item": "records/items/gearaccessories/medals/d109_medal.dbr"
+          },
+          "Off Hand": {
+            "item": "records/items/upgraded/gearweapons/shields/c017_shield.dbr"
+          },
+          "Relic": {
+            "item": "records/items/gearrelic/d306_relic.dbr"
+          },
+          "Ring 1": {
+            "item": "records/items/gearaccessories/rings/d311_ring.dbr"
+          },
+          "Ring 2": {
+            "item": "records/items/gearaccessories/rings/c013_ring.dbr"
+          },
+          "Shoulders": {
+            "item": "records/items/gearshoulders/b101e_shoulder.dbr"
+          },
+          "Waist": {
+            "item": "records/items/awakened/gearaccessories/waist/c207_waist.dbr"
+          }
+        },
+        "main_skill": "records/skills/playerclass06/devouringswarm1.dbr",
+        "mastery": [
+          50,
+          50
+        ],
+        "skills": {
+          "records/skills/playerclass06/devouringswarm1.dbr": 1
+        },
+        "weapon_swap": "single"
+      },
+      "distinct": true,
+      "error": null,
+      "elapsed_ms": 563.076125
+    }
+  ]
+}

@@ -659,6 +659,20 @@ pub enum ArchiveRejection {
     Dominated,
 }
 
+/// Deterministic insertion accounting for an externally pooled study.
+///
+/// This is deliberately a thin wrapper around the production insertion
+/// predicate. It does not alter epsilon cells, tie-breaking, or Pareto
+/// semantics; callers control order and can therefore replay a recorded pool
+/// exactly while retaining the reason each candidate was not kept.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveReplayStats {
+    pub inserted: usize,
+    pub duplicate_hash: usize,
+    pub dominated: usize,
+    pub same_cell: usize,
+}
+
 /// The result of adding one candidate to an improvement front.
 ///
 /// The baseline stays outside the archive. This keeps it visible even when
@@ -1008,6 +1022,25 @@ impl Archive {
             removed_by_dominance,
             net_len_change,
         })
+    }
+
+    /// Replay a deterministic candidate pool through the authoritative
+    /// archive insertion path and count non-fatal losses by reason.
+    pub fn replay_diagnosed(
+        &mut self,
+        entries: impl IntoIterator<Item = ArchiveEntry>,
+    ) -> Result<ArchiveReplayStats, ArchiveRejection> {
+        let mut stats = ArchiveReplayStats::default();
+        for entry in entries {
+            match self.insert_diagnosed(entry.hash, entry.build, entry.point) {
+                Ok(_) => stats.inserted += 1,
+                Err(ArchiveRejection::DuplicateHash) => stats.duplicate_hash += 1,
+                Err(ArchiveRejection::Dominated) => stats.dominated += 1,
+                Err(ArchiveRejection::CellRepresentative) => stats.same_cell += 1,
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(stats)
     }
 
     /// Test-harness insertion. Production search uses SearchEngine's
@@ -2903,6 +2936,39 @@ mod tests {
         );
         assert_eq!(delta.net_len_change, -1);
         assert_eq!(dominated.entries()[0].hash, 5);
+    }
+
+    #[test]
+    fn deterministic_replay_counts_nonfatal_archive_losses() {
+        let config = ArchiveConfig {
+            epsilons: [10.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+        };
+        let entry = |hash, dps| ArchiveEntry {
+            hash,
+            build: Build::default(),
+            point: point([dps, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+        };
+        let mut archive = Archive::new(config);
+        let stats = archive
+            .replay_diagnosed([
+                entry(1, 101.0), // inserted
+                entry(1, 102.0), // duplicate hash
+                entry(2, 95.0),  // dominated by the first cell
+                entry(3, 109.0), // same cell, better representative
+                entry(4, 103.0), // same-cell loss
+                entry(5, 130.0), // inserted and dominates the prior cell
+            ])
+            .expect("valid replay");
+        assert_eq!(
+            stats,
+            ArchiveReplayStats {
+                inserted: 3,
+                duplicate_hash: 1,
+                dominated: 1,
+                same_cell: 1,
+            }
+        );
+        assert_eq!(archive.entries()[0].hash, 5);
     }
 
     #[test]

@@ -6,7 +6,9 @@ edition = "2024"
 [dependencies]
 anyhow = "1"
 serde_json = "1"
+serde = { version = "1", features = ["derive"] }
 sha2 = "0.10"
+gd-rotation = { path = "../../crates/gd-rotation" }
 gd-model = { path = "../../crates/gd-model" }
 gd-constraints = { path = "../../crates/gd-constraints" }
 gd-data = { path = "../../crates/gd-data" }
@@ -28,5 +30,9 @@ path = "validate_builds.rs"
 [[bin]]
 name = "layer1-acceptance"
 path = "layer1_acceptance.rs"
+
+[[bin]]
+name = "discover-portfolio-starts"
+path = "discover_portfolio_starts.rs"
 
 [workspace]

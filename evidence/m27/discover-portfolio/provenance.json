@@ -1,0 +1,24 @@
+{
+  "format": "gdmm-m27-discover-portfolio-provenance-v1",
+  "game_dir": "/Users/mycsina/Library/Application Support/CrossOver/Bottles/Steam/drive_c/Program Files (x86)/Steam/steamapps/common/Grim Dawn",
+  "game_version": "steam-build-24825149",
+  "version_source": "steam-manifest",
+  "data_fingerprint": "689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a",
+  "skeleton_source": "evidence/m23/discovery-v5/discovered-skeletons.json",
+  "cohort": [
+    {"id": "attacker-cadence", "mastery_pair": [1, 2], "main_skill": "records/skills/playerclass01/cadence1.dbr", "family": "attacker"},
+    {"id": "attacker-onslaught", "mastery_pair": [2, 10], "main_skill": "records/skills/playerclass10/onslaught1.dbr", "family": "attacker"},
+    {"id": "caster-grenado", "mastery_pair": [2, 5], "main_skill": "records/skills/playerclass02/grenado1.dbr", "family": "caster"},
+    {"id": "caster-arcanemissile", "mastery_pair": [5, 7], "main_skill": "records/skills/playerclass05/arcanemissile1.dbr", "family": "caster"},
+    {"id": "channel-aetherray-1-5", "mastery_pair": [1, 5], "main_skill": "records/skills/playerclass05/aetherray1.dbr", "family": "channel"},
+    {"id": "channel-aetherray-5-7", "mastery_pair": [5, 7], "main_skill": "records/skills/playerclass05/aetherray1.dbr", "family": "channel"},
+    {"id": "pet-hellhound", "mastery_pair": [1, 3], "main_skill": "records/skills/playerclass03/summon_hellhound1.dbr", "family": "pet"},
+    {"id": "pet-briarthorn", "mastery_pair": [2, 6], "main_skill": "records/skills/playerclass06/summon_briarthorn1.dbr", "family": "pet"},
+    {"id": "dot-pox", "mastery_pair": [3, 4], "main_skill": "records/skills/playerclass03/pox1.dbr", "family": "dot"},
+    {"id": "dot-devouringswarm", "mastery_pair": [2, 6], "main_skill": "records/skills/playerclass06/devouringswarm1.dbr", "family": "dot"}
+  ],
+  "start_factory": "ConstraintKernel::solve S0; RestrictedRepair S1 free={Head,Shoulders} min=1 max=2; RestrictedRepair S2 free={Ring1,Ring2,Waist,Amulet} min=2 max=4",
+  "gates": ["complete", "validator", "policy", "requirements", "constraint_report", "set_parity"],
+  "lns_matrix": "not run; configured helper is 10 skeletons x 3 starts x seeds={17,41}, 128 actions, 2000 evaluator requests, 20000 allocator probes, 60s",
+  "archive_replay": "Archive::replay_diagnosed; caller order is authoritative and rejection categories are duplicate_hash, dominated, same_cell"
+}

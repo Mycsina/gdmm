@@ -265,7 +265,9 @@ dependencies = [
  "gd-data",
  "gd-evaluator",
  "gd-model",
+ "gd-rotation",
  "gd-search",
+ "serde",
  "serde_json",
  "sha2",
 ]
