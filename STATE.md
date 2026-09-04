@@ -29,9 +29,21 @@ Discover is `PORTFOLIO-SUFFICIENT` at the tested objective and archive level.
 The intended product route is a multi-start skeleton portfolio with local
 uniform LNS below it. Production discover routing is not changed by M27.
 
+### EvaluationSession
+
+M28 EvaluationSession foundation is current and complete. It keeps one loaded
+runtime, a baseline and current `Build`, policy and context, typed mutations,
+typed invalidation, comparisons, and delegated improve/discover operations.
+M28 preserves standalone evaluation semantics. It is not a performance
+project.
+
+Imported static evaluation and named comparisons remain supported. Imported-roll
+improve is a typed deferred operation until candidate-local roll identity can
+cross the search boundary. It must not fall back to nominal rolls.
+
 ### Next
 
-The next milestone is the M28 EvaluationSession semantic foundation. Its
+The next milestone is M29 CLI consolidation around the session. The shared
 architecture is:
 
 ```text
