@@ -20,8 +20,9 @@ Do not put historical narrative here. Historical semantic changes belong in `OPT
 - M26-C controller decision: constrained `improve` uses compatible joint
   actions with uniform scheduling. Adaptive ALNS and UCB are not retained as
   product controllers.
-- M27 improve real-start study: `WAITING_FOR_REAL_START_EVIDENCE`; only two
-  materially different feasible real Grenado starts pass one shared problem.
+- M27 improve real-start study: `RESOURCE-LIMITED`; the retained 12-cell run
+  was censored by work caps and used protocol-invalid old A/B inputs. Its raw
+  `LOCAL-ONLY` label is superseded. No topology conclusion is valid.
 - M27 discover portfolio study: `PORTFOLIO-SUFFICIENT` at the tested
   objective/archive level. The fixed matrix has 30/30 feasible distinct
   starts and 60/60 completed cells. See `evidence/m27/`.
@@ -124,15 +125,24 @@ future controller research.
 
 ## M27 search-topology checkpoint
 
-The bounded `improve` real-start study stopped before LNS. The current corpus
-has two accepted feasible Grenado starts for the fixed classes, main skill,
-policy, target, execution profile, domains, and hard floors. Family C is
-structurally distinct but has Pierce 77, which is three points below the floor
-of 80. The earlier normalized start artifacts remain preserved, but they are
-not active fixtures. No `BROAD-ENOUGH`, `LOCAL-ONLY`, or `RESOURCE-LIMITED`
-decision is claimed. The next input is a third genuine source or owner approval
-to repair Family C. EvaluationSession remains blocked until this question is
-resolved.
+The bounded `improve` real-start study ran all 12 requested cells, but it is
+`RESOURCE-LIMITED`. Eleven cells reached the 2,000 full-evaluator cap and
+Family A seed 73 reached the 20,000 allocator-probe cap. The raw report called
+these cells `completed` because it checked only the wall limit; the corrected
+runner gives work caps precedence.
+
+The run also used old `[50,0]` source-derived or materialized A/B fixtures, not
+the requested genuine `[50,50]` real-save inputs. Its provisional
+`LOCAL-ONLY` result is superseded and cannot support a basin or global-search
+conclusion. Family C is now retained separately as
+`REAL-SOURCE / MINIMALLY-FEASIBILITY-REPAIRED`: one Main Hand augment change
+raises Pierce from 77 to 85, with source identity and rolls preserved. See
+`evidence/m27/improve-start-sensitivity-correction.md`.
+
+The next evidence, if authorized, is action-family cost profiling or a revised
+realistic raw-work budget with correct inputs. Do not rerun the matrix in this
+checkpoint. EvaluationSession remains blocked under the current milestone
+order.
 
 The bounded `discover` portfolio study completed 60/60 matched cells from
 30/30 feasible distinct starts across five structural families. Fifty-four

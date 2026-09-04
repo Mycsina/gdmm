@@ -39,6 +39,10 @@ use std::{
 const TARGET_NAME: &str = "full-scale-grenado";
 const EXECUTION_PROFILE: &str = "practical";
 const REPAIRED_C_LABEL: &str = "REAL-SOURCE / MINIMALLY-FEASIBILITY-REPAIRED";
+const GENUINE_FEASIBLE_LABEL: &str = "REAL-SOURCE / GENUINE-FEASIBLE";
+const INPUT_CONTRACT: &str = "evidence/m27/improve-start-input-contract.json";
+const FULL_EVALUATOR_CAP: u64 = 2_000;
+const ALLOCATOR_PROBE_CAP: u64 = 20_000;
 const SEEDS: [u64; 4] = [17, 29, 41, 73];
 const START_NAMES: [&str; 3] = ["Family A", "Family B", "Family C"];
 
@@ -57,6 +61,7 @@ struct Distance {
 struct StartInput {
     family: String,
     label: String,
+    input_class: String,
     spec: String,
     source_sha256: String,
     study_spec_sha256: String,
@@ -124,6 +129,94 @@ struct StudyReport {
 
 fn hash_hex(hash: u64) -> String {
     sha256_hex(&hash.to_le_bytes())
+}
+
+fn conventional_median(values: &mut [f32]) -> f32 {
+    if values.is_empty() {
+        return 0.0;
+    }
+    values.sort_by(|a, b| a.total_cmp(b));
+    let middle = values.len() / 2;
+    if values.len() % 2 == 1 {
+        values[middle]
+    } else {
+        (values[middle - 1] + values[middle]) / 2.0
+    }
+}
+
+fn cap_reasons(work: gd_evaluator::cache::WorkSnapshot) -> Vec<&'static str> {
+    let mut reasons = Vec::new();
+    if work.full_evaluator_requests >= FULL_EVALUATOR_CAP {
+        reasons.push("full evaluator request cap");
+    }
+    if work.allocator_probes >= ALLOCATOR_PROBE_CAP {
+        reasons.push("allocator probe cap");
+    }
+    reasons
+}
+
+fn expected_input_class(family: &str) -> &'static str {
+    if family == "Family C" {
+        REPAIRED_C_LABEL
+    } else {
+        GENUINE_FEASIBLE_LABEL
+    }
+}
+
+fn validate_contract_entry(family: &str, path: &Path, entry: &Value) -> Result<String> {
+    let expected = expected_input_class(family);
+    let actual = entry
+        .get("input_class")
+        .and_then(Value::as_str)
+        .with_context(|| format!("{family} input contract has no input_class"))?;
+    if actual != expected {
+        bail!(
+            "{family} input class mismatch: requested {expected:?}, contract records {actual:?}"
+        );
+    }
+    let listed_path = entry
+        .get("study_spec")
+        .and_then(Value::as_str)
+        .with_context(|| format!("{family} input contract has no study_spec"))?;
+    if listed_path != path.to_string_lossy() {
+        bail!(
+            "{family} input path mismatch: requested {:?}, contract records {:?}",
+            path,
+            listed_path
+        );
+    }
+    let source_mastery = entry
+        .get("source_mastery")
+        .and_then(Value::as_array)
+        .with_context(|| format!("{family} input contract has no source_mastery"))?;
+    let mastery = source_mastery
+        .iter()
+        .map(|value| value.as_u64().map(|value| value as u16))
+        .collect::<Option<Vec<_>>>()
+        .with_context(|| format!("{family} input contract has invalid source_mastery"))?;
+    if mastery != [50, 50] {
+        bail!(
+            "{family} input contract source mastery must be [50,50], got {mastery:?}"
+        );
+    }
+    Ok(actual.to_owned())
+}
+
+fn validate_input_contract(family: &str, path: &Path) -> Result<String> {
+    let raw: Value = serde_json::from_str(
+        &fs::read_to_string(INPUT_CONTRACT)
+            .with_context(|| format!("read input contract {INPUT_CONTRACT}"))?,
+    )?;
+    let entry = raw
+        .get("inputs")
+        .and_then(Value::as_array)
+        .and_then(|inputs| {
+            inputs
+                .iter()
+                .find(|entry| entry.get("family").and_then(Value::as_str) == Some(family))
+        })
+        .with_context(|| format!("no {family} entry in {INPUT_CONTRACT}"))?;
+    validate_contract_entry(family, path, entry)
 }
 
 fn parse_args() -> Result<(PathBuf, [PathBuf; 3], PathBuf, bool)> {
@@ -404,9 +497,17 @@ fn decision(cells: &[Cell], starts: usize) -> Value {
         && by_family
             .values()
             .all(|cells| cells.len() >= SEEDS.len().saturating_sub(1));
+    let full_evaluator_cap_hits = cells
+        .iter()
+        .filter(|cell| cell.work.full_evaluator_requests >= FULL_EVALUATOR_CAP)
+        .count();
+    let allocator_probe_cap_hits = cells
+        .iter()
+        .filter(|cell| cell.work.allocator_probes >= ALLOCATOR_PROBE_CAP)
+        .count();
     let shared_cap_hits = cells
         .iter()
-        .filter(|cell| cell.stop.contains("cap"))
+        .filter(|cell| !cap_reasons(cell.work).is_empty())
         .count();
     let resource_limited = !complete || !family_counts_ok || shared_cap_hits > 1;
     let improve_counts = by_family
@@ -420,13 +521,9 @@ fn decision(cells: &[Cell], starts: usize) -> Value {
                 .iter()
                 .filter_map(|row| row.final_practical_quality)
                 .collect::<Vec<_>>();
-            qualities.sort_by(|a, b| a.total_cmp(b));
             (
                 (*family).to_owned(),
-                qualities
-                    .get(qualities.len().saturating_sub(1) / 2)
-                    .copied()
-                    .unwrap_or(0.0),
+                conventional_median(&mut qualities),
             )
         })
         .collect::<BTreeMap<_, _>>();
@@ -490,6 +587,8 @@ fn decision(cells: &[Cell], starts: usize) -> Value {
             "cell_count": cells.len(),
             "expected_cell_count": starts * SEEDS.len(),
             "family_counts_ok": family_counts_ok,
+            "full_evaluator_cap_hits": full_evaluator_cap_hits,
+            "allocator_probe_cap_hits": allocator_probe_cap_hits,
             "shared_product_cap_hits": shared_cap_hits,
             "improvements_per_family": improve_counts,
             "median_final_quality": medians,
@@ -499,7 +598,7 @@ fn decision(cells: &[Cell], starts: usize) -> Value {
             "local_improvement_check": local
         },
         "rules": {
-            "resource_limited_precedence": "fewer than 12 complete, fewer than 3 completed seeds for a family, or more than one shared product-cap cell",
+            "resource_limited_precedence": "fewer than 12 complete, fewer than 3 completed seeds for a family, or more than one cell reaches a product work cap; work caps take precedence even when the wall stop says completed",
             "broad_enough": "all complete; each family improves in >=3/4 seeds; quality/front comparison must be reviewed from the cell fronts",
             "local_only": "all complete; every family improves at least once; a material quality or frontier separation is required"
         }
@@ -519,13 +618,18 @@ fn source_repair_value(path: &Path, family: &str) -> Option<Value> {
         "source_sha256": "d7b5e599275d59fb936d0a74ef7e23745025af9552ece46163f8693ff380d548",
         "source_canonical_hash": "cf478c8ca3fa7169",
         "selected_delta": raw.get("selected_delta").or_else(|| raw.get("delta")).cloned().unwrap_or(Value::Null),
-        "alternatives": raw.get("all_feasible_alternatives").cloned().unwrap_or(Value::Null)
+        "alternatives": raw
+            .get("all_selected_optimum_alternatives")
+            .or_else(|| raw.get("all_structurally_minimal_alternatives"))
+            .cloned()
+            .unwrap_or(Value::Null)
     }))
 }
 
 fn validate_start(
     path: &Path,
     family: &str,
+    input_class: &str,
     trees: &[skills::ClassTree],
     db: &ItemDb,
     dev: &devotions::DevotionDb,
@@ -579,7 +683,7 @@ fn validate_start(
     let label = if family == "Family C" {
         REPAIRED_C_LABEL.to_owned()
     } else {
-        "REAL-SOURCE".to_owned()
+        GENUINE_FEASIBLE_LABEL.to_owned()
     };
     let c = source_repair_value(path, family);
     if family == "Family C" && hash != 8_187_755_809_990_603_557_u64 {
@@ -593,6 +697,7 @@ fn validate_start(
         StartInput {
             family: family.to_owned(),
             label,
+            input_class: input_class.to_owned(),
             spec: path.display().to_string(),
             source_sha256: if family == "Family C" {
                 "d7b5e599275d59fb936d0a74ef7e23745025af9552ece46163f8693ff380d548".to_owned()
@@ -621,6 +726,11 @@ fn validate_start(
 fn main() -> Result<()> {
     let (game_dir, paths, out_dir, run) = parse_args()?;
     fs::create_dir_all(&out_dir)?;
+    let input_classes = paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| validate_input_contract(START_NAMES[index], path))
+        .collect::<Result<Vec<_>>>()?;
     let store = store::load_model_store(&game_dir)?;
     let data_provenance = store.provenance.fingerprint();
     let data_fingerprint = gd_evaluator::hashes::hash_str(0, &data_provenance);
@@ -650,7 +760,16 @@ fn main() -> Result<()> {
     for (index, path) in paths.iter().enumerate() {
         let family = START_NAMES[index];
         let (build, start) =
-            validate_start(path, family, &trees, &db, &dev, &ev_for_input, &target)?;
+            validate_start(
+                path,
+                family,
+                &input_classes[index],
+                &trees,
+                &db,
+                &dev,
+                &ev_for_input,
+                &target,
+            )?;
         builds.push(build);
         starts.push(start);
     }
@@ -807,10 +926,17 @@ fn main() -> Result<()> {
                 first_improvement_ms,
                 work: outcome.work,
                 elapsed_ms: outcome.elapsed.as_secs_f64() * 1000.0,
-                stop: if outcome.elapsed >= Duration::from_secs(60) {
-                    "wall cap".to_owned()
-                } else {
-                    "completed".to_owned()
+                stop: {
+                    let reasons = cap_reasons(outcome.work);
+                    if reasons.is_empty() {
+                        if outcome.elapsed >= Duration::from_secs(60) {
+                            "wall cap".to_owned()
+                        } else {
+                            "completed".to_owned()
+                        }
+                    } else {
+                        reasons.join(" + ")
+                    }
                 },
                 start_distance: final_distance,
                 nearest_start_family,
@@ -915,15 +1041,39 @@ mod tests {
     }
 
     #[test]
-    fn resource_limit_precedes_other_outcomes() {
+    fn work_cap_precedes_wall_completion() {
         let mut cells = Vec::new();
         for family in START_NAMES.iter().take(2) {
             for seed in SEEDS {
                 cells.push(cell(family, seed));
             }
         }
+        cells[0].work.full_evaluator_requests = FULL_EVALUATOR_CAP;
         let result = decision(&cells, 3);
         assert_eq!(result["outcome"], "RESOURCE-LIMITED");
+        assert_eq!(result["checks"]["full_evaluator_cap_hits"], 1);
+    }
+
+    #[test]
+    fn even_median_uses_two_middle_values() {
+        let mut values = [1.0, 9.0, 3.0, 7.0];
+        assert_eq!(conventional_median(&mut values), 5.0);
+    }
+
+    #[test]
+    fn provenance_mismatch_fails_closed() {
+        let entry = json!({
+            "input_class": "SOURCE-DERIVED / NORMALIZED",
+            "study_spec": "evidence/m27/real-starts/survivalist.json",
+            "source_mastery": [50, 0]
+        });
+        let error = validate_contract_entry(
+            "Family A",
+            Path::new("evidence/m27/real-starts/survivalist.json"),
+            &entry,
+        )
+        .expect_err("a normalized source must not satisfy a genuine request");
+        assert!(error.to_string().contains("input class mismatch"));
     }
 
     #[test]

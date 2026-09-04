@@ -288,14 +288,23 @@ Every heuristic remains replaceable until evidence earns permanence.
 
 ### `improve` real-start sensitivity
 
-The study is **WAITING_FOR_REAL_START_EVIDENCE**. It found two accepted
-feasible real Grenado starts for one fixed problem, but not the required third
-materially different start. Family C is structurally distinct and has Pierce
-77 against the hard floor of 80. The normalized start artifacts remain
-historical evidence and are not active fixtures. No LNS cell ran, so no
-`BROAD-ENOUGH`, `LOCAL-ONLY`, or `RESOURCE-LIMITED` decision is valid.
+The retained 12-cell run is **RESOURCE-LIMITED**. Eleven cells reached the
+2,000 full-evaluator cap, and Family A seed 73 reached the 20,000
+allocator-probe cap. The raw report called these cells `completed` because it
+checked only the wall limit. The corrected runner now gives work-cap hits
+precedence.
 
-EvaluationSession stays blocked until this source gap is resolved.
+The run also used old `[50,0]` source-derived or materialized A/B fixtures,
+not the requested genuine `[50,50]` real-save inputs. Its provisional
+`LOCAL-ONLY` result is superseded and cannot support a basin or global-topology
+conclusion. Family C is retained as
+`REAL-SOURCE / MINIMALLY-FEASIBILITY-REPAIRED`; one Main Hand augment change
+raises Pierce from 77 to 85.
+
+If this study resumes later, first obtain the correct genuine inputs and use
+action-family cost profiling or a revised realistic raw-work budget. Do not
+rerun or extend the matrix in this checkpoint. EvaluationSession remains
+blocked under the current order.
 
 ### `discover` multi-start portfolio
 

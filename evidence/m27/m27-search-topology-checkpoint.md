@@ -7,17 +7,22 @@ separate data-drift report. It does not start another study.
 
 ### Constrained `improve`
 
-The real-start sensitivity study is **WAITING_FOR_REAL_START_EVIDENCE**. It
-did not run LNS. The current real-save corpus has two materially different
-feasible Grenado starts for one shared problem. It does not have the required
-third genuine fixed-mastery start. Family C is structurally distinct, but its
-Pierce value is 77 against the required floor of 80.
+The real-start sensitivity study is **RESOURCE-LIMITED** for this checkpoint.
+The retained raw matrix contains all 12 requested cells, but 11 cells reached
+the 2,000 full-evaluator cap and Family A seed 73 reached the 20,000
+allocator-probe cap. The wall-stop field reported `completed`; the corrected
+runner now gives work-cap hits precedence.
 
-The study therefore makes no `BROAD-ENOUGH`, `LOCAL-ONLY`, or
-`RESOURCE-LIMITED` decision. It does not measure final fronts, basin crossing,
-or evaluator, allocator, and kernel work. Do not use the normalized rejected
-start artifacts as active fixtures. The next input is a third genuine source,
-or owner approval to repair Family C.
+The matrix also used the wrong A/B inputs. They were old `[50,0]`
+source-derived or materialized fixtures, not the requested genuine `[50,50]`
+real-save starts. The raw `LOCAL-ONLY` label is superseded and cannot support a
+basin or global-topology conclusion. See
+[`improve-start-sensitivity-correction.md`](improve-start-sensitivity-correction.md).
+
+Family C is integrated as
+`REAL-SOURCE / MINIMALLY-FEASIBILITY-REPAIRED`. Its source had Pierce 77
+against the required floor of 80. One Main Hand augment change raises Pierce
+to 85. The source and repaired identities remain separate.
 
 The current `improve` basis remains:
 
@@ -59,6 +64,9 @@ The study-only tools are:
   accounting;
 - `tools/prototypes/m27_prepare_starts.rs`, for improve start materialization
   and source-gate auditing.
+- `tools/prototypes/m27_improve_start_sensitivity.rs`, for the matched improve
+  study. Its input contract rejects source-derived fixtures when a genuine
+  real-save class is requested.
 
 Both tools use the production validation, policy, kernel, evaluator, and
 archive boundaries. They do not alter product discover routing. No adaptive
@@ -68,7 +76,8 @@ domain, Search Space Compiler, or EvaluationSession was added.
 Raw study evidence and provenance remain under `evidence/m27/`. The corrected
 discover report supersedes its earlier interpretation without rewriting the
 raw matrix. The rejected normalized improve artifacts remain historical
-evidence and are not active study fixtures.
+evidence and are not active study fixtures. The raw improve execution remains
+unchanged and is superseded by the resource/input correction report.
 
 ## Separate data-drift disposition
 
@@ -110,10 +119,10 @@ The integrated code and reports have impact class `EVIDENCE`, with bounded
 semantics. Legality, policy, ranking, search defaults, persistence identity,
 and game-data fixtures did not change.
 
-The improve question is blocked on owner evidence. The discover portfolio is
-the supported discovery skeleton at this checkpoint. The next owner decision
-is whether to provide a third genuine fixed-policy start or approve the Family
-C repair. After that, run the bounded improve start matrix. Keep data-drift
-refresh separate.
+The improve question remains unresolved because this matrix was resource
+censored and used protocol-invalid A/B inputs. Do not claim `LOCAL-ONLY` or
+`BROAD-ENOUGH`. If authorized later, the next evidence is action-family cost
+profiling or a revised realistic raw-work budget with correct inputs. Discovery
+remains `PORTFOLIO-SUFFICIENT`. Keep data-drift refresh separate.
 
 Recommendation: **MERGE**.

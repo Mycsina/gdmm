@@ -1196,3 +1196,28 @@ Space Compiler, or EvaluationSession was implemented.
 M26-D separately records installed build `24825149` and fingerprint `689b...`
 against older live-data pins. It preserves old fixture provenance and waits
 for a reviewed refresh. No fixture was repinned.
+
+## 2026-09-04 — M27 improve study correction and close
+
+The authorized Family C repair is retained as
+`REAL-SOURCE / MINIMALLY-FEASIBILITY-REPAIRED`. It changes only the Main Hand
+augment (`b221a_enchant.dbr -> a25a_enchant.dbr`), raises Pierce from 77 to 85,
+preserves the source save identity and all 14 roll entries, and passes the
+authoritative gates. Its source hash is `cf478c8ca3fa7169` and repaired hash is
+`718b6f8f757a7325`.
+
+The retained improve execution contains all 12 cells, but it is
+`RESOURCE-LIMITED`, not `LOCAL-ONLY`. Eleven cells reached the 2,000
+full-evaluator cap; Family A seed 73 also reached the 20,000 allocator-probe
+cap. The old runner reported `completed` because it checked only the wall
+limit. A separate protocol failure also invalidates topology inference: A and
+B used old `[50,0]` source-derived or materialized fixtures instead of the
+requested genuine `[50,50]` real-save inputs. Raw metrics remain preserved for
+those exact fixtures only. The corrected study runner counts work caps,
+calculates even-sample medians conventionally, and fails closed on input-class
+provenance mismatches.
+
+No evaluator, legality, policy, ranking, production-search, or persisted
+identity semantics changed. Discovery remains `PORTFOLIO-SUFFICIENT`; adaptive
+controller research, macro search, GA, Search Space Compiler, and data-drift
+refresh remain closed or separate.
