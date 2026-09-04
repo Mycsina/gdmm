@@ -640,6 +640,40 @@ pub struct TimingSnapshot {
     pub fast_score_calls: u64,
 }
 
+impl TimingSnapshot {
+    /// Categorized evaluator compute time between two action/run boundaries.
+    /// Timing is diagnostic only, so counter wrap/reset is handled in the
+    /// same fail-soft manner as [`WorkSnapshot::saturating_delta`].
+    pub fn saturating_delta(self, earlier: Self) -> Self {
+        Self {
+            static_fold_ns: self.static_fold_ns.saturating_sub(earlier.static_fold_ns),
+            static_fold_calls: self
+                .static_fold_calls
+                .saturating_sub(earlier.static_fold_calls),
+            static_score_ns: self.static_score_ns.saturating_sub(earlier.static_score_ns),
+            static_score_calls: self
+                .static_score_calls
+                .saturating_sub(earlier.static_score_calls),
+            rotation_fold_ns: self
+                .rotation_fold_ns
+                .saturating_sub(earlier.rotation_fold_ns),
+            rotation_fold_calls: self
+                .rotation_fold_calls
+                .saturating_sub(earlier.rotation_fold_calls),
+            rotation_score_ns: self
+                .rotation_score_ns
+                .saturating_sub(earlier.rotation_score_ns),
+            rotation_score_calls: self
+                .rotation_score_calls
+                .saturating_sub(earlier.rotation_score_calls),
+            fast_score_ns: self.fast_score_ns.saturating_sub(earlier.fast_score_ns),
+            fast_score_calls: self
+                .fast_score_calls
+                .saturating_sub(earlier.fast_score_calls),
+        }
+    }
+}
+
 #[derive(Default)]
 struct TimingCounters {
     static_fold_ns: AtomicU64,
@@ -1835,6 +1869,30 @@ mod tests {
             let _guard = cache.timing_guard(TimingPhase::FastScore);
         }
         assert_eq!(cache.timing_snapshot(), TimingSnapshot::default());
+    }
+
+    #[test]
+    fn timing_snapshot_delta_reconciles_action_boundaries() {
+        let before = TimingSnapshot {
+            static_fold_ns: 10,
+            static_fold_calls: 2,
+            fast_score_ns: 7,
+            fast_score_calls: 1,
+            ..Default::default()
+        };
+        let after = TimingSnapshot {
+            static_fold_ns: 35,
+            static_fold_calls: 5,
+            fast_score_ns: 9,
+            fast_score_calls: 3,
+            ..Default::default()
+        };
+        let delta = after.saturating_delta(before);
+        assert_eq!(delta.static_fold_ns, 25);
+        assert_eq!(delta.static_fold_calls, 3);
+        assert_eq!(delta.fast_score_ns, 2);
+        assert_eq!(delta.fast_score_calls, 2);
+        assert_eq!(before.saturating_delta(after), TimingSnapshot::default());
     }
 
     #[test]

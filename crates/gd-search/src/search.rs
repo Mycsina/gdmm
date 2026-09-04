@@ -1571,18 +1571,29 @@ impl<'a> SearchEngine<'a> {
     /// acceptance behavior.
     pub fn enable_action_observations(&mut self) {
         self.action_observations_enabled = true;
+        // Action records carry evaluator compute timing even when the
+        // broader run telemetry stream is not enabled. Timing remains
+        // opt-in and does not affect evaluation semantics.
+        self.ev.cache.enable_timing();
     }
 
     /// Disable and discard per-attempt compatible-action observations.
     pub fn disable_action_observations(&mut self) {
         self.action_observations_enabled = false;
+        if !self.telemetry_enabled {
+            self.ev.cache.disable_timing();
+        }
     }
 
     /// Disable detailed search instrumentation and discard its observations.
     pub fn disable_telemetry(&mut self) {
         self.telemetry_enabled = false;
-        self.ev.cache.disable_timing();
         self.ev.cache.reset_timing();
+        if self.action_observations_enabled {
+            self.ev.cache.enable_timing();
+        } else {
+            self.ev.cache.disable_timing();
+        }
         self.telemetry_start = None;
         *self.telemetry.lock().unwrap() = SearchTelemetry::default();
     }
@@ -2570,25 +2581,59 @@ impl<'a> SearchEngine<'a> {
         build: Build,
         point: crate::archive::ArchivePoint,
     ) -> Result<crate::diverse::InsertResult, String> {
-        let archive_start = self.telemetry_enabled.then(Instant::now);
-        if !self.policy_is_valid(&build) {
-            if let Some(start) = archive_start {
-                self.record_stage_time("archive", start.elapsed());
+        if !self.telemetry_enabled {
+            if !self.policy_is_valid(&build) {
+                return Err("candidate rejected by compiled build policy".to_string());
             }
+            let result = crate::diverse::SharedArchive::submit(shared, chain, hash, build, point);
+            if matches!(
+                result,
+                Ok(crate::diverse::InsertResult::Accepted)
+                    | Ok(crate::diverse::InsertResult::AcceptedEvicted)
+            ) {
+                self.record_front_improvement(Some(hash));
+            }
+            return result;
+        }
+        if !self.policy_is_valid(&build) {
             return Err("candidate rejected by compiled build policy".to_string());
         }
-        let result = crate::diverse::SharedArchive::submit(shared, chain, hash, build, point);
-        if let Some(start) = archive_start {
-            self.record_stage_time("archive", start.elapsed());
-        }
+        let (result, admission_wall_time) =
+            crate::diverse::SharedArchive::submit_with_admission_timing(
+                shared, chain, hash, build, point,
+            )?;
+        self.record_stage_time("archive", admission_wall_time);
         if matches!(
             result,
-            Ok(crate::diverse::InsertResult::Accepted)
-                | Ok(crate::diverse::InsertResult::AcceptedEvicted)
+            crate::diverse::InsertResult::Accepted | crate::diverse::InsertResult::AcceptedEvicted
         ) {
             self.record_front_improvement(Some(hash));
         }
-        result
+        Ok(result)
+    }
+
+    fn submit_shared_candidate_timed(
+        &self,
+        shared: &std::sync::Arc<std::sync::Mutex<crate::diverse::SharedArchive>>,
+        chain: usize,
+        hash: u64,
+        build: Build,
+        point: crate::archive::ArchivePoint,
+    ) -> Result<(crate::diverse::InsertResult, Duration), String> {
+        if !self.policy_is_valid(&build) {
+            return Err("candidate rejected by compiled build policy".to_string());
+        }
+        let (result, admission_wall_time) =
+            crate::diverse::SharedArchive::submit_with_admission_timing(
+                shared, chain, hash, build, point,
+            )?;
+        if matches!(
+            result,
+            crate::diverse::InsertResult::Accepted | crate::diverse::InsertResult::AcceptedEvicted
+        ) {
+            self.record_front_improvement(Some(hash));
+        }
+        Ok((result, admission_wall_time))
     }
 
     /// Check a candidate without adding its result to the ordinary game
@@ -2746,21 +2791,39 @@ impl<'a> SearchEngine<'a> {
         build: Build,
         point: crate::archive::ArchivePoint,
     ) -> bool {
-        let archive_start = self.telemetry_enabled.then(Instant::now);
+        self.insert_valid_archive_candidate_timed(
+            validator,
+            archive,
+            hash,
+            build,
+            point,
+            self.telemetry_enabled,
+        )
+        .0
+    }
+
+    fn insert_valid_archive_candidate_timed(
+        &self,
+        validator: &BuildValidator<'_>,
+        archive: &mut crate::archive::Archive,
+        hash: u64,
+        build: Build,
+        point: crate::archive::ArchivePoint,
+        measure_admission: bool,
+    ) -> (bool, Duration) {
         if !self.validator_is_valid(validator, &build) || !self.policy_is_valid(&build) {
-            if let Some(start) = archive_start {
-                self.record_stage_time("archive", start.elapsed());
-            }
-            return false;
+            return (false, Duration::ZERO);
         }
+        let archive_start = measure_admission.then(Instant::now);
         let inserted = archive.insert(hash, build, point);
-        if let Some(start) = archive_start {
-            self.record_stage_time("archive", start.elapsed());
+        let admission_wall_time = archive_start.map_or(Duration::ZERO, |start| start.elapsed());
+        if measure_admission {
+            self.record_stage_time("archive", admission_wall_time);
         }
         if inserted {
             self.record_front_improvement(Some(hash));
         }
-        inserted
+        (inserted, admission_wall_time)
     }
 
     /// Apply fixed and required choices before a search operator runs. Free
@@ -5356,8 +5419,6 @@ impl<'a> SearchEngine<'a> {
                     .is_some_and(|stop| stop.load(std::sync::atomic::Ordering::Acquire))
             {
                 let controller_start = Instant::now();
-                let action_work_start = self.work_snapshot();
-                let action_start = Instant::now();
                 let (di, ri, selected_action, joint_scopes) = if joint_actions_enabled {
                     let config = self
                         .cfg
@@ -5473,6 +5534,12 @@ impl<'a> SearchEngine<'a> {
                 if kernel_selected && let Some(stats) = global.kernel_repairs.as_mut() {
                     stats.controller_wall_time += controller_start.elapsed();
                 }
+                // The action execution boundary starts after applicability,
+                // selection, action-cap bookkeeping, and observation setup.
+                // Controller work is intentionally excluded from action cost
+                // attribution.
+                let action_work_start = self.work_snapshot();
+                let action_start = Instant::now();
                 let kernel_mutation_start = kernel_selected.then(Instant::now);
                 // The requirements-trap measurement (the per-class
                 // failure table): whether the incumbent holds a joint
@@ -5536,6 +5603,15 @@ impl<'a> SearchEngine<'a> {
                 let mut kernel_backend_wall_time = Duration::ZERO;
                 let mut kernel_work = gd_evaluator::cache::WorkSnapshot::default();
                 let mut specialized_repair_work = gd_evaluator::cache::WorkSnapshot::default();
+                let mut specialized_repair_wall_time = Duration::ZERO;
+                let mut kernel_solve_stage = crate::alns::ActionStageTelemetry::default();
+                let mut attribute_repair_stage = crate::alns::ActionStageTelemetry::default();
+                let mut skill_repair_stage = crate::alns::ActionStageTelemetry::default();
+                let mut addon_repair_stage = crate::alns::ActionStageTelemetry::default();
+                let mut specialized_repair_unattributed =
+                    crate::alns::ActionStageTelemetry::default();
+                let mut evaluator_stage = crate::alns::ActionStageTelemetry::default();
+                let mut evaluator_timing = gd_evaluator::cache::TimingSnapshot::default();
                 let mut composed_evaluation: Option<EvalOutcome> = None;
                 let mut composed_stages = Vec::new();
                 let oracle_result = if kernel_selected {
@@ -5617,6 +5693,7 @@ impl<'a> SearchEngine<'a> {
                                     kernel_changed = changed;
                                     kernel_repaired = true;
                                     kernel_backend_wall_time = backend_wall_time;
+                                    specialized_repair_wall_time = specialized_duration;
                                     stats.specialized_wall_time += specialized_duration;
                                     kernel_work = kernel_stage_work;
                                     specialized_repair_work = specialized_work;
@@ -5637,6 +5714,7 @@ impl<'a> SearchEngine<'a> {
                                 Err((status, work)) => {
                                     attempt_censor_reason = Some(status);
                                     kernel_backend_wall_time = work.backend_wall_time;
+                                    specialized_repair_wall_time = work.specialized_wall_time;
                                     stats.specialized_wall_time += work.specialized_wall_time;
                                     kernel_work = work.kernel;
                                     specialized_repair_work = work.specialized;
@@ -5651,7 +5729,15 @@ impl<'a> SearchEngine<'a> {
                     }
                     None
                 } else {
-                    self.apply_repair(&mut cand, ri, &pools, items, &mut evals, deadline)
+                    self.apply_repair(
+                        &mut cand,
+                        ri,
+                        &pools,
+                        items,
+                        &mut evals,
+                        deadline,
+                        observe_action.then_some(&mut addon_repair_stage),
+                    )
                 };
                 let repair_work = self.work_snapshot().saturating_delta(work_before);
                 // Kernel repair paths use the authoritative WorkMeter. The
@@ -5664,6 +5750,30 @@ impl<'a> SearchEngine<'a> {
                     evals - r_evals0
                 };
                 let r_runtime = r_start.elapsed();
+                if observe_action {
+                    if kernel_selected {
+                        kernel_solve_stage = Self::action_stage_from_work(
+                            kernel_work,
+                            kernel_work.kernel_solve_requests,
+                            kernel_backend_wall_time,
+                        );
+                        specialized_repair_unattributed = Self::action_stage_from_work(
+                            specialized_repair_work,
+                            u64::from(
+                                specialized_repair_wall_time > Duration::ZERO
+                                    || specialized_repair_work.allocator_probes > 0
+                                    || specialized_repair_work.full_evaluator_requests > 0,
+                            ),
+                            specialized_repair_wall_time,
+                        );
+                    } else if repair_name == "attributes" {
+                        attribute_repair_stage =
+                            Self::action_stage_from_work(repair_work, 1, r_runtime);
+                    } else if matches!(repair_name, "skills_exact" | "skills_greedy") {
+                        skill_repair_stage =
+                            Self::action_stage_from_work(repair_work, 1, r_runtime);
+                    }
+                }
                 if let Some(stats) = global.kernel_repairs.as_mut().filter(|_| kernel_selected) {
                     if let Some(start) = kernel_mutation_start {
                         stats.mutation_wall_time += start.elapsed();
@@ -5763,6 +5873,18 @@ impl<'a> SearchEngine<'a> {
                                     distinct_candidate: distinct,
                                     improving: false,
                                     accepted: false,
+                                    stages: Self::action_stage_breakdown(
+                                        kernel_solve_stage,
+                                        attribute_repair_stage,
+                                        skill_repair_stage,
+                                        addon_repair_stage,
+                                        specialized_repair_unattributed,
+                                        evaluator_stage,
+                                        evaluator_timing,
+                                        crate::alns::ActionArchiveTelemetry::default(),
+                                        u64::from(cand != incumbent && !distinct),
+                                        action_start.elapsed(),
+                                    ),
                                 },
                             );
                         }
@@ -5841,7 +5963,10 @@ impl<'a> SearchEngine<'a> {
                 }
                 let reused_composed_evaluation =
                     kernel_selected && cand == pre_finalization_candidate;
-                let eval_start = Instant::now();
+                let evaluator_work_start = observe_action.then(|| self.work_snapshot());
+                let evaluator_timing_start =
+                    observe_action.then(|| self.ev.cache.timing_snapshot());
+                let eval_start = (self.telemetry_enabled || observe_action).then(Instant::now);
                 let out = if reused_composed_evaluation {
                     composed_evaluation
                         .take()
@@ -5849,12 +5974,30 @@ impl<'a> SearchEngine<'a> {
                 } else {
                     self.eval(&cand)
                 };
+                if observe_action {
+                    let evaluator_work = evaluator_work_start
+                        .expect("action evaluator boundary snapshot")
+                        .saturating_delta(self.work_snapshot());
+                    evaluator_timing = self.ev.cache.timing_snapshot().saturating_delta(
+                        evaluator_timing_start.expect("action evaluator timing boundary snapshot"),
+                    );
+                    let wall_time = eval_start.map_or(Duration::ZERO, |start| start.elapsed());
+                    evaluator_stage = Self::action_stage_from_work(
+                        evaluator_work,
+                        u64::from(
+                            evaluator_work.full_evaluator_requests > 0
+                                || evaluator_work.fast_evaluator_requests > 0,
+                        ),
+                        wall_time,
+                    );
+                }
                 if let Some(stats) = global.kernel_repairs.as_mut().filter(|_| kernel_selected) {
                     if reused_composed_evaluation {
                         stats.evaluation_reuses += 1;
                     } else {
                         stats.evaluated += 1;
-                        stats.evaluator_wall_time += eval_start.elapsed();
+                        stats.evaluator_wall_time +=
+                            eval_start.map_or(Duration::ZERO, |start| start.elapsed());
                     }
                 }
                 global.candidates_generated += 1;
@@ -5999,7 +6142,8 @@ impl<'a> SearchEngine<'a> {
                 // implies a matching cheap projection). The archive itself
                 // enforces the bounds and the epsilon-dominance filter, so
                 // dominated inserts are rejected here.
-                let archive_start = kernel_selected.then(Instant::now);
+                let mut action_archive = crate::alns::ActionArchiveTelemetry::default();
+                let measure_archive = self.telemetry_enabled && kernel_selected || observe_action;
                 if let Some(shared) = &diverse
                     && candidate_feasible
                 {
@@ -6043,13 +6187,37 @@ impl<'a> SearchEngine<'a> {
                                 break 'restarts;
                             };
                             let frontier_cell = format!("{:?}", point.values);
-                            let insertion = self.submit_shared_candidate(
-                                shared,
-                                chain,
-                                hash,
-                                cand.clone(),
-                                point,
-                            );
+                            let insertion = if measure_archive {
+                                self.submit_shared_candidate_timed(
+                                    shared,
+                                    chain,
+                                    hash,
+                                    cand.clone(),
+                                    point,
+                                )
+                                .map(|(result, wall_time)| {
+                                    action_archive.wall_time = wall_time;
+                                    result
+                                })
+                            } else {
+                                self.submit_shared_candidate(
+                                    shared,
+                                    chain,
+                                    hash,
+                                    cand.clone(),
+                                    point,
+                                )
+                            };
+                            action_archive.attempts += 1;
+                            match insertion {
+                                Ok(crate::diverse::InsertResult::Accepted)
+                                | Ok(crate::diverse::InsertResult::AcceptedEvicted) => {
+                                    action_archive.accepted += 1;
+                                }
+                                Ok(crate::diverse::InsertResult::Rejected) | Err(_) => {
+                                    action_archive.rejected += 1;
+                                }
+                            }
                             if kernel_selected
                                 && matches!(
                                     insertion,
@@ -6085,24 +6253,30 @@ impl<'a> SearchEngine<'a> {
                     let hash = out.hash.unwrap_or_else(|| self.ev.build_hash(&cand));
                     if let Ok(point) = self.archive_point(&cand, &out) {
                         let frontier_cell = format!("{:?}", point.values);
-                        if self.insert_valid_archive_candidate(
+                        action_archive.attempts += 1;
+                        let (inserted, wall_time) = self.insert_valid_archive_candidate_timed(
                             &validator,
                             local_archive,
                             hash,
                             cand.clone(),
                             point,
-                        ) && let Some(stats) = global.kernel_repairs.as_mut()
-                        {
-                            stats.archive_insertions += 1;
-                            stats.frontier_hashes.insert(hash);
-                            stats.frontier_cells.insert(frontier_cell);
+                            measure_archive,
+                        );
+                        action_archive.wall_time = wall_time;
+                        if inserted {
+                            action_archive.accepted += 1;
+                            if let Some(stats) = global.kernel_repairs.as_mut() {
+                                stats.archive_insertions += 1;
+                                stats.frontier_hashes.insert(hash);
+                                stats.frontier_cells.insert(frontier_cell);
+                            }
+                        } else {
+                            action_archive.rejected += 1;
                         }
                     }
                 }
-                if let Some(stats) = global.kernel_repairs.as_mut().filter(|_| kernel_selected)
-                    && let Some(start) = archive_start
-                {
-                    stats.archive_wall_time += start.elapsed();
+                if let Some(stats) = global.kernel_repairs.as_mut().filter(|_| kernel_selected) {
+                    stats.archive_wall_time += action_archive.wall_time;
                 }
                 let unchanged = builds_equal(&cand, &incumbent);
                 let outcome = if unchanged || !accepted {
@@ -6176,6 +6350,18 @@ impl<'a> SearchEngine<'a> {
                                 distinct_candidate: distinct,
                                 improving: delta > 0.0,
                                 accepted,
+                                stages: Self::action_stage_breakdown(
+                                    kernel_solve_stage,
+                                    attribute_repair_stage,
+                                    skill_repair_stage,
+                                    addon_repair_stage,
+                                    specialized_repair_unattributed,
+                                    evaluator_stage,
+                                    evaluator_timing,
+                                    action_archive,
+                                    u64::from(produced && !distinct),
+                                    action_elapsed,
+                                ),
                             },
                         );
                     }
@@ -6728,10 +6914,11 @@ impl<'a> SearchEngine<'a> {
         items: &ItemDb,
         evals: &mut u64,
         deadline: Instant,
+        addon_stage: Option<&mut crate::alns::ActionStageTelemetry>,
     ) -> Option<crate::oracle::OracleProposalResult> {
         match idx {
             0 => {
-                self.repair_constraint_first(build, pools, evals, deadline);
+                self.repair_constraint_first(build, pools, evals, deadline, addon_stage);
                 None
             }
             1 => {
@@ -6754,7 +6941,7 @@ impl<'a> SearchEngine<'a> {
                 if self.cfg.improve_subsystems.is_some() {
                     self.gear_swap_repair(build, pools, evals, deadline);
                 } else {
-                    self.gear_beam(build, pools, evals, deadline);
+                    self.gear_beam_with_addon_stage(build, pools, evals, deadline, addon_stage);
                 }
                 None
             }
@@ -7018,6 +7205,63 @@ impl<'a> SearchEngine<'a> {
             .saturating_add(work.kernel_solve_requests)
             .saturating_add(work.validation_checks)
             .saturating_add(work.constraint_checks)
+    }
+
+    fn action_stage_from_work(
+        work: gd_evaluator::cache::WorkSnapshot,
+        calls: u64,
+        wall_time: Duration,
+    ) -> crate::alns::ActionStageTelemetry {
+        crate::alns::ActionStageTelemetry {
+            calls,
+            allocator_probes: work.allocator_probes,
+            full_evaluator_requests: work.full_evaluator_requests,
+            fast_evaluator_requests: work.fast_evaluator_requests,
+            kernel_solve_requests: work.kernel_solve_requests,
+            wall_time,
+        }
+    }
+
+    fn add_action_stage(
+        target: &mut crate::alns::ActionStageTelemetry,
+        delta: crate::alns::ActionStageTelemetry,
+    ) {
+        target.calls += delta.calls;
+        target.allocator_probes += delta.allocator_probes;
+        target.full_evaluator_requests += delta.full_evaluator_requests;
+        target.fast_evaluator_requests += delta.fast_evaluator_requests;
+        target.kernel_solve_requests += delta.kernel_solve_requests;
+        target.wall_time += delta.wall_time;
+    }
+
+    /// Assemble named action stages from explicit before/after boundary
+    /// deltas. The WorkMeter snapshot remains the source of truth for raw
+    /// evaluator and cache requests; composed specialized stages remain one
+    /// aggregate when the existing API cannot split them.
+    fn action_stage_breakdown(
+        kernel_solve: crate::alns::ActionStageTelemetry,
+        attribute_repair: crate::alns::ActionStageTelemetry,
+        skill_repair: crate::alns::ActionStageTelemetry,
+        addon_repair: crate::alns::ActionStageTelemetry,
+        specialized_repair_unattributed: crate::alns::ActionStageTelemetry,
+        evaluator: crate::alns::ActionStageTelemetry,
+        evaluator_timing: gd_evaluator::cache::TimingSnapshot,
+        archive: crate::alns::ActionArchiveTelemetry,
+        duplicate_proposals: u64,
+        total_wall_time: Duration,
+    ) -> crate::alns::ActionStageBreakdown {
+        crate::alns::ActionStageBreakdown {
+            kernel_solve,
+            attribute_repair,
+            skill_repair,
+            addon_repair,
+            specialized_repair_unattributed,
+            evaluator,
+            evaluator_timing,
+            duplicate_proposals,
+            archive,
+            total_wall_time,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -7575,6 +7819,7 @@ impl<'a> SearchEngine<'a> {
         pools: &Pools,
         evals: &mut u64,
         deadline: Instant,
+        mut addon_stage: Option<&mut crate::alns::ActionStageTelemetry>,
     ) {
         if Instant::now() >= deadline || self.out_of_budget() {
             return;
@@ -7644,6 +7889,12 @@ impl<'a> SearchEngine<'a> {
                 build.gear.suffix.remove(s);
             }
             let slot_idx = *s as usize;
+            // Constraint-first mixes affix and addon work. Attribute only
+            // the explicit addon picker boundary; the surrounding repair
+            // remains intentionally unattributed rather than being called
+            // an addon repair.
+            let addon_before = addon_stage.as_ref().map(|_| self.work_snapshot());
+            let addon_start = addon_stage.as_ref().map(|_| Instant::now());
             let (aug, comp) = self.pick_addon_best(
                 *s,
                 &pools.augments[slot_idx],
@@ -7652,6 +7903,13 @@ impl<'a> SearchEngine<'a> {
                 &eval_count,
                 deadline,
             );
+            if let Some(stage) = addon_stage.as_deref_mut() {
+                let work = addon_before
+                    .expect("addon boundary snapshot")
+                    .saturating_delta(self.work_snapshot());
+                let wall_time = addon_start.expect("addon boundary timer").elapsed();
+                Self::add_action_stage(stage, Self::action_stage_from_work(work, 1, wall_time));
+            }
             let augment_frozen = self
                 .effective_policy()
                 .is_some_and(|policy| policy.augments.frozen.contains_key(s));
@@ -8428,6 +8686,17 @@ impl<'a> SearchEngine<'a> {
     /// set-aware evaluator entry point, so the matching conversion tier is
     /// included as well.
     fn gear_beam(&mut self, build: &mut Build, pools: &Pools, evals: &mut u64, deadline: Instant) {
+        self.gear_beam_with_addon_stage(build, pools, evals, deadline, None);
+    }
+
+    fn gear_beam_with_addon_stage(
+        &mut self,
+        build: &mut Build,
+        pools: &Pools,
+        evals: &mut u64,
+        deadline: Instant,
+        addon_stage: Option<&mut crate::alns::ActionStageTelemetry>,
+    ) {
         self.legacy_telemetry_update(|telemetry| telemetry.gear_phase_calls += 1);
         use rayon::prelude::*;
         let original = self.effective_policy().map(|_| build.clone());
@@ -8914,6 +9183,8 @@ impl<'a> SearchEngine<'a> {
         // Per-slot augment/component optimization: independent given gear, so
         // the 13 slots scan in parallel (the full-eval addon scan used to be
         // the serial hot spot; see the profile note in pick_addon_best).
+        let addon_work_before = addon_stage.as_ref().map(|_| self.work_snapshot());
+        let addon_start = addon_stage.as_ref().map(|_| Instant::now());
         let addon_evals = std::sync::atomic::AtomicU64::new(0);
         let picks: Vec<(Slot, Option<String>, Option<String>)> = SLOTS
             .par_iter()
@@ -8933,6 +9204,13 @@ impl<'a> SearchEngine<'a> {
                 Some((*slot, best.0, best.1))
             })
             .collect();
+        if let Some(stage) = addon_stage {
+            let work = addon_work_before
+                .expect("addon boundary snapshot")
+                .saturating_delta(self.work_snapshot());
+            let wall_time = addon_start.expect("addon boundary timer").elapsed();
+            *stage = Self::action_stage_from_work(work, picks.len() as u64, wall_time);
+        }
         *evals += addon_evals.load(std::sync::atomic::Ordering::Relaxed);
         for (slot, aug, comp) in picks {
             match aug {
@@ -11653,6 +11931,7 @@ mod tests {
         });
         let mut multi_engine =
             SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), multi_config);
+        multi_engine.enable_action_observations();
         let multi_outcome = multi_engine.run(&db);
         let multi_telemetry = multi_outcome
             .alns_stats
@@ -11700,6 +11979,75 @@ mod tests {
             }),
             "only the selected action may receive execution telemetry"
         );
+        let observations = multi_telemetry
+            .attempt_observations
+            .as_ref()
+            .expect("opt-in action observations");
+        assert_eq!(observations.len(), 1);
+        let observation = &observations[0];
+        assert_eq!(observation.action_id, expected_action.stable_id());
+        assert_eq!(
+            observation.stages.total_wall_time, observation.wall_time,
+            "action stage total must use the post-selection execution boundary"
+        );
+        assert!(
+            observation.stages.archive.accepted + observation.stages.archive.rejected
+                <= observation.stages.archive.attempts,
+            "archive outcomes are a subset of insertion attempts"
+        );
+        assert!(
+            observation.stages.archive.attempts > 0,
+            "ordinary compatible actions must expose archive insertion telemetry"
+        );
+        assert!(
+            observation.stages.evaluator_timing.static_fold_calls
+                <= observation.work.full_evaluator_requests,
+            "timed evaluator folds are a subset of full requests"
+        );
+        assert!(
+            observation.work.fold_cache_hits <= observation.work.fold_requests
+                && observation.work.score_cache_hits <= observation.work.score_requests
+                && observation.work.ledger_cache_hits <= observation.work.ledger_requests
+                && observation.work.imported_roll_cache_hits
+                    <= observation.work.imported_roll_requests,
+            "cache hits must be subsets of their request counters"
+        );
+
+        // UCB's deterministic cold-start exploration reaches gear_beam after
+        // the lower stable action IDs. Exercise the production action loop so
+        // the explicit addon-pass boundary cannot be replaced by the full
+        // gear repair span after apply_repair returns.
+        let mut gear_beam_config = study_config(crate::alns::KernelSelector::Uniform);
+        gear_beam_config.kernel_repair = Some(crate::alns::KernelRepairConfig {
+            joint_actions: true,
+            joint_selector: Some(crate::alns::JointActionSelector::Ucb),
+            max_iterations: 8,
+            study_kernel_only: false,
+            ..gear_beam_config.kernel_repair.expect("study kernel config")
+        });
+        let mut gear_beam_engine =
+            SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), gear_beam_config);
+        gear_beam_engine.enable_action_observations();
+        let gear_beam_outcome = gear_beam_engine.run(&db);
+        let gear_beam_observations = gear_beam_outcome
+            .alns_stats
+            .and_then(|stats| stats.joint_actions)
+            .and_then(|telemetry| telemetry.attempt_observations)
+            .expect("gear-beam action observations");
+        let gear_beam_action = crate::alns::NeighborhoodAction::new(
+            crate::alns::DestroyKind::RandomSlots,
+            crate::alns::RepairKind::GearBeam,
+        );
+        let gear_beam_observation = gear_beam_observations
+            .iter()
+            .find(|observation| observation.action_id == gear_beam_action.stable_id())
+            .expect("UCB exploration must execute random_slots x gear_beam");
+        assert!(gear_beam_observation.stages.addon_repair.calls > 0);
+        assert!(
+            gear_beam_observation.stages.addon_repair.allocator_probes
+                < gear_beam_observation.work.allocator_probes,
+            "base gear-beam probes must remain outside addon repair"
+        );
 
         // The ordinary path remains an exact no-kernel run. It must expose
         // the original operator portfolio and no study telemetry, even when
@@ -11728,6 +12076,221 @@ mod tests {
         let mut expected_operator_names = SearchEngine::DESTROY_OPERATORS.to_vec();
         expected_operator_names.extend(SearchEngine::REPAIR_OPERATORS);
         assert_eq!(operator_names, expected_operator_names);
+    }
+
+    #[test]
+    fn action_stage_breakdown_reconciles_named_repair_and_raw_work() {
+        let work = gd_evaluator::cache::WorkSnapshot {
+            allocator_probes: 12,
+            full_evaluator_requests: 3,
+            fold_requests: 3,
+            fold_cache_hits: 2,
+            ..Default::default()
+        };
+        let attribute = SearchEngine::action_stage_from_work(work, 1, Duration::from_millis(4));
+        let evaluator = SearchEngine::action_stage_from_work(
+            gd_evaluator::cache::WorkSnapshot {
+                full_evaluator_requests: 3,
+                fold_requests: 3,
+                fold_cache_hits: 2,
+                ..Default::default()
+            },
+            1,
+            Duration::from_millis(2),
+        );
+        let stages = SearchEngine::action_stage_breakdown(
+            crate::alns::ActionStageTelemetry::default(),
+            attribute,
+            crate::alns::ActionStageTelemetry::default(),
+            crate::alns::ActionStageTelemetry::default(),
+            crate::alns::ActionStageTelemetry {
+                calls: 1,
+                allocator_probes: 4,
+                full_evaluator_requests: 1,
+                wall_time: Duration::from_millis(3),
+                ..Default::default()
+            },
+            evaluator,
+            gd_evaluator::cache::TimingSnapshot {
+                static_fold_calls: 3,
+                ..Default::default()
+            },
+            crate::alns::ActionArchiveTelemetry {
+                attempts: 2,
+                accepted: 1,
+                rejected: 1,
+                wall_time: Duration::from_millis(1),
+            },
+            1,
+            Duration::from_millis(7),
+        );
+        assert_eq!(stages.attribute_repair.calls, 1);
+        assert_eq!(stages.attribute_repair.allocator_probes, 12);
+        assert_eq!(stages.skill_repair.calls, 0);
+        assert_eq!(stages.addon_repair.calls, 0);
+        assert_eq!(stages.addon_repair.allocator_probes, 0);
+        assert_eq!(stages.specialized_repair_unattributed.calls, 1);
+        assert_eq!(stages.specialized_repair_unattributed.allocator_probes, 4);
+        assert_eq!(stages.evaluator.full_evaluator_requests, 3);
+        assert_eq!(stages.evaluator_timing.static_fold_calls, 3);
+        assert_eq!(stages.duplicate_proposals, 1);
+        assert_eq!(stages.archive.attempts, 2);
+        assert_eq!(stages.archive.accepted + stages.archive.rejected, 2);
+        assert_eq!(stages.total_wall_time, Duration::from_millis(7));
+        assert!(work.fold_cache_hits <= work.fold_requests);
+    }
+
+    #[test]
+    fn composed_action_stage_work_is_not_double_counted() {
+        let specialized = SearchEngine::action_stage_from_work(
+            gd_evaluator::cache::WorkSnapshot {
+                allocator_probes: 9,
+                full_evaluator_requests: 2,
+                ..Default::default()
+            },
+            1,
+            Duration::from_millis(3),
+        );
+        let stages = SearchEngine::action_stage_breakdown(
+            crate::alns::ActionStageTelemetry::default(),
+            crate::alns::ActionStageTelemetry::default(),
+            crate::alns::ActionStageTelemetry::default(),
+            crate::alns::ActionStageTelemetry::default(),
+            specialized,
+            crate::alns::ActionStageTelemetry::default(),
+            Default::default(),
+            Default::default(),
+            0,
+            Duration::from_millis(5),
+        );
+        assert_eq!(stages.specialized_repair_unattributed.allocator_probes, 9);
+        assert_eq!(stages.attribute_repair.allocator_probes, 0);
+        assert_eq!(stages.skill_repair.allocator_probes, 0);
+        assert_eq!(stages.addon_repair.allocator_probes, 0);
+        assert_eq!(
+            stages.attribute_repair.allocator_probes
+                + stages.skill_repair.allocator_probes
+                + stages.addon_repair.allocator_probes
+                + stages.specialized_repair_unattributed.allocator_probes,
+            9,
+            "aggregate specialized work must appear once"
+        );
+    }
+
+    #[test]
+    fn addon_destroy_does_not_imply_addon_repair() {
+        let stages = SearchEngine::action_stage_breakdown(
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            0,
+            Duration::ZERO,
+        );
+        assert_eq!(stages.addon_repair.calls, 0);
+        assert_eq!(stages.addon_repair.allocator_probes, 0);
+    }
+
+    #[test]
+    fn constraint_first_attributes_only_its_addon_picker() {
+        let mut vocab = StatVocab::new();
+        vocab.intern("defensiveFire");
+        let trees = [
+            ClassTree {
+                id: 0,
+                name: "Damage".into(),
+                mastery: empty_skill(),
+                skills: vec![main_skill(&mut vocab)],
+            },
+            ClassTree {
+                id: 1,
+                name: "Support".into(),
+                mastery: empty_skill(),
+                skills: Vec::new(),
+            },
+        ];
+        let mut head = gear_item("head", Slot::Head, false);
+        head.augment_slots.push(("head".into(), true));
+        let mut db = db_with(vec![head], HashMap::new());
+        db.augments.push(addon("head-plain", vec![("head", true)]));
+        let mut constraints = BuildConstraints::ultimate();
+        constraints.min_resists = [0.0; N_TYPES];
+        constraints.min_resists[damage::FIRE as usize] = 80.0;
+        let mut engine = SearchEngine::new(
+            evaluator(&trees, &vocab, &db.sets, &db),
+            SearchConfig {
+                classes: [0, 1],
+                main_skill: Some("main".into()),
+                constraints,
+                ..Default::default()
+            },
+        );
+        let mut pools = engine.build_pools(&db);
+        pools.augments[gd_model::items::slot_index(Slot::Head)] = vec![0];
+        let mut build = Build {
+            level: 100,
+            classes: [0, 1],
+            main_skill: Some("main".into()),
+            ..Default::default()
+        };
+        build.skills.points.insert("main".into(), 1);
+        build.gear.items.insert(Slot::Head, "head".into());
+        let mut evals = 0;
+        let mut addon_stage = crate::alns::ActionStageTelemetry::default();
+        engine.repair_constraint_first(
+            &mut build,
+            &pools,
+            &mut evals,
+            Instant::now() + Duration::from_secs(1),
+            Some(&mut addon_stage),
+        );
+
+        assert_eq!(addon_stage.calls, 1);
+        assert!(addon_stage.wall_time > Duration::ZERO);
+    }
+
+    #[test]
+    fn gear_beam_addon_boundary_excludes_base_gear_scan() {
+        let mut vocab = StatVocab::new();
+        let main = main_skill(&mut vocab);
+        let trees = [ClassTree {
+            id: 0,
+            name: "Test".into(),
+            mastery: empty_skill(),
+            skills: vec![main],
+        }];
+        let (items, sets, cfg) = deadline_fixture_setup();
+        let db = db_with(items, sets.clone());
+        let mut engine = SearchEngine::new(evaluator(&trees, &vocab, &sets, &db), cfg);
+        let pools = engine.build_pools(&db);
+        let mut build = Build {
+            classes: [0, 0],
+            main_skill: Some("main".into()),
+            ..Default::default()
+        };
+        let mut evals = 0;
+        let before = engine.work_snapshot();
+        let mut addon_stage = crate::alns::ActionStageTelemetry::default();
+        engine.gear_beam_with_addon_stage(
+            &mut build,
+            &pools,
+            &mut evals,
+            Instant::now() + Duration::from_secs(1),
+            Some(&mut addon_stage),
+        );
+        let total = engine.work_snapshot().saturating_delta(before);
+
+        assert!(evals > 0, "base gear scan must execute");
+        assert!(addon_stage.calls > 0, "addon picker pass must execute");
+        assert_eq!(addon_stage.allocator_probes, 0);
+        assert!(
+            total.allocator_probes > addon_stage.allocator_probes,
+            "base-gear probes must not be attributed to addon repair"
+        );
     }
 
     /// Wrap a synthetic result into the engine's evaluation bundle (no
@@ -11824,16 +12387,18 @@ mod tests {
             main_skill: Some("records/skills/a/s1.dbr".to_string()),
             ..Default::default()
         };
-        let meter_off = SearchEngine::new(
+        let mut meter_off = SearchEngine::new(
             evaluator(&trees, &vocab, &sets, &items),
             SearchConfig::default(),
         );
         meter_off.disable_work_meter();
+        meter_off.disable_action_observations();
         let off = meter_off.eval(&build);
-        let meter_on = SearchEngine::new(
+        let mut meter_on = SearchEngine::new(
             evaluator(&trees, &vocab, &sets, &items),
             SearchConfig::default(),
         );
+        meter_on.enable_action_observations();
         let on = meter_on.eval(&build);
         assert_eq!(off.result.dps, on.result.dps);
         assert_eq!(off.result.sheet.life, on.result.sheet.life);

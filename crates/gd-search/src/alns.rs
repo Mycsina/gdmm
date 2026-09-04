@@ -1113,6 +1113,51 @@ impl NeighborhoodActionTelemetry {
     }
 }
 
+/// Raw counters attributed to one named repair boundary. These are explicit
+/// projections of WorkMeter, not a weighted unit or a copied snapshot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ActionStageTelemetry {
+    pub calls: u64,
+    pub allocator_probes: u64,
+    pub full_evaluator_requests: u64,
+    pub fast_evaluator_requests: u64,
+    pub kernel_solve_requests: u64,
+    pub wall_time: Duration,
+}
+
+/// Archive insertion accounting for one action.  Rejections include the
+/// archive's ordinary duplicate/dominated/cell outcomes and insertion errors.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ActionArchiveTelemetry {
+    pub attempts: u64,
+    pub accepted: u64,
+    pub rejected: u64,
+    pub wall_time: Duration,
+}
+
+/// Stage-level attribution for one completed or censored compatible action.
+/// The whole-action `work` field on [`ActionAttemptObservation`] remains the
+/// authoritative raw total. Stage work is a named boundary slice and may
+/// overlap with evaluator/cache counters by design.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ActionStageBreakdown {
+    pub kernel_solve: ActionStageTelemetry,
+    pub attribute_repair: ActionStageTelemetry,
+    pub skill_repair: ActionStageTelemetry,
+    pub addon_repair: ActionStageTelemetry,
+    /// Composed repair APIs currently expose one aggregate specialized span;
+    /// retain it once instead of fabricating per-stage splits.
+    #[serde(default)]
+    pub specialized_repair_unattributed: ActionStageTelemetry,
+    pub evaluator: ActionStageTelemetry,
+    pub evaluator_timing: gd_evaluator::cache::TimingSnapshot,
+    pub duplicate_proposals: u64,
+    pub archive: ActionArchiveTelemetry,
+    pub total_wall_time: Duration,
+}
+
 /// One opt-in observation of a compatible action execution.
 ///
 /// `work` is the categorized delta between the action boundary snapshots;
@@ -1137,6 +1182,9 @@ pub struct ActionAttemptObservation {
     pub distinct_candidate: bool,
     pub improving: bool,
     pub accepted: bool,
+    /// Explicit named stage/cache/archive attribution for this action.
+    #[serde(default)]
+    pub stages: ActionStageBreakdown,
 }
 
 /// Stable-keyed telemetry for an action pool.  The map is initialized from
@@ -3066,6 +3114,7 @@ mod tests {
             distinct_candidate: true,
             improving: true,
             accepted: true,
+            stages: ActionStageBreakdown::default(),
         };
         let mut telemetry = NeighborhoodTelemetry::default();
         telemetry.enable_attempt_observations();
@@ -3087,6 +3136,18 @@ mod tests {
         assert_eq!(recorded.work.allocator_probes, 12);
         assert_eq!(recorded.work.full_evaluator_requests, 3);
         assert!(recorded.distinct_candidate && recorded.improving && recorded.accepted);
+        let encoded = serde_json::to_vec(recorded).expect("action telemetry JSON");
+        let decoded: ActionAttemptObservation =
+            serde_json::from_slice(&encoded).expect("action telemetry JSON round trip");
+        assert_eq!(*recorded, decoded);
+        let mut legacy = serde_json::to_value(recorded).expect("legacy action telemetry JSON");
+        legacy
+            .as_object_mut()
+            .expect("action observation object")
+            .remove("stages");
+        let legacy_decoded: ActionAttemptObservation =
+            serde_json::from_value(legacy).expect("legacy action telemetry compatibility");
+        assert_eq!(legacy_decoded.stages, ActionStageBreakdown::default());
 
         let censored = ActionAttemptObservation {
             action_id: action.stable_id(),
@@ -3105,6 +3166,7 @@ mod tests {
             distinct_candidate: false,
             improving: false,
             accepted: false,
+            stages: ActionStageBreakdown::default(),
         };
         assert!(censored.after_hash.is_none());
         assert!(censored.after_fitness.is_none());
