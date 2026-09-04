@@ -195,6 +195,23 @@ pub struct Invalidation {
     pub execution: bool,
     pub evaluator_identity: bool,
     pub policy: bool,
+    pub main_skill: bool,
+    pub rotation: bool,
+}
+
+impl Invalidation {
+    pub fn build_changed(self) -> bool {
+        self.character
+            || self.gear
+            || self.skills
+            || self.devotions
+            || self.evaluator_identity
+            || self.main_skill
+            || self.rotation
+    }
+    pub fn context_changed(self) -> bool {
+        self.target || self.execution || self.policy
+    }
 }
 
 /// Monotone revisions for dependency-aware session state.
@@ -209,12 +226,16 @@ pub struct RevisionKey {
     pub execution: u64,
     pub evaluator_identity: u64,
     pub policy: u64,
+    pub main_skill: u64,
+    pub rotation: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionError {
     Structural(Vec<BuildViolation>),
     Policy(PolicyReport),
+    PolicyBaselineMismatch,
+    OperationMismatch { field: &'static str },
     Context(String),
     Evaluator(String),
 }
@@ -228,6 +249,12 @@ impl std::fmt::Display for SessionError {
                 "policy mutation rejected: {} violation(s)",
                 r.violations.len()
             ),
+            Self::PolicyBaselineMismatch => {
+                f.write_str("compiled policy is not anchored to this session baseline")
+            }
+            Self::OperationMismatch { field } => {
+                write!(f, "operation {field} does not match session state")
+            }
             Self::Context(e) | Self::Evaluator(e) => f.write_str(e),
         }
     }
@@ -286,6 +313,13 @@ pub struct NamedComparison {
     pub baseline: BuildResult,
     pub candidate: BuildResult,
     pub delta: gd_search::delta::ActionableDelta,
+    /// Revisions captured when the comparison was made. A comparison is
+    /// stale after any relevant session change; callers must not mistake it
+    /// for a report over the current context.
+    pub baseline_revision: RevisionKey,
+    pub current_revision: RevisionKey,
+    pub context_revision: RevisionKey,
+    pub stale: bool,
 }
 
 #[derive(Clone)]
@@ -306,6 +340,7 @@ pub struct EvaluationSession<'r, 'a> {
     invalidation: Invalidation,
     cached: Option<CachedEvaluation>,
     comparisons: BTreeMap<String, NamedComparison>,
+    baseline_revision: RevisionKey,
 }
 
 impl<'r, 'a> EvaluationSession<'r, 'a> {
@@ -315,6 +350,11 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         context: SessionContext,
         policy: Option<CompiledBuildPolicy>,
     ) -> Result<Self, SessionError> {
+        if let Some(policy) = &policy
+            && policy.baseline.as_ref() != Some(&baseline)
+        {
+            return Err(SessionError::PolicyBaselineMismatch);
+        }
         let session = Self {
             runtime,
             current: baseline.clone(),
@@ -325,6 +365,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
             invalidation: Invalidation::default(),
             cached: None,
             comparisons: BTreeMap::new(),
+            baseline_revision: RevisionKey::default(),
         };
         session
             .runtime
@@ -408,6 +449,26 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
                 )
             })
             .collect()
+    }
+
+    fn validate_roll_identity(&self, build: &Build) -> Result<(), SessionError> {
+        if self.runtime.evaluator.roll_mode == RollMode::Imported {
+            gd_model::build_spec::imported_slot_rolls(
+                self.runtime.evaluator.items,
+                self.runtime.evaluator.vocab,
+                build,
+            )
+            .map_err(|problems| {
+                SessionError::Evaluator(
+                    problems
+                        .into_iter()
+                        .map(|(slot, problem)| format!("{}: {problem}", slot.name()))
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                )
+            })?;
+        }
+        Ok(())
     }
 
     fn apply_to_build(&self, mut build: Build, mutation: &Mutation) -> Result<Build, SessionError> {
@@ -533,7 +594,10 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
                 changed.gear = true;
                 changed.skills = old_gear_skills != new_gear_skills;
             }
-            Mutation::MainSkill(_) => {}
+            Mutation::MainSkill(_) => {
+                changed.main_skill = true;
+                changed.rotation = true;
+            }
             Mutation::ImportedRolls(_) => changed.evaluator_identity = true,
         }
         self.commit_invalidation(changed);
@@ -639,8 +703,19 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         if changed.policy {
             self.revisions.policy += 1;
         }
+        if changed.main_skill {
+            self.revisions.main_skill += 1;
+        }
+        if changed.rotation {
+            self.revisions.rotation += 1;
+        }
         self.invalidation = changed;
         self.cached = None;
+        if changed.build_changed() || changed.context_changed() {
+            for comparison in self.comparisons.values_mut() {
+                comparison.stale = true;
+            }
+        }
     }
 
     pub fn set_target(&mut self, target: TargetProfile) -> Result<Invalidation, SessionError> {
@@ -669,6 +744,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         self.context.execution = profile;
         let changed = Invalidation {
             execution: true,
+            rotation: true,
             ..Invalidation::default()
         };
         self.commit_invalidation(changed);
@@ -698,6 +774,9 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
             return Ok(Invalidation::default());
         }
         if let Some(policy) = &policy {
+            if policy.baseline.as_ref() != Some(&self.baseline) {
+                return Err(SessionError::PolicyBaselineMismatch);
+            }
             let report = policy.validate(
                 &self.current,
                 self.runtime.evaluator.items,
@@ -767,6 +846,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         let cfg =
             CharConfig::from_allocations(candidate.level, candidate.attributes, candidate.mastery);
         self.validate_build(&candidate)?;
+        self.validate_roll_identity(&candidate)?;
         let main = candidate.main_skill.as_deref();
         let candidate_result = match &self.context.execution {
             Some(profile) => gd_rotation::evaluate_rotation_targets(
@@ -830,9 +910,44 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
                 baseline: baseline_result,
                 candidate: candidate_result,
                 delta,
+                baseline_revision: self.baseline_revision,
+                current_revision: self.revisions,
+                context_revision: self.revisions,
+                stale: false,
             },
         );
         Ok(self.comparisons.get(&name).unwrap())
+    }
+
+    fn validate_search_context(
+        &self,
+        config: &gd_search::search::SearchConfig,
+    ) -> Result<(), SessionError> {
+        let operation_target = TargetProfile {
+            resists: config.enemy_resist,
+            da: config.enemy_da,
+            armor: config.enemy_armor,
+            absorption: config.enemy_absorption,
+            freeze_eligible: config.enemy_freeze_eligible,
+            // Search's selected target is a single target. Pack size is
+            // intentionally not taken from SearchConfig's clear metadata.
+            pack_size: 1.0,
+            pack_radius: config.enemy_pack_radius,
+        };
+        if operation_target != self.context.target {
+            return Err(SessionError::OperationMismatch { field: "target" });
+        }
+        if config.policy.as_ref() != self.policy.as_ref() && config.policy.is_some() {
+            return Err(SessionError::OperationMismatch { field: "policy" });
+        }
+        match (&self.context.execution, &config.rotation) {
+            (Some(expected), Some(actual)) if actual.effective_execution_profile() == *expected => {
+            }
+            (None, None) => {}
+            (Some(_), _) => return Err(SessionError::OperationMismatch { field: "execution" }),
+            (None, Some(_)) => return Err(SessionError::OperationMismatch { field: "execution" }),
+        }
+        Ok(())
     }
 
     /// Delegate improve to the existing SearchEngine. The fork is an
@@ -841,6 +956,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         &mut self,
         mut config: gd_search::search::SearchConfig,
     ) -> Result<gd_search::search::SearchOutcome, SessionError> {
+        self.validate_search_context(&config)?;
         config.initial_build = Some(self.current.clone());
         config.preserve_initial_build = true;
         if config.policy.is_none() {
@@ -872,6 +988,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         config: &gd_search::search::SearchConfig,
         diverse: &gd_search::diverse::DiverseConfig,
     ) -> Result<gd_search::diverse::DiverseOutcome, SessionError> {
+        self.validate_search_context(config)?;
         let ev = self.runtime.fork_evaluator();
         let items = ev.items;
         gd_search::diverse::run_diverse_search(config, &ev, items, diverse)
@@ -984,5 +1101,81 @@ mod tests {
         assert!(!changed.gear);
         let result = session.evaluate().unwrap();
         assert_eq!(result.dps_total(), 0.0);
+
+        let changed = session
+            .set_main_skill(Some("missing-skill".to_string()))
+            .unwrap();
+        assert!(changed.main_skill);
+        assert!(changed.rotation);
+        assert!(session.revisions().main_skill > before.main_skill);
+        assert!(session.revisions().rotation > before.rotation);
+
+        let candidate = session.current().clone();
+        session.compare_named("same", candidate).unwrap();
+        assert!(!session.comparisons()["same"].stale);
+        session.set_target(TargetProfile::default()).unwrap();
+        assert!(session.comparisons()["same"].stale);
+
+        let policy = CompiledBuildPolicy {
+            baseline: Some(build.clone()),
+            ..Default::default()
+        };
+        let mut anchored = EvaluationSession::new(
+            &mut runtime,
+            build.clone(),
+            SessionContext::default(),
+            Some(policy),
+        )
+        .unwrap();
+        assert!(anchored.policy().is_some());
+        assert!(matches!(anchored.set_main_skill(None), Ok(_)));
+        let wrong_policy = CompiledBuildPolicy {
+            baseline: Some(Build {
+                level: 2,
+                ..build.clone()
+            }),
+            ..Default::default()
+        };
+        assert!(matches!(
+            anchored.replace_policy(Some(wrong_policy)),
+            Err(SessionError::PolicyBaselineMismatch)
+        ));
+    }
+
+    #[test]
+    fn policy_without_matching_baseline_is_rejected() {
+        let trees = vec![tree(1), tree(2)];
+        let items = ItemDb::default();
+        let devotions = DevotionDb {
+            constellations: Default::default(),
+            names: Default::default(),
+            star_stats: Default::default(),
+            affinity: Default::default(),
+            procs: Default::default(),
+        };
+        let vocab = StatVocab::default();
+        let build = Build {
+            classes: [1, 2],
+            level: 1,
+            ..Build::default()
+        };
+        let policy = CompiledBuildPolicy {
+            baseline: None,
+            ..Default::default()
+        };
+        let mut runtime = EvaluationRuntime::from_model(
+            &trees,
+            &items,
+            &devotions,
+            &vocab,
+            1,
+            RollMode::Nominal,
+            &build,
+        )
+        .unwrap();
+        assert!(matches!(
+            EvaluationSession::new(&mut runtime, build, SessionContext::default(), Some(policy)),
+            Err(SessionError::PolicyBaselineMismatch)
+        ));
     }
 }

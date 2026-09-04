@@ -1394,28 +1394,7 @@ fn run_chain(
     shared: Arc<Mutex<SharedArchive>>,
     stop: Arc<std::sync::atomic::AtomicBool>,
 ) -> Result<ChainOutcome, String> {
-    let mut ev2 = Evaluator {
-        trees: ev.trees,
-        items: ev.items,
-        vocab: ev.vocab,
-        constellations: ev.constellations,
-        star_stats: ev.star_stats,
-        affinity: ev.affinity,
-        devotion_names: ev.devotion_names,
-        procs: ev.procs,
-        sets: ev.sets,
-        skill_index: Default::default(),
-        item_sets: Default::default(),
-        refs: Default::default(),
-        sheet_refs: gd_model::charsheet::sheet_refs(ev.vocab),
-        roll_mode: ev.roll_mode,
-        imported_slot_rolls: Default::default(),
-        data_fingerprint: 0,
-        hash_values: std::collections::HashMap::new(),
-        cache: Default::default(),
-        bonus_cache: Default::default(),
-    };
-    ev2.build_index();
+    let ev2 = fork_evaluator(ev);
     let mut weights = spec.weights;
     if spec.name == "dirichlet-random" && index >= crate::diverse::canonical_chains().len() {
         // The extra chains' Dirichlet draws were fixed in `chain_specs`.
@@ -1514,6 +1493,35 @@ fn run_chain(
             .unwrap_or(f32::NEG_INFINITY),
         report_alns: outcome.alns_stats.clone(),
     })
+}
+
+/// Fork only the evaluator's cache/index state for a chain. Semantic
+/// identity belongs to the loaded evaluator and must cross this ownership
+/// boundary unchanged (especially imported rolls and data fingerprint).
+fn fork_evaluator<'a>(ev: &Evaluator<'a>) -> Evaluator<'a> {
+    let mut fork = Evaluator {
+        trees: ev.trees,
+        items: ev.items,
+        vocab: ev.vocab,
+        constellations: ev.constellations,
+        star_stats: ev.star_stats,
+        affinity: ev.affinity,
+        devotion_names: ev.devotion_names,
+        procs: ev.procs,
+        sets: ev.sets,
+        skill_index: Default::default(),
+        item_sets: Default::default(),
+        refs: Default::default(),
+        sheet_refs: gd_model::charsheet::sheet_refs(ev.vocab),
+        roll_mode: ev.roll_mode,
+        imported_slot_rolls: ev.imported_slot_rolls.clone(),
+        data_fingerprint: ev.data_fingerprint,
+        hash_values: std::collections::HashMap::new(),
+        cache: Default::default(),
+        bonus_cache: Default::default(),
+    };
+    fork.build_index();
+    fork
 }
 
 #[cfg(test)]
@@ -2490,6 +2498,24 @@ mod tests {
         ArchiveConfig {
             epsilons: [1.0, 1.0, 1.0, 0.1, 0.05, 1.0, 1.0, 1.0],
         }
+    }
+
+    #[test]
+    fn diverse_chain_fork_preserves_evaluation_identity() {
+        let (inst, _) = tiny_base(0);
+        let mut ev = inst.evaluator();
+        ev.roll_mode = gd_model::rolls::RollMode::Imported;
+        ev.data_fingerprint = 0xfeed_beef;
+        let mut imported = HashMap::new();
+        imported.insert(
+            gd_model::items::Slot::Head,
+            HashMap::from([(7_u16, 12.5_f32)]),
+        );
+        ev.imported_slot_rolls = Arc::new(imported);
+        let fork = fork_evaluator(&ev);
+        assert_eq!(fork.roll_mode, ev.roll_mode);
+        assert_eq!(fork.data_fingerprint, ev.data_fingerprint);
+        assert!(fork.eval_identity().matches(&ev.eval_identity()));
     }
 
     #[test]

@@ -9,4 +9,3 @@ gd-evaluator = { path = "../gd-evaluator" }
 gd-model = { path = "../gd-model" }
 gd-rotation = { path = "../gd-rotation" }
 gd-search = { path = "../gd-search" }
-
