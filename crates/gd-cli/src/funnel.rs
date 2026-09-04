@@ -118,6 +118,15 @@ pub(crate) struct FunnelAssumptions {
     pub stage: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seed: Option<u64>,
+    /// Stage-specific effective evaluator budget and timeout identity.
+    /// Optional for backward-readable legacy checkpoints; absence never
+    /// matches a current expected identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget_evals: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requested_seconds: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
     pub target: FunnelTargetAssumptions,
     pub execution_profile: String,
     pub rotation: FunnelRotationAssumptions,
@@ -181,6 +190,9 @@ fn assumptions_for(
         skeleton_main_skill: None,
         stage: None,
         seed: None,
+        budget_evals: None,
+        requested_seconds: None,
+        timeout_seconds: None,
         target: FunnelTargetAssumptions {
             enemy_resist: [0.0; gd_model::damage::N_TYPES],
             enemy_da: 3000.0,
@@ -264,6 +276,7 @@ fn expected_assumptions(
     config: &FunnelConfig,
     stage: &str,
     seed: u64,
+    budget_evals: u64,
 ) -> Result<FunnelAssumptions> {
     let policy = compile_skeleton_policy(model, skeleton)?;
     let rotation = practical_rotation()?;
@@ -278,7 +291,23 @@ fn expected_assumptions(
     assumptions.skeleton_main_skill = Some(skeleton.main_skill.clone());
     assumptions.stage = Some(stage.to_string());
     assumptions.seed = Some(seed);
+    assumptions.budget_evals = Some(budget_evals);
+    assumptions.requested_seconds = config.seconds;
+    assumptions.timeout_seconds = Some(effective_timeout_seconds(config));
     Ok(assumptions)
+}
+
+fn stage_budget(config: &FunnelConfig, stage: &str) -> Result<u64> {
+    match stage {
+        "stage1" => Ok(config.sweep_evals),
+        "stage3" => Ok(config.survivor_evals),
+        "stage4" => Ok(config.final_evals),
+        other => bail!("unknown stage {other:?}"),
+    }
+}
+
+fn effective_timeout_seconds(config: &FunnelConfig) -> u64 {
+    config.seconds.unwrap_or(3600)
 }
 
 fn checkpoint_mismatch_reason(
@@ -309,6 +338,12 @@ fn checkpoint_mismatch_reason(
             ),
             ("stage", actual.stage != expected.stage),
             ("seed", actual.seed != expected.seed),
+            ("budget", actual.budget_evals != expected.budget_evals),
+            (
+                "timeout/seconds",
+                actual.requested_seconds != expected.requested_seconds
+                    || actual.timeout_seconds != expected.timeout_seconds,
+            ),
             ("target", actual.target != expected.target),
             (
                 "execution/rotation",
@@ -375,7 +410,9 @@ fn load_or_run_cell(
 ) -> Result<FunnelCell> {
     let path = cell_path(&config.out_dir, stage, idx);
     let seed = 1_000 + idx as u64;
-    let expected = expected_assumptions(runtime, model, &skeletons[idx], config, stage, seed)?;
+    let budget = stage_budget(config, stage)?;
+    let expected =
+        expected_assumptions(runtime, model, &skeletons[idx], config, stage, seed, budget)?;
     if path.exists() {
         match std::fs::read_to_string(&path) {
             Ok(existing) => match serde_json::from_str::<FunnelCell>(&existing) {
@@ -399,12 +436,6 @@ fn load_or_run_cell(
             ),
         }
     }
-    let budget = match stage {
-        "stage1" => config.sweep_evals,
-        "stage3" => config.survivor_evals,
-        "stage4" => config.final_evals,
-        other => bail!("unknown stage {other:?}"),
-    };
     let (cell, _) = run_skeleton_search(
         config,
         runtime,
@@ -589,7 +620,8 @@ pub(crate) fn run_skeleton_search_direct_for_parity(
     stage: &str,
 ) -> Result<(FunnelCell, Vec<gd_search::archive::ArchiveEntry>)> {
     let runtime = EvaluationRuntime::new(crate::evaluator_for(model)?);
-    let assumptions = expected_assumptions(&runtime, model, skeleton, config, stage, seed)?;
+    let assumptions =
+        expected_assumptions(&runtime, model, skeleton, config, stage, seed, budget_evals)?;
     let policy = compile_skeleton_policy(model, skeleton)?;
     let rotation = practical_rotation()?;
     let cfg = crate::search_config_for_skeleton(
@@ -623,7 +655,8 @@ pub(crate) fn run_skeleton_search_runtime_for_parity(
     stage: &str,
 ) -> Result<(FunnelCell, Vec<gd_search::archive::ArchiveEntry>)> {
     let runtime = EvaluationRuntime::new(crate::evaluator_for(model)?);
-    let assumptions = expected_assumptions(&runtime, model, skeleton, config, stage, seed)?;
+    let assumptions =
+        expected_assumptions(&runtime, model, skeleton, config, stage, seed, budget_evals)?;
     let policy = compile_skeleton_policy(model, skeleton)?;
     let rotation = practical_rotation()?;
     let cfg = crate::search_config_for_skeleton(
@@ -1017,6 +1050,9 @@ mod tests {
                 skeleton_main_skill: Some("records/skills/test/main.dbr".to_string()),
                 stage: Some("stage1".to_string()),
                 seed: Some(1000),
+                budget_evals: Some(8),
+                requested_seconds: Some(1),
+                timeout_seconds: Some(1),
                 target: FunnelTargetAssumptions {
                     enemy_resist: [0.0; gd_model::damage::N_TYPES],
                     enemy_da: 3000.0,
@@ -1077,6 +1113,9 @@ mod tests {
                 skeleton_main_skill: Some("records/skills/test/main.dbr".to_string()),
                 stage: Some("stage1".to_string()),
                 seed: Some(1000),
+                budget_evals: Some(8),
+                requested_seconds: Some(1),
+                timeout_seconds: Some(1),
                 target: FunnelTargetAssumptions {
                     enemy_resist: [0.0; gd_model::damage::N_TYPES],
                     enemy_da: 3000.0,
@@ -1138,6 +1177,13 @@ mod tests {
             ("seed", |a: &mut FunnelAssumptions| {
                 a.seed = Some(1001);
             }),
+            ("budget", |a: &mut FunnelAssumptions| {
+                a.budget_evals = Some(9);
+            }),
+            ("timeout/seconds", |a: &mut FunnelAssumptions| {
+                a.requested_seconds = Some(2);
+                a.timeout_seconds = Some(2);
+            }),
         ];
         for (label, mutate) in changes {
             let mut changed = cell.clone();
@@ -1158,6 +1204,39 @@ mod tests {
         missing_telemetry.telemetry = None;
         let reason = checkpoint_mismatch_reason(&missing_telemetry, &expected, true).unwrap();
         assert!(reason.contains("telemetry"));
+    }
+
+    #[test]
+    fn stage_budgets_and_effective_timeout_are_identity_inputs() {
+        let config = FunnelConfig {
+            game_dir: PathBuf::new(),
+            out_dir: PathBuf::new(),
+            sweep_evals: 11,
+            survivor_evals: 22,
+            final_evals: 33,
+            top_survivors: 1,
+            top_finalists: 1,
+            seconds: Some(7),
+            limit: None,
+            allow_approximate: false,
+            telemetry: false,
+            preamble: None,
+        };
+        assert_eq!(stage_budget(&config, "stage1").unwrap(), 11);
+        assert_eq!(stage_budget(&config, "stage3").unwrap(), 22);
+        assert_eq!(stage_budget(&config, "stage4").unwrap(), 33);
+        assert_eq!(
+            stage_budget(&config, "unknown").unwrap_err().to_string(),
+            "unknown stage \"unknown\""
+        );
+
+        assert_eq!(effective_timeout_seconds(&config), 7);
+        let default_timeout = FunnelConfig {
+            seconds: None,
+            ..config
+        };
+        assert_eq!(default_timeout.seconds, None);
+        assert_eq!(effective_timeout_seconds(&default_timeout), 3600);
     }
 
     /// The core confidence rule: an unsupported headline cannot outrank a

@@ -31,6 +31,8 @@ Each new checkpoint carries `semantic_schema: 2` and structured assumptions:
 - data and evaluator semantic fingerprints;
 - compiled per-skeleton policy identity;
 - skeleton pair/main-skill, stage, and deterministic seed identity;
+- stage-specific effective evaluation budget plus requested seconds and
+  effective timeout;
 - confidence gate, approximation, and source provenance.
 
 The checkpoint also records optional candidate hash/build/result and archive
