@@ -1,0 +1,58 @@
+# M29 specialized workflow acceptance
+
+## Scope
+
+This slice covers workflow commands whose operation-specific ownership must
+remain visible while their build evaluation uses the shared session contract.
+The acceptance is semantic. It does not measure or claim a performance gain.
+
+## Synthetic parity evidence
+
+`gearswap::tests::selected_swap_delta_matches_independent_session_comparison`
+uses the in-memory item model and an exact physical inventory envelope. It
+checks the selected alternative against an independently constructed
+`EvaluationSession` comparison, including:
+
+- baseline DPS;
+- candidate DPS delta;
+- repair tier;
+- imported-roll mode and candidate-local roll reconstruction;
+- owned candidate identity;
+- `gdmm-gear-swap` report format.
+
+The existing session fixture suite separately compares static and complete
+custom-rotation results with standalone evaluator results, and checks imported
+candidate-local rolls through a named comparison. No live or mutable game data
+is required for these checks.
+
+The explain path performs the same session baseline evaluation for static and
+complete custom rotation contexts, then compares it to the existing ablation
+baseline with `first_disagreement`. Its ablation candidate pools, honesty
+checks, and report remain operation-owned. Session assumptions are rendered
+through the shared presentation helper.
+
+`explain` now rejects a spec containing imported roll seeds with the typed
+`SessionError::UnsupportedOperation` value `explain imported-roll ablation`.
+This is explicit because ablation candidate generation does not yet carry
+candidate-local roll identities through every removed-state transition. It
+never silently evaluates imported input as nominal.
+
+## Intentional exclusions
+
+- `why` is a stat/provenance diagnostic. It does not represent a loaded build
+  workflow and remains outside `EvaluationSession`.
+- `optimize` is a specialized addon search. Its result ownership and
+  imported-versus-nominal semantics remain operation-specific; it is not
+  rewritten as nominal session improve.
+- `search` and `discover` create builds or skeletons from scratch. Their
+  candidate pools, stage budgets, search state, and archives remain owned by
+  their operations.
+- `respec` constructs devotion paths as a diagnostic operation and has no
+  evaluated current build.
+- `front` renders a stored archive; `import-save`, `inventory-build`, resolve,
+  map-tags, tooltip, dev, and study inspect data or run maintenance/evidence
+  harnesses. None should instantiate a second user workflow session.
+
+These exclusions are architectural dispositions, not deferred performance
+work. If one later becomes a build-workflow command, it needs its own parity
+proof before promotion to the session contract.

@@ -3091,6 +3091,106 @@ mod tests {
     }
 
     #[test]
+    fn selected_swap_delta_matches_independent_session_comparison() {
+        let raw = spec_with_gear(
+            serde_json::json!({
+                "Head": {"item": "records/items/gearhead/tiny_head.dbr"}
+            }),
+            None,
+        );
+        let stash = write_stash_entries(vec![serde_json::json!({
+            "gdia_id": 0,
+            "base_record": "records/items/gearhead/tiny_head_better.dbr",
+            "item_seed": 17
+        })]);
+        let report = run_swap(&raw, tiny_model(), &swap_options(&stash, false)).unwrap();
+        let head = head_slot(&report);
+        let alternative = &head.alternatives[0];
+
+        // Rebuild the selected candidate independently from the same typed
+        // fixture and compare it through the session contract. This checks
+        // the structured baseline/delta fields without depending on CLI
+        // markdown or the operation's candidate-pool implementation.
+        let mut model = tiny_model();
+        let (baseline, main_skill, target, _cfg) = super::super::parse_build_spec(
+            &raw,
+            &model.store,
+            &mut model.vocab,
+            &mut model.trees,
+            &model.items,
+            &model.devotions,
+        )
+        .unwrap();
+        let stash_raw = std::fs::read_to_string(&stash).unwrap();
+        let pool = gd_search::item_pool::resolve_physical_pool(&stash_raw, &model.items).unwrap();
+        let candidate =
+            apply_physical(&baseline, Slot::Head, &pool.items[0], &model.items, true).unwrap();
+        assert!(!candidate.rolls.is_empty());
+        let rotation = gd_rotation::RotationConfig::for_profile(
+            gd_model::execution::ExecutionProfile::preset("practical").unwrap(),
+        );
+        let fingerprint = gd_evaluator::hashes::hash_str(0, &model.store.provenance.fingerprint());
+        let mut runtime = EvaluationRuntime::from_model(
+            &model.trees,
+            &model.items,
+            &model.devotions,
+            &model.vocab,
+            fingerprint,
+            gd_model::rolls::RollMode::Imported,
+            &baseline,
+        )
+        .unwrap();
+        let mut session = EvaluationSession::new(
+            &mut runtime,
+            baseline,
+            SessionContext {
+                target,
+                rotation: Some(rotation),
+                ..SessionContext::default()
+            },
+            None,
+        )
+        .unwrap();
+        let expected_build = candidate.clone();
+        let named = session.compare_named("selected-swap", candidate).unwrap();
+        let expected_runtime = EvaluationRuntime::from_model(
+            &model.trees,
+            &model.items,
+            &model.devotions,
+            &model.vocab,
+            fingerprint,
+            gd_model::rolls::RollMode::Imported,
+            &expected_build,
+        )
+        .unwrap();
+        let expected = gd_rotation::evaluate_rotation_targets(
+            expected_runtime.evaluator(),
+            &expected_build,
+            main_skill.as_deref(),
+            &[target],
+            &gd_model::charsheet::CharConfig::from_allocations(
+                expected_build.level,
+                expected_build.attributes,
+                expected_build.mastery,
+            ),
+            &gd_rotation::RotationConfig::for_profile(
+                gd_model::execution::ExecutionProfile::preset("practical").unwrap(),
+            ),
+        )
+        .into_iter()
+        .next()
+        .unwrap();
+        let dps = named.delta.metrics.dps;
+        assert!((named.candidate.dps_total() - expected.dps_total()).abs() < 1e-4);
+        assert!((head.baseline_dps - dps.current.unwrap()).abs() < 1e-4);
+        assert!((alternative.dps_delta - dps.delta.unwrap()).abs() < 1e-4);
+        assert_eq!(alternative.repair_tier, 0);
+        assert!(!alternative.roll_uncertain);
+        assert_eq!(report.format, "gdmm-gear-swap");
+        let _ = std::fs::remove_file(&stash);
+    }
+
+    #[test]
     fn frozen_slot_is_rejected_by_policy_not_swept() {
         let model = tiny_model();
         let raw = spec_with_gear(

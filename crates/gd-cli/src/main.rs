@@ -8,7 +8,9 @@ use clap::{CommandFactory, Parser, Subcommand};
 use gd_cli::study;
 use gd_data::{arc, arz, tags};
 use gd_search::ablation::{DevotionAblation, MasteryAblation, SkillAblation, SlotAblation};
-use gd_session::{EvaluationRuntime, EvaluationSession, SessionAssumptions, SessionContext};
+use gd_session::{
+    EvaluationRuntime, EvaluationSession, SessionAssumptions, SessionContext, SessionError,
+};
 
 mod archetypes;
 pub(crate) mod campaign;
@@ -9581,6 +9583,7 @@ fn explain(
     } = load_model(game_dir)?;
     let (build, spec_main, target, char_cfg) =
         parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
+    validate_explain_roll_mode(&build).map_err(anyhow::Error::new)?;
     let main_skill = gd_search::ablation::resolve_main_skill(&build, spec_main.as_deref());
     let mut ev = new_evaluator(&trees, &items, &vocab, &devotions);
     ev.data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
@@ -9686,6 +9689,18 @@ fn explain(
             report.verified_states,
             report.honesty_violations.join("\n  ")
         );
+    }
+}
+
+fn validate_explain_roll_mode(
+    build: &gd_model::build_spec::Build,
+) -> std::result::Result<(), SessionError> {
+    if build.rolls.is_empty() {
+        Ok(())
+    } else {
+        Err(SessionError::UnsupportedOperation {
+            operation: "explain imported-roll ablation",
+        })
     }
 }
 
@@ -12704,6 +12719,27 @@ mod tests {
             "Chest": {"item_seed": 17, "valid": true}
         });
         spec
+    }
+
+    #[test]
+    fn explain_imported_rolls_are_an_explicit_typed_limitation() {
+        let spec = tiny_rolled_spec();
+        let mut model = tiny_loaded_model(false);
+        let (build, _, _, _) = parse_build_spec(
+            &spec,
+            &model.store,
+            &mut model.vocab,
+            &mut model.trees,
+            &model.items,
+            &model.devotions,
+        )
+        .unwrap();
+        assert!(matches!(
+            validate_explain_roll_mode(&build),
+            Err(SessionError::UnsupportedOperation {
+                operation: "explain imported-roll ablation"
+            })
+        ));
     }
 
     fn tiny_gear_spec() -> serde_json::Value {
