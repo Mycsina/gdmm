@@ -9438,6 +9438,38 @@ fn explain(
     cfg.constraints.difficulty = gd_evaluator::quality::Difficulty::Ascendant;
     ev.build_index();
     let engine = SearchEngine::try_new(ev, cfg).map_err(anyhow::Error::msg)?;
+
+    // The ablation operation retains ownership of its candidate pools,
+    // honesty checks, and report.  The user-facing baseline, however, must
+    // use the same session contract as the other build workflows.  Resolve
+    // the report's fallback main skill onto a session-local copy so the
+    // comparison is exact even when the spec omitted `main_skill`.
+    let mut session_build = build.clone();
+    session_build.main_skill = main_skill.clone();
+    let fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
+    let mut session_runtime = EvaluationRuntime::from_model(
+        &trees,
+        &items,
+        &devotions,
+        &vocab,
+        fingerprint,
+        gd_model::rolls::RollMode::Nominal,
+        &session_build,
+    )
+    .map_err(anyhow::Error::msg)?;
+    let session_context = SessionContext {
+        target,
+        rotation: rotation.cloned(),
+        ..SessionContext::default()
+    };
+    let mut session = EvaluationSession::new(
+        &mut session_runtime,
+        session_build,
+        session_context,
+        None,
+    )
+    .map_err(anyhow::Error::msg)?;
+    let session_base = session.evaluate().map_err(anyhow::Error::msg)?;
     let report = gd_search::ablation::build_report(&gd_search::ablation::AblationContext {
         engine: &engine,
         build: &build,
@@ -9446,6 +9478,10 @@ fn explain(
         cfg: &char_cfg,
         rotation,
     });
+    if let Some(field) = gd_search::ablation::first_disagreement(&session_base, &report.base) {
+        bail!("session/ablation baseline disagreement: {field}");
+    }
+    let assumptions = session.assumptions();
     if let Some(rot) = rotation {
         print_execution_matrix(
             &engine.ev,
@@ -9467,6 +9503,13 @@ fn explain(
         println!(
             "round-trip honesty: {} states verified against a full re-evaluation — all consistent",
             report.verified_states
+        );
+        println!(
+            "session assumptions: target {:?} roll {} data fingerprint {} evaluator identity {}",
+            assumptions.target,
+            assumptions.roll_mode.label(),
+            assumptions.data_fingerprint,
+            assumptions.evaluator_semantic_identity
         );
         if main_skill.is_none() {
             eprintln!(
