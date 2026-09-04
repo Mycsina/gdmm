@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail};
 use gd_model::build_spec::Build;
 use gd_model::inventory::{InventorySource, OwnedItemInstance};
 use gd_model::items::{ItemDb, SLOTS, Slot};
+use gd_session::{EvaluationRuntime, EvaluationSession, SessionContext};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -306,6 +307,42 @@ pub(crate) fn run_swap_with_repair_beam(
         gd_model::execution::ExecutionProfile::preset(profile_name)
             .ok_or_else(|| anyhow::anyhow!("unknown execution profile {profile_name:?}"))?,
     );
+
+    // Keep the swap operation's candidate pool, physical identity, repair
+    // beam, and pair/archive ownership local, while using the shared session
+    // contract for the user-workflow baseline and named candidate comparison.
+    // The session has its own runtime fork because SearchEngine owns the
+    // operation evaluator today; both runtimes use the same loaded model,
+    // roll identity, context, and policy.
+    let session_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
+    let mut session_runtime = EvaluationRuntime::from_model(
+        &trees,
+        &items,
+        &devotions,
+        &vocab,
+        session_fingerprint,
+        roll_mode,
+        &build,
+    )
+    .map_err(anyhow::Error::msg)?;
+    let session_context = SessionContext {
+        target,
+        rotation: Some(rotation.clone()),
+        execution_profiles: vec![
+            gd_evaluator::ensemble::ExecutionSpec::preset(profile_name)
+                .expect("validated improve execution profile"),
+        ],
+        execution_aggregation: Some(gd_evaluator::ensemble::Aggregation::WeightedAverage),
+        ..SessionContext::default()
+    };
+    let mut session = EvaluationSession::new(
+        &mut session_runtime,
+        build.clone(),
+        session_context,
+        Some(policy.clone()),
+    )
+    .map_err(anyhow::Error::msg)?;
+
     let frontier_schema = super::frontier_schema_from_args(&[])?;
     let frontier_cost_weights = super::change_cost_weights_from_spec(raw, &[])?;
     let cfg = gd_search::search::SearchConfig {
@@ -692,20 +729,18 @@ pub(crate) fn run_swap_with_repair_beam(
         let mut alternatives = Vec::new();
         if upgrade_found {
             for cand_eval in scored.iter().take(*top) {
-                let delta = engine.actionable_delta_with_practical(
-                    &baseline,
-                    &baseline_outcome,
-                    baseline_point,
-                    &cand_eval.normalized,
-                    &cand_eval.outcome,
-                    cand_eval.point,
-                    None,
-                    None,
-                    Some(gd_search::delta::PracticalDpsPair {
-                        current: baseline_outcome.result.dps_total(),
-                        candidate: cand_eval.outcome.result.dps_total(),
-                    }),
-                );
+                let delta = session
+                    .compare_named_with_practical(
+                        format!("swap:{}", cand_eval.scored.instance_id),
+                        cand_eval.normalized.clone(),
+                        Some(gd_search::delta::PracticalDpsPair {
+                            current: baseline_outcome.result.dps_total(),
+                            candidate: cand_eval.outcome.result.dps_total(),
+                        }),
+                    )
+                    .map_err(anyhow::Error::msg)?
+                    .delta
+                    .clone();
                 let metadata = cand_eval
                     .metadata
                     .with_final_build(&cand_eval.normalized, slot);
