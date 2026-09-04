@@ -544,8 +544,20 @@ pub struct SessionAssumptions {
     pub execution: Option<ExecutionProfile>,
     pub rotation: Option<RotationConfig>,
     pub roll_mode: RollMode,
+    /// Identity of the complete roll mode plus the evaluator's imported
+    /// per-slot values. This remains meaningful for nominal sessions too.
+    pub roll_identity: u64,
     pub data_fingerprint: u64,
     pub evaluator_semantic_identity: u64,
+    pub execution_profiles: Vec<gd_evaluator::ensemble::ExecutionSpec>,
+    pub execution_aggregation: Option<gd_evaluator::ensemble::Aggregation>,
+    pub execution_primary_target: Option<String>,
+    pub execution_primary: Option<String>,
+    pub execution_floor: Option<f32>,
+    /// The compiled policy value is the policy identity at this boundary;
+    /// callers can compare it structurally without a presentation hash.
+    pub compiled_policy: Option<CompiledBuildPolicy>,
+    pub policy_change_budgets: Option<gd_model::build_policy::ChangeBudgets>,
 }
 
 impl<'r, 'a> EvaluationSession<'r, 'a> {
@@ -559,8 +571,14 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         if let Some(profile) = &context.execution {
             profile.validate().map_err(SessionError::Context)?;
         }
+        if context.execution.is_some() && context.rotation.is_some() {
+            return Err(SessionError::InvalidContext {
+                field: "execution/rotation",
+                message: "provide either an execution profile or a complete rotation configuration, not both".into(),
+            });
+        }
         if let Some(rotation) = &context.rotation
-            && let Some(error) = rotation.validate()
+            && let Err(error) = validate_rotation_config(rotation)
         {
             return Err(SessionError::InvalidContext {
                 field: "rotation",
@@ -620,10 +638,24 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
             execution: self.context.execution.clone(),
             rotation: self.context.rotation.clone(),
             roll_mode: self.runtime.evaluator.roll_mode,
+            roll_identity: gd_evaluator::hashes::roll_identity_hash(
+                self.runtime.evaluator.roll_mode,
+                &self.runtime.evaluator.imported_slot_rolls,
+            ),
             data_fingerprint: self.runtime.data_fingerprint(),
             evaluator_semantic_identity: gd_evaluator::hashes::semantics_identity_hash(
                 self.runtime.data_fingerprint(),
             ),
+            execution_profiles: self.context.execution_profiles.clone(),
+            execution_aggregation: self.context.execution_aggregation,
+            execution_primary_target: self.context.execution_primary_target.clone(),
+            execution_primary: self.context.execution_primary.clone(),
+            execution_floor: self.context.execution_floor,
+            compiled_policy: self.policy.clone(),
+            policy_change_budgets: self
+                .policy
+                .as_ref()
+                .map(|policy| policy.change_budgets.clone()),
         }
     }
     pub fn policy(&self) -> Option<&CompiledBuildPolicy> {
@@ -974,7 +1006,7 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         rotation: Option<RotationConfig>,
     ) -> Result<Invalidation, SessionError> {
         if let Some(config) = &rotation
-            && let Some(error) = config.validate()
+            && let Err(error) = validate_rotation_config(config)
         {
             return Err(SessionError::InvalidContext {
                 field: "rotation",
@@ -1366,12 +1398,19 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
                 field: "execution_configuration",
             });
         }
-        match (&self.context.execution, &config.rotation) {
-            (Some(expected), Some(actual)) if actual.effective_execution_profile() == *expected => {
-            }
-            (None, None) => {}
-            (Some(_), _) => return Err(SessionError::OperationMismatch { field: "execution" }),
-            (None, Some(_)) => return Err(SessionError::OperationMismatch { field: "execution" }),
+        let expected_rotation = self.context.rotation.clone().or_else(|| {
+            self.context
+                .execution
+                .as_ref()
+                .map(|profile| RotationConfig::for_profile(profile.clone()))
+        });
+        if config
+            .rotation
+            .as_ref()
+            .is_some_and(|rotation| validate_rotation_config(rotation).is_err())
+            || config.rotation != expected_rotation
+        {
+            return Err(SessionError::OperationMismatch { field: "rotation" });
         }
         Ok(())
     }
@@ -1470,6 +1509,34 @@ fn set_slot(map: &mut std::collections::HashMap<Slot, String>, slot: Slot, path:
             map.remove(&slot);
         }
     }
+}
+
+/// Validate every compatibility field of a rotation configuration. The
+/// rotation crate intentionally lets a typed profile override legacy fields
+/// at scheduling time; the session boundary still validates both sets so a
+/// malformed caller value cannot be hidden by that precedence rule.
+fn validate_rotation_config(rotation: &RotationConfig) -> Result<(), String> {
+    if let Some(profile) = &rotation.execution_profile {
+        profile.validate()?;
+    }
+    if !rotation.duration_seconds.is_finite() || rotation.duration_seconds <= 0.0 {
+        return Err("duration_seconds must be a positive finite number".into());
+    }
+    if !rotation.movement_uptime_loss.is_finite()
+        || !(0.0..1.0).contains(&rotation.movement_uptime_loss)
+    {
+        return Err("movement_uptime_loss must be finite and in [0, 1)".into());
+    }
+    if rotation.movement_uptime_loss > 0.0 && rotation.movement_pause_seconds <= 0.0 {
+        return Err("movement_pause_seconds must be positive when movement_uptime_loss > 0".into());
+    }
+    if rotation
+        .max_actions_per_minute
+        .is_some_and(|value| !value.is_finite() || value <= 0.0)
+    {
+        return Err("max_actions_per_minute must be a positive finite number".into());
+    }
+    Ok(())
 }
 
 fn validate_target(target: &TargetProfile) -> Result<(), SessionError> {
@@ -2055,6 +2122,41 @@ mod tests {
             ),
             Err(SessionError::Context(_))
         ));
+
+        let mut invalid_rotation = RotationConfig::for_profile(ExecutionProfile::default());
+        invalid_rotation.duration_seconds = 0.0;
+        assert!(matches!(
+            EvaluationSession::new(
+                &mut runtime,
+                Build::default(),
+                SessionContext {
+                    rotation: Some(invalid_rotation),
+                    ..SessionContext::default()
+                },
+                None,
+            ),
+            Err(SessionError::InvalidContext {
+                field: "rotation",
+                ..
+            })
+        ));
+
+        assert!(matches!(
+            EvaluationSession::new(
+                &mut runtime,
+                Build::default(),
+                SessionContext {
+                    execution: Some(ExecutionProfile::default()),
+                    rotation: Some(RotationConfig::default()),
+                    ..SessionContext::default()
+                },
+                None,
+            ),
+            Err(SessionError::InvalidContext {
+                field: "execution/rotation",
+                ..
+            })
+        ));
     }
 
     #[test]
@@ -2550,6 +2652,20 @@ mod tests {
         assert_eq!(assumptions.execution, None);
         assert_eq!(assumptions.roll_mode, RollMode::Nominal);
         assert_eq!(
+            assumptions.roll_identity,
+            gd_evaluator::hashes::roll_identity_hash(
+                RollMode::Nominal,
+                &session.runtime().evaluator().imported_slot_rolls
+            )
+        );
+        assert!(assumptions.execution_profiles.is_empty());
+        assert_eq!(assumptions.execution_aggregation, None);
+        assert_eq!(assumptions.execution_primary_target, None);
+        assert_eq!(assumptions.execution_primary, None);
+        assert_eq!(assumptions.execution_floor, None);
+        assert_eq!(assumptions.compiled_policy, None);
+        assert_eq!(assumptions.policy_change_budgets, None);
+        assert_eq!(
             assumptions.data_fingerprint,
             session.runtime().data_fingerprint()
         );
@@ -2569,6 +2685,14 @@ mod tests {
         assert!(!invalidation.skills);
         assert!(!invalidation.devotions);
         assert!(!invalidation.execution);
+        session
+            .set_execution_profile(Some(ExecutionProfile::preset("rotation-perfect").unwrap()))
+            .unwrap();
+        assert!(session.context().rotation.is_none());
+        assert_eq!(
+            session.context().execution,
+            ExecutionProfile::preset("rotation-perfect")
+        );
     }
 
     #[test]
@@ -2639,6 +2763,110 @@ mod tests {
             assert_eq!(build_a, build_b);
             assert_complete_result_identity(result_b, result_a, "improve delegation");
         }
+    }
+
+    #[test]
+    fn custom_rotation_is_required_and_compared_as_a_complete_search_identity() {
+        use std::time::Duration;
+
+        let instance = gd_search::bench::archive_front_instance();
+        let build = Build {
+            level: instance.level,
+            classes: instance.classes,
+            mastery: [3, 0],
+            skills: gd_model::build_spec::SkillPoints {
+                points: HashMap::from([(instance.main_skill.clone(), 1)]),
+            },
+            main_skill: Some(instance.main_skill.clone()),
+            ..Build::default()
+        };
+        let custom = RotationConfig {
+            duration_seconds: 7.0,
+            max_actions_per_minute: Some(73.0),
+            movement_uptime_loss: 0.2,
+            movement_pause_seconds: 0.75,
+            priority: vec![instance.main_skill.clone()],
+            execution_profile: None,
+            energy_model: gd_rotation::EnergyModel::AverageRate,
+            rng_seed: 0x1234,
+            use_filler: false,
+        };
+        let context = SessionContext {
+            target: instance.target,
+            rotation: Some(custom.clone()),
+            ..SessionContext::default()
+        };
+
+        let mut runtime = EvaluationRuntime::new(instance.evaluator());
+        let mut improve_session =
+            EvaluationSession::new(&mut runtime, build.clone(), context.clone(), None).unwrap();
+        let mut improve_config = instance.search_config(Duration::from_millis(50), 23, false);
+        improve_config.budget_evals = Some(4);
+        improve_config.rotation = Some(custom.clone());
+        assert!(improve_session.improve(improve_config).is_ok());
+
+        let mut mismatch_fields = Vec::new();
+        let mut changed = custom.clone();
+        changed.priority.push("different-skill".into());
+        mismatch_fields.push(changed);
+        mismatch_fields.push(RotationConfig {
+            energy_model: gd_rotation::EnergyModel::PerCast,
+            ..custom.clone()
+        });
+        mismatch_fields.push(RotationConfig {
+            rng_seed: custom.rng_seed + 1,
+            ..custom.clone()
+        });
+        mismatch_fields.push(RotationConfig {
+            use_filler: true,
+            ..custom.clone()
+        });
+        mismatch_fields.push(RotationConfig {
+            duration_seconds: custom.duration_seconds + 1.0,
+            ..custom.clone()
+        });
+        mismatch_fields.push(RotationConfig {
+            max_actions_per_minute: Some(74.0),
+            ..custom.clone()
+        });
+        mismatch_fields.push(RotationConfig {
+            movement_uptime_loss: 0.25,
+            ..custom.clone()
+        });
+        for rotation in mismatch_fields {
+            let mut config = instance.search_config(Duration::from_millis(50), 23, false);
+            config.rotation = Some(rotation);
+            assert!(matches!(
+                improve_session.improve(config),
+                Err(SessionError::OperationMismatch { field: "rotation" })
+            ));
+        }
+
+        let mut discover_runtime = EvaluationRuntime::new(instance.evaluator());
+        let discover_session =
+            EvaluationSession::new(&mut discover_runtime, build, context, None).unwrap();
+        let mut discover_config = instance.search_config(Duration::from_millis(50), 29, false);
+        discover_config.budget_evals = Some(4);
+        discover_config.rotation = Some(custom.clone());
+        let diverse = gd_search::diverse::DiverseConfig {
+            chain_count: 1,
+            workers: 1,
+            ..Default::default()
+        };
+        assert!(
+            discover_session
+                .discover(&discover_config, &diverse)
+                .is_ok()
+        );
+        let mut mismatch = discover_config;
+        mismatch.rotation = Some(RotationConfig {
+            rng_seed: custom.rng_seed + 1,
+            ..custom
+        });
+        assert!(matches!(
+            discover_session.discover(&mismatch, &diverse),
+            Err(SessionError::OperationMismatch { field: "rotation" })
+        ));
     }
 
     #[test]
@@ -2867,6 +3095,15 @@ mod tests {
             Some(policy),
         )
         .unwrap();
+        let assumptions = session.assumptions();
+        assert!(assumptions.compiled_policy.is_some());
+        assert_eq!(
+            assumptions.policy_change_budgets,
+            assumptions
+                .compiled_policy
+                .as_ref()
+                .map(|policy| policy.change_budgets.clone())
+        );
         let mut config = instance.search_config(std::time::Duration::from_secs(1), 71, false);
         config.budget_evals = Some(4);
         let outcome = session.improve(config).unwrap();
