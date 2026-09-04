@@ -1221,3 +1221,30 @@ No evaluator, legality, policy, ranking, production-search, or persisted
 identity semantics changed. Discovery remains `PORTFOLIO-SUFFICIENT`; adaptive
 controller research, macro search, GA, Search Space Compiler, and data-drift
 refresh remain closed or separate.
+
+## 2026-09-04 — M28 EvaluationSession semantic foundation
+
+The accepted M28 implementation establishes a two-object interaction boundary:
+`EvaluationRuntime` is created once for one loaded model/data and owns the
+existing evaluator identity and caches; `EvaluationSession` owns baseline and
+current builds, policy/context, typed mutations and invalidation, revisions,
+comparisons, and operation presentation state. Numerical evaluation and
+`BuildDelta` remain delegated to the existing evaluator paths. Improve and
+discover remain delegated operations whose front/archive admission state is
+operation-owned.
+
+Acceptance is semantic identity: nominal-roll session evaluation, mutation and
+recompute, improve, and target/execution changes match their existing
+standalone command semantics. Imported static evaluation and comparisons remain
+supported; imported-roll improve is a typed deferred/unsupported operation
+until candidate-local roll identity can cross the search boundary. Session
+cache reuse is constrained by build, context, data, roll, and evaluator-version
+identity, with typed invalidation visible to callers.
+
+Opt-in action observations expose raw kernel, specialized repair, evaluator,
+cache, duplicate, and archive categories for one bounded measurement. This is
+diagnostic evidence only: no performance acceptance, speed claim, evaluator,
+legality, policy, ranking, search-coverage, or persisted-identity change is
+claimed. `IMPROVE-TOPOLOGY-001` remains `OPEN / RESOURCE-LIMITED`; discover
+remains `PORTFOLIO-SUFFICIENT`. Live-sheet capture and game-data fixture drift
+remain evidence blockers.

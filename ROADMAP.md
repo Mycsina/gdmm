@@ -85,12 +85,16 @@ M28 introduces no evaluator semantics. Its first acceptance is identity:
 ```text
 session evaluation == existing standalone evaluation
 session mutation + recompute == ordinary BuildDelta/full recomputation
-session improve == existing improve semantics
+session improve (supported nominal-roll operation) == existing improve semantics
 session target/profile change == existing command semantics
 ```
 
 Session caches must respect build, context, data, roll, and evaluator-version
 identity. Invalidation must be typed and visible.
+
+Imported static evaluation and named comparisons remain supported. Imported-roll
+improve is a typed deferred operation in M28 because candidate-local roll
+identity is not yet preserved through the existing search/evaluator boundary.
 
 Imported mode supports static evaluation and named comparisons. Session improve
 returns a typed unsupported-operation error until search can preserve

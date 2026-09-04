@@ -122,9 +122,27 @@ gates. An invalid intermediate build cannot reach evaluation or archive use.
 
 ### INV-INT-01 — Session owns lifetime, not semantics
 
-EvaluationSession may retain builds, contexts, caches, fronts, and comparison history.
+`EvaluationRuntime` owns one loaded model/evaluator identity and its existing
+identity-keyed caches. `EvaluationSession` owns workflow lifetime: baseline and
+current builds, policy/context, typed revisions/invalidation, comparisons, and
+presentation state. A session may retain operation results, but improve/discover
+operations own front/archive state and admission semantics.
 
-It may not introduce alternative mechanic formulas.
+The session may not introduce alternative mechanic formulas. It delegates
+evaluation, `BuildDelta`, improve, and discover to the existing operations.
+
+### INV-INT-04 — Runtime/session boundary is explicit
+
+Runtime reuse is safe only for the same loaded data and evaluator identity.
+Session cache reuse is safe only for matching build, context, roll, data, and
+evaluator-version identities. Typed mutation and context changes invalidate
+affected domains; no hidden mutable global evaluator state is permitted.
+
+### INV-INT-05 — Imported improve defers explicitly
+
+Imported static evaluation and comparison remain supported. Imported-roll
+improve returns a typed unsupported/deferred operation until candidate-local
+roll identity can be preserved through the existing search/evaluator boundary.
 
 ### INV-INT-02 — CLI is a preset/view
 

@@ -309,11 +309,21 @@ Important questions:
 
 Full-scale results are “best known under budget/seed/fingerprint”, never globally optimal unless enumeration/proof exists.
 
-## 8. EvaluationSession
+## 8. EvaluationRuntime and EvaluationSession
 
-EvaluationSession is the intended interaction backbone after search feasibility is under control.
+The interaction boundary has two deliberately separate objects. `EvaluationRuntime`
+is created once for one loaded `DataSnapshot`/`GameModel`; it owns the borrowed
+evaluator and its identity-keyed caches. `EvaluationSession` is the per-workflow
+state layered over that runtime. A runtime may serve multiple sessions without
+global mutable evaluator state.
 
-It owns:
+The runtime owns:
+
+- immutable model/data references and data fingerprint;
+- evaluator semantic and roll identity;
+- existing evaluator caches and imported-roll reconstruction identity.
+
+The session owns:
 
 ```text
 immutable DataSnapshot/GameModel references
@@ -324,7 +334,7 @@ selected TargetProfile values
 selected ExecutionProfile values
 session-owned caches
 comparison history
-current Pareto/front state
+current build state
 revision identities
 ```
 
@@ -342,7 +352,21 @@ run restricted improve
 run gear advice
 ```
 
-Only affected dependency domains are invalidated.
+Improve/discover operations own their fronts and archive admission state. A
+session may retain operation results for presentation, but it does not become
+the archive or redefine archive semantics.
+
+Only affected dependency domains are invalidated. Mutations, target/profile
+changes, policy changes, and roll identity changes use named typed invalidation;
+the invalidation record is observable and cache entries are never reused across
+an incompatible build, context, data, roll, or evaluator-version identity.
+
+The session delegates numerical evaluation to the existing evaluator and
+incremental `BuildDelta`/full paths. It delegates improve and discover to the
+existing search operations. Nominal-roll improve is supported and must retain
+existing improve semantics. Imported static evaluation and comparisons are
+supported, but imported-roll improve is a typed deferred operation: candidate
+local roll identity is not yet preserved across the search boundary.
 
 EvaluationSession must not become a new evaluator and must not use PoB-style uncontrolled global mutable calculator state.
 
