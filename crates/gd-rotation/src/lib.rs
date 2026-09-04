@@ -140,7 +140,7 @@ pub enum EnergyModel {
 }
 
 /// Rotation scheduler configuration.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RotationConfig {
     /// Length of the simulated engagement in seconds.
     pub duration_seconds: f64,

@@ -18,6 +18,7 @@ use gd_model::execution::ExecutionProfile;
 use gd_model::items::Slot;
 use gd_model::rolls::RollMode;
 use gd_model::validation::{BuildValidator, BuildViolation, Severity};
+use gd_rotation::RotationConfig;
 
 /// The reusable evaluator boundary. It is intentionally constructed from an
 /// evaluator made over one loaded model; loading/model ownership remains with
@@ -172,6 +173,10 @@ impl<'a> EvaluationRuntime<'a> {
 pub struct SessionContext {
     pub target: TargetProfile,
     pub execution: Option<ExecutionProfile>,
+    /// Complete rotation scheduler configuration, when supplied by a caller.
+    /// This preserves legacy profile-only setup while allowing CLI/build
+    /// workflows to carry every rotation assumption without loss.
+    pub rotation: Option<RotationConfig>,
     pub execution_profiles: Vec<gd_evaluator::ensemble::ExecutionSpec>,
     pub execution_aggregation: Option<gd_evaluator::ensemble::Aggregation>,
     pub execution_primary_target: Option<String>,
@@ -184,6 +189,7 @@ impl Default for SessionContext {
         Self {
             target: TargetProfile::default(),
             execution: None,
+            rotation: None,
             execution_profiles: Vec::new(),
             execution_aggregation: None,
             execution_primary_target: None,
@@ -529,6 +535,19 @@ pub struct ImproveOptions {
     pub action_observations: bool,
 }
 
+/// Structured assumptions for presentation and export. This is deliberately
+/// data-only: formatting and confidence interpretation remain owned by the
+/// existing command/result layers.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SessionAssumptions {
+    pub target: TargetProfile,
+    pub execution: Option<ExecutionProfile>,
+    pub rotation: Option<RotationConfig>,
+    pub roll_mode: RollMode,
+    pub data_fingerprint: u64,
+    pub evaluator_semantic_identity: u64,
+}
+
 impl<'r, 'a> EvaluationSession<'r, 'a> {
     pub fn new(
         runtime: &'r mut EvaluationRuntime<'a>,
@@ -539,6 +558,14 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         validate_target(&context.target)?;
         if let Some(profile) = &context.execution {
             profile.validate().map_err(SessionError::Context)?;
+        }
+        if let Some(rotation) = &context.rotation
+            && let Some(error) = rotation.validate()
+        {
+            return Err(SessionError::InvalidContext {
+                field: "rotation",
+                message: error,
+            });
         }
         Self::validate_execution_configuration(
             &context.execution_profiles,
@@ -586,6 +613,18 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
     }
     pub fn context(&self) -> &SessionContext {
         &self.context
+    }
+    pub fn assumptions(&self) -> SessionAssumptions {
+        SessionAssumptions {
+            target: self.context.target,
+            execution: self.context.execution.clone(),
+            rotation: self.context.rotation.clone(),
+            roll_mode: self.runtime.evaluator.roll_mode,
+            data_fingerprint: self.runtime.data_fingerprint(),
+            evaluator_semantic_identity: gd_evaluator::hashes::semantics_identity_hash(
+                self.runtime.data_fingerprint(),
+            ),
+        }
     }
     pub fn policy(&self) -> Option<&CompiledBuildPolicy> {
         self.policy.as_ref()
@@ -910,12 +949,43 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         if let Some(p) = &profile {
             p.validate().map_err(SessionError::Context)?;
         }
-        if self.context.execution == profile {
+        if self.context.execution == profile && self.context.rotation.is_none() {
             return Ok(Invalidation::default());
         }
         self.context.execution = profile;
+        // The profile setter is the compatibility path for callers that do
+        // not supply a complete scheduler configuration. Clear a prior
+        // custom config so profile semantics remain exactly as before.
+        self.context.rotation = None;
         let changed = Invalidation {
             execution: true,
+            rotation: true,
+            ..Invalidation::default()
+        };
+        self.commit_invalidation(changed);
+        Ok(changed)
+    }
+
+    /// Set or clear the complete rotation scheduler configuration. Unlike
+    /// profile/matrix changes, this is a rotation-only context mutation: it
+    /// does not claim that static character folds changed.
+    pub fn set_rotation_config(
+        &mut self,
+        rotation: Option<RotationConfig>,
+    ) -> Result<Invalidation, SessionError> {
+        if let Some(config) = &rotation
+            && let Some(error) = config.validate()
+        {
+            return Err(SessionError::InvalidContext {
+                field: "rotation",
+                message: error,
+            });
+        }
+        if self.context.rotation == rotation {
+            return Ok(Invalidation::default());
+        }
+        self.context.rotation = rotation;
+        let changed = Invalidation {
             rotation: true,
             ..Invalidation::default()
         };
@@ -1100,23 +1170,37 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
     fn evaluate_build(&self, build: &Build) -> BuildResult {
         let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
         let main = build.main_skill.as_deref();
-        match &self.context.execution {
-            Some(profile) => gd_rotation::evaluate_rotation_targets(
+        match self.context.rotation.as_ref() {
+            Some(rotation) => gd_rotation::evaluate_rotation_targets(
                 self.runtime.evaluator(),
                 build,
                 main,
                 &[self.context.target],
                 &cfg,
-                &gd_rotation::RotationConfig::for_profile(profile.clone()),
+                rotation,
             )
             .into_iter()
             .next()
             .unwrap(),
-            None => {
-                self.runtime
-                    .evaluator()
-                    .evaluate_target(build, main, &self.context.target, &cfg)
-            }
+            None => match &self.context.execution {
+                Some(profile) => gd_rotation::evaluate_rotation_targets(
+                    self.runtime.evaluator(),
+                    build,
+                    main,
+                    &[self.context.target],
+                    &cfg,
+                    &gd_rotation::RotationConfig::for_profile(profile.clone()),
+                )
+                .into_iter()
+                .next()
+                .unwrap(),
+                None => self.runtime.evaluator().evaluate_target(
+                    build,
+                    main,
+                    &self.context.target,
+                    &cfg,
+                ),
+            },
         }
     }
 
@@ -1150,11 +1234,12 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
     ) -> Result<&NamedComparison, SessionError> {
         let name = name.into();
         let baseline_result = self.evaluate()?;
-        let comparison_rotation = self
-            .context
-            .execution
-            .as_ref()
-            .map(|p| gd_rotation::RotationConfig::for_profile(p.clone()));
+        let comparison_rotation = self.context.rotation.clone().or_else(|| {
+            self.context
+                .execution
+                .as_ref()
+                .map(|p| gd_rotation::RotationConfig::for_profile(p.clone()))
+        });
         // The baseline result and archive point both use the session's
         // original identity. Candidate-local rolls are installed only after
         // this point is complete.
@@ -1181,14 +1266,14 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
             self.runtime.evaluator.imported_slot_rolls = imported_rolls;
         }
         let main = candidate.main_skill.as_deref();
-        let candidate_result = match &self.context.execution {
-            Some(profile) => gd_rotation::evaluate_rotation_targets(
+        let candidate_result = match comparison_rotation.as_ref() {
+            Some(rotation) => gd_rotation::evaluate_rotation_targets(
                 self.runtime.evaluator(),
                 &candidate,
                 main,
                 &[self.context.target],
                 &cfg,
-                &gd_rotation::RotationConfig::for_profile(profile.clone()),
+                rotation,
             )
             .into_iter()
             .next()
@@ -2405,6 +2490,85 @@ mod tests {
             mismatch,
             Err(SessionError::OperationMismatch { .. })
         ));
+    }
+
+    #[test]
+    fn complete_rotation_config_preserves_direct_rotation_identity() {
+        let instance = gd_search::bench::archive_front_instance();
+        let build = Build {
+            level: instance.level,
+            classes: instance.classes,
+            mastery: [3, 0],
+            skills: gd_model::build_spec::SkillPoints {
+                points: HashMap::from([(instance.main_skill.clone(), 1)]),
+            },
+            main_skill: Some(instance.main_skill.clone()),
+            ..Build::default()
+        };
+        let profile = ExecutionProfile::preset("practical").unwrap();
+        let rotation = RotationConfig {
+            duration_seconds: 12.0,
+            max_actions_per_minute: Some(77.0),
+            movement_uptime_loss: 0.2,
+            movement_pause_seconds: 0.75,
+            priority: vec![instance.main_skill.clone()],
+            execution_profile: Some(profile),
+            energy_model: gd_rotation::EnergyModel::AverageRate,
+            rng_seed: 12345,
+            use_filler: false,
+        };
+        let cfg = CharConfig::from_allocations(build.level, build.attributes, build.mastery);
+        let standalone = instance.evaluator();
+        let expected = gd_rotation::evaluate_rotation_targets(
+            &standalone,
+            &build,
+            build.main_skill.as_deref(),
+            &[instance.target],
+            &cfg,
+            &rotation,
+        )
+        .into_iter()
+        .next()
+        .unwrap();
+
+        let mut runtime = EvaluationRuntime::new(instance.evaluator());
+        let mut session = EvaluationSession::new(
+            &mut runtime,
+            build,
+            SessionContext {
+                target: instance.target,
+                rotation: Some(rotation.clone()),
+                ..SessionContext::default()
+            },
+            None,
+        )
+        .unwrap();
+        assert_complete_result_identity(&expected, &session.evaluate().unwrap(), "custom rotation");
+        let assumptions = session.assumptions();
+        assert_eq!(assumptions.target, instance.target);
+        assert_eq!(assumptions.rotation, Some(rotation.clone()));
+        assert_eq!(assumptions.execution, None);
+        assert_eq!(assumptions.roll_mode, RollMode::Nominal);
+        assert_eq!(
+            assumptions.data_fingerprint,
+            session.runtime().data_fingerprint()
+        );
+        assert_eq!(
+            assumptions.evaluator_semantic_identity,
+            gd_evaluator::hashes::semantics_identity_hash(assumptions.data_fingerprint)
+        );
+
+        let changed = RotationConfig {
+            rng_seed: rotation.rng_seed + 1,
+            ..rotation
+        };
+        let invalidation = session.set_rotation_config(Some(changed)).unwrap();
+        assert!(invalidation.rotation);
+        assert!(!invalidation.character);
+        assert!(!invalidation.gear);
+        assert!(!invalidation.skills);
+        assert!(!invalidation.devotions);
+        assert!(!invalidation.execution);
     }
 
     #[test]
