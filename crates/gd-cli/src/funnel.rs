@@ -23,6 +23,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+const SEMANTIC_SCHEMA: u32 = 2;
+
 pub(crate) struct FunnelConfig {
     pub game_dir: PathBuf,
     pub out_dir: PathBuf,
@@ -48,7 +50,7 @@ pub(crate) struct FunnelConfig {
     pub preamble: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct FunnelCell {
     /// Version of the semantic assumptions/checkpoint contract.
     /// Old cells are intentionally rerun so their missing assumptions cannot
@@ -66,6 +68,16 @@ pub(crate) struct FunnelCell {
     pub survival: f32,
     pub confidence: String,
     pub evals_used: u64,
+    /// Optional candidate/archive identity retained in checkpoints for
+    /// semantic parity and audit. These fields are absent in legacy cells.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_hash: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_build: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub candidate_result: Option<FunnelResultSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_hashes: Option<Vec<u64>>,
     /// The semantic inputs used by this cell.  Discover is a staged
     /// from-scratch operation, not a baseline EvaluationSession workflow, so
     /// this is a presentation/provenance record rather than session state.
@@ -80,12 +92,32 @@ pub(crate) struct FunnelCell {
     pub telemetry: Option<gd_search::search::SearchTelemetry>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub(crate) struct FunnelResultSummary {
+    pub dps: f32,
+    pub sheet_dps: f32,
+    pub rate: f32,
+    pub sheet_rate: f32,
+    pub charges: f32,
+}
+
 /// Assumptions shared by every skeleton search cell.  Keep the values
 /// explicit and data-only: the funnel owns policy compilation and search
 /// stages, while this record lets CLI consumers compare semantic inputs
 /// without parsing human-facing markdown.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct FunnelAssumptions {
+    /// Identity of the generated skeleton and staged operation inputs. These
+    /// are optional only for backward-readable legacy checkpoints; absence is
+    /// never treated as a match.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skeleton_pair: Option<[u8; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub skeleton_main_skill: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
     pub target: FunnelTargetAssumptions,
     pub execution_profile: String,
     pub rotation: FunnelRotationAssumptions,
@@ -122,6 +154,20 @@ pub(crate) struct FunnelTargetAssumptions {
     pub enemy_pack_radius: f32,
 }
 
+impl FunnelTargetAssumptions {
+    fn profile(&self) -> gd_model::damage::TargetProfile {
+        gd_model::damage::TargetProfile {
+            resists: self.enemy_resist,
+            da: self.enemy_da,
+            armor: self.enemy_armor,
+            absorption: self.enemy_absorption,
+            freeze_eligible: self.enemy_freeze_eligible,
+            pack_size: self.enemy_pack_size,
+            pack_radius: self.enemy_pack_radius,
+        }
+    }
+}
+
 fn assumptions_for(
     runtime: &EvaluationRuntime<'_>,
     policy: &gd_model::build_policy::CompiledBuildPolicy,
@@ -131,6 +177,10 @@ fn assumptions_for(
 ) -> FunnelAssumptions {
     let data_fingerprint = runtime.data_fingerprint();
     FunnelAssumptions {
+        skeleton_pair: None,
+        skeleton_main_skill: None,
+        stage: None,
+        seed: None,
         target: FunnelTargetAssumptions {
             enemy_resist: [0.0; gd_model::damage::N_TYPES],
             enemy_da: 3000.0,
@@ -172,6 +222,130 @@ fn assumptions_for(
     }
 }
 
+fn compile_skeleton_policy(
+    model: &LoadedModel,
+    skeleton: &gd_model::skeleton::BuildSkeleton,
+) -> Result<gd_model::build_policy::CompiledBuildPolicy> {
+    let [a, b] = skeleton.mastery_pair;
+    let user = gd_model::build_policy::UserPolicy {
+        masteries: gd_model::build_policy::MasteryPolicy::Fixed([a, b]),
+        skills: gd_model::build_policy::SkillPolicy {
+            pins: vec![gd_model::build_policy::SkillPin {
+                skill: skeleton.main_skill.clone(),
+                kind: gd_model::build_policy::SkillPinKind::Minimum(1),
+            }],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    gd_model::build_policy::compile(
+        &user,
+        &gd_model::build_policy::PolicyCompile {
+            baseline: None,
+            trees: &model.trees,
+            items: &model.items,
+            devotions: &model.devotions,
+        },
+    )
+    .map_err(|err| anyhow::anyhow!("policy compile failed: {err}"))
+}
+
+fn practical_rotation() -> Result<gd_rotation::RotationConfig> {
+    Ok(gd_rotation::RotationConfig::for_profile(
+        gd_model::execution::ExecutionProfile::preset("practical")
+            .context("practical execution profile")?,
+    ))
+}
+
+fn expected_assumptions(
+    runtime: &EvaluationRuntime<'_>,
+    model: &LoadedModel,
+    skeleton: &gd_model::skeleton::BuildSkeleton,
+    config: &FunnelConfig,
+    stage: &str,
+    seed: u64,
+) -> Result<FunnelAssumptions> {
+    let policy = compile_skeleton_policy(model, skeleton)?;
+    let rotation = practical_rotation()?;
+    let mut assumptions = assumptions_for(
+        runtime,
+        &policy,
+        config,
+        &rotation,
+        &model.store.provenance.fingerprint(),
+    );
+    assumptions.skeleton_pair = Some(skeleton.mastery_pair);
+    assumptions.skeleton_main_skill = Some(skeleton.main_skill.clone());
+    assumptions.stage = Some(stage.to_string());
+    assumptions.seed = Some(seed);
+    Ok(assumptions)
+}
+
+fn checkpoint_mismatch_reason(
+    cell: &FunnelCell,
+    expected: &FunnelAssumptions,
+    telemetry: bool,
+) -> Option<String> {
+    if cell.semantic_schema != Some(SEMANTIC_SCHEMA) {
+        return Some(format!(
+            "semantic schema {:?} is not current schema {SEMANTIC_SCHEMA}",
+            cell.semantic_schema
+        ));
+    }
+    let Some(actual) = cell.assumptions.as_ref() else {
+        return Some("legacy checkpoint has no semantic assumptions".to_string());
+    };
+    if actual.skeleton_pair != Some(cell.pair)
+        || actual.skeleton_main_skill.as_deref() != Some(cell.main_skill.as_str())
+    {
+        return Some("checkpoint cell/skeleton identity disagrees".to_string());
+    }
+    if actual != expected {
+        let fields = [
+            (
+                "skeleton",
+                actual.skeleton_pair != expected.skeleton_pair
+                    || actual.skeleton_main_skill != expected.skeleton_main_skill,
+            ),
+            ("stage", actual.stage != expected.stage),
+            ("seed", actual.seed != expected.seed),
+            ("target", actual.target != expected.target),
+            (
+                "execution/rotation",
+                actual.rotation != expected.rotation
+                    || actual.execution_profile != expected.execution_profile,
+            ),
+            ("roll", actual.roll_mode != expected.roll_mode),
+            (
+                "data/evaluator",
+                actual.data_fingerprint != expected.data_fingerprint
+                    || actual.evaluator_semantic_identity != expected.evaluator_semantic_identity,
+            ),
+            ("policy", actual.policy_identity != expected.policy_identity),
+            (
+                "confidence/provenance",
+                actual.confidence_policy != expected.confidence_policy
+                    || actual.approximation != expected.approximation
+                    || actual.provenance != expected.provenance,
+            ),
+        ];
+        let changed = fields
+            .into_iter()
+            .filter_map(|(name, changed)| changed.then_some(name))
+            .collect::<Vec<_>>();
+        return Some(format!(
+            "semantic identity mismatch ({})",
+            changed.join(", ")
+        ));
+    }
+    if telemetry && (cell.telemetry_schema != Some(1) || cell.telemetry.is_none()) {
+        return Some(
+            "telemetry was requested but checkpoint has no schema-1 telemetry".to_string(),
+        );
+    }
+    None
+}
+
 fn load_skeletons(path: &Path) -> Result<Vec<gd_model::skeleton::BuildSkeleton>> {
     let raw: gd_model::skeleton::SkeletonFile = serde_json::from_str(
         &std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?,
@@ -200,13 +374,30 @@ fn load_or_run_cell(
     stage: &str,
 ) -> Result<FunnelCell> {
     let path = cell_path(&config.out_dir, stage, idx);
-    if let Ok(existing) = std::fs::read_to_string(&path)
-        && let Ok(cell) = serde_json::from_str::<FunnelCell>(&existing)
-        && cell.semantic_schema == Some(1)
-        && cell.assumptions.is_some()
-        && (!config.telemetry || (cell.telemetry_schema == Some(1) && cell.telemetry.is_some()))
-    {
-        return Ok(cell);
+    let seed = 1_000 + idx as u64;
+    let expected = expected_assumptions(runtime, model, &skeletons[idx], config, stage, seed)?;
+    if path.exists() {
+        match std::fs::read_to_string(&path) {
+            Ok(existing) => match serde_json::from_str::<FunnelCell>(&existing) {
+                Ok(cell) => {
+                    if let Some(reason) =
+                        checkpoint_mismatch_reason(&cell, &expected, config.telemetry)
+                    {
+                        println!("checkpoint {} rerun: {reason}", path.display());
+                    } else {
+                        return Ok(cell);
+                    }
+                }
+                Err(error) => println!(
+                    "checkpoint {} rerun: unreadable checkpoint ({error})",
+                    path.display()
+                ),
+            },
+            Err(error) => println!(
+                "checkpoint {} rerun: cannot read checkpoint ({error})",
+                path.display()
+            ),
+        }
     }
     let budget = match stage {
         "stage1" => config.sweep_evals,
@@ -214,8 +405,15 @@ fn load_or_run_cell(
         "stage4" => config.final_evals,
         other => bail!("unknown stage {other:?}"),
     };
-    let seed = 1_000 + idx as u64;
-    let (cell, _) = run_skeleton_search(config, runtime, model, &skeletons[idx], budget, seed)?;
+    let (cell, _) = run_skeleton_search(
+        config,
+        runtime,
+        model,
+        &skeletons[idx],
+        budget,
+        seed,
+        expected,
+    )?;
     checkpoint_cell(&path, &cell)?;
     Ok(cell)
 }
@@ -229,41 +427,11 @@ fn run_skeleton_search(
     skeleton: &gd_model::skeleton::BuildSkeleton,
     budget_evals: u64,
     seed: u64,
+    assumptions: FunnelAssumptions,
 ) -> Result<(FunnelCell, Vec<gd_search::archive::ArchiveEntry>)> {
     let [a, b] = skeleton.mastery_pair;
-    let user = gd_model::build_policy::UserPolicy {
-        masteries: gd_model::build_policy::MasteryPolicy::Fixed([a, b]),
-        skills: gd_model::build_policy::SkillPolicy {
-            pins: vec![gd_model::build_policy::SkillPin {
-                skill: skeleton.main_skill.clone(),
-                kind: gd_model::build_policy::SkillPinKind::Minimum(1),
-            }],
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    let compiled = gd_model::build_policy::compile(
-        &user,
-        &gd_model::build_policy::PolicyCompile {
-            baseline: None,
-            trees: &model.trees,
-            items: &model.items,
-            devotions: &model.devotions,
-        },
-    )
-    .map_err(|err| anyhow::anyhow!("policy compile failed: {err}"))?;
-
-    let rotation = gd_rotation::RotationConfig::for_profile(
-        gd_model::execution::ExecutionProfile::preset("practical")
-            .context("practical execution profile")?,
-    );
-    let assumptions = assumptions_for(
-        runtime,
-        &compiled,
-        config,
-        &rotation,
-        &model.store.provenance.fingerprint(),
-    );
+    let compiled = compile_skeleton_policy(model, skeleton)?;
+    let rotation = practical_rotation()?;
     let cfg = crate::search_config_for_skeleton(
         model,
         [a, b],
@@ -278,8 +446,32 @@ fn run_skeleton_search(
     // Discover creates builds from scratch and therefore remains operation
     // owned. The runtime is only used as the shared semantic/evaluator
     // factory; no fake baseline session is introduced for a skeleton.
-    let mut engine = gd_search::search::SearchEngine::try_new(runtime.fork_evaluator(), cfg)
-        .map_err(anyhow::Error::msg)?;
+    run_skeleton_search_with_evaluator(
+        config,
+        runtime.fork_evaluator(),
+        model,
+        skeleton,
+        budget_evals,
+        assumptions,
+        cfg,
+    )
+}
+
+/// Execute one already-configured skeleton search with an owned evaluator.
+/// Keeping this narrow seam lets the parity test compare the historical
+/// direct evaluator factory with the runtime factory without changing the
+/// operation's search ownership or configuration.
+pub(crate) fn run_skeleton_search_with_evaluator(
+    config: &FunnelConfig,
+    evaluator: gd_evaluator::build::Evaluator<'_>,
+    model: &LoadedModel,
+    skeleton: &gd_model::skeleton::BuildSkeleton,
+    budget_evals: u64,
+    assumptions: FunnelAssumptions,
+    cfg: gd_search::search::SearchConfig,
+) -> Result<(FunnelCell, Vec<gd_search::archive::ArchiveEntry>)> {
+    let mut engine =
+        gd_search::search::SearchEngine::try_new(evaluator, cfg).map_err(anyhow::Error::msg)?;
     if config.telemetry {
         engine.enable_telemetry();
     }
@@ -308,7 +500,7 @@ fn run_skeleton_search(
             // its budget. Such cells report zero DPS and rank last instead
             // of aborting the funnel — and record why they are empty.
             let cell = FunnelCell {
-                semantic_schema: Some(1),
+                semantic_schema: Some(SEMANTIC_SCHEMA),
                 telemetry_schema: config.telemetry.then_some(1),
                 pair: skeleton.mastery_pair,
                 main_skill: skeleton.main_skill.clone(),
@@ -317,6 +509,10 @@ fn run_skeleton_search(
                 survival: 0.0,
                 confidence: String::new(),
                 evals_used: engine.evals_used(),
+                candidate_hash: None,
+                candidate_build: None,
+                candidate_result: None,
+                archive_hashes: Some(Vec::new()),
                 assumptions: Some(assumptions.clone()),
                 rejections: Some(empty_cell_rejections(
                     engine.restart_gate_rejections(),
@@ -331,6 +527,7 @@ fn run_skeleton_search(
     };
 
     let confidence = result
+        .as_ref()
         .map(|result| {
             let components = gd_evaluator::confidence::build_confidence_components(
                 &engine.ev,
@@ -345,8 +542,21 @@ fn run_skeleton_search(
         })
         .unwrap_or_default();
 
+    let candidate_result = result.as_ref().map(|result| FunnelResultSummary {
+        dps: result.dps,
+        sheet_dps: result.sheet_dps,
+        rate: result.rate,
+        sheet_rate: result.sheet_rate,
+        charges: result.charges,
+    });
+    let candidate_hash = best_entry.as_ref().map(|entry| entry.hash);
+    let candidate_build = best_entry
+        .as_ref()
+        .map(|_| gd_search::archive::build_spec_json(&build, &assumptions.target.profile()));
+    let archive_hashes = Some(outcome.archive.iter().map(|entry| entry.hash).collect());
+
     let cell = FunnelCell {
-        semantic_schema: Some(1),
+        semantic_schema: Some(SEMANTIC_SCHEMA),
         telemetry_schema: config.telemetry.then_some(1),
         pair: skeleton.mastery_pair,
         main_skill: skeleton.main_skill.clone(),
@@ -355,12 +565,86 @@ fn run_skeleton_search(
         survival: point.values[2],
         confidence,
         evals_used: engine.evals_used(),
+        candidate_hash,
+        candidate_build,
+        candidate_result,
+        archive_hashes,
         assumptions: Some(assumptions),
         rejections: None,
         telemetry,
     };
 
     Ok((cell, outcome.archive))
+}
+
+/// Test-only compatibility path representing the pre-M29 direct evaluator
+/// construction. It is intentionally not used by the CLI.
+#[cfg(test)]
+pub(crate) fn run_skeleton_search_direct_for_parity(
+    config: &FunnelConfig,
+    model: &LoadedModel,
+    skeleton: &gd_model::skeleton::BuildSkeleton,
+    budget_evals: u64,
+    seed: u64,
+    stage: &str,
+) -> Result<(FunnelCell, Vec<gd_search::archive::ArchiveEntry>)> {
+    let runtime = EvaluationRuntime::new(crate::evaluator_for(model)?);
+    let assumptions = expected_assumptions(&runtime, model, skeleton, config, stage, seed)?;
+    let policy = compile_skeleton_policy(model, skeleton)?;
+    let rotation = practical_rotation()?;
+    let cfg = crate::search_config_for_skeleton(
+        model,
+        skeleton.mastery_pair,
+        &skeleton.main_skill,
+        policy,
+        budget_evals,
+        seed,
+        config.seconds.map(Duration::from_secs),
+        rotation,
+    );
+    run_skeleton_search_with_evaluator(
+        config,
+        crate::evaluator_for(model)?,
+        model,
+        skeleton,
+        budget_evals,
+        assumptions,
+        cfg,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn run_skeleton_search_runtime_for_parity(
+    config: &FunnelConfig,
+    model: &LoadedModel,
+    skeleton: &gd_model::skeleton::BuildSkeleton,
+    budget_evals: u64,
+    seed: u64,
+    stage: &str,
+) -> Result<(FunnelCell, Vec<gd_search::archive::ArchiveEntry>)> {
+    let runtime = EvaluationRuntime::new(crate::evaluator_for(model)?);
+    let assumptions = expected_assumptions(&runtime, model, skeleton, config, stage, seed)?;
+    let policy = compile_skeleton_policy(model, skeleton)?;
+    let rotation = practical_rotation()?;
+    let cfg = crate::search_config_for_skeleton(
+        model,
+        skeleton.mastery_pair,
+        &skeleton.main_skill,
+        policy,
+        budget_evals,
+        seed,
+        config.seconds.map(Duration::from_secs),
+        rotation,
+    );
+    run_skeleton_search_with_evaluator(
+        config,
+        runtime.fork_evaluator(),
+        model,
+        skeleton,
+        budget_evals,
+        assumptions,
+        cfg,
+    )
 }
 
 fn checkpoint_cell(path: &Path, cell: &FunnelCell) -> Result<()> {
@@ -652,6 +936,16 @@ fn write_summary(
         text.push_str(&line);
         text.push('\n');
     }
+    if let Some(assumptions) = stage4
+        .first()
+        .or_else(|| stage3.first())
+        .or_else(|| stage1.first())
+        .and_then(|(_, cell)| cell.assumptions.as_ref())
+    {
+        text.push_str("\n## Semantic assumptions\n\n```json\n");
+        text.push_str(&serde_json::to_string_pretty(assumptions)?);
+        text.push_str("\n```\n");
+    }
     std::fs::write(config.out_dir.join("funnel.md"), text)?;
     Ok(())
 }
@@ -671,6 +965,10 @@ mod tests {
             survival: 0.0,
             confidence: confidence.to_string(),
             evals_used: 1,
+            candidate_hash: None,
+            candidate_build: None,
+            candidate_result: None,
+            archive_hashes: None,
             assumptions: None,
             rejections: None,
             telemetry: None,
@@ -701,7 +999,7 @@ mod tests {
     #[test]
     fn semantic_checkpoint_round_trip_preserves_discover_assumptions() {
         let cell = FunnelCell {
-            semantic_schema: Some(1),
+            semantic_schema: Some(SEMANTIC_SCHEMA),
             telemetry_schema: None,
             pair: [1, 2],
             main_skill: "records/skills/test/main.dbr".to_string(),
@@ -710,7 +1008,15 @@ mod tests {
             survival: 4.0,
             confidence: "modelled".to_string(),
             evals_used: 7,
+            candidate_hash: None,
+            candidate_build: None,
+            candidate_result: None,
+            archive_hashes: None,
             assumptions: Some(FunnelAssumptions {
+                skeleton_pair: Some([1, 2]),
+                skeleton_main_skill: Some("records/skills/test/main.dbr".to_string()),
+                stage: Some("stage1".to_string()),
+                seed: Some(1000),
                 target: FunnelTargetAssumptions {
                     enemy_resist: [0.0; gd_model::damage::N_TYPES],
                     enemy_da: 3000.0,
@@ -746,8 +1052,112 @@ mod tests {
         };
         let json = serde_json::to_string(&cell).unwrap();
         let parsed: FunnelCell = serde_json::from_str(&json).unwrap();
-        assert_eq!(parsed.semantic_schema, Some(1));
+        assert_eq!(parsed.semantic_schema, Some(SEMANTIC_SCHEMA));
         assert_eq!(parsed.assumptions, cell.assumptions);
+    }
+
+    #[test]
+    fn checkpoint_identity_reuse_and_mismatch_reasons_are_explicit() {
+        let cell = FunnelCell {
+            semantic_schema: Some(SEMANTIC_SCHEMA),
+            telemetry_schema: Some(1),
+            pair: [1, 2],
+            main_skill: "records/skills/test/main.dbr".to_string(),
+            skill_name: "Test".to_string(),
+            dps: 123.0,
+            survival: 4.0,
+            confidence: "modelled".to_string(),
+            evals_used: 7,
+            candidate_hash: None,
+            candidate_build: None,
+            candidate_result: None,
+            archive_hashes: None,
+            assumptions: Some(FunnelAssumptions {
+                skeleton_pair: Some([1, 2]),
+                skeleton_main_skill: Some("records/skills/test/main.dbr".to_string()),
+                stage: Some("stage1".to_string()),
+                seed: Some(1000),
+                target: FunnelTargetAssumptions {
+                    enemy_resist: [0.0; gd_model::damage::N_TYPES],
+                    enemy_da: 3000.0,
+                    enemy_armor: 4000.0,
+                    enemy_absorption: 100.0,
+                    enemy_freeze_eligible: false,
+                    enemy_pack_size: 1.0,
+                    enemy_pack_radius: 6.0,
+                },
+                execution_profile: "practical".to_string(),
+                rotation: FunnelRotationAssumptions {
+                    duration_seconds: 30.0,
+                    max_actions_per_minute: Some(90.0),
+                    movement_uptime_loss: 0.15,
+                    movement_pause_seconds: 1.0,
+                    priority: Vec::new(),
+                    execution_profile: gd_model::execution::ExecutionProfile::preset("practical"),
+                    energy_model: "PerCast".to_string(),
+                    rng_seed: 0x9E37_79B9_7F4A_7C15,
+                    use_filler: true,
+                },
+                roll_mode: "nominal".to_string(),
+                data_fingerprint: 11,
+                evaluator_semantic_identity: 12,
+                policy_identity: 13,
+                confidence_policy: "validated-or-modelled-first".to_string(),
+                approximation: "cell confidence is evaluator-derived; no nominal fallback"
+                    .to_string(),
+                provenance: "fixture".to_string(),
+            }),
+            rejections: None,
+            telemetry: Some(gd_search::search::SearchTelemetry::default()),
+        };
+        let expected = cell.assumptions.clone().unwrap();
+        assert_eq!(checkpoint_mismatch_reason(&cell, &expected, true), None);
+
+        let changes: &[(&str, fn(&mut FunnelAssumptions))] = &[
+            ("data/evaluator", |a: &mut FunnelAssumptions| {
+                a.data_fingerprint += 1;
+            }),
+            ("skeleton", |a: &mut FunnelAssumptions| {
+                a.skeleton_pair = Some([2, 3]);
+            }),
+            ("policy", |a: &mut FunnelAssumptions| {
+                a.policy_identity += 1;
+            }),
+            ("target", |a: &mut FunnelAssumptions| {
+                a.target.enemy_da += 1.0;
+            }),
+            ("execution", |a: &mut FunnelAssumptions| {
+                a.rotation.duration_seconds += 1.0;
+            }),
+            ("roll", |a: &mut FunnelAssumptions| {
+                a.roll_mode = "min".to_string();
+            }),
+            ("stage", |a: &mut FunnelAssumptions| {
+                a.stage = Some("stage3".to_string());
+            }),
+            ("seed", |a: &mut FunnelAssumptions| {
+                a.seed = Some(1001);
+            }),
+        ];
+        for (label, mutate) in changes {
+            let mut changed = cell.clone();
+            mutate(changed.assumptions.as_mut().unwrap());
+            let reason = checkpoint_mismatch_reason(&changed, &expected, true)
+                .expect("changed checkpoint must rerun");
+            assert!(reason.contains(label), "{label}: {reason}");
+        }
+
+        let mut legacy = cell.clone();
+        legacy.semantic_schema = None;
+        legacy.assumptions = None;
+        let reason = checkpoint_mismatch_reason(&legacy, &expected, true).unwrap();
+        assert!(reason.contains("semantic schema"));
+
+        let mut missing_telemetry = cell;
+        missing_telemetry.telemetry_schema = None;
+        missing_telemetry.telemetry = None;
+        let reason = checkpoint_mismatch_reason(&missing_telemetry, &expected, true).unwrap();
+        assert!(reason.contains("telemetry"));
     }
 
     /// The core confidence rule: an unsupported headline cannot outrank a

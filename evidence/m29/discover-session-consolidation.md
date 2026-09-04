@@ -23,18 +23,20 @@ existing evaluator factory. Each operation-owned skeleton search receives a
 runtime evaluator fork, preserving the existing search ownership while using
 the same data and evaluator semantic identity.
 
-Each new checkpoint carries `semantic_schema: 1` and structured assumptions:
+Each new checkpoint carries `semantic_schema: 2` and structured assumptions:
 
 - target values used by the skeleton `SearchConfig`;
 - practical execution profile and complete rotation settings;
 - nominal roll mode;
 - data and evaluator semantic fingerprints;
 - compiled per-skeleton policy identity;
+- skeleton pair/main-skill, stage, and deterministic seed identity;
 - confidence gate, approximation, and source provenance.
 
-Old cells without these assumptions are rerun. This prevents historical
-checkpoints from being presented as M29 parity evidence while preserving their
-files for audit.
+The checkpoint also records optional candidate hash/build/result and archive
+hashes for semantic parity. Old cells without these assumptions are rerun with
+an explicit reason in the CLI log. This prevents historical checkpoints from
+being presented as M29 parity evidence while preserving their files for audit.
 
 ## Parity contract
 
@@ -46,11 +48,13 @@ reasons, policy identity, target/execution/roll/data assumptions, stage and
 promotion decisions, and checkpoint schema. Timing and markdown prose are not
 part of the comparison.
 
-The focused unit coverage currently proves that the structured assumptions and
-semantic checkpoint schema round-trip without loss. Full command-level bounded
-parity is gated by the integration tree's existing CLI compilation changes;
-the operation path itself remains unchanged apart from the evaluator factory
-seam and checkpoint metadata.
+The focused coverage proves structured assumptions and semantic checkpoint
+round-trip, explicit reuse/mismatch decisions for fingerprint, skeleton,
+policy, target, execution, roll, stage, seed, and legacy cells, and a bounded
+8-evaluation one-skeleton parity run. The direct evaluator-factory path and
+runtime-factory path produced identical cells, candidate build/hash/result,
+confidence, rejection fields, assumptions, and archive hashes with nonzero
+work.
 
 ## Intentional exclusions
 
