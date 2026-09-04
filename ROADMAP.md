@@ -62,7 +62,11 @@ The session owns the lifetime of:
 - `BuildPolicy`;
 - target and execution context;
 - typed revisions and invalidation;
-- session caches, comparisons, and front/archive state.
+- session caches and comparisons.
+
+Improve and discover remain operation-owned in M28: the session returns their
+existing fronts and archives, but does not own those collections persistently
+yet.
 
 The operation flow is:
 
@@ -87,6 +91,10 @@ session target/profile change == existing command semantics
 
 Session caches must respect build, context, data, roll, and evaluator-version
 identity. Invalidation must be typed and visible.
+
+Imported mode supports static evaluation and named comparisons. Session improve
+returns a typed unsupported-operation error until search can preserve
+candidate-local roll identity directly; no post-search recomputation is used.
 
 ### M28 action-cost evidence
 

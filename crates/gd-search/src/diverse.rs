@@ -504,6 +504,34 @@ impl SharedArchive {
         )
     }
 
+    /// Insert through the shared run handle and return the wall time of the
+    /// in-memory archive admission only. Checkpoint serialization and I/O
+    /// happen after this interval and are deliberately not attributed to the
+    /// archive admission stage.
+    pub(crate) fn submit_with_admission_timing(
+        shared: &Arc<Mutex<Self>>,
+        chain: usize,
+        hash: u64,
+        build: Build,
+        point: ArchivePoint,
+    ) -> Result<(InsertResult, Duration), String> {
+        let (result, admission_wall_time) = {
+            let mut archive = shared
+                .lock()
+                .map_err(|error| format!("shared archive lock poisoned: {error}"))?;
+            if let Some(error) = archive.checkpoint_failure() {
+                return Err(error.to_string());
+            }
+            let started = Instant::now();
+            let result = archive.insert(chain, hash, build, point);
+            (result, started.elapsed())
+        };
+        if result != InsertResult::Rejected {
+            Self::maybe_checkpoint(shared)?;
+        }
+        Ok((result, admission_wall_time))
+    }
+
     fn submit_with_writer<F>(
         shared: &Arc<Mutex<Self>>,
         chain: usize,
