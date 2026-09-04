@@ -31,7 +31,7 @@ uniform LNS below it. Production discover routing is not changed by M27.
 
 ### EvaluationSession
 
-M28 EvaluationSession foundation is current and complete. It keeps one loaded
+M28 EvaluationSession foundation is complete and accepted. It keeps one loaded
 runtime, a baseline and current `Build`, policy and context, typed mutations,
 typed invalidation, comparisons, and delegated improve/discover operations.
 M28 preserves standalone evaluation semantics. It is not a performance
@@ -41,9 +41,15 @@ Imported static evaluation and named comparisons remain supported. Imported-roll
 improve is a typed deferred operation until candidate-local roll identity can
 cross the search boundary. It must not fall back to nominal rolls.
 
-### Next
+### Current milestone: M29 CLI consolidation
 
-The next milestone is M29 CLI consolidation around the session. The shared
+M29 is active. It makes workflow commands thin presets and views over the
+shared session and semantic operations. It consolidates loading, policy,
+target, execution, roll, comparison, and assumption reporting without
+changing evaluator or search semantics. See
+`tasks/m29-cli-consolidation.md` for the proof obligations.
+
+The shared
 architecture is:
 
 ```text
@@ -56,7 +62,8 @@ load once
     -> improve / discover operations
 ```
 
-M28 accepts semantic identity first. It is not a performance project.
+M28 accepts semantic identity first. It is complete and was not a performance
+project. M29 must not become a performance project.
 
 ## Evidence blockers
 
@@ -66,6 +73,10 @@ M28 accepts semantic identity first. It is not a performance project.
   reconciliation.
 - Data drift: installed `steam-build-24825149` differs from the pinned
   `24512838` and `24619876` fixtures. Review the refresh before any repin.
+
+`IMPROVE-TOPOLOGY-001` is evidence debt, not an M29 blocker. Discover remains
+`PORTFOLIO-SUFFICIENT`; productionization is a separate lane. Live-sheet
+capture and data drift remain separate evidence lanes.
 
 These blockers do not block unrelated session work.
 
@@ -87,3 +98,4 @@ bounded study observations. They do not prove globally adequate LNS.
 - `docs/INVARIANTS.md`: cross-cutting contracts.
 - `docs/EPISTEMIC_PROTOCOL.md`: evidence and supersession rules.
 - `tasks/m28-evaluation-session.md`: M28 scope and proof obligations.
+- `tasks/m29-cli-consolidation.md`: M29 scope and proof obligations.

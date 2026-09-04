@@ -50,9 +50,9 @@ The separate data-drift report records installed build `24825149` and a
 different data fingerprint from the pinned fixtures. No fixture repin is part
 of M27 or M28.
 
-## M28 — EvaluationSession semantic foundation
+## M28 — EvaluationSession semantic foundation (complete)
 
-M28 is the next product milestone. It is a semantic and interaction milestone,
+M28 is complete and accepted as a semantic and interaction milestone. It was
 not a performance project.
 
 The session owns the lifetime of:
@@ -123,12 +123,27 @@ Keep `IMPROVE-TOPOLOGY-001` open. It needs correct genuine A/B inputs and a
 sufficient realistic work budget. Revisit it when the session and cost profile
 stabilize, or when the owner wants stronger global-improve evidence.
 
-## M29 — CLI consolidation around the session
+## M29 — CLI consolidation around the session (current)
 
-Make CLI commands presets and views over the shared session and semantic
-operations. Keep one evaluation, mutation, comparison, improve, and discover
-contract. Preserve visible target, execution, policy, and approximation
-assumptions.
+M29 is the current milestone. Make workflow CLI commands thin presets and
+views over the shared session and semantic operations. Keep one evaluation,
+typed mutation, named comparison, constrained improve, and discover contract.
+Preserve visible target, execution, policy, roll, confidence, approximation,
+and provenance assumptions.
+
+Required proof covers static and rotation evaluation, target/execution profile
+configuration, nominal-roll improve, discover, named comparison, imported-roll
+static evaluation, and the typed imported-roll improve failure. Prefer
+command-level semantic parity tests over presentation snapshots.
+
+Commands that inspect files, extract data, render stored archives, or run
+maintenance and benchmark harnesses may remain outside the session. The
+criterion is a build-workflow command, not command-count uniformity.
+
+M29 does not change evaluator formulas, legality, policy, ranking, Pareto or
+archive ownership, or search semantics. It does not rerun
+`IMPROVE-TOPOLOGY-001`, begin discover productionization, or optimize caches.
+See `tasks/m29-cli-consolidation.md`.
 
 ## Later — improve topology evidence
 
