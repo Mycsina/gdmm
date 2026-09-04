@@ -9548,13 +9548,9 @@ fn explain(
         rotation: rotation.cloned(),
         ..SessionContext::default()
     };
-    let mut session = EvaluationSession::new(
-        &mut session_runtime,
-        session_build,
-        session_context,
-        None,
-    )
-    .map_err(anyhow::Error::msg)?;
+    let mut session =
+        EvaluationSession::new(&mut session_runtime, session_build, session_context, None)
+            .map_err(anyhow::Error::msg)?;
     let session_base = session.evaluate().map_err(anyhow::Error::msg)?;
     let report = gd_search::ablation::build_report(&gd_search::ablation::AblationContext {
         engine: &engine,
