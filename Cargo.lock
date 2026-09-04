@@ -310,6 +310,7 @@ dependencies = [
  "gd-model",
  "gd-rotation",
  "gd-search",
+ "gd-session",
  "gd-survival",
  "rand",
  "rayon",

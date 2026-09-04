@@ -8,6 +8,7 @@ use clap::{CommandFactory, Parser, Subcommand};
 use gd_cli::study;
 use gd_data::{arc, arz, tags};
 use gd_search::ablation::{DevotionAblation, MasteryAblation, SkillAblation, SlotAblation};
+use gd_session::{EvaluationRuntime, EvaluationSession, SessionContext};
 
 mod archetypes;
 pub(crate) mod campaign;
@@ -1452,6 +1453,47 @@ struct LoadedModel {
     trees: Vec<gd_model::skills::ClassTree>,
     items: gd_model::items::ItemDb,
     devotions: gd_model::devotions::DevotionDb,
+}
+
+/// Run one loaded build workflow through the shared session contract.
+///
+/// The closure is deliberately the only presentation seam: model ownership
+/// stays outside the session (avoiding a self-referential owner), while all
+/// evaluator construction, imported-roll identity, and context validation
+/// happen in one place. Operation-specific owners can still use the
+/// session's evaluator view for reports without reimplementing evaluation.
+fn with_evaluation_session<T, F>(
+    model: LoadedModel,
+    build: gd_model::build_spec::Build,
+    roll_mode: gd_model::rolls::RollMode,
+    context: SessionContext,
+    policy: Option<gd_model::build_policy::CompiledBuildPolicy>,
+    f: F,
+) -> Result<T>
+where
+    F: for<'r, 'a> FnOnce(&mut EvaluationSession<'r, 'a>) -> Result<T>,
+{
+    let LoadedModel {
+        store,
+        vocab,
+        trees,
+        items,
+        devotions,
+    } = model;
+    let fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
+    let mut runtime = EvaluationRuntime::from_model(
+        &trees,
+        &items,
+        &devotions,
+        &vocab,
+        fingerprint,
+        roll_mode,
+        &build,
+    )
+    .map_err(anyhow::Error::msg)?;
+    let mut session =
+        EvaluationSession::new(&mut runtime, build, context, policy).map_err(anyhow::Error::msg)?;
+    f(&mut session)
 }
 
 /// Load the store (hashed for the provenance block) and build the typed
@@ -7532,30 +7574,21 @@ fn evaluate_spec_file(
     rotation: Option<&gd_rotation::RotationConfig>,
     scenarios: Option<&str>,
 ) -> Result<()> {
-    use gd_evaluator::build::Evaluator;
-
     let spec: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(spec_path)?)
         .with_context(|| format!("bad build spec {}", spec_path.display()))?;
     let difficulty = build_spec_difficulty(&spec)?;
 
-    let LoadedModel {
-        store,
-        mut vocab,
-        mut trees,
-        items,
-        devotions,
-    } = load_model(game_dir)?;
-    let data_fingerprint = gd_evaluator::hashes::hash_str(0, &store.provenance.fingerprint());
+    let mut model = load_model(game_dir)?;
+    let loaded_fingerprint = model.store.provenance.fingerprint();
 
     // Version provenance: roll ranges and record values are only meaningful
     // against the data version that produced them. A spec whose fingerprint
     // differs from the loaded data is evaluated but flagged loudly.
     if let Some(fp) = spec.get("data_fingerprint").and_then(|v| v.as_str()) {
-        let loaded = store.provenance.fingerprint();
-        if fp != loaded {
+        if fp != loaded_fingerprint {
             eprintln!(
                 "warning: spec {} carries data fingerprint {fp}, but the loaded data is \
-                 {loaded}; roll ranges and record values are interpreted against the \
+                 {loaded_fingerprint}; roll ranges and record values are interpreted against the \
                  loaded version",
                 spec_path.display()
             );
@@ -7566,19 +7599,26 @@ fn evaluate_spec_file(
     if let Some(version) = spec.get("game_version").and_then(|v| v.as_str()) {
         println!(
             "spec game version: {version} (loaded: {})",
-            store.provenance.game_version
+            model.store.provenance.game_version
         );
     }
     println!("roll mode: {}", roll_mode.label());
 
-    let (build, main_skill, target, char_cfg) =
-        parse_build_spec(&spec, &store, &mut vocab, &mut trees, &items, &devotions)?;
+    let (build, main_skill, target, char_cfg) = parse_build_spec(
+        &spec,
+        &model.store,
+        &mut model.vocab,
+        &mut model.trees,
+        &model.items,
+        &model.devotions,
+    )?;
     let devotion_rules = gd_model::devotions::DevotionRules::new(
-        &devotions.constellations,
-        &devotions.affinity,
-        &devotions.names,
+        &model.devotions.constellations,
+        &model.devotions.affinity,
+        &model.devotions.names,
     );
-    let validator = gd_model::validation::BuildValidator::new(&trees, &items, devotion_rules);
+    let validator =
+        gd_model::validation::BuildValidator::new(&model.trees, &model.items, devotion_rules);
     let violations = validator.validate(&build);
     let errors: Vec<String> = violations
         .iter()
@@ -7606,144 +7646,132 @@ fn evaluate_spec_file(
     }
 
     if std::env::var("GDMM_DEBUG").is_ok() {
-        for it in items.items.iter().filter(|i| i.path.contains("d104_gun2h")) {
+        for it in model
+            .items
+            .items
+            .iter()
+            .filter(|i| i.path.contains("d104_gun2h"))
+        {
             println!("DEBUG item {} bonuses {:?}", it.path, it.skill_bonuses);
         }
     }
-    let mut ev = Evaluator {
-        trees: &trees,
-        items: &items,
-        vocab: &vocab,
-        constellations: &devotions.constellations,
-        star_stats: &devotions.star_stats,
-        affinity: &devotions.affinity,
-        devotion_names: &devotions.names,
-        procs: &devotions.procs,
-        sets: &items.sets,
-        skill_index: Default::default(),
-        item_sets: Default::default(),
-        refs: Default::default(),
-        sheet_refs: gd_model::charsheet::sheet_refs(&vocab),
-        roll_mode,
-        hash_values: std::collections::HashMap::new(),
-        imported_slot_rolls: Default::default(),
-        data_fingerprint,
-        cache: Default::default(),
-        bonus_cache: Default::default(),
+    let context = SessionContext {
+        target,
+        rotation: rotation.cloned(),
+        ..SessionContext::default()
     };
-    ev.build_index();
-    attach_imported_rolls(&mut ev, &build, &items, &vocab)?;
-    let res = match rotation {
-        Some(rot) => gd_rotation::evaluate_rotation_targets(
-            &ev,
-            &build,
-            main_skill.as_deref(),
-            &[target],
-            &char_cfg,
-            rot,
-        )
-        .pop()
-        .unwrap(),
-        None => ev.evaluate_target(&build, main_skill.as_deref(), &target, &char_cfg),
-    };
-    if let Some(rot) = rotation {
-        print_execution_matrix(&ev, &build, main_skill.as_deref(), &target, &char_cfg, rot);
-    }
-    gd_evaluator::build::print_result(&vocab, &res);
-    let resistance_sheet = difficulty.sheet_resistances(&res.sheet);
-    println!("== resistance sheet ({difficulty:?}) ==");
-    for t in 0..gd_model::damage::N_TYPES {
-        println!(
-            "  {:10} raw_uncapped {:>6.1}%  post_penalty_uncapped {:>6.1}%  displayed {:>5.1}% / cap {:.0}%",
-            gd_model::damage::type_name(t as u8),
-            resistance_sheet.raw_uncapped[t],
-            resistance_sheet.effective_uncapped[t],
-            resistance_sheet.displayed[t],
-            resistance_sheet.caps[t]
-        );
-    }
-    println!(
-        "sheet_acceptance(primary resists capped after penalty): {}",
-        resistance_sheet.primary_resists_capped
-    );
-    println!(
-        "fitness(resists_ok, dps) = ({}, {:.0})",
-        res.resists_ok, res.dps
-    );
-    if let Some(list) = scenarios {
-        let scenarios = gd_survival::Scenario::parse_list(list).map_err(anyhow::Error::msg)?;
-        let cfg = gd_survival::SurvivalConfig {
-            scenarios: gd_survival::Scenario::PRESETS
-                .iter()
-                .filter(|n| scenarios.iter().any(|s| s.name == **n))
-                .filter_map(|n| gd_survival::ScenarioSpec::preset(n))
-                .collect(),
-            difficulty,
-            ..gd_survival::SurvivalConfig::default()
-        };
-        let report = gd_survival::evaluate_survival(
-            &ev,
-            &build,
-            main_skill.as_deref(),
-            &char_cfg,
-            &cfg,
-            rotation,
-        );
-        println!("== scenario survival ==");
-        // CC resists are not part of the survival model because they are
-        // opponent-dependent, so the defense line no
-        // longer prints the generic/per-type resist segment — none of it
-        // feeds any survival computation. The sheet (`gdmm sheet`) remains
-        // the place to inspect those values.
-        println!(
-            "defense: life {:.0}  DA {:.0}  armor {:.0} ({:.1}% absorption)  leech {:.1}%  block {:.0} ({:.0}%, {:.2}s effective from {:.2}s at {:+.0}%)  dodge {:.1}%  absorbed {:.0} + {:.1}%",
-            report.defense.life,
-            report.defense.da,
-            report.defense.armor,
-            report.defense.absorption,
-            report.defense.life_leech_pct,
-            report.defense.block,
-            report.defense.block_chance,
-            report.defense.effective_block_recovery_seconds(),
-            report.defense.block_recovery_seconds,
-            report.defense.block_recovery_reduction_pct,
-            report.defense.dodge_pct,
-            report.defense.damage_absorbed,
-            report.defense.damage_absorbed_pct,
-        );
-        // Energy absorption is energy
-        // INCOME only (`AddManaSlow`), never mitigation; reported per
-        // scenario below, never subtracted from incoming damage.
-        if report.defense.energy_absorption_pct > 0.0 {
-            let max_income = report
-                .scores
-                .outcomes
-                .iter()
-                .map(|o| o.energy_absorbed_per_sec)
-                .fold(0.0f32, f32::max);
+    with_evaluation_session(model, build, roll_mode, context, None, |session| {
+        let res = session.evaluate().map_err(anyhow::Error::msg)?;
+        let build = session.current();
+        let assumptions = session.assumptions();
+        let ev = session.runtime().evaluator();
+        let target = assumptions.target;
+        if let Some(rot) = assumptions.rotation.as_ref() {
+            print_execution_matrix(ev, build, main_skill.as_deref(), &target, &char_cfg, rot);
+        }
+        gd_evaluator::build::print_result(ev.vocab, &res);
+        let resistance_sheet = difficulty.sheet_resistances(&res.sheet);
+        println!("== resistance sheet ({difficulty:?}) ==");
+        for t in 0..gd_model::damage::N_TYPES {
             println!(
-                "energy absorb: +{:.0}% of attack magnitude -> ~{:.0} energy/s at worst-case incoming (report-only sustain; never reduces damage)",
-                report.defense.energy_absorption_pct, max_income
+                "  {:10} raw_uncapped {:>6.1}%  post_penalty_uncapped {:>6.1}%  displayed {:>5.1}% / cap {:.0}%",
+                gd_model::damage::type_name(t as u8),
+                resistance_sheet.raw_uncapped[t],
+                resistance_sheet.effective_uncapped[t],
+                resistance_sheet.displayed[t],
+                resistance_sheet.caps[t]
             );
         }
-        if report.circuit_breakers.is_empty() {
-            println!("circuit breakers: none allocated");
-        } else {
-            println!("circuit breakers:");
-            for cb in &report.circuit_breakers {
+        println!(
+            "sheet_acceptance(primary resists capped after penalty): {}",
+            resistance_sheet.primary_resists_capped
+        );
+        println!(
+            "fitness(resists_ok, dps) = ({}, {:.0})",
+            res.resists_ok, res.dps
+        );
+        if let Some(list) = scenarios {
+            let scenarios = gd_survival::Scenario::parse_list(list).map_err(anyhow::Error::msg)?;
+            let cfg = gd_survival::SurvivalConfig {
+                scenarios: gd_survival::Scenario::PRESETS
+                    .iter()
+                    .filter(|n| scenarios.iter().any(|s| s.name == **n))
+                    .filter_map(|n| gd_survival::ScenarioSpec::preset(n))
+                    .collect(),
+                difficulty,
+                ..gd_survival::SurvivalConfig::default()
+            };
+            let report = gd_survival::evaluate_survival(
+                ev,
+                &build,
+                main_skill.as_deref(),
+                &char_cfg,
+                &cfg,
+                assumptions.rotation.as_ref(),
+            );
+            println!("== scenario survival ==");
+            // CC resists are not part of the survival model because they are
+            // opponent-dependent, so the defense line no
+            // longer prints the generic/per-type resist segment — none of it
+            // feeds any survival computation. The sheet (`gdmm sheet`) remains
+            // the place to inspect those values.
+            println!(
+                "defense: life {:.0}  DA {:.0}  armor {:.0} ({:.1}% absorption)  leech {:.1}%  block {:.0} ({:.0}%, {:.2}s effective from {:.2}s at {:+.0}%)  dodge {:.1}%  absorbed {:.0} + {:.1}%",
+                report.defense.life,
+                report.defense.da,
+                report.defense.armor,
+                report.defense.absorption,
+                report.defense.life_leech_pct,
+                report.defense.block,
+                report.defense.block_chance,
+                report.defense.effective_block_recovery_seconds(),
+                report.defense.block_recovery_seconds,
+                report.defense.block_recovery_reduction_pct,
+                report.defense.dodge_pct,
+                report.defense.damage_absorbed,
+                report.defense.damage_absorbed_pct,
+            );
+            // Energy absorption is energy
+            // INCOME only (`AddManaSlow`), never mitigation; reported per
+            // scenario below, never subtracted from incoming damage.
+            if report.defense.energy_absorption_pct > 0.0 {
+                let max_income = report
+                    .scores
+                    .outcomes
+                    .iter()
+                    .map(|o| o.energy_absorbed_per_sec)
+                    .fold(0.0f32, f32::max);
                 println!(
-                    "  {:<40} {:>14} window {:>4.1}s cooldown {:>5.1}s windows {}",
-                    cb.path,
-                    cb.trigger.label(),
-                    cb.window_seconds.max(0.0),
-                    cb.cooldown_seconds,
-                    cb.schedule.len()
+                    "energy absorb: +{:.0}% of attack magnitude -> ~{:.0} energy/s at worst-case incoming (report-only sustain; never reduces damage)",
+                    report.defense.energy_absorption_pct, max_income
                 );
             }
+            if report.circuit_breakers.is_empty() {
+                println!("circuit breakers: none allocated");
+            } else {
+                println!("circuit breakers:");
+                for cb in &report.circuit_breakers {
+                    println!(
+                        "  {:<40} {:>14} window {:>4.1}s cooldown {:>5.1}s windows {}",
+                        cb.path,
+                        cb.trigger.label(),
+                        cb.window_seconds.max(0.0),
+                        cb.cooldown_seconds,
+                        cb.schedule.len()
+                    );
+                }
+            }
+            print_survival_scores(&report.scores);
         }
-        print_survival_scores(&report.scores);
-    }
-    Ok(())
+        // Keep the loaded identity visible at the workflow boundary. The
+        // existing provenance block remains printed by load_model; this line
+        // ties the result to the exact evaluator identity used by session.
+        println!(
+            "session assumptions: data fingerprint {} evaluator identity {}",
+            assumptions.data_fingerprint, assumptions.evaluator_semantic_identity
+        );
+        Ok(())
+    })
 }
 
 /// Resolve a devotion name fragment to a constellation path: an exact record
@@ -12146,6 +12174,179 @@ mod tests {
             "gear": {},
             "main_skill": "records/skills/test/main.dbr"
         })
+    }
+
+    #[test]
+    fn session_workflow_seam_preserves_static_and_rotation_results() {
+        let spec = tiny_spec();
+        let mut standalone_model = tiny_loaded_model(false);
+        let (standalone_build, main_skill, target, char_cfg) = parse_build_spec(
+            &spec,
+            &standalone_model.store,
+            &mut standalone_model.vocab,
+            &mut standalone_model.trees,
+            &standalone_model.items,
+            &standalone_model.devotions,
+        )
+        .unwrap();
+        let standalone = {
+            let evaluator = new_evaluator(
+                &standalone_model.trees,
+                &standalone_model.items,
+                &standalone_model.vocab,
+                &standalone_model.devotions,
+            );
+            evaluator.evaluate_target(&standalone_build, main_skill.as_deref(), &target, &char_cfg)
+        };
+
+        let mut session_model = tiny_loaded_model(false);
+        let (build, main_skill, target, _) = parse_build_spec(
+            &spec,
+            &session_model.store,
+            &mut session_model.vocab,
+            &mut session_model.trees,
+            &session_model.items,
+            &session_model.devotions,
+        )
+        .unwrap();
+        let actual = with_evaluation_session(
+            session_model,
+            build,
+            gd_model::rolls::RollMode::Nominal,
+            SessionContext {
+                target,
+                ..SessionContext::default()
+            },
+            None,
+            |session| session.evaluate().map_err(anyhow::Error::msg),
+        )
+        .unwrap();
+        assert_eq!(format!("{standalone:?}"), format!("{actual:?}"));
+
+        let rotation = gd_rotation::RotationConfig {
+            priority: main_skill.iter().cloned().collect(),
+            ..Default::default()
+        };
+        let mut rotation_model = tiny_loaded_model(false);
+        let (rotation_build, rotation_main, rotation_target, rotation_cfg) = parse_build_spec(
+            &spec,
+            &rotation_model.store,
+            &mut rotation_model.vocab,
+            &mut rotation_model.trees,
+            &rotation_model.items,
+            &rotation_model.devotions,
+        )
+        .unwrap();
+        let expected_rotation = {
+            let evaluator = new_evaluator(
+                &rotation_model.trees,
+                &rotation_model.items,
+                &rotation_model.vocab,
+                &rotation_model.devotions,
+            );
+            gd_rotation::evaluate_rotation_targets(
+                &evaluator,
+                &rotation_build,
+                rotation_main.as_deref(),
+                &[rotation_target],
+                &rotation_cfg,
+                &rotation,
+            )
+            .into_iter()
+            .next()
+            .unwrap()
+        };
+        let mut rotation_session_model = tiny_loaded_model(false);
+        let (rotation_session_build, rotation_session_main, rotation_session_target, _) =
+            parse_build_spec(
+                &spec,
+                &rotation_session_model.store,
+                &mut rotation_session_model.vocab,
+                &mut rotation_session_model.trees,
+                &rotation_session_model.items,
+                &rotation_session_model.devotions,
+            )
+            .unwrap();
+        let actual_rotation = with_evaluation_session(
+            rotation_session_model,
+            rotation_session_build,
+            gd_model::rolls::RollMode::Nominal,
+            SessionContext {
+                target: rotation_session_target,
+                rotation: Some(rotation),
+                ..SessionContext::default()
+            },
+            None,
+            |session| session.evaluate().map_err(anyhow::Error::msg),
+        )
+        .unwrap();
+        assert_eq!(rotation_session_main, rotation_main);
+        assert_eq!(
+            format!("{expected_rotation:?}"),
+            format!("{actual_rotation:?}")
+        );
+    }
+
+    #[test]
+    fn session_workflow_seam_preserves_imported_roll_identity() {
+        let spec = tiny_rolled_spec();
+        let mut standalone_model = tiny_loaded_model(false);
+        let (standalone_build, main_skill, target, char_cfg) = parse_build_spec(
+            &spec,
+            &standalone_model.store,
+            &mut standalone_model.vocab,
+            &mut standalone_model.trees,
+            &standalone_model.items,
+            &standalone_model.devotions,
+        )
+        .unwrap();
+        let standalone = {
+            let mut evaluator = new_evaluator(
+                &standalone_model.trees,
+                &standalone_model.items,
+                &standalone_model.vocab,
+                &standalone_model.devotions,
+            );
+            evaluator.roll_mode = gd_model::rolls::RollMode::Imported;
+            attach_imported_rolls(
+                &mut evaluator,
+                &standalone_build,
+                &standalone_model.items,
+                &standalone_model.vocab,
+            )
+            .unwrap();
+            evaluator.evaluate_target(&standalone_build, main_skill.as_deref(), &target, &char_cfg)
+        };
+        let mut session_model = tiny_loaded_model(false);
+        let (build, main_skill, target, _) = parse_build_spec(
+            &spec,
+            &session_model.store,
+            &mut session_model.vocab,
+            &mut session_model.trees,
+            &session_model.items,
+            &session_model.devotions,
+        )
+        .unwrap();
+        let actual = with_evaluation_session(
+            session_model,
+            build,
+            gd_model::rolls::RollMode::Imported,
+            SessionContext {
+                target,
+                ..SessionContext::default()
+            },
+            None,
+            |session| {
+                assert_eq!(
+                    session.assumptions().roll_mode,
+                    gd_model::rolls::RollMode::Imported
+                );
+                assert_eq!(session.current().main_skill, main_skill);
+                session.evaluate().map_err(anyhow::Error::msg)
+            },
+        )
+        .unwrap();
+        assert_eq!(format!("{standalone:?}"), format!("{actual:?}"));
     }
 
     #[test]
