@@ -537,6 +537,16 @@ impl<'r, 'a> EvaluationSession<'r, 'a> {
         policy: Option<CompiledBuildPolicy>,
     ) -> Result<Self, SessionError> {
         validate_target(&context.target)?;
+        if let Some(profile) = &context.execution {
+            profile.validate().map_err(SessionError::Context)?;
+        }
+        Self::validate_execution_configuration(
+            &context.execution_profiles,
+            context.execution_aggregation,
+            context.execution_primary_target.as_deref(),
+            context.execution_primary.as_deref(),
+            context.execution_floor,
+        )?;
         if let Some(policy) = &policy
             && policy
                 .baseline
@@ -1402,6 +1412,18 @@ fn validate_target(target: &TargetProfile) -> Result<(), SessionError> {
             message: format!("must be finite and in 0-100 (got {})", target.absorption),
         });
     }
+    if !target.pack_size.is_finite() || target.pack_size < 1.0 {
+        return Err(SessionError::InvalidContext {
+            field: "pack_size",
+            message: format!("must be finite and at least 1 (got {})", target.pack_size),
+        });
+    }
+    if !target.pack_radius.is_finite() || target.pack_radius <= 0.0 {
+        return Err(SessionError::InvalidContext {
+            field: "pack_radius",
+            message: format!("must be finite and positive (got {})", target.pack_radius),
+        });
+    }
     Ok(())
 }
 
@@ -1849,6 +1871,20 @@ mod tests {
                     ..TargetProfile::default()
                 },
             ),
+            (
+                "pack_size",
+                TargetProfile {
+                    pack_size: 0.0,
+                    ..TargetProfile::default()
+                },
+            ),
+            (
+                "pack_radius",
+                TargetProfile {
+                    pack_radius: f32::INFINITY,
+                    ..TargetProfile::default()
+                },
+            ),
         ];
         for (field, target) in invalid {
             assert!(matches!(
@@ -1875,6 +1911,64 @@ mod tests {
                 field: "absorption",
                 ..
             })
+        ));
+        assert!(matches!(
+            session.set_target(TargetProfile {
+                pack_size: 0.5,
+                ..TargetProfile::default()
+            }),
+            Err(SessionError::InvalidContext {
+                field: "pack_size",
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn constructor_validates_the_complete_execution_context() {
+        let instance = gd_search::bench::archive_front_instance();
+        let build = Build {
+            level: instance.level,
+            classes: instance.classes,
+            ..Build::default()
+        };
+        let mut runtime = EvaluationRuntime::new(instance.evaluator());
+        let invalid_profile = gd_evaluator::ensemble::ExecutionSpec {
+            name: "invalid".into(),
+            profile: ExecutionProfile {
+                duration_seconds: 0.0,
+                ..ExecutionProfile::default()
+            },
+            weight: 1.0,
+        };
+        assert!(matches!(
+            EvaluationSession::new(
+                &mut runtime,
+                build.clone(),
+                SessionContext {
+                    execution: Some(ExecutionProfile {
+                        duration_seconds: 0.0,
+                        ..ExecutionProfile::default()
+                    }),
+                    execution_profiles: vec![invalid_profile.clone()],
+                    ..SessionContext::default()
+                },
+                None,
+            ),
+            Err(SessionError::Context(_))
+        ));
+        assert!(matches!(
+            EvaluationSession::new(
+                &mut runtime,
+                build,
+                SessionContext {
+                    execution: Some(ExecutionProfile::default()),
+                    execution_profiles: vec![invalid_profile],
+                    ..SessionContext::default()
+                },
+                None,
+            ),
+            Err(SessionError::Context(_))
         ));
     }
 

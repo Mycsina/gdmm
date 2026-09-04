@@ -131,12 +131,18 @@ The initial acceptance is semantic identity:
 ```text
 session evaluation == existing standalone evaluation
 session mutation + recompute == ordinary BuildDelta/full recomputation
-session improve == existing improve semantics
+session improve (supported nominal-roll operation) == existing improve semantics
 session target/profile change == existing command semantics
 ```
 
 Persistence is accepted only when it preserves those identities. Any work
 reduction is a later measured result, not an architecture gate.
+
+Imported-roll improve is a typed deferred operation in M28. The session
+returns `UnsupportedOperation` for it because correct candidate-local scoring
+requires a future shared search/evaluator identity change. Imported static
+evaluation and named comparisons remain supported; this acceptance does not
+imply imported improve support.
 
 ## Improve evidence debt
 

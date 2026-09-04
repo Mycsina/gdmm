@@ -59,14 +59,18 @@ aggregate specialized timing.
 
 The instrumentation can now distinguish repeated full or fast evaluator
 requests from fold/score/ledger/imported-roll cache hits, and it separates
-repair ownership from controller selection. A future `EvaluationSession` can
-safely consider retaining build-independent policy/context state and
-identity-keyed evaluator folds, scores, ledgers, and imported-roll
-reconstruction results. Kernel solver models must not be persisted by this
-measurement. Attribute, skill, and addon repair results are build/policy
-dependent and should be retained only after typed invalidation proves the
-affected domains. Archive entries remain operation-owned and must preserve
-their existing admission semantics.
+repair ownership from controller selection. `EvaluationSession::improve_with_options`
+currently exposes these reviewed categories through opt-in
+`ImproveOptions { action_observations: true }`. When enabled, it forwards the
+existing `ActionAttemptObservation` records from `SearchEngine` unchanged;
+when disabled, improve behavior is unchanged. The observations answer which
+work a future session may safely consider retaining: build-independent
+policy/context state and identity-keyed evaluator folds, scores, ledgers, and
+imported-roll reconstruction results. Kernel solver models must not be
+persisted by this measurement. Attribute, skill, and addon repair results are
+build/policy dependent and should be retained only after typed invalidation
+proves the affected domains. Archive entries remain operation-owned and must
+preserve their existing admission semantics.
 
 This report does not claim that any cache reduces work. It records the inputs
 needed to measure that after session semantics stabilize.
