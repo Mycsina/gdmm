@@ -1515,19 +1515,94 @@ fn render_session_assumptions(assumptions: &SessionAssumptions) -> String {
     let policy = assumptions
         .policy_change_budgets
         .as_ref()
-        .map(|budgets| format!("compiled (change budgets {budgets:?})"))
+        .map(|budgets| {
+            format!(
+                "compiled identity {:?} (change budgets {budgets:?})",
+                assumptions.compiled_policy
+            )
+        })
         .unwrap_or_else(|| "none".to_string());
+    let matrix = if assumptions.execution_profiles.is_empty() {
+        "none".to_string()
+    } else {
+        format!(
+            "profiles {:?}, aggregation {:?}, primary target {:?}, primary execution {:?}, floor {:?}",
+            assumptions.execution_profiles,
+            assumptions.execution_aggregation,
+            assumptions.execution_primary_target,
+            assumptions.execution_primary,
+            assumptions.execution_floor,
+        )
+    };
     format!(
-        "session assumptions:\n  target: resists {:?}, DA {}, armor {}, absorption {}\n  execution: {execution}\n  policy: {policy}\n  roll mode: {} (identity {})\n  provenance: data fingerprint {} evaluator identity {}\n",
+        "session assumptions:\n  target: resists {:?}, DA {}, armor {}, absorption {}, freeze eligible {}, pack size {}, pack radius {}\n  execution: {execution}\n  execution matrix: {matrix}\n  policy: {policy}\n  roll mode: {} (identity {})\n  provenance: data fingerprint {} evaluator identity {}\n  confidence/approximation: result-owned; see evaluator or comparison report\n",
         assumptions.target.resists,
         assumptions.target.da,
         assumptions.target.armor,
         assumptions.target.absorption,
+        assumptions.target.freeze_eligible,
+        assumptions.target.pack_size,
+        assumptions.target.pack_radius,
         assumptions.roll_mode.label(),
         assumptions.roll_identity,
         assumptions.data_fingerprint,
         assumptions.evaluator_semantic_identity,
     )
+}
+
+/// Clone the improve configuration for the operation-owned frontier
+/// projection pass. SearchConfig intentionally has no blanket Clone because
+/// diverse-search sinks carry live ownership; improve never supplies one.
+fn projection_search_config(
+    cfg: &gd_search::search::SearchConfig,
+) -> Result<gd_search::search::SearchConfig> {
+    if cfg.diverse.is_some() {
+        bail!("frontier projection cannot clone a live diverse-search sink");
+    }
+    Ok(gd_search::search::SearchConfig {
+        classes: cfg.classes,
+        main_skill: cfg.main_skill.clone(),
+        budget_evals: cfg.budget_evals,
+        objective: cfg.objective.clone(),
+        baseline: cfg.baseline,
+        constraints: cfg.constraints.clone(),
+        level: cfg.level,
+        enemy_resist: cfg.enemy_resist,
+        enemy_da: cfg.enemy_da,
+        enemy_armor: cfg.enemy_armor,
+        enemy_absorption: cfg.enemy_absorption,
+        enemy_freeze_eligible: cfg.enemy_freeze_eligible,
+        enemy_pack_size: cfg.enemy_pack_size,
+        enemy_pack_radius: cfg.enemy_pack_radius,
+        beam_width: cfg.beam_width,
+        timeout: cfg.timeout,
+        top_n: cfg.top_n,
+        seed: cfg.seed,
+        roll_mode: cfg.roll_mode,
+        skill_budget: cfg.skill_budget,
+        attribute_budget: cfg.attribute_budget,
+        devotion_budget: cfg.devotion_budget,
+        rotation: cfg.rotation.clone(),
+        execution_profiles: cfg.execution_profiles.clone(),
+        execution_aggregation: cfg.execution_aggregation,
+        execution_primary_target: cfg.execution_primary_target.clone(),
+        execution_primary: cfg.execution_primary.clone(),
+        execution_floor: cfg.execution_floor,
+        search_mode: cfg.search_mode,
+        kernel_repair: cfg.kernel_repair.clone(),
+        archive: cfg.archive.clone(),
+        frontier_schema: cfg.frontier_schema,
+        frontier_cost_weights: cfg.frontier_cost_weights.clone(),
+        frontier_baseline: cfg.frontier_baseline.clone(),
+        diverse: None,
+        initial_build: cfg.initial_build.clone(),
+        preserve_initial_build: cfg.preserve_initial_build,
+        init_budget_seconds: cfg.init_budget_seconds,
+        locked_items: cfg.locked_items.clone(),
+        item_pool: cfg.item_pool.clone(),
+        policy: cfg.policy.clone(),
+        improve_subsystems: cfg.improve_subsystems.clone(),
+    })
 }
 
 /// Load the store (hashed for the provenance block) and build the typed
@@ -4960,7 +5035,7 @@ fn run_improve_with_profile(
 ) -> Result<ImproveRun> {
     use gd_model::build_policy::{PolicyCompile, UserPolicy, compile, parse_subsystems};
     use gd_search::archive::{ArchiveConfig, ArchiveEntry, ImprovementFile, ImprovementFront};
-    use gd_search::search::{Objective, SearchConfig};
+    use gd_search::search::{Objective, SearchConfig, SearchEngine};
 
     let ImproveOptions {
         seconds,
@@ -5152,6 +5227,10 @@ fn run_improve_with_profile(
         improve_subsystems: selected.as_ref().map(|set| set.iter().copied().collect()),
     };
     cfg.validate_frontier().map_err(anyhow::Error::msg)?;
+    // Keep the exact SearchEngine projection path for front points. The
+    // session owns semantic evaluation and improve delegation; the
+    // operation continues to own configured frontier schemas and weights.
+    let projection_cfg = projection_search_config(&cfg)?;
     let context = gd_session::SessionContext {
         target,
         rotation: search_rotation.clone(),
@@ -5176,7 +5255,7 @@ fn run_improve_with_profile(
     runtime.set_proc_credit_enabled(!no_proc_credit);
     // The session owns the improve operation boundary. Front/archive state
     // remains below this point in the CLI, exactly as before.
-    let (baseline_result, outcome, telemetry, assumptions) = {
+    let (_baseline_result, outcome, telemetry, assumptions) = {
         let mut session = EvaluationSession::new(
             &mut runtime,
             build.clone(),
@@ -5197,17 +5276,16 @@ fn run_improve_with_profile(
         (baseline_result, outcome, telemetry, assumptions)
     };
     print!("{}", render_session_assumptions(&assumptions));
-    let baseline_hash = runtime.evaluator().build_hash(&build);
-    let baseline_point = {
-        let session = EvaluationSession::new(
-            &mut runtime,
-            build.clone(),
-            context.clone(),
-            Some(policy.clone()),
-        )
+    let projection_engine = SearchEngine::try_new(runtime.fork_evaluator(), projection_cfg)
         .map_err(anyhow::Error::msg)?;
-        session.archive_point_for_result(&build, &baseline_result)
-    };
+    let build = projection_engine.normalize_build_for_evaluation(&build);
+    let baseline_outcome = projection_engine.evaluate_once(&build);
+    let baseline_point = projection_engine
+        .archive_point_for_build(&build, &baseline_outcome)
+        .map_err(anyhow::Error::msg)?;
+    let baseline_hash = baseline_outcome
+        .hash
+        .unwrap_or_else(|| projection_engine.ev.build_hash(&build));
     let baseline_entry = ArchiveEntry {
         hash: baseline_hash,
         build: build.clone(),
@@ -5244,7 +5322,7 @@ fn run_improve_with_profile(
     }
     let candidate_builds: Vec<_> = archive_entries
         .iter()
-        .map(|entry| entry.build.clone())
+        .map(|entry| projection_engine.normalize_build_for_evaluation(&entry.build))
         .collect();
     // Measure the existing post-search practical profile through a second
     // session context. This keeps the profile explicit while leaving the
@@ -5268,10 +5346,7 @@ fn run_improve_with_profile(
             .dps_total();
         let mut pairs = std::collections::HashMap::new();
         for candidate in &candidate_builds {
-            let hash = practical_session
-                .runtime()
-                .evaluator()
-                .build_hash(candidate);
+            let hash = projection_engine.ev.build_hash(candidate);
             let name = format!("practical-{hash}");
             let comparison = practical_session
                 .compare_named(name, candidate.clone())
@@ -5292,7 +5367,7 @@ fn run_improve_with_profile(
         EvaluationSession::new(&mut runtime, build.clone(), context, Some(policy.clone()))
             .map_err(anyhow::Error::msg)?;
     for entry in archive_entries {
-        let candidate = entry.build.clone();
+        let candidate = projection_engine.normalize_build_for_evaluation(&entry.build);
         let report = policy.validate(&candidate, &items, &trees, &devotions.constellations);
         if !report.is_ok() {
             filtered += 1;
@@ -5319,21 +5394,20 @@ fn run_improve_with_profile(
         }
         // Re-evaluate through the session before insertion. This keeps the
         // build, hash, point, and comparison from using different contexts.
-        let hash = comparison_session
-            .runtime()
-            .evaluator()
-            .build_hash(&candidate);
+        let hash = projection_engine.ev.build_hash(&candidate);
         let name = format!("improve-{hash}");
         let practical = practical_pairs.get(&hash).copied();
         let comparison = comparison_session
             .compare_named_with_practical(name, candidate.clone(), practical)
             .map_err(anyhow::Error::msg)?
             .clone();
-        let candidate_outcome = comparison.candidate.clone();
         let candidate_point = if !needs_projection && candidate == entry.build {
             entry.point
         } else {
-            comparison_session.archive_point_for_result(&candidate, &candidate_outcome)
+            let projection_outcome = projection_engine.evaluate_once(&candidate);
+            projection_engine
+                .archive_point_for_build(&candidate, &projection_outcome)
+                .map_err(anyhow::Error::msg)?
         };
         let entry = ArchiveEntry {
             hash,
@@ -7704,6 +7778,11 @@ fn evaluate_spec_file(
         &model.items,
         &model.devotions,
     )?;
+    if roll_mode == gd_model::rolls::RollMode::Imported && build.rolls.is_empty() {
+        eprintln!(
+            "warning: roll mode imported, but the spec carries no per-slot roll seeds; evaluating at nominal values"
+        );
+    }
     let devotion_rules = gd_model::devotions::DevotionRules::new(
         &model.devotions.constellations,
         &model.devotions.affinity,
@@ -12636,6 +12715,14 @@ mod tests {
         spec
     }
 
+    /// Complete gear fixture for nominal improve tests. Imported rolls are
+    /// an evaluation mode, not a supported improve input.
+    fn tiny_gear_nominal_spec() -> serde_json::Value {
+        let mut spec = tiny_gear_spec();
+        spec["rolls"] = serde_json::json!({});
+        spec
+    }
+
     fn tiny_addon_loaded_model() -> LoadedModel {
         let mut model = tiny_loaded_model(false);
         let stat = model.vocab.intern("offensivePhysicalMin");
@@ -13137,7 +13224,7 @@ mod tests {
         assert_eq!(effective_improve_execution_profile(None), Some("practical"));
         let profile = effective_improve_execution_profile(None);
         let run = run_improve_with_profile(
-            tiny_rolled_spec(),
+            tiny_gear_nominal_spec(),
             tiny_loaded_model(false),
             ImproveOptions {
                 seconds: 1,
@@ -13159,11 +13246,20 @@ mod tests {
             .point
             .frontier
             .expect("default projection");
+        let axes = projection.schema.axes();
+        assert_eq!(axes.len(), 3);
         assert_eq!(
-            projection.schema.axes()[0].metric,
-            gd_search::archive::FrontierMetric::PracticalDps
+            axes.iter().map(|axis| axis.metric).collect::<Vec<_>>(),
+            vec![
+                gd_search::archive::FrontierMetric::PracticalDps,
+                gd_search::archive::FrontierMetric::Survival,
+                gd_search::archive::FrontierMetric::ChangeCost,
+            ]
         );
-        assert!(projection.values[0].is_finite());
+        assert_eq!(axes[0].epsilon, 500.0);
+        assert_eq!(axes[1].epsilon, 3.0);
+        assert_eq!(axes[2].epsilon, 1.0);
+        assert!(projection.values[..3].iter().all(|value| value.is_finite()));
     }
 
     #[test]
@@ -13174,7 +13270,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let archive = dir.join("front.json");
-        let mut raw = tiny_rolled_spec();
+        let mut raw = tiny_gear_nominal_spec();
         raw["change_cost"] = serde_json::json!({
             "gear": 2.0,
             "attribute": 3.0,
@@ -13213,6 +13309,20 @@ mod tests {
             file.baseline.frontier.map(|p| p.schema)
         );
         let baseline_projection = file.baseline.frontier.expect("baseline projection");
+        assert_eq!(
+            baseline_projection
+                .schema
+                .axes()
+                .iter()
+                .map(|axis| axis.metric)
+                .collect::<Vec<_>>(),
+            vec![
+                gd_search::archive::FrontierMetric::Dps,
+                gd_search::archive::FrontierMetric::ChangeCost,
+            ]
+        );
+        assert_eq!(baseline_projection.schema.axes()[0].epsilon, 1.0);
+        assert_eq!(baseline_projection.schema.axes()[1].epsilon, 1.0);
         assert!(
             baseline_projection
                 .values
@@ -13338,7 +13448,7 @@ mod tests {
         let save = dir.join("saved.json");
         let archive = dir.join("front.json");
         let run = run_improve(
-            tiny_rolled_spec(),
+            tiny_gear_nominal_spec(),
             tiny_loaded_model(false),
             2,
             1,
@@ -13364,11 +13474,11 @@ mod tests {
             })
             .collect();
         assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0]["hash"], "03a949e703131e9c");
+        assert_eq!(entries[0]["hash"], "30dfed00af909f0b");
         assert_eq!(entries[1]["hash"], "40f9f748f18ada77");
         assert_eq!(
             entries[0]["points"],
-            serde_json::json!([1540.996337890625, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0])
+            serde_json::json!([4622.98876953125, 0.0, 0.0, 0.0, 1.0, 1.0, 60.0, 0.0])
         );
         assert_eq!(
             entries[1]["points"],
@@ -13410,7 +13520,7 @@ mod tests {
         }))
         .unwrap();
         let digest = gd_evaluator::hashes::hash_str(0, &canonical);
-        // The terminology redesign intentionally updates the C3 fingerprint:
+        // The nominal-session fixture intentionally updates the C3 fingerprint:
         // saved and archived outputs now carry gdmm-front-v1 ids, kind
         // discriminators, improve.subsystems metadata, canonical change-cost
         // keys, and a single improve.execution_profile location. The archive
@@ -13421,10 +13531,11 @@ mod tests {
         // grant reason text changed ("static evaluation has no timeline,
         // so there is no default-attack filler stream on this path") and
         // rotation-mode explain output carries the filler ledger line and
-        // per-grant cadence notes. Archive points and entry hashes are
-        // unchanged (asserted above); only reporting prose moved.
-        const TERMINOLOGY_REFERENCE_DIGEST: u64 = 0x079a_2a96_9ff0_7d2e;
-        assert_eq!(digest, TERMINOLOGY_REFERENCE_DIGEST);
+        // per-grant cadence notes. The exact nominal archive points and entry
+        // hashes are asserted above; this fingerprint also covers the saved
+        // and archived semantic payloads.
+        const NOMINAL_SESSION_REFERENCE_DIGEST: u64 = 0x757b_779c_a5bf_176b;
+        assert_eq!(digest, NOMINAL_SESSION_REFERENCE_DIGEST);
         let saved: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
         assert!(saved["improve"]["delta"].is_object());
@@ -13436,7 +13547,7 @@ mod tests {
     fn improve_gear_and_mixed_presets_use_alns_and_change_only_allowed_domains() {
         for selector in ["gear", "skills,gear"] {
             let run = run_improve(
-                tiny_gear_spec(),
+                tiny_gear_nominal_spec(),
                 tiny_distinct_mastery_model(),
                 2,
                 1,
@@ -13467,7 +13578,7 @@ mod tests {
     #[test]
     fn improve_all_selector_preset_uses_alns_and_reports_real_phase_calls() {
         let run = run_improve(
-            tiny_rolled_spec(),
+            tiny_gear_nominal_spec(),
             tiny_distinct_mastery_model(),
             2,
             1,
@@ -13488,9 +13599,9 @@ mod tests {
         spec["gear"] = serde_json::json!({
             "Head": {"item": "records/items/gearhead/tiny_head.dbr"}
         });
-        spec["rolls"] = serde_json::json!({
-            "Head": {"item_seed": 11, "valid": true}
-        });
+        // Addon improve is a supported nominal operation. Imported-roll
+        // improve is rejected at the session boundary before search starts.
+        spec["rolls"] = serde_json::json!({});
         spec
     }
 
@@ -13542,12 +13653,9 @@ mod tests {
         selected_without_rolls.rolls.clear();
         assert_eq!(saved_build.gear, selected_without_rolls.gear);
         assert_eq!(saved_build.main_skill, selected_without_rolls.main_skill);
-        assert_eq!(
-            saved["rolls"],
-            serde_json::json!({
-                "Head": {"item_seed": 11, "valid": true}
-            })
-        );
+        assert!(saved.get("rolls").is_none_or(|rolls| {
+            rolls.is_null() || rolls.as_object().is_some_and(|values| values.is_empty())
+        }));
         let archived: gd_search::archive::ImprovementFile =
             serde_json::from_str(&std::fs::read_to_string(&archive).unwrap()).unwrap();
         assert_eq!(archived.improvements.len(), 1);
@@ -13564,12 +13672,13 @@ mod tests {
                 .candidate_hash
         );
         assert_eq!(archived_build.gear, selected_without_rolls.gear);
-        assert_eq!(
-            archived.improvements[0].build["rolls"],
-            serde_json::json!({
-                "Head": {"item_seed": 11, "component_seed": 0, "augment_seed": 0,
-                         "seed_rerolls": 0, "affix_rerolls": 0}
-            })
+        assert!(
+            archived.improvements[0]
+                .build
+                .get("rolls")
+                .is_none_or(|rolls| {
+                    rolls.is_null() || rolls.as_object().is_some_and(|values| values.is_empty())
+                })
         );
         assert_eq!(
             archived.improvements[0].hash,
@@ -13764,7 +13873,7 @@ mod tests {
     }
 
     #[test]
-    fn improve_runs_end_to_end_through_the_post_load_seam() {
+    fn imported_improve_rejects_before_search_and_does_not_write_outputs() {
         let dir = std::env::temp_dir().join(format!("gdmm-improve-seam-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let save = dir.join("saved.json");
@@ -13772,7 +13881,7 @@ mod tests {
         let mut input = tiny_rolled_spec();
         input["source"] = serde_json::json!({"save": "owner.gdc"});
         input["policy"] = serde_json::json!({"skills": {"frozen_to_baseline": true}});
-        let run = run_improve(
+        let error = run_improve(
             input,
             tiny_loaded_model(false),
             2,
@@ -13781,104 +13890,17 @@ mod tests {
             Some(&save),
             Some(&archive),
         )
-        .unwrap();
-        assert_eq!(
-            run.front.entries().len(),
-            2,
-            "baseline and one real improvement must be reported"
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("session operation improve is not supported")
         );
-        let ordered = run.front.ordered_candidates();
-        let selected = ordered.first().unwrap();
-        assert!(selected.point.dps() > run.front.baseline.point.dps());
-        assert!(!selected.build.rolls.contains_key("Head"));
-        assert_eq!(
-            selected.build.rolls.get("Chest").map(|roll| roll.item_seed),
-            Some(17)
+        assert!(!save.exists(), "unsupported improve must not write a save");
+        assert!(
+            !archive.exists(),
+            "unsupported improve must not write an archive"
         );
-        assert!(run.mixed_roll_warnings > 0);
-        assert_eq!(run.telemetry.warm_start_identity, Some(true));
-        assert!(run.telemetry.baseline_evaluation_requests >= 2);
-        assert_eq!(run.deltas.len(), ordered.len());
-        let selected_delta = run.deltas.get(&selected.hash).unwrap();
-        assert_eq!(selected_delta.change_cost.vector.gear_base_changes, 1);
-        assert!(selected_delta.metrics.practical_dps.delta.is_some());
-        assert!(selected_delta.metrics.dps.delta.is_some());
-        assert_eq!(
-            selected_delta.metrics.dps.current,
-            Some(run.front.baseline.point.dps())
-        );
-        assert_eq!(
-            selected_delta.metrics.practical_dps_note,
-            "measured with the practical execution profile"
-        );
-        assert_eq!(
-            selected_delta.candidate_hash,
-            format!("{:016x}", selected.hash)
-        );
-        let saved: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&save).unwrap()).unwrap();
-        let archived: gd_search::archive::ImprovementFile =
-            serde_json::from_str(&std::fs::read_to_string(&archive).unwrap()).unwrap();
-        assert_eq!(
-            archived.source,
-            Some(serde_json::json!({"save": "owner.gdc"}))
-        );
-        assert_eq!(
-            archived.policy,
-            Some(serde_json::json!({"skills": {"frozen_to_baseline": true}}))
-        );
-        let saved_build = gd_search::archive::build_from_spec_json(&saved).unwrap();
-        let hash_model = tiny_loaded_model(false);
-        let hash_evaluator = new_evaluator(
-            &hash_model.trees,
-            &hash_model.items,
-            &hash_model.vocab,
-            &hash_model.devotions,
-        );
-        // Build-spec JSON does not serialize level. Restore the source level
-        // before recomputing the canonical whole-build hash.
-        let mut reread_for_hash = saved_build.clone();
-        reread_for_hash.level = selected.build.level;
-        let reread_hash = hash_evaluator.build_hash(&reread_for_hash);
-        assert_eq!(reread_hash, hash_evaluator.build_hash(&selected.build));
-        assert_eq!(reread_hash, selected.hash);
-        assert_eq!(
-            format!("{:016x}", reread_hash),
-            archived.improvements[0].hash
-        );
-        assert_eq!(
-            format!("{:016x}", reread_hash),
-            selected_delta.candidate_hash
-        );
-        assert_eq!(
-            archived.baseline.hash,
-            format!("{:016x}", run.front.baseline.hash)
-        );
-        assert_eq!(archived.improvements.len(), 1);
-        let archived_build =
-            gd_search::archive::build_from_spec_json(&archived.improvements[0].build).unwrap();
-        assert_eq!(saved_build, archived_build);
-        assert_eq!(
-            archived.improvements[0].hash,
-            format!("{:016x}", selected.hash)
-        );
-        assert_eq!(
-            saved["improve"]["delta"]["explain"]["command"],
-            serde_json::json!(format!("gdmm explain {}", save.display()))
-        );
-        assert_eq!(
-            archived.improvements[0]
-                .delta
-                .as_ref()
-                .unwrap()
-                .explain
-                .command,
-            format!("gdmm explain {}", save.display())
-        );
-        for (name, score) in &archived.improvements[0].scores {
-            let dimension = gd_search::archive::Dimension::parse(name).unwrap();
-            assert_eq!(*score, selected.point.values[dimension as usize]);
-        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -13891,7 +13913,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let save = dir.join("saved.json");
         let run = run_improve_with_profile(
-            tiny_rolled_spec(),
+            tiny_gear_nominal_spec(),
             tiny_loaded_model(false),
             ImproveOptions {
                 seconds: 1,
@@ -13935,7 +13957,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let save = dir.join("saved.json");
         run_improve_with_profile(
-            tiny_spec(),
+            tiny_gear_nominal_spec(),
             tiny_loaded_model(false),
             ImproveOptions {
                 seconds: 1,

@@ -145,6 +145,13 @@ archive ownership, or search semantics. It does not rerun
 `IMPROVE-TOPOLOGY-001`, begin discover productionization, or optimize caches.
 See `tasks/m29-cli-consolidation.md`.
 
+The `optimize` command remains an intentional specialized exception: its
+imported-addon search consumes imported-save semantics that do not match the
+nominal session improve contract, so it stays operation-owned. `explain` also
+retains its ablation/report operation ownership; it reuses session assumptions
+for presentation but remains a pure diagnostic command rather than a workflow
+mutation.
+
 ## Later — improve topology evidence
 
 Revisit global improve topology only when both conditions hold:

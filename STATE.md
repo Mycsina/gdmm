@@ -65,6 +65,11 @@ load once
 M28 accepts semantic identity first. It is complete and was not a performance
 project. M29 must not become a performance project.
 
+The `optimize` command is intentionally specialized and remains outside the
+session improve operation because imported-addon search has different input
+semantics. `explain` keeps ablation and report ownership as a pure diagnostic;
+it shares session assumptions only for consistent presentation.
+
 ## Evidence blockers
 
 - `IMPROVE-TOPOLOGY-001`: obtain correct genuine improve A/B inputs and a
