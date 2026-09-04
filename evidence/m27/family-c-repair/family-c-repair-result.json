@@ -1,0 +1,764 @@
+{
+  "after": {
+    "canonical_hash": 8181755809990603557,
+    "constraints": {
+      "deficits": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "effective_resists": [
+        19.0,
+        85.0,
+        124.0,
+        96.0,
+        96.0,
+        107.0,
+        153.0,
+        104.0,
+        105.0,
+        86.0
+      ],
+      "ok": true,
+      "violation_count": 0
+    },
+    "loadout": {
+      "ok": true
+    },
+    "mastery": [
+      50,
+      50
+    ],
+    "policy": {
+      "ok": true,
+      "violations": []
+    },
+    "requirements": {
+      "items": [
+        {
+          "item": "records/items/upgraded/gearaccessories/necklaces/d022_necklace.dbr",
+          "ok": true,
+          "slot": "Amulet"
+        },
+        {
+          "item": "records/items/upgraded/geartorso/d014_torso.dbr",
+          "ok": true,
+          "slot": "Chest"
+        },
+        {
+          "item": "records/items/gearfeet/d110_feet.dbr",
+          "ok": true,
+          "slot": "Feet"
+        },
+        {
+          "item": "records/items/gearhands/d110_hands.dbr",
+          "ok": true,
+          "slot": "Hands"
+        },
+        {
+          "item": "records/items/upgraded/gearhead/d013_head.dbr",
+          "ok": true,
+          "slot": "Head"
+        },
+        {
+          "item": "records/items/upgraded/gearlegs/d012_legs.dbr",
+          "ok": true,
+          "slot": "Legs"
+        },
+        {
+          "item": "records/items/upgraded/gearweapons/guns1h/d009_gun1h.dbr",
+          "ok": true,
+          "slot": "Main Hand"
+        },
+        {
+          "item": "records/items/gearaccessories/medals/b004d_medal.dbr",
+          "ok": true,
+          "slot": "Medal"
+        },
+        {
+          "item": "records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr",
+          "ok": true,
+          "slot": "Off Hand"
+        },
+        {
+          "item": "records/items/gearrelic/d008_relic.dbr",
+          "ok": true,
+          "slot": "Relic"
+        },
+        {
+          "item": "records/items/gearaccessories/rings/a006_ring03.dbr",
+          "ok": true,
+          "slot": "Ring 1"
+        },
+        {
+          "item": "records/items/gearaccessories/rings/d115_ring.dbr",
+          "ok": true,
+          "slot": "Ring 2"
+        },
+        {
+          "item": "records/items/upgraded/gearshoulders/d015_shoulder.dbr",
+          "ok": true,
+          "slot": "Shoulders"
+        },
+        {
+          "item": "records/items/gearaccessories/waist/d010_waist.dbr",
+          "ok": true,
+          "slot": "Waist"
+        }
+      ],
+      "ok": true
+    },
+    "structural": {
+      "errors": [],
+      "ok": true
+    }
+  },
+  "all_selected_optimum_alternatives": [
+    {
+      "after": "records/items/enchants/a25a_enchant.dbr",
+      "before": "records/items/enchants/b221a_enchant.dbr",
+      "effective_pierce": 85.0,
+      "field": "augment",
+      "name": "Dermapteran Chitin",
+      "slot": "Main Hand"
+    },
+    {
+      "after": "records/items/enchants/a25a_enchant.dbr",
+      "before": "records/items/enchants/b221a_enchant.dbr",
+      "effective_pierce": 85.0,
+      "field": "augment",
+      "name": "Dermapteran Chitin",
+      "slot": "Off Hand"
+    }
+  ],
+  "all_structurally_minimal_alternatives": [
+    {
+      "after": "records/items/enchants/a25a_enchant.dbr",
+      "before": "records/items/enchants/b221a_enchant.dbr",
+      "effective_pierce": 85.0,
+      "field": "augment",
+      "name": "Dermapteran Chitin",
+      "slot": "Main Hand"
+    },
+    {
+      "after": "records/items/enchants/a25a_enchant.dbr",
+      "before": "records/items/enchants/b221a_enchant.dbr",
+      "effective_pierce": 85.0,
+      "field": "augment",
+      "name": "Dermapteran Chitin",
+      "slot": "Off Hand"
+    },
+    {
+      "after": "records/items/enchants/c02a_enchant.dbr",
+      "before": "records/items/enchants/c101a_enchant.dbr",
+      "effective_pierce": 86.0,
+      "field": "augment",
+      "name": "Kingsguard Powder",
+      "slot": "Feet"
+    },
+    {
+      "after": "records/items/enchants/c02a_enchant.dbr",
+      "before": "records/items/enchants/c101a_enchant.dbr",
+      "effective_pierce": 86.0,
+      "field": "augment",
+      "name": "Kingsguard Powder",
+      "slot": "Hands"
+    },
+    {
+      "after": "records/items/enchants/c02a_enchant.dbr",
+      "before": "records/items/enchants/c17a_enchant.dbr",
+      "effective_pierce": 86.0,
+      "field": "augment",
+      "name": "Kingsguard Powder",
+      "slot": "Waist"
+    },
+    {
+      "after": "records/items/enchants/c02a_enchant.dbr",
+      "before": "records/items/enchants/c207a_enchant.dbr",
+      "effective_pierce": 86.0,
+      "field": "augment",
+      "name": "Kingsguard Powder",
+      "slot": "Legs"
+    },
+    {
+      "after": "records/items/enchants/c04a_enchant.dbr",
+      "before": "records/items/enchants/c101a_enchant.dbr",
+      "effective_pierce": 86.0,
+      "field": "augment",
+      "name": "Nightshade Powder",
+      "slot": "Feet"
+    },
+    {
+      "after": "records/items/enchants/c04a_enchant.dbr",
+      "before": "records/items/enchants/c101a_enchant.dbr",
+      "effective_pierce": 86.0,
+      "field": "augment",
+      "name": "Nightshade Powder",
+      "slot": "Hands"
+    },
+    {
+      "after": "records/items/enchants/c04a_enchant.dbr",
+      "before": "records/items/enchants/c17a_enchant.dbr",
+      "effective_pierce": 86.0,
+      "field": "augment",
+      "name": "Nightshade Powder",
+      "slot": "Waist"
+    },
+    {
+      "after": "records/items/enchants/c04a_enchant.dbr",
+      "before": "records/items/enchants/c207a_enchant.dbr",
+      "effective_pierce": 86.0,
+      "field": "augment",
+      "name": "Nightshade Powder",
+      "slot": "Legs"
+    },
+    {
+      "after": "records/items/enchants/c07a_enchant.dbr",
+      "before": "records/items/enchants/c101a_enchant.dbr",
+      "effective_pierce": 86.0,
+      "field": "augment",
+      "name": "Flameweave Powder",
+      "slot": "Feet"
+    },
+    {
+      "after": "records/items/enchants/c07a_enchant.dbr",
+      "before": "records/items/enchants/c101a_enchant.dbr",
+      "effective_pierce": 86.0,
+      "field": "augment",
+      "name": "Flameweave Powder",
+      "slot": "Hands"
+    },
+    {
+      "after": "records/items/enchants/c07a_enchant.dbr",
+      "before": "records/items/enchants/c17a_enchant.dbr",
+      "effective_pierce": 86.0,
+      "field": "augment",
+      "name": "Flameweave Powder",
+      "slot": "Waist"
+    },
+    {
+      "after": "records/items/enchants/c07a_enchant.dbr",
+      "before": "records/items/enchants/c207a_enchant.dbr",
+      "effective_pierce": 86.0,
+      "field": "augment",
+      "name": "Flameweave Powder",
+      "slot": "Legs"
+    },
+    {
+      "after": "records/items/enchants/b05a_enchant.dbr",
+      "before": "records/items/enchants/b221a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Oleron's Fervor",
+      "slot": "Main Hand"
+    },
+    {
+      "after": "records/items/enchants/b05a_enchant.dbr",
+      "before": "records/items/enchants/b221a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Oleron's Fervor",
+      "slot": "Off Hand"
+    },
+    {
+      "after": "records/items/enchants/b120a_enchant.dbr",
+      "before": "records/items/enchants/b221a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Weapons",
+      "slot": "Main Hand"
+    },
+    {
+      "after": "records/items/enchants/b120a_enchant.dbr",
+      "before": "records/items/enchants/b221a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Weapons",
+      "slot": "Off Hand"
+    },
+    {
+      "after": "records/items/enchants/b215a_enchant.dbr",
+      "before": "records/items/enchants/b221a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Weapons",
+      "slot": "Main Hand"
+    },
+    {
+      "after": "records/items/enchants/b215a_enchant.dbr",
+      "before": "records/items/enchants/b221a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Weapons",
+      "slot": "Off Hand"
+    },
+    {
+      "after": "records/items/enchants/b225a_enchant.dbr",
+      "before": "records/items/enchants/b221a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Weapons",
+      "slot": "Main Hand"
+    },
+    {
+      "after": "records/items/enchants/b225a_enchant.dbr",
+      "before": "records/items/enchants/b221a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Weapons",
+      "slot": "Off Hand"
+    },
+    {
+      "after": "records/items/enchants/c102a_enchant.dbr",
+      "before": "records/items/enchants/c101a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Armor",
+      "slot": "Feet"
+    },
+    {
+      "after": "records/items/enchants/c102a_enchant.dbr",
+      "before": "records/items/enchants/c101a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Armor",
+      "slot": "Hands"
+    },
+    {
+      "after": "records/items/enchants/c102a_enchant.dbr",
+      "before": "records/items/enchants/c17a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Armor",
+      "slot": "Waist"
+    },
+    {
+      "after": "records/items/enchants/c102a_enchant.dbr",
+      "before": "records/items/enchants/c207a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Armor",
+      "slot": "Legs"
+    },
+    {
+      "after": "records/items/enchants/c104a_enchant.dbr",
+      "before": "records/items/enchants/c101a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Armor",
+      "slot": "Feet"
+    },
+    {
+      "after": "records/items/enchants/c104a_enchant.dbr",
+      "before": "records/items/enchants/c101a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Armor",
+      "slot": "Hands"
+    },
+    {
+      "after": "records/items/enchants/c104a_enchant.dbr",
+      "before": "records/items/enchants/c17a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Armor",
+      "slot": "Waist"
+    },
+    {
+      "after": "records/items/enchants/c104a_enchant.dbr",
+      "before": "records/items/enchants/c207a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Armor",
+      "slot": "Legs"
+    },
+    {
+      "after": "records/items/enchants/c209a_enchant.dbr",
+      "before": "records/items/enchants/c101a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Armor",
+      "slot": "Feet"
+    },
+    {
+      "after": "records/items/enchants/c209a_enchant.dbr",
+      "before": "records/items/enchants/c101a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Armor",
+      "slot": "Hands"
+    },
+    {
+      "after": "records/items/enchants/c209a_enchant.dbr",
+      "before": "records/items/enchants/c17a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Armor",
+      "slot": "Waist"
+    },
+    {
+      "after": "records/items/enchants/c209a_enchant.dbr",
+      "before": "records/items/enchants/c207a_enchant.dbr",
+      "effective_pierce": 87.0,
+      "field": "augment",
+      "name": "Armor",
+      "slot": "Legs"
+    },
+    {
+      "after": "records/items/enchants/c05a_enchant.dbr",
+      "before": "records/items/enchants/c101a_enchant.dbr",
+      "effective_pierce": 89.0,
+      "field": "augment",
+      "name": "Bladeward Powder",
+      "slot": "Feet"
+    },
+    {
+      "after": "records/items/enchants/c05a_enchant.dbr",
+      "before": "records/items/enchants/c101a_enchant.dbr",
+      "effective_pierce": 89.0,
+      "field": "augment",
+      "name": "Bladeward Powder",
+      "slot": "Hands"
+    },
+    {
+      "after": "records/items/enchants/c05a_enchant.dbr",
+      "before": "records/items/enchants/c17a_enchant.dbr",
+      "effective_pierce": 89.0,
+      "field": "augment",
+      "name": "Bladeward Powder",
+      "slot": "Waist"
+    },
+    {
+      "after": "records/items/enchants/c05a_enchant.dbr",
+      "before": "records/items/enchants/c207a_enchant.dbr",
+      "effective_pierce": 89.0,
+      "field": "augment",
+      "name": "Bladeward Powder",
+      "slot": "Legs"
+    },
+    {
+      "after": "records/items/enchants/a315a_enchant.dbr",
+      "before": "records/items/enchants/a18a_enchant.dbr",
+      "effective_pierce": 92.0,
+      "field": "augment",
+      "name": "Accessory",
+      "slot": "Ring 1"
+    },
+    {
+      "after": "records/items/enchants/a315a_enchant.dbr",
+      "before": "records/items/enchants/a18a_enchant.dbr",
+      "effective_pierce": 92.0,
+      "field": "augment",
+      "name": "Accessory",
+      "slot": "Ring 2"
+    },
+    {
+      "after": "records/items/enchants/a315a_enchant.dbr",
+      "before": null,
+      "effective_pierce": 92.0,
+      "field": "augment",
+      "name": "Accessory",
+      "slot": "Amulet"
+    },
+    {
+      "after": "records/items/enchants/c202a_enchant.dbr",
+      "before": "records/items/enchants/c101a_enchant.dbr",
+      "effective_pierce": 92.0,
+      "field": "augment",
+      "name": "Armor",
+      "slot": "Feet"
+    },
+    {
+      "after": "records/items/enchants/c202a_enchant.dbr",
+      "before": "records/items/enchants/c101a_enchant.dbr",
+      "effective_pierce": 92.0,
+      "field": "augment",
+      "name": "Armor",
+      "slot": "Hands"
+    },
+    {
+      "after": "records/items/enchants/c202a_enchant.dbr",
+      "before": "records/items/enchants/c17a_enchant.dbr",
+      "effective_pierce": 92.0,
+      "field": "augment",
+      "name": "Armor",
+      "slot": "Waist"
+    },
+    {
+      "after": "records/items/enchants/c202a_enchant.dbr",
+      "before": "records/items/enchants/c207a_enchant.dbr",
+      "effective_pierce": 92.0,
+      "field": "augment",
+      "name": "Armor",
+      "slot": "Legs"
+    },
+    {
+      "after": "records/items/materia/compa_resilientchestplate.dbr",
+      "before": "records/items/materia/compa_ballisticplating.dbr",
+      "effective_pierce": 92.0,
+      "field": "component",
+      "name": "Resilient Plating",
+      "slot": "Chest"
+    },
+    {
+      "after": "records/items/materia/compa_resilientchestplate.dbr",
+      "before": "records/items/materia/compb_sacredplating.dbr",
+      "effective_pierce": 92.0,
+      "field": "component",
+      "name": "Resilient Plating",
+      "slot": "Shoulders"
+    },
+    {
+      "after": "records/items/materia/compa_sealblades.dbr",
+      "before": "records/items/materia/compa_sealresonance.dbr",
+      "effective_pierce": 92.0,
+      "field": "component",
+      "name": "Seal of Blades",
+      "slot": "Main Hand"
+    },
+    {
+      "after": "records/items/materia/compa_sealblades.dbr",
+      "before": "records/items/materia/compa_sealresonance.dbr",
+      "effective_pierce": 92.0,
+      "field": "component",
+      "name": "Seal of Blades",
+      "slot": "Off Hand"
+    },
+    {
+      "after": "records/items/materia/compa_silkswatch.dbr",
+      "before": "records/items/materia/compa_ballisticplating.dbr",
+      "effective_pierce": 95.0,
+      "field": "component",
+      "name": "Silk Swatch",
+      "slot": "Chest"
+    },
+    {
+      "after": "records/items/materia/compa_silkswatch.dbr",
+      "before": "records/items/materia/compb_sacredplating.dbr",
+      "effective_pierce": 95.0,
+      "field": "component",
+      "name": "Silk Swatch",
+      "slot": "Shoulders"
+    },
+    {
+      "after": "records/items/materia/compa_spellscorchedplating.dbr",
+      "before": "records/items/materia/compa_ballisticplating.dbr",
+      "effective_pierce": 97.0,
+      "field": "component",
+      "name": "Spellscorched Plating",
+      "slot": "Chest"
+    },
+    {
+      "after": "records/items/materia/compa_spellscorchedplating.dbr",
+      "before": "records/items/materia/compa_moltenskin.dbr",
+      "effective_pierce": 97.0,
+      "field": "component",
+      "name": "Spellscorched Plating",
+      "slot": "Hands"
+    },
+    {
+      "after": "records/items/materia/compa_spellscorchedplating.dbr",
+      "before": "records/items/materia/compa_moltenskin.dbr",
+      "effective_pierce": 97.0,
+      "field": "component",
+      "name": "Spellscorched Plating",
+      "slot": "Waist"
+    },
+    {
+      "after": "records/items/materia/compa_spellscorchedplating.dbr",
+      "before": "records/items/materia/compb_livingarmor.dbr",
+      "effective_pierce": 97.0,
+      "field": "component",
+      "name": "Spellscorched Plating",
+      "slot": "Head"
+    },
+    {
+      "after": "records/items/materia/compa_spellscorchedplating.dbr",
+      "before": "records/items/materia/compb_markofmogdrogen.dbr",
+      "effective_pierce": 97.0,
+      "field": "component",
+      "name": "Spellscorched Plating",
+      "slot": "Feet"
+    },
+    {
+      "after": "records/items/materia/compa_spellscorchedplating.dbr",
+      "before": "records/items/materia/compb_sacredplating.dbr",
+      "effective_pierce": 97.0,
+      "field": "component",
+      "name": "Spellscorched Plating",
+      "slot": "Shoulders"
+    },
+    {
+      "after": "records/items/materia/compb_titanplating.dbr",
+      "before": "records/items/materia/compa_ballisticplating.dbr",
+      "effective_pierce": 101.0,
+      "field": "component",
+      "name": "^kTitan Plating",
+      "slot": "Chest"
+    },
+    {
+      "after": "records/items/materia/compb_titanplating.dbr",
+      "before": "records/items/materia/compb_livingarmor.dbr",
+      "effective_pierce": 101.0,
+      "field": "component",
+      "name": "^kTitan Plating",
+      "slot": "Head"
+    }
+  ],
+  "alternative_count": 2,
+  "attachment_changes": 1,
+  "base_changes": 0,
+  "before": {
+    "canonical_hash": 14936061224871948649,
+    "constraints": {
+      "deficits": [
+        0.0,
+        3.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "effective_resists": [
+        19.0,
+        77.0,
+        124.0,
+        96.0,
+        96.0,
+        107.0,
+        153.0,
+        114.0,
+        105.0,
+        86.0
+      ],
+      "ok": false,
+      "violation_count": 1
+    },
+    "loadout": {
+      "ok": true
+    },
+    "mastery": [
+      50,
+      50
+    ],
+    "policy": {
+      "ok": true,
+      "violations": []
+    },
+    "requirements": {
+      "items": [
+        {
+          "item": "records/items/upgraded/gearaccessories/necklaces/d022_necklace.dbr",
+          "ok": true,
+          "slot": "Amulet"
+        },
+        {
+          "item": "records/items/upgraded/geartorso/d014_torso.dbr",
+          "ok": true,
+          "slot": "Chest"
+        },
+        {
+          "item": "records/items/gearfeet/d110_feet.dbr",
+          "ok": true,
+          "slot": "Feet"
+        },
+        {
+          "item": "records/items/gearhands/d110_hands.dbr",
+          "ok": true,
+          "slot": "Hands"
+        },
+        {
+          "item": "records/items/upgraded/gearhead/d013_head.dbr",
+          "ok": true,
+          "slot": "Head"
+        },
+        {
+          "item": "records/items/upgraded/gearlegs/d012_legs.dbr",
+          "ok": true,
+          "slot": "Legs"
+        },
+        {
+          "item": "records/items/upgraded/gearweapons/guns1h/d009_gun1h.dbr",
+          "ok": true,
+          "slot": "Main Hand"
+        },
+        {
+          "item": "records/items/gearaccessories/medals/b004d_medal.dbr",
+          "ok": true,
+          "slot": "Medal"
+        },
+        {
+          "item": "records/items/upgraded/gearweapons/guns1h/d008_gun1h.dbr",
+          "ok": true,
+          "slot": "Off Hand"
+        },
+        {
+          "item": "records/items/gearrelic/d008_relic.dbr",
+          "ok": true,
+          "slot": "Relic"
+        },
+        {
+          "item": "records/items/gearaccessories/rings/a006_ring03.dbr",
+          "ok": true,
+          "slot": "Ring 1"
+        },
+        {
+          "item": "records/items/gearaccessories/rings/d115_ring.dbr",
+          "ok": true,
+          "slot": "Ring 2"
+        },
+        {
+          "item": "records/items/upgraded/gearshoulders/d015_shoulder.dbr",
+          "ok": true,
+          "slot": "Shoulders"
+        },
+        {
+          "item": "records/items/gearaccessories/waist/d010_waist.dbr",
+          "ok": true,
+          "slot": "Waist"
+        }
+      ],
+      "ok": true
+    },
+    "structural": {
+      "errors": [],
+      "ok": true
+    }
+  },
+  "data_fingerprint": "689bba9440ec11064ec636c4b980e22afbbb7e263ecac8b64f7f4e000d52a90a",
+  "label": "REAL-SOURCE / MINIMALLY-FEASIBILITY-REPAIRED",
+  "minimal_effective_pierce": 85.0,
+  "relevant_resistance_candidates": 151,
+  "repaired_build_hash": 8181755809990603557,
+  "repaired_roll_count": 14,
+  "repaired_rolls_equal_source": true,
+  "selected_delta": {
+    "after": "records/items/enchants/a25a_enchant.dbr",
+    "before": "records/items/enchants/b221a_enchant.dbr",
+    "effective_pierce": 85.0,
+    "field": "augment",
+    "name": "Dermapteran Chitin",
+    "slot": "Main Hand",
+    "source_rolls_preserved": true
+  },
+  "selected_optimum_alternative_count": 2,
+  "source_build_hash": 14936061224871948649,
+  "source_roll_count": 14,
+  "source_save": "source/family-c-player.gdc",
+  "source_save_sha256": "d7b5e599275d59fb936d0a74ef7e23745025af9552ece46163f8693ff380d548",
+  "source_spec": "evidence/m27/family-c-repair/source/family-c-source.json",
+  "source_spec_sha256": "062764096469048a63b11aae04b156a1f4dc9fd0dad6b1aa18eb93f1c5cb36a9",
+  "structurally_minimal_feasible_one_attachment_count": 59,
+  "tested_applicable_addons": 1201
+}
